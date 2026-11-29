@@ -50,9 +50,32 @@ describe("search.sql", () => {
     expect(messages({ search: { sql: { members: true } } })).toEqual([
       'search.sql.members: needs backend = "lance": sql on a SQLite index has no wall below its statement check and is not for production use with members (docs/search.md)',
     ]);
-    expect(ok({ search: { backend: "lance", sql: { members: true } } }).search.sql.members).toBe(
-      true,
-    );
+    const reader = { access_key_id: "reader", secret_access_key: "reader-secret" };
+    expect(
+      ok({ search: { backend: "lance", sql: { members: true, storage: reader } } }).search.sql
+        .members,
+    ).toBe(true);
+  });
+
+  it("refuses members = true without a read-only credential, or on a folder index (gate 4)", () => {
+    expect(messages({ search: { backend: "lance", sql: { members: true } } })).toEqual([
+      "search.sql.members: needs [search.sql.storage], a read-only credential for the index: without one the sql workers hold the index's own, which can write (docs/search.md)",
+    ]);
+    const folder =
+      "search.sql.members: needs the LanceDB index in a bucket: a folder has no credential to narrow, and the sql workers would read and write it with the server's own file access (docs/search.md)";
+    expect(
+      messages({
+        store: { url: "file:///srv/seshi" },
+        search: { backend: "lance", sql: { members: true } },
+      }),
+    ).toEqual([folder]);
+    expect(
+      messages({
+        search: { backend: "lance", lance: { uri: "/srv/index" }, sql: { members: true } },
+      }),
+    ).toEqual([folder]);
+    // Admins' and service tokens' sql keeps working without one, with doctor's warning.
+    expect(ok({ store: { url: "file:///srv/seshi" }, search: { backend: "lance" } })).toBeDefined();
   });
 
   it("takes a read-only storage credential and DuckDB's threads for a LanceDB index only", () => {

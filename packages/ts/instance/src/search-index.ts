@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   type BucketCredentials,
@@ -7,7 +8,7 @@ import {
   type ServerConfig,
 } from "@seshi/config";
 import { lanceBackend, type OpenIndex } from "@seshi/search";
-import { resolveAzureAccess } from "@seshi/store";
+import { AccessDenied, openStore, resolveAzureAccess, type Store } from "@seshi/store";
 
 /** Where the LanceDB index is and how it is reached: a URI LanceDB takes, with no credentials
  * in it, and its `storageOptions` (F10.9). */
@@ -285,6 +286,38 @@ export function sqlCredentialAccess(
     url,
     options: { ...access, credentials: revealBucketCredentials(storage), env: withoutKeys(env) },
   };
+}
+
+/** What `probeSqlCredential` found: `[search.sql.storage]` was refused a write where the index
+ * lives (`read-only`), was let write (`writes`), or the probe could not tell (`unknown`, with
+ * why). */
+export type SqlCredentialProbe =
+  | { result: "read-only" }
+  | { result: "writes" }
+  | { result: "unknown"; error: string };
+
+/** Try to write, with `[search.sql.storage]` alone, where the LanceDB index lives, and delete
+ * what was written: what `seshi doctor` reports and `seshi serve` refuses `members` on.
+ * Undefined with no credential to probe (none set, or a folder index). `store` stands in for the
+ * index's location in tests. */
+export async function probeSqlCredential(
+  config: ServerConfig,
+  deployment: string,
+  env: Env,
+  store?: Store,
+): Promise<SqlCredentialProbe | undefined> {
+  const access = sqlCredentialAccess(config, deployment, env);
+  if (access === undefined) return undefined;
+  const target = store ?? openStore(access.url, access.options).store;
+  const key = `.seshi-sql-probe-${randomBytes(6).toString("hex")}`;
+  try {
+    await target.put(key, new TextEncoder().encode("seshi: may the sql workers write here?\n"));
+  } catch (err) {
+    if (err instanceof AccessDenied) return { result: "read-only" };
+    return { result: "unknown", error: err instanceof Error ? err.message : String(err) };
+  }
+  await target.delete(key).catch(() => undefined);
+  return { result: "writes" };
 }
 
 /** `env` without the keys the store and LanceDB read from it, so a read-only credential is not
