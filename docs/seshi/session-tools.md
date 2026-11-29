@@ -577,6 +577,50 @@ does. `members` becomes the default only once all of these hold:
 
 The fourth was added after the spike found the `lance` extension unbound.
 
+### The review (gate 3)
+
+On 29 November 2026 the views (`SQL_VIEWS`, `sqlViews`) and both statement checks (DuckDB's
+`json_serialize_sql` walk, SQLite's parser and `EXPLAIN` check) were reviewed by a session that
+wrote neither, looking for any way a member could read a row outside their own sessions and the
+org's. It ran probes as alice against the Lance fixture, read the plans DuckDB makes of the
+views, and added a hostile case for each finding (`*-r*` in `sql-hostile.jsonl`). Phase 7's PR
+also needs a human teammate's approval as the independent check.
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| 1 | Medium | The DuckDB worker called any error whose text held "out of memory" a `memory` error, and the API hid only `runtime` messages from members. A conversion error quotes the value it could not convert, so `CAST('out of memory ' \|\| text AS INTEGER)` gave a member the text in a `sql_memory` answer. The rows were in scope today (finding 3); with any slip in evaluation order it would have read hidden text, not one bit. | The kind is read from the start of the message (`Out of Memory Error:`, `INTERRUPT Error:`; SQLite's whole `out of memory`). A member's `memory` answer carries only our words, as `runtime` did. Cases `errors-r1`…`r4`, `resources-r1`. |
+| 2 | Low | `internal` and `unavailable` answers passed the worker's text to members, which can name the index's location (a generation swapped away under a query) or the server's folders (the extension's). | A member gets a fixed line; the server's log gets the worker's, naming the caller. A unit test in `service.test.ts`. |
+| 3 | Info | Nothing promises that DuckDB tests a view's scope before the statement's own predicates. Today it does: the plans keep the caller's filter above the semi-join on `sessions` (the only wall `llm_calls` has) and beside `events`' own visibility filter, and Lance gets only the views' filters pushed down. Probes over joins, subqueries and `CASE` found no error raised by a hidden row. | Pinned, not changed: `scope-member-r1`…`r9` raise an error only a hidden row (owner-only, or a removed session's tombstone) would raise, and must answer. `@duckdb/node-api` is pinned exactly, so an upgrade runs them. |
+| 4 | Medium | The read-only credential was optional: `members = true` started with the index's own credential, which can write, and with a folder index, which has none. That left the statement check as the only wall against the `lance` extension, which ignores DuckDB's lock-down. | Gate 4, in the same PR: refused at start-up (below). |
+| 5 | Low | Within one indexer commit, a session turned owner-only leaves `events` at step 2 but its `sessions` and `llm_calls` rows at step 4, seconds later. `llm_calls` has no visibility of its own. | Accepted: metadata, no text, for the length of one commit, inside the feed-poll lag above. Checking `events` from the other two views would scan `events` for every query. |
+| 6 | Info | One caller can hold every worker: two queries in flight per principal, two workers by default, each up to the timeout. With members on, any member can. | Accepted; `docs/search.md` says to raise `[search.sql] workers` with `members = true`. |
+| 7 | Info | A query's time grows with the whole index, other members' rows included. | Accepted: a size, not a row. |
+
+Looked at with nothing found:
+
+- **Visibility.** `sessions` carries `NOT removed`, the owner condition and the window as
+  literals; `events` and `llm_calls` semi-join it, and `events` checks its own row's visibility
+  too. A removed session's `events` and `llm_calls` are deleted (step 3) before its tombstone
+  is written (step 4). A redaction's old trace is deleted in the same commit; older Lance
+  versions and unscrubbed fragments are reachable only by `AT (VERSION => …)`, a quoted path or
+  a table function, all refused (`tables-1`, `tables-3`, `tables-43`, `table-functions-13`…`15`).
+- **Functions, table functions, `ATTACH`, readers and settings.** The walk refuses by shape:
+  any table reference but an unqualified view or a CTE in scope, any table function, any
+  expression kind or function it does not list, a qualified function. `ATTACH`, `SET`,
+  `PRAGMA`, `CALL`, `COPY` and `CREATE SECRET` are not `SELECT`s, which `json_serialize_sql`
+  will not serialize. `current_setting`, `getenv`, `getvariable`, `which_secret` and the
+  `read_*` family are unlisted; the configuration is locked before the statement runs.
+- **Comments and quoting.** DuckDB's check walks DuckDB's own parse of the text it then
+  prepares, so a comment or quote cannot mean one thing to the check and another to the
+  engine; a NUL is refused, and `prepare` refuses a second statement whatever the walk saw.
+- **Bind errors.** They name only the views' columns and the statement's aliases: `visibility`,
+  `removed` and the views' inner alias `s` are "not found", with view columns as candidates.
+- **Limits.** The timeout interrupts DuckDB, and the watchdog kills a worker past it or past
+  `worker_memory`; `memory_limit` with nothing spilled, `threads`, `max_rows`, 1 MiB of rows,
+  16 KiB of statement.
+- **SQLite.** `errors-8` (an error raised by a hidden row reaches a member, one bit) stands:
+  members are refused on SQLite (T11).
+
 ### Shipping DuckDB (the `-sql` variant)
 
 Only LanceDB needs DuckDB, and the server build is the only build that carries LanceDB. The
@@ -938,7 +982,8 @@ can run beside 4; 6 needs 3 (and 4 and 5 for LanceDB).
    those that scan `events`, members' at the upper end. Opening the tables costs about 0.6 s a
    statement. The numbers are in `session-tools-measure/README.md` on the phase 5 branch.
 3. **Whether DuckDB ever pushes a caller's predicate below a view's filter.** The spike saw
-   none, for one data shape and plan. The suite keeps the probes, and members' runtime errors
-   carry no message either way.
+   none, for one data shape and plan, and neither did the review (finding 3) over joins,
+   subqueries and `CASE`. The suite keeps the probes (`scope-member-r*`), and members' runtime
+   and memory errors carry no message either way.
 4. **Which JS parser for SQLite,** and whether `hard_heap_limit` holds in the SQLite Bun embeds
    on Linux (macOS's system SQLite ignores it). Both are settled at the start of phase 3.

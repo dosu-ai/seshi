@@ -101,6 +101,19 @@ const CODES: Record<SqlErrorKind, string> = {
   internal: "internal",
 };
 
+/** What a caller who does not see everything (a member) is told instead of the worker's own
+ * message: a runtime error's can quote a value from any row it was evaluated on, and an internal
+ * or unavailable one can name the index's location or the server's folders. Memory is here too,
+ * whatever the engine says, so a misread kind can never carry a value (the review in
+ * docs/seshi/session-tools.md, findings 1 and 2). Refusals and bind errors are about the
+ * statement's own text, and stay. */
+const SCOPED_MESSAGES: Partial<Record<SqlErrorKind, string>> = {
+  runtime: "the statement failed while running",
+  memory: "the statement needed more memory than a query may have: narrow it, or add LIMIT",
+  internal: "the sql worker failed while answering: try again, or ask an admin to run seshi doctor",
+  unavailable: "sql cannot answer on this server right now: ask an admin to run seshi doctor",
+};
+
 /** A statement `sql` ran and that failed, or that the statement check refused: `code` is the
  * API's (`sql_refused`, `sql_error`, `sql_timeout`, `sql_memory`, `sql_runtime`, or `internal`
  * when the worker failed), `at` where a refusal points. */
@@ -342,12 +355,12 @@ export class SqlService {
     const response: SqlWorkerResponse = await this.pool(target.engine).run(caller.key, request);
     if (!response.ok) {
       const { kind, message, at } = response.error;
-      if (kind === "unavailable") throw new SqlUnavailable(message);
-      // A runtime error's message can quote a value; only callers who see everything get it.
-      const shown =
-        kind === "runtime" && !caller.viewer.everything
-          ? "the statement failed while running"
-          : message;
+      // Only callers who see everything get the engine's own words for these.
+      const shown = caller.viewer.everything ? message : (SCOPED_MESSAGES[kind] ?? message);
+      if (shown !== message && (kind === "internal" || kind === "unavailable")) {
+        this.options.log?.(`sql: ${kind} answering ${caller.as}: ${message}`);
+      }
+      if (kind === "unavailable") throw new SqlUnavailable(shown);
       throw new SqlFailed(kind, shown, at);
     }
     return {

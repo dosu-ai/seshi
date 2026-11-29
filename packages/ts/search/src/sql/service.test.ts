@@ -180,6 +180,46 @@ describe("SqlService", () => {
     await expect(refused).rejects.toMatchObject({ code: "sql_refused", at: 14 });
   });
 
+  it("gives a member its own words, and the log the worker's, when the worker cannot open the index", async () => {
+    const member = {
+      ...admin,
+      viewer: { everything: false, own: ["alice"], canRead: () => true },
+      role: "member",
+      as: "alice",
+      key: "alice",
+    };
+    const missing = join(dir, "gone", "index.sqlite");
+    const sql = "SELECT count(*) FROM sessions";
+    const logged: string[] = [];
+    const quiet = new SqlService({
+      search: {
+        status: async () => ({
+          backend: "sqlite",
+          location: missing,
+          ready: true,
+          sessions: 0,
+          events: 0,
+        }),
+      },
+      now: () => new Date(FIXTURE_NOW),
+      settings: { workers: 1 },
+      log: (line) => logged.push(line),
+    });
+    services.push(quiet);
+    const asAdmin = await quiet.query(admin, { sql }).catch((err: SqlFailed) => err);
+    expect(asAdmin).toMatchObject({ code: "internal", message: /^cannot open the index/ });
+    const asMember = await quiet.query(member, { sql }).catch((err: SqlFailed) => err);
+    expect(asMember).toMatchObject({
+      code: "internal",
+      message:
+        "the sql worker failed while answering: try again, or ask an admin to run seshi doctor",
+    });
+    // Only what was kept from the caller is logged.
+    expect(logged).toEqual([
+      expect.stringMatching(/^sql: internal answering alice: cannot open the index/),
+    ]);
+  });
+
   it("serves the schema: dialect, DDL, examples, limits", async () => {
     const schema = await service().schema(admin, { since: "7d" });
     expect(schema.dialect).toBe("sqlite");

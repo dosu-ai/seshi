@@ -33,6 +33,16 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** DuckDB names an error's type first (`Out of Memory Error: …`, `Conversion Error: …`), so
+ * the kind is read from the start of the message alone: a conversion error quotes the value it
+ * could not convert, and a value can say "out of memory" (the review in
+ * docs/seshi/session-tools.md, finding 1). */
+export function runtimeKind(message: string, interrupted: boolean): SqlErrorKind {
+  if (interrupted || /^INTERRUPT Error:/.test(message)) return "timeout";
+  if (/^Out of Memory Error:/.test(message)) return "memory";
+  return "runtime";
+}
+
 /** Lance storage options that are a credential: with none of them, the secret leaves the
  * credential to the machine (Application Default Credentials, an instance role, IRSA). */
 const CREDENTIAL_OPTIONS =
@@ -210,14 +220,14 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         reader = await prepared.streamAndReadUntil(want);
       } catch (err) {
         const message = messageOf(err);
-        if (interrupted || /interrupt/i.test(message)) {
+        const kind = runtimeKind(message, interrupted);
+        if (kind === "timeout") {
           throw new QueryFailed(
             "timeout",
             `the query ran past ${Math.round(limits.timeout_ms / 100) / 10} s: narrow it, or add LIMIT`,
           );
         }
-        if (/out of memory/i.test(message)) throw new QueryFailed("memory", message);
-        throw new QueryFailed("runtime", message);
+        throw new QueryFailed(kind, message);
       } finally {
         clearTimeout(timer);
       }
