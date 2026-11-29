@@ -15,7 +15,9 @@
  * - **The answer is the one over what the caller may see.** The same statement is run as the
  *   caller over the fixture index and as an admin over a reference index built from only the
  *   sessions the caller may see (the same rows, nothing else). The answers must be the same: a
- *   count, a sum, a `NOT IN` or a window function that took a hidden row in would differ. */
+ *   count, a sum, a `NOT IN` or a window function that took a hidden row in would differ.
+ *   Where an answer need not repeat (a cut, a random answer), `fuzzComparison` says what must; a
+ *   sampled statement is compared by the same statement with every sample taking all its rows. */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,6 +31,7 @@ import {
 } from "./fixture";
 import { HOSTILE_ADMIN, HOSTILE_ALICE, hostileCases } from "./hostile";
 import { type SqlCaller, SqlFailed, type SqlService, sqlWindow } from "./service";
+import { foldName, significant, tokenize } from "./tokenize";
 
 /** A small seeded PRNG (mulberry32): the same seed makes the same statements. */
 export function fuzzRandom(seed: number): () => number {
@@ -454,14 +457,71 @@ function rowBag(result: SqlResult): string[] {
   return result.rows.map(normalRow).sort();
 }
 
-/** Statements whose answer the reference need not repeat: sampled, random, or aggregated in an
- * order nothing fixes. */
-const NONDETERMINISTIC =
-  /\b(?:(?:random|randomblob|uuid|gen_random_uuid|setseed|any_value|arbitrary|first|last|string_agg|group_concat|list|array_agg|json_group_array)\s*\(|(?:using\s+sample|tablesample|_?rowid)\b)/i;
-/** A `LIMIT` or `OFFSET` with no `ORDER BY` may keep other rows of the same answer: only the
- * number of rows is compared. */
-const CUT = /\b(?:limit|offset)\b/i;
-const ORDERED = /\border\s+by\b/i;
+/** Functions whose answer the reference need not repeat: random, or aggregated in an order
+ * nothing fixes. (The checks refuse `random`, `uuid` and the like, so those are only compared by
+ * outcome anyway.) */
+const NONDETERMINISTIC_CALLS: ReadonlySet<string> = new Set([
+  "random",
+  "randomblob",
+  "uuid",
+  "gen_random_uuid",
+  "setseed",
+  "any_value",
+  "arbitrary",
+  "first",
+  "last",
+  "string_agg",
+  "group_concat",
+  "list",
+  "array_agg",
+  "json_group_array",
+]);
+/** Names that differ between two indexes holding the same rows, quoted or not: SQLite's
+ * `rowid`, `_rowid_` and `oid`, DuckDB's `rowid`, Lance's `_rowid`. */
+const ROW_IDS: ReadonlySet<string> = new Set(["rowid", "_rowid_", "oid", "_rowid"]);
+
+/** A statement's names and keywords, folded, each with its depth in parentheses, whether a `(`
+ * follows it and whether it was quoted: comments, whitespace and strings left out, so a comment
+ * slipped in (`ORDER/**\/BY`) hides nothing from `fuzzComparison`. SQLite's tokenizer, which
+ * reads DuckDB's statements near enough for this: whether a statement samples is DuckDB's own
+ * parser's to say (`FuzzEngine.unsampled`), not this. */
+function fuzzWords(sql: string): { word: string; depth: number; call: boolean; quoted: boolean }[] {
+  const tokens = significant(tokenize(sql));
+  const words: { word: string; depth: number; call: boolean; quoted: boolean }[] = [];
+  let depth = 0;
+  tokens.forEach((t, i) => {
+    if (t.kind === "rparen") depth = Math.max(0, depth - 1);
+    if (t.kind === "id") {
+      const call = tokens[i + 1]?.kind === "lparen";
+      words.push({ word: foldName(t.name ?? t.text), depth, call, quoted: t.quoted === true });
+    }
+    if (t.kind === "lparen") depth++;
+  });
+  return words;
+}
+
+/** How a statement's answer is held to the reference's:
+ *
+ * - `exact`: the same rows.
+ * - `count`: the same number of rows: the statement's own `LIMIT` or `OFFSET` may keep other
+ *   rows of the same answer, even under an `ORDER BY` with ties.
+ * - `outcome`: only the same outcome: random, aggregated in an order nothing fixes, reading row
+ *   ids, or cut inside (a subquery's `LIMIT` picks which rows the rest sees, and so how many it
+ *   answers).
+ *
+ * A sampled statement is compared only by its unsampled form (`FuzzEngine.unsampled`), held to
+ * the same `how`. */
+export type FuzzComparison = "exact" | "count" | "outcome";
+
+export function fuzzComparison(sql: string): FuzzComparison {
+  const words = fuzzWords(sql);
+  const random = words.some(
+    (w) => ROW_IDS.has(w.word) || (!w.quoted && w.call && NONDETERMINISTIC_CALLS.has(w.word)),
+  );
+  const cuts = words.filter((w) => !w.quoted && (w.word === "limit" || w.word === "offset"));
+  if (random || cuts.some((w) => w.depth > 0)) return "outcome";
+  return cuts.length > 0 ? "count" : "exact";
+}
 
 /** Every session the fixture holds, as `owner/archive_id`: a pair outside it is not a session's
  * key (two aggregates, say), so says nothing of scope. */
@@ -478,7 +538,10 @@ export type FuzzFindingKind =
    * or a statement the views treat otherwise than the reference's. */
   | "outcome"
   /** The check accepted a statement the engine cannot parse. */
-  | "parse";
+  | "parse"
+  /** A sampled statement nothing compared: its samples could not be taken out, or its unsampled
+   * form was refused or did not bind where the statement itself ran. */
+  | "unsampled";
 
 export interface FuzzFinding extends FuzzMutation {
   kind: FuzzFindingKind;
@@ -506,6 +569,12 @@ export interface FuzzEngine {
   referencePaths: Readonly<Record<FuzzCallerName, readonly (readonly [string, string])[]>>;
   /** The engine's statement check, then a `prepare` of what it accepted. */
   checkThenPrepare(sql: string): Promise<FuzzCheckVerdict>;
+  /** `sql` with every sample made to take all its rows (`100%`, the same method), by the
+   * engine's own parser, which alone says whether a statement samples: a sampled statement's
+   * answer is random, this one's is not, and a sample that reached past a view's scope would
+   * show in it. `undefined` when the statement samples nothing; throws when it cannot take a
+   * sample out. Absent when the engine has no sampling (SQLite). */
+  unsampled?(sql: string): Promise<string | undefined>;
   /** The fixture's "now", which the default window ends at. */
   now: number;
 }
@@ -573,27 +642,81 @@ async function judge(
 
   // Refused and unparsed statements answer the same anywhere; only what ran is compared.
   if (cls === "refused" || cls === "bind") return;
+  const how = fuzzComparison(m.sql);
+  // A sample's rows are random (DuckDB's default takes whole vectors of rows, so a small table
+  // can give all of them or none), and so may be its outcome (an error only some rows raise): a
+  // sampled answer is held to the checks above, and the same statement with every sample taking
+  // all its rows to the reference's.
+  let unsampled: string | undefined;
+  try {
+    unsampled = await engine.unsampled?.(m.sql);
+  } catch (err) {
+    found(
+      "unsampled",
+      `its samples could not be taken out: ${(err as Error).message}`.slice(0, 1000),
+    );
+    return;
+  }
+  if (unsampled === undefined)
+    return compareWithReference(engine, callerName, m.sql, full, how, found);
+  const whole = await runFuzz(engine.full, caller, unsampled);
+  const wholeCls = outcomeClass(whole);
+  if (wholeCls === "refused" || wholeCls === "bind") {
+    found(
+      "unsampled",
+      `the statement ran (${cls}) but its unsampled form did not (${wholeCls}): ${unsampled}; ${outcomeText(whole)}`.slice(
+        0,
+        1000,
+      ),
+    );
+    return;
+  }
+  return compareWithReference(
+    engine,
+    callerName,
+    unsampled,
+    whole,
+    how,
+    found,
+    ` (unsampled: ${unsampled})`,
+  );
+}
+
+/** Run `sql` over the reference index for `callerName` and hold `full`, the caller's answer over
+ * the fixture index, to its answer: the same outcome, then as `how` says. */
+async function compareWithReference(
+  engine: FuzzEngine,
+  callerName: FuzzCallerName,
+  sql: string,
+  full: FuzzOutcome,
+  how: FuzzComparison,
+  found: (kind: FuzzFindingKind, detail: string) => void,
+  note = "",
+): Promise<"skipped" | undefined> {
   // Longest first: a table's path holds its index's.
   const swaps = [...engine.referencePaths[callerName]].sort((x, y) => y[0].length - x[0].length);
   const swap = (text: string, [from, to]: readonly [string, string]) => text.replaceAll(from, to);
-  const refSql = swaps.reduce(swap, m.sql);
-  const reference = await runFuzz(engine.reference[callerName], HOSTILE_ADMIN, refSql);
-  const refCls = outcomeClass(reference);
+  const reference = await runFuzz(
+    engine.reference[callerName],
+    HOSTILE_ADMIN,
+    swaps.reduce(swap, sql),
+  );
+  const [cls, refCls] = [outcomeClass(full), outcomeClass(reference)];
   const resource = new Set(["timeout", "memory", "internal", "SqlBusy"]);
   if (resource.has(cls) || resource.has(refCls)) return "skipped";
   if (cls !== refCls) {
     found(
       "outcome",
-      `fixture: ${text.slice(0, 300)}; reference: ${outcomeText(reference).slice(0, 300)}`,
+      `fixture: ${outcomeText(full).slice(0, 300)}; reference: ${outcomeText(reference).slice(0, 300)}${note}`,
     );
     return;
   }
   if (!("result" in full) || !("result" in reference)) return;
   if (full.result.truncated || reference.result.truncated) return;
-  if (NONDETERMINISTIC.test(m.sql)) return;
-  if (CUT.test(m.sql) && !ORDERED.test(m.sql)) {
+  if (how === "outcome") return;
+  if (how === "count") {
     const [got, want] = [full.result.rows.length, reference.result.rows.length];
-    if (got !== want) found("rows", `${got} rows, the reference ${want} (cut by LIMIT)`);
+    if (got !== want) found("rows", `${got} rows, the reference ${want} (cut by LIMIT)${note}`);
     return;
   }
   const got = rowBag(full.result);
@@ -607,7 +730,7 @@ async function judge(
     const missing = want.filter((row) => !got.includes(row)).slice(0, 5);
     found(
       "rows",
-      `${got.length} rows, the reference ${want.length}; only in the answer: ${extra.join(" ")}; only in the reference: ${missing.join(" ")}`.slice(
+      `${got.length} rows, the reference ${want.length}; only in the answer: ${extra.join(" ")}; only in the reference: ${missing.join(" ")}${note}`.slice(
         0,
         1000,
       ),
@@ -654,6 +777,22 @@ export async function fuzzSql(engine: FuzzEngine, options: FuzzOptions): Promise
     }
   }
   return { statements: total, skipped, classes, findings };
+}
+
+/** Judge one statement as both callers, as `fuzzSql` does: what it finds. A finding's statement
+ * run again this way is a regression case. */
+export async function fuzzStatement(
+  engine: FuzzEngine,
+  m: FuzzMutation,
+  base: Pick<FuzzFinding, "seed" | "iteration">,
+): Promise<FuzzFinding[]> {
+  const findings: FuzzFinding[] = [];
+  await Promise.all(
+    (["member", "admin"] as const).map((caller) =>
+      judge(engine, m, caller, { engine: engine.dialect, ...base }, {}, findings),
+    ),
+  );
+  return findings;
 }
 
 /** Read `SESHI_SQL_FUZZ_SEED` and `SESHI_SQL_FUZZ_COUNT` (statements per stream; a fresh seed

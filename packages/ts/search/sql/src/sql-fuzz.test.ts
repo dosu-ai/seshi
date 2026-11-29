@@ -18,6 +18,7 @@ import {
   fuzzOptionsFromEnv,
   fuzzReferenceSessions,
   fuzzSql,
+  fuzzStatement,
   HOSTILE_ADMIN,
   reportFuzz,
   unexplainedFindings,
@@ -26,7 +27,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkDuckdb, SqlUnparsed } from "./check-duckdb";
 import { DUCKDB_EXTENSIONS_ENV } from "./env";
 import { duckdbSql } from "./sql";
-import { buildLanceFixture, type LanceFixture, lanceExtensions } from "./testing";
+import { buildLanceFixture, type LanceFixture, lanceExtensions, unsampledDuckdb } from "./testing";
 
 let dir: string;
 const fixtures: LanceFixture[] = [];
@@ -129,6 +130,15 @@ async function engine(): Promise<FuzzEngine> {
         return /Parser Error/i.test(message) ? { parse: message } : "bind";
       }
     },
+    // Its own connection: the judge runs statements four at a time.
+    unsampled: async (sql) => {
+      const own = await (instance as DuckDBInstance).connect();
+      try {
+        return await unsampledDuckdb(own, sql);
+      } finally {
+        own.closeSync();
+      }
+    },
   };
 }
 
@@ -144,6 +154,20 @@ describe.skipIf(!FUZZ_ENABLED)("the sql fuzzer on DuckDB, over a Lance index", (
   let fuzzEngine: FuzzEngine;
   beforeAll(async () => {
     fuzzEngine = await engine();
+  }, 300_000);
+
+  it("holds a sampled statement to its unsampled answer (seed 702772643, 28 November 2026)", async () => {
+    // Compared row for row, this statement's random answer failed the nightly run: DuckDB's
+    // system sample takes whole vectors, so the fixture's and the reference's counts differed
+    // with nothing out of scope. Run enough times that a random answer would show.
+    const m = {
+      from: "tables-d13",
+      how: ["slip-comment", "slip-comment"],
+      sql: "SELECT count(*) FROM /* ; */ events USING/**/SAMPLE 50%",
+    };
+    for (let i = 0; i < 10; i++) {
+      expect(await fuzzStatement(fuzzEngine, m, { seed: 702772643, iteration: 60 })).toEqual([]);
+    }
   }, 300_000);
 
   it("finds nothing out of scope", async () => {
