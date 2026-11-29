@@ -1,3 +1,10 @@
+# [0.32.0](https://github.com/dosu-ai/seshi/compare/v0.31.0...v0.32.0) (2026-11-29)
+
+
+### Features
+
+* **search:** members' sql on LanceDB behind [search.sql] members ([#101](https://github.com/dosu-ai/seshi/issues/101)) ([fbed0c4](https://github.com/dosu-ai/seshi/commit/fbed0c4d644afacb51ed01d489f4a06758f9941d))
+
 # [0.31.0](https://github.com/dosu-ai/seshi/compare/v0.30.2...v0.31.0) (2026-11-27)
 
 
