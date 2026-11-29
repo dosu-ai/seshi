@@ -202,7 +202,9 @@ named with a schema, and a CTE may read only the CTEs written before it, as Duck
 | Concurrency | 2 workers, 8 statements waiting, 2 running per caller; then `429 sql_busy` | `search.sql.workers` |
 
 **Who may.** `sql` needs the `sql` scope. Admins have it; a service token can be given it
-(`seshi tokens create service --service reports --scope search --scope sql`); members do not.
+(`seshi tokens create service --service reports --scope search --scope sql`); members signed in
+through the IdP have it on a LanceDB server with `[search.sql] members = true`
+([below](#members-sql-on-lancedb)), and never on SQLite or through the org key.
 On a serverless laptop `seshi sql` reads the laptop's own index as its user, with the
 visibility rule `seshi search` follows (your sessions and the org's; `--include-private` for
 owner-only ones too) and the window still applied; the answer says `as <you> (local index)`. Other places are as for `seshi search`
@@ -216,9 +218,8 @@ statement check alone: SQLite's own tokens (a port of its tokenizer), a parser's
 it opens must be one the views read, nothing written, every function on the list). That is
 enough for admins and service tokens, who can read every session anyway; it is not a wall to
 put between members and each other's owner-only sessions. A SQLite server refuses to start with
-`[search.sql] members = true`, naming the LanceDB backend, where members' `sql` will come with
-DuckDB and its own gates ([design](seshi/session-tools.md#who-may-use-it)). On LanceDB, too,
-members do not have `sql` yet.
+`[search.sql] members = true`, naming the LanceDB backend, where members' `sql` runs on DuckDB
+behind a read-only credential ([below](#members-sql-on-lancedb)).
 
 **How it runs.** Each statement runs in a worker process, `seshi sql-worker`, which every seshi
 binary has: the server keeps `search.sql.workers` of them (2; 1 on a laptop), started with the
@@ -295,7 +296,8 @@ service_account_key = { file = "/secrets/seshi-sql-ro.json" }   # gs://
 
 Only the workers' environment holds it, and only as the index's storage options: the server's
 own keys never reach them. Without `[search.sql.storage]` the workers read with the index's own
-credential, which can write, and the server warns at start-up; where that credential is the
+credential, which can write, and the server warns at start-up (and refuses `members = true`);
+where that credential is the
 machine's (Application Default Credentials, an instance role), the workers' secret is
 `PROVIDER credential_chain`, which leaves it to Lance's own object-store client.
 
@@ -303,7 +305,8 @@ machine's (Application Default Credentials, an instance role), the workers' secr
 worker of its own, which loads DuckDB and its `lance` extension and reads the index with the
 workers' credential, then tries to write a small file where the index lives with
 `[search.sql.storage]` alone. It fails when the extension does not load, the workers cannot
-read, or that credential can write; it warns when there is none. `seshi search --status`
+read, or that credential can write; it warns when there is none, or when it cannot tell, and
+fails both with `members = true`. `seshi search --status`
 says which engine answers `sql` and which credential its workers hold. Each api process starts
 its own workers with its first statement, so these commands, run beside it, have none: add
 `--server <url>` (an admin's login) to either, or run `seshi workers status --server <url>`,
@@ -315,15 +318,52 @@ member's view at the commit that carries it, whichever table the indexer wrote f
 cannot re-check live metadata as search does, so a change the indexer has not committed yet is
 not seen.
 
+#### Members' sql on LanceDB
+
+`[search.sql] members = true` gives members' sign-in sessions the `sql` scope, over their own
+sessions and the org's, as search shows them. It is off by default. Admins and service tokens
+are the same either way; the org key's members (who state their username) never get it. The
+server decides on each request, not the session token: turning it off takes `sql` from tokens
+already signed, and turning it on needs no new sign-in. `seshi mcp` then lists its `sql` tool to
+a member, saying `own + org`.
+
+```toml
+[search]
+backend = "lance"
+
+[search.sql]
+members = true
+
+[search.sql.storage]               # required with members: read and list on the index's prefix
+sas_token = { env = "SESHI_SQL_RO_SAS" }
+```
+
+It needs the read-only credential, because DuckDB's `lance` extension ignores DuckDB's own
+lock-down and the credential is all that stands behind the statement check:
+
+- the config is refused when `[search.sql.storage]` is not set, or when the index is a folder
+  (a local path or `file://`), which has no credential to narrow: the workers would read and
+  write it with the server's own file access. Keep members' `sql` to an index in a bucket;
+- an api instance of the `-sql` build tries a write where the index lives with that credential
+  alone, as `seshi doctor` does, and refuses to start unless it is refused (or when it cannot
+  tell), naming `search.sql.members`;
+- `seshi doctor --config` fails its SQL credential check rather than warning.
+
+A member's `runtime`, `memory` and `internal` errors carry seshi's words, not the engine's,
+which can quote a value; the server's log gets the engine's for `internal`. Two queries per
+caller run at once and there are two workers by default, so one member can keep both busy for
+up to the timeout: raise `search.sql.workers` when members use it. The views and the check were
+reviewed before members got `sql` ([design](seshi/session-tools.md#the-review-gate-3)).
+
 | `POST /v1/sql` answers | |
 |---|---|
 | `200` | `{now, scope: {as, role, since, until}, index: {backend, dialect, updated_at}, columns: [{name, type}], rows: [[…]], truncated, elapsed_ms}` |
 | `400 sql_refused` | The statement check refused it: `message` says what, `at` where |
 | `400 sql_error` | The engine could not compile it: an unknown column, a syntax it does not take |
 | `400 sql_timeout`, `sql_memory` | A limit stopped it |
-| `400 sql_runtime` | It failed while running (malformed JSON, an integer overflow). A member would get no message, which could quote a row |
+| `400 sql_runtime` | It failed while running (malformed JSON, an integer overflow). A member gets no message from the engine, which could quote a row; nor for `sql_memory` |
 | `400 bad_field` | The body: an unknown field, a window that is not one or longer than 400 days |
-| `403 forbidden` | No `sql` scope |
+| `403 forbidden` | No `sql` scope (a member, unless the server sets `[search.sql] members = true`) |
 | `429 sql_busy` | Two of the caller's statements are running, or eight are waiting |
 | `501 sql_unavailable` | A LanceDB index on a server without DuckDB (not the `seshi-server-sql` build or the `-sql` image, or its `lance` extension missing), or a SQLite index in memory |
 | `503 index_unavailable` | The index has not caught up with the change feed yet |

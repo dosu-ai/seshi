@@ -1,7 +1,9 @@
 # Session tools for agents: read_session, search and sql
 
 Status: decisions agreed, 25 November 2026; implementation plan below. Builds on the LanceDB
-search index ([lancedb-search.md](lancedb-search.md), shipped in seshi 0.29.0). The DuckDB and
+search index ([lancedb-search.md](lancedb-search.md), shipped in seshi 0.29.0). Phases 1–6
+shipped by seshi 0.31.0; phase 7 (members' `sql` on LanceDB, opt-in) met its gates on 29
+November 2026. The DuckDB and
 native SQLite lock-downs were checked in a spike:
 [session-tools-spike](session-tools-spike/README.md).
 
@@ -30,7 +32,8 @@ index with the columns `sql` needs, then `sql` on SQLite, `sql` on LanceDB with 
 the MCP tool. On SQLite, `sql` runs in SQLite itself and needs nothing new in the binary, so it
 reaches laptops too; it is for admins and is not for production use with members (T11). On
 LanceDB it runs in DuckDB, ships in a separate `-sql` server image because DuckDB's `lance`
-extension alone is 317 MB, and opens to members behind gates.
+extension alone is 317 MB, and opens to members behind gates, now met, with
+`[search.sql] members = true`.
 
 ## Decisions
 
@@ -518,7 +521,7 @@ On SQLite the views are `TEMP` views over `main.sessions`, `main.events` joined 
 
 Search re-checks every hit against live metadata; `sql` cannot. A session turned owner-only
 stays visible to members' `sql` until the indexer commits the change, usually within a feed
-poll. That lag is one reason members wait for the gates.
+poll. That lag is one reason members' `sql` is opt-in.
 
 **On a serverless laptop** there is no server and no principal. `seshi sql` and `seshi mcp`
 open the laptop's own index, which holds the sessions that laptop admits from the bucket with
@@ -545,7 +548,8 @@ So on LanceDB the walls are:
    whose policy allows `GetObject` and `ListBucket` on that prefix; on Azure a SAS token for the
    container scoped to the prefix, read and list. A statement that got past the first two checks
    could then read only index data and write nothing: not session traces, not other buckets.
-   Without it the worker falls back to the server's own credential and `seshi doctor` warns. On
+   Without it the worker falls back to the server's own credential and `seshi doctor` warns;
+   `members = true` is refused without it (gate 4, below). On
    GKE or Cloud Run the metadata server answers for the whole service, so the read-only
    identity must be a key file the worker's environment names.
 
@@ -566,7 +570,9 @@ with `[search.sql] members = true`, naming the LanceDB backend.
 
 **On LanceDB**, members' credentials (`member_session`) gain `sql` while the server's
 `[search.sql] members = true`. Their views carry their own sessions and the org's, as search
-does. `members` becomes the default only once all of these hold:
+does. The server grants it on each request (`Auth.authenticate`), not in the signed session
+token, so turning `members` off takes it from tokens already issued. The org key's members,
+who state their username, never get it. These gates had to hold before members could have it:
 
 1. the hostile-statement suite runs in CI;
 2. the views take visibility from both `events` and `sessions` (above), and a test turns a
@@ -575,7 +581,24 @@ does. `members` becomes the default only once all of these hold:
 4. `seshi doctor` passes the read-only credential check, or `members` is refused at start-up
    without one.
 
-The fourth was added after the spike found the `lance` extension unbound.
+The fourth was added after the spike found the `lance` extension unbound. All four hold as of
+phase 7 (29 November 2026):
+
+1. **Met in phase 3–4:** CI's `test` job runs the suite on both engines
+   (`packages/ts/search/src/sql/sql-hostile.test.ts`, `packages/ts/search/sql/src/sql-hostile.test.ts`),
+   and `test:sql-fuzz` runs nightly.
+2. **Met in phase 4:** `packages/ts/search/sql/src/conformance.test.ts` turns a session
+   owner-only, commit by commit.
+3. **Met in phase 7:** [the review](#the-review-gate-3) below, whose findings were fixed in the
+   same PR, which a human teammate reviews and approves before it merges.
+4. **Met in phase 7:** with `members = true`, the config is refused without
+   `[search.sql.storage]` or on a folder index, an api instance of the `-sql` build refuses to
+   start unless that credential is denied a write where the index lives
+   (`probeSqlCredential`, which `seshi doctor` shares), and the doctor's check fails rather than
+   warns. A folder index is refused outright: it has no credential to narrow, and the workers
+   would read and write it with the server's own file access.
+
+`members` stays off by default; turning it on by default is a separate decision.
 
 ### The review (gate 3)
 
@@ -965,7 +988,7 @@ now 2026-11-25T12:00:00Z · as alice (member: own + org) · window 2026-10-26 �
 | 4. sql on LanceDB | `@seshi/sql`: the DuckDB side of the worker, the `json_serialize_sql` check, `SQL_VIEWS` for DuckDB, the read-only credential (`[search.sql.storage]`); the suite and conformance test on the Lance fixture. | 1.5 weeks |
 | 5. Shipping | `main-server-sql.ts`, `build-binary.ts --sql`, `duckdb-extensions.json` and the release job's fetch and check, the `-sql` tarballs and image, `seshi doctor` checks (extension, read-only credential); measured image sizes; the `lance` views against GCS with the read-only credential, cold and warm times of the three examples at 1M and 10M records. | 1 week |
 | 6. The sql tool | `sql` in `seshi mcp` (server and laptop) with the generated, per-dialect description, the DDL test, test 2 for `sql`, test 3 nightly, docs (`docs/search.md`, `docs/config.md`, a new `docs/agents.md`). | 3–4 days |
-| 7. Members on LanceDB (later) | Turn `members` on by default once the [gates](#who-may-use-it) hold. | Separate decision |
+| 7. Members on LanceDB | The [review](#the-review-gate-3) and its fixes; `sql` for members' sessions while `[search.sql] members = true`; the start-up refusal and the doctor's failure without a read-only credential (gate 4). `members` stays off by default; making it the default is a separate decision. | Done, 29 November 2026 |
 | Later | A server MCP endpoint with OAuth; `PIVOT`; SQLite through `bun:ffi` for members. | Separate decisions |
 
 Phases 1 and 2 can run side by side; 3 needs 2's columns; 4 needs 3's worker and endpoint; 5
