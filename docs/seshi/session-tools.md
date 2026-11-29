@@ -689,12 +689,13 @@ built from only the sessions the caller sees, so a count, a sum, a `NOT IN` or a
 took a hidden row in would differ, and so would an error only a hidden row raises. A path to
 the fixture index's own files is swapped for the reference's, so a statement that reads one
 differs too; a run fails if more than 5% of its runs time out or run short of memory. Answers
-that need not repeat are compared by what must: a `LIMIT` or `OFFSET` by its number of rows
-(unless the statement's own `ORDER BY` sorts what it cuts), anything random or ordered by
-nothing (`string_agg`, `first`, row ids) by its outcome alone, and a sampled statement by its
-outcome, then again with every sample taking all its rows (`100%`, rewritten by DuckDB's own
-parser), row for row. It reads a statement's words past comments, so `USING/**/SAMPLE` is
-still a sample. A fresh seed
+that need not repeat are compared by what must: the statement's own `LIMIT` or `OFFSET` by its
+number of rows (an `ORDER BY` with ties keeps other rows elsewhere), a cut inside a subquery or
+anything random or ordered by nothing (`string_agg`, `first`, row ids) by its outcome alone, and
+a sampled statement only by the same statement with every sample taking all its rows (`100%`).
+DuckDB's own parser says whether a statement samples and writes that form, so no comment or
+spelling hides a sample; a sample it cannot take out, or an unsampled form that is refused or
+fails to bind where the statement ran, is a finding. A fresh seed
 each run (`SESHI_SQL_FUZZ_SEED` repeats one), `SESHI_SQL_FUZZ_COUNT` statements per half (5,000
 on SQLite, about 20 s; 1,000 on DuckDB, about 12 minutes), and every finding with its seed in the
 job's `sql-fuzz-report` artifact. What it found is written down in the corpus, each case with a

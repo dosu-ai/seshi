@@ -154,7 +154,8 @@ const SAMPLE =
  * statement back (`json_deserialize_sql`), so a comment or a spelling cannot hide one. The tree
  * is edited as text: a JSON round trip would write DuckDB's doubles (`-1.0`) as integers, which
  * it will not read back. `undefined` when the statement samples nothing or DuckDB cannot read
- * it. The fuzzer compares this form, whose answer is not random, with the reference's. */
+ * it; throws when a sample is written in a way it cannot read. The fuzzer compares this form,
+ * whose answer is not random, with the reference's. */
 export async function unsampledDuckdb(
   connection: DuckDBConnection,
   sql: string,
@@ -178,7 +179,8 @@ export async function unsampledDuckdb(
     made++;
     return `"sample":{"sample_size":{"type":{"id":"DOUBLE","type_info":null},"is_null":false,"value":100.0},"is_percentage":true,"method":"${method}","seed":-1,"repeatable":false`;
   });
-  // A sample written some other way (a newer DuckDB): fail loudly, not compare it at random.
+  // A sample written some other way (a newer DuckDB): say so, and the fuzzer records it as a
+  // finding, rather than compare the statement at random or not at all.
   if (made !== samples) throw new Error(`a sample unsampledDuckdb cannot read: ${serialized}`);
   const written = await read("SELECT json_deserialize_sql($1::JSON)", tree);
   return typeof written === "string" ? written : undefined;

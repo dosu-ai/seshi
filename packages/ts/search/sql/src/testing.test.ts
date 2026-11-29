@@ -29,6 +29,9 @@ describe("unsampledDuckdb", () => {
       "SELECT count(*) FROM events TABLESAMPLE reservoir(20 ROWS) REPEATABLE (7)",
       "SELECT count(*) FROM events e TABLESAMPLE bernoulli(1%)",
       "SELECT count(*) FROM (SELECT * FROM events USING SAMPLE 1%) x",
+      // SQLite's tokenizer reads `$$` as a variable and `--` as a comment hiding the rest; DuckDB
+      // reads a string, then the sample. Only DuckDB's parser decides.
+      "SELECT count(*), $$ -- $$ AS x FROM events USING SAMPLE 1%",
     ]) {
       const unsampled = await unsampledDuckdb(connection, sql);
       expect(unsampled, sql).toBeDefined();
