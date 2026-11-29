@@ -94,6 +94,64 @@ describe("search.sql", () => {
     expect(
       messages({ search: { backend: "lance", sql: { storage: { access_key_id: "a" } } } }),
     ).toEqual(["search.sql.storage: access_key_id and secret_access_key go together"]);
+    const gcpImpersonated = ok({
+      store: { url: "gs://acme/seshi" },
+      search: {
+        backend: "lance",
+        sql: {
+          members: true,
+          storage: { impersonate_service_account: "sql-ro@my-proj.iam.gserviceaccount.com" },
+        },
+      },
+    }).search.sql;
+    expect(gcpImpersonated.storage?.impersonate_service_account).toBe(
+      "sql-ro@my-proj.iam.gserviceaccount.com",
+    );
+    const awsRole = ok({
+      search: {
+        backend: "lance",
+        sql: {
+          members: true,
+          storage: {
+            role: {
+              arn: "arn:aws:iam::123456789012:role/seshi-sql",
+              external_id: "ext-1",
+              session_name: "adx-sql",
+            },
+          },
+        },
+      },
+    }).search.sql;
+    expect(awsRole.storage?.role?.arn).toBe("arn:aws:iam::123456789012:role/seshi-sql");
+    expect(awsRole.storage?.role?.external_id?.reveal()).toBe("ext-1");
+    expect(awsRole.storage?.role?.session_name).toBe("adx-sql");
+    expect(
+      messages({
+        search: {
+          backend: "lance",
+          sql: {
+            storage: {
+              impersonate_service_account: "sql-ro@my-proj.iam.gserviceaccount.com",
+              service_account_key: "{}",
+            },
+          },
+        },
+      }),
+    ).toEqual([expect.stringContaining("search.sql.storage: give one kind of credential")]);
+    expect(
+      messages({
+        search: {
+          backend: "lance",
+          sql: {
+            storage: {
+              role: { arn: "arn:aws:iam::123456789012:role/seshi-sql" },
+              access_key_id: "a",
+              secret_access_key: "b",
+            },
+          },
+        },
+      }),
+    ).toEqual([expect.stringContaining("search.sql.storage: give one kind of credential")]);
   });
 
   it("refuses limits it cannot keep", () => {

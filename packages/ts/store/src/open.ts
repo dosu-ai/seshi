@@ -36,7 +36,7 @@ function isS3Credentials(credentials: StoreCredentials): credentials is S3Creden
 }
 
 function isGcsKey(credentials: StoreCredentials): credentials is GcsKey {
-  return "serviceAccountKey" in credentials;
+  return "serviceAccountKey" in credentials || "token" in credentials;
 }
 
 export function openStore(

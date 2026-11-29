@@ -263,20 +263,27 @@ object store, which DuckDB's lock-down does not bind: a statement that named a p
 the extension's table functions, could read any Lance table the worker's credential reaches,
 and its maintenance functions write. The statement check refuses both; the credential is the
 wall behind it. Give the workers one that can only read the index's prefix, in
-`[search.sql.storage]` (the same fields as `[store] credentials`):
+`[search.sql.storage]`—either keyless delegation (`impersonate_service_account` on `gs://` or
+`role` on `s3://`, minted and cached by the parent server process and passed per query so the
+workers only ever receive short-lived read-only tokens), or static keys (the same fields as
+`[store] credentials`):
 
 ```toml
 [search.sql.storage]
-service_account_key = { file = "/secrets/seshi-sql-ro.json" }   # gs://
-# access_key_id = "…"                                            # s3://, r2://
+impersonate_service_account = "seshi-sql-ro@my-project.iam.gserviceaccount.com" # gs:// (keyless)
+# role = { arn = "arn:aws:iam::123456789012:role/seshi-sql-ro" }                # s3:// (keyless)
+# service_account_key = { file = "/secrets/seshi-sql-ro.json" }                 # gs:// (static)
+# access_key_id = "…"                                                           # s3://, r2://
 # secret_access_key = { env = "SESHI_SQL_RO_SECRET" }
-# sas_token = { env = "SESHI_SQL_RO_SAS" }                       # az://
+# sas_token = { env = "SESHI_SQL_RO_SAS" }                                      # az://
 ```
 
-- **Google Cloud Storage:** a service account with `roles/storage.objectViewer` on the bucket
-  under an IAM condition on the index's prefix, and a JSON key for it. Lance lists the prefix,
-  and a list request is checked against the bucket, not an object, so the condition needs both
-  halves:
+- **Google Cloud Storage:** a read-only service account with `roles/storage.objectViewer` on the
+  search bucket (or under an IAM condition on the index's prefix when sharing a bucket). Prefer
+  `impersonate_service_account = "<email>"`, granting the API's service account
+  `roles/iam.serviceAccountTokenCreator` on that read-only service account only—no JSON key file
+  is needed. When sharing a bucket, Lance lists the prefix, and a list request is checked against
+  the bucket, not an object, so the condition needs both halves:
 
   ```
   resource.name.startsWith("projects/_/buckets/<bucket>/objects/search/<deployment>/")
@@ -284,22 +291,21 @@ service_account_key = { file = "/secrets/seshi-sql-ro.json" }   # gs://
   ```
 
   (`gcloud storage buckets add-iam-policy-binding … --condition-from-file`: the expression's
-  commas break `--condition`). With it, checked on 26 November 2026, the `lance` extension read
-  the index, and was refused reading a Lance table elsewhere in the bucket, writing a table
-  inside or outside the prefix, compacting the index and cleaning up its old versions. On GKE
-  or Cloud Run the metadata server answers for the whole service, so the read-only identity has
-  to be a key the config names.
-- **S3 and R2:** an access key whose policy allows `s3:GetObject` on `<bucket>/search/<deployment>/*`
-  and `s3:ListBucket` on the bucket with a `s3:prefix` condition on the same prefix.
+  commas break `--condition`). Static `service_account_key` remains supported where impersonation
+  is not used.
+- **S3 and R2:** on AWS S3, prefer `role = { arn = "…" }` (with optional `external_id` and
+  `session_name`), trusting only the API's task or instance role and allowing `s3:GetObject` on
+  the index prefix and `s3:ListBucket` (with `s3:prefix` when sharing a bucket). Static
+  `access_key_id` + `secret_access_key` remain supported for S3 and R2.
 - **Azure:** a SAS token for the container with read and list only, ideally a user-delegation
   SAS scoped to the index's directory.
 
-Only the workers' environment holds it, and only as the index's storage options: the server's
-own keys never reach them. Without `[search.sql.storage]` the workers read with the index's own
-credential, which can write, and the server warns at start-up (and refuses `members = true`);
-where that credential is the
-machine's (Application Default Credentials, an instance role), the workers' secret is
-`PROVIDER credential_chain`, which leaves it to Lance's own object-store client.
+Only the workers receive this credential, and only as the index's storage options: the server's
+own keys and workload-identity environment never reach them. Without `[search.sql.storage]` the
+workers read with the index's own credential, which can write, and the server warns at start-up
+(and refuses `members = true`); where that credential is the machine's (Application Default
+Credentials, an instance role), the workers' secret is `PROVIDER credential_chain`, which leaves
+it to Lance's own object-store client.
 
 **Checking it.** `seshi doctor --config <seshi.toml>` runs `SELECT count(*) FROM sessions` in a
 worker of its own, which loads DuckDB and its `lance` extension and reads the index with the

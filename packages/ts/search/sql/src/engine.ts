@@ -55,16 +55,18 @@ export function prepareKind(message: string): SqlErrorKind {
 /** Lance storage options that are a credential: with none of them, the secret leaves the
  * credential to the machine (Application Default Credentials, an instance role, IRSA). */
 const CREDENTIAL_OPTIONS =
-  /^(aws_(access_key_id|secret_access_key|session_token)|azure_storage_(account_key|sas_token)|azure_federated_token_file|google_service_account_key)$/;
+  /^(aws_(access_key_id|secret_access_key|session_token)|azure_storage_(account_key|sas_token)|azure_federated_token_file|google_(service_account_key|storage_token|bearer_token)|bearer_token)$/;
 
-/** The storage options in the worker's environment, as a `TYPE lance` secret's `STORAGE_OPTIONS`
- * map, which the extension hands to Lance's object store as they are: `PROVIDER config` when
- * they hold a credential, else `credential_chain`, which DuckDB's lance docs ask for on an
- * object store whose credential comes from the machine. Nothing for a folder index (no
- * `SESHI_SQL_STORAGE`). */
-export function storageSecret(raw: string | undefined): string | undefined {
+/** The storage options (from `request.setup.storage_options` or `SESHI_SQL_STORAGE` in the
+ * worker's environment), as a `TYPE lance` secret's `STORAGE_OPTIONS` map, which the extension
+ * hands to Lance's object store as they are: `PROVIDER config` when they hold a credential, else
+ * `credential_chain`, which DuckDB's lance docs ask for on an object store whose credential comes
+ * from the machine. Nothing for a folder index (neither set). */
+export function storageSecret(
+  raw: string | Readonly<Record<string, string>> | undefined,
+): string | undefined {
   if (raw === undefined || raw === "") return undefined;
-  const options = JSON.parse(raw) as Record<string, unknown>;
+  const options = typeof raw === "string" ? (JSON.parse(raw) as Record<string, unknown>) : raw;
   const entries = Object.entries(options).filter(
     (e): e is [string, string] => typeof e[1] === "string",
   );
@@ -165,8 +167,6 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       }
       // Lance's times are UTC; TIMESTAMPTZ shows them so.
       await connection.run("SET TimeZone = 'UTC'");
-      const secret = storageSecret(this.env[SQL_STORAGE_ENV]);
-      if (secret !== undefined) await connection.run(secret);
       this.warmed = { instance, connection };
       this.failure = undefined;
     } catch (err) {
@@ -192,6 +192,8 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let interrupted = false;
     try {
+      const secret = storageSecret(request.setup.storage_options ?? this.env[SQL_STORAGE_ENV]);
+      if (secret !== undefined) await connection.run(secret);
       if (limits.memory_bytes !== undefined && limits.memory_bytes > 0) {
         await connection.run(`SET memory_limit = '${Math.floor(limits.memory_bytes)}B'`);
       }

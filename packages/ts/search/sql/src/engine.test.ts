@@ -34,6 +34,17 @@ describe("storageSecret", () => {
     expect(
       storageSecret(JSON.stringify({ google_service_account_key: "{}", aws_region: "x" })),
     ).toContain("PROVIDER config");
+    expect(storageSecret({ google_storage_token: "tok-123" })).toContain(
+      "PROVIDER config, STORAGE_OPTIONS map(['google_storage_token']::VARCHAR[], ['tok-123']::VARCHAR[])",
+    );
+    expect(
+      storageSecret({
+        aws_access_key_id: "ASIA",
+        aws_secret_access_key: "s",
+        aws_session_token: "t",
+        aws_region: "us-west-2",
+      }),
+    ).toContain("PROVIDER config");
     expect(storageSecret("{}")).toContain("PROVIDER credential_chain");
     expect(storageSecret(JSON.stringify({ aws_region: "us-east-1" }))).toContain(
       "PROVIDER credential_chain, STORAGE_OPTIONS map(['aws_region']::VARCHAR[], ['us-east-1']::VARCHAR[])",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { AwsCredentialsError } from "./aws-credentials";
 import { S3HttpError } from "./s3-fetch";
-import { assumeRole } from "./sts";
+import { assumedRoleCredentials, assumeRole } from "./sts";
 
 const credentials = { accessKeyId: "AKID", secretAccessKey: "secret" };
 
@@ -84,5 +85,69 @@ describe("assumeRole", () => {
     await expect(
       assumeRole({ roleArn: "r", sessionName: "s", credentials, fetch: empty.fetch }),
     ).rejects.toThrow(/without credentials/);
+  });
+});
+
+describe("assumedRoleCredentials", () => {
+  it("assumes the role with ECS container credentials, caches, and renews five minutes before expiry", async () => {
+    let time = Date.parse("2026-11-29T12:00:00Z");
+    const now = () => new Date(time);
+    let calls = 0;
+    const seen: string[] = [];
+    const fetch = async (input: string) => {
+      seen.push(input);
+      if (input.startsWith("http://169.254.170.2/")) {
+        return new Response(
+          JSON.stringify({
+            AccessKeyId: "ASIATASK",
+            SecretAccessKey: "task-secret",
+            Token: "task-tok",
+            Expiration: new Date(time + 3600_000).toISOString(),
+          }),
+        );
+      }
+      calls++;
+      const exp = new Date(time + 3600_000).toISOString();
+      return new Response(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+        <AssumeRoleResult><Credentials>
+          <AccessKeyId>ASIASQL${calls}</AccessKeyId>
+          <SecretAccessKey>sql-secret-${calls}</SecretAccessKey>
+          <SessionToken>sql-tok-${calls}</SessionToken>
+          <Expiration>${exp}</Expiration>
+        </Credentials></AssumeRoleResult></AssumeRoleResponse>`);
+    };
+    const source = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      region: "us-west-2",
+      env: { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/abc" },
+      fetch,
+      now,
+    });
+    expect(await source()).toEqual({
+      accessKeyId: "ASIASQL1",
+      secretAccessKey: "sql-secret-1",
+      sessionToken: "sql-tok-1",
+    });
+    expect(await source()).toEqual({
+      accessKeyId: "ASIASQL1",
+      secretAccessKey: "sql-secret-1",
+      sessionToken: "sql-tok-1",
+    });
+    expect(calls).toBe(1);
+    expect(seen).toEqual([
+      "http://169.254.170.2/v2/credentials/abc",
+      "https://sts.us-west-2.amazonaws.com/",
+    ]);
+    time += 56 * 60 * 1000;
+    expect((await source()).accessKeyId).toBe("ASIASQL2");
+    expect(calls).toBe(2);
+  });
+
+  it("throws AwsCredentialsError when no base AWS credentials exist", async () => {
+    const source = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      env: { AWS_EC2_METADATA_DISABLED: "true" },
+    });
+    await expect(source()).rejects.toThrow(AwsCredentialsError);
   });
 });

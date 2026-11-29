@@ -205,6 +205,9 @@ export interface SqlServiceOptions {
    * read-only storage credential (`[search.sql.storage]`) and where DuckDB's extensions are.
    * Never the server's own settings or tokens. */
   workerEnv?: Readonly<Record<string, string>>;
+  /** Short-lived storage options minted by the parent before each DuckDB query (delegated
+   * `[search.sql.storage]` such as GCP service account impersonation or AWS STS `AssumeRole`). */
+  storageOptions?: () => Promise<Record<string, string>>;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -334,6 +337,21 @@ export class SqlService {
       max_bytes: SQL_MAX_BYTES,
       memory_bytes: this.settings.memory,
     };
+    let storage_options: Record<string, string> | undefined;
+    if (target.engine === "duckdb" && this.options.storageOptions !== undefined) {
+      try {
+        storage_options = await this.options.storageOptions();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const shown = caller.viewer.everything
+          ? message
+          : (SCOPED_MESSAGES.internal ?? "the sql worker failed while answering");
+        if (shown !== message) {
+          this.options.log?.(`sql: credential error answering ${caller.as}: ${message}`);
+        }
+        throw new SqlFailed("internal", shown);
+      }
+    }
     const request: SqlJob =
       target.engine === "sqlite"
         ? {
@@ -347,6 +365,7 @@ export class SqlService {
             setup: {
               tables: target.tables,
               views: sqlViews("duckdb", caller.viewer, window, target.tables),
+              ...(storage_options !== undefined ? { storage_options } : {}),
             },
             sql: asked.sql,
             limits: { ...limits, threads: this.settings.threads },

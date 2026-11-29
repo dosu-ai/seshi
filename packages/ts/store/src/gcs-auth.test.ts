@@ -3,9 +3,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   applicationDefaultToken,
+  CLOUD_PLATFORM_SCOPE,
   credentialsFileToken,
+  GCS_READONLY_SCOPE,
   GCS_SCOPE,
   GcsAuthError,
+  impersonatedServiceAccountToken,
   metadataServerToken,
   parseCredentialsFile,
   serviceAccountAssertion,
@@ -225,5 +228,69 @@ describe("Application Default Credentials", () => {
     expect(() =>
       applicationDefaultToken({ GOOGLE_APPLICATION_CREDENTIALS: "/keys/none.json" }, { read }),
     ).toThrow("cannot read Google credentials /keys/none.json");
+  });
+});
+
+describe("impersonatedServiceAccountToken", () => {
+  it("mints a read-only token via IAM Credentials API using a cloud-platform caller token and renews before expiry", async () => {
+    let time = Date.parse("2026-11-29T12:00:00Z");
+    const now = () => new Date(time);
+    let minted = 0;
+    const seen: { url: string; headers: Record<string, string>; body?: string }[] = [];
+    const fetch = async (input: string, init?: RequestInit) => {
+      seen.push({
+        url: input,
+        headers: (init?.headers as Record<string, string>) ?? {},
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      if (input.includes("/computeMetadata/v1/")) {
+        return new Response(JSON.stringify({ access_token: "caller-tok", expires_in: 3600 }));
+      }
+      minted++;
+      const expireTime = new Date(time + 3600_000).toISOString();
+      return new Response(JSON.stringify({ accessToken: `imp-${minted}`, expireTime }));
+    };
+    const token = impersonatedServiceAccountToken(
+      "adx-seshi-sql@p.iam.gserviceaccount.com",
+      {
+        HOME: "/nobody",
+      },
+      { fetch, now },
+    );
+    expect(await token()).toBe("imp-1");
+    expect(await token()).toBe("imp-1");
+    expect(minted).toBe(1);
+    expect(seen[0]?.url).toContain(encodeURIComponent(CLOUD_PLATFORM_SCOPE));
+    expect(seen[1]?.url).toBe(
+      "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/adx-seshi-sql%40p.iam.gserviceaccount.com:generateAccessToken",
+    );
+    expect(seen[1]?.headers.authorization).toBe("Bearer caller-tok");
+    expect(JSON.parse(seen[1]?.body ?? "{}")).toEqual({
+      scope: [GCS_READONLY_SCOPE],
+      lifetime: "3600s",
+    });
+    // Advance within the 5-minute renewal window: mints a fresh impersonated token.
+    time += 56 * 60 * 1000;
+    expect(await token()).toBe("imp-2");
+    expect(minted).toBe(2);
+  });
+
+  it("throws GcsAuthError when IAM Credentials API refuses impersonation", async () => {
+    const token = impersonatedServiceAccountToken(
+      "adx-seshi-sql@p.iam.gserviceaccount.com",
+      {},
+      {
+        sourceToken: async () => "caller-tok",
+        fetch: async () =>
+          new Response(
+            JSON.stringify({
+              error: { status: "PERMISSION_DENIED", message: "missing tokenCreator" },
+            }),
+            { status: 403 },
+          ),
+      },
+    );
+    await expect(token()).rejects.toThrow(GcsAuthError);
+    await expect(token()).rejects.toThrow(/403 PERMISSION_DENIED: missing tokenCreator/);
   });
 });

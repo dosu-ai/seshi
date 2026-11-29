@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { DEFAULT_SEARCH_MAX_CHARS, MAX_SEARCH_CHARS } from "@seshi/model";
 import * as z from "zod";
+import { secret } from "../secret";
 import { bytes, duration } from "../units";
 import { storeUrl } from "./common";
 import { bucketCredentials, credentialsMismatch } from "./store";
@@ -118,6 +119,95 @@ export const lanceSection = z
 
 export type LanceSection = z.output<typeof lanceSection>;
 
+export const sqlStorageRole = z
+  .strictObject({
+    arn: z.string().min(1).describe("The read-only AWS IAM role to assume."),
+    external_id: secret().optional().describe("The external id the role requires."),
+    session_name: z
+      .string()
+      .min(2)
+      .max(64)
+      .regex(/^[\w+=,.@-]+$/, "letters, digits and +=,.@-")
+      .optional()
+      .describe('The STS role session name ("seshi-sql" when unset).'),
+  })
+  .describe(
+    "An AWS IAM role to assume via STS for short-lived read-only credentials (s3:// only).",
+  );
+
+export type SqlStorageRole = z.output<typeof sqlStorageRole>;
+
+export const sqlStorageCredentials = z
+  .strictObject({
+    access_key_id: secret().optional().describe("The access key id (s3://, r2://)."),
+    secret_access_key: secret().optional().describe("The secret access key (s3://, r2://)."),
+    session_token: secret()
+      .optional()
+      .describe("A session token, for temporary credentials (s3://, r2://)."),
+    account_key: secret().optional().describe("The storage account's shared key (az://)."),
+    sas_token: secret()
+      .optional()
+      .describe("A shared access signature for the container (az://), with or without its ?."),
+    service_account_key: secret()
+      .optional()
+      .describe(
+        'A Google service account key (gs://): the JSON key file\'s contents, usually { file = "/path/key.json" }.',
+      ),
+    impersonate_service_account: z
+      .string()
+      .min(1)
+      .regex(/^[^@\s]+@[^@\s]+$/, "a Google service account email")
+      .optional()
+      .describe(
+        "A Google service account email to impersonate via IAM Credentials API for short-lived read-only tokens (gs://), instead of a static service account key.",
+      ),
+    role: sqlStorageRole.optional(),
+  })
+  .superRefine((keys, ctx) => {
+    const s3 = keys.access_key_id !== undefined || keys.secret_access_key !== undefined;
+    const kinds = [
+      s3,
+      keys.account_key !== undefined,
+      keys.sas_token !== undefined,
+      keys.service_account_key !== undefined,
+      keys.impersonate_service_account !== undefined,
+      keys.role !== undefined,
+    ];
+    if (kinds.filter(Boolean).length !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "give one kind of credential: access_key_id and secret_access_key or role (s3://), access_key_id and secret_access_key (r2://), account_key or sas_token (az://), service_account_key or impersonate_service_account (gs://)",
+      });
+    } else if (s3 && (keys.access_key_id === undefined || keys.secret_access_key === undefined)) {
+      ctx.addIssue({ code: "custom", message: "access_key_id and secret_access_key go together" });
+    } else if (!s3 && keys.session_token !== undefined) {
+      ctx.addIssue({ code: "custom", message: "session_token goes with access_key_id" });
+    }
+  })
+  .describe(
+    "A read-only credential for the LanceDB index that only the sql workers hold: static keys (as [store] credentials), impersonate_service_account (gs://, keyless via IAM Credentials API), or role (s3://, keyless via AWS STS).",
+  );
+
+export type SqlStorageCredentials = z.output<typeof sqlStorageCredentials>;
+
+/** A problem with `[search.sql.storage]` given for a bucket of another kind. */
+export function sqlStorageMismatch(
+  url: string,
+  storage: SqlStorageCredentials | undefined,
+): string | undefined {
+  if (storage === undefined) return undefined;
+  if (storage.impersonate_service_account !== undefined) {
+    if (url.startsWith("gs://")) return undefined;
+    return "impersonate_service_account applies to a gs:// bucket (Google IAM Credentials API)";
+  }
+  if (storage.role !== undefined) {
+    if (url.startsWith("s3://")) return undefined;
+    return "role applies to an s3:// bucket (AWS STS)";
+  }
+  return credentialsMismatch(url, storage);
+}
+
 export const sqlSection = z
   .strictObject({
     workers: z
@@ -167,10 +257,10 @@ export const sqlSection = z
       .describe(
         "The folder holding DuckDB's extensions (<folder>/<duckdb version>/<platform>/lance.duckdb_extension), an absolute path, for sql on a LanceDB index. Default: duckdb/ beside the seshi binary, where the seshi-server-sql archive and image put it.",
       ),
-    storage: bucketCredentials
+    storage: sqlStorageCredentials
       .optional()
       .describe(
-        "A read-only credential for the LanceDB index, which only the sql workers hold (the same fields as [store] credentials): a Google service account key with storage.objectViewer on the index's prefix (gs://), an access key allowed GetObject and ListBucket on it (s3://, r2://), or a SAS token with read and list on it (az://). DuckDB's lance extension does not honour DuckDB's own lock-down, so this is what keeps a statement from reading or writing anything else. Without it the workers use the index's own credential.",
+        "A read-only credential for the LanceDB index, which only the sql workers hold: impersonate_service_account (gs://, keyless via IAM Credentials API) or role (s3://, keyless via AWS STS), or static keys (the same fields as [store] credentials: service_account_key on gs://, access_key_id and secret_access_key on s3:// or r2://, sas_token or account_key on az://). DuckDB's lance extension does not honour DuckDB's own lock-down, so this is what keeps a statement from reading or writing anything else. Without it the workers use the index's own credential.",
       ),
     members: z
       .boolean()

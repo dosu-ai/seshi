@@ -43,7 +43,8 @@ export interface SqlTables {
 }
 
 /** A statement over a LanceDB index, run by DuckDB through its `lance` extension. The worker
- * reads the bucket with the credential in its own environment, never one a request carries. */
+ * reads the bucket with the credential in its own environment or short-lived `storage_options`
+ * minted by the parent process (never from a caller's request). */
 export interface DuckdbRequest {
   id: string;
   engine: "duckdb";
@@ -51,6 +52,9 @@ export interface DuckdbRequest {
     tables: SqlTables;
     /** `CREATE VIEW` statements over `tables`, the caller's scope written in. */
     views: string[];
+    /** Short-lived Lance `storage_options` minted by the parent for delegated read-only access
+     * (`impersonate_service_account` or `role`), replacing static `SESHI_SQL_STORAGE` when set. */
+    storage_options?: Record<string, string>;
   };
   sql: string;
   limits: SqlLimits;

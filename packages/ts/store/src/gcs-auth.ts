@@ -9,8 +9,15 @@ import { StoreError } from "./store";
 /** Read and write objects: what the store and a source both ask for. A source only reads, but
  * on GKE and with a service account key the bucket's IAM decides, not the scope. */
 export const GCS_SCOPE = "https://www.googleapis.com/auth/devstorage.read_write";
+/** Read-only object access: what delegated sql workers ask for when impersonating a service
+ * account. */
+export const GCS_READONLY_SCOPE = "https://www.googleapis.com/auth/devstorage.read_only";
+/** Needed by the caller token that talks to Google's IAM Credentials API to impersonate another
+ * service account. */
+export const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 
 const DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token";
+const DEFAULT_IAM_CREDENTIALS_ENDPOINT = "https://iamcredentials.googleapis.com";
 /** How long the metadata server has to answer: off Google Cloud its name may resolve to a host
  * that never does, and every request would wait for the connection to time out. */
 const METADATA_TIMEOUT_MS = 10_000;
@@ -129,6 +136,8 @@ export interface TokenOptions {
   now?: () => Date;
   /** How long the metadata server has to answer; 10 s by default. */
   metadataTimeoutMs?: number;
+  /** OAuth scope requested for the token; `GCS_SCOPE` by default. */
+  scope?: string;
 }
 
 /** Access tokens from a credentials file: a service account key signs a JWT for one; user
@@ -139,6 +148,7 @@ export function credentialsFileToken(
 ): () => Promise<string> {
   const fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
   const now = options.now ?? (() => new Date());
+  const scope = options.scope ?? GCS_SCOPE;
   const form = (fields: Record<string, string>) => ({
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -153,7 +163,7 @@ export function credentialsFileToken(
             uri,
             form({
               grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-              assertion: serviceAccountAssertion(file, now()),
+              assertion: serviceAccountAssertion(file, now(), scope),
             }),
           ),
           `token for service account ${file.client_email}`,
@@ -192,7 +202,8 @@ export function metadataServerToken(
   const now = options.now ?? (() => new Date());
   const host = env.GCE_METADATA_HOST ?? env.GCE_METADATA_IP ?? "metadata.google.internal";
   const timeout = options.metadataTimeoutMs ?? METADATA_TIMEOUT_MS;
-  const url = `http://${host}/computeMetadata/v1/instance/service-accounts/default/token?scopes=${encodeURIComponent(GCS_SCOPE)}`;
+  const scope = options.scope ?? GCS_SCOPE;
+  const url = `http://${host}/computeMetadata/v1/instance/service-accounts/default/token?scopes=${encodeURIComponent(scope)}`;
   return renewing(async () => {
     let response: Response;
     try {
@@ -243,4 +254,85 @@ export function applicationDefaultToken(
     return credentialsFileToken(parseCredentialsFile(text, path), options);
   }
   return metadataServerToken(env, options);
+}
+
+export interface ImpersonateOptions extends TokenOptions {
+  /** OAuth scopes requested for the impersonated token; `[GCS_READONLY_SCOPE]` by default. */
+  scopes?: readonly string[];
+  /** Lifetime of the impersonated token in seconds; 3600 by default. */
+  lifetimeSeconds?: number;
+  /** IAM Credentials API base URL; `https://iamcredentials.googleapis.com` by default. */
+  iamEndpoint?: string;
+  /** Caller token source; defaults to `applicationDefaultToken(env, { scope: CLOUD_PLATFORM_SCOPE })`. */
+  sourceToken?: () => Promise<string>;
+  read?: (path: string) => string;
+  exists?: (path: string) => boolean;
+}
+
+/** Short-lived access tokens for `targetServiceAccount` minted via Google's IAM Credentials API
+ * (`:generateAccessToken`) using the caller's Application Default Credentials (or `sourceToken`),
+ * cached and renewed five minutes before expiry. */
+export function impersonatedServiceAccountToken(
+  targetServiceAccount: string,
+  env: Readonly<Record<string, string | undefined>>,
+  options: ImpersonateOptions = {},
+): () => Promise<string> {
+  const fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+  const now = options.now ?? (() => new Date());
+  const scopes = options.scopes ?? [GCS_READONLY_SCOPE];
+  const lifetimeSeconds = options.lifetimeSeconds ?? 3600;
+  const root = (options.iamEndpoint ?? DEFAULT_IAM_CREDENTIALS_ENDPOINT).replace(/\/+$/, "");
+  const url = `${root}/v1/projects/-/serviceAccounts/${encodeURIComponent(targetServiceAccount)}:generateAccessToken`;
+  const source =
+    options.sourceToken ??
+    applicationDefaultToken(env, {
+      fetch: fetchImpl,
+      now,
+      ...(options.metadataTimeoutMs !== undefined
+        ? { metadataTimeoutMs: options.metadataTimeoutMs }
+        : {}),
+      ...(options.read ? { read: options.read } : {}),
+      ...(options.exists ? { exists: options.exists } : {}),
+      scope: CLOUD_PLATFORM_SCOPE,
+    });
+  const what = `impersonated token for service account ${targetServiceAccount}`;
+  return renewing(async () => {
+    const caller = await source();
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${caller}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        scope: [...scopes],
+        lifetime: `${lifetimeSeconds}s`,
+      }),
+    });
+    const text = await response.text().catch(() => "");
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = JSON.parse(text) as { error?: { message?: unknown; status?: unknown } };
+        detail = [body.error?.status, body.error?.message]
+          .filter((v) => typeof v === "string")
+          .join(": ");
+      } catch {}
+      throw new GcsAuthError(
+        response.status,
+        `${what}: ${response.status}${detail ? ` ${detail}` : ""}`,
+      );
+    }
+    let body: { accessToken?: unknown; expireTime?: unknown } = {};
+    try {
+      body = JSON.parse(text) as typeof body;
+    } catch {}
+    if (typeof body.accessToken !== "string" || body.accessToken === "") {
+      throw new GcsAuthError(response.status, `${what}: no accessToken in the answer`);
+    }
+    const at = now().getTime();
+    const expires = typeof body.expireTime === "string" ? Date.parse(body.expireTime) : Number.NaN;
+    const lifetime = Number.isFinite(expires) ? expires - at : lifetimeSeconds * 1000;
+    return { value: body.accessToken, renewAt: renewAt(at, lifetime) };
+  }, now);
 }

@@ -219,8 +219,13 @@ export {
   SEARCH_BACKENDS,
   type SearchSection,
   type SqlSection,
+  type SqlStorageCredentials,
+  type SqlStorageRole,
   searchSection,
   sqlSection,
+  sqlStorageCredentials,
+  sqlStorageMismatch,
+  sqlStorageRole,
 } from "./search";
 export {
   MIN_SEALING_KEY_LENGTH,
