@@ -224,14 +224,13 @@ class SqlNotListed extends Error {}
 /** Why `sql` is not listed, when that will not change while the command runs: the credential
  * lacks the scope, the server has no `sql`, or the index is off. Anything else (the server
  * down, the index still building) is asked again at the next `tools/list`. */
+const NO_SQL_SCOPE =
+  "this credential has no sql scope (admins have it, service tokens created with --scope sql, and members signed in to a LanceDB server with [search.sql] members = true)";
+
 function sqlRefusal(err: unknown): string | undefined {
-  if (err instanceof Forbidden) {
-    return "this credential has no sql scope (admins have it, and service tokens created with --scope sql)";
-  }
+  if (err instanceof Forbidden) return NO_SQL_SCOPE;
   if (err instanceof ServerError) {
-    if (err.status === 403) {
-      return "this credential has no sql scope (admins have it, and service tokens created with --scope sql)";
-    }
+    if (err.status === 403) return NO_SQL_SCOPE;
     if (err.status === 404 && err.code === "not_found") {
       return "this server runs a seshi older than sql";
     }

@@ -34,7 +34,21 @@ describe("authSettings", () => {
       aliases: { alice: "alice@acme.com" },
       sessionKeys: { k1: "k".repeat(32) },
       signingKeyId: "k1",
+      memberSql: false,
     });
+  });
+
+  it("gives members sql from [search.sql] members on a LanceDB index", () => {
+    const lance = {
+      SESHI_STORE__URL: "s3://seshi/prod",
+      SESHI_SEARCH__BACKEND: "lance",
+      SESHI_SEARCH__SQL__STORAGE__ACCESS_KEY_ID: "reader",
+      SESHI_SEARCH__SQL__STORAGE__SECRET_ACCESS_KEY: "reader-secret",
+    };
+    expect(authSettings(config(lance)).memberSql).toBe(false);
+    expect(authSettings(config({ ...lance, SESHI_SEARCH__SQL__MEMBERS: "true" })).memberSql).toBe(
+      true,
+    );
   });
 
   it("names the setting that cannot work", () => {

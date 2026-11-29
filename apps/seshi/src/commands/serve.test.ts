@@ -329,6 +329,7 @@ describe("serveSettings", () => {
         aliases: {},
         sessionKeys: { k1: "s".repeat(32) },
         signingKeyId: "k1",
+        memberSql: false,
       },
       owners: ["alice", "bob"],
       url: "file:///tmp/x",
