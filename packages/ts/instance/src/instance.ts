@@ -314,6 +314,15 @@ export class Instance {
         if (err instanceof AuthSettingsError) throw new InstanceError(err.message);
         throw err;
       }
+      // A build without DuckDB answers sql 501: its members are not told they have it.
+      if (settings.memberSql && sqlBackend() === undefined) {
+        settings = { ...settings, memberSql: false };
+        if (this.roles.includes("api")) {
+          this.log.warn(
+            "sql: [search.sql] members = true has no effect: this build has no DuckDB (use the -sql build, docs/search.md)",
+          );
+        }
+      }
       this.auth = new Auth(settings, {
         store: this.store,
         deployment: this.deployment,

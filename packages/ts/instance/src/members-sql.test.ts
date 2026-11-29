@@ -64,7 +64,30 @@ const readOnly = (): Store =>
     put: async (key: string) => {
       throw new AccessDenied("write", key);
     },
+    list: async () => ({ keys: [], truncated: false }),
   }) as unknown as Store;
+/** Refused every write and every list too: a wrong or expired key. */
+const badKey = (): Store =>
+  ({
+    put: async (key: string) => {
+      throw new AccessDenied("write", key);
+    },
+    list: async () => {
+      throw new AccessDenied("list", "");
+    },
+  }) as unknown as Store;
+/** Refused a write at the index's root but let write inside a table (`*.lance/*`). */
+const tablesWritable = (): Store => {
+  const store = writable();
+  return {
+    put: async (key: string, body: Uint8Array) => {
+      if (!key.includes(".lance/")) throw new AccessDenied("write", key);
+      await store.put(key, body);
+    },
+    delete: (key: string) => store.delete(key),
+    list: (prefix: string) => store.list(prefix),
+  } as unknown as Store;
+};
 const writable = (): Store => new FsStore(`file://${join(dir, "index")}`);
 const unreachable = (): Store =>
   ({
@@ -88,6 +111,19 @@ describe("seshi serve with [search.sql] members = true (gate 4)", () => {
       "search.sql.members: [search.sql.storage] can write where the LanceDB index lives; members' sql needs one that can only read and list it",
     );
     expect((await store.list("")).keys).toEqual([]);
+  });
+
+  it("refuses to start when the credential can write inside a table though not at the root", async () => {
+    await expect(
+      buildInstance(config(true), { formats, env: {}, sqlProbe: tablesWritable() }),
+    ).rejects.toThrow(/can write where the LanceDB index lives/);
+    expect((await writable().list("")).keys).toEqual([]);
+  });
+
+  it("refuses to start when the credential is refused writes and lists alike (a wrong key)", async () => {
+    await expect(
+      buildInstance(config(true), { formats, env: {}, sqlProbe: badKey() }),
+    ).rejects.toThrow(/could not tell .*could not list the index either/);
   });
 
   it("refuses to start when it cannot tell", async () => {

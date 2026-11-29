@@ -43,6 +43,15 @@ export function runtimeKind(message: string, interrupted: boolean): SqlErrorKind
   return "runtime";
 }
 
+/** A `prepare` error's kind. Preparing binds the views again, which opens the Lance tables, so
+ * an IO error there names the index's location: only the statement's own errors (parsing,
+ * binding, a missing name) are `bind`, whose words a member gets (the review in
+ * docs/seshi/session-tools.md, finding 2). */
+export function prepareKind(message: string): SqlErrorKind {
+  if (/^(?:Parser|Binder|Catalog) Error:/.test(message)) return "bind";
+  return runtimeKind(message, false);
+}
+
 /** Lance storage options that are a credential: with none of them, the secret leaves the
  * credential to the machine (Application Default Credentials, an instance role, IRSA). */
 const CREDENTIAL_OPTIONS =
@@ -208,7 +217,8 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       try {
         prepared = await connection.prepare(request.sql);
       } catch (err) {
-        throw new QueryFailed("bind", messageOf(err));
+        const message = messageOf(err);
+        throw new QueryFailed(prepareKind(message), message);
       }
       timer = setTimeout(() => {
         interrupted = true;

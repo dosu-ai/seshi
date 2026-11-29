@@ -1,6 +1,6 @@
 import { DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
 import { describe, expect, it } from "vitest";
-import { jsonValue, storageSecret } from "./engine";
+import { jsonValue, prepareKind, storageSecret } from "./engine";
 
 describe("jsonValue", () => {
   it("gives integers as numbers at any depth: lists, arrays, structs, maps, unions", async () => {
@@ -38,5 +38,18 @@ describe("storageSecret", () => {
     expect(storageSecret(JSON.stringify({ aws_region: "us-east-1" }))).toContain(
       "PROVIDER credential_chain, STORAGE_OPTIONS map(['aws_region']::VARCHAR[], ['us-east-1']::VARCHAR[])",
     );
+  });
+});
+
+describe("prepareKind", () => {
+  it("keeps the statement's own errors as bind, and nothing that opened the index", () => {
+    expect(prepareKind('Binder Error: Referenced column "x" not found')).toBe("bind");
+    expect(prepareKind('Parser Error: syntax error at or near "FROM"')).toBe("bind");
+    expect(prepareKind("Catalog Error: Table with name t does not exist!")).toBe("bind");
+    // A member gets seshi's words for these, not a URI naming the index's bucket.
+    expect(
+      prepareKind("IO Error: Generic S3 error: s3://bucket/prefix/search/d/g1/events.lance: 503"),
+    ).toBe("runtime");
+    expect(prepareKind("Out of Memory Error: failed to allocate")).toBe("memory");
   });
 });

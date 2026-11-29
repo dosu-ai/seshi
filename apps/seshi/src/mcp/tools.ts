@@ -221,12 +221,12 @@ class BadArguments extends Error {}
 /** `sql` cannot be used by this caller here, and the agent should not try again. */
 class SqlNotListed extends Error {}
 
-/** Why `sql` is not listed, when that will not change while the command runs: the credential
- * lacks the scope, the server has no `sql`, or the index is off. Anything else (the server
- * down, the index still building) is asked again at the next `tools/list`. */
 const NO_SQL_SCOPE =
   "this credential has no sql scope (admins have it, service tokens created with --scope sql, and members signed in to a LanceDB server with [search.sql] members = true)";
 
+/** Why `sql` is not listed, when that will not change while the command runs: the credential
+ * lacks the scope, the server has no `sql`, or the index is off. Anything else (the server
+ * down, the index still building) is asked again at the next `tools/list`. */
 function sqlRefusal(err: unknown): string | undefined {
   if (err instanceof Forbidden) return NO_SQL_SCOPE;
   if (err instanceof ServerError) {

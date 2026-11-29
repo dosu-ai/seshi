@@ -178,6 +178,7 @@ describe("the SQL credential check (gate 4 of members' sql)", () => {
       put: async () => {
         throw new AccessDenied("write", "probe");
       },
+      list: async () => ({ keys: [], truncated: false }),
     }) as unknown as Store;
   const writing = (): Store =>
     ({ put: async () => {}, delete: async () => {} }) as unknown as Store;

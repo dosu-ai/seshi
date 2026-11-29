@@ -345,8 +345,11 @@ lock-down and the credential is all that stands behind the statement check:
   (a local path or `file://`), which has no credential to narrow: the workers would read and
   write it with the server's own file access. Keep members' `sql` to an index in a bucket;
 - an api instance of the `-sql` build tries a write where the index lives with that credential
-  alone, as `seshi doctor` does, and refuses to start unless it is refused (or when it cannot
-  tell), naming `search.sql.members`;
+  alone, as `seshi doctor` does: one at the index's root and one shaped like a table's data
+  (`….lance/data/…`). It refuses to start, naming `search.sql.members`, unless both are refused
+  and the credential can still list the index (a wrong or expired key is refused writes too).
+  The check tries two paths, not every one: scope the credential to read and list only. A build
+  without DuckDB gives members no `sql`, and warns that `members = true` has no effect;
 - `seshi doctor --config` fails its SQL credential check rather than warning.
 
 A member's `runtime`, `memory` and `internal` errors carry seshi's words, not the engine's,
