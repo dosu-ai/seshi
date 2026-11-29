@@ -112,7 +112,8 @@ export function runSqliteQuery(request: SqliteRequest): SqlWorkerResponse {
       declared = capped.declaredTypes;
     } catch (err) {
       const message = messageOf(err);
-      throw new QueryFailed(/out of memory/i.test(message) ? "memory" : "runtime", message);
+      // SQLITE_NOMEM's whole message: a message that merely holds the words is another error's.
+      throw new QueryFailed(/^out of memory$/i.test(message) ? "memory" : "runtime", message);
     }
     let truncated = raw.length > limits.max_rows;
     const rows: unknown[][] = [];

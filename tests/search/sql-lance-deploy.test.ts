@@ -2,22 +2,28 @@
  * 4): the worker (main-server.ts, in its own process) writes the index to the bucket, and an API
  * instance with DuckDB (`provideSql`, as main-server-sql.ts gives it) answers `POST /v1/sql`
  * and `GET /v1/sql/schema` from its own `sql` workers, which hold only `[search.sql.storage]`.
- * Admins and service tokens given the `sql` scope get answers; members are refused. On a folder
- * in every run, and on S3 and Azure where `SESHI_TEST_*` names one (CI's rustfs and Azurite). */
+ * Admins and service tokens given the `sql` scope get answers. A member's sign-in session gets
+ * them only with `[search.sql] members = true`, which needs a credential that cannot write where
+ * the index lives (gate 4): refused on a folder and with CI's one writing key, and served on
+ * Azure with a read-only SAS, where the member sees their own sessions and the org's. On a
+ * folder in every run, and on S3 and Azure where `SESHI_TEST_*` names one (CI's rustfs and
+ * Azurite). */
 
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createApp } from "@seshi/api";
+import { CREDENTIAL_SCOPES } from "@seshi/auth";
 import { HttpSeshi, ServerError } from "@seshi/client";
-import { loadServerConfig } from "@seshi/config";
+import { ConfigError, loadServerConfig } from "@seshi/config";
 import { buildInstance, type Instance } from "@seshi/instance";
 import { lanceIndex } from "@seshi/lance";
 import type { SqlResult } from "@seshi/model";
 import { provideLance } from "@seshi/search";
 import { duckdbSql, provideSql } from "@seshi/sql";
 import { lanceExtensions } from "@seshi/sql/testing";
-import { FetchAzureBlobClient } from "@seshi/store";
+import { AZURE_API_VERSION, FetchAzureBlobClient } from "@seshi/store";
 import { sqlServerChecks, sqlStatus } from "seshi/doctor-sql";
 import { buildFormats } from "seshi/integrations";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -46,6 +52,9 @@ interface Variant {
   store(dir: string): string;
   /** `[search.sql.storage]`: the workers' own credential, or a wrong one. */
   storage?(right: boolean): string;
+  /** `[search.sql.storage]` that can read and list the index but not write: what members'
+   * sql needs. Only where the emulator can make one (Azurite's SAS; rustfs has one key). */
+  readOnly?(): string;
 }
 
 const VARIANTS: Variant[] = [
@@ -83,8 +92,39 @@ const VARIANTS: Variant[] = [
       ].join("\n"),
     storage: (right) =>
       `account_key = "${right ? azure.key : Buffer.from("wrong key").toString("base64")}"\n`,
+    readOnly: () => `sas_token = "${accountSas("rl")}"\n`,
   },
 ];
+
+/** An account SAS for the blob service with `permissions` (`rl`: read and list), signed with
+ * the account key, as tests/store/azure-live.test.ts makes one. */
+function accountSas(permissions: string): string {
+  const params = {
+    sv: AZURE_API_VERSION,
+    ss: "b",
+    srt: "sco",
+    sp: permissions,
+    se: new Date(Date.now() + 60 * 60 * 1000).toISOString().replace(/\.\d+Z$/, "Z"),
+    spr: azure.endpoint?.startsWith("https:") ? "https" : "https,http",
+  };
+  const toSign = [
+    azure.account,
+    params.sp,
+    params.ss,
+    params.srt,
+    "",
+    params.se,
+    "",
+    params.spr,
+    params.sv,
+    "",
+    "",
+  ].join("\n");
+  const sig = createHmac("sha256", Buffer.from(azure.key as string, "base64"))
+    .update(toSign)
+    .digest("base64");
+  return new URLSearchParams({ ...params, sig }).toString();
+}
 
 const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
 function log(prompt: string): string {
@@ -127,13 +167,26 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
   let orgKey: string;
   let adminToken: string;
   let api: Instance;
+  /** A member's sign-in session token, as the IdP exchange signs one on `on`. */
+  async function memberSession(on: Instance, owner: string): Promise<string> {
+    const signed = await on.auth.sessions?.sign({
+      owner,
+      role: "member",
+      scopes: [...CREDENTIAL_SCOPES.member_session],
+    });
+    if (!signed) throw new Error("the test config signs session tokens");
+    return signed.token;
+  }
 
   /** The store, the same for every instance (a bucket variant names a fresh prefix each call). */
   let store: string;
-  function config(storage?: string, extensionsAt = extensions): string {
+  function config(storage?: string, extensionsAt = extensions, members = false): string {
     store ??= variant.store(dir);
     return [
       store,
+      "[auth.session_keys]",
+      `k1 = "${"k".repeat(32)}"`,
+      "",
       "[search]",
       'backend = "lance"',
       'interval = "200ms"',
@@ -145,6 +198,7 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
       // Where the API's sql workers find DuckDB's lance extension (beside the binary in the
       // -sql image).
       `extensions = "${extensionsAt}"`,
+      `members = ${members}`,
       "",
       ...(storage ? ["[search.sql.storage]", storage] : []),
       "[worker]",
@@ -153,9 +207,15 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
     ].join("\n");
   }
 
-  async function instance(text: string): Promise<Instance> {
-    const path = join(dir, `seshi-${apis.length}.toml`);
+  let written = 0;
+  function write(text: string): string {
+    const path = join(dir, `seshi-${written++}.toml`);
     writeFileSync(path, text, { mode: 0o600 });
+    return path;
+  }
+
+  async function instance(text: string): Promise<Instance> {
+    const path = write(text);
     const made = await buildInstance(loadServerConfig({ configFlag: path, env }).config, {
       sqlWorkers: 1,
       formats: buildFormats(),
@@ -309,14 +369,18 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
     120_000,
   );
 
-  it.skipIf(variant.skip)("refuses a member: sql is for admins and service tokens", async () => {
-    const member = as(api, orgKey, "alice");
-    await expect(member.sql({ sql: "SELECT count(*) FROM sessions" })).rejects.toMatchObject({
-      code: "forbidden",
-      message: expect.stringContaining("needs the sql scope"),
-    });
-    await expect(member.sqlSchema()).rejects.toMatchObject({ code: "forbidden" });
-  });
+  it.skipIf(variant.skip)(
+    "refuses members without [search.sql] members = true, and the org key's always",
+    async () => {
+      for (const member of [as(api, await memberSession(api, "alice")), as(api, orgKey, "alice")]) {
+        await expect(member.sql({ sql: "SELECT count(*) FROM sessions" })).rejects.toMatchObject({
+          code: "forbidden",
+          message: expect.stringContaining("needs the sql scope"),
+        });
+        await expect(member.sqlSchema()).rejects.toMatchObject({ code: "forbidden" });
+      }
+    },
+  );
 
   it.skipIf(variant.skip || variant.storage === undefined)(
     "reads the bucket with [search.sql.storage] only: a wrong key there reads nothing",
@@ -404,6 +468,75 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
       expect(checks.find((c) => c.id === "sql")?.status).toBe("fail");
       // Refused a write too, but it could not read either.
       expect(checks.find((c) => c.id === "sql-credential")?.status).not.toBe("ok");
+    },
+    120_000,
+  );
+  it.skipIf(variant.skip || variant.readOnly !== undefined)(
+    "refuses to start with members = true on a folder, or with a key that can write",
+    async () => {
+      if (variant.storage === undefined) {
+        // A folder: no credential to narrow, which the config refuses.
+        expect(() =>
+          loadServerConfig({ configFlag: write(config(undefined, extensions, true)), env }),
+        ).toThrow(ConfigError);
+        return;
+      }
+      // CI's rustfs has one key, which can write: the start-up check refuses it.
+      await expect(instance(config(variant.storage(true), extensions, true))).rejects.toThrow(
+        "[search.sql.storage] can write where the LanceDB index lives",
+      );
+    },
+    120_000,
+  );
+
+  it.skipIf(variant.skip || variant.readOnly === undefined)(
+    "answers a member with members = true and a read-only credential: their own sessions and the org's",
+    async () => {
+      const admin = as(api, adminToken);
+      // Only bob may read this one: alice's sql may never show it.
+      await as(api, orgKey, "bob").ingest({
+        format: "trajectory",
+        session_id: "salaries",
+        transcript: log("review the salary bands"),
+        visibility: "owner",
+      });
+      await until(async () => {
+        const r = await sql(admin, "SELECT count(*) FROM sessions");
+        return r?.rows[0]?.[0] === 3 ? r : undefined;
+      }, "the worker to index bob's owner-only session");
+
+      const members = await instance(config(variant.readOnly?.(), extensions, true));
+      const alice = as(members, await memberSession(members, "alice"));
+      const sessions = await alice.sql({
+        sql: "SELECT owner, session_id FROM sessions ORDER BY owner, session_id",
+      });
+      expect(sessions.scope).toMatchObject({ as: "alice", role: "member" });
+      expect(sessions.rows).toEqual([
+        ["alice", "pay"],
+        ["bob", "docs"],
+      ]);
+      const text = await alice.sql({
+        sql: "SELECT count(*) FILTER (WHERE text LIKE '%salary%'), count(DISTINCT archive_id) FROM events",
+      });
+      expect(text.rows).toEqual([[0, 2]]);
+      const schema = await alice.sqlSchema();
+      expect(schema.scope).toMatchObject({ as: "alice", role: "member" });
+      // bob sees his own owner-only session; an admin's answer is unchanged.
+      const bob = as(members, await memberSession(members, "bob"));
+      expect((await bob.sql({ sql: "SELECT count(*) FROM sessions" })).rows).toEqual([[3]]);
+      expect(
+        (await as(members, adminToken).sql({ sql: "SELECT count(*) FROM sessions" })).rows,
+      ).toEqual([[3]]);
+      // A member's runtime error says nothing of the value it failed on.
+      await expect(
+        alice.sql({ sql: "SELECT CAST('Out of Memory Error: ' || text AS INTEGER) FROM events" }),
+      ).rejects.toMatchObject({
+        code: "sql_runtime",
+        message: "the statement failed while running",
+      });
+      // The doctor agrees with the start-up check.
+      const checks = await sqlServerChecks(members, members.config, { env });
+      expect(checks.find((c) => c.id === "sql-credential")).toMatchObject({ status: "ok" });
     },
     120_000,
   );

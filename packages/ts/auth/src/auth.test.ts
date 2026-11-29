@@ -179,6 +179,26 @@ describe("the IdP exchange (X5.2)", () => {
     await unauthorized(a.authenticate(result.session_token));
   });
 
+  it("gives a member's session sql only while the server's [search.sql] members is on (T7)", async () => {
+    const on = auth({ memberSql: true });
+    const off = auth();
+    const signedOn = await on.exchange({ id_token: await idp.idToken() });
+    expect(signedOn.scopes).toEqual(["sessions:read", "search", "sessions:delete", "sql"]);
+    expect([...(await on.authenticate(signedOn.session_token)).scopes]).toContain("sql");
+    // The server decides, not the token: the same token on a server with members off has no
+    // sql, and one signed there gains it where members is on.
+    expect([...(await off.authenticate(signedOn.session_token)).scopes]).not.toContain("sql");
+    const signedOff = await off.exchange({ id_token: await idp.idToken() });
+    expect(signedOff.scopes).not.toContain("sql");
+    expect((await on.authenticate(signedOff.session_token)).scopes.has("sql")).toBe(true);
+    // An admin's session has sql either way; the org key's members never do.
+    const admin = await off.exchange({ id_token: await idp.idToken({ groups: ["seshi-admins"] }) });
+    expect((await off.authenticate(admin.session_token)).scopes.has("sql")).toBe(true);
+    const init = await on.initAdmin({ owner: "ops" });
+    const byOrgKey = await on.authenticate(init.org_key?.token, "alice");
+    expect(byOrgKey.scopes.has("sql")).toBe(false);
+  });
+
   it("makes admins from the IdP group or the admins list (X5.3)", async () => {
     const a = auth();
     const byGroup = await a.exchange({ id_token: await idp.idToken({ groups: ["seshi-admins"] }) });

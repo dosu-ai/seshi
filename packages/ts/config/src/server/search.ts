@@ -176,7 +176,7 @@ export const sqlSection = z
       .boolean()
       .default(false)
       .describe(
-        'Give members the sql scope. Only with backend = "lance": sql on a SQLite index is for admins, service tokens and a laptop\'s own user, and is not for production use with members.',
+        "Give members' sign-in sessions the sql scope, over their own sessions and the org's. Only with backend = \"lance\", the index in a bucket and a read-only [search.sql.storage], which seshi serve checks cannot write there. sql on a SQLite index is for admins, service tokens and a laptop's own user, and is not for production use with members.",
       ),
   })
   .prefault({})

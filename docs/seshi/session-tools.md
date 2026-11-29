@@ -1,7 +1,9 @@
 # Session tools for agents: read_session, search and sql
 
 Status: decisions agreed, 25 November 2026; implementation plan below. Builds on the LanceDB
-search index ([lancedb-search.md](lancedb-search.md), shipped in seshi 0.29.0). The DuckDB and
+search index ([lancedb-search.md](lancedb-search.md), shipped in seshi 0.29.0). Phases 1–6
+shipped by seshi 0.31.0; phase 7 (members' `sql` on LanceDB, opt-in) met its gates on 29
+November 2026. The DuckDB and
 native SQLite lock-downs were checked in a spike:
 [session-tools-spike](session-tools-spike/README.md).
 
@@ -30,7 +32,8 @@ index with the columns `sql` needs, then `sql` on SQLite, `sql` on LanceDB with 
 the MCP tool. On SQLite, `sql` runs in SQLite itself and needs nothing new in the binary, so it
 reaches laptops too; it is for admins and is not for production use with members (T11). On
 LanceDB it runs in DuckDB, ships in a separate `-sql` server image because DuckDB's `lance`
-extension alone is 317 MB, and opens to members behind gates.
+extension alone is 317 MB, and opens to members behind gates, now met, with
+`[search.sql] members = true`.
 
 ## Decisions
 
@@ -518,7 +521,7 @@ On SQLite the views are `TEMP` views over `main.sessions`, `main.events` joined 
 
 Search re-checks every hit against live metadata; `sql` cannot. A session turned owner-only
 stays visible to members' `sql` until the indexer commits the change, usually within a feed
-poll. That lag is one reason members wait for the gates.
+poll. That lag is one reason members' `sql` is opt-in.
 
 **On a serverless laptop** there is no server and no principal. `seshi sql` and `seshi mcp`
 open the laptop's own index, which holds the sessions that laptop admits from the bucket with
@@ -545,7 +548,8 @@ So on LanceDB the walls are:
    whose policy allows `GetObject` and `ListBucket` on that prefix; on Azure a SAS token for the
    container scoped to the prefix, read and list. A statement that got past the first two checks
    could then read only index data and write nothing: not session traces, not other buckets.
-   Without it the worker falls back to the server's own credential and `seshi doctor` warns. On
+   Without it the worker falls back to the server's own credential and `seshi doctor` warns;
+   `members = true` is refused without it (gate 4, below). On
    GKE or Cloud Run the metadata server answers for the whole service, so the read-only
    identity must be a key file the worker's environment names.
 
@@ -566,7 +570,9 @@ with `[search.sql] members = true`, naming the LanceDB backend.
 
 **On LanceDB**, members' credentials (`member_session`) gain `sql` while the server's
 `[search.sql] members = true`. Their views carry their own sessions and the org's, as search
-does. `members` becomes the default only once all of these hold:
+does. The server grants it on each request (`Auth.authenticate`), not in the signed session
+token, so turning `members` off takes it from tokens already issued. The org key's members,
+who state their username, never get it. These gates had to hold before members could have it:
 
 1. the hostile-statement suite runs in CI;
 2. the views take visibility from both `events` and `sessions` (above), and a test turns a
@@ -575,7 +581,68 @@ does. `members` becomes the default only once all of these hold:
 4. `seshi doctor` passes the read-only credential check, or `members` is refused at start-up
    without one.
 
-The fourth was added after the spike found the `lance` extension unbound.
+The fourth was added after the spike found the `lance` extension unbound. All four hold as of
+phase 7 (29 November 2026):
+
+1. **Met in phase 3–4:** CI's `test` job runs the suite on both engines
+   (`packages/ts/search/src/sql/sql-hostile.test.ts`, `packages/ts/search/sql/src/sql-hostile.test.ts`),
+   and `test:sql-fuzz` runs nightly.
+2. **Met in phase 4:** `packages/ts/search/sql/src/conformance.test.ts` turns a session
+   owner-only, commit by commit.
+3. **Met in phase 7:** [the review](#the-review-gate-3) below, whose findings were fixed in the
+   same PR, which a human teammate reviews and approves before it merges.
+4. **Met in phase 7:** with `members = true`, the config is refused without
+   `[search.sql.storage]` or on a folder index, an api instance of the `-sql` build refuses to
+   start unless that credential is denied a write where the index lives
+   (`probeSqlCredential`, which `seshi doctor` shares), and the doctor's check fails rather than
+   warns. A folder index is refused outright: it has no credential to narrow, and the workers
+   would read and write it with the server's own file access.
+
+`members` stays off by default; turning it on by default is a separate decision.
+
+### The review (gate 3)
+
+On 29 November 2026 the views (`SQL_VIEWS`, `sqlViews`) and both statement checks (DuckDB's
+`json_serialize_sql` walk, SQLite's parser and `EXPLAIN` check) were reviewed by a session that
+wrote neither, looking for any way a member could read a row outside their own sessions and the
+org's. It ran probes as alice against the Lance fixture, read the plans DuckDB makes of the
+views, and added a hostile case for each finding (`*-r*` in `sql-hostile.jsonl`). Phase 7's PR
+also needs a human teammate's approval as the independent check.
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| 1 | Medium | The DuckDB worker called any error whose text held "out of memory" a `memory` error, and the API hid only `runtime` messages from members. A conversion error quotes the value it could not convert, so `CAST('out of memory ' \|\| text AS INTEGER)` gave a member the text in a `sql_memory` answer. The rows were in scope today (finding 3); with any slip in evaluation order it would have read hidden text, not one bit. | The kind is read from the start of the message (`Out of Memory Error:`, `INTERRUPT Error:`; SQLite's whole `out of memory`). A member's `memory` answer carries only our words, as `runtime` did. Cases `errors-r1`…`r4`, `resources-r1`. |
+| 2 | Low | `internal` and `unavailable` answers passed the worker's text to members, which can name the index's location (a generation swapped away under a query) or the server's folders (the extension's). | A member gets a fixed line; the server's log gets the worker's, naming the caller. A unit test in `service.test.ts`. |
+| 3 | Info | Nothing promises that DuckDB tests a view's scope before the statement's own predicates. Today it does: the plans keep the caller's filter above the semi-join on `sessions` (the only wall `llm_calls` has) and beside `events`' own visibility filter, and Lance gets only the views' filters pushed down. Probes over joins, subqueries and `CASE` found no error raised by a hidden row. | Pinned, not changed: `scope-member-r1`…`r9` raise an error only a hidden row (owner-only, or a removed session's tombstone) would raise, and must answer. `@duckdb/node-api` is pinned exactly, so an upgrade runs them. |
+| 4 | Medium | The read-only credential was optional: `members = true` started with the index's own credential, which can write, and with a folder index, which has none. That left the statement check as the only wall against the `lance` extension, which ignores DuckDB's lock-down. | Gate 4, in the same PR: refused at start-up (below). |
+| 5 | Low | Within one indexer commit, a session turned owner-only leaves `events` at step 2 but its `sessions` and `llm_calls` rows at step 4, seconds later. `llm_calls` has no visibility of its own. | Accepted: metadata, no text, for the length of one commit, inside the feed-poll lag above. Checking `events` from the other two views would scan `events` for every query. |
+| 6 | Info | One caller can hold every worker: two queries in flight per principal, two workers by default, each up to the timeout. With members on, any member can. | Accepted; `docs/search.md` says to raise `[search.sql] workers` with `members = true`. |
+| 7 | Info | A query's time grows with the whole index, other members' rows included. | Accepted: a size, not a row. |
+
+Looked at with nothing found:
+
+- **Visibility.** `sessions` carries `NOT removed`, the owner condition and the window as
+  literals; `events` and `llm_calls` semi-join it, and `events` checks its own row's visibility
+  too. A removed session's `events` and `llm_calls` are deleted (step 3) before its tombstone
+  is written (step 4). A redaction's old trace is deleted in the same commit; older Lance
+  versions and unscrubbed fragments are reachable only by `AT (VERSION => …)`, a quoted path or
+  a table function, all refused (`tables-1`, `tables-3`, `tables-43`, `table-functions-13`…`15`).
+- **Functions, table functions, `ATTACH`, readers and settings.** The walk refuses by shape:
+  any table reference but an unqualified view or a CTE in scope, any table function, any
+  expression kind or function it does not list, a qualified function. `ATTACH`, `SET`,
+  `PRAGMA`, `CALL`, `COPY` and `CREATE SECRET` are not `SELECT`s, which `json_serialize_sql`
+  will not serialize. `current_setting`, `getenv`, `getvariable`, `which_secret` and the
+  `read_*` family are unlisted; the configuration is locked before the statement runs.
+- **Comments and quoting.** DuckDB's check walks DuckDB's own parse of the text it then
+  prepares, so a comment or quote cannot mean one thing to the check and another to the
+  engine; a NUL is refused, and `prepare` refuses a second statement whatever the walk saw.
+- **Bind errors.** They name only the views' columns and the statement's aliases: `visibility`,
+  `removed` and the views' inner alias `s` are "not found", with view columns as candidates.
+- **Limits.** The timeout interrupts DuckDB, and the watchdog kills a worker past it or past
+  `worker_memory`; `memory_limit` with nothing spilled, `threads`, `max_rows`, 1 MiB of rows,
+  16 KiB of statement.
+- **SQLite.** `errors-8` (an error raised by a hidden row reaches a member, one bit) stands:
+  members are refused on SQLite (T11).
 
 ### Shipping DuckDB (the `-sql` variant)
 
@@ -940,7 +1007,7 @@ now 2026-11-25T12:00:00Z · as alice (member: own + org) · window 2026-10-26 �
 | 4. sql on LanceDB | `@seshi/sql`: the DuckDB side of the worker, the `json_serialize_sql` check, `SQL_VIEWS` for DuckDB, the read-only credential (`[search.sql.storage]`); the suite and conformance test on the Lance fixture. | 1.5 weeks |
 | 5. Shipping | `main-server-sql.ts`, `build-binary.ts --sql`, `duckdb-extensions.json` and the release job's fetch and check, the `-sql` tarballs and image, `seshi doctor` checks (extension, read-only credential); measured image sizes; the `lance` views against GCS with the read-only credential, cold and warm times of the three examples at 1M and 10M records. | 1 week |
 | 6. The sql tool | `sql` in `seshi mcp` (server and laptop) with the generated, per-dialect description, the DDL test, test 2 for `sql`, test 3 nightly, docs (`docs/search.md`, `docs/config.md`, a new `docs/agents.md`). | 3–4 days |
-| 7. Members on LanceDB (later) | Turn `members` on by default once the [gates](#who-may-use-it) hold. | Separate decision |
+| 7. Members on LanceDB | The [review](#the-review-gate-3) and its fixes; `sql` for members' sessions while `[search.sql] members = true`; the start-up refusal and the doctor's failure without a read-only credential (gate 4). `members` stays off by default; making it the default is a separate decision. | Done, 29 November 2026 |
 | Later | A server MCP endpoint with OAuth; `PIVOT`; SQLite through `bun:ffi` for members. | Separate decisions |
 
 Phases 1 and 2 can run side by side; 3 needs 2's columns; 4 needs 3's worker and endpoint; 5
@@ -957,11 +1024,12 @@ can run beside 4; 6 needs 3 (and 4 and 5 for LanceDB).
    those that scan `events`, members' at the upper end. Opening the tables costs about 0.6 s a
    statement. The numbers are in `session-tools-measure/README.md` on the phase 5 branch.
 3. **Whether DuckDB ever pushes a caller's predicate below a view's filter.** The spike saw
-   none, for one data shape and plan. The suite keeps the probes, and members' runtime errors
-   carry no message either way. Sampling doesn't either (DuckDB 2.0.1, checked 29 November
-   2026): the sample sits above the views' filters and semi-join, and `lance` reports no
-   sampling pushdown. A pushed-down sample would still pick from rows the filter then judges,
-   and the corpus's `scope-member-d1` and `-d2` hold a member's `100%` sample to her
+   none, for one data shape and plan, and neither did the review (finding 3) over joins,
+   subqueries and `CASE`. The suite keeps the probes (`scope-member-r*`), and members' runtime
+   and memory errors carry no message either way. Sampling doesn't either (DuckDB 2.0.1, checked
+   29 November 2026): the sample sits above the views' filters and semi-join, and `lance`
+   reports no sampling pushdown. A pushed-down sample would still pick from rows the filter then
+   judges, and the corpus's `scope-member-d1` and `-d2` hold a member's `100%` sample to her
    unsampled answer.
 4. **Which JS parser for SQLite,** and whether `hard_heap_limit` holds in the SQLite Bun embeds
    on Linux (macOS's system SQLite ignores it). Both are settled at the start of phase 3.

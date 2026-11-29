@@ -82,7 +82,7 @@ import {
   same,
 } from "./reload";
 import type { RuntimeConfig } from "./runtime";
-import { searchOpener, sqlWorkerEnv } from "./search-index";
+import { probeSqlCredential, searchOpener, sqlWorkerEnv } from "./search-index";
 import { type InstanceStatus, instanceStatus } from "./status";
 
 export type Role = (typeof ROLES)[number];
@@ -313,6 +313,15 @@ export class Instance {
       } catch (err) {
         if (err instanceof AuthSettingsError) throw new InstanceError(err.message);
         throw err;
+      }
+      // A build without DuckDB answers sql 501: its members are not told they have it.
+      if (settings.memberSql && sqlBackend() === undefined) {
+        settings = { ...settings, memberSql: false };
+        if (this.roles.includes("api")) {
+          this.log.warn(
+            "sql: [search.sql] members = true has no effect: this build has no DuckDB (use the -sql build, docs/search.md)",
+          );
+        }
       }
       this.auth = new Auth(settings, {
         store: this.store,
@@ -895,6 +904,9 @@ export interface BuildOptions
   /** Record `store.org` in a marker that names none (true). A serverless laptop never writes
    * the marker (F11.11): it checks the org, and leaves an unnamed one alone. */
   claimOrg?: boolean;
+  /** Where the start-up check of `[search.sql.storage]` tries to write, for tests: the index's
+   * location, reached with that credential alone, by default. */
+  sqlProbe?: Store;
 }
 
 export function storeOptions(config: ServerConfig): {
@@ -1025,6 +1037,7 @@ export async function buildInstance(
     newDeploymentId: _newDeploymentId,
     initialize: _initialize,
     claimOrg: _claimOrg,
+    sqlProbe,
     ...rest
   } = options;
   let instanceConnectors: Connector[];
@@ -1045,6 +1058,19 @@ export async function buildInstance(
     client,
   });
 
+  try {
+    await refuseWritableSqlCredential(
+      config,
+      marker.deployment_id,
+      instance.roles,
+      options.env ?? process.env,
+      sqlProbe,
+    );
+  } catch (err) {
+    await instance.close(1000).catch(() => undefined);
+    throw err;
+  }
+
   for (const owner of probed ?? Object.keys(config.auth.tokens)) {
     try {
       await probe(opened.store, owner);
@@ -1053,6 +1079,33 @@ export async function buildInstance(
     }
   }
   return instance;
+}
+
+/** Gate 4 of members' `sql` (docs/seshi/session-tools.md, "Who may use it"): an API instance
+ * that answers members' `sql` on a LanceDB index refuses to start unless `[search.sql.storage]`
+ * is refused a write where the index lives, as `seshi doctor` checks. The config already
+ * refuses `members` with no such credential, or on a folder. Nothing to check for a build
+ * without DuckDB, which answers `sql` 501, or an instance that serves no API. */
+async function refuseWritableSqlCredential(
+  config: ServerConfig,
+  deployment: string,
+  roles: readonly Role[],
+  env: Record<string, string | undefined>,
+  store: Store | undefined,
+): Promise<void> {
+  if (config.search.backend !== "lance" || !config.search.sql.members) return;
+  if (!roles.includes("api") || sqlBackend() === undefined) return;
+  const probe = await probeSqlCredential(config, deployment, env, store);
+  if (probe?.result === "read-only") return;
+  const why =
+    probe === undefined
+      ? "needs [search.sql.storage], a read-only credential for the index in a bucket"
+      : probe.result === "writes"
+        ? "[search.sql.storage] can write where the LanceDB index lives; members' sql needs one that can only read and list it"
+        : `could not tell whether [search.sql.storage] can write where the LanceDB index lives (${probe.error}); members' sql waits until it can`;
+  throw new InstanceError(
+    `search.sql.members: ${why} (seshi doctor's SQL credential check; docs/search.md)`,
+  );
 }
 
 /** A list's entries as written, blanks and `#` comments left out. */

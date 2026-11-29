@@ -132,6 +132,25 @@ function crossCheck(
       }
     });
   });
+  // Gate 4 of members' sql (docs/seshi/session-tools.md, "Who may use it"): DuckDB's lance
+  // extension ignores DuckDB's own lock-down, so the workers' credential is the wall behind the
+  // statement check. A folder has none to narrow; without [search.sql.storage] the workers hold
+  // the index's own, which can write. `seshi serve` also checks the one it is given cannot.
+  const { search } = config;
+  if (search.backend === "lance" && search.sql.members) {
+    const index = search.lance.uri ?? config.store.url;
+    if (index.startsWith("/") || index.startsWith("file:")) {
+      issue(
+        ["search", "sql", "members"],
+        "needs the LanceDB index in a bucket: a folder has no credential to narrow, and the sql workers would read and write it with the server's own file access (docs/search.md)",
+      );
+    } else if (search.sql.storage === undefined) {
+      issue(
+        ["search", "sql", "members"],
+        "needs [search.sql.storage], a read-only credential for the index: without one the sql workers hold the index's own, which can write (docs/search.md)",
+      );
+    }
+  }
 }
 
 /** What `crossCheck` finds in a parsed config, as `path: message` lines. */

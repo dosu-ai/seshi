@@ -6,11 +6,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ensureLayout, FsStore } from "@seshi/store";
+import { type ServerConfig, serverConfigSchema } from "@seshi/config";
+import { AccessDenied, ensureLayout, FsStore, type Store } from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { INTEGRATIONS } from "../integrations";
 import { main } from "../main";
-import { serverPoolCheck, sqlStatusLines } from "./sql";
+import { credentialCheck, serverPoolCheck, sqlStatusLines } from "./sql";
 
 let dir: string;
 let home: string;
@@ -150,6 +151,84 @@ describe("serverPoolCheck", () => {
     expect(serverPoolCheck({ server, error: "forbidden" })).toMatchObject({
       status: "warn",
       summary: "could not ask https://seshi.example.com: forbidden",
+    });
+  });
+});
+
+describe("the SQL credential check (gate 4 of members' sql)", () => {
+  const lance = (members: boolean, extra: Record<string, unknown> = {}) => {
+    const config = serverConfigSchema.parse({
+      store: {
+        url: "s3://seshi/prod",
+        credentials: { access_key_id: "own", secret_access_key: "own-secret" },
+      },
+      search: {
+        backend: "lance",
+        sql: { storage: { access_key_id: "reader", secret_access_key: "reader-secret" } },
+      },
+      ...extra,
+    });
+    // The config refuses members without a read-only credential or on a folder; the doctor is
+    // asked about such a config too (a test, or a config checked before it is loaded).
+    config.search.sql.members = members;
+    return config;
+  };
+  const denying = (): Store =>
+    ({
+      put: async () => {
+        throw new AccessDenied("write", "probe");
+      },
+      list: async () => ({ keys: [], truncated: false }),
+    }) as unknown as Store;
+  const writing = (): Store =>
+    ({ put: async () => {}, delete: async () => {} }) as unknown as Store;
+  const failing = (): Store =>
+    ({
+      put: async () => {
+        throw new Error("connection reset");
+      },
+    }) as unknown as Store;
+  const check = (config: ServerConfig, probeStore?: () => Store, read = true) =>
+    credentialCheck("d", config, { env: {}, ...(probeStore ? { probeStore } : {}) }, read);
+
+  it("passes a credential refused a write, and fails one that writes, with members or not", async () => {
+    for (const members of [false, true]) {
+      expect(await check(lance(members), denying)).toMatchObject({ status: "ok" });
+      expect(await check(lance(members), writing)).toMatchObject({
+        status: "fail",
+        summary: expect.stringContaining("can write where the index lives"),
+      });
+    }
+  });
+
+  it("fails, not warns, with members = true when there is none or it cannot tell", async () => {
+    const none = (members: boolean) => {
+      const config = lance(members);
+      delete (config.search.sql as { storage?: unknown }).storage;
+      return config;
+    };
+    expect(await check(none(false))).toMatchObject({ status: "warn" });
+    expect(await check(none(true))).toMatchObject({
+      status: "fail",
+      summary: expect.stringContaining("[search.sql.storage] is not set"),
+    });
+    expect(await check(lance(false), failing)).toMatchObject({ status: "warn" });
+    expect(await check(lance(true), failing)).toMatchObject({
+      status: "fail",
+      summary: expect.stringContaining("connection reset"),
+    });
+  });
+
+  it("says nothing of a folder index, unless members = true, which it fails", async () => {
+    const folder = (members: boolean) => {
+      const config = lance(members, { store: { url: "file:///srv/seshi" } });
+      delete (config.search.sql as { storage?: unknown }).storage;
+      return config;
+    };
+    expect(await check(folder(false))).toBeUndefined();
+    expect(await check(folder(true))).toMatchObject({
+      status: "fail",
+      summary: expect.stringContaining("folder index"),
     });
   });
 });

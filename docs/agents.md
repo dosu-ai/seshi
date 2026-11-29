@@ -94,7 +94,8 @@ than read a session that changed.
 limits and who may use it). It is listed:
 
 - **against a server**, when `GET /v1/sql/schema` answers: you hold the `sql` scope (admins
-  do, and service tokens created with `--scope sql`; members do not yet) and the server can
+  do, service tokens created with `--scope sql`, and members signed in to a LanceDB server
+  with `[search.sql] members = true`) and the server can
   run it (any SQLite server; on LanceDB, the `seshi-server-sql` build). `seshi mcp` asks at
   the first `tools/list`, waits up to 5 seconds, and if the answer comes later lists `sql`
   then and tells the client the list changed. When the server says no (no scope, no `sql`

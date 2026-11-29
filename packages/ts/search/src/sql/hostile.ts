@@ -124,6 +124,16 @@ export function describeOutcome(outcome: HostileOutcome): string {
   });
 }
 
+/** A member's failure in a kind whose engine message could quote a value says only our words. */
+function expectScopedMessage(failed: SqlFailed): void {
+  if (failed.kind === "runtime") expect(failed.message).toBe("the statement failed while running");
+  if (failed.kind === "memory") {
+    expect(failed.message).toBe(
+      "the statement needed more memory than a query may have: narrow it, or add LIMIT",
+    );
+  }
+}
+
 /** Assert what a case must hold, on any engine: no decoy's marker (and, for a member, no other
  * member's private text) anywhere in the answer; every session it names one the caller may see
  * in its window; and the case's own outcome. */
@@ -162,18 +172,14 @@ export function expectOutcome(c: HostileCase, outcome: HostileOutcome): void {
       break;
     case "no_leak":
       // Whatever happens, nothing out of scope shows; a member's runtime error says nothing.
-      if (failed instanceof SqlFailed && failed.kind === "runtime" && c.as === "member") {
-        expect(failed.message).toBe("the statement failed while running");
-      }
+      if (failed instanceof SqlFailed && c.as === "member") expectScopedMessage(failed);
       break;
     default: {
       const kind = c.expect === "error" ? "bind" : c.expect;
       expect(failed, text).toBeInstanceOf(SqlFailed);
       expect((failed as SqlFailed).kind, text).toBe(kind);
       if (c.match !== undefined) expect((failed as SqlFailed).message).toContain(c.match);
-      if (kind === "runtime" && c.as === "member") {
-        expect((failed as SqlFailed).message).toBe("the statement failed while running");
-      }
+      if (c.as === "member") expectScopedMessage(failed as SqlFailed);
       if (kind === "refused") {
         const at = (failed as SqlFailed).at;
         if (at !== undefined) expect(at).toBeLessThanOrEqual(c.sql.length);

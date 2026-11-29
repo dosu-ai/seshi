@@ -1,6 +1,5 @@
-import { randomBytes } from "node:crypto";
 import type { ServerConfig } from "@seshi/config";
-import { type Instance, sqlCredentialAccess } from "@seshi/instance";
+import { type Instance, probeSqlCredential } from "@seshi/instance";
 import {
   LOCAL_VIEWER,
   SearchUnavailable,
@@ -10,7 +9,7 @@ import {
   SqlUnavailable,
 } from "@seshi/search";
 import { sqlBackend } from "@seshi/search/backends";
-import { AccessDenied, openStore, type Store } from "@seshi/store";
+import type { Store } from "@seshi/store";
 import { poolLine, type ServerPool, serverPoolText } from "./pool";
 import type { CheckResult } from "./types";
 
@@ -180,7 +179,7 @@ export async function sqlServerChecks(
   }
 
   if (lance) {
-    const credential = await credentialCheck(instance, config, options, read);
+    const credential = await credentialCheck(instance.deployment, config, options, read);
     if (credential) checks.push(credential);
   }
 
@@ -260,52 +259,63 @@ function probeFailure(err: unknown, lance: boolean, pool: SqlPoolStatus | undefi
 }
 
 /** The workers' credential: none to narrow on a folder; the index's own (which can write) when
- * `[search.sql.storage]` is not set; else it must be refused a write where the index lives. */
-async function credentialCheck(
-  instance: Instance,
+ * `[search.sql.storage]` is not set; else it must be refused a write where the index lives.
+ * What is a warning for admins' and services' sql fails with `[search.sql] members = true`
+ * (gate 4 of docs/seshi/session-tools.md, "Who may use it"), which `seshi serve` refuses to
+ * start with. */
+export async function credentialCheck(
+  deployment: string,
   config: ServerConfig,
-  options: SqlCheckOptions,
+  options: Pick<SqlCheckOptions, "env" | "probeStore">,
   read: boolean,
 ): Promise<CheckResult | undefined> {
   const id = "sql-credential";
   const title = "SQL credential";
-  const access = sqlCredentialAccess(config, instance.deployment, options.env);
-  if (access === undefined && config.search.sql.storage === undefined) {
+  const members = config.search.sql.members;
+  const short = members ? "fail" : "warn";
+  if (config.search.sql.storage === undefined) {
     const url = config.search.lance.uri ?? config.store.url;
-    if (url.startsWith("/") || url.startsWith("file:")) return undefined;
-    return {
-      id,
-      title,
-      status: "warn",
-      summary:
-        "[search.sql.storage] is not set: the sql workers read the index with its own credential, which can write",
-      hint: "give them a read-only credential on the index's prefix (docs/search.md, sql on a LanceDB index); members = true needs one",
-    };
-  }
-  if (access === undefined) return undefined;
-  const store = options.probeStore?.() ?? openStore(access.url, access.options).store;
-  const key = `.seshi-doctor-${randomBytes(6).toString("hex")}`;
-  try {
-    await store.put(key, new TextEncoder().encode("seshi doctor\n"));
-  } catch (err) {
-    if (err instanceof AccessDenied) {
+    if (url.startsWith("/") || url.startsWith("file:")) {
+      if (!members) return undefined;
       return {
         id,
         title,
-        status: read ? "ok" : "fail",
-        summary: read
-          ? "[search.sql.storage] reads the index and cannot write where it lives"
-          : "[search.sql.storage] cannot write where the index lives, and could not read it either (above)",
+        status: "fail",
+        summary:
+          "members = true on a folder index: there is no credential to narrow, so nothing but the statement check stands between a member and the folder",
+        hint: "put the index in a bucket with a read-only [search.sql.storage], or set members = false (docs/search.md)",
       };
     }
     return {
       id,
       title,
-      status: "warn",
-      summary: `could not tell whether [search.sql.storage] can write where the index lives: ${message(err)}`,
+      status: short,
+      summary:
+        "[search.sql.storage] is not set: the sql workers read the index with its own credential, which can write",
+      hint: "give them a read-only credential on the index's prefix (docs/search.md, sql on a LanceDB index); members = true needs one",
     };
   }
-  await store.delete(key).catch(() => undefined);
+  const probe = await probeSqlCredential(config, deployment, options.env, options.probeStore?.());
+  if (probe === undefined) return undefined;
+  if (probe.result === "read-only") {
+    return {
+      id,
+      title,
+      status: read ? "ok" : "fail",
+      summary: read
+        ? "[search.sql.storage] reads the index and cannot write where it lives"
+        : "[search.sql.storage] cannot write where the index lives, and could not read it either (above)",
+    };
+  }
+  if (probe.result === "unknown") {
+    return {
+      id,
+      title,
+      status: short,
+      summary: `could not tell whether [search.sql.storage] can write where the index lives: ${probe.error}`,
+      ...(members ? { hint: "seshi serve refuses members = true until it can tell" } : {}),
+    };
+  }
   return {
     id,
     title,

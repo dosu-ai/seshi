@@ -7,7 +7,7 @@ import {
   type ServerConfig,
 } from "@seshi/config";
 import { lanceBackend, type OpenIndex } from "@seshi/search";
-import { resolveAzureAccess } from "@seshi/store";
+import { AccessDenied, openStore, resolveAzureAccess, type Store } from "@seshi/store";
 
 /** Where the LanceDB index is and how it is reached: a URI LanceDB takes, with no credentials
  * in it, and its `storageOptions` (F10.9). */
@@ -285,6 +285,55 @@ export function sqlCredentialAccess(
     url,
     options: { ...access, credentials: revealBucketCredentials(storage), env: withoutKeys(env) },
   };
+}
+
+/** What `probeSqlCredential` found: `[search.sql.storage]` was refused a write where the index
+ * lives (`read-only`), was let write (`writes`), or the probe could not tell (`unknown`, with
+ * why). */
+export type SqlCredentialProbe =
+  | { result: "read-only" }
+  | { result: "writes" }
+  | { result: "unknown"; error: string };
+
+/** Where the probe tries to write: the index's root, and a path shaped like a Lance table's
+ * data, so a credential let write `*.lance/*` alone is caught too. Fixed names, so a credential
+ * that may put but not delete leaves these two behind however often a refused server restarts. */
+const SQL_PROBE_KEYS = [".seshi-sql-probe", ".seshi-sql-probe-table/probe.lance/data/probe"];
+
+/** Try to write, with `[search.sql.storage]` alone, where the LanceDB index lives, and delete
+ * what was written: what `seshi doctor` reports and `seshi serve` refuses `members` on. Refused
+ * every write, it must still list the index: a wrong or expired key is refused writes too.
+ * Undefined with no credential to probe (none set, or a folder index). `store` stands in for the
+ * index's location in tests. */
+export async function probeSqlCredential(
+  config: ServerConfig,
+  deployment: string,
+  env: Env,
+  store?: Store,
+): Promise<SqlCredentialProbe | undefined> {
+  const access = sqlCredentialAccess(config, deployment, env);
+  if (access === undefined) return undefined;
+  const target = store ?? openStore(access.url, access.options).store;
+  const why = (err: unknown) => (err instanceof Error ? err.message : String(err));
+  for (const key of SQL_PROBE_KEYS) {
+    try {
+      await target.put(key, new TextEncoder().encode("seshi: may the sql workers write here?\n"));
+    } catch (err) {
+      if (err instanceof AccessDenied) continue;
+      return { result: "unknown", error: why(err) };
+    }
+    await target.delete(key).catch(() => undefined);
+    return { result: "writes" };
+  }
+  try {
+    await target.list("", { limit: 1 });
+  } catch (err) {
+    return {
+      result: "unknown",
+      error: `it was refused a write, but could not list the index either (a wrong or expired key?): ${why(err)}`,
+    };
+  }
+  return { result: "read-only" };
 }
 
 /** `env` without the keys the store and LanceDB read from it, so a read-only credential is not

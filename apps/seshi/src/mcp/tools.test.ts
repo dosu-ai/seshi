@@ -437,6 +437,28 @@ describe("seshi mcp's sql tool", () => {
     expect(sql?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
   });
 
+  it("is listed to a member whose LanceDB server gives members sql ([search.sql] members)", async () => {
+    const scope = { ...SCHEMA.scope, as: "alice", role: "member" };
+    const { tools } = sqlHost({
+      me: async () =>
+        ({ owner: "alice", role: "member", scopes: ["sessions:read", "search", "sql"] }) as never,
+      sqlSchema: async () => ({
+        ...SCHEMA,
+        dialect: "duckdb",
+        hint: SQL_DIALECT_HINT.duckdb,
+        ddl: sqlSchema("duckdb"),
+        examples: [...SQL_EXAMPLES.duckdb],
+        scope,
+        index: { backend: "lance", dialect: "duckdb" },
+      }),
+      sql: async () => ({ ...ANSWER, scope, index: { backend: "lance", dialect: "duckdb" } }),
+    });
+    const listed = await tools.list();
+    expect(listed.map((t) => t.name)).toContain("sql");
+    const answer = textOf(await tools.call("sql", { sql: "SELECT 1" }));
+    expect(answer).toContain("as alice (member: own + org)");
+  });
+
   it("answers a pipe table under a header, the rows also as structured content", async () => {
     const { tools, requests } = sqlHost();
     const result = await tools.call("sql", { sql: "SELECT 1", since: "7d" });
