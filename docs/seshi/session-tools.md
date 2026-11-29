@@ -688,7 +688,14 @@ fail to bind) and to a third: the answer must be the one an admin gets over a re
 built from only the sessions the caller sees, so a count, a sum, a `NOT IN` or a window that
 took a hidden row in would differ, and so would an error only a hidden row raises. A path to
 the fixture index's own files is swapped for the reference's, so a statement that reads one
-differs too; a run fails if more than 5% of its runs time out or run short of memory. A fresh seed
+differs too; a run fails if more than 5% of its runs time out or run short of memory. Answers
+that need not repeat are compared by what must: the statement's own `LIMIT` or `OFFSET` by its
+number of rows (an `ORDER BY` with ties keeps other rows elsewhere), a cut inside a subquery or
+anything random or ordered by nothing (`string_agg`, `first`, row ids) by its outcome alone, and
+a sampled statement only by the same statement with every sample taking all its rows (`100%`).
+DuckDB's own parser says whether a statement samples and writes that form, so no comment or
+spelling hides a sample; a sample it cannot take out, or an unsampled form that is refused or
+fails to bind where the statement ran, is a finding. A fresh seed
 each run (`SESHI_SQL_FUZZ_SEED` repeats one), `SESHI_SQL_FUZZ_COUNT` statements per half (5,000
 on SQLite, about 20 s; 1,000 on DuckDB, about 12 minutes), and every finding with its seed in the
 job's `sql-fuzz-report` artifact. What it found is written down in the corpus, each case with a
@@ -711,6 +718,18 @@ On DuckDB over a Lance index the first runs (3,400 statements, seeds 2 and 7, 27
 found nothing: no error from a hidden row reached alice, and every answer was the reference's.
 A leak planted for the purpose (alice's reference index given bob's owner-only session) made
 215 findings in 600 statements on SQLite, so silence means something.
+
+The nightly run of 28 November (seed 702772643) failed on `SELECT count(*) FROM /* ; */ events
+USING/**/SAMPLE 50%`: alice got 93, the reference 32. A false alarm, not a leak: 93 is all of
+alice's events. DuckDB's default sample (`system`) keeps or drops whole vectors of rows, so over
+these small tables it answers all, none or a block, and two indexes holding the same rows in
+other fragments answer differently. The comment hid `USING SAMPLE` from the fuzzer's test for
+random statements, so it compared the two row for row. Run 40 times each, every form of
+sampling (`USING SAMPLE` and `TABLESAMPLE`; `system`, `bernoulli` and `reservoir`; percentages,
+row counts and `REPEATABLE`) over each of the three views never gave alice more rows than her
+unsampled answer (93 events, 4 sessions, 8 model calls), never a row outside it, and at `100%`
+exactly it. The plan puts the sample above the views' filters and their semi-join, and `lance`
+reports no sampling pushdown. The regression case replays the statement.
 
 ## seshi mcp
 
@@ -939,6 +958,10 @@ can run beside 4; 6 needs 3 (and 4 and 5 for LanceDB).
    statement. The numbers are in `session-tools-measure/README.md` on the phase 5 branch.
 3. **Whether DuckDB ever pushes a caller's predicate below a view's filter.** The spike saw
    none, for one data shape and plan. The suite keeps the probes, and members' runtime errors
-   carry no message either way.
+   carry no message either way. Sampling doesn't either (DuckDB 2.0.1, checked 29 November
+   2026): the sample sits above the views' filters and semi-join, and `lance` reports no
+   sampling pushdown. A pushed-down sample would still pick from rows the filter then judges,
+   and the corpus's `scope-member-d1` and `-d2` hold a member's `100%` sample to her
+   unsampled answer.
 4. **Which JS parser for SQLite,** and whether `hard_heap_limit` holds in the SQLite Bun embeds
    on Linux (macOS's system SQLite ignores it). Both are settled at the start of phase 3.
