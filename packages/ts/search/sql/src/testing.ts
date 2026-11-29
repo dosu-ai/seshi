@@ -4,7 +4,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DuckDBInstance } from "@duckdb/node-api";
+import { type DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import { connect } from "@lancedb/lancedb";
 import { lanceIndex } from "@seshi/lance";
 import type { IndexStore, SqlTables } from "@seshi/search";
@@ -143,4 +143,43 @@ export async function buildLanceFixture(
       await commit(s.owner, [update({ ...s, visibility }, i + 1, ++readAt)]);
     },
   };
+}
+
+/** A sample as `json_serialize_sql` writes it: its size, the method, the seed. */
+const SAMPLE =
+  /"sample":\{"sample_size":\{"type":\{"id":"\w+","type_info":null\},"is_null":false,"value":[^{}]*\},"is_percentage":(?:true|false),"method":"(\w+)","seed":-?\d+,"repeatable":(?:true|false)/g;
+
+/** `sql` with every sample (`USING SAMPLE`, `TABLESAMPLE`) made to take all its rows: the same
+ * method at `100%`, no seed. DuckDB's own parser finds them (`json_serialize_sql`) and writes the
+ * statement back (`json_deserialize_sql`), so a comment or a spelling cannot hide one. The tree
+ * is edited as text: a JSON round trip would write DuckDB's doubles (`-1.0`) as integers, which
+ * it will not read back. `undefined` when the statement samples nothing or DuckDB cannot read
+ * it. The fuzzer compares this form, whose answer is not random, with the reference's. */
+export async function unsampledDuckdb(
+  connection: DuckDBConnection,
+  sql: string,
+): Promise<string | undefined> {
+  const read = async (query: string, value: string) => {
+    const prepared = await connection.prepare(query);
+    try {
+      prepared.bindVarchar(1, value);
+      return (await prepared.runAndReadAll()).getRows()[0]?.[0];
+    } finally {
+      prepared.destroySync();
+    }
+  };
+  const serialized = await read("SELECT json_serialize_sql($1)", sql);
+  if (typeof serialized !== "string" || serialized.startsWith('{"error":true')) return undefined;
+  // A string in the statement is escaped in the tree (`\"sample\"`): only samples match.
+  const samples = serialized.match(/"sample":\{/g)?.length ?? 0;
+  if (samples === 0) return undefined;
+  let made = 0;
+  const tree = serialized.replace(SAMPLE, (_all, method: string) => {
+    made++;
+    return `"sample":{"sample_size":{"type":{"id":"DOUBLE","type_info":null},"is_null":false,"value":100.0},"is_percentage":true,"method":"${method}","seed":-1,"repeatable":false`;
+  });
+  // A sample written some other way (a newer DuckDB): fail loudly, not compare it at random.
+  if (made !== samples) throw new Error(`a sample unsampledDuckdb cannot read: ${serialized}`);
+  const written = await read("SELECT json_deserialize_sql($1::JSON)", tree);
+  return typeof written === "string" ? written : undefined;
 }
