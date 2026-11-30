@@ -1,3 +1,10 @@
+# [0.33.0](https://github.com/dosu-ai/seshi/compare/v0.32.0...v0.33.0) (2026-11-30)
+
+
+### Features
+
+* **search:** keyless read-only delegation in [search.sql.storage] ([#102](https://github.com/dosu-ai/seshi/issues/102)) ([d4ec6e6](https://github.com/dosu-ai/seshi/commit/d4ec6e65a4bdd3e2dc3e4d589a99424bb4ad936a))
+
 # [0.32.0](https://github.com/dosu-ai/seshi/compare/v0.31.0...v0.32.0) (2026-11-29)
 
 
