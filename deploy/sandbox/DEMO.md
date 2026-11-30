@@ -51,13 +51,16 @@ it, the display shows `ghp_********`.
 
 Run `demo.sh` again for the next audience: it clears the last demo run first. `demo.sh reset`
 clears everything when you're done. It uses its own Compose project (`seshi-demo`), port
-(`17200`), and state folder (`~/.seshi-demo`), so it never touches your real seshi server,
-`deploy/docker/.env`, your `sbx` sign-in, Claude's sign-in, or your own seshi login. If an
-existing `seshi` secret in `sbx` or an existing `seshi-claude` sandbox was not created by
-`demo.sh`, it prompts before overwriting or removing it.
+(`17200`), state folder (`~/.seshi-demo`), and a unique per-run sandbox name
+(`seshi-claude-demo-<run_id>`), so it never touches your real seshi server, `deploy/docker/.env`,
+your `seshi-claude` sandbox, your `sbx` sign-in, Claude's sign-in, or your own seshi login.
+Before removing a sandbox or the `seshi` secret in `sbx`, `demo.sh` verifies recorded ownership
+proofs (a per-run nonce inside the sandbox, and a creation/identity marker for the secret); if a
+resource cannot be proven to belong to this demo (for example if it was replaced under the same
+name), `demo.sh` prompts before overwriting or removing it.
 
 To rehearse without pressing Enter: `DEMO_AUTO=1 demo.sh` (add `DEMO_FORCE=1` only if you want
-automation to replace a pre-existing `seshi` secret or `seshi-claude` sandbox).
+automation to replace a pre-existing or unverifiable `seshi` secret or sandbox).
 
 A second terminal can show the server live during the run: `demo.sh watch`.
 
@@ -68,11 +71,12 @@ set openai --oauth`. `demo.sh` drives the Claude sandbox only.
 
 ## If something goes wrong
 
-- Scene 2 never signs in: `sbx exec seshi-claude -- seshi-sandbox status` and `sbx exec
-  seshi-claude -- seshi capture status` show hook status, the server, and the sign-in state.
-- Scene 3 prints "Claude failed": sign Claude in again (`sbx exec -it seshi-claude claude`, then
-  `/login`), then run `demo.sh` again.
-- Scene 4 times out: `sbx exec seshi-claude -- seshi capture status`. "Too small yet" means the
+- Scene 2 never signs in: `sbx exec <sandbox> -- seshi-sandbox status` and `sbx exec
+  <sandbox> -- seshi capture status` (check `cat ~/.seshi-demo/box-name` for `<sandbox>`) show
+  hook status, the server, and the sign-in state.
+- Scene 3 prints "Claude failed" or fails: sign Claude in again (`sbx exec -it <sandbox> claude`,
+  then `/login`), then run `demo.sh` again.
+- Scene 4 times out: `sbx exec <sandbox> -- seshi capture status`. "Too small yet" means the
   session held under 2,000 characters after redaction, and seshi kept it back.
 - `sbx secret set` or `seshi` hangs over SSH: a keychain prompt is waiting. Run `security
   unlock-keychain ~/Library/Keychains/login.keychain-db`, then run `demo.sh` again.

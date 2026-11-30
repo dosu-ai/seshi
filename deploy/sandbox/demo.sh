@@ -7,16 +7,19 @@
 #
 # DEMO_AUTO=1 runs it without waiting for Enter, to rehearse. The demo runs its own Compose
 # project ($DEMO_PROJECT, default seshi-demo) on its own port ($DEMO_PORT, default 17200) with
-# its own config in $DEMO_STATE (default ~/.seshi-demo), so it never touches your real seshi
-# server, its volumes, deploy/docker/.env, or your seshi login. If an existing `seshi` secret in
-# sbx or an existing `seshi-claude` sandbox was not created by this demo, demo.sh asks for
-# confirmation before overwriting or removing it (set DEMO_FORCE=1 to skip prompts in automation).
+# its own config in $DEMO_STATE (default ~/.seshi-demo) and a unique per-run sandbox name
+# (`seshi-claude-demo-<run_id>`), so it never touches your real seshi server, its volumes,
+# deploy/docker/.env, your `seshi-claude` sandbox, or your seshi login. Before deleting any
+# sandbox or the `seshi` secret in `sbx`, demo.sh verifies a recorded ownership proof (a per-run
+# nonce inside the sandbox, and a creation/identity marker for the secret); anything it cannot
+# prove this demo created requires confirmation (or DEMO_FORCE=1 in automation).
 set -eu
 
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
 DOCKER_DIR=$(cd "$KIT_DIR/../docker" && pwd)
 ENV_FILE="$KIT_DIR/examples/claude.sbxenv.yaml"
-BOX=seshi-claude
+BOX_PREFIX=seshi-claude-demo
+BOX=""
 OWNER=demo+sbx@example.com
 DEMO_PROJECT=${DEMO_PROJECT:-seshi-demo}
 DEMO_PORT=${DEMO_PORT:-17200}
@@ -67,9 +70,9 @@ confirm_destroy() {
   what=$1
   [ "${DEMO_FORCE:-}" = 1 ] && return 0
   if [ "${DEMO_AUTO:-}" = 1 ] || [ ! -r /dev/tty ]; then
-    fail "$what already exists and was not created by demo.sh; remove it yourself or re-run with DEMO_FORCE=1"
+    fail "$what already exists and could not be verified as created by demo.sh; remove it yourself or re-run with DEMO_FORCE=1"
   fi
-  printf '  %s already exists and was not created by demo.sh. Overwrite/remove it? [y/N] ' "$what" >&2
+  printf '  %s already exists and could not be verified as created by demo.sh. Overwrite/remove it? [y/N] ' "$what" >&2
   read -r ans </dev/tty || ans=""
   case "$ans" in
     y | Y | yes | YES) return 0 ;;
@@ -92,8 +95,64 @@ latest() {
   s sessions ls --owner "$OWNER" --json 2>/dev/null |
     jq -r '.sessions[0].session_id // empty | select(test("\\A[A-Za-z0-9._-]+\\z"))'
 }
-box_exists() { sbx ls 2>/dev/null | awk 'NR > 1 {print $1}' | grep -qx "$BOX"; }
+box_exists() {
+  target=${1:-}
+  [ -n "$target" ] || return 1
+  sbx ls 2>/dev/null | awk 'NR > 1 {print $1}' | grep -qx "$target"
+}
+# Prove that `target` is the exact sandbox this demo created by matching the per-run nonce stored
+# inside it against `$STATE/box-nonce`. A replacement sandbox under the same name lacks this nonce.
+box_owned_by_demo() {
+  target=$1
+  case "$target" in
+    "${BOX_PREFIX}-"*) ;;
+    *) return 1 ;;
+  esac
+  [ -r "$STATE/box-nonce" ] || return 1
+  expected=$(cat "$STATE/box-nonce" 2>/dev/null || true)
+  [ -n "$expected" ] || return 1
+  actual=$(sbx exec "$target" -- cat /home/agent/.seshi-demo-id 2>/dev/null || true)
+  [ "$actual" = "$expected" ]
+}
 secret_exists() { sbx secret ls 2>/dev/null | grep -Eq '(^|[[:space:]])seshi([[:space:]]|$)'; }
+# Extract a verifiable creation/identity marker for the `seshi` secret when `sbx secret ls`
+# exposes one (JSON id/timestamp/hash, or a table row carrying digits/timestamp after the name).
+# Returns non-zero if `sbx` reports only a bare name, which cannot distinguish a replacement.
+secret_marker() {
+  if json_out=$(sbx secret ls --json 2>/dev/null) && [ -n "$json_out" ]; then
+    marker=$(printf '%s' "$json_out" | jq -cer '
+      (if type == "array" then . else (.secrets // .items // []) end)
+      | map(select((.service // .name // "") == "seshi"))
+      | .[0] // empty
+      | {
+          id: (.id // .uuid // .fingerprint // .digest // .hash // null),
+          created: (.createdAt // .created_at // .created // null),
+          updated: (.updatedAt // .updated_at // .updated // null)
+        }
+      | select(.id != null or .created != null or .updated != null)
+    ' 2>/dev/null || true)
+    if [ -n "$marker" ]; then
+      printf 'json:%s' "$marker"
+      return 0
+    fi
+  fi
+  line=$(sbx secret ls 2>/dev/null | awk '$1 == "seshi" { print; exit }')
+  rest=$(printf '%s' "$line" | awk '{ $1 = ""; sub(/^[[:space:]]+/, ""); print }')
+  case "$rest" in
+    *[0-9]*)
+      printf 'line:%s' "$line"
+      return 0
+      ;;
+  esac
+  return 1
+}
+secret_owned_by_demo() {
+  [ -r "$STATE/secret-marker" ] || return 1
+  expected=$(cat "$STATE/secret-marker" 2>/dev/null || true)
+  [ -n "$expected" ] || return 1
+  actual=$(secret_marker 2>/dev/null || true)
+  [ -n "$actual" ] && [ "$actual" = "$expected" ]
+}
 # Waits up to $2 seconds for the command after it to succeed, printing a dot every 2 seconds.
 wait_for() {
   what=$1 limit=$2
@@ -110,15 +169,22 @@ wait_for() {
 }
 
 reset() {
-  if box_exists; then
-    [ -e "$STATE/created-box" ] || confirm_destroy "sandbox '$BOX'"
-    sbx rm --force "$BOX" >/dev/null 2>&1 && ok "removed sandbox $BOX"
+  if [ -r "$STATE/box-name" ]; then
+    old_box=$(cat "$STATE/box-name" 2>/dev/null || true)
+    if [ -n "$old_box" ] && box_exists "$old_box"; then
+      if ! box_owned_by_demo "$old_box"; then
+        confirm_destroy "sandbox '$old_box'"
+      fi
+      sbx rm --force "$old_box" >/dev/null 2>&1 && ok "removed sandbox $old_box"
+    fi
   fi
   running=$(compose ps -aq 2>/dev/null || true)
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   [ -z "$running" ] || ok "removed the demo seshi server ($DEMO_PROJECT) and its sessions"
   if secret_exists; then
-    [ -e "$STATE/created-secret" ] || confirm_destroy "sbx secret 'seshi'"
+    if ! secret_owned_by_demo; then
+      confirm_destroy "sbx secret 'seshi'"
+    fi
     sbx secret rm seshi --force >/dev/null 2>&1 || sbx secret rm seshi >/dev/null
     ok "removed the seshi token stored in sbx"
   fi
@@ -201,6 +267,17 @@ run() {
   caption "Last demo run's sandbox, server ($DEMO_PROJECT on port $DEMO_PORT), sessions and token go; a fresh server and token take their place."
   reset
   mkdir -p "$DEMO_DOCKER_DIR" && chmod 700 "$STATE"
+  RUN_ID=$(openssl rand -hex 4)
+  BOX="${BOX_PREFIX}-${RUN_ID}"
+  BOX_NONCE=$(openssl rand -hex 16)
+  DEMO_ENV_FILE="$STATE/claude.sbxenv.yaml"
+  awk -v box="$BOX" -v kit="$KIT_DIR/seshi-sandbox-kit" '
+    /^name:[[:space:]]/ { print "name: " box; next }
+    /source:[[:space:]]*\.\.\/seshi-sandbox-kit/ {
+      sub(/\.\.\/seshi-sandbox-kit/, kit)
+    }
+    { print }
+  ' "$ENV_FILE" >"$DEMO_ENV_FILE"
   cp "$DOCKER_DIR/compose.yaml" "$DEMO_DOCKER_DIR/compose.yaml"
   cp "$DOCKER_DIR/.env.example" "$DEMO_DOCKER_DIR/.env" && chmod 600 "$DEMO_DOCKER_DIR/.env"
   compose up -d --wait >"$STATE/compose.log" 2>&1 || { cat "$STATE/compose.log"; fail "the seshi server did not start"; }
@@ -209,7 +286,11 @@ run() {
   ok "demo seshi server ($DEMO_PROJECT) running on $SERVER"
   s tokens create device --owner "$OWNER" --expires 1d --json | jq -r .token |
     sbx secret set seshi >/dev/null 2>&1
-  : >"$STATE/created-secret"
+  if marker=$(secret_marker 2>/dev/null) && [ -n "$marker" ]; then
+    printf '%s\n' "$marker" >"$STATE/secret-marker"
+  else
+    rm -f "$STATE/secret-marker"
+  fi
   ok "short-lived device token for $OWNER stored in sbx as the secret 'seshi'"
   pause "show the environment file"
 
@@ -218,7 +299,7 @@ run() {
   grep -v '^ *#' "$ENV_FILE" | sed '/^$/d; s/^/  /'
   pause "ask Docker what this sandbox will get"
   echo
-  sbx env plan "$ENV_FILE" \
+  sbx env plan "$DEMO_ENV_FILE" \
     --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" 2>&1 |
     sed "s#$KIT_DIR/##g" | sed '/^$/d'
   echo
@@ -227,10 +308,14 @@ run() {
 
   scene "2. Create the sandbox"
   caption "Creating it installs seshi's capture hooks in Claude Code. Booting it signs seshi in, in the background."
-  sbx env run --detach --force "$ENV_FILE" \
+  sbx env run --detach "$DEMO_ENV_FILE" \
     --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" >"$STATE/create.log" 2>&1 ||
     { clean <"$STATE/create.log"; fail "sbx could not create the sandbox"; }
-  : >"$STATE/created-box"
+  printf '%s\n' "$BOX" >"$STATE/box-name"
+  printf '%s\n' "$BOX_NONCE" >"$STATE/box-nonce"
+  # shellcheck disable=SC2016 # expanded inside the sandbox
+  in_box sh -c 'umask 077 && printf "%s\n" "$1" >"$HOME/.seshi-demo-id"' sh "$BOX_NONCE" ||
+    fail "could not record demo ownership marker inside sandbox $BOX"
   ok "created sandbox $BOX from docker.io/sbx/claude and the seshi kit"
   ok "seshi's capture hooks added to Claude Code"
   wait_for "seshi to sign in inside the sandbox" 120 in_box seshi-sandbox status ||
@@ -251,8 +336,20 @@ handles the token."
   caption "Claude Code runs in the sandbox with this prompt and a GitHub token made up for this run (hidden on screen):"
   printf '%s\n' "$prompt" | sed 's/^/  │ /' | show
   echo
-  in_box claude -p "$prompt" --dangerously-skip-permissions --output-format stream-json --verbose |
-    jq --unbuffered -r "$RENDER_CLAUDE" | show
+  # POSIX sh has no pipefail: record the `sbx exec` exit status explicitly so a failure stops
+  # here instead of turning into a 60 s wait in Scene 4.
+  rm -f "$STATE/claude.rc" "$STATE/claude.err"
+  {
+    rc=0
+    sbx exec "$BOX" -- claude -p "$prompt" --dangerously-skip-permissions \
+      --output-format stream-json --verbose 2>"$STATE/claude.err" || rc=$?
+    printf '%s\n' "$rc" >"$STATE/claude.rc"
+  } | jq --unbuffered -r "$RENDER_CLAUDE" | show
+  claude_rc=$(cat "$STATE/claude.rc" 2>/dev/null || echo 1)
+  if [ "$claude_rc" != 0 ]; then
+    [ ! -s "$STATE/claude.err" ] || clean <"$STATE/claude.err" | show >&2
+    fail "claude exited $claude_rc inside sandbox $BOX"
+  fi
   echo
   caption "The token is in a file in the sandbox and in Claude's session transcript."
   pause "look at the seshi server"
@@ -313,7 +410,7 @@ handles the token."
     fail "flush failed; kept sandbox $BOX so no sessions are lost"
   fi
   sbx rm --force "$BOX" >/dev/null 2>&1
-  rm -f "$STATE/created-box"
+  rm -f "$STATE/box-name" "$STATE/box-nonce"
   ok "removed sandbox $BOX"
   echo
   caption "On the server:"
@@ -328,7 +425,7 @@ case "${1:-run}" in
   reset) reset ;;
   watch) watch_sessions ;;
   *)
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

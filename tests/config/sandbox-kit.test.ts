@@ -172,14 +172,16 @@ describe("deploy/sandbox/demo.sh", () => {
   it("is an executable sh script isolated from the default server and checks flush before rm", () => {
     expect(demo.split("\n")[0]).toBe("#!/bin/sh");
     expect(statSync(join(SANDBOX, "demo.sh")).mode & 0o111).not.toBe(0);
-    const env = Bun.YAML.parse(examples[0]?.text ?? "") as { name: string };
-    expect(demo).toContain(`BOX=${env.name}`);
+    expect(demo).toContain("BOX_PREFIX=seshi-claude-demo");
+    expect(demo).toContain("box_owned_by_demo");
+    expect(demo).toContain("secret_owned_by_demo");
     expect(demo).toContain('ENV_FILE="$KIT_DIR/examples/claude.sbxenv.yaml"');
     // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX shell parameter expansion, meant literally
     expect(demo).toContain("DEMO_PROJECT=${DEMO_PROJECT:-seshi-demo}");
     // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX shell parameter expansion, meant literally
     expect(demo).toContain("DEMO_PORT=${DEMO_PORT:-17200}");
     expect(demo).toContain('if sbx exec "$BOX" -- seshi-sandbox flush');
+    expect(demo).toContain("claude.rc");
   });
 });
 
