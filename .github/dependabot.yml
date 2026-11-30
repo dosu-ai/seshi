@@ -24,9 +24,9 @@ updates:
       - dependency-name: ghcr.io/dosu-ai/seshi
     commit-message:
       prefix: build
-  # Tracks seshi-sandbox-kit.dockerfile's base image and `# syntax=docker/dockerfile:1@sha256:...`
-  # digest. Dependabot's docker ecosystem does not parse YAML frontends, so the
-  # `# syntax=docker/sandbox-kit:3@sha256:...` digest in seshi-sandbox-kit.yaml is bumped by hand.
+  # Tracks seshi-sandbox-kit.dockerfile's `FROM` base image. Dependabot's docker parser ignores
+  # `# syntax=` directives in both the Dockerfile and the kit YAML, so both frontend digests
+  # (`docker/dockerfile:1` and `docker/sandbox-kit:3`) are bumped by hand (see docs/releasing.md).
   - package-ecosystem: docker
     directory: /deploy/sandbox/seshi-sandbox-kit
     schedule:

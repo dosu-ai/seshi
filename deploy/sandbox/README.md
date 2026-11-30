@@ -31,6 +31,15 @@ Store it in `sbx`. It stays on the host and never enters a sandbox:
 sbx secret set seshi    # paste the device token (never the org key)
 ```
 
+> [!WARNING]
+> **The device-token-only boundary depends on what you store under `seshi`.** The `sbx` host proxy
+> injects whatever credential is stored as `seshi` into `Authorization: Bearer` on requests to
+> `host`. Although `seshi-sandbox` refuses to sign in with an org key, a compromised agent inside
+> the sandbox can still call the server directly with `X-Seshi-User` set to any owner if an org
+> key is stored there — giving it access to every owner's sessions. Check what secrets are stored
+> with `sbx secret ls` (and `sbx secret ls --sandbox <name>` for sandbox-scoped secrets), and
+> replace `seshi` with a freshly minted device token if you are unsure.
+
 Then start an agent with the kit, from a checkout of the release tag you run the server from:
 
 ```sh
@@ -81,20 +90,24 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
 - **Every time the sandbox boots**, `seshi-sandbox start` repeats the install (the agent's own
   setup rewrites its settings when the sandbox is recreated), warns immediately if `server` and
   `host` do not match, signs in to the server with `SESHI_TOKEN` (`seshi login --token -`, device
-  tokens only), and sends what an earlier run left queued. It runs in the background, so an
-  unreachable server never holds up the agent: each attempt is bounded by a short timeout so
-  retries stay within ~15 minutes total, logging the first and last failure while sessions wait
-  in the queue. If the server refuses the credential (for example if an org key was stored), it
-  stops at once and says so. `sbx exec <name> -- seshi-sandbox start --server=<url>` tries again
-  by hand.
+  tokens only), records the signed-in server and owner beside the capture state, and sends what an
+  earlier run left queued. It runs in the background, so an unreachable server never holds up the
+  agent: each attempt is bounded by `timeout` (GNU coreutils, verified present in both stock
+  `docker.io/sbx/claude` and `docker.io/sbx/codex` images; if `timeout` is absent on another base
+  image, `seshi-sandbox` logs that once and still enforces the ~15-minute wall-clock deadline
+  between tries), logging the first and last failure while sessions wait in the queue. If the
+  server refuses the credential (for example if an org key was stored), it stops at once and says
+  so. `sbx exec <name> -- seshi-sandbox start --server=<url>` tries again by hand.
 - **On demand**, `seshi-sandbox status` checks `seshi capture status --json` for each detected
   agent and runs `seshi whoami`. It exits 0 only when all detected agents have hooks installed
   and sign-in succeeds.
 - **Before the sandbox is removed**, `seshi-sandbox flush` verifies that the current user owns
-  the capture state and is signed in (`seshi whoami`), warns if hooks are missing, runs
-  `seshi upload --since 30d --json` (failing on a non-zero exit or any refused upload), stops
-  any running background uploader, and exits 0 only when a full `seshi daemon --once` pass left
-  nothing queued or failed. See [Removing a sandbox](#removing-a-sandbox).
+  the capture state and that the signed-in `seshi whoami` profile (server URL and owner) matches
+  it, warns if hooks are missing, runs `seshi upload --since 30d --json` (failing on a non-zero
+  exit or any refused upload), stops any running background uploader, and exits 0 only when a full
+  `seshi daemon --once` pass left nothing queued, failed, permanently refused, or held locally
+  (such as a short session `too small yet` for the server's filter). See
+  [Removing a sandbox](#removing-a-sandbox).
 
 `setup` and `start` always exit 0: they print what went wrong, and the sandbox starts anyway.
 In particular, `sbx` mounts the shared skills folders read-only, so `seshi` releases before
@@ -157,7 +170,7 @@ and only for `host`.
 
 | Credential | What someone in control of the sandbox can do through the proxy while the sandbox runs |
 | --- | --- |
-| A device token | Upload sessions as that token's owner; **list, read, and export** that owner's own sessions; and **change the visibility** (`org` / `owner`) of that owner's own sessions (device tokens carry `sessions:write`). Cannot read other owners' sessions, search across the org, delete sessions, or mint tokens |
+| A device token | Upload sessions as that token's owner; **list, read, and export** that owner's own sessions; **change the visibility** (`org` / `owner`) of that owner's own sessions; and **retract** sessions uploaded from this sandbox (tombstoning them with the per-session retraction secret kept in `state.json`, whenever `capture.allow_retract` is enabled — the server default; set `capture.allow_retract = false` in the server's main config file to disable retraction). Device tokens carry `sessions:write` and cannot delete other sessions without their retraction secret, read other owners' sessions, search across the org, or mint tokens |
 
 **Recommended practice:**
 
@@ -168,14 +181,18 @@ and only for `host`.
 - **Keep the token short-lived** (`--expires 1d` or `7d`) and revoke it when you are done with
   `seshi tokens revoke <id>`. The raw token never enters the sandbox, so removing the sandbox
   also cuts off its proxy access.
-- **Never store the org key in `sbx secret set seshi`.** Org-key mode is intentionally omitted
-  from this kit: with the org key injected by the proxy, a prompt-injected agent could set
-  `X-Seshi-User` to any owner, read every owner's sessions (including owner-only ones), upload as
-  anyone, and change visibility, and the org key cannot be revoked per sandbox. Because seshi's
-  opaque tokens share the `seshi_` format and the sandbox only ever sees the proxy placeholder,
-  `seshi-sandbox` cannot inspect the secret locally; instead it always signs in with
-  `seshi login --token -` (without `X-Seshi-User`), which the server rejects for an org key with
-  exit 5.
+- **Never store the org key in `sbx secret set seshi` — the device-token-only boundary depends on
+  what you store.** Org-key mode is omitted from this kit, and `seshi-sandbox` always signs in
+  with `seshi login --token -` (without `X-Seshi-User`), which the server rejects for an org key
+  with exit 5. However, that check is only a guardrail against misconfiguration, **not** an
+  enforcement boundary: because the `sbx` host proxy injects whatever secret is stored under
+  `seshi` on every request to `host`, a compromised or prompt-injected agent can send its own
+  requests with `X-Seshi-User` set to any owner, read every owner's sessions (including
+  owner-only ones), upload as anyone, and change visibility — and the org key cannot be revoked
+  per sandbox. Check which `seshi` secrets exist with `sbx secret ls` (and
+  `sbx secret ls --sandbox <name>` for sandbox-scoped secrets); because `sbx` does not print
+  secret values back, overwrite `seshi` with `sbx secret set seshi` using a fresh device token if
+  there is any doubt about what was stored.
 
 The credential is optional: without it the kit still installs the hooks, sessions queue, and you
 can sign in by hand with `sbx exec -it <name> -- seshi login --server <url> --token -`. That
@@ -200,10 +217,13 @@ is unreachable. Flush first (as the `agent` user — `flush` refuses to run as a
 sbx exec <name> -- seshi-sandbox flush && sbx rm <name>
 ```
 
-`sbx exec` starts a sandbox that has stopped. `flush` verifies capture-state ownership and
-sign-in (`seshi whoami`), runs `seshi upload --since 30d --json`, and drains the queue with
-`seshi daemon --once`. It exits 1, and the `&&` keeps the sandbox, if any session is still
-queued, permanently refused by the server, or the server cannot be reached.
+`sbx exec` starts a sandbox that has stopped. `flush` verifies capture-state ownership and that
+the signed-in `seshi whoami` profile (server URL and owner) matches the capture state, runs
+`seshi upload --since 30d --json`, and drains the queue with `seshi daemon --once`. It exits 1,
+and the `&&` keeps the sandbox, if any session is still queued, held locally below the server's
+minimum size filter (`too small yet` — `flush` lists held sessions; run
+`seshi capture off --session <id>` if you intentionally want to discard a tiny session before
+removing the sandbox), permanently refused by the server, or the server cannot be reached.
 
 The example environment files also run the flush as a `preRemove` step. That is a last try,
 not a guard: `sbx env rm` runs it after you approve the removal, and if it fails, `sbx` warns
@@ -246,13 +266,16 @@ sh scripts/sandbox-kit-smoke.sh
 ```
 
 The build runs the kit's own digest-pinned frontend (`docker/sandbox-kit:3@sha256:…`), which
-checks the descriptor. The smoke test needs no `sbx`. It lays the kit over a stand-in agent image
-with the settings Docker's agent kits write and the shared skills folders mounted read-only. Then
-it runs both hooks against the server kit, checks `seshi-sandbox status`, plants a fake GitHub
-token in a Claude Code session, and checks that the session arrives with the token already
-redacted in the sandbox. It also checks that `flush` fails while the server is stopped, refuses
-to run as root, and succeeds once the server is back, and that org-key sign-in is refused. CI
-runs it on every change, with that change's seshi in place of the release.
+checks the descriptor. The smoke test needs no `sbx`. It builds a multi-platform (`amd64`/`arm64`)
+OCI layout and checks every platform manifest's descriptor annotation against
+`seshi-sandbox-kit.yaml`, then lays the kit over a stand-in agent image with the settings
+Docker's agent kits write and the shared skills folders mounted read-only. Then it runs both hooks
+against the server kit, checks `seshi-sandbox status`, plants a fake GitHub token in a Claude Code
+session, and checks that the session arrives with the token already redacted in the sandbox. It
+also checks that `flush` refuses root and mismatched same-uid profiles, fails on held (`too small
+yet`) sessions, fails while the server is stopped, fails on permanently refused sessions, and
+succeeds once everything is uploaded, and that org-key sign-in is refused. CI runs it on every
+change, with that change's seshi in place of the release.
 
 Only a real sandbox can check the network rule, the credential proxy and the hooks' trimmed
 environment. Check those by hand when the kit changes (with `sbx` 0.54 they all hold):

@@ -97,10 +97,24 @@ publishing, in the `pypi` environment) grant themselves more. No checkout keeps 
 credentials: semantic-release pushes the release commit and tag with the abbs-bot app token
 it is handed. Every action is pinned to a commit SHA with its release in a trailing comment
 (`uses: owner/action@<sha> # vX.Y.Z`), as are the S3 test service image (by digest) and
-awscli. Dependabot (`.github/dependabot.yml`) proposes action and container-pin updates weekly; to bump one by
-hand, resolve the tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated
-tag's object is a tag: follow it through `git/tags/<sha>` to the commit) and update the
-comment with the SHA.
+awscli. Dependabot (`.github/dependabot.yml`) proposes action and container `FROM` / Compose
+pin updates weekly; to bump an action pin by hand, resolve the tag with
+`gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated tag's object is a tag: follow it
+through `git/tags/<sha>` to the commit) and update the comment with the SHA.
+
+Dependabot's Docker parser ignores `# syntax=` frontend directives in both Dockerfiles and YAML
+descriptors, so the two BuildKit frontend digests in `deploy/sandbox/seshi-sandbox-kit/`
+(`docker/dockerfile:1` in `seshi-sandbox-kit.dockerfile` and `docker/sandbox-kit:3` in
+`seshi-sandbox-kit.yaml`) are bumped by hand when updating BuildKit or the sandbox-kit
+frontend:
+
+```sh
+docker buildx imagetools inspect docker/dockerfile:1 --format '{{.Manifest.Digest}}{{"\n"}}'
+docker buildx imagetools inspect docker/sandbox-kit:3 --format '{{.Manifest.Digest}}{{"\n"}}'
+```
+
+Update line 1 of each file with the new `@sha256:…` digest and run `sh scripts/sandbox-kit-smoke.sh`
+to verify the built OCI descriptor annotations still match `seshi-sandbox-kit.yaml`.
 
 Enable GitHub **immutable releases** in the repository settings (Settings → General → Releases)
 so published `vX.Y.Z` tags and release assets cannot be replaced after publication. That pairs
