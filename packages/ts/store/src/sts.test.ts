@@ -186,4 +186,36 @@ describe("assumedRoleCredentials", () => {
     await viaEnv();
     expect(custom.seen[0]?.url).toBe("https://sts.internal.example/");
   });
+
+  it("aborts a hung STS exchange at timeoutMs, clears the shared refresh, and retries on the next call", async () => {
+    let attempts = 0;
+    const source = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      region: "us-west-2",
+      timeoutMs: 25,
+      env: { AWS_ACCESS_KEY_ID: "AKID", AWS_SECRET_ACCESS_KEY: "secret" },
+      fetch: (_input, init) => {
+        attempts++;
+        if (attempts === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          });
+        }
+        return Promise.resolve(new Response(OK));
+      },
+    });
+    const [first, second] = await Promise.allSettled([source(), source()]);
+    expect(attempts).toBe(1);
+    expect(first.status).toBe("rejected");
+    expect(second.status).toBe("rejected");
+    expect((first as PromiseRejectedResult).reason).toBeInstanceOf(AwsCredentialsError);
+
+    // Once the timed-out refresh clears, the next caller retries and succeeds.
+    expect(await source()).toEqual({
+      accessKeyId: "ASIAEXAMPLE",
+      secretAccessKey: "s3cr3t",
+      sessionToken: "tok&en",
+    });
+    expect(attempts).toBe(2);
+  });
 });

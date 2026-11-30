@@ -70,6 +70,7 @@ export async function assumeRole(options: AssumeRoleOptions): Promise<AssumedCre
   });
   const fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
   let response: Response;
+  let text: string;
   try {
     response = await fetchImpl(url.toString(), {
       method: "POST",
@@ -77,13 +78,13 @@ export async function assumeRole(options: AssumeRoleOptions): Promise<AssumedCre
       body: body as BodyInit,
       signal: AbortSignal.timeout(options.timeoutMs ?? STS_TIMEOUT_MS),
     });
+    text = await response.text();
   } catch (err) {
     throw new AwsCredentialsError(
       `AssumeRole ${options.roleArn} via ${url.origin} failed: ${err instanceof Error ? err.message : String(err)}`,
       err,
     );
   }
-  const text = await response.text();
   if (!response.ok) {
     const code = xmlValue(text, "Code");
     const message = xmlValue(text, "Message");

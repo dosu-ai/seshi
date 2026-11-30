@@ -293,4 +293,62 @@ describe("impersonatedServiceAccountToken", () => {
     await expect(token()).rejects.toThrow(GcsAuthError);
     await expect(token()).rejects.toThrow(/403 PERMISSION_DENIED: missing tokenCreator/);
   });
+
+  it("aborts a hung IAM Credentials exchange at timeoutMs, clears the shared refresh, and retries on the next call", async () => {
+    let attempts = 0;
+    const token = impersonatedServiceAccountToken(
+      "adx-seshi-sql@p.iam.gserviceaccount.com",
+      {},
+      {
+        timeoutMs: 25,
+        sourceToken: async () => "caller-tok",
+        fetch: (_input, init) => {
+          attempts++;
+          if (attempts === 1) {
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+            });
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                accessToken: "imp-recovered",
+                expireTime: new Date(Date.now() + 3600_000).toISOString(),
+              }),
+            ),
+          );
+        },
+      },
+    );
+    const [first, second] = await Promise.allSettled([token(), token()]);
+    expect(attempts).toBe(1);
+    expect(first.status).toBe("rejected");
+    expect(second.status).toBe("rejected");
+    expect((first as PromiseRejectedResult).reason).toBeInstanceOf(GcsAuthError);
+
+    expect(await token()).toBe("imp-recovered");
+    expect(attempts).toBe(2);
+  });
+
+  it("aborts a hung credentials-file token exchange at timeoutMs and retries on the next call", async () => {
+    let attempts = 0;
+    const token = credentialsFileToken(
+      parseCredentialsFile(JSON.stringify(serviceAccount), "key"),
+      {
+        timeoutMs: 25,
+        fetch: (_input, init) => {
+          attempts++;
+          if (attempts === 1) {
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+            });
+          }
+          return Promise.resolve(tokenAnswer("sa-recovered"));
+        },
+      },
+    );
+    await expect(token()).rejects.toThrow(GcsAuthError);
+    expect(await token()).toBe("sa-recovered");
+    expect(attempts).toBe(2);
+  });
 });

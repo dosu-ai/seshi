@@ -136,6 +136,8 @@ export interface TokenOptions {
   now?: () => Date;
   /** How long the metadata server has to answer; 10 s by default. */
   metadataTimeoutMs?: number;
+  /** How long an OAuth / IAM Credentials token exchange has to answer; 10 s by default. */
+  timeoutMs?: number;
   /** OAuth scope requested for the token; `GCS_SCOPE` by default. */
   scope?: string;
 }
@@ -149,43 +151,54 @@ export function credentialsFileToken(
   const fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
   const now = options.now ?? (() => new Date());
   const scope = options.scope ?? GCS_SCOPE;
-  const form = (fields: Record<string, string>) => ({
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(fields).toString(),
-  });
+  const timeoutMs = options.timeoutMs ?? METADATA_TIMEOUT_MS;
+  const exchange = async (
+    uri: string,
+    fields: Record<string, string>,
+    what: string,
+  ): Promise<Renewable<string>> => {
+    let response: Response;
+    try {
+      response = await fetchImpl(uri, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(fields).toString(),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      throw new GcsAuthError(
+        0,
+        `${what} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return tokenFrom(response, what, now);
+  };
   if (file.type === "service_account") {
     const uri = file.token_uri ?? DEFAULT_TOKEN_URI;
     return renewing(
-      async () =>
-        tokenFrom(
-          await fetchImpl(
-            uri,
-            form({
-              grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-              assertion: serviceAccountAssertion(file, now(), scope),
-            }),
-          ),
+      () =>
+        exchange(
+          uri,
+          {
+            grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            assertion: serviceAccountAssertion(file, now(), scope),
+          },
           `token for service account ${file.client_email}`,
-          now,
         ),
       now,
     );
   }
   return renewing(
-    async () =>
-      tokenFrom(
-        await fetchImpl(
-          DEFAULT_TOKEN_URI,
-          form({
-            grant_type: "refresh_token",
-            client_id: file.client_id,
-            client_secret: file.client_secret,
-            refresh_token: file.refresh_token,
-          }),
-        ),
+    () =>
+      exchange(
+        DEFAULT_TOKEN_URI,
+        {
+          grant_type: "refresh_token",
+          client_id: file.client_id,
+          client_secret: file.client_secret,
+          refresh_token: file.refresh_token,
+        },
         "token for gcloud's application-default user credentials",
-        now,
       ),
     now,
   );
@@ -263,8 +276,6 @@ export interface ImpersonateOptions extends TokenOptions {
   lifetimeSeconds?: number;
   /** IAM Credentials API base URL; `https://iamcredentials.googleapis.com` by default. */
   iamEndpoint?: string;
-  /** How long the IAM Credentials API has to answer; 10 s by default. */
-  timeoutMs?: number;
   /** Caller token source; defaults to `applicationDefaultToken(env, { scope: CLOUD_PLATFORM_SCOPE })`. */
   sourceToken?: () => Promise<string>;
   read?: (path: string) => string;
@@ -294,6 +305,7 @@ export function impersonatedServiceAccountToken(
       ...(options.metadataTimeoutMs !== undefined
         ? { metadataTimeoutMs: options.metadataTimeoutMs }
         : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.read ? { read: options.read } : {}),
       ...(options.exists ? { exists: options.exists } : {}),
       scope: CLOUD_PLATFORM_SCOPE,
@@ -302,6 +314,7 @@ export function impersonatedServiceAccountToken(
   return renewing(async () => {
     const caller = await source();
     let response: Response;
+    let text: string;
     try {
       response = await fetchImpl(url, {
         method: "POST",
@@ -315,13 +328,13 @@ export function impersonatedServiceAccountToken(
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
+      text = await response.text();
     } catch (err) {
       throw new GcsAuthError(
         0,
         `${what} via ${root} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    const text = await response.text().catch(() => "");
     if (!response.ok) {
       let detail = "";
       try {
