@@ -145,7 +145,7 @@ describe("ci.yml", () => {
   it("tests the Docker Sandboxes kit with this checkout's seshi, then publishes and verifies it", () => {
     const docker = CI.slice(CI.indexOf("\n  docker:"), CI.indexOf("\n  binaries:"));
     expect(docker).toContain("run: sh scripts/sandbox-kit-smoke.sh");
-    expect(docker).toContain("SESHI_IMAGE: sessiondb");
+    expect(docker).toContain("SESHI_IMAGE: seshi-smoke");
     const publish = CI.slice(CI.indexOf("\n  sandbox-kit:"), CI.indexOf("\n  npm:"));
     expect(publish).toContain("needs: release");
     expect(publish).toContain("ref: v${{ needs.release.outputs.version }}");

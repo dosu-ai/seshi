@@ -248,9 +248,9 @@ jobs:
       - name: The Docker Sandboxes kit, with this image's seshi
         run: sh scripts/sandbox-kit-smoke.sh
         env:
-          IMAGE_REPOSITORY: sessiondb
+          IMAGE_REPOSITORY: seshi-smoke
           IMAGE_TAG: latest
-          SESHI_IMAGE: sessiondb
+          SESHI_IMAGE: seshi-smoke
 
   # F8.4: the binary on every platform it ships for, built natively on that platform's runner.
   # Each one is put through scripts/release/smoke.ts: serve, admin init, login with the org key
