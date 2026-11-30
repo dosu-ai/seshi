@@ -37,6 +37,7 @@ cp .env.base .env
 # in. Port 0 lets Docker pick a free port, read back with `docker compose port` after each up.
 # KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG are the script's inputs and pass through as given.
 export KIT_HOST_PORT=0 KIT_HTTP_PORT=0 KIT_HTTPS_PORT=0 KIT_SITE_ADDRESS=localhost
+unset KIT_MEMORY_LIMIT
 KIT_BUCKET_ACCESS_KEY=$(openssl rand -hex 16)
 KIT_BUCKET_SECRET_KEY=$(openssl rand -hex 32)
 export KIT_BUCKET_ACCESS_KEY KIT_BUCKET_SECRET_KEY
@@ -114,7 +115,8 @@ check_read() {
 
 check_search() {
   i=0
-  until [ "$(api "$BASE/v1/search?q=Deploying" | jq -r '.total // 0')" -ge 1 ]; do
+  # A LanceDB index answers 503 until its first commit: keep asking.
+  until [ "$(api "$BASE/v1/search?q=Deploying" 2>/dev/null | jq -r '.total // 0' 2>/dev/null || echo 0)" -ge 1 ] 2>/dev/null; do
     i=$((i + 1))
     [ "$i" -ge 30 ] && fail "search did not find the session in 30 s"
     sleep 1
@@ -139,12 +141,30 @@ check_hardening() {
     null | "[]") ;;
     *) fail "capabilities are added back" ;;
   esac
-  # /tmp stays noexec, while TMPDIR is on its own exec tmpfs for native search addons.
+  # /tmp stays noexec, while TMPDIR is on its own exec tmpfs for native search addons. Both
+  # have a size, and TMPDIR is the server's own (mode 700), not a shared 1777.
   compose exec -T seshi sh -c '
     test -n "$TMPDIR" && test "$TMPDIR" != /tmp &&
-    mount | grep -q " on /tmp type tmpfs (.*noexec" &&
-    mount | grep " on $TMPDIR type tmpfs (" | grep -qv noexec
-  ' || fail "tmpfs exec/noexec split for /tmp and TMPDIR is broken"
+    mount | grep " on /tmp type tmpfs (" | grep -q "noexec.*size=" &&
+    mount | grep " on $TMPDIR type tmpfs (" | grep -v noexec | grep -q "size=" &&
+    test "$(stat -c %u:%a "$TMPDIR")" = "$(id -u):700"
+  ' || fail "the /tmp and TMPDIR tmpfs mounts are not as the kit sets them"
+  # The default memory cap, 4g.
+  [ "$(docker inspect -f '{{.HostConfig.Memory}}' "$container")" = 4294967296 ] ||
+    fail "the container has no 4g memory limit"
+  [ "$(docker inspect -f '{{.HostConfig.LogConfig.Type}}' "$container")" = local ] ||
+    fail "the container's logs are not rotated"
+}
+
+# The bundled bucket's services drop every capability too.
+check_bucket_hardening() {
+  for service in bucket bucket-init; do
+    container=$(compose ps -aq "$service")
+    [ "$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$container")" = '["ALL"]' ] ||
+      fail "$service keeps capabilities"
+    docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$container" | grep -q no-new-privileges ||
+      fail "$service may gain privileges"
+  done
 }
 
 check_recreate() {
@@ -191,6 +211,7 @@ for variant in $VARIANTS; do
       compose logs --no-color seshi | grep -q 'storing sessions in s3://seshi/sessions' ||
         fail "the server is not on the bundled bucket"
       compose exec -T seshi seshi store check >/dev/null || fail "seshi store check failed"
+      check_bucket_hardening
       check_recreate
       # A second up with the bucket already there: bucket-init must succeed again.
       up
@@ -201,8 +222,18 @@ for variant in $VARIANTS; do
       [ "$(compose config --format json | jq '.services.seshi.ports // [] | length')" = 0 ] ||
         fail "the merged config publishes a seshi port"
       # Through Caddy, with the same checks (ok, and the version); -k for Caddy's local CA.
-      https=$(compose port caddy 443)
-      check_health "https://localhost:${https##*:}" -k
+      # `up --wait` returns once seshi is healthy and Caddy has started, which can be before
+      # Caddy holds its certificate: wait for the first answer, then check it.
+      https="https://localhost:$(compose port caddy 443 | sed 's/.*://')"
+      i=0
+      until curl -fsSk -o /dev/null "$https/healthz" 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -ge 60 ] && fail "Caddy did not answer over HTTPS in 60 s"
+        sleep 1
+      done
+      check_health "$https" -k
+      curl -fsSk -D - -o /dev/null "$https/healthz" | grep -qi '^strict-transport-security: max-age=' ||
+        fail "Caddy sends no Strict-Transport-Security header"
       ;;
     lance)
       check_health "$BASE"
