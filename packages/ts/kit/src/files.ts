@@ -75,11 +75,11 @@ export interface FileChange {
   text?: string;
 }
 
+/** Every write, then every removal: a write that fails leaves the files a config still points at
+ * (a saved status line) in place. */
 export function applyFileChanges(changes: readonly FileChange[]): void {
-  for (const { path, text } of changes) {
-    if (text === undefined) rmSync(path, { force: true });
-    else writeFileAtomic(path, text);
-  }
+  for (const { path, text } of changes) if (text !== undefined) writeFileAtomic(path, text);
+  for (const { path, text } of changes) if (text === undefined) rmSync(path, { force: true });
 }
 
 /** `words` as one command line that sh (Git Bash, which runs Claude Code's hooks and Bash tool

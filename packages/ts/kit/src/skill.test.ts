@@ -193,6 +193,14 @@ describe("the skill on disk", () => {
         expect(() => installSkill(file, ["seshi"])).toThrow(/ENOTDIR/);
         expect(() => removeSkill(file)).toThrow(/ENOTDIR/);
       });
+
+      it("removes neither name when the old one fails on any other fault", () => {
+        const skills = join(dir, "skills");
+        installSkill(skills, ["seshi"]);
+        writeFileSync(join(skills, "seshi"), "a file where the old skill's folder was");
+        expect(() => removeSkill(skills)).toThrow(/ENOTDIR/);
+        expect(existsSync(join(skills, "session-capture", "SKILL.md"))).toBe(true);
+      });
     },
   );
 

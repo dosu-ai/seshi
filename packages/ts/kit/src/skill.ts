@@ -122,15 +122,29 @@ export function installSkill(
 export function removeSkill(skillsDir: string): { changed: string[]; notes: string[] } {
   const changed: string[] = [];
   const notes: string[] = [];
-  for (const path of [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")]) {
+  const left = (path: string, error: unknown) =>
+    notes.push(
+      `${dirname(path)} cannot be changed (${notWritable(error)}), so seshi's skill there, if any, was left`,
+    );
+  // Check both names before removing either: an error that is not a read-only folder's (ENOTDIR
+  // where a file has the old name) stops the uninstall with both in place.
+  const ours = [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")].filter(
+    (path) => {
+      try {
+        return isOurSkill(path);
+      } catch (error) {
+        left(path, error);
+        return false;
+      }
+    },
+  );
+  for (const path of ours) {
     try {
       const removed = removeOne(path);
       changed.push(...removed.changed);
       notes.push(...removed.notes);
     } catch (error) {
-      notes.push(
-        `${dirname(path)} cannot be changed (${notWritable(error)}), so seshi's skill there, if any, was left`,
-      );
+      left(path, error);
     }
   }
   return { changed, notes };
