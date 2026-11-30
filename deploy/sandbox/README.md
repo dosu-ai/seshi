@@ -84,6 +84,11 @@ built), and `seshi-sandbox`, a small script that runs at three points:
   See [Removing a sandbox](#removing-a-sandbox).
 
 `setup` and `start` always exit 0: they print what went wrong, and the sandbox starts anyway.
+In particular, `sbx` mounts the shared skills folders read-only, so `seshi` releases before
+[#59](https://github.com/dosu-ai/seshi/pull/59) (including `0.33.0`) print an `EROFS` skill error
+and exit 1 from `seshi capture install` after writing the hooks. `seshi-sandbox setup`
+deliberately logs and absorbs that non-zero exit so sandbox creation still succeeds and capture
+works; a clean exit 0 from `seshi capture install` needs a `seshi` release containing #59.
 
 ## The kit's arguments
 
