@@ -16,7 +16,7 @@ args:
   version:
     # The seshi release this kit installs. scripts/release-version.ts rewrites it with each
     # release, so the kit at tag vX.Y.Z installs seshi X.Y.Z.
-    default: "0.33.0"
+    default: "0.34.0"
     pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
     description: seshi release to install
     buildArg: SESHI_VERSION
