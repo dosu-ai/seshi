@@ -13,6 +13,7 @@ import {
 } from "./release-version";
 
 const KIT =
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: Compose variable syntax, meant literally
   "services:\n  seshi:\n    image: ${IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${IMAGE_TAG:-0.9.0}\n";
 
 const LOCK = `{

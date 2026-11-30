@@ -132,7 +132,9 @@ describe("ci.yml", () => {
     const job = CI.slice(CI.indexOf("\n  verify-kit:"));
     expect(job).toContain("needs: [release, image]");
     expect(job).toContain("if: needs.release.outputs.released == 'true'");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(job).toContain("ref: v${{ needs.release.outputs.version }}");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(job).toContain("EXPECT_VERSION: ${{ needs.release.outputs.version }}");
     expect(job).toContain("sh scripts/docker-kit-smoke.sh");
     // The last job in the file. It pulls as a user would: no registry login.
