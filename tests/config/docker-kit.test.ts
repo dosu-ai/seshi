@@ -17,6 +17,7 @@ type Service = {
   image?: string;
   build?: unknown;
   read_only?: boolean;
+  tmpfs?: string[];
   cap_drop?: string[];
   security_opt?: string[];
   volumes?: string[];
@@ -24,6 +25,8 @@ type Service = {
 };
 type Compose = { services: Record<string, Service> };
 const parse = (name: string) => Bun.YAML.parse(read(name)) as Compose;
+// Non-SESHI_* runtime variables the seshi service may set in its compose environment.
+const ALLOWED_RUNTIME_ENV = new Set(["TMPDIR"]);
 
 const envLines = read(".env.example").split("\n");
 const settings = envLines
@@ -72,12 +75,12 @@ describe("deploy/docker/.env.example", () => {
 });
 
 describe("deploy/docker compose files", () => {
-  it("set only settings in the seshi service's environment", () => {
+  it("set only settings (and TMPDIR) in the seshi service's environment", () => {
     const shape = shapeOf(serverConfigSchema);
     for (const file of COMPOSE_FILES) {
       const env = Object.keys(parse(file).services.seshi?.environment ?? {});
       expect(
-        env.filter((name) => !isSettingName(shape, name)),
+        env.filter((name) => !ALLOWED_RUNTIME_ENV.has(name) && !isSettingName(shape, name)),
         file,
       ).toEqual([]);
     }
@@ -92,6 +95,32 @@ describe("deploy/docker compose files", () => {
     expect(seshi.read_only).toBe(true);
     expect(seshi.cap_drop).toContain("ALL");
     expect(seshi.security_opt).toContain("no-new-privileges:true");
+  });
+
+  it("mounts TMPDIR on an exec tmpfs for native search addons while keeping /tmp noexec", () => {
+    const seshi = parse("compose.yaml").services.seshi as Service;
+    const tmpdir = seshi.environment?.TMPDIR;
+    expect(tmpdir).toBeTruthy();
+    expect(tmpdir).not.toBe("/tmp");
+
+    const mounts = new Map(
+      (seshi.tmpfs ?? []).map((entry) => {
+        const idx = entry.indexOf(":");
+        if (idx === -1) return [entry, [] as string[]];
+        return [entry.slice(0, idx), entry.slice(idx + 1).split(",")];
+      }),
+    );
+
+    const tmpOpts = mounts.get("/tmp");
+    expect(tmpOpts).toBeDefined();
+    expect(tmpOpts).not.toContain("exec");
+
+    const tmpdirOpts = mounts.get(tmpdir as string);
+    expect(tmpdirOpts).toBeDefined();
+    expect(tmpdirOpts).toContain("exec");
+    expect(tmpdirOpts).not.toContain("noexec");
+    expect(tmpdirOpts).toContain("nosuid");
+    expect(tmpdirOpts).toContain("nodev");
   });
 
   it("publish no seshi port beside Caddy, so plain HTTP cannot bypass it", () => {

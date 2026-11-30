@@ -7,14 +7,14 @@
 #   sh scripts/docker-kit-smoke.sh
 #
 # Env: IMAGE_REPOSITORY and IMAGE_TAG (default: the image compose.yaml pins), EXPECT_VERSION
-# (the version /healthz must report), VARIANTS (default "file bucket tls").
+# (the version /healthz must report), VARIANTS (default "file bucket tls lance").
 # Needs docker compose, curl, jq and openssl. Each variant runs as its own Compose project (a
 # random name) in a copy of the kit, on host ports Docker picks, and is removed with its volumes
 # afterwards: a real `seshi` project or server on the same machine is never touched.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-VARIANTS=${VARIANTS:-file bucket tls}
+VARIANTS=${VARIANTS:-file bucket tls lance}
 WORK=$(mktemp -d)
 RUN="$$-$(openssl rand -hex 4)"
 PROJECT=""
@@ -24,12 +24,13 @@ cp "$ROOT"/deploy/docker/compose*.yaml "$ROOT/deploy/docker/.env.example" "$WORK
 cd "$WORK"
 
 TOKEN=$(openssl rand -hex 24)
-cp .env.example .env
+cp .env.example .env.base
 {
   echo "SESHI_AUTH__TOKENS__CI=$TOKEN"
   echo "SESHI_WORKER__HEARTBEAT_INTERVAL=1s"
   echo "SESHI_SEARCH__INTERVAL=1s"
-} >>.env
+} >>.env.base
+cp .env.base .env
 
 # The kit's own variables are exported rather than written to .env: Compose takes the shell's
 # value over .env's, so a HOST_PORT or BIND_ADDRESS the caller happens to have set must not leak
@@ -138,6 +139,12 @@ check_hardening() {
     null | "[]") ;;
     *) fail "capabilities are added back" ;;
   esac
+  # /tmp stays noexec, while TMPDIR is on its own exec tmpfs for native search addons.
+  compose exec -T seshi sh -c '
+    test -n "$TMPDIR" && test "$TMPDIR" != /tmp &&
+    mount | grep -q " on /tmp type tmpfs (.*noexec" &&
+    mount | grep " on $TMPDIR type tmpfs (" | grep -qv noexec
+  ' || fail "tmpfs exec/noexec split for /tmp and TMPDIR is broken"
 }
 
 check_recreate() {
@@ -149,12 +156,18 @@ check_recreate() {
 for variant in $VARIANTS; do
   PROJECT="seshi-kit-smoke-$RUN-$variant"
   BIND_ADDRESS=127.0.0.1
+  cp .env.base .env
   case "$variant" in
     file) COMPOSE_FILE=compose.yaml ;;
     bucket) COMPOSE_FILE=compose.yaml:compose.bucket.yaml ;;
     # With seshi on every interface, as a deployment that adds Caddy later may have it: the
     # overlay must still publish nothing for seshi.
     tls) COMPOSE_FILE=compose.yaml:compose.tls.yaml BIND_ADDRESS=0.0.0.0 ;;
+    # LanceDB native addon extraction needs an exec TMPDIR under the kit's read-only root.
+    lance)
+      COMPOSE_FILE=compose.yaml
+      echo "SESHI_SEARCH__BACKEND=lance" >>.env
+      ;;
     *) fail "unknown variant $variant" ;;
   esac
   export COMPOSE_FILE BIND_ADDRESS
@@ -190,6 +203,13 @@ for variant in $VARIANTS; do
       # Through Caddy, with the same checks (ok, and the version); -k for Caddy's local CA.
       https=$(compose port caddy 443)
       check_health "https://localhost:${https##*:}" -k
+      ;;
+    lance)
+      check_health "$BASE"
+      check_upload
+      check_search
+      compose exec -T seshi seshi search --status --json | grep -q '"ready": true' ||
+        fail "lance search index is not ready"
       ;;
   esac
   compose down -v --remove-orphans >/dev/null
