@@ -56,12 +56,14 @@ port on the host.
 **The volume (default).** `SESHI_STORE__URL=file:///data` keeps sessions on the `seshi_data`
 volume, which survives `docker compose down` and container recreation, but not `down -v`. Back
 it up with the commands below. The container writes the archive to its output, and your shell
-creates the file under `umask 077`, so only you can read it: it holds every transcript.
+writes it to a new file only you can read (it holds every transcript), then moves it into
+place. A backup that fails leaves an earlier one of the same name as it was.
 
 ```sh
-(umask 077 && docker run --rm -v seshi_data:/data:ro \
-  debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
-  tar -C /data -czf - . > "seshi-data-$(date +%F).tgz")
+(umask 077 && out="seshi-data-$(date +%F).tgz" && tmp=$(mktemp "$out.XXXXXX") &&
+  if docker run --rm -v seshi_data:/data:ro \
+    debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+    tar -C /data -czf - . > "$tmp"; then mv "$tmp" "$out"; else rm -f "$tmp"; exit 1; fi)
 ```
 
 To restore, unpack an archive into an empty volume while the server is stopped (tar adds to a
@@ -176,7 +178,7 @@ in `.env`, which bundles DuckDB and its `lance` extension beside the binary
 
 ```sh
 # in .env
-KIT_IMAGE_TAG=0.33.0-sql
+KIT_IMAGE_TAG=X.Y.Z-sql      # the version compose.yaml pins, with -sql
 SESHI_SEARCH__BACKEND=lance
 ```
 

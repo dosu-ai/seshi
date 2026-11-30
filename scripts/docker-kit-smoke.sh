@@ -229,9 +229,13 @@ for variant in $VARIANTS; do
       https="https://localhost:$(compose port caddy 443 | sed 's/.*://')"
       limits="--connect-timeout 5 --max-time 10"
       deadline=$(($(date +%s) + 60))
-      # shellcheck disable=SC2086 # $limits is several options
-      until curl -fsSk $limits -o /dev/null "$https/healthz" 2>/dev/null; do
-        [ "$(date +%s)" -ge "$deadline" ] && fail "Caddy did not answer over HTTPS in 60 s"
+      # Each try gets at most what is left of the deadline, so the wait never runs past it.
+      until
+        left=$((deadline - $(date +%s)))
+        [ "$left" -gt 0 ] || fail "Caddy did not answer over HTTPS in 60 s"
+        [ "$left" -lt 10 ] || left=10
+        curl -fsSk --connect-timeout 5 --max-time "$left" -o /dev/null "$https/healthz" 2>/dev/null
+      do
         sleep 1
       done
       # shellcheck disable=SC2086
