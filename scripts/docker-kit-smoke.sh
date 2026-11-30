@@ -74,7 +74,8 @@ fail() {
   exit 1
 }
 
-api() { curl -fsS -H "Authorization: Bearer $TOKEN" "$@"; }
+# Every request has time limits, so a server that accepts and then stalls fails the smoke.
+api() { curl -fsS --connect-timeout 5 --max-time 30 -H "Authorization: Bearer $TOKEN" "$@"; }
 
 up() {
   compose up -d --wait --wait-timeout 180
@@ -94,7 +95,8 @@ up() {
 check_health() {
   url=$1
   shift
-  health=$(curl -fsS "$@" "$url/healthz") || fail "$url/healthz did not answer"
+  health=$(curl -fsS --connect-timeout 5 --max-time 10 "$@" "$url/healthz") ||
+    fail "$url/healthz did not answer"
   [ "$(echo "$health" | jq -r .ok)" = true ] || fail "/healthz: $health"
   if [ -n "${EXPECT_VERSION:-}" ]; then
     [ "$(echo "$health" | jq -r .version)" = "$EXPECT_VERSION" ] ||
@@ -103,7 +105,8 @@ check_health() {
 }
 
 check_upload() {
-  out=$(curl -sS -o upload.out -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+  out=$(curl -sS --connect-timeout 5 --max-time 120 -o upload.out -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' --data-binary @upload.json "$BASE/v1/sessions")
   [ "$out" = 201 ] || fail "upload returned HTTP $out: $(cat upload.out)"
   [ "$(jq -r .status upload.out)" = stored ] || fail "upload: $(cat upload.out)"
@@ -114,11 +117,10 @@ check_read() {
 }
 
 check_search() {
-  i=0
-  # A LanceDB index answers 503 until its first commit: keep asking.
-  until [ "$(api "$BASE/v1/search?q=Deploying" 2>/dev/null | jq -r '.total // 0' 2>/dev/null || echo 0)" -ge 1 ] 2>/dev/null; do
-    i=$((i + 1))
-    [ "$i" -ge 30 ] && fail "search did not find the session in 30 s"
+  deadline=$(($(date +%s) + 30))
+  # A LanceDB index answers 503 until its first commit: keep asking, until the deadline.
+  until [ "$(api --max-time 5 "$BASE/v1/search?q=Deploying" 2>/dev/null | jq -r '.total // 0' 2>/dev/null || echo 0)" -ge 1 ] 2>/dev/null; do
+    [ "$(date +%s)" -ge "$deadline" ] && fail "search did not find the session in 30 s"
     sleep 1
   done
 }

@@ -55,26 +55,40 @@ port on the host.
 
 **The volume (default).** `SESHI_STORE__URL=file:///data` keeps sessions on the `seshi_data`
 volume, which survives `docker compose down` and container recreation, but not `down -v`. Back
-it up with the commands below. The container writes the archive to its output, and your shell
-writes it to a new file only you can read (it holds every transcript), then moves it into
-place. A backup that fails leaves an earlier one of the same name as it was.
+it up with the commands below, run in this folder:
+
+- They ask Docker which volume the service has at `/data`, so they also back up a volume you
+  brought from the root `compose.yaml` ([below](#moving-from-the-root-composeyaml)).
+- They stop the server for the copy, so no upload changes the store halfway through it, and
+  start it again whether the copy worked or not.
+- The container writes the archive to its output, and your shell writes it to a new file only
+  you can read (it holds every transcript), then moves it into place. A backup that fails
+  leaves an earlier one of the same name as it was.
 
 ```sh
-(umask 077 && out="seshi-data-$(date +%F).tgz" && tmp=$(mktemp "$out.XXXXXX") &&
-  if docker run --rm -v seshi_data:/data:ro \
-    debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
-    tar -C /data -czf - . > "$tmp"; then mv "$tmp" "$out"; else rm -f "$tmp"; exit 1; fi)
+svc=seshi   # bucket, for the bundled bucket's volume (add the same -f files to each compose)
+vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' \
+  "$(docker compose ps -aq "$svc")")
+test -n "$vol" && docker compose stop seshi &&
+  (umask 077 && out="$vol-$(date +%F).tgz" && tmp=$(mktemp "$out.XXXXXX") &&
+    if docker run --rm -v "$vol:/data:ro" \
+      debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+      tar -C /data -czf - . > "$tmp"; then mv "$tmp" "$out"; else rm -f "$tmp"; false; fi) ||
+  echo "backup failed" >&2
+docker compose start seshi
 ```
 
 To restore, unpack an archive into an empty volume while the server is stopped (tar adds to a
 volume that has files, and keeps the ones the archive lacks). `docker compose create` makes
-the volume, on a new host or after `docker compose down -v`:
+the volume and the stopped container, on a new host or after `docker compose down -v`:
 
 ```sh
 docker compose create
-docker run --rm -i -v seshi_data:/data \
+vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' \
+  "$(docker compose ps -aq seshi)")
+docker run --rm -i -v "$vol:/data" \
   debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
-  tar -C /data -xzpf - < seshi-data-YYYY-MM-DD.tgz
+  tar -C /data -xzpf - < "$vol-YYYY-MM-DD.tgz"
 docker compose up -d --wait
 ```
 
@@ -99,7 +113,7 @@ Its store settings override any `SESHI_STORE__*` lines in `.env`, but not a moun
 switch to the bundled bucket, or the server refuses another cloud's key (an Azure `account_key`,
 say) beside RustFS's and stops at boot. All of its data sits on one
 volume on one machine, so use it to try the bucket layout or on a host with no cloud bucket,
-and back up the `seshi_bucket` volume as you would `seshi_data`.
+and back up its volume with the commands above, with `svc=bucket`.
 
 ## HTTPS
 
