@@ -4,13 +4,20 @@
 # it the way a sandbox would run it, against the Docker kit's server (deploy/docker/):
 #
 # - the install hook adds seshi's hooks beside the ones the stock claude and codex kits write,
-#   twice without duplicates, with the shared skills folders mounted read-only;
-# - the startup hook signs in with a device token, and with the org key and a username;
+#   twice without duplicates, with the shared skills folders mounted read-only, and prints one
+#   verdict line per agent;
+# - `seshi-sandbox status` exits non-zero before sign-in or when hooks are missing, and 0 once
+#   hooks are installed and sign-in succeeds;
+# - the startup hook signs in with a device token, refuses org-key sign-in without failing
+#   sandbox creation, and warns when --server and --host do not match;
 # - a Claude Code session with a planted secret reaches the server already redacted, so the
 #   server finds nothing left to redact;
-# - `seshi-sandbox flush` leaves nothing queued, and fails while the server is down;
-# - neither hook fails when the server cannot be reached;
-# - a published kit (KIT_IMAGE) carries its descriptor in each platform's manifest.
+# - `seshi-sandbox flush` refuses to run as root, fails while the server is down, fails when a
+#   session is permanently refused, and leaves nothing queued when everything succeeds;
+# - neither hook fails when the server cannot be reached, and login retries log only the first
+#   and last failure;
+# - a published kit (KIT_IMAGE) carries its descriptor in each platform's manifest matching the
+#   checked-out descriptor for both amd64 and arm64.
 #
 # It needs no `sbx`, so it cannot check what only a sandbox does: the network rule, the
 # credential proxy, or the hooks' environment. deploy/sandbox/README.md lists those checks.
@@ -21,7 +28,8 @@
 # deploy/docker/compose.yaml pins). SESHI_IMAGE, when set, is an image whose
 # /usr/local/bin/seshi replaces the kit's (CI tests this checkout's seshi with it). KIT_IMAGE,
 # when set, is a kit image to test instead of building one (verify-sandbox-kit pulls the
-# published kit).
+# published kit). EXPECT_VERSION, when set, is the version `seshi --version` must report
+# (default: packages/ts/model/package.json's version).
 # Needs docker with buildx, docker compose, jq and openssl. Everything it starts has a random
 # name and is removed afterwards.
 set -eu
@@ -35,6 +43,8 @@ TEST_IMAGE="seshi-sandbox-smoke:$RUN"
 BUILT_KIT=""
 SERVER="http://seshi:7200"
 OWNER=sandbox-smoke@example.com
+EXPECTED_VERSION=${EXPECT_VERSION:-$(jq -r .version "$ROOT/packages/ts/model/package.json")}
+DESCRIPTOR_FILE="$ROOT/deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml"
 
 cp "$ROOT"/deploy/docker/compose.yaml "$ROOT/deploy/docker/.env.example" "$WORK/"
 cd "$WORK"
@@ -74,25 +84,74 @@ as_agent() {
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/agent "$@"
 }
 
+# Convert the checked-out descriptor YAML to JSON when python3+PyYAML or bun is present, so the
+# published manifest annotation can be compared against the checked-out descriptor in full.
+checked_out_descriptor_json() {
+  if command -v bun >/dev/null 2>&1; then
+    bun -e 'const d = Bun.YAML.parse(await Bun.file(process.argv[1]).text()); console.log(JSON.stringify(d));' \
+      "$DESCRIPTOR_FILE"
+  elif command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+    python3 -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' \
+      "$DESCRIPTOR_FILE"
+  else
+    return 1
+  fi
+}
+
 echo "== build the kit"
 KIT=${KIT_IMAGE:-}
 if [ -z "$KIT" ]; then
   KIT="seshi-sandbox-kit:smoke-$RUN"
   BUILT_KIT=$KIT
   docker buildx build --load --progress quiet -t "$KIT" \
-    -f "$ROOT/deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml" \
+    -f "$DESCRIPTOR_FILE" \
     "$ROOT/deploy/sandbox/seshi-sandbox-kit" >/dev/null
 fi
 if [ -n "${KIT_IMAGE:-}" ]; then
   # sbx reads a published kit's descriptor from its manifest annotations, per platform.
   INDEX=$(docker buildx imagetools inspect --raw "$KIT")
+  ARCHES=$(echo "$INDEX" | jq -r '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort | join(",")')
+  case ",$ARCHES," in
+    *,amd64,* ) ;;
+    *) fail "$KIT has no linux/amd64 manifest (got: $ARCHES)" ;;
+  esac
+  case ",$ARCHES," in
+    *,arm64,* ) ;;
+    *) fail "$KIT has no linux/arm64 manifest (got: $ARCHES)" ;;
+  esac
+  EXPECTED_DESC=""
+  if EXPECTED_DESC=$(checked_out_descriptor_json); then
+    # Resolve the build-time ${{ kit.args.version }} expression in `provides` as the frontend does.
+    EXPECTED_DESC=$(printf '%s' "$EXPECTED_DESC" | jq --arg v "$EXPECTED_VERSION" '
+      .args.version.default = $v
+      | .provides = (.provides | map(gsub("\\$\\{\\{ kit\\.args\\.version \\}\\}"; $v)))
+    ')
+  fi
   for digest in $(echo "$INDEX" | jq -r '.manifests[] | select(.platform.os == "linux") | .digest'); do
-    docker buildx imagetools inspect --raw "${KIT%%:*}@$digest" |
-      jq -er '.annotations["vnd.docker.sandbox.kit.descriptor"] | fromjson | .schemaVersion == "3"' \
-        >/dev/null || fail "$KIT@$digest has no kit descriptor annotation"
+    ANN=$(docker buildx imagetools inspect --raw "${KIT%%:*}@$digest" |
+      jq -er '.annotations["vnd.docker.sandbox.kit.descriptor"] | fromjson') ||
+      fail "$KIT@$digest has no kit descriptor annotation"
+    if [ -n "$EXPECTED_DESC" ]; then
+      # Compare every descriptor field declared in the checked-out YAML.
+      printf '%s' "$ANN" | jq -e --argjson exp "$EXPECTED_DESC" '
+        ($exp | keys_unsorted) as $keys
+        | all($keys[]; . as $k | ($exp[$k] == .[$k]))
+      ' >/dev/null || {
+        echo "expected descriptor: $EXPECTED_DESC" >&2
+        echo "published annotation: $ANN" >&2
+        fail "$KIT@$digest descriptor annotation differs from $DESCRIPTOR_FILE"
+      }
+    else
+      printf '%s' "$ANN" | jq -e --arg v "$EXPECTED_VERSION" '
+        .schemaVersion == "3"
+        and .kind == "mixin"
+        and .integrates == ["claude", "codex"]
+        and .args.version.default == $v
+        and .provides == ["seshi@" + $v]
+        and ((.args | keys | sort) == ["host", "server", "version"])
+      ' >/dev/null || fail "$KIT@$digest descriptor annotation failed structural check"
+    fi
   done
-  [ "$(echo "$INDEX" | jq '[.manifests[] | select(.platform.os == "linux")] | length')" -ge 2 ] ||
-    fail "$KIT is not published for both amd64 and arm64"
 fi
 docker image inspect "$KIT" >/dev/null 2>&1 || docker pull -q "$KIT" >/dev/null
 docker create --name "$BOX-kit" "$KIT" true >/dev/null
@@ -134,7 +193,9 @@ ORG_KEY=$(echo "$INIT" | jq -r .org_key.token)
 docker run -d --name "$BOX" --network "${PROJECT}_default" \
   --tmpfs /home/agent/.claude/skills:ro --tmpfs /home/agent/.agents/skills:ro \
   "$TEST_IMAGE" sleep infinity >/dev/null
-docker exec "$BOX" seshi --version || fail "seshi does not run in the sandbox image"
+GOT_VERSION=$(docker exec "$BOX" seshi --version) || fail "seshi does not run in the sandbox image"
+[ "$GOT_VERSION" = "seshi $EXPECTED_VERSION" ] ||
+  fail "seshi --version reported '$GOT_VERSION', expected 'seshi $EXPECTED_VERSION'"
 
 # An admin, in a HOME of its own, mints the device token a person would put in `sbx secret`.
 admin() {
@@ -147,7 +208,12 @@ DEVICE_TOKEN=$(admin tokens create device --owner "$OWNER" --expires 1d --json |
 [ -n "$DEVICE_TOKEN" ] && [ "$DEVICE_TOKEN" != null ] || fail "no device token"
 
 echo "== install hook"
-as_agent seshi-sandbox setup
+SETUP_OUT=$(as_agent seshi-sandbox setup 2>&1)
+printf '%s\n' "$SETUP_OUT"
+printf '%s\n' "$SETUP_OUT" | grep -q 'hooks ok: claude-code' ||
+  fail "setup did not print hooks ok verdict for claude-code"
+printf '%s\n' "$SETUP_OUT" | grep -q 'hooks ok: codex' ||
+  fail "setup did not print hooks ok verdict for codex"
 as_agent cat .claude/settings.json >settings.first
 as_agent cat .codex/config.toml >config.first
 as_agent seshi-sandbox setup >/dev/null
@@ -169,19 +235,36 @@ as_agent seshi capture status | grep -Eq 'claude-code +installed' ||
   fail "claude-code is not installed: $(as_agent seshi capture status)"
 as_agent seshi capture status | grep -Eq 'codex +installed' || fail "codex is not installed"
 
+echo "== status before sign-in fails"
+if as_agent seshi-sandbox status >/dev/null 2>&1; then
+  fail "status reported ok before sign-in"
+fi
+
 echo "== startup hook, device token"
-as_agent SESHI_TOKEN="$DEVICE_TOKEN" seshi-sandbox start --server="$SERVER" --user=
+as_agent SESHI_TOKEN="$DEVICE_TOKEN" seshi-sandbox start --server="$SERVER" --host=seshi:7200
 as_agent seshi whoami | grep -qF "$OWNER" ||
   fail "not signed in as the token's owner: $(as_agent seshi whoami 2>&1)"
+as_agent seshi-sandbox status || fail "status failed after setup and sign-in"
+
+echo "== flush refuses to run as root"
+if docker exec -u 0 "$BOX" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root \
+  seshi-sandbox flush >/dev/null 2>&1; then
+  fail "flush succeeded as root with HOME=/root"
+fi
+if docker exec -u 0 "$BOX" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/agent \
+  seshi-sandbox flush >/dev/null 2>&1; then
+  fail "flush succeeded as root with HOME=/home/agent"
+fi
 
 echo "== a session with a secret"
 SESSION=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
 SECRET="ghp_$(openssl rand -hex 18)"
 STEPS=$(printf 'The steps, in order. %.0s' $(seq 1 120))
-jq -nc --arg s "$SESSION" --arg secret "$SECRET" --arg text "Deploying now. $STEPS" '
-  {type: "user", uuid: "u1", timestamp: "2026-09-01T00:00:00.000Z", cwd: "/home/agent/work",
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+jq -nc --arg s "$SESSION" --arg secret "$SECRET" --arg text "Deploying now. $STEPS" --arg ts "$NOW" '
+  {type: "user", uuid: "u1", timestamp: $ts, cwd: "/home/agent/work",
    sessionId: $s, message: {role: "user", content: ("Use the token " + $secret + " to deploy.")}},
-  {type: "assistant", uuid: "a1", parentUuid: "u1", timestamp: "2026-09-01T00:00:05.000Z",
+  {type: "assistant", uuid: "a1", parentUuid: "u1", timestamp: $ts,
    sessionId: $s,
    message: {role: "assistant", model: "claude-x", content: [{type: "text", text: $text}]}}
 ' >transcript.jsonl
@@ -237,16 +320,67 @@ until admin sessions show claude-code "$SESSION2" --owner "$OWNER" >/dev/null 2>
   sleep 1
 done
 
-echo "== startup hook, org key and username"
+echo "== org key is refused without failing sandbox creation"
 as_agent HOME=/tmp/orgkey SESHI_TOKEN="$ORG_KEY" seshi-sandbox start --server="$SERVER" \
-  --user=orgkey-smoke
-as_agent HOME=/tmp/orgkey seshi whoami | grep -q 'orgkey-smoke' ||
-  fail "the org key login does not state the username: $(as_agent HOME=/tmp/orgkey seshi whoami 2>&1)"
+  --host=seshi:7200 >orgkey.out 2>&1 || fail "start failed on org key"
+if as_agent HOME=/tmp/orgkey seshi whoami >/dev/null 2>&1; then
+  fail "org key unexpectedly signed in"
+fi
+if as_agent HOME=/tmp/orgkey seshi-sandbox status >/dev/null 2>&1; then
+  fail "status reported ok after refused org-key login"
+fi
+as_agent HOME=/tmp/orgkey-arg SESHI_TOKEN="$ORG_KEY" seshi-sandbox start --server="$SERVER" \
+  --user=orgkey-smoke >orgkey-arg.out 2>&1 || fail "start failed on --user"
+grep -q 'not supported' orgkey-arg.out || fail "start did not explain --user is unsupported"
 
-echo "== an unreachable server fails nothing"
-as_agent HOME=/tmp/offline LOGIN_TRIES=2 LOGIN_WAIT=1 SESHI_TOKEN="$DEVICE_TOKEN" \
-  seshi-sandbox start --server=http://unreachable.invalid:7200 ||
+echo "== mismatched --server and --host warns at once"
+MISMATCH_OUT=$(as_agent HOME=/tmp/mismatch LOGIN_TRIES=1 LOGIN_WAIT=1 LOGIN_TIMEOUT=2 \
+  SESHI_TOKEN="$DEVICE_TOKEN" seshi-sandbox start \
+  --server=http://host.docker.internal:17200 --host=localhost:7200 2>&1) ||
+  fail "start failed on mismatched server/host"
+printf '%s\n' "$MISMATCH_OUT" | grep -q 'expects --host=localhost:17200' ||
+  fail "start did not warn on mismatched server/host: $MISMATCH_OUT"
+
+echo "== an unreachable server fails nothing and logs first and last try only"
+OFFLINE_OUT=$(as_agent HOME=/tmp/offline LOGIN_TRIES=3 LOGIN_WAIT=1 LOGIN_TIMEOUT=2 \
+  SESHI_TOKEN="$DEVICE_TOKEN" seshi-sandbox start \
+  --server=http://unreachable.invalid:7200 --host=unreachable.invalid:7200 2>&1) ||
   fail "start failed with the server unreachable"
+printf '%s\n' "$OFFLINE_OUT" | grep -q 'attempt 1' || fail "missing first failure log: $OFFLINE_OUT"
+printf '%s\n' "$OFFLINE_OUT" | grep -q 'attempt 3' || fail "missing last failure log: $OFFLINE_OUT"
+if printf '%s\n' "$OFFLINE_OUT" | grep -q 'attempt 2'; then
+  fail "logged intermediate failure (attempt 2): $OFFLINE_OUT"
+fi
 as_agent HOME=/tmp/offline seshi-sandbox setup || fail "setup failed with the server unreachable"
+
+echo "== flush fails when a session is permanently refused"
+# A read-only service token passes whoami, but POST /v1/sessions returns 403 forbidden
+# (permanent refusal). After daemon --once records the permanent refusal, a second daemon --once
+# reports queued 0, failed 0 — flush must still catch the refused session and exit non-zero.
+RO_TOKEN=$(admin tokens create service --service smoke-ro --scope sessions:read --expires 1d --json |
+  jq -r .token)
+[ -n "$RO_TOKEN" ] && [ "$RO_TOKEN" != null ] || fail "no read-only service token"
+SESSION3=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
+as_agent sh -c 'mkdir -p /tmp/refused/.claude/projects/-home-agent-work'
+as_agent HOME=/tmp/refused SESHI_TOKEN="$RO_TOKEN" seshi-sandbox start \
+  --server="$SERVER" --host=seshi:7200 >/dev/null 2>&1
+jq -nc --arg s "$SESSION3" --arg text "Refused session. $STEPS" --arg ts "$NOW" '
+  {type: "user", uuid: "u-refused", timestamp: $ts, cwd: "/home/agent/work",
+   sessionId: $s, message: {role: "user", content: "This upload will be permanently refused."}},
+  {type: "assistant", uuid: "a-refused", parentUuid: "u-refused", timestamp: $ts,
+   sessionId: $s,
+   message: {role: "assistant", model: "claude-x", content: [{type: "text", text: $text}]}}
+' | as_agent sh -c "cat >'/tmp/refused/.claude/projects/-home-agent-work/$SESSION3.jsonl'"
+# Run daemon --once twice to confirm daemon alone stops reporting the permanently refused session.
+as_agent HOME=/tmp/refused seshi daemon --once --json >/dev/null 2>&1 || true
+DAEMON_OUT=$(as_agent HOME=/tmp/refused seshi daemon --once --json)
+printf '%s' "$DAEMON_OUT" | jq -e '.queued == 0 and .failed == 0' >/dev/null ||
+  fail "expected daemon --once to report queued=0, failed=0 for permanently refused session: $DAEMON_OUT"
+if as_agent HOME=/tmp/refused seshi-sandbox flush >refused.out 2>&1; then
+  cat refused.out
+  fail "flush reported success even though the server permanently refused a session"
+fi
+grep -q 'refused (forbidden)' refused.out ||
+  fail "flush did not report the refused session outcome: $(cat refused.out)"
 
 echo "ok"

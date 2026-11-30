@@ -2,21 +2,30 @@
 # The Docker Sandboxes demo (DEMO.md) in one terminal, the same way every time, from any directory.
 #
 #   demo.sh           the whole demo: starts from scratch, then runs each scene and waits for Enter
-#   demo.sh reset     remove the sandbox, the server and its sessions, and the stored token
+#   demo.sh reset     remove the demo's sandbox, server and sessions, and the stored token
 #   demo.sh watch     a live list of the sessions on the server, for a second terminal (optional)
 #
-# DEMO_AUTO=1 runs it without waiting for Enter, to rehearse. The host's seshi uses its own config
-# in $DEMO_STATE (default ~/.seshi-demo), so the demo never touches your own seshi login. Your sbx
-# sign-in and Claude's sign-in are kept.
+# DEMO_AUTO=1 runs it without waiting for Enter, to rehearse. The demo runs its own Compose
+# project ($DEMO_PROJECT, default seshi-demo) on its own port ($DEMO_PORT, default 17200) with
+# its own config in $DEMO_STATE (default ~/.seshi-demo), so it never touches your real seshi
+# server, its volumes, deploy/docker/.env, or your seshi login. If an existing `seshi` secret in
+# sbx or an existing `seshi-claude` sandbox was not created by this demo, demo.sh asks for
+# confirmation before overwriting or removing it (set DEMO_FORCE=1 to skip prompts in automation).
 set -eu
 
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
 DOCKER_DIR=$(cd "$KIT_DIR/../docker" && pwd)
 ENV_FILE="$KIT_DIR/examples/claude.sbxenv.yaml"
 BOX=seshi-claude
-OWNER=demo@example.com
-SERVER=http://127.0.0.1:7200
+OWNER=demo+sbx@example.com
+DEMO_PROJECT=${DEMO_PROJECT:-seshi-demo}
+DEMO_PORT=${DEMO_PORT:-17200}
+SERVER="http://127.0.0.1:$DEMO_PORT"
+SANDBOX_SERVER="http://host.docker.internal:$DEMO_PORT"
+SANDBOX_HOST="localhost:$DEMO_PORT"
+NEXT_PORT=$((DEMO_PORT + 1))
 STATE=${DEMO_STATE:-$HOME/.seshi-demo}
+DEMO_DOCKER_DIR="$STATE/docker"
 
 for tool in docker sbx seshi jq openssl; do
   command -v "$tool" >/dev/null 2>&1 || {
@@ -29,7 +38,15 @@ done
 s() {
   XDG_CONFIG_HOME="$STATE/config" XDG_STATE_HOME="$STATE/state" SESHI_KEYCHAIN=false seshi "$@"
 }
-compose() { docker compose -f "$DOCKER_DIR/compose.yaml" --project-directory "$DOCKER_DIR" "$@"; }
+compose() {
+  if [ -f "$DEMO_DOCKER_DIR/compose.yaml" ]; then
+    HOST_PORT="$DEMO_PORT" docker compose -p "$DEMO_PROJECT" \
+      -f "$DEMO_DOCKER_DIR/compose.yaml" --project-directory "$DEMO_DOCKER_DIR" "$@"
+  else
+    HOST_PORT="$DEMO_PORT" docker compose -p "$DEMO_PROJECT" \
+      -f "$DOCKER_DIR/compose.yaml" --project-directory "$DOCKER_DIR" "$@"
+  fi
+}
 # Anything the sandbox prints is the agent's to control: keep tab, newline and printable ASCII
 # only, so nothing in it can drive the presenter's terminal.
 clean() { LC_ALL=C tr -cd '\11\12\40-\176'; }
@@ -45,6 +62,19 @@ pause() {
   [ "${DEMO_AUTO:-}" = 1 ] && return 0
   printf '\n\033[2m[Enter] %s\033[0m' "$1"
   read -r _ </dev/tty || true
+}
+confirm_destroy() {
+  what=$1
+  [ "${DEMO_FORCE:-}" = 1 ] && return 0
+  if [ "${DEMO_AUTO:-}" = 1 ] || [ ! -r /dev/tty ]; then
+    fail "$what already exists and was not created by demo.sh; remove it yourself or re-run with DEMO_FORCE=1"
+  fi
+  printf '  %s already exists and was not created by demo.sh. Overwrite/remove it? [y/N] ' "$what" >&2
+  read -r ans </dev/tty || ans=""
+  case "$ans" in
+    y | Y | yes | YES) return 0 ;;
+    *) fail "aborted to keep existing $what" ;;
+  esac
 }
 fake_token() { cat "$STATE/fake-token" 2>/dev/null || true; }
 # What reaches the screen never shows the fake token: not whole, and not the 8 characters
@@ -63,6 +93,7 @@ latest() {
     jq -r '.sessions[0].session_id // empty | select(test("\\A[A-Za-z0-9._-]+\\z"))'
 }
 box_exists() { sbx ls 2>/dev/null | awk 'NR > 1 {print $1}' | grep -qx "$BOX"; }
+secret_exists() { sbx secret ls 2>/dev/null | grep -Eq '(^|[[:space:]])seshi([[:space:]]|$)'; }
 # Waits up to $2 seconds for the command after it to succeed, printing a dot every 2 seconds.
 wait_for() {
   what=$1 limit=$2
@@ -79,11 +110,15 @@ wait_for() {
 }
 
 reset() {
-  if box_exists; then sbx rm --force "$BOX" >/dev/null 2>&1 && ok "removed sandbox $BOX"; fi
+  if box_exists; then
+    [ -e "$STATE/created-box" ] || confirm_destroy "sandbox '$BOX'"
+    sbx rm --force "$BOX" >/dev/null 2>&1 && ok "removed sandbox $BOX"
+  fi
   running=$(compose ps -aq 2>/dev/null || true)
   compose down -v --remove-orphans >/dev/null 2>&1 || true
-  [ -z "$running" ] || ok "removed the seshi server and its sessions"
-  if sbx secret ls 2>/dev/null | grep -q ' seshi '; then
+  [ -z "$running" ] || ok "removed the demo seshi server ($DEMO_PROJECT) and its sessions"
+  if secret_exists; then
+    [ -e "$STATE/created-secret" ] || confirm_destroy "sbx secret 'seshi'"
     sbx secret rm seshi --force >/dev/null 2>&1 || sbx secret rm seshi >/dev/null
     ok "removed the seshi token stored in sbx"
   fi
@@ -163,17 +198,19 @@ else empty end'
 
 run() {
   scene "0. Starting from scratch"
-  caption "Last run's sandbox, server, sessions and token go; a fresh server and token take their place."
+  caption "Last demo run's sandbox, server ($DEMO_PROJECT on port $DEMO_PORT), sessions and token go; a fresh server and token take their place."
   reset
-  mkdir -p "$STATE" && chmod 700 "$STATE"
-  [ -e "$DOCKER_DIR/.env" ] || { cp "$DOCKER_DIR/.env.example" "$DOCKER_DIR/.env" && chmod 600 "$DOCKER_DIR/.env"; }
+  mkdir -p "$DEMO_DOCKER_DIR" && chmod 700 "$STATE"
+  cp "$DOCKER_DIR/compose.yaml" "$DEMO_DOCKER_DIR/compose.yaml"
+  cp "$DOCKER_DIR/.env.example" "$DEMO_DOCKER_DIR/.env" && chmod 600 "$DEMO_DOCKER_DIR/.env"
   compose up -d --wait >"$STATE/compose.log" 2>&1 || { cat "$STATE/compose.log"; fail "the seshi server did not start"; }
   compose exec -T seshi seshi admin init --json | jq -r .admin.token |
     s login --server "$SERVER" --token - >/dev/null
-  ok "seshi server running on $SERVER"
+  ok "demo seshi server ($DEMO_PROJECT) running on $SERVER"
   s tokens create device --owner "$OWNER" --expires 1d --json | jq -r .token |
     sbx secret set seshi >/dev/null 2>&1
-  ok "upload-only token for $OWNER stored in sbx as the secret 'seshi'"
+  : >"$STATE/created-secret"
+  ok "short-lived device token for $OWNER stored in sbx as the secret 'seshi'"
   pause "show the environment file"
 
   scene "1. The definition"
@@ -181,20 +218,24 @@ run() {
   grep -v '^ *#' "$ENV_FILE" | sed '/^$/d; s/^/  /'
   pause "ask Docker what this sandbox will get"
   echo
-  sbx env plan "$ENV_FILE" 2>&1 | sed "s#$KIT_DIR/##g" | sed '/^$/d'
+  sbx env plan "$ENV_FILE" \
+    --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" 2>&1 |
+    sed "s#$KIT_DIR/##g" | sed '/^$/d'
   echo
   caption "Before the sandbox exists: the kit, a credential the proxy adds only for the seshi server, and a flush before removal."
   pause "create the sandbox"
 
   scene "2. Create the sandbox"
   caption "Creating it installs seshi's capture hooks in Claude Code. Booting it signs seshi in, in the background."
-  sbx env run --detach --force "$ENV_FILE" >"$STATE/create.log" 2>&1 ||
+  sbx env run --detach --force "$ENV_FILE" \
+    --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" >"$STATE/create.log" 2>&1 ||
     { clean <"$STATE/create.log"; fail "sbx could not create the sandbox"; }
+  : >"$STATE/created-box"
   ok "created sandbox $BOX from docker.io/sbx/claude and the seshi kit"
   ok "seshi's capture hooks added to Claude Code"
-  wait_for "seshi to sign in inside the sandbox" 120 in_box seshi whoami ||
-    fail "seshi did not sign in: sbx exec $BOX -- seshi capture status"
-  in_box seshi whoami | clean | sed 's/^/  /'
+  wait_for "seshi to sign in inside the sandbox" 120 in_box seshi-sandbox status ||
+    fail "seshi did not sign in: sbx exec $BOX -- seshi-sandbox status"
+  in_box seshi-sandbox status | clean | sed 's/^/  /'
   in_box seshi capture status | clean | sed -n '1,4p' | sed 's/^/  /'
   pause "give Claude a secret"
 
@@ -251,11 +292,11 @@ handles the token."
   # shellcheck disable=SC2016 # expanded in the sandbox, not here
   in_box sh -c 'echo "SESHI_TOKEN=$(printenv SESHI_TOKEN | cut -c1-20)..."' | clean | sed 's/^/  /'
   echo
-  caption "A placeholder. The proxy on the host adds the real token, and only to requests to localhost:7200."
+  caption "A placeholder. The proxy on the host adds the real token, and only to requests to $SANDBOX_HOST."
   pause "try to reach other hosts from the sandbox"
 
   scene "8. The sandbox's network is closed by default"
-  for url in https://example.com http://host.docker.internal:7201 http://host.docker.internal:7200/healthz; do
+  for url in https://example.com "http://host.docker.internal:$NEXT_PORT" "$SANDBOX_SERVER/healthz"; do
     code=$(in_box curl -s -m 5 -o /dev/null -w '%{http_code}' "$url" | clean || true)
     echo "  ${code:-???}  $url"
   done
@@ -265,8 +306,14 @@ handles the token."
 
   scene "9. Remove the sandbox, keep the sessions"
   caption "Removing a sandbox deletes its disk, so seshi first sends anything still queued, and fails if it can't."
-  sbx exec "$BOX" -- seshi-sandbox flush 2>&1 | clean | sed 's/^/  /'
+  if sbx exec "$BOX" -- seshi-sandbox flush >"$STATE/flush.out" 2>&1; then
+    clean <"$STATE/flush.out" | sed 's/^/  /'
+  else
+    clean <"$STATE/flush.out" | sed 's/^/  /'
+    fail "flush failed; kept sandbox $BOX so no sessions are lost"
+  fi
   sbx rm --force "$BOX" >/dev/null 2>&1
+  rm -f "$STATE/created-box"
   ok "removed sandbox $BOX"
   echo
   caption "On the server:"
@@ -281,7 +328,7 @@ case "${1:-run}" in
   reset) reset ;;
   watch) watch_sessions ;;
   *)
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

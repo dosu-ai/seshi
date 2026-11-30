@@ -1,8 +1,10 @@
 # Demo: capturing agents in Docker Sandboxes
 
-About ten minutes in one terminal, the same every time. A seshi server runs on this machine, and
-Claude Code runs in a sandbox that carries the seshi kit. The audience sees the agent's session
-arrive on the server with its secret redacted, while the sandbox can reach only the model and seshi.
+About ten minutes in one terminal, the same every time. A dedicated demo seshi server runs on
+this machine (Compose project `seshi-demo` on `127.0.0.1:17200`, isolated from any real server
+on `7200`), and Claude Code runs in a sandbox that carries the seshi kit. The audience sees the
+agent's session arrive on the server with its secret redacted, while the sandbox can reach only
+the model and seshi.
 
 `demo.sh` beside this file runs the whole thing. It starts from scratch, drives Claude for you,
 and waits for Enter between scenes so you can talk.
@@ -31,27 +33,31 @@ Press Enter to move to the next scene.
 
 | Scene | On screen | Say |
 | --- | --- | --- |
-| 0. Starting from scratch | Last run cleared; a fresh server on `127.0.0.1:7200` and an upload-only token stored in `sbx` | Nothing is left over from a previous run. |
+| 0. Starting from scratch | Last demo run cleared; a fresh demo server (`seshi-demo`) on `127.0.0.1:17200` and a short-lived device token stored in `sbx` | Nothing is left over from a previous run, and any real seshi server on port 7200 is untouched. |
 | 1. The definition | The environment file, then `sbx env plan` | One file: an agent, the seshi kit, and the server. Docker shows what the sandbox gets before it exists, including a credential the proxy adds only for the seshi server. |
-| 2. Create the sandbox | The sandbox is created, then `seshi whoami` from inside it | Creating it hooked seshi into Claude Code. Booting it signed seshi in. |
+| 2. Create the sandbox | The sandbox is created, then `seshi-sandbox status` from inside it | Creating it hooked seshi into Claude Code. Booting it signed seshi in. |
 | 3. Claude handles a secret | The prompt with a fake GitHub token made for this run, then Claude's tool calls and reply | The agent put a GitHub token in a file and in its transcript. |
 | 4. The session arrives | One line per session on the server, with its redaction count | Each finished turn is captured, redacted inside the sandbox, then uploaded. |
 | 5. The session seshi captured | The session read back from the server as a transcript, each `[redacted:...]` in yellow | This is what the team gets: the whole session, without the secret. |
 | 6. The secret stayed in the sandbox | `.env` in the sandbox beside the server's redaction counts; the token found 0 times | The secret is where the agent put it. It never reached the team's store. |
 | 7. The upload token | `SESHI_TOKEN=proxy-managed...` | The sandbox holds a placeholder. The proxy on the host adds the real token. |
-| 8. The network | `403` for example.com and port 7201, `200` for seshi | Other hosts are refused, even the next port on the same host. |
-| 9. Remove the sandbox | The flush, the removal, and the session still listed on the server | Removing a sandbox deletes its disk, so seshi sends what is queued first. The sandbox is gone; its sessions are not. |
+| 8. The network | `403` for example.com and port 17201, `200` for seshi on 17200 | Other hosts are refused, even the next port on the same host. |
+| 9. Remove the sandbox | The flush, the removal (only if flush succeeded), and the session still listed on the server | Removing a sandbox deletes its disk, so seshi sends what is queued first. The sandbox is gone; its sessions are not. |
 
 The fake token never appears on screen, whole or in part; the sandbox and the server checks use
 it, the display shows `ghp_********`.
 
 ## Again, and after
 
-Run `demo.sh` again for the next audience: it clears the last run first. `demo.sh reset` clears
-everything when you're done. Neither touches your `sbx` sign-in, Claude's sign-in, or your own
-seshi login, because the demo's seshi config lives in `~/.seshi-demo`.
+Run `demo.sh` again for the next audience: it clears the last demo run first. `demo.sh reset`
+clears everything when you're done. It uses its own Compose project (`seshi-demo`), port
+(`17200`), and state folder (`~/.seshi-demo`), so it never touches your real seshi server,
+`deploy/docker/.env`, your `sbx` sign-in, Claude's sign-in, or your own seshi login. If an
+existing `seshi` secret in `sbx` or an existing `seshi-claude` sandbox was not created by
+`demo.sh`, it prompts before overwriting or removing it.
 
-To rehearse without pressing Enter: `DEMO_AUTO=1 demo.sh`.
+To rehearse without pressing Enter: `DEMO_AUTO=1 demo.sh` (add `DEMO_FORCE=1` only if you want
+automation to replace a pre-existing `seshi` secret or `seshi-claude` sandbox).
 
 A second terminal can show the server live during the run: `demo.sh watch`.
 
@@ -62,8 +68,8 @@ set openai --oauth`. `demo.sh` drives the Claude sandbox only.
 
 ## If something goes wrong
 
-- Scene 2 never signs in: `sbx exec seshi-claude -- seshi capture status` shows the server and the
-  sign-in state.
+- Scene 2 never signs in: `sbx exec seshi-claude -- seshi-sandbox status` and `sbx exec
+  seshi-claude -- seshi capture status` show hook status, the server, and the sign-in state.
 - Scene 3 prints "Claude failed": sign Claude in again (`sbx exec -it seshi-claude claude`, then
   `/login`), then run `demo.sh` again.
 - Scene 4 times out: `sbx exec seshi-claude -- seshi capture status`. "Too small yet" means the
