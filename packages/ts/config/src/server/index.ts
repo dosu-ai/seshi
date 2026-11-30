@@ -8,7 +8,8 @@ import { limitsSection } from "./limits";
 import { recordsSection } from "./records";
 import { redactionSection } from "./redaction";
 import { reviewSection } from "./review";
-import { searchSection } from "./search";
+import { searchSection, sqlStorageMismatch } from "./search";
+import { secretsSection } from "./secrets";
 import { serverSection } from "./server";
 import { sourcesSection, UPLOAD_SOURCE_ID } from "./sources";
 import { storeSection } from "./store";
@@ -30,13 +31,27 @@ const sections = z.strictObject({
   search: searchSection,
   worker: workerSection,
   capture: captureSection,
+  secrets: secretsSection,
 });
+
+/** The sections that may also live in the bucket's `config/seshi.toml` when
+ * `server.runtime_config` is `store` (the data policy, which an admin changes now and then).
+ * The rest describe the process, its bucket and who may call it, and stay in files, env and
+ * flags. Sources live in the bucket too, one object each (`runtime/sources/`). */
+export const RUNTIME_SECTIONS = [
+  "default_visibility",
+  "filter",
+  "redaction",
+  "review",
+  "records",
+  "capture",
+] as const satisfies readonly (keyof z.output<typeof sections>)[];
 
 function bucketOf(url: string, extra = ""): { at: string; prefix: string } | undefined {
   const folder = /^(?:file:\/\/)?(\/.*)$/.exec(url);
   const match = folder
     ? ["", "file", "", posix.normalize(folder[1] as string)]
-    : /^(s3|r2):\/\/([^/]+)\/?(.*)$/.exec(url);
+    : /^(s3|r2|az|gs):\/\/([^/]+)\/?(.*)$/.exec(url);
   if (!match) return undefined;
   const prefix = [match[3], extra]
     .map((p) => (p ?? "").replace(/^\/+|\/+$/g, ""))
@@ -92,6 +107,16 @@ function crossCheck(
       "required when auth.session_keys holds more than one key: which one signs",
     );
   }
+  const sealing = Object.keys(config.secrets.keys);
+  if (config.secrets.key_id !== undefined && !sealing.includes(config.secrets.key_id)) {
+    issue(["secrets", "key_id"], `names no key in secrets.keys (${sealing.join(", ") || "none"})`);
+  }
+  if (config.secrets.key_id === undefined && sealing.length > 1) {
+    issue(
+      ["secrets", "key_id"],
+      "required when secrets.keys holds more than one key: which one seals",
+    );
+  }
   const policies = new Set<string>();
   config.review.policies.forEach((policy, i) => {
     if (policies.has(policy.id)) {
@@ -107,6 +132,31 @@ function crossCheck(
       }
     });
   });
+  // Gate 4 of members' sql (docs/seshi/session-tools.md, "Who may use it"): DuckDB's lance
+  // extension ignores DuckDB's own lock-down, so the workers' credential is the wall behind the
+  // statement check. A folder has none to narrow; without [search.sql.storage] the workers hold
+  // the index's own, which can write. `seshi serve` also checks the one it is given cannot.
+  const { search } = config;
+  if (search.backend === "lance") {
+    const index = search.lance.uri ?? config.store.url;
+    if (search.sql.storage !== undefined) {
+      const mismatch = sqlStorageMismatch(index, search.sql.storage);
+      if (mismatch) issue(["search", "sql", "storage"], mismatch);
+    }
+    if (search.sql.members) {
+      if (index.startsWith("/") || index.startsWith("file:")) {
+        issue(
+          ["search", "sql", "members"],
+          "needs the LanceDB index in a bucket: a folder has no credential to narrow, and the sql workers would read and write it with the server's own file access (docs/search.md)",
+        );
+      } else if (search.sql.storage === undefined) {
+        issue(
+          ["search", "sql", "members"],
+          "needs [search.sql.storage], a read-only credential for the index: without one the sql workers hold the index's own, which can write (docs/search.md)",
+        );
+      }
+    }
+  }
 }
 
 /** What `crossCheck` finds in a parsed config, as `path: message` lines. */
@@ -144,7 +194,7 @@ export function signingKeyId(config: ServerConfig): string | undefined {
 
 export { type AuthSection, authSection, type OidcSection, oidcSection } from "./auth";
 export { type CaptureSection, captureSection } from "./capture";
-export { STORE_URL, VISIBILITIES, type Visibility } from "./common";
+export { STORE_URL, sourceId, VISIBILITIES, type Visibility } from "./common";
 export { type FilterOverride, type FilterSection, filterSection } from "./filter";
 export { type LimitsSection, limitsSection } from "./limits";
 export { type RecordsSection, recordsSection } from "./records";
@@ -169,7 +219,26 @@ export {
   reviewPromptFiles,
   reviewSection,
 } from "./review";
-export { type SearchSection, searchSection } from "./search";
+export {
+  type LanceSection,
+  lanceSection,
+  SEARCH_BACKENDS,
+  type SearchSection,
+  type SqlSection,
+  type SqlStorageCredentials,
+  type SqlStorageRole,
+  searchSection,
+  sqlSection,
+  sqlStorageCredentials,
+  sqlStorageMismatch,
+  sqlStorageRole,
+} from "./search";
+export {
+  MIN_SEALING_KEY_LENGTH,
+  type SecretsSection,
+  sealingKeyId,
+  secretsSection,
+} from "./secrets";
 export { parseListen, ROLES, type ServerSection, serverSection } from "./server";
 export {
   S3_PATH_PLACEHOLDERS,
@@ -178,5 +247,13 @@ export {
   sourcesSection,
   UPLOAD_SOURCE_ID,
 } from "./sources";
-export { type StoreSection, storeSection } from "./store";
+export {
+  type BucketCredentials,
+  bucketCredentials,
+  credentialsMismatch,
+  type RevealedBucketCredentials,
+  revealBucketCredentials,
+  type StoreSection,
+  storeSection,
+} from "./store";
 export { type WorkerSection, workerSection } from "./worker";

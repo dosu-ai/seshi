@@ -20,7 +20,7 @@ name: seshi
 
 services:
   seshi:
-    image: ${IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${IMAGE_TAG:-0.22.0}
+    image: ${IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${IMAGE_TAG:-0.33.0}
     env_file: .env
     ports:
       # Loopback unless BIND_ADDRESS says otherwise: transcripts arrive here, and a published
@@ -31,9 +31,14 @@ services:
       - data:/data
       # A config directory (seshi.toml, seshi.d/); env settings still win over it:
       # - ./config:/etc/seshi:ro
+    environment:
+      # Bun extracts the binary's embedded native addons (LanceDB, and DuckDB in the -sql
+      # image) into TMPDIR and dlopens them; /tmp stays noexec.
+      TMPDIR: /var/tmp/seshi
     read_only: true
     tmpfs:
       - /tmp
+      - /var/tmp/seshi:exec,nosuid,nodev,mode=1777
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # The image checks every 30 s; 10 s makes `up --wait` return sooner.

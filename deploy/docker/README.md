@@ -54,10 +54,13 @@ docker run --rm -v seshi_data:/data:ro -v "$PWD":/backup debian:bookworm-slim \
   tar czf /backup/seshi-data.tgz -C /data .
 ```
 
-**A bucket you already have.** Set `SESHI_STORE__URL` to `s3://bucket/prefix` or
-`r2://bucket/prefix` in `.env`, with the region or account id and the credentials beside it.
-`.env.example` shows the lines. The volume then only holds the search index, which the server
-rebuilds from the bucket if it is lost.
+**A bucket you already have.** Set `SESHI_STORE__URL` to `s3://bucket/prefix`,
+`r2://bucket/prefix`, `az://container/prefix` (Azure Blob Storage), or `gs://bucket/prefix`
+(Google Cloud Storage) in `.env`, with the region, account id, or account name and the
+credentials beside it (or the cloud's standard environment variables or workload identity;
+[docs/config.md](../../docs/config.md#store) lists each). `.env.example` shows the lines.
+With the default SQLite search backend, the `/data` volume only holds the search index, which
+the server rebuilds from the bucket if it is lost.
 
 **The bundled bucket.** `compose.bucket.yaml` adds RustFS, an S3-compatible server, and creates
 the bucket on first start:
@@ -83,8 +86,10 @@ anything over a network.
 docker compose -f compose.yaml -f compose.tls.yaml up -d --wait
 ```
 
-With this add-on seshi publishes no port on the host at all, whatever `BIND_ADDRESS` says, so
-nothing reaches it except through Caddy. Caddy gets a certificate for the name from a public CA (Let's Encrypt, or ZeroSSL as a
+With this add-on Caddy is the only service that publishes ports on the host: seshi publishes
+none, whatever `BIND_ADDRESS` says. Containers on the same Docker network, and on Linux the
+host itself, can still reach seshi on its container address, so keep untrusted containers off
+this project's network. Caddy gets a certificate for the name from a public CA (Let's Encrypt, or ZeroSSL as a
 fallback) and renews it. Keep the
 `seshi_caddy-data` volume, which holds the certificates. `SITE_ADDRESS=localhost` uses Caddy's
 own CA instead, which is enough to try it. Caddy sets no response timeout and no body limit by
@@ -120,6 +125,23 @@ A secret setting (a token, a key, a bucket credential) can be read from a file b
 file into the container (a Compose `secrets:` entry or a read-only bind mount) and make it
 readable by uid 1000, which the server runs as.
 
+## Search and SQL
+
+By default the server keeps a local SQLite search index on `/data` and supports both keyword
+search and `seshi sql`. To keep a shared LanceDB search index in the bucket instead, set
+`SESHI_SEARCH__BACKEND=lance` in `.env` ([docs/search.md](../../docs/search.md#a-shared-index-lancedb)):
+the published image carries LanceDB's native library.
+
+To also run `seshi sql` (`POST /v1/sql`) over a LanceDB index, switch to the `-sql` image tag
+in `.env`, which bundles DuckDB and its `lance` extension beside the binary
+([docs/search.md](../../docs/search.md#sql-on-a-lancedb-index)):
+
+```sh
+# in .env
+IMAGE_TAG=0.33.0-sql
+SESHI_SEARCH__BACKEND=lance
+```
+
 ## Upgrading
 
 Check out the newer release tag and run:
@@ -128,18 +150,19 @@ Check out the newer release tag and run:
 docker compose pull && docker compose up -d --wait
 ```
 
-To pin a version without changing the checkout, set `IMAGE_TAG=X.Y.Z` in `.env`, or
-`IMAGE_TAG=X.Y.Z@sha256:…` to pin the exact image. The release notes say when an upgrade needs
-more than this.
+To pin a version without changing the checkout, set `IMAGE_TAG=X.Y.Z` (or `IMAGE_TAG=X.Y.Z-sql`)
+in `.env`, or `IMAGE_TAG=X.Y.Z@sha256:…` to pin the exact image. The release notes say when an
+upgrade needs more than this.
 
 ## What the kit sets, and what it leaves alone
 
-The `seshi` container runs as uid 1000 with a read-only root filesystem. `/data` (the volume)
-and `/tmp` (in memory) are its only writable paths. It drops every Linux capability, cannot
-gain new privileges, and publishes its port on loopback unless `BIND_ADDRESS` says otherwise. On Docker Engine
-before 28.0, other Linux hosts on the same network segment can still reach a port published on
-`127.0.0.1`: upgrade Docker, or firewall the host.
-Third-party images are pinned by digest.
+The `seshi` container runs as uid 1000 with a read-only root filesystem. `/data` (the volume),
+`/tmp` (in memory, `noexec`), and `/var/tmp/seshi` (`TMPDIR`, in memory with `exec` so the
+compiled binary can load embedded native addons such as LanceDB and DuckDB) are its only writable
+paths. It drops every Linux capability, cannot gain new privileges, and publishes its port on
+loopback unless `BIND_ADDRESS` says otherwise. On Docker Engine before 28.0, other Linux hosts on
+the same network segment can still reach a port published on `127.0.0.1`: upgrade Docker, or
+firewall the host. Third-party images are pinned by digest.
 
 The kit sets no CPU or memory limits. One upload can be 256 MiB, and the server holds it in
 memory while it works, so a guessed limit kills the server mid-upload. Watch what it uses, then
@@ -157,7 +180,7 @@ docker compose exec seshi seshi tokens list        # tokens, once you are signed
 
 ## Moving from the root `compose.yaml`
 
-The root file names its service `sessiondb` and its volume `sessiondb-data`, under a project
+The root file names its service `seshi` and its volume `seshi-data`, under a project
 named after your checkout's folder. To keep a `file://` store from it, point this kit's `data`
 volume at the old one with a `compose.override.yaml` beside `compose.yaml`:
 
@@ -165,7 +188,7 @@ volume at the old one with a `compose.override.yaml` beside `compose.yaml`:
 volumes:
   data:
     external: true
-    name: sessiondb_sessiondb-data   # docker volume ls shows the real name
+    name: seshi_seshi-data   # docker volume ls shows the real name
 ```
 
 Compose reads `compose.override.yaml` on its own when you give no `-f` flags. With `-f` or
@@ -174,6 +197,8 @@ Compose reads `compose.override.yaml` on its own when you give no `-f` flags. Wi
 ## More than one instance
 
 The server has two roles, `api` and `worker` (`seshi serve --roles`). API instances can scale
-out, but each needs its own search index and a shared bucket, and exactly one worker may run.
-That takes a load balancer and an orchestrator, which this kit does not try to be.
-[docs/server.md](../../docs/server.md) explains the roles.
+out over a shared bucket, with exactly one worker running. With the default SQLite search
+backend each API instance keeps its own local search index; with `search.backend = "lance"`
+the worker maintains one shared LanceDB index in the bucket that every API instance reads.
+Running multiple instances takes a load balancer and an orchestrator, which this kit does not
+try to be. [docs/server.md](../../docs/server.md) explains the roles.

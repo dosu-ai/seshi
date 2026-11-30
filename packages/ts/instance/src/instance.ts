@@ -4,7 +4,9 @@ import { Auth, AuthSettingsError, authSettings, ownershipAuthorizer } from "@ses
 import {
   ConfigError,
   filterFor,
+  type RevealedBucketCredentials,
   type ROLES,
+  revealBucketCredentials,
   type ServerConfig,
   type SourceConfig,
   serverConfigProblems,
@@ -34,7 +36,7 @@ import {
   type SpanAssembler,
   SpanStore,
   StoreHealthCounters,
-  StoreSessionDB,
+  StoreSeshi,
   type VisibilitySetting,
 } from "@seshi/pipeline";
 import {
@@ -45,7 +47,7 @@ import {
   type RuleSet,
 } from "@seshi/redact";
 import { ReviewSetupError, reviewerFromConfig } from "@seshi/review";
-import { SearchService } from "@seshi/search";
+import { SearchService, SqlService, type SqlSettings, sqlBackend } from "@seshi/search";
 import { builtinConnectors, Sources } from "@seshi/sources";
 import {
   assertOwner,
@@ -64,6 +66,7 @@ import {
   POLLER_PREFIX,
   pollerJob,
 } from "./builtin-jobs";
+import { Coalesced } from "./coalesced";
 import { JobRunner } from "./jobs";
 import { type Logger, quietLogger } from "./log";
 import {
@@ -78,6 +81,8 @@ import {
   reviewSetHash,
   same,
 } from "./reload";
+import type { RuntimeConfig } from "./runtime";
+import { probeSqlCredential, searchOpener, sqlWorkerEnv } from "./search-index";
 import { type InstanceStatus, instanceStatus } from "./status";
 
 export type Role = (typeof ROLES)[number];
@@ -137,6 +142,18 @@ export interface InstanceParts {
   jobs?: readonly JobFactory[];
   /** Session search (F10); built from `[search]` when omitted, none when null. */
   search?: SearchService | null;
+  /** With `search.backend = "lance"`: open the shared index as a writer even without the
+   * worker role (`seshi search --rebuild` and `--scrub`). Otherwise only the worker writes it
+   * and every other instance reads it (F10.8). */
+  searchWriter?: boolean;
+  /** `sql` over the search index (docs/seshi/session-tools.md); built from `[search.sql]` when
+   * omitted, none when null or without search. */
+  sql?: SqlService | null;
+  /** How to start a `sql` worker: `[seshi, "sql-worker"]`, which `seshi serve` and the serverless
+   * CLI pass. Without it, `worker-main.ts` under this Bun (tests). */
+  sqlWorker?: readonly string[];
+  /** `[search.sql] workers` when unset: 2 on a server, 1 on a serverless laptop. */
+  sqlWorkers?: number;
   now?: () => Date;
   fetch?: typeof fetch;
   log?: Logger;
@@ -144,7 +161,26 @@ export interface InstanceParts {
   /** Reads the config again for `reload()`: the same file, drop-ins, env and flags the server
    * started with. Without it the instance reloads only a config handed to it. */
   loadConfig?: () => ServerConfig | Promise<ServerConfig>;
+  /** The bucket's runtime config (`server.runtime_config = store`): synced every
+   * `server.config_poll`, written by the admin API. */
+  runtime?: RuntimeConfig;
 }
+
+/** `[search.sql]` as the sql service takes it. */
+export function sqlSettings(config: ServerConfig, workers: number): SqlSettings {
+  const sql = config.search.sql;
+  return {
+    workers: sql.workers ?? workers,
+    timeout: sql.timeout,
+    memory: sql.memory,
+    workerMemory: sql.worker_memory,
+    maxRows: sql.max_rows,
+    threads: sql.threads,
+  };
+}
+
+/** The job that reads the bucket's runtime config on every instance. */
+export const RUNTIME_JOB = "runtime-config";
 
 export function defaultInstanceId(host: string = hostname()): string {
   const id = host
@@ -175,6 +211,8 @@ export class Instance {
   readonly assembler: SpanAssembler;
   /** Session search over a local index (F10.3); undefined when `search.enabled` is false. */
   readonly search: SearchService | undefined;
+  /** `sql` over the search index; undefined without search. */
+  readonly sql: SqlService | undefined;
   readonly roles: readonly Role[];
   readonly id: string;
   readonly process: string;
@@ -198,6 +236,10 @@ export class Instance {
   private reviewPrint: string | undefined;
   private lastReload: ReloadReport | null = null;
   private reloading: Promise<unknown> = Promise.resolve();
+  /** The bucket's runtime config, when this server keeps one there. */
+  readonly runtime: RuntimeConfig | undefined;
+  private readonly refreshing = new Coalesced<void>();
+  private lastFreshen = 0;
 
   /** The running config: the start-up one, or the last reload's (its restart-only sections are
    * always the start-up ones). */
@@ -242,6 +284,7 @@ export class Instance {
     const { config } = parts;
     this.running = config;
     this.loadConfig = parts.loadConfig;
+    this.runtime = parts.runtime;
     this.fetchImpl = parts.fetch;
     this.store = parts.store;
     this.storage = parts.storage;
@@ -270,6 +313,15 @@ export class Instance {
       } catch (err) {
         if (err instanceof AuthSettingsError) throw new InstanceError(err.message);
         throw err;
+      }
+      // A build without DuckDB answers sql 501: its members are not told they have it.
+      if (settings.memberSql && sqlBackend() === undefined) {
+        settings = { ...settings, memberSql: false };
+        if (this.roles.includes("api")) {
+          this.log.warn(
+            "sql: [search.sql] members = true has no effect: this build has no DuckDB (use the -sql build, docs/search.md)",
+          );
+        }
       }
       this.auth = new Auth(settings, {
         store: this.store,
@@ -331,21 +383,11 @@ export class Instance {
     this.search =
       parts.search === null
         ? undefined
-        : (parts.search ??
-          (config.search.enabled
-            ? new SearchService({
-                store: this.store,
-                deployment: this.deployment,
-                settings: {
-                  ...(config.search.path ? { path: config.search.path } : {}),
-                  events: config.search.events,
-                },
-                aliases: this.auth.aliases,
-                now: this.now,
-                log: this.log,
-                feed: true,
-              })
-            : undefined));
+        : (parts.search ?? (config.search.enabled ? this.searchService(config, parts) : undefined));
+    this.sql =
+      parts.sql === null
+        ? undefined
+        : (parts.sql ?? (this.search ? this.sqlService(config, parts, this.search) : undefined));
 
     this.jobs = new JobRunner({
       worker: this.roles.includes("worker"),
@@ -373,6 +415,159 @@ export class Instance {
     for (const factory of [...BUILTIN_JOBS, ...(parts.jobs ?? [])]) {
       for (const job of factory(host)) this.jobs.register(job);
     }
+    if (this.runtime) {
+      const runtime = this.runtime;
+      runtime.markApplied();
+      this.jobs.register({
+        name: RUNTIME_JOB,
+        kind: RUNTIME_JOB,
+        placement: "every",
+        intervalMs: runtime.pollMs,
+        run: async () => {
+          await this.refreshConfig();
+          await runtime.heartbeat(this.id, this.process);
+          return { outcome: "ok" };
+        },
+      });
+    }
+  }
+
+  /** Search over `[search]`'s backend: this instance's own SQLite file, or the shared LanceDB
+   * index, which only the worker writes (F10.8). */
+  private searchService(config: ServerConfig, parts: InstanceParts): SearchService {
+    const shared = config.search.backend === "lance";
+    const readOnly = shared && !this.roles.includes("worker") && parts.searchWriter !== true;
+    let open: ReturnType<typeof searchOpener>;
+    try {
+      open = searchOpener(config, {
+        deployment: this.deployment,
+        env: parts.env ?? process.env,
+        readOnly,
+      });
+    } catch (err) {
+      throw new InstanceError(message(err), { cause: err });
+    }
+    return new SearchService({
+      store: this.store,
+      deployment: this.deployment,
+      settings: {
+        ...(config.search.path && !shared ? { path: config.search.path } : {}),
+        events: config.search.events,
+        maxChars: config.search.max_chars,
+      },
+      ...(open ? { open } : {}),
+      ...(shared ? { shared: true } : {}),
+      ...(readOnly ? { readOnly: true } : {}),
+      aliases: this.auth.aliases,
+      now: this.now,
+      log: this.log,
+      feed: true,
+    });
+  }
+
+  /** `sql` over the search index. On LanceDB its workers hold `[search.sql.storage]`, the
+   * read-only credential, or without one the index's own, which is worth a warning: DuckDB's
+   * `lance` extension does not honour DuckDB's own lock-down, so the credential is the wall
+   * behind the statement check. */
+  private sqlService(config: ServerConfig, parts: InstanceParts, search: SearchService) {
+    let worker: ReturnType<typeof sqlWorkerEnv>;
+    try {
+      worker = sqlWorkerEnv(config, this.deployment, parts.env ?? process.env);
+    } catch (err) {
+      throw new InstanceError(message(err), { cause: err });
+    }
+    // Only an API instance answers sql, so only it starts sql workers.
+    if (worker?.ownCredential && sqlBackend() !== undefined && this.roles.includes("api")) {
+      this.log.warn(
+        "sql: [search.sql.storage] is not set, so the sql workers read the LanceDB index with its own credential, which can write; give them a read-only one (docs/search.md)",
+      );
+    }
+    return new SqlService({
+      search,
+      settings: sqlSettings(config, parts.sqlWorkers ?? 2),
+      ...(parts.sqlWorker ? { command: parts.sqlWorker } : {}),
+      ...(worker ? { workerEnv: worker.env } : {}),
+      ...(worker?.storageOptions ? { storageOptions: worker.storageOptions } : {}),
+      now: this.now,
+      log: (line) => this.log.warn(line),
+    });
+  }
+
+  /** Read the bucket's runtime config and apply it when it changed. One at a time; a caller
+   * that arrives while one runs waits for it. A version that does not load or check is not
+   * applied: the running config stays, and the problem is reported (`configStatus`, the
+   * instance's heartbeat). */
+  refreshConfig(): Promise<void> {
+    if (!this.runtime) return Promise.resolve();
+    return this.refreshing.run(() => this.refreshNow());
+  }
+
+  private async refreshNow(): Promise<void> {
+    const runtime = this.runtime as RuntimeConfig;
+    const changed = await runtime.sync();
+    // Nothing new, and what runs is the bucket's (or was refused, and is not tried again until
+    // the bucket changes). A reload from elsewhere (SIGHUP) may have read a new version without
+    // recording it: apply it here, which records it.
+    if (!changed && (runtime.applied.version === runtime.version || runtime.applied.problem)) {
+      return;
+    }
+    let next: ServerConfig;
+    try {
+      const loaded = runtime.compose();
+      for (const warning of loaded.warnings) this.log.warn(`runtime config: ${warning}`);
+      next = loaded.config;
+    } catch (err) {
+      const why = err instanceof ConfigError ? err.issues.join("; ") : message(err);
+      this.log.error(`runtime config ${runtime.version} not applied: ${why}`);
+      runtime.markApplied(why);
+      return;
+    }
+    const report = await this.reload("store", next);
+    if (report.outcome === "rejected") runtime.markApplied((report.errors ?? []).join("; "));
+    else runtime.markApplied();
+  }
+
+  /** Before a request: when the bucket was last read more than two polls ago (an instance
+   * whose CPU was held between requests), read it first, waiting at most `waitMs`. */
+  async freshen(waitMs = 2_000): Promise<void> {
+    const runtime = this.runtime;
+    if (!runtime) return;
+    const now = this.now().getTime();
+    const last = runtime.lastSync?.getTime() ?? 0;
+    if (now - last <= 2 * runtime.pollMs) return;
+    // A bucket that is failing or hanging is not waited on by every request: one wait per
+    // poll interval, and the rest go on with the config running.
+    if (now - this.lastFreshen < runtime.pollMs) return;
+    this.lastFreshen = now;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.refreshConfig().catch((err) =>
+        this.log.warn(`runtime config: cannot read the bucket: ${message(err)}`),
+      ),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
+  /** The problems a config would be refused for, without applying it: what a reload checks
+   * (cross-section rules, rule packs, review policies), with this instance's restart-only
+   * sections. The admin API checks each runtime change with it before writing. */
+  async check(next: ServerConfig): Promise<string[]> {
+    const { config } = effectiveConfig(this.running, next);
+    const problems = serverConfigProblems(config);
+    if (problems.length > 0) return problems;
+    try {
+      await readRedactionPacks(config.redaction.packs);
+      await buildReviewer(config, {
+        ...(this.fetchImpl ? { fetch: this.fetchImpl } : {}),
+        log: this.log,
+      });
+    } catch (err) {
+      return [message(err)];
+    }
+    return [];
   }
 
   /** The config's generation and hash, and how the last reload went. */
@@ -388,6 +583,17 @@ export class Instance {
       last_reload: this.lastReload ? structuredClone(this.lastReload) : null,
       live_sections: LIVE_SECTIONS,
       restart_only_sections: RESTART_ONLY_SECTIONS,
+      ...(this.runtime
+        ? {
+            runtime: {
+              version: this.runtime.version,
+              applied: this.runtime.applied.version,
+              applied_at: this.runtime.applied.at.toISOString(),
+              last_sync: this.runtime.lastSync?.toISOString() ?? null,
+              ...(this.runtime.applied.problem ? { problem: this.runtime.applied.problem } : {}),
+            },
+          }
+        : {}),
     };
   }
 
@@ -553,7 +759,12 @@ export class Instance {
     if (this.closed) return;
     this.closed = true;
     await this.jobs.stop(timeoutMs);
-    this.search?.close();
+    if (this.runtime) {
+      await this.runtime.forget(this.process);
+      this.runtime.close();
+    }
+    await this.sql?.close();
+    await this.search?.close();
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       this.health.flush(),
@@ -568,8 +779,8 @@ export class Instance {
     return instanceStatus(this);
   }
 
-  sessions(identity: SessionIdentity): StoreSessionDB {
-    return new StoreSessionDB({
+  sessions(identity: SessionIdentity): StoreSeshi {
+    return new StoreSeshi({
       store: this.store,
       storage: this.storage,
       owner: identity.owner,
@@ -587,7 +798,7 @@ export class Instance {
   /** The session API as `owner` itself, through the upload route. `basis` is how the owner
    * was established: `claimed` in serverless mode, where nothing seshi controls checked the
    * name (F11.4). */
-  localSessions(owner: string, basis: OwnerBasis = "verified"): StoreSessionDB {
+  localSessions(owner: string, basis: OwnerBasis = "verified"): StoreSeshi {
     assertOwner(owner);
     return this.sessions({ owner, writer: localWriter(owner), owner_basis: basis });
   }
@@ -694,30 +905,25 @@ export interface BuildOptions
   /** Record `store.org` in a marker that names none (true). A serverless laptop never writes
    * the marker (F11.11): it checks the org, and leaves an unnamed one alone. */
   claimOrg?: boolean;
+  /** Where the start-up check of `[search.sql.storage]` tries to write, for tests: the index's
+   * location, reached with that credential alone, by default. */
+  sqlProbe?: Store;
 }
 
 export function storeOptions(config: ServerConfig): {
   region?: string;
   endpoint?: string;
   accountId?: string;
-  credentials?: { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
+  accountName?: string;
+  credentials?: RevealedBucketCredentials;
 } {
   const { store } = config;
   return {
     ...(store.region ? { region: store.region } : {}),
     ...(store.endpoint ? { endpoint: store.endpoint } : {}),
     ...(store.account_id ? { accountId: store.account_id } : {}),
-    ...(store.credentials
-      ? {
-          credentials: {
-            accessKeyId: store.credentials.access_key_id.reveal(),
-            secretAccessKey: store.credentials.secret_access_key.reveal(),
-            ...(store.credentials.session_token
-              ? { sessionToken: store.credentials.session_token.reveal() }
-              : {}),
-          },
-        }
-      : {}),
+    ...(store.account_name ? { accountName: store.account_name } : {}),
+    ...(store.credentials ? { credentials: revealBucketCredentials(store.credentials) } : {}),
   };
 }
 
@@ -768,9 +974,8 @@ async function buildReviewer(
 }
 
 /** Build an Instance from a loaded config: open the bucket, read the redaction packs, check
- * the layout marker (X1.4: the bucket must be this deployment's and org's, and not a sessiondb
- * prefix), and probe the static tokens' owners. Every failure is an `InstanceError` saying
- * what to fix. */
+ * the layout marker (X1.4: the bucket must be this deployment's and org's), and probe the
+ * static tokens' owners. Every failure is an `InstanceError` saying what to fix. */
 export async function buildInstance(
   config: ServerConfig,
   options: BuildOptions,
@@ -833,6 +1038,7 @@ export async function buildInstance(
     newDeploymentId: _newDeploymentId,
     initialize: _initialize,
     claimOrg: _claimOrg,
+    sqlProbe,
     ...rest
   } = options;
   let instanceConnectors: Connector[];
@@ -853,6 +1059,19 @@ export async function buildInstance(
     client,
   });
 
+  try {
+    await refuseWritableSqlCredential(
+      config,
+      marker.deployment_id,
+      instance.roles,
+      options.env ?? process.env,
+      sqlProbe,
+    );
+  } catch (err) {
+    await instance.close(1000).catch(() => undefined);
+    throw err;
+  }
+
   for (const owner of probed ?? Object.keys(config.auth.tokens)) {
     try {
       await probe(opened.store, owner);
@@ -861,6 +1080,33 @@ export async function buildInstance(
     }
   }
   return instance;
+}
+
+/** Gate 4 of members' `sql` (docs/seshi/session-tools.md, "Who may use it"): an API instance
+ * that answers members' `sql` on a LanceDB index refuses to start unless `[search.sql.storage]`
+ * is refused a write where the index lives, as `seshi doctor` checks. The config already
+ * refuses `members` with no such credential, or on a folder. Nothing to check for a build
+ * without DuckDB, which answers `sql` 501, or an instance that serves no API. */
+async function refuseWritableSqlCredential(
+  config: ServerConfig,
+  deployment: string,
+  roles: readonly Role[],
+  env: Record<string, string | undefined>,
+  store: Store | undefined,
+): Promise<void> {
+  if (config.search.backend !== "lance" || !config.search.sql.members) return;
+  if (!roles.includes("api") || sqlBackend() === undefined) return;
+  const probe = await probeSqlCredential(config, deployment, env, store);
+  if (probe?.result === "read-only") return;
+  const why =
+    probe === undefined
+      ? "needs [search.sql.storage], a read-only credential for the index in a bucket"
+      : probe.result === "writes"
+        ? "[search.sql.storage] can write where the LanceDB index lives; members' sql needs one that can only read and list it"
+        : `could not tell whether [search.sql.storage] can write where the LanceDB index lives (${probe.error}); members' sql waits until it can`;
+  throw new InstanceError(
+    `search.sql.members: ${why} (seshi doctor's SQL credential check; docs/search.md)`,
+  );
 }
 
 /** A list's entries as written, blanks and `#` comments left out. */

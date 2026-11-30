@@ -2,9 +2,10 @@
 in `spec/schemas/` define them.
 
 Field names are the JSON names, except `schema` (which would shadow pydantic's own attribute),
-written `schema_`, and OTLP's camelCase names, written in snake_case; both are read and written
-under their JSON names. Times are kept as the RFC 3339 strings the server writes
-(`2026-11-14T09:00:00.000Z`), so a cursor or a stamp round-trips byte for byte.
+written `schema_`, `as` (a Python keyword), written `as_`, and OTLP's camelCase names, written
+in snake_case; all are read and written under their JSON names. Times are kept as the RFC 3339
+strings the server writes (`2026-11-14T09:00:00.000Z`), so a cursor or a stamp round-trips byte
+for byte.
 
 Response models keep fields they do not know (`extra="allow"`), and an enum value they do not
 know (`Open`), so a newer server's additions do not break an older client; request models
@@ -47,7 +48,13 @@ Visibility = Literal["org", "owner"]
 """`org`: every member reads it. `owner`: only its owner (admins and services read everything)."""
 
 Scope = Literal[
-    "sessions:write", "sessions:read", "sessions:delete", "search", "sources:admin", "tokens:admin"
+    "sessions:write",
+    "sessions:read",
+    "sessions:delete",
+    "search",
+    "sources:admin",
+    "tokens:admin",
+    "sql",
 ]
 TokenKind = Literal["org", "admin", "device", "service"]
 OwnerBasis = Literal["verified", "claimed", "service"]
@@ -61,6 +68,9 @@ EventRole = Literal[
 ]
 RecordKind = Literal["failed", "dropped"]
 SearchSort = Literal["relevance", "recent"]
+EventsMode = Literal["condensed", "full"]
+"""How a session's events are read: `condensed` cuts each tool result to its first 200
+characters; `full` gives it as stored."""
 
 _Known = TypeVar("_Known")
 
@@ -289,6 +299,7 @@ class StorageView(Response):
     url: str
     region: str | None = None
     account_id: str | None = None
+    account_name: str | None = None
     endpoint: str | None = None
 
 
@@ -926,6 +937,8 @@ class SearchRequest(Request):
     label: list[str] | None = None
     """Labels a session must carry, each `key=value` (`SeshiClient.search` takes a dict)."""
     source: str | None = None
+    role: str | None = None
+    """Only records of these roles, comma-separated (`SeshiClient.search` takes a list)."""
     since: str | None = None
     until: str | None = None
     sort: SearchSort | None = None
@@ -939,6 +952,8 @@ class SearchRequest(Request):
 class SearchMatch(Response):
     content_hash: str
     event_index: int
+    seq: int
+    """The record's place in the session, from 0 across its traces."""
     role: Open[EventRole]
     tool_name: str | None = None
     timestamp: str | None = None
@@ -947,7 +962,9 @@ class SearchMatch(Response):
     """The matched words in `snippet`: `[start, end)` offsets in UTF-16 code units."""
 
 
-class SearchResult(Response):
+class SessionSummary(Response):
+    """A session as the search index holds it."""
+
     owner: str
     format: str = Field(validation_alias=AliasChoices("format", "agent"))
     session_id: str
@@ -966,6 +983,11 @@ class SearchResult(Response):
     started_at: str | None = None
     ended_at: str | None = None
     updated_at: str
+
+
+class SearchResult(SessionSummary):
+    """A session with records that match."""
+
     score: float
     hits: int
     matches: list[SearchMatch]
@@ -980,10 +1002,229 @@ class SearchIndexState(Response):
 class SearchResults(Response):
     query: str
     total: int
+    capped: bool | None = None
+    """True when the index stopped counting at its cap: at least `total` sessions match."""
     results: list[SearchResult]
     cursor: str | None = None
     """Pass as `cursor` for the next page; absent on the last."""
     index: SearchIndexState
+
+
+# --- SQL (docs/seshi/session-tools.md) -------------------------------------------------------
+
+SqlDialect = Literal["sqlite", "duckdb"]
+
+
+class SqlRequest(Request):
+    """One read-only SELECT over the views `sessions`, `events` and `llm_calls`."""
+
+    sql: str
+    """At most 16 KiB, in the server's dialect (`SqlSchema.dialect`)."""
+    since: str | None = None
+    """The window's start: an RFC 3339 time or an age (`30d`); 30 days before `until` by default."""
+    until: str | None = None
+    """The window's end; now by default. At most 400 days after `since`."""
+    max_rows: int | None = None
+    """Rows to return at most; the server's `search.sql.max_rows` (1,000) caps it."""
+
+
+class SqlScope(Response):
+    as_: str = Field(alias="as")
+    """The owner the statement was answered as."""
+    role: str
+    """`admin`, `service` or `member`; `local` on a serverless laptop's own index."""
+    since: str
+    until: str
+
+
+class SqlIndexInfo(Response):
+    backend: Literal["sqlite", "lance"]
+    dialect: SqlDialect
+    generation: str | None = None
+    updated_at: str | None = None
+    """When the index last caught up with the change feed."""
+
+
+class SqlColumn(Response):
+    name: str
+    type: str
+
+
+class SqlResult(Response):
+    now: str
+    scope: SqlScope
+    index: SqlIndexInfo
+    columns: list[SqlColumn]
+    rows: list[list[Any]]
+    """One list per row, in the order of `columns`; a blob as hex."""
+    truncated: bool
+    """It stopped at `max_rows` or 1 MB of rows: add LIMIT or aggregate."""
+    elapsed_ms: int
+
+
+class SqlLimits(Response):
+    max_rows: int
+    max_bytes: int
+    timeout_ms: int
+    max_sql_bytes: int
+
+
+class SqlSchema(Response):
+    """What a statement may read on this server, in its dialect."""
+
+    dialect: SqlDialect
+    hint: str
+    """How to write the dialect, in one line."""
+    ddl: str
+    """The views' `CREATE VIEW`, with each column's type and comment."""
+    examples: list[str]
+    scope: SqlScope
+    index: SqlIndexInfo
+    limits: SqlLimits
+
+
+class SessionListRequest(Request):
+    """Sessions by who, where and when (`GET /v1/search/sessions`). Every filter narrows; none
+    widens what the caller may read."""
+
+    owner: str | None = None
+    agent: str | None = None
+    """The format the session is filed under, or the agent that ran it (`origin_agent`)."""
+    repo: str | None = None
+    branch: str | None = None
+    harness: str | None = None
+    agent_version: str | None = None
+    model: str | None = None
+    label: list[str] | None = None
+    """Labels a session must carry, each `key=value` (`SeshiClient.search_sessions` takes a
+    dict)."""
+    source: str | None = None
+    since: str | None = None
+    """The window's start, as a time or an age back from now (`7d`, `24h`); 7 days ago by
+    default."""
+    until: str | None = None
+    """The window's end, as a time or an age; now by default."""
+    limit: int | None = None
+    """Sessions per page: 1 to 100, 20 by default."""
+    after: str | None = None
+    """The previous page's `cursor`."""
+
+
+class SessionWindow(Response):
+    """The window the sessions overlap, as the server read it."""
+
+    since: str
+    until: str | None = None
+
+
+class SessionList(Response):
+    """`GET /v1/search/sessions`: the sessions, newest first by `updated_at`."""
+
+    sessions: list[SessionSummary]
+    window: SessionWindow
+    cursor: str | None = None
+    """Pass as `after` for the next page; absent on the last."""
+    index: SearchIndexState
+
+
+# --- Session events -------------------------------------------------------------------------
+
+
+class SessionEventsRequest(Request):
+    """Which of a session's events to read (`GET …/events`). Events are numbered by `seq`, their
+    place in the session's current trace chain."""
+
+    from_: int | None = Field(default=None, alias="from")
+    """The first `seq` of the range `[from, to)`; 0 by default."""
+    to: int | None = None
+    """The `seq` after the range's last; the session's end by default."""
+    around: int | None = None
+    """Or, instead of `from` and `to`, `context` events either side of this one."""
+    context: int | None = None
+    mode: EventsMode | None = None
+    roles: str | None = None
+    """Only events of these roles, comma-separated (`SeshiClient.session_events` takes a
+    sequence)."""
+    max_chars: int | None = None
+    event: int | None = None
+    """Read this one event's text in pieces, from `offset`."""
+    offset: int | None = None
+    head: str | None = None
+    """Refuse (`ServerError` 409 `head_changed`) when the session's head is no longer this."""
+
+
+class TokenTotals(Response):
+    """Token counts summed over a session's model calls."""
+
+    input_tokens: int
+    output_tokens: int
+    cache_read_input_tokens: int
+    cache_creation_input_tokens: int
+    reasoning_tokens: int
+    total_tokens: int
+
+
+class SessionHeader(Response):
+    """A session's agent, repository, times, number of events, models and token totals."""
+
+    owner: str
+    archive_id: str
+    format: str
+    session_id: str
+    origin_agent: str | None = None
+    harness: str | None = None
+    project: str | None = None
+    repo: str | None = None
+    branch: str | None = None
+    labels: dict[str, str] | None = None
+    visibility: Open[Visibility]
+    started_at: str | None = None
+    ended_at: str | None = None
+    updated_at: str
+    head: str
+    """The head the `seq`s are numbered from; pass it as `head` to keep them."""
+    traces: int
+    """Traces in the current chain."""
+    events: int
+    """Events across them."""
+    models: list[str]
+    llm_calls: int
+    tokens: TokenTotals
+
+
+class SessionEvent(Response):
+    seq: int
+    """Its place in the session's current trace chain."""
+    role: Open[EventRole]
+    content_hash: str
+    """The trace it is in."""
+    event_index: int
+    """Its index in that trace's events."""
+    timestamp: str | None = None
+    tool_name: str | None = None
+    tool_call_id: str | None = None
+    ok: bool | None = None
+    text: str
+    chars: int
+    """The text's full length, in UTF-16 code units."""
+    offset: int | None = None
+    """Where `text` starts: only on a read of one event in pieces."""
+    cut: int | None = None
+    """Characters after `text` left out."""
+
+
+class SessionEvents(Response):
+    """`GET …/events`: the session's header and the events read, `[from, to)`."""
+
+    session: SessionHeader
+    mode: Open[EventsMode]
+    from_: int = Field(alias="from")
+    to: int
+    events: list[SessionEvent]
+    next: int | None = None
+    """The `seq` to read on from; absent at the session's end."""
+    next_offset: int | None = None
+    """For a read of one event in pieces, the `offset` to read on from; absent at its end."""
 
 
 # --- Admin (X7.5, X6.4, F1.5) ---------------------------------------------------------------
@@ -1008,6 +1249,20 @@ class SourceStatus(Response):
     dropped: int
     failed: int
     health: dict[str, int]
+
+
+class SourceDetail(SourceStatus):
+    """`GET /v1/admin/sources/{id}`: a source's status, and where it is set."""
+
+    managed: Literal["file", "store", "builtin"]
+    """The server's files, the bucket (`put_source`), or built in (`upload`)."""
+    config: dict[str, Any] | None = None
+    """A stored source's settings, each sealed secret as a `SecretView`."""
+    etag: str | None = None
+    """A stored source's ETag, for `put_source(if_match=…)`."""
+    updated_at: str | None = None
+    running: bool | None = None
+    """A stored source this instance runs."""
 
 
 class SourceList(Response):
@@ -1102,6 +1357,16 @@ class InstanceInfo(Response):
     version: str
 
 
+class SqlPoolStatus(Response):
+    """A server process's sql workers."""
+
+    workers: int
+    busy: int
+    queued: int
+    restarts: int
+    """Workers killed by the watchdog or that exited, since the pool started."""
+
+
 class JobsStatus(Response):
     """`GET /v1/admin/jobs`: the worker, its jobs and every source."""
 
@@ -1112,6 +1377,9 @@ class JobsStatus(Response):
     jobs: list[JobStatus]
     sources: list[SourceStatus]
     warnings: list[str]
+    sql: SqlPoolStatus | None = None
+    """The answering process's sql workers: None before its first statement, or when it does
+    not answer sql."""
 
 
 class ReloadSources(Response):
@@ -1138,6 +1406,17 @@ class ReloadReport(Response):
     restart_required: list[str]
 
 
+class RuntimeHere(Response):
+    """With `server.runtime_config = store`: the bucket's runtime config version, the one this
+    instance runs, and why they differ when they do."""
+
+    version: str
+    applied: str
+    applied_at: str
+    last_sync: str | None
+    problem: str | None = None
+
+
 class ConfigStatus(Response):
     """`GET /v1/admin/reload`: the running config's generation and hash, and the last reload."""
 
@@ -1151,6 +1430,114 @@ class ConfigStatus(Response):
     last_reload: ReloadReport | None
     live_sections: list[str]
     restart_only_sections: list[str]
+    runtime: RuntimeHere | None = None
+    """With `server.runtime_config = store`: the bucket's version and the one running here."""
+
+
+class RuntimeInstance(Response):
+    """What one instance last said about the runtime config it runs."""
+
+    schema_: Literal["seshi/runtime-instance/1"] = Field(alias="schema")
+    instance: str
+    process: str
+    seshi: str
+    version: str
+    applied_at: str
+    at: str
+    problem: str | None = None
+    current: bool
+    """It runs the bucket's current version."""
+
+
+class RuntimeDocFile(Response):
+    name: str
+    etag: str
+
+
+class RuntimeDoc(Response):
+    etag: str | None = None
+    """`config/seshi.toml`'s ETag, for `patch_runtime_config(if_match=…)`; None when the bucket
+    has none (create it with `create=True`)."""
+    settings: dict[str, Any]
+    """`config/seshi.toml` as stored, its paths as written."""
+    files: list[RuntimeDocFile]
+
+
+class RuntimeConfigStatus(Response):
+    """`GET /v1/admin/config`: the runtime config in the bucket and which instances run it. On
+    a file-only server `runtime_config` is `file` and only `effective` is given."""
+
+    runtime_config: Literal["file", "store"]
+    version: str | None = None
+    here: RuntimeHere | None = None
+    converged: bool | None = None
+    instances: list[RuntimeInstance] | None = None
+    doc: RuntimeDoc | None = None
+    locked: list[str] | None = None
+    """Settings the server's files set, which cannot be changed through the API."""
+    effective: dict[str, Any]
+    """The data policy in effect on the instance that answered (secrets masked)."""
+
+
+class RuntimeConfigPatch(Request):
+    """`PATCH /v1/admin/config`'s body: dotted paths under the runtime sections."""
+
+    set: dict[str, Any] | None = None
+    unset: list[str] | None = None
+
+
+class RuntimeWrite(Response):
+    """`PATCH /v1/admin/config`: the new `config/seshi.toml` ETag and the bucket's version."""
+
+    etag: str
+    version: str
+
+
+class RuntimeFileWrite(Response):
+    """A file under `config/` written or removed."""
+
+    name: str
+    etag: str | None = None
+    deleted: bool | None = None
+    version: str
+
+
+class SecretView(Response):
+    """What may be said of a stored secret; never its value."""
+
+    set: Literal[True]
+    fingerprint: str
+    """An HMAC of the value under the sealing key: the same value shows the same fingerprint
+    until the next reseal."""
+    key_id: str
+    updated_at: str
+
+
+class StoredSourceWrite(Response):
+    """`PUT /v1/admin/sources/{id}`: the source as stored (sealed secrets as `SecretView`s)."""
+
+    id: str
+    etag: str
+    source: dict[str, Any]
+    version: str
+
+
+class SourceDeleted(Response):
+    """`DELETE /v1/admin/sources/{id}`."""
+
+    id: str
+    deleted: bool
+    version: str
+
+
+class ResealResult(Response):
+    """`POST /v1/admin/secrets/reseal`: which stored sources were sealed again with `key_id`,
+    which changed meanwhile and were skipped, and which already were."""
+
+    key_id: str | None
+    resealed: list[str]
+    changed: list[str]
+    current: list[str]
 
 
 class ReloadResult(Response):

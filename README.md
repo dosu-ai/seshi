@@ -68,7 +68,7 @@ On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/insta
 With no server, the CLI writes your own bucket directly:
 
 ```sh
-seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id)
+seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id), az://container/prefix (with --account-name), gs://bucket/prefix
 seshi capture install              # hooks into every agent found on this machine
 seshi upload --since 30d           # the last 30 days of those agents' sessions
 seshi sessions ls
@@ -77,7 +77,11 @@ seshi search flaky checkout test
 
 From then on each session is uploaded as it goes. Claude Code's status line says
 `Session Capture ◉` while a session is captured; `/session-capture` (`$session-capture` in Codex) turns it off or on
-for the session you are in.
+for the session you are in, and `/session-capture share` (or `unshare`) shares it with the team, in
+every agent below that captures live.
+
+To let a coding agent list, search, read and query those sessions itself, add seshi as an MCP server
+([docs/agents.md](docs/agents.md)): `claude mcp add seshi -- seshi mcp`.
 
 ### Run it for a team
 
@@ -100,9 +104,11 @@ seshi login --server https://seshi.acme.com   # the org key, or sign in through 
 seshi capture install
 ```
 
-The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)), and
-[deploy/docker/](deploy/docker/README.md) runs it with Docker Compose. For agents that run in
-Docker Sandboxes, [deploy/sandbox/](deploy/sandbox/README.md) is a kit that captures them there.
+The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
+[deploy/docker/](deploy/docker/README.md) runs it with Docker Compose, and the Helm chart
+[`oci://ghcr.io/dosu-ai/charts/seshi`](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi)
+runs it on Kubernetes. For agents that run in Docker Sandboxes,
+[deploy/sandbox/](deploy/sandbox/README.md) is a kit that captures them there.
 
 **2. Serverless.** Nothing to run: each laptop runs the pipeline and writes its own folder of a
 shared bucket with its own key. Use it when the team trusts its laptops
@@ -122,7 +128,7 @@ Everything else is in [docs/](docs/README.md).
 
 ## Supported agents
 
-| Client | Live capture | Capture state shown in | Turn off or on in the session | Upload its session files |
+| Client | Live capture | Capture state shown in | Turn off or on, or share, in the session | Upload its session files |
 |---|:-:|---|---|:-:|
 | Claude Code, including the Claude desktop app | ✓ | Status line; a chip in the desktop app | `/session-capture` | ✓ |
 | Codex CLI | ✓ | A notice when the session starts | `$session-capture` | ✓ |

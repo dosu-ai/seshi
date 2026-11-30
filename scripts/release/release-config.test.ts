@@ -94,7 +94,9 @@ describe("ci.yml", () => {
     expect(job).toContain("needs: release");
     expect(job).toContain("environment: pypi");
     expect(job).toContain("id-token: write");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(job).toContain("VERSION: ${{ needs.release.outputs.version || inputs.pypi_version }}");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(job).toContain("ref: v${{ env.VERSION }}");
     // By hand, only for a release already cut: the tag it names, never a branch.
     expect(job).toContain("github.event_name == 'workflow_dispatch' && inputs.pypi_version != ''");
@@ -131,7 +133,9 @@ describe("ci.yml", () => {
     const job = CI.slice(CI.indexOf("\n  verify-kit:"));
     expect(job).toContain("needs: [release, image]");
     expect(job).toContain("if: needs.release.outputs.released == 'true'");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(job).toContain("ref: v${{ needs.release.outputs.version }}");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(job).toContain("EXPECT_VERSION: ${{ needs.release.outputs.version }}");
     expect(job).toContain("sh scripts/docker-kit-smoke.sh");
     // The last job in the file. It pulls as a user would: no registry login.

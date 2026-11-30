@@ -6,7 +6,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { authSettings } from "@seshi/auth";
-import { isSettingName, loadConfig, serverConfigSchema, shapeOf } from "@seshi/config";
+import {
+  bucketCredentials,
+  isSettingName,
+  loadConfig,
+  serverConfigSchema,
+  shapeOf,
+} from "@seshi/config";
 import { describe, expect, it } from "vitest";
 
 const kit = join(import.meta.dirname, "..", "..", "deploy", "docker");
@@ -17,6 +23,7 @@ type Service = {
   image?: string;
   build?: unknown;
   read_only?: boolean;
+  tmpfs?: string[];
   cap_drop?: string[];
   security_opt?: string[];
   volumes?: string[];
@@ -24,6 +31,8 @@ type Service = {
 };
 type Compose = { services: Record<string, Service> };
 const parse = (name: string) => Bun.YAML.parse(read(name)) as Compose;
+// Non-SESHI_* runtime variables the seshi service may set in its compose environment.
+const ALLOWED_RUNTIME_ENV = new Set(["TMPDIR"]);
 
 const envLines = read(".env.example").split("\n");
 const settings = envLines
@@ -72,12 +81,12 @@ describe("deploy/docker/.env.example", () => {
 });
 
 describe("deploy/docker compose files", () => {
-  it("set only settings in the seshi service's environment", () => {
+  it("set only settings (and TMPDIR) in the seshi service's environment", () => {
     const shape = shapeOf(serverConfigSchema);
     for (const file of COMPOSE_FILES) {
       const env = Object.keys(parse(file).services.seshi?.environment ?? {});
       expect(
-        env.filter((name) => !isSettingName(shape, name)),
+        env.filter((name) => !ALLOWED_RUNTIME_ENV.has(name) && !isSettingName(shape, name)),
         file,
       ).toEqual([]);
     }
@@ -92,6 +101,69 @@ describe("deploy/docker compose files", () => {
     expect(seshi.read_only).toBe(true);
     expect(seshi.cap_drop).toContain("ALL");
     expect(seshi.security_opt).toContain("no-new-privileges:true");
+  });
+
+  it("mounts TMPDIR on an exec tmpfs for native search addons while keeping /tmp noexec", () => {
+    const seshi = parse("compose.yaml").services.seshi as Service;
+    const tmpdir = seshi.environment?.TMPDIR;
+    expect(tmpdir).toBeTruthy();
+    expect(tmpdir).not.toBe("/tmp");
+
+    const mounts = new Map(
+      (seshi.tmpfs ?? []).map((entry) => {
+        const idx = entry.indexOf(":");
+        if (idx === -1) return [entry, [] as string[]];
+        return [entry.slice(0, idx), entry.slice(idx + 1).split(",")];
+      }),
+    );
+
+    const tmpOpts = mounts.get("/tmp");
+    expect(tmpOpts).toBeDefined();
+    expect(tmpOpts).not.toContain("exec");
+
+    const tmpdirOpts = mounts.get(tmpdir as string);
+    expect(tmpdirOpts).toBeDefined();
+    expect(tmpdirOpts).toContain("exec");
+    expect(tmpdirOpts).not.toContain("noexec");
+    expect(tmpdirOpts).toContain("nosuid");
+    expect(tmpdirOpts).toContain("nodev");
+  });
+
+  it("clears every other bucket credential (plain, __FILE and __ENV) in compose.bucket.yaml", () => {
+    const bucketEnv = parse("compose.bucket.yaml").services.seshi?.environment ?? {};
+    const fields = Object.keys(bucketCredentials.shape);
+    const s3Pair = new Set(["access_key_id", "secret_access_key"]);
+
+    for (const field of fields) {
+      const prefix = `SESHI_STORE__CREDENTIALS__${field.toUpperCase()}`;
+      expect(bucketEnv[`${prefix}__FILE`], `${prefix}__FILE`).toBe("");
+      expect(bucketEnv[`${prefix}__ENV`], `${prefix}__ENV`).toBe("");
+      if (!s3Pair.has(field)) {
+        expect(bucketEnv[prefix], prefix).toBe("");
+      }
+    }
+
+    // Stale credentials for any cloud (including __FILE/__ENV references to missing paths) must
+    // be neutralized when compose.bucket.yaml overlays .env.
+    const stale: Record<string, string> = {};
+    for (const field of fields) {
+      const prefix = `SESHI_STORE__CREDENTIALS__${field.toUpperCase()}`;
+      stale[prefix] = "stale-value";
+      stale[`${prefix}__FILE`] = "/nonexistent/secret";
+      stale[`${prefix}__ENV`] = "NONEXISTENT_ENV";
+    }
+    const overlay = Object.fromEntries(
+      Object.entries(bucketEnv).map(([k, v]) => [
+        k,
+        v
+          .replace(/\$\{BUCKET_ACCESS_KEY:[^}]*\}/g, "rustfs-access")
+          .replace(/\$\{BUCKET_SECRET_KEY:[^}]*\}/g, "rustfs-secret"),
+      ]),
+    );
+    const { config } = loadConfig(serverConfigSchema, { env: { ...setEnv, ...stale, ...overlay } });
+    expect(config.store.url).toBe("s3://seshi/sessions");
+    expect(config.store.credentials?.access_key_id?.reveal()).toBe("rustfs-access");
+    expect(config.store.credentials?.secret_access_key?.reveal()).toBe("rustfs-secret");
   });
 
   it("publish no seshi port beside Caddy, so plain HTTP cannot bypass it", () => {

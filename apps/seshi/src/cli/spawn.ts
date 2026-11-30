@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 export function isCompiled(
   argv: readonly string[] = process.argv,
@@ -18,6 +19,21 @@ export function selfCommand(
   execPath = process.execPath,
 ): string[] {
   return isCompiled(argv, execPath) ? [execPath] : [execPath, argv[1] as string];
+}
+
+/** How a `sql` worker is started: `seshi sql-worker` from a compiled binary, `main.ts
+ * sql-worker` under Bun otherwise (`bun run`, tests). A process run from source that carries
+ * DuckDB (`main-server-sql.ts`) passes its engine's worker `script`, which gives the worker
+ * DuckDB as a compiled `-sql` binary's `seshi sql-worker` has it. */
+export function sqlWorkerCommand(
+  script?: string,
+  argv: readonly string[] = process.argv,
+  execPath = process.execPath,
+): string[] {
+  if (isCompiled(argv, execPath)) return [execPath, "sql-worker"];
+  return script !== undefined
+    ? [execPath, script]
+    : [execPath, fileURLToPath(new URL("../main.ts", import.meta.url)), "sql-worker"];
 }
 
 export function hookCommand(

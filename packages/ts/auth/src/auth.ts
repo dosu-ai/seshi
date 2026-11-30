@@ -12,6 +12,14 @@ import type { AuthSettings } from "./settings";
 import { type IssueOptions, TokenService } from "./tokens";
 
 export const DEVICE_TOKEN_DAYS = 90;
+/** The org key without the username it needs (X5.12). It carries the key's scopes, so a route
+ * no username would open answers 403, not "add the username". */
+export class UsernameMissing extends Unauthorized {
+  constructor(readonly scopes: ReadonlySet<Scope>) {
+    super("the org key needs the username in the X-Seshi-User header");
+  }
+}
+
 export const USER_HEADER = "x-seshi-user";
 export const OIDC_SCOPES = ["openid", "email", "profile"] as const;
 export type OrgKeyOwner = "*";
@@ -180,7 +188,7 @@ export class Auth {
         owner: claims.owner,
         owner_basis: "verified",
         role: claims.role,
-        scopes: new Set(claims.scopes),
+        scopes: this.sessionScopes(claims.role, claims.scopes),
         credential: "session",
         credential_id: claims.id,
         issued_at: claims.issued_at,
@@ -192,6 +200,25 @@ export class Auth {
       };
     }
     throw new Unauthorized();
+  }
+
+  /** What a member's session credential may do: `member_session`, and `sql` while this
+   * server's `[search.sql] members = true` (T7). */
+  memberSessionScopes(): Scope[] {
+    return [
+      ...CREDENTIAL_SCOPES.member_session,
+      ...(this.settings.memberSql ? ["sql" as const] : []),
+    ];
+  }
+
+  /** A session token's scopes as this server grants them now. A member's `sql` comes from the
+   * server's setting, not the token: one signed while `members` was on carries no `sql` once it
+   * is off, and one signed before gains it. An admin's are the token's. */
+  private sessionScopes(role: Role, signed: readonly Scope[]): Set<Scope> {
+    if (role === "admin") return new Set(signed);
+    const scopes = new Set<Scope>(signed.filter((s) => s !== "sql"));
+    if (this.settings.memberSql) scopes.add("sql");
+    return scopes;
   }
 
   private staticPrincipal(owner: string): Principal {
@@ -219,7 +246,7 @@ export class Auth {
         if (!this.settings.orgKey) throw new Unauthorized("the org key is turned off");
         const owner = user === undefined ? undefined : usernameOwner(user);
         if (owner === undefined) {
-          throw new Unauthorized("the org key needs the username in the X-Seshi-User header");
+          throw new UsernameMissing(common.scopes);
         }
         return {
           ...common,
@@ -301,9 +328,7 @@ export class Auth {
     }
     const claims = idTokenClaims(payload);
     const role = this.idpRole(payload, claims);
-    const scopes = [
-      ...(role === "admin" ? CREDENTIAL_SCOPES.admin : CREDENTIAL_SCOPES.member_session),
-    ];
+    const scopes = role === "admin" ? [...CREDENTIAL_SCOPES.admin] : this.memberSessionScopes();
     const session = await this.sessions.sign({
       owner,
       role,

@@ -31,7 +31,9 @@ export function takeNoColor(argv: readonly string[]): { noColor: boolean; rest: 
 }
 
 function usage(commands: Readonly<Record<string, CommandSpec>>): string {
-  const names = Object.keys(commands).sort();
+  const names = Object.keys(commands)
+    .filter((name) => !commands[name]?.hidden)
+    .sort();
   const width = Math.max(...names.map((name) => name.length), "--version".length);
   const lines = names.map((name) => `  ${name.padEnd(width)}  ${commands[name].summary}`);
   return [
@@ -114,8 +116,9 @@ function flushed(stream: NodeJS.WriteStream): Promise<void> {
   return new Promise((resolve) => stream.write("", () => resolve()));
 }
 
-if (import.meta.main) {
-  // No top-level await: the compiled binary is bytecode, which needs a CommonJS-shaped entry.
+/** Run this process's command line and exit with its code: what an entry point calls. No
+ * top-level await: the compiled binary is bytecode, which needs a CommonJS-shaped entry. */
+export function start(): void {
   let settled = false;
   // Bun exits 0 when the event loop empties, even while a command still awaits something that
   // will never answer: say so, and fail, instead of reporting success with no output.
@@ -133,3 +136,5 @@ if (import.meta.main) {
     process.exit(code);
   });
 }
+
+if (import.meta.main) start();

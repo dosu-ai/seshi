@@ -1,11 +1,12 @@
 import { StoreError } from "@seshi/model";
+import { BucketHttpError } from "./http-error";
 
 export interface ObjectStat {
   size: number;
-  /** The object's ETag, unquoted, as the backend reports it. For a single-part PUT on S3, R2
-   * and MinIO this is the MD5 of the body in hex, and the folder store uses the same MD5, which
-   * `publish` uses to verify without reading the object back. Absent only when a backend
-   * reports none. */
+  /** The object's ETag, unquoted, as the backend reports it. For a single-part PUT on S3 (unless
+   * the object is encrypted with SSE-KMS or SSE-C), R2 and MinIO this is the MD5 of the body in
+   * hex, and the folder store uses the same MD5: when it matches, `publish` verifies without
+   * reading the object back. Absent only when a backend reports none. */
   etag?: string;
   /** When the object was last written, ISO 8601 (S3's `Last-Modified`, the file's mtime).
    * Absent when the backend does not say. */
@@ -104,9 +105,20 @@ export class AccessDenied extends StoreError {
     readonly key: string,
     cause?: unknown,
   ) {
-    super(`${operation} ${key || "/"}: access denied`, cause);
+    // The service's reason, when it gave one: a key that is wrong (Azure's AuthenticationFailed,
+    // S3's SignatureDoesNotMatch) reads differently from one that may not do this.
+    const code = cause instanceof BucketHttpError ? cause.code : undefined;
+    super(`${operation} ${key || "/"}: access denied${code ? ` (${code})` : ""}`, cause);
     this.name = "AccessDenied";
   }
+}
+
+/** A store operation that failed for a reason other than a refusal, saying what failed and why
+ * (`read seshi.json: GET c/seshi.json: 404 ContainerNotFound: …`, `list owners/: Unable to
+ * connect`): callers print the message, not the cause. */
+export function storeFailure(what: string, cause: unknown): StoreError {
+  const why = cause instanceof Error ? cause.message : cause === undefined ? "" : String(cause);
+  return new StoreError(why ? `${what}: ${why}` : what, cause);
 }
 
 /** The `AccessDenied` behind `err`, following `cause`s; undefined when there is none. */
@@ -169,5 +181,26 @@ export async function updateObject(
       if (!isPreconditionFailed(err) || attempt >= retries) throw err;
       await sleep(Math.min(200, 5 * 2 ** attempt) * (0.5 + Math.random()));
     }
+  }
+}
+
+/** Each object under `prefix`, by its name there, with its ETag when the listing says (S3,
+ * GCS and Azure do; the folder store does not, so callers `stat` for it). */
+export async function listNamed(
+  store: Store,
+  prefix: string,
+  keep: (name: string) => boolean = () => true,
+): Promise<{ name: string; etag?: string }[]> {
+  const out: { name: string; etag?: string }[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = await store.list(prefix, { startAfter: after, details: true });
+    const objects = page.objects ?? page.keys.map((key) => ({ key, etag: undefined }));
+    for (const { key, etag } of objects) {
+      const name = key.slice(prefix.length);
+      if (keep(name)) out.push({ name, ...(etag ? { etag } : {}) });
+    }
+    after = page.keys.at(-1);
+    if (!page.truncated || after === undefined) return out;
   }
 }

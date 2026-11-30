@@ -24,6 +24,9 @@ export interface AuthSettings {
   aliases: Record<string, string>;
   sessionKeys: Record<string, string>;
   signingKeyId?: string;
+  /** Members' session credentials carry `sql`: the server's `[search.sql] members = true`, on a
+   * LanceDB index (T7). Off when left out. */
+  memberSql?: boolean;
 }
 
 export class AuthSettingsError extends Error {
@@ -96,6 +99,8 @@ export function authSettings(config: ServerConfig): AuthSettings {
     ...(oidc ? { oidc } : {}),
     admins: auth.admins.map((a) => a.trim().toLowerCase()),
     aliases: { ...auth.owner_aliases },
+    // The config refuses members on any other backend; checked here all the same (T11).
+    memberSql: config.search.backend === "lance" && config.search.sql.members,
     sessionKeys,
     ...(kid ? { signingKeyId: kid } : {}),
   };

@@ -8,20 +8,31 @@ import type {
   BackendMatch,
   BackendQuery,
   BackendResults,
+  CommitResult,
   FeedPosition,
   FeedRow,
+  IndexedLlmCall,
   IndexedSession,
+  IndexOptions,
+  IndexState,
   IndexStore,
+  OpenIndex,
+  PageCommit,
+  SessionListPage,
+  SessionListQuery,
   SessionUpdate,
 } from "./backend";
+import { maxCharsOf } from "./backend";
 import { MEMORY_INDEX, tryRestrictToOwner } from "./paths";
+import type { MatchItem, MatchTree } from "./query";
 import { indexText, MATCH_END, MATCH_START } from "./snippet";
 
 /** The index's own schema: a file built under another is wiped and rebuilt from the change
  * feeds. 3: sessions' `agent` column is `format`, and the feed's copies of entries written
  * before seshi 0.16 carry the format filled in from the session. 4: sessions gained `labels`. 5:
- * sessions' `repo`, `harness`, `agent_version` and `models`. */
-export const INDEX_SCHEMA = "seshi/search-index/5";
+ * sessions' `repo`, `harness`, `agent_version` and `models`. 6: events' `seq`, `tool_call_id`, `ok`
+ * and `chars`, sessions' `event_count`, and the `llm_calls` table. */
+export const INDEX_SCHEMA = "seshi/search-index/6";
 
 const SNIPPET_TOKENS = 24;
 
@@ -63,6 +74,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   updated_at TEXT NOT NULL,
   updated_ms INTEGER NOT NULL,
   traces TEXT NOT NULL,
+  event_count INTEGER NOT NULL DEFAULT 0,
   read_ms INTEGER NOT NULL DEFAULT 0,
   removed INTEGER NOT NULL DEFAULT 0,
   UNIQUE (owner, archive_id)
@@ -72,11 +84,35 @@ CREATE TABLE IF NOT EXISTS events (
   session INTEGER NOT NULL,
   content_hash TEXT NOT NULL,
   event_index INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
   role TEXT NOT NULL,
   tool_name TEXT,
-  ts INTEGER
+  tool_call_id TEXT,
+  ok INTEGER,
+  ts INTEGER,
+  chars INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_by_session ON events (session);
+CREATE TABLE IF NOT EXISTS llm_calls (
+  id INTEGER PRIMARY KEY,
+  session INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  call_id TEXT NOT NULL,
+  model TEXT,
+  provider TEXT,
+  started_at INTEGER,
+  ended_at INTEGER,
+  duration_ms INTEGER,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_input_tokens INTEGER,
+  cache_creation_input_tokens INTEGER,
+  reasoning_tokens INTEGER,
+  total_tokens INTEGER,
+  stop_reason TEXT,
+  error TEXT,
+  UNIQUE (session, content_hash, call_id)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS events_text USING fts5 (
   text,
   tokenize = 'unicode61 remove_diacritics 2'
@@ -85,6 +121,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS events_text USING fts5 (
 
 const DROP = `
 DROP TABLE IF EXISTS events_text;
+DROP TABLE IF EXISTS llm_calls;
 DROP TABLE IF EXISTS events;
 DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS seen;
@@ -115,6 +152,7 @@ interface SessionRow {
   updated_at: string;
   updated_ms: number;
   traces: string;
+  event_count: number;
   read_ms: number;
   removed: number;
 }
@@ -140,6 +178,7 @@ function sessionOf(row: SessionRow): IndexedSession {
     ...(row.ended_at !== null ? { ended_at: row.ended_at } : {}),
     updated_at: row.updated_at,
     traces: JSON.parse(row.traces) as string[],
+    event_count: row.event_count,
   };
 }
 
@@ -151,33 +190,122 @@ function placeholders(n: number): string {
   return Array.from({ length: n }, () => "?").join(", ");
 }
 
+function quoted(item: MatchItem): string {
+  const body = `"${item.text.replaceAll('"', '""')}"`;
+  return item.prefix ? `${body} *` : body;
+}
+
+/** The FTS5 expression for a match tree. Each item is quoted as typed, so FTS5 tokenizes it as
+ * it tokenized the indexed text. */
+export function fts5Match(tree: MatchTree): string {
+  const positive = tree.all
+    .map((g) => (g.length === 1 ? quoted(g[0] as MatchItem) : `(${g.map(quoted).join(" OR ")})`))
+    .join(" AND ");
+  return tree.none.length === 0
+    ? positive
+    : `(${positive}) NOT (${tree.none.map(quoted).join(" OR ")})`;
+}
+
 /** The snippets of `n` picked events: binds the two markers, the match, then the event ids.
  * `rowid+0`, not `rowid`: SQLite pushes `rowid IN (…)` into FTS5, which then evaluates the
  * match again for every id, so one search with many matches stalls the server. As an
  * expression it is only a filter, and FTS5 reads the match once. */
 export function snippetsSql(n: number): string {
-  return `SELECT e.id AS id, e.content_hash, e.event_index, e.role, e.tool_name, e.ts,
+  return `SELECT e.id AS id, e.content_hash, e.event_index, e.seq, e.role, e.tool_name, e.ts,
       snippet(events_text, 0, ?, ?, '…', ${SNIPPET_TOKENS}) AS marked
     FROM events_text JOIN events e ON e.id = events_text.rowid
     WHERE events_text MATCH ? AND events_text.rowid+0 IN (${placeholders(n)})`;
 }
 
-export interface SqliteIndexOptions {
-  /** The file, or `:memory:`. Its folder is created (owner-only) when missing. */
-  path: string;
-  /** The deployment the index belongs to: a file built for another is wiped. */
-  deployment: string;
-  /** Which event roles are indexed: a file built with others is wiped (it would miss some,
-   * or hold some it should not). */
-  events: readonly EventRole[];
-  /** What the indexer admits, named (F11.9: a serverless laptop's search scope and owner): a
-   * file built under another scope is wiped, so it holds nothing this one would leave out. */
-  scope?: string;
-  /** The file keeps a copy of every change entry read, for the cross-owner feed. A file built
-   * without it is wiped when it is turned on, so the copy starts from every feed's start. */
-  feed?: boolean;
+/** The columns of `llm_calls` an update writes, after its keys. */
+const CALL_COLUMNS = [
+  "model",
+  "provider",
+  "started_at",
+  "ended_at",
+  "duration_ms",
+  "input_tokens",
+  "output_tokens",
+  "cache_read_input_tokens",
+  "cache_creation_input_tokens",
+  "reasoning_tokens",
+  "total_tokens",
+  "stop_reason",
+  "error",
+] as const satisfies readonly (keyof IndexedLlmCall)[];
+
+/** Add the session filters every read shares (who may see it, and the session's fields) to
+ * `where`, over `sessions` as `s`. False when nothing can match: no owners, or an own-only viewer
+ * who owns nothing. */
+function sessionFilters(
+  q: Omit<SessionListQuery, "limit" | "after" | "since" | "until">,
+  where: string[],
+  params: SQLQueryBindings[],
+): boolean {
+  if (q.viewer.ownOnly) {
+    if (q.viewer.own.length === 0) return false;
+    where.push(`s.owner IN (${placeholders(q.viewer.own.length)})`);
+    params.push(...q.viewer.own);
+  } else if (!q.viewer.everything) {
+    if (q.viewer.own.length > 0) {
+      where.push(`(s.visibility = 'org' OR s.owner IN (${placeholders(q.viewer.own.length)}))`);
+      params.push(...q.viewer.own);
+    } else {
+      where.push("s.visibility = 'org'");
+    }
+  }
+  if (q.owners !== undefined) {
+    if (q.owners.length === 0) return false;
+    where.push(`s.owner IN (${placeholders(q.owners.length)})`);
+    params.push(...q.owners);
+  }
+  if (q.agent !== undefined) {
+    where.push("(s.format = ? OR s.origin_agent = ?)");
+    params.push(q.agent, q.agent);
+  }
+  if (q.repo !== undefined) {
+    where.push("(s.repo = ? COLLATE NOCASE OR s.repo LIKE ? ESCAPE '\\')");
+    params.push(q.repo, `%/${likeLiteral(q.repo)}`);
+  }
+  if (q.branch !== undefined) {
+    where.push("s.branch = ?");
+    params.push(q.branch);
+  }
+  if (q.harness !== undefined) {
+    where.push("s.harness = ?");
+    params.push(q.harness);
+  }
+  if (q.agent_version !== undefined) {
+    where.push("s.agent_version = ?");
+    params.push(q.agent_version);
+  }
+  if (q.model !== undefined) {
+    where.push("EXISTS (SELECT 1 FROM json_each(s.models) WHERE json_each.value = ?)");
+    params.push(q.model);
+  }
+  for (const [key, value] of Object.entries(q.labels ?? {})) {
+    where.push("EXISTS (SELECT 1 FROM json_each(s.labels) AS l WHERE l.key = ? AND l.value = ?)");
+    params.push(key, value);
+  }
+  if (q.source !== undefined) {
+    where.push("s.source_id = ?");
+    params.push(q.source);
+  }
+  return true;
 }
 
+export interface SqliteIndexOptions extends IndexOptions {
+  /** The file, or `:memory:`. Its folder is created (owner-only) when missing. */
+  path: string;
+}
+
+/** Opens the SQLite index at `path` (`:memory:` for none). */
+export function sqliteIndex(options: { path: string }): OpenIndex {
+  return async (index) => new SqliteIndex({ ...index, path: options.path });
+}
+
+/** The index in one SQLite file, on this host (F10.3). Several processes on one host may share
+ * the file: each write is one transaction. */
 export class SqliteIndex implements IndexStore {
   readonly path: string;
   private readonly db: Database;
@@ -198,6 +326,7 @@ export class SqliteIndex implements IndexStore {
       schema: INDEX_SCHEMA,
       deployment: options.deployment,
       events: JSON.stringify([...options.events].sort()),
+      max_chars: JSON.stringify(maxCharsOf(options)),
       ...(options.scope !== undefined ? { scope: options.scope } : {}),
       ...(options.feed ? { feed: "kept" } : {}),
     };
@@ -238,8 +367,12 @@ export class SqliteIndex implements IndexStore {
       .run(key, value);
   }
 
-  transaction<T>(fn: () => T): T {
+  private transaction<T>(fn: () => T): T {
     return this.db.transaction(fn).immediate();
+  }
+
+  location(): string {
+    return this.path;
   }
 
   private row(owner: string, archive: string): SessionRow | null {
@@ -248,18 +381,24 @@ export class SqliteIndex implements IndexStore {
       .get(owner, archive) as SessionRow | null;
   }
 
+  /** What the index holds of a session, or null. */
   session(owner: string, archive: string): IndexedSession | null {
     const row = this.row(owner, archive);
     return row === null || row.removed === 1 ? null : sessionOf(row);
   }
 
+  /** Drop what the index holds of a session's traces: its events and its model calls. */
   private dropEvents(sessionId: number): void {
     this.db
       .query("DELETE FROM events_text WHERE rowid IN (SELECT id FROM events WHERE session = ?)")
       .run(sessionId);
     this.db.query("DELETE FROM events WHERE session = ?").run(sessionId);
+    this.db.query("DELETE FROM llm_calls WHERE session = ?").run(sessionId);
   }
 
+  /** Index a session's new head (F10.2), as one transaction. Returns false, changing nothing,
+   * when the index holds the session as read later (by `read_at`), or a continuation's `base`
+   * is not what it holds. */
   apply(update: SessionUpdate): boolean {
     const { session, events } = update;
     return this.transaction(() => {
@@ -291,6 +430,7 @@ export class SqliteIndex implements IndexStore {
         session.updated_at,
         Date.parse(session.updated_at) || 0,
         JSON.stringify(session.traces),
+        session.event_count,
         readAt,
       ];
       let id: number;
@@ -300,8 +440,8 @@ export class SqliteIndex implements IndexStore {
             `INSERT INTO sessions (owner, archive_id, format, session_id, origin_agent,
                native_session_id, project, branch, repo, harness, agent_version, models,
                labels, source_id, visibility, started_at, ended_at, updated_at, updated_ms,
-               traces, read_ms)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+               traces, event_count, read_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
           )
           .get(session.owner, session.archive_id, ...values) as { id: number };
         id = row.id;
@@ -314,14 +454,15 @@ export class SqliteIndex implements IndexStore {
                native_session_id = ?, project = ?, branch = ?, repo = ?, harness = ?,
                agent_version = ?, models = ?, labels = ?, source_id = ?, visibility = ?,
                started_at = ?, ended_at = ?, updated_at = ?, updated_ms = ?, traces = ?,
-               read_ms = ?, removed = 0
+               event_count = ?, read_ms = ?, removed = 0
              WHERE id = ?`,
           )
           .run(...values, id);
       }
       const insertEvent = this.db.query(
-        `INSERT INTO events (session, content_hash, event_index, role, tool_name, ts)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+        `INSERT INTO events (session, content_hash, event_index, seq, role, tool_name,
+           tool_call_id, ok, ts, chars)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       );
       const insertText = this.db.query("INSERT INTO events_text (rowid, text) VALUES (?, ?)");
       for (const event of events) {
@@ -331,16 +472,38 @@ export class SqliteIndex implements IndexStore {
           id,
           event.content_hash,
           event.event_index,
+          event.seq,
           event.role,
           event.tool_name ?? null,
+          event.tool_call_id ?? null,
+          event.ok === undefined ? null : event.ok ? 1 : 0,
           event.timestamp ?? null,
+          event.chars,
         ) as { id: number };
         insertText.run(row.id, text);
+      }
+      const insertCall = this.db.query(
+        `INSERT INTO llm_calls (session, content_hash, call_id, ${CALL_COLUMNS.join(", ")})
+         VALUES (?, ?, ?, ${placeholders(CALL_COLUMNS.length)})
+         ON CONFLICT (session, content_hash, call_id) DO UPDATE SET
+           ${CALL_COLUMNS.map((c) => `${c} = excluded.${c}`).join(", ")}`,
+      );
+      for (const call of update.llm_calls ?? []) {
+        insertCall.run(
+          id,
+          call.content_hash,
+          call.call_id,
+          ...CALL_COLUMNS.map((c) => call[c] ?? null),
+        );
       }
       return true;
     });
   }
 
+  /** Drop a session (a tombstone, F10.2), as one transaction. The index remembers the removal
+   * with its read stamp, even for a session it never held, so an update read earlier that
+   * arrives late is refused. Returns false, changing nothing, when the index holds the session
+   * as read later. */
   remove(owner: string, archive: string, readAt = 0): boolean {
     return this.transaction(() => {
       const existing = this.row(owner, archive);
@@ -357,59 +520,23 @@ export class SqliteIndex implements IndexStore {
       }
       this.dropEvents(existing.id);
       this.db
-        .query("UPDATE sessions SET removed = 1, traces = '[]', read_ms = ? WHERE id = ?")
+        .query(
+          "UPDATE sessions SET removed = 1, traces = '[]', event_count = 0, read_ms = ? WHERE id = ?",
+        )
         .run(readAt, existing.id);
       return true;
     });
   }
 
-  query(q: BackendQuery): BackendResults {
+  async query(q: BackendQuery): Promise<BackendResults> {
+    const match = fts5Match(q.match);
     const where: string[] = ["events_text MATCH ?", "s.removed = 0"];
-    const params: SQLQueryBindings[] = [q.match];
-    if (!q.viewer.everything) {
-      if (q.viewer.own.length > 0) {
-        where.push(`(s.visibility = 'org' OR s.owner IN (${placeholders(q.viewer.own.length)}))`);
-        params.push(...q.viewer.own);
-      } else {
-        where.push("s.visibility = 'org'");
-      }
-    }
-    if (q.owners !== undefined) {
-      if (q.owners.length === 0) return { total: 0, hits: [] };
-      where.push(`s.owner IN (${placeholders(q.owners.length)})`);
-      params.push(...q.owners);
-    }
-    if (q.agent !== undefined) {
-      where.push("(s.format = ? OR s.origin_agent = ?)");
-      params.push(q.agent, q.agent);
-    }
-    if (q.repo !== undefined) {
-      where.push("(s.repo = ? COLLATE NOCASE OR s.repo LIKE ? ESCAPE '\\')");
-      params.push(q.repo, `%/${likeLiteral(q.repo)}`);
-    }
-    if (q.branch !== undefined) {
-      where.push("s.branch = ?");
-      params.push(q.branch);
-    }
-    if (q.harness !== undefined) {
-      where.push("s.harness = ?");
-      params.push(q.harness);
-    }
-    if (q.agent_version !== undefined) {
-      where.push("s.agent_version = ?");
-      params.push(q.agent_version);
-    }
-    if (q.model !== undefined) {
-      where.push("EXISTS (SELECT 1 FROM json_each(s.models) WHERE json_each.value = ?)");
-      params.push(q.model);
-    }
-    for (const [key, value] of Object.entries(q.labels ?? {})) {
-      where.push("EXISTS (SELECT 1 FROM json_each(s.labels) AS l WHERE l.key = ? AND l.value = ?)");
-      params.push(key, value);
-    }
-    if (q.source !== undefined) {
-      where.push("s.source_id = ?");
-      params.push(q.source);
+    const params: SQLQueryBindings[] = [match];
+    if (!sessionFilters(q, where, params)) return { total: 0, hits: [] };
+    if (q.roles !== undefined) {
+      if (q.roles.length === 0) return { total: 0, hits: [] };
+      where.push(`e.role IN (${placeholders(q.roles.length)})`);
+      params.push(...q.roles);
     }
     if (q.since !== undefined) {
       where.push("coalesce(e.ts, s.updated_ms) >= ?");
@@ -456,7 +583,7 @@ export class SqliteIndex implements IndexStore {
       params,
       rows.map((r) => r.id),
       q.matches,
-      q.match,
+      match,
     );
     const hits: BackendHit[] = rows.map((row) => ({
       session: sessionOf(row),
@@ -465,6 +592,34 @@ export class SqliteIndex implements IndexStore {
       matches: matches.get(row.id) ?? [],
     }));
     return { total, hits };
+  }
+
+  async listSessions(q: SessionListQuery): Promise<SessionListPage> {
+    const where: string[] = ["s.removed = 0"];
+    const params: SQLQueryBindings[] = [];
+    if (!sessionFilters(q, where, params)) return { sessions: [], more: false };
+    if (q.since !== undefined) {
+      where.push("coalesce(s.ended_at, s.updated_ms) >= ?");
+      params.push(q.since);
+    }
+    if (q.until !== undefined) {
+      where.push("coalesce(s.started_at, s.updated_ms) <= ?");
+      params.push(q.until);
+    }
+    if (q.after !== undefined) {
+      where.push("(s.updated_ms < ? OR (s.updated_ms = ? AND s.owner || '/' || s.archive_id < ?))");
+      params.push(q.after.updated, q.after.updated, q.after.key);
+    }
+    const rows = this.db
+      .query(
+        `SELECT s.* FROM sessions s WHERE ${where.join(" AND ")}
+         ORDER BY s.updated_ms DESC, s.owner || '/' || s.archive_id DESC LIMIT ?`,
+      )
+      .all(...params, q.limit + 1) as SessionRow[];
+    return {
+      sessions: rows.slice(0, q.limit).map(sessionOf),
+      more: rows.length > q.limit,
+    };
   }
 
   /** The best `limit` matching events of each session, with snippets. FTS5 refuses
@@ -495,6 +650,7 @@ export class SqliteIndex implements IndexStore {
       id: number;
       content_hash: string;
       event_index: number;
+      seq: number;
       role: string;
       tool_name: string | null;
       ts: number | null;
@@ -508,6 +664,7 @@ export class SqliteIndex implements IndexStore {
       list.push({
         content_hash: d.content_hash,
         event_index: d.event_index,
+        seq: d.seq,
         role: d.role as EventRole,
         ...(d.tool_name !== null ? { tool_name: d.tool_name } : {}),
         ...(d.ts !== null ? { timestamp: d.ts } : {}),
@@ -518,7 +675,23 @@ export class SqliteIndex implements IndexStore {
     return out;
   }
 
-  counts(): { sessions: number; events: number } {
+  async state(): Promise<IndexState> {
+    // One read snapshot: readiness and counts as of one moment.
+    return this.db
+      .transaction((): IndexState => {
+        const readyAt = this.meta("ready_at");
+        const caughtUpAt = this.meta("caught_up_at");
+        return {
+          ...(readyAt !== undefined ? { ready_at: readyAt } : {}),
+          ...(caughtUpAt !== undefined ? { caught_up_at: caughtUpAt } : {}),
+          ...this.counts(),
+          generation: this.currentGeneration(),
+        };
+      })
+      .deferred();
+  }
+
+  private counts(): { sessions: number; events: number } {
     const sessions = this.db
       .query("SELECT count(*) AS n FROM sessions WHERE removed = 0")
       .get() as {
@@ -528,62 +701,133 @@ export class SqliteIndex implements IndexStore {
     return { sessions: sessions.n, events: events.n };
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.db.close();
   }
 
-  cursor(owner: string): string | undefined {
+  private currentGeneration(): string {
+    return this.meta("generation") ?? "0";
+  }
+
+  async generation(): Promise<string> {
+    return this.currentGeneration();
+  }
+
+  async cursors(generation: string, owners?: readonly string[]): Promise<Map<string, string>> {
+    return this.db
+      .transaction(() => {
+        const found = new Map<string, string>();
+        if (this.currentGeneration() !== generation) return found;
+        if (owners !== undefined) {
+          for (const owner of owners) {
+            const cursor = this.cursor(owner);
+            if (cursor !== undefined) found.set(owner, cursor);
+          }
+          return found;
+        }
+        const rows = this.db
+          .query("SELECT owner, cursor FROM feeds WHERE cursor IS NOT NULL")
+          .all() as { owner: string; cursor: string }[];
+        for (const row of rows) found.set(row.owner, row.cursor);
+        return found;
+      })
+      .deferred();
+  }
+
+  private cursor(owner: string): string | undefined {
     const row = this.db.query("SELECT cursor FROM feeds WHERE owner = ?").get(owner) as {
       cursor: string | null;
     } | null;
     return row?.cursor ?? undefined;
   }
 
-  seen(owner: string, keys: readonly string[]): Set<string> {
-    const found = new Set<string>();
-    const lookup = this.db.query("SELECT 1 AS hit FROM seen WHERE owner = ? AND key = ?");
-    for (const key of keys) if (lookup.get(owner, key) !== null) found.add(key);
-    return found;
+  async seen(generation: string, owner: string, keys: readonly string[]): Promise<Set<string>> {
+    return this.db
+      .transaction(() => {
+        const found = new Set<string>();
+        if (this.currentGeneration() !== generation) return found;
+        const lookup = this.db.query("SELECT 1 AS hit FROM seen WHERE owner = ? AND key = ?");
+        for (const key of keys) if (lookup.get(owner, key) !== null) found.add(key);
+        return found;
+      })
+      .deferred();
   }
 
-  advance(
+  async sessions(
+    generation: string,
+    owner: string,
+    archives: readonly string[],
+  ): Promise<Map<string, IndexedSession>> {
+    return this.db
+      .transaction(() => {
+        const held = new Map<string, IndexedSession>();
+        if (this.currentGeneration() !== generation) return held;
+        for (const archive of archives) {
+          const session = this.session(owner, archive);
+          if (session !== null) held.set(archive, session);
+        }
+        return held;
+      })
+      .deferred();
+  }
+
+  /** The page as one transaction: its sessions, its removals, the feed's copy, the keys seen
+   * and the cursor, or (for a stale generation) nothing. */
+  async commit(page: PageCommit): Promise<CommitResult> {
+    return this.transaction((): CommitResult => {
+      if (this.currentGeneration() !== page.generation) {
+        return { stale: true, refused: [], removed: 0 };
+      }
+      const refused: string[] = [];
+      for (const update of page.updates) {
+        if (!this.apply(update)) refused.push(update.session.archive_id);
+      }
+      let removed = 0;
+      for (const { archive, read_at } of page.removals) {
+        const held = this.session(page.owner, archive) !== null;
+        if (this.remove(page.owner, archive, read_at) && held) removed++;
+      }
+      this.record(page.owner, page.feed);
+      if (page.cursor !== undefined || page.seen.length > 0) {
+        this.advance(page.owner, page.cursor, page.seen, page.forgetBefore);
+      }
+      return { stale: false, refused, removed };
+    });
+  }
+
+  private advance(
     owner: string,
     cursor: string | undefined,
     processed: readonly { key: string; at: number }[],
     forgetBefore: number,
   ): void {
-    this.transaction(() => {
-      const insert = this.db.query(
-        "INSERT INTO seen (owner, key, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-      );
-      for (const { key, at } of processed) insert.run(owner, key, at);
-      const held = this.cursor(owner);
-      const next = held === undefined || (cursor !== undefined && cursor > held) ? cursor : held;
-      this.db
-        .query(
-          "INSERT INTO feeds (owner, cursor) VALUES (?, ?) ON CONFLICT (owner) DO UPDATE SET cursor = excluded.cursor",
-        )
-        .run(owner, next ?? null);
-      this.db.query("DELETE FROM seen WHERE owner = ? AND at < ?").run(owner, forgetBefore);
-    });
+    const insert = this.db.query(
+      "INSERT INTO seen (owner, key, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+    );
+    for (const { key, at } of processed) insert.run(owner, key, at);
+    const held = this.cursor(owner);
+    const next = held === undefined || (cursor !== undefined && cursor > held) ? cursor : held;
+    this.db
+      .query(
+        "INSERT INTO feeds (owner, cursor) VALUES (?, ?) ON CONFLICT (owner) DO UPDATE SET cursor = excluded.cursor",
+      )
+      .run(owner, next ?? null);
+    this.db.query("DELETE FROM seen WHERE owner = ? AND at < ?").run(owner, forgetBefore);
   }
 
-  record(owner: string, entries: readonly { name: string; entry: ChangeEntry }[]): void {
-    if (entries.length === 0) return;
-    this.transaction(() => {
-      const insert = this.db.query(
-        "INSERT INTO changes (stamp, owner, name, entry) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-      );
-      for (const { name, entry } of entries) {
-        insert.run(name.slice(0, name.indexOf("-")), owner, name, JSON.stringify(entry));
-      }
-    });
+  private record(owner: string, entries: readonly { name: string; entry: ChangeEntry }[]): void {
+    const insert = this.db.query(
+      "INSERT INTO changes (stamp, owner, name, entry) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+    );
+    for (const { name, entry } of entries) {
+      insert.run(name.slice(0, name.indexOf("-")), owner, name, JSON.stringify(entry));
+    }
   }
 
-  feed(
+  async feed(
     after: FeedPosition | undefined,
     limit: number,
-  ): { entries: FeedRow[]; more: boolean; through: string } | null {
+  ): Promise<{ entries: FeedRow[]; more: boolean; through: string } | null> {
     // One read snapshot: the bound reported is the one the rows were read under.
     return this.db.transaction(() => this.feedPage(after, limit)).deferred();
   }
@@ -620,8 +864,9 @@ export class SqliteIndex implements IndexStore {
     };
   }
 
-  readThrough(through: string): void {
+  async readThrough(generation: string, through: string): Promise<void> {
     this.transaction(() => {
+      if (this.currentGeneration() !== generation) return;
       const held = this.meta("feed_through");
       if (held === undefined || Date.parse(through) > Date.parse(held)) {
         this.setMeta("feed_through", through);
@@ -629,35 +874,31 @@ export class SqliteIndex implements IndexStore {
     });
   }
 
-  readyAt(): string | undefined {
-    return this.meta("ready_at");
-  }
-
-  caughtUpAt(): string | undefined {
-    return this.meta("caught_up_at");
-  }
-
-  caughtUp(at: string): void {
-    this.transaction(() => {
+  async passDone(generation: string, at: string): Promise<boolean> {
+    return this.transaction(() => {
+      if (this.currentGeneration() !== generation) return false;
       if (this.meta("ready_at") === undefined) this.setMeta("ready_at", at);
       this.setMeta("caught_up_at", at);
+      return true;
     });
   }
 
-  generation(): string {
-    return this.meta("generation") ?? "0";
-  }
-
-  reset(): void {
-    this.transaction(() => {
-      this.setMeta("generation", crypto.randomUUID());
+  /** Empties the file under a new generation: searches are refused until it catches up. */
+  async reset(): Promise<string> {
+    return this.transaction(() => {
+      const generation = crypto.randomUUID();
+      this.setMeta("generation", generation);
       this.db.run("DELETE FROM events_text");
       this.db.run("DELETE FROM events");
+      this.db.run("DELETE FROM llm_calls");
       this.db.run("DELETE FROM sessions");
       this.db.run("DELETE FROM seen");
       this.db.run("DELETE FROM feeds");
       this.db.run("DELETE FROM changes");
       this.db.run("DELETE FROM meta WHERE key IN ('ready_at', 'caught_up_at', 'feed_through')");
+      return generation;
     });
   }
+
+  async maintain(_signal: AbortSignal): Promise<void> {}
 }

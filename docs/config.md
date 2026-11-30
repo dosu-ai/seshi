@@ -78,8 +78,8 @@ All three do the same thing, one reload at a time:
    going finishes with the rules it started with. `GET /v1/redaction/rules` serves the new
    packs (a new `ETag`) at once. Stored sessions keep the rules they were stored with until
    `seshi redact backfill`.
-5. **Some settings need a restart.** `[server]`, `[store]`, `[auth]`, `[limits]`, `[search]`
-   and `[worker]` are read once at start-up (the listener, the bucket, identity, request
+5. **Some settings need a restart.** `[server]`, `[store]`, `[auth]`, `[limits]`, `[search]`,
+   `[worker]` and `[secrets]` are read once at start-up (the listener, the bucket, identity, request
    caps, the index and the worker's own intervals). A reload that changes one of them applies
    everything else and lists the changed settings in `restart_required` (and logs a warning
    for each); they keep their running values until the server restarts. Live:
@@ -105,16 +105,79 @@ across all of them. Files whose names start with `.` and files not ending in `.t
 skipped, so write a drop-in under a temporary name and rename it into place. `seshi config
 show --origin` names the drop-in each value came from.
 
-### Why the files, and not an API that sets sources
+## Runtime config in the bucket (`server.runtime_config = "store"`)
 
-A mutable sources API (`PUT /v1/admin/sources/:id`) was considered and not built. The config
-holds connector credentials (or references to them) that the operator protects like the
-bucket keys (F1.3); one writable copy, in files, keeps a single source of truth that
-`config check`, `config show --origin`, version control and configuration management all
-read, and a restart cannot lose or resurrect a change made only in memory or in the bucket.
-A program that manages sources writes a drop-in and calls `POST /v1/admin/reload`: it gets the
-same validation and the same answer an API would give, and the operator can still see and
-override everything it wrote.
+By default (`runtime_config = "file"`) the files are the whole config: one `seshi.toml`, its
+drop-ins, env and flags, and a reload reaches the one process that gets it. That is the setup
+for one host, development and tests, and nothing below applies to it: the admin API's write
+routes answer `409 runtime_config_off`.
+
+With several instances on one bucket (Cloud Run, Kubernetes, Container Apps) there is no disk
+they share and no reload that reaches them all. Set `server.runtime_config = "store"`, and the
+settings that change at runtime live in the bucket as well, where every instance reads them:
+
+| Kind | Where | Changed by |
+|---|---|---|
+| The process: `[server]`, `[store]`, `[search]`, `[worker]`, `[limits]` | files, env, flags only | a deploy |
+| Identity and trust: `[auth]`, `[secrets]`, review keys (`{ env = … }`) | files, env, flags only | a deploy |
+| The data policy: `default_visibility`, `[filter]`, `[redaction]`, `[review]`, `[records]`, `[capture]` | files, or `config/seshi.toml` and the files it names (`config/packs/…`) | `PATCH /v1/admin/config`, `PUT /v1/admin/config/files/…`, `seshi admin config push` |
+| Sources | files, or `runtime/sources/<id>.json`, one object each | `PUT` and `DELETE /v1/admin/sources/<id>` |
+
+`config/` is the prefix serverless laptops read their shared settings from (F11.6), in the same
+format; sources and their sealed secrets are kept apart, under `runtime/`, which laptops never
+read.
+
+**The files win.** The bucket is the lowest layer: `config/seshi.toml`, then `seshi.toml`, its
+drop-ins, `SESHI_*` env and flags. A setting the files set is locked: the API refuses to change
+it (`409 locked`), and `GET /v1/admin/config` lists them. Lists (`redaction.packs`,
+`capture.exclude`, `capture.redact_tool_calls`) add the bucket's entries after the files', as
+drop-ins do, so an entry set at deploy time cannot be taken out at runtime. A source whose id is
+in a file belongs to the file: the API will not write or remove it, and a stored source with
+the same id is not used (with a warning). Any other section in `config/seshi.toml` is ignored
+on a server, with a warning. `seshi config show --origin` names the layer each value came from.
+
+**Every change is checked before it is written**, as a reload would check it: the candidate is
+merged under the files, and the schema, the cross-section rules, the rule packs (their test
+strings run; a pack under `config/packs/` is compiled when written, named yet or not) and the
+review policies must all pass (`422` with each problem in
+`error.problems`). Then it is written with the caller's condition: `If-Match` the `ETag` it read
+(`412` when it changed since), `If-None-Match: *` to create only. So a version seshi would
+refuse never lands in the bucket.
+
+**Every instance applies it.** The one that took the write applies it at once; the others read
+the bucket every `server.config_poll` (10 s): one listing of `config/` and of
+`runtime/sources/`, then only what changed. Before a request, an instance whose last read is
+older than two polls reads again first (at most 2 s), so one whose CPU was held between
+requests does not serve with old rules; an OTLP token for a source this instance does not know
+yet reads again before it is refused. A version that does not load is not applied: the last
+good one keeps running, and the instance reports why. Each instance writes what it runs to
+`runtime/instances/<process>.json`; `GET /v1/admin/config` shows the bucket's version and which
+live instances run it (`?wait=30s` waits for them, for tests and scripts). Writes do not wait:
+laptops fetch the rules on their own schedule, so no barrier could close that gap.
+
+**Secrets are sealed.** A source's secrets (`api_key`, `credentials.*`) sent as values are
+sealed with AES-256-GCM under a key from [`[secrets]`](#secrets), bound to the source and field
+they belong to, and are never returned: a read shows `{ set, fingerprint, key_id, updated_at }`
+in their place (the fingerprint is taken when the value is set and kept by a reseal, so it
+changes only with the value). A `PUT` that leaves a secret out, or sends back the view it read,
+keeps the sealed one when the source keeps its type. Only values are taken: `{ env = "NAME" }` and `{ file = … }` are refused (and a stored
+source holding one is left out), since they would let an admin token make the server send its
+own environment or files, the sealing keys among them, to an endpoint the caller picks. A
+source that needs one belongs in `seshi.toml`. To rotate: add a key to `secrets.keys`, point
+`secrets.key_id` at it, deploy, `POST /v1/admin/secrets/reseal`, then remove the old key. A
+stored source whose key is gone is left out, so one lost key stops one source, not the server
+and not writes to the other sources; `GET /v1/admin/sources/{id}` says why in its `note`.
+
+The server does not start when it cannot read the bucket's runtime config: the files alone
+may be missing the org's rules.
+
+### Why files by default
+
+The files were the only way for a long time, on purpose: one writable copy that `config check`,
+`config show --origin`, version control and configuration management all read, which a restart
+cannot lose or resurrect. That still holds for one host, and is why the bucket is opt-in. It
+stops holding once several instances share a bucket and nothing else, which is when the
+bucket's runtime config is the one copy every instance sees.
 
 ## Environment names
 
@@ -137,7 +200,6 @@ override everything it wrote.
 - `[[sources]]` are defined in the file only, each with an `id`; env can override a field of
   one by its id (upper case, `-` as `_`).
 - A secret can be given as a reference from env too: `SESHI_AUTH__SESSION_KEYS__K1__FILE=/run/secrets/session-key`.
-- Only `SESHI_*` names are read. Today's `SESSIONDB_*` names are not.
 - A `SESHI_*` name that is not a setting stops the server, except the ones below and a
   variable a secret reads (`{ env = "SESHI_DD_KEY" }`, or the value of a `…__ENV` variable),
   which holds a value, not a setting.
@@ -178,21 +240,127 @@ milliseconds. Sizes are `<n><unit>` with `B`, `KB`, `MB`, `GB`, `KiB`, `MiB` or 
 | `public_url` | | The URL clients reach the server at, behind any proxy. Accepted but unused: sign-in goes from the CLI to the IdP directly (X5.7), so nothing reads it, and `config check` warns when it is set |
 | `roles` | `["api", "worker"]` | What this instance runs (X7.1). Flag `--roles`. `api` serves the HTTP API; `worker` runs the background jobs (pollers, retention, the heartbeat). Run exactly one worker (X7.2); an instance without `api` answers `/healthz` only |
 | `instance_id` | the host name | This instance's stable name: its source health shard and the heartbeat's `host` (letters, digits, `_`, `-`, up to 64) |
+| `runtime_config` | `"file"` | Where the settings that change at runtime live: `file` (the files are the whole config) or `store` (the bucket too: [Runtime config in the bucket](#runtime-config-in-the-bucket-serverruntime_config--store)) |
+| `config_poll` | `"10s"` | With `runtime_config = "store"`: how often each instance reads the bucket's runtime config |
 | `watch_config` | `false` | Reload when the config file, a drop-in in `seshi.d/`, a rule pack or a review `prompt_file` changes, a second after the last change ([Reloading](#reloading)). Off by default: an editor saving half a change would be applied or refused at once, and `SIGHUP` or `POST /v1/admin/reload` say when, and report the result |
 
 ### `[store]`
 
 | Key | Default | |
 |---|---|---|
-| `url` | required | `s3://bucket/prefix`, `r2://bucket/prefix`, or `file:///path` for one machine |
-| `credentials` | | `access_key_id`, `secret_access_key`, `session_token` (secrets). Without them the bucket client falls back to the standard `AWS_*` / `S3_*` variables (`R2_*` for `r2://`), like any S3 tool |
+| `url` | required | `s3://bucket/prefix`, `r2://bucket/prefix`, `az://container/prefix` (Azure Blob Storage), `gs://bucket/prefix` (Google Cloud Storage), or `file:///path` for one machine |
+| `credentials` | | Secrets. For `s3://` and `r2://`: `access_key_id`, `secret_access_key`, `session_token`; without them the bucket client falls back to the standard `AWS_*` / `S3_*` variables (`R2_*` for `r2://`), like any S3 tool, then, for `s3://`, the role seshi runs as: an ECS task's or the EC2 instance's ([Amazon S3](#amazon-s3-s3)). For `az://`: `account_key` (the storage account's shared key) or `sas_token` (a shared access signature); without them, the standard Azure variables, then workload identity ([Azure Blob Storage](#azure-blob-storage-az)). For `gs://`: `service_account_key` (a service account's JSON key); without it, Application Default Credentials ([Google Cloud Storage](#google-cloud-storage-gs)). Keys for another kind of bucket are refused |
 | `region` | | `s3://`. Falls back to `AWS_REGION` |
-| `endpoint` | | S3-compatible services (MinIO, Backblaze, Wasabi). Falls back to `S3_ENDPOINT` |
+| `endpoint` | | S3-compatible services (MinIO, Backblaze, Wasabi). Falls back to `S3_ENDPOINT`. For `az://`, the blob endpoint when it is not `https://<account>.blob.core.windows.net`: a sovereign cloud, a private endpoint, or Azurite (`http://127.0.0.1:10000/devstoreaccount1`). For `gs://`, the JSON API root when it is not `https://storage.googleapis.com` (a private endpoint); falls back to `STORAGE_EMULATOR_HOST` |
 | `account_id` | | Cloudflare account for `r2://`. Falls back to `R2_ACCOUNT_ID` |
+| `account_name` | | Azure storage account for `az://`. Falls back to `AZURE_STORAGE_ACCOUNT`, then `AZURE_STORAGE_CONNECTION_STRING`'s `AccountName` |
 | `deployment_id` | generated | This deployment's id, recorded in the layout marker `seshi.json` the first time a server uses the bucket. A server whose `deployment_id` differs from the marker's refuses to start (X1.4). Without it, the first server generates one and later servers accept whatever the marker says |
 | `org` | | The organization the deployment serves (X1.1). Recorded in the marker the first time a config names it; a server naming another org refuses to start (X1.4) |
 
-Traces are always stored in seshi's one canonical format (`seshi/trace/1`, X6.2) and rendered as Letta, OTLP or ATIF on read (`GET …/trace?render=`). A bucket written by sessiondb (`sessionstorage.json`) is refused: there is no migration (X1.5), so point `url` at a new prefix.
+#### Amazon S3 (`s3://`)
+
+`s3://<bucket>/<prefix>` stores sessions in an S3 bucket (or an S3-compatible service, with
+`endpoint`). The bucket must exist. seshi finds its keys the way the AWS SDKs do, first match
+wins:
+
+1. `credentials` in this table.
+2. `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`, then `AWS_ACCESS_KEY_ID` /
+   `AWS_SECRET_ACCESS_KEY` (with `S3_SESSION_TOKEN` or `AWS_SESSION_TOKEN`).
+Steps 3 and 4 apply only on AWS's own endpoints (no `endpoint`, or a host under
+`amazonaws.com`, such as a VPC endpoint): an S3-compatible service is never sent a role's keys.
+
+3. Container credentials: on ECS (Fargate or EC2), the task role's, from
+   `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, which ECS sets; on EKS with Pod Identity, from
+   `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`.
+4. EC2 instance metadata (IMDSv2): the instance profile's role, waiting a second for it to
+   answer. `AWS_EC2_METADATA_DISABLED=true` turns it off; `AWS_EC2_METADATA_SERVICE_ENDPOINT`
+   moves it. In a container on EC2 (Docker's bridge network), the instance's metadata hop
+   limit must be 2 or more, or IMDSv2 never answers.
+
+A role's keys are renewed before they expire. Give the role `s3:GetObject`, `s3:PutObject` and
+`s3:DeleteObject` on `arn:aws:s3:::<bucket>/<prefix>/*`, and `s3:ListBucket` on the bucket.
+Not supported yet: profiles in `~/.aws/config` (`AWS_PROFILE`), and EKS's IAM roles for
+service accounts (`AWS_WEB_IDENTITY_TOKEN_FILE`); give keys, or use Pod Identity. With either
+variable set and no keys, seshi refuses to start rather than use the instance's role in their
+place.
+
+With SSE-KMS or SSE-C encryption (a bucket's default, or a KMS key of your own), S3's ETag is not
+the body's MD5, so seshi checks each object it writes by reading it back: one more GET per
+write, and one more KMS request. Turn on S3 Bucket Keys for the bucket to cut the KMS requests.
+SSE-S3 (`AES256`) needs no read-back.
+
+```toml
+[store]
+url = "s3://acme-seshi/prod"
+region = "us-east-2"   # no credentials: the task's or instance's role
+```
+
+#### Azure Blob Storage (`az://`)
+
+`az://<container>/<prefix>` stores sessions in a container of an Azure storage account, with
+the same operations and conditional writes as S3 (seshi talks to the Blob service's REST API
+itself, version 2023-11-03). The container must exist. seshi finds its way in, first match
+wins:
+
+1. `credentials.account_key` or `credentials.sas_token` in this table.
+2. `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`.
+3. `AZURE_STORAGE_CONNECTION_STRING`: its `AccountKey` or `SharedAccessSignature`, and its
+   `AccountName` and `BlobEndpoint` (or `EndpointSuffix`) when `account_name` and `endpoint`
+   are not set. A connection string for another account than `account_name` is ignored;
+   `UseDevelopmentStorage=true` is Azurite on its default port.
+4. Workload identity: `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`, as
+   AKS sets them on a pod whose service account names a managed identity
+   (`AZURE_AUTHORITY_HOST` for a sovereign cloud). seshi exchanges the token file for a Storage
+   token and renews it before it expires. Give the identity the **Storage Blob Data
+   Contributor** role on the container.
+
+```toml
+[store]
+url = "az://sessions/seshi"
+account_name = "acmeseshi"
+credentials = { sas_token = { env = "SESHI_SAS" } }   # or account_key; or neither, for workload identity
+```
+
+A SAS token needs read, add, create, write, delete and list on the container (`sp=racwdl`), and
+must outlive the server's run: seshi does not renew it. Azure's ETags are not an MD5 of the
+body, so seshi checks each trace it writes by reading it back, which S3 spares it unless the
+object is encrypted with SSE-KMS or SSE-C ([Amazon S3](#amazon-s3-s3)).
+
+#### Google Cloud Storage (`gs://`)
+
+`gs://<bucket>/<prefix>` stores sessions in a Cloud Storage bucket, with the same operations
+and conditional writes as S3. seshi talks to the JSON API itself, and its conditions are
+generation preconditions (`ifGenerationMatch`): GCS's S3-compatible XML API takes `If-Match`
+and `If-None-Match` only on reads, so an `s3://` URL with `endpoint =
+"https://storage.googleapis.com"` cannot hold a seshi bucket. The bucket must exist. seshi
+finds its way in, first match wins:
+
+1. `credentials.service_account_key` in this table: the contents of a service account's JSON
+   key file, usually `{ file = "/var/run/secrets/gcp/key.json" }`.
+2. `STORAGE_EMULATOR_HOST` (an emulator such as fake-gcs-server): requests go there with no
+   credentials.
+3. Application Default Credentials, as Google's client libraries find them: the file
+   `GOOGLE_APPLICATION_CREDENTIALS` names (a service account key, or gcloud's user
+   credentials), then gcloud's `application_default_credentials.json` (from `gcloud auth
+   application-default login`), then the metadata server. On GKE with Workload Identity, the
+   metadata server answers for the Google service account the pod's Kubernetes service account
+   is bound to; on Compute Engine and Cloud Run, for the instance's (`GCE_METADATA_HOST`
+   overrides its host). seshi renews the token before it expires.
+
+Give the service account **Storage Object User** (`roles/storage.objectUser`) on the bucket;
+seshi never reads the bucket's own metadata. Workload Identity Federation (`external_account`
+credentials) and service account impersonation are not supported yet.
+
+```toml
+[store]
+url = "gs://acme-seshi/prod"
+# credentials = { service_account_key = { file = "/run/secrets/seshi-gcs.json" } }   # or none: ADC
+```
+
+seshi gives an object's generation as its ETag. A generation is not an MD5 of the body, so, as
+on Azure, seshi checks each trace it writes by reading it back.
+
+Traces are always stored in seshi's one canonical format (`seshi/trace/1`, X6.2) and rendered as Letta, OTLP or ATIF on read (`GET …/trace?render=`).
 
 ### `[auth]`
 
@@ -215,6 +383,16 @@ There is no shared HS256 secret any more (X5.2): seshi signs its own session tok
 other token is a seshi token stored hashed in the bucket (`tokens/<id>.json`). Without static
 tokens, run `seshi admin init` once where this config is: it prints the first admin token and
 the org key, each shown once. `seshi serve` warns when no token can call it yet.
+
+### `[secrets]`
+
+| Key | Default | |
+|---|---|---|
+| `keys` | `{}` | Keys that seal the secrets of sources stored in the bucket (`runtime_config = "store"`), by id (secrets, 32+ characters each; `openssl rand -hex 32`). Keep them in a secret manager and give them as `{ env = … }` or `{ file = … }`. An old key stays to unseal until `POST /v1/admin/secrets/reseal` has run |
+| `key_id` | the only key | The key in `keys` that seals new secrets; required with more than one |
+
+Without a key, a source with secrets cannot be stored (`422 sealing`); one with none (`otlp`)
+can.
 
 ### `default_visibility`
 
@@ -267,7 +445,7 @@ are kept (X6.4). `health_retention`, `"90d"`: how many days of source health cou
 
 `packs`, default `[]`: rule pack files, in order, on top of the built-in pack, which always
 runs (F2.1). A `.toml` file is a rule pack (`id`, `rules`, `sensitive_files`,
-`secret_commands`, `disable`); a `.json` file is the rule file sessiondb took (`patterns`,
+`secret_commands`, `disable`); a `.json` file is a plain rule file (`patterns`,
 `sensitive_files`, `secret_commands`), and every JSON file loads together as the pack `legacy`.
 See [redaction.md](redaction.md). Your patterns run under RE2 (F2.2). The server
 refuses to start on a pack it cannot use, a pattern RE2 cannot run, a rule id used twice, a
@@ -362,14 +540,19 @@ a Datadog span it cannot parse, a Cursor run whose events expired) is recorded u
 | `otlp` | `quiet_period` (`"10m"`): a session is published once its spans have been quiet this long (F4.4). The destination posts to `POST /otlp/v1/traces` with a service token for this source ([docs/otlp.md](otlp.md)) |
 | `datadog` | `site` (`"datadoghq.com"`), `api_url` (instead of `https://api.<site>`: a proxy; `https`, or `http` to localhost only), `api_key`, `app_key` (secrets), `ml_app`, `tags` (each `key:value`; a span must carry all), `interval` (`"5m"`), `overlap` (`"10m"`), `lag` (`"2m"`), `backfill` (`"7d"`), `page_size` (`500`, at most 5000), `quiet_period` (`"10m"`): polls Datadog LLM Observability ([docs/datadog.md](datadog.md)) |
 | `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`25`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
-| `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path` |
+| `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `account_name`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path` |
 
 Ids are unique, and an `s3` source may not read seshi's own bucket and prefix, or its own
 folder (F6.4). Sources can also come from drop-ins in `seshi.d/`, and are added, changed and
 removed by a [reload](#reloading) without a restart; a reload never resets a checkpoint.
 
 An `s3` source is polled by the built-in S3 poller ([s3-sync.md](s3-sync.md)).
-Its `url` is `s3://`, `r2://` or a folder (`file:///path`, for one machine). `include` globs
+Its `url` is `s3://`, `r2://`, `az://` (an Azure Blob Storage container, reached as `[store]`
+reaches one: `account_name`, `endpoint`, `credentials.account_key` or `sas_token`, else the
+Azure variables or workload identity), `gs://` (a Cloud Storage bucket, reached as `[store]`
+reaches one: `endpoint`, `credentials.service_account_key`, else Application Default
+Credentials; `role` is for `s3://` only) or a folder
+(`file:///path`, for one machine). `include` globs
 (Bun's glob syntax) and `path` match the key under the URL's prefix plus `prefix` (both
 name folders: `prefix = "runs"` lists `runs/`, and a partial name such as `"runs/2026-"` is
 not a key prefix; use `include` for that). `path` is a
@@ -384,10 +567,26 @@ skipped. An object's `x-amz-meta-seshi-<field>` metadata (`-` for `_`) wins over
 | Key | Default | |
 |---|---|---|
 | `search.enabled` | `true` | Serve `GET /v1/search` and `seshi search` from a local index built from the change feed (F10). Off: the route answers 404 `search_disabled` and no indexer runs |
-| `search.backend` | `"sqlite"` | SQLite FTS5 through Bun's built-in SQLite (F10.3) |
-| `search.path` | user cache folder | The index file on local disk: `seshi/search/<deployment>.sqlite` under `$XDG_CACHE_HOME` (else `~/.cache`) on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%\seshi\cache` on Windows; in the image, `/data/.cache/…`. `":memory:"` keeps it in memory (rebuilt on every start). It is derived data: deleting it only costs a rebuild |
+| `search.backend` | `"sqlite"` | `"sqlite"`: each API instance keeps its own index, SQLite FTS5 through Bun's built-in SQLite (F10.3). `"lance"`: one index in object storage, written by the worker and read by every API instance (F10.6, [search.md](search.md#a-shared-index-lancedb)); it needs the server build of seshi (the container image, or the `seshi-server-linux-*` release archives). A server setting: serverless laptops ignore it and use SQLite |
+| `search.path` | user cache folder | The SQLite index file on local disk (not read with `backend = "lance"`): `seshi/search/<deployment>.sqlite` under `$XDG_CACHE_HOME` (else `~/.cache`) on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%\seshi\cache` on Windows; in the image, `/data/.cache/…`. `":memory:"` keeps it in memory (rebuilt on every start). It is derived data: deleting it only costs a rebuild |
 | `search.interval` | `"15s"` | How long the indexer waits after catching up before it reads the change feed again: about how long a new session takes to become searchable |
-| `search.events` | `["user", "assistant", "tool_call"]` | Which trace events are indexed, by role: prompts, assistant text, and tool calls (names and inputs, so file paths and commands). Add `tool_result` to search tool output too (a bigger index). Changing it rebuilds the index |
+| `search.events` | every role | Which trace events are indexed, by role: `user`, `assistant`, `tool_call`, `tool_result`, `system`, `observation`, `reasoning`. Each is cut to its `search.max_chars`. Changing it rebuilds the index |
+| `search.max_chars.<role>` | `8192` for `tool_result` and `observation`, `32768` for the rest | How many characters of each role's text are indexed, 256 to 32768: words past them are not found, and the session keeps the event whole ([search.md](search.md#how-much-of-each-record-is-indexed)). Raising tool output's cap grows the index: every role at 8 KiB is about 2.4 times an index of prompts, answers and tool calls alone. Changing one rebuilds the index |
+| `search.lance.uri` | `search/<deployment>/` in the store's bucket | Where the LanceDB index lives, as a store URL (`s3://`, `r2://`, `az://`, `gs://`, `file:///path`): another bucket, or a folder on a single host. Without it the index is under the store's bucket, reached with `[store]`'s keys, which LanceDB is given as options, never in the URL. With it, `[search.lance]` takes its own `credentials`, `region`, `endpoint`, `account_id` and `account_name`, as `[store]` does; a uri in the store's own bucket that names none uses `[store]`'s. A `gs://` index must be on Google's own endpoint (LanceDB cannot reach an emulator) |
+| `search.lance.read_consistency` | `"5s"` | How soon an API instance sees what the worker committed; `0` reads the bucket's latest version on every search |
+| `search.lance.optimize` | `"1h"` | How often, at most, the worker compacts the tables and adds new rows to their indexes, and only after a commit. It rewrites the indexes, so it costs more as the index grows |
+| `search.lance.scrub` | `"24h"` | How often, at most, the worker rewrites the tables so deleted, retracted and redacted text leaves the bucket (F10.12): until then it is hidden from search but still in the index's files. `seshi search --scrub` asks for one on the worker's next pass |
+| `search.lance.max_scored_rows` | `10000` | Records a relevance search scores at most. Past it, `total` is a lower bound: the response says `capped: true` and `seshi search` "at least N" |
+| `search.lance.max_recent_rows` | `100000` | Records a `sort = recent` search reads at most; past it, it searches the last day, week or month |
+| `search.sql.workers` | `2` (`1` on a serverless laptop) | Worker processes that run `sql` statements (`POST /v1/sql`, `seshi sql`; [search.md](search.md#sql)), one at a time each, started with the first statement |
+| `search.sql.timeout` | `"15s"` | How long a statement may run. On SQLite the worker running it is killed at this time and a new one started (SQLite has no interrupt); on DuckDB the statement is interrupted, and the worker killed 5 s later if it has not stopped: `sql_timeout` |
+| `search.sql.memory` | `"1GiB"` | Memory a statement may use inside the engine. SQLite: `hard_heap_limit`, held where Bun carries its own SQLite (Linux, the image), ignored by macOS's system SQLite. DuckDB: `memory_limit`, with nothing spilled to disk. Past it: `sql_memory` |
+| `search.sql.threads` | `2` | Threads DuckDB runs a statement on, per worker (`backend = "lance"`; SQLite uses one) |
+| `search.sql.worker_memory` | `"2GiB"` | A worker whose resident memory passes this is killed and replaced, and its statement answered `sql_memory`: the limit that holds everywhere |
+| `search.sql.max_rows` | `1000` | Rows an answer holds at most (1 to 1000; a caller can ask for fewer); then it says `truncated`. An answer's rows are also cut at 1 MB. `seshi mcp`'s `sql` tool asks for 200 unless the agent asks for more, and its description gives the agent this limit, the timeout and the statement size ([agents.md](agents.md#sql)) |
+| `search.sql.extensions` | `duckdb/` beside the binary | The folder holding DuckDB's extensions (`<folder>/<duckdb version>/<platform>/lance.duckdb_extension`), an absolute path, for `sql` on a LanceDB index in the `seshi-server-sql` build ([search.md](search.md#sql-on-a-lancedb-index)). Without the `lance` extension there, `sql` answers `501 sql_unavailable` |
+| `search.sql.storage` | none | A read-only credential for the LanceDB index that only the `sql` workers hold: keyless delegation (`impersonate_service_account` for `gs://` via IAM Credentials API, or `role = { arn = "..." }` for `s3://` via AWS STS), or static keys (the same fields as `[store] credentials`: `service_account_key` for `gs://`, `access_key_id` and `secret_access_key` for `s3://` and `r2://`, `sas_token` or `account_key` for `az://`), allowed to read and list the index's prefix and nothing else ([search.md](search.md#sql-on-a-lancedb-index)). DuckDB's `lance` extension does not honour DuckDB's own lock-down, so this is the wall behind the statement check. Without it the workers use the index's own credential, which can write, and the server warns; `search.sql.members` needs it. Only with `backend = "lance"` |
+| `search.sql.members` | `false` | Give members' sign-in sessions the `sql` scope, over their own sessions and the org's ([search.md](search.md#members-sql-on-lancedb)). Only with `backend = "lance"`, the index in a bucket (not a folder) and `search.sql.storage` set: the config is refused otherwise, and an api instance of the `-sql` build refuses to start unless that credential is refused a write where the index lives. **SQLite `sql` is not for production use with members** (its only wall is the statement check), and a SQLite server refuses to start with it. The org key's members never get `sql`; admins and service tokens given `--scope sql` have it either way, and `seshi mcp` lists its `sql` tool to whoever has the scope. Read on each request, not signed into the session token. Serverless laptops ignore it in the shared config |
 | `worker.heartbeat_interval` | `"1m"` | How often the worker writes `worker/heartbeat.json` (X7.5); status calls a heartbeat older than three intervals stopped |
 | `worker.assembly_interval` | `"30s"` | How often the span assembler looks for sessions whose spans have gone quiet (F4.4, X7.4) |
 | `capture.allow_retract` | `true` | Let the machine that uploaded a session retract it with its per-session secret (F9.7). With `false`, a retraction is refused (`403 retract_disabled`) and only an admin or the owner's fresh sign-in can delete |
@@ -652,16 +851,17 @@ scope = "visible"
 
 | Key | Default | |
 |---|---|---|
-| `url` | | The bucket and prefix: `s3://bucket/prefix`, `r2://bucket/prefix` or `file:///path`. Required unless `config` names a server config with a `[store]`; with both, `url` wins |
+| `url` | | The bucket and prefix: `s3://bucket/prefix`, `r2://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix` or `file:///path`. Required unless `config` names a server config with a `[store]`; with both, `url` wins |
 | `region` | | As `[store] region`, for `s3://`. Falls back to `AWS_REGION` |
 | `endpoint` | | As `[store] endpoint`, for other S3-compatible stores. Falls back to `S3_ENDPOINT` |
 | `account_id` | | As `[store] account_id`, the Cloudflare account for `r2://`. Falls back to `R2_ACCOUNT_ID` |
+| `account_name` | | As `[store] account_name`, the Azure storage account for `az://`. Falls back to `AZURE_STORAGE_ACCOUNT` |
 | `owner` | `user`, else the OS user | The owner sessions are written under, `owners/<owner>/`. Lowercased; a name that can't be a folder becomes a hashed `h-…` id. `seshi whoami` prints it |
 | `config` | | A server config (`seshi.toml`; `~` is the home folder) layered over the bucket's shared `config/seshi.toml`, for this machine's own settings. Its `[store].credentials`, when set, are the bucket key |
 
 The bucket key is not in this file: `seshi init --serverless` keeps it in the keychain, or in
 `credentials.json` with `keychain = false`; without one, the `AWS_*`, `S3_*` and `R2_*` variables
-apply ([serverless.md](serverless.md#credentials)). The server config this machine uses is,
+(the `AZURE_STORAGE_*` ones for `az://`, Application Default Credentials for `gs://`) apply ([serverless.md](serverless.md#credentials)). The server config this machine uses is,
 lowest first: built-in defaults, the bucket's `config/seshi.toml`, the file `config` names,
 `SESHI_*` env, `--set`; `[[sources]]` (OTLP intake included), `[auth]`, `[server]` and `[worker]` are ignored
 in any of them.
