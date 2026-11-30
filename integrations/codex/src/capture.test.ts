@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, hookHandler } from "@seshi/kit";
@@ -25,6 +35,18 @@ beforeEach(() => {
   host = { env: {}, home, platform: "linux" };
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+/** Every file and folder under `home`, each file with its text: what an uninstall that fails must
+ * leave as it was. */
+const everything = () =>
+  Object.fromEntries(
+    (readdirSync(home, { recursive: true }) as string[])
+      .sort()
+      .map((p) => [
+        p,
+        lstatSync(join(home, p)).isFile() ? readFileSync(join(home, p), "utf8") : "/",
+      ]),
+  );
 
 describe("Codex's notify (F9.2)", () => {
   const notify = hookHandler(CODEX_CAPTURE, "notify");
@@ -185,6 +207,69 @@ describe("the installer (F9.6)", () => {
     expect(existsSync(hooks())).toBe(false);
     expect((await codexInstaller.uninstall({ ...host, ...context })).changed).toEqual([]);
   });
+
+  it("keeps its skill when the uninstall stops at a config it cannot read", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    writeFileSync(config(), "notify = [");
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(
+      /not valid TOML/,
+    );
+    expect(existsSync(skill())).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps notify and its hooks when the uninstall stops at a skill it cannot remove",
+    async () => {
+      await codexInstaller.install({ ...host, ...context });
+      const folder = join(home, ".agents", "skills", "session-capture");
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, "not a folder");
+      const before = everything();
+      await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(/ENOTDIR/);
+      expect(everything()).toEqual(before);
+    },
+  );
+
+  it("changes nothing when the uninstall stops at a hook group it cannot read", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    const written = JSON.parse(readFileSync(hooks(), "utf8"));
+    written.hooks.SessionStart.push({ hooks: {} });
+    writeFileSync(hooks(), JSON.stringify(written));
+    const before = everything();
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow();
+    expect(everything()).toEqual(before);
+  });
+
+  it("changes nothing when the uninstall cannot edit notify", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    // A quoted key is valid TOML, but not one seshi can edit in place.
+    writeFileSync(config(), readFileSync(config(), "utf8").replace(/^notify =/m, '"notify" ='));
+    const before = everything();
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(
+      /could not edit notify/,
+    );
+    expect(everything()).toEqual(before);
+  });
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still shows its notify when the skills folder cannot be read",
+    async () => {
+      await codexInstaller.install({ ...host, ...context });
+      const skills = join(home, ".agents", "skills");
+      chmodSync(skills, 0o000);
+      try {
+        const status = await codexInstaller.status({ ...host, ...context });
+        expect(status.installed).toBe(true);
+        expect(status.files[2]).toMatchObject({ present: false, ours: false });
+        expect(status.notes).toEqual([
+          `${skills} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+        ]);
+      } finally {
+        chmodSync(skills, 0o755);
+      }
+    },
+  );
 
   it("adds a SessionStart hook for the notice to hooks.json, beside the hooks there", async () => {
     mkdirSync(join(home, ".codex"));

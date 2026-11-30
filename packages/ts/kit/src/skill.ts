@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { existsSync, lstatSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CAPTURE_COMMAND } from "./capture";
 import { commandLine, readTextFile, writeFileAtomic } from "./files";
@@ -74,32 +74,132 @@ export function skillFile(skillsDir: string): string {
 }
 
 /** Write the skill into `skillsDir` unless someone else's skill is there, and remove seshi's own
- * skill under its old name. */
+ * skill under its old name.
+ *
+ * A skills folder seshi cannot read or write (a read-only mount, such as the shared skills store
+ * Docker Sandboxes mounts at `~/.claude/skills`) only costs the skill: the hooks, written before
+ * this, capture without it, so the install goes on and says so in a note. */
 export function installSkill(
   skillsDir: string,
   command: readonly string[],
 ): { changed: string[]; notes: string[] } {
   const path = skillFile(skillsDir);
-  const existing = readTextFile(path);
-  if (existing !== undefined && !existing.includes(SKILL_MARKER)) {
-    return { changed: [], notes: [`${path} is someone else's skill, so it was left as it is`] };
+  try {
+    const existing = readTextFile(path);
+    if (existing !== undefined && !existing.includes(SKILL_MARKER)) {
+      return { changed: [], notes: [`${path} is someone else's skill, so it was left as it is`] };
+    }
+    writeFileAtomic(path, captureSkill(command));
+  } catch (error) {
+    return {
+      changed: [],
+      notes: [
+        `${skillsDir} cannot be written (${notWritable(error)}), so the ${CAPTURE_COMMAND} skill was not added there; capture works without it`,
+      ],
+    };
   }
-  writeFileAtomic(path, captureSkill(command));
-  const old = removeOne(join(skillsDir, OLD_SKILL_NAME, "SKILL.md"));
-  return { changed: [path], notes: old.map((p) => `removed ${p}, the skill's old name`) };
+  const old = join(skillsDir, OLD_SKILL_NAME, "SKILL.md");
+  try {
+    const removed = removeOne(old);
+    return {
+      changed: [path],
+      notes: [
+        ...removed.changed.map((p) => `removed ${p}, the skill's old name`),
+        ...removed.notes,
+      ],
+    };
+  } catch (error) {
+    return {
+      changed: [path],
+      notes: [`${old}, the skill's old name, cannot be removed (${notWritable(error)})`],
+    };
+  }
 }
 
 /** Remove the skill's folder from `skillsDir`, under its name and its old one, where the skill
- * there is seshi's. */
-export function removeSkill(skillsDir: string): string[] {
-  return [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")].flatMap(removeOne);
+ * there is seshi's. A folder seshi cannot change (a read-only mount) keeps the skill, with a note:
+ * the uninstall goes on. */
+export function removeSkill(skillsDir: string): { changed: string[]; notes: string[] } {
+  const changed: string[] = [];
+  const notes: string[] = [];
+  const left = (path: string, error: unknown) =>
+    notes.push(
+      `${dirname(path)} cannot be changed (${notWritable(error)}), so seshi's skill there, if any, was left`,
+    );
+  // Check both names before removing either: an error that is not a read-only folder's (ENOTDIR
+  // where a file has the old name) stops the uninstall with both in place.
+  const ours = [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")].filter(
+    (path) => {
+      try {
+        return isOurSkill(path);
+      } catch (error) {
+        left(path, error);
+        return false;
+      }
+    },
+  );
+  for (const path of ours) {
+    try {
+      const removed = removeOne(path);
+      changed.push(...removed.changed);
+      notes.push(...removed.notes);
+    } catch (error) {
+      left(path, error);
+    }
+  }
+  return { changed, notes };
 }
 
-/** Remove the folder of the skill at `path` when the skill there is seshi's. */
-function removeOne(path: string): string[] {
-  if (!isOurSkill(path)) return [];
-  rmSync(dirname(path), { recursive: true, force: true });
-  return [path];
+/** The skill's entry in an installer's status. A skills folder seshi cannot read leaves it
+ * unknown, with a note, so the status of the hooks still shows. */
+export function skillStatus(skillsDir: string): {
+  file: { path: string; present: boolean; ours: boolean };
+  notes: string[];
+} {
+  const path = skillFile(skillsDir);
+  try {
+    return { file: { path, present: existsSync(path), ours: isOurSkill(path) }, notes: [] };
+  } catch (error) {
+    return {
+      file: { path, present: false, ours: false },
+      notes: [
+        `${skillsDir} cannot be read (${notWritable(error)}), so whether the ${CAPTURE_COMMAND} skill is there is not known`,
+      ],
+    };
+  }
+}
+
+/** The code of a file system error that means the folder cannot be read or written (EROFS,
+ * EACCES, EPERM); any other error is a real fault, and is thrown again. */
+function notWritable(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "EROFS" || code === "EACCES" || code === "EPERM") return code;
+  throw error;
+}
+
+/** Remove the folder of the skill at `path` when the skill there is seshi's. A folder that is a
+ * link to another goes as a link: what it points to stays. */
+function removeOne(path: string): { changed: string[]; notes: string[] } {
+  if (!isOurSkill(path)) return { changed: [], notes: [] };
+  const folder = dirname(path);
+  if (lstatSync(folder).isSymbolicLink()) {
+    unlinkSync(folder);
+    return { changed: [path], notes: [] };
+  }
+  // The file first: a folder that cannot be changed then fails with why (EROFS, EACCES), where
+  // removing the folder whole fails only with ENOTEMPTY.
+  unlinkSync(path);
+  try {
+    rmSync(folder, { recursive: true, force: true });
+  } catch (error) {
+    return {
+      changed: [path],
+      notes: [
+        `${folder} cannot be removed (${notWritable(error)}), so it was left, without the skill`,
+      ],
+    };
+  }
+  return { changed: [path], notes: [] };
 }
 
 export function isOurSkill(path: string): boolean {
