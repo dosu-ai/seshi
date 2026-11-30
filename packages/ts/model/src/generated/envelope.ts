@@ -58,7 +58,7 @@ export interface Envelope {
   harness_version?: string;
   /** A hint: the session's model as the uploader knows it. Used only when the log names none. */
   model?: string;
-  /** The session's labels, as the uploader resolved them, merged under the source's own `labels`. The session keeps the first it is given; a replace may change them. */
+  /** The session's labels, as the uploader resolved them or the object's metadata names them, merged under the source's own `labels`. The session keeps the first it is given; a replace may change them. */
   labels?: Labels;
   parent_session_id?: string;
   fork_of?: string;
