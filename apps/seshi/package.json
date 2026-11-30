@@ -24,6 +24,9 @@
     },
     "./capture-runtime": {
       "bun": "./src/capture-runtime.ts"
+    },
+    "./doctor-sql": {
+      "bun": "./src/doctor/sql.ts"
     }
   },
   "scripts": {
@@ -31,6 +34,7 @@
     "dev": "bun --watch run src/main.ts serve"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@seshi/api": "workspace:*",
     "@seshi/auth": "workspace:*",
     "@seshi/capture": "workspace:*",
@@ -47,12 +51,14 @@
     "@seshi/integration-opencode": "workspace:*",
     "@seshi/integration-pi": "workspace:*",
     "@seshi/kit": "workspace:*",
+    "@seshi/lance": "workspace:*",
     "@seshi/model": "workspace:*",
     "@seshi/pipeline": "workspace:*",
     "@seshi/redact": "workspace:*",
     "@seshi/review": "workspace:*",
     "@seshi/search": "workspace:*",
     "@seshi/sources": "workspace:*",
+    "@seshi/sql": "workspace:*",
     "@seshi/store": "workspace:*"
   }
 }

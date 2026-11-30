@@ -2,7 +2,9 @@ export {
   canRead,
   DELETE_FRESH_MS,
   isOwnSession,
+  type ReadScope,
   requireDelete,
+  requireReadOwner,
   requireScope,
   requireVisibilityChange,
   type SessionAccess,
@@ -22,6 +24,7 @@ export {
   type OrgKeyOwner,
   type TokenRequest,
   USER_HEADER,
+  UsernameMissing,
 } from "./auth";
 export { ownershipAuthorizer } from "./authorizer";
 export { idTokenClaims, pickClaims } from "./claims";

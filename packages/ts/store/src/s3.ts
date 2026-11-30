@@ -1,4 +1,5 @@
 import type { Fetch } from "@seshi/model";
+import { type AwsCredentialSource, isAwsEndpoint, roleCredentials } from "./aws-credentials";
 import { FetchS3Client, S3HttpError } from "./s3-fetch";
 import {
   AccessDenied,
@@ -13,6 +14,7 @@ import {
   type Store,
   type StoredObject,
   StoreError,
+  storeFailure,
 } from "./store";
 
 export interface S3Credentials {
@@ -29,7 +31,9 @@ export interface S3StoreOptions {
   /** Explicit endpoint for S3-compatible stores; overrides `region` / `accountId` resolution. */
   endpoint?: string;
   /** Omit to read the standard variables from `env`: `S3_*` / `AWS_*`, and for `r2://`
-   * `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` first. */
+   * `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` first. Without those, an `s3://` store on
+   * AWS's own endpoints uses the role it runs as: an ECS task's (or EKS Pod Identity's), else
+   * the EC2 instance's. */
   credentials?: S3Credentials;
   scheme?: "s3" | "r2";
   fetch?: Fetch;
@@ -80,26 +84,41 @@ export class S3Store implements Store {
     const sessionToken =
       credentials.sessionToken ??
       (options.credentials ? undefined : (env.S3_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN));
-    if (!accessKeyId || !secretAccessKey) {
-      throw new StoreError(
-        `${this.url} needs an access key id and secret (credentials, or ${
-          scheme === "r2" ? "R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY" : "AWS_* / S3_*"
-        } in the environment)`,
-      );
-    }
     const endpoint =
       options.endpoint ??
       (scheme === "r2" && options.accountId
         ? `https://${options.accountId}.r2.cloudflarestorage.com`
         : (env.S3_ENDPOINT ?? env.AWS_ENDPOINT));
+    let signWith: AwsCredentialSource | S3Credentials;
+    if (accessKeyId && secretAccessKey) {
+      signWith = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+    } else {
+      // A role's keys are for AWS: an S3-compatible service is never sent them.
+      const aws = scheme === "s3" && isAwsEndpoint(endpoint);
+      const role = aws ? roleCredentials(env, { fetch: options.fetch }) : undefined;
+      if (!role) {
+        throw new StoreError(
+          `${this.url} needs an access key id and secret (credentials, or ${
+            scheme === "r2"
+              ? "R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY in the environment"
+              : aws
+                ? "AWS_* / S3_* in the environment, or an ECS task role or EC2 instance role"
+                : `AWS_* / S3_* in the environment; a role's keys are not sent to ${endpoint}`
+          })`,
+        );
+      }
+      signWith = role;
+    }
     this.client = new FetchS3Client({
       bucket: this.bucket,
       // R2 signs with region `auto`.
       region:
         options.region ??
-        (scheme === "r2" ? "auto" : (env.S3_REGION ?? env.AWS_REGION ?? "us-east-1")),
+        (scheme === "r2"
+          ? "auto"
+          : (env.S3_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION ?? "us-east-1")),
       endpoint,
-      credentials: { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) },
+      credentials: signWith,
       fetch: options.fetch,
     });
   }
@@ -139,7 +158,7 @@ export class S3Store implements Store {
         if (await this.missing(key)) return null;
         throw new AccessDenied("read", key, err);
       }
-      throw new StoreError(`read ${key}`, err);
+      throw storeFailure(`read ${key}`, err);
     }
   }
 
@@ -164,7 +183,7 @@ export class S3Store implements Store {
         throw new PreconditionFailed(key, "no object to replace");
       }
       if (denied(err)) throw new AccessDenied("write", key, err);
-      throw new StoreError(`write ${key}`, err);
+      throw storeFailure(`write ${key}`, err);
     }
   }
 
@@ -176,7 +195,7 @@ export class S3Store implements Store {
         if (await this.missing(key)) return null;
         throw new AccessDenied("stat", key, err);
       }
-      throw new StoreError(`stat ${key}`, err);
+      throw storeFailure(`stat ${key}`, err);
     }
   }
 
@@ -188,7 +207,7 @@ export class S3Store implements Store {
         throw new PreconditionFailed(key, "the object changed since it was read");
       }
       if (denied(err)) throw new AccessDenied("delete", key, err);
-      throw new StoreError(`delete ${key}`, err);
+      throw storeFailure(`delete ${key}`, err);
     }
   }
 
@@ -204,7 +223,7 @@ export class S3Store implements Store {
       return { keys: response.keys.map((k) => k.slice(strip)), truncated: response.truncated };
     } catch (err) {
       if (denied(err)) throw new AccessDenied("list", prefix, err);
-      throw new StoreError(`list ${prefix}`, err);
+      throw storeFailure(`list ${prefix}`, err);
     }
   }
 
@@ -228,7 +247,7 @@ export class S3Store implements Store {
       return { keys: objects.map((o) => o.key), truncated: response.truncated, objects };
     } catch (err) {
       if (denied(err)) throw new AccessDenied("list", prefix, err);
-      throw new StoreError(`list ${prefix}`, err);
+      throw storeFailure(`list ${prefix}`, err);
     }
   }
 }

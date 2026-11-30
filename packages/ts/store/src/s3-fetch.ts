@@ -1,68 +1,35 @@
 import type { Fetch } from "@seshi/model";
+import type { AwsCredentialSource } from "./aws-credentials";
+import { BucketHttpError } from "./http-error";
 import { encodeKeyPath, type SigningCredentials, sha256Hex, signRequest, uriEncode } from "./sigv4";
+import { quote, unquote, xmlValues } from "./wire";
 
 export interface FetchS3Options {
   bucket: string;
   region: string;
   /** `https://host[:port]`; absent for AWS, where the host is `<bucket>.s3.<region>.amazonaws.com`. */
   endpoint?: string;
-  credentials: SigningCredentials;
+  /** Keys, or where to get them before each request (a role's, which are renewed). */
+  credentials: SigningCredentials | AwsCredentialSource;
   fetch?: Fetch;
 }
 
-export class S3HttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string | undefined,
-    message: string,
-  ) {
-    super(message);
+export class S3HttpError extends BucketHttpError {
+  constructor(status: number, code: string | undefined, message: string) {
+    super(status, code, message);
     this.name = "S3HttpError";
   }
 }
 
-const XML_ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-};
-
-function decodeXml(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (whole, entity: string) => {
-    if (entity[0] === "#") {
-      const code =
-        entity[1] === "x" || entity[1] === "X"
-          ? Number.parseInt(entity.slice(2), 16)
-          : Number.parseInt(entity.slice(1), 10);
-      return Number.isNaN(code) ? whole : String.fromCodePoint(code);
-    }
-    return XML_ENTITIES[entity] ?? whole;
-  });
-}
-
-function xmlValues(xml: string, tag: string): string[] {
-  const out: string[] = [];
-  const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g");
-  for (let m = re.exec(xml); m; m = re.exec(xml)) out.push(decodeXml(m[1] as string));
-  return out;
-}
-
-function unquote(value: string | null): string | undefined {
-  if (!value) return undefined;
-  return value.replace(/^W\//, "").replace(/^"|"$/g, "");
-}
-
-function quote(etag: string): string {
-  return etag.startsWith('"') ? etag : `"${etag}"`;
-}
-
 export class FetchS3Client {
   private readonly fetchImpl: Fetch;
+  private readonly credentials: AwsCredentialSource;
 
   constructor(private readonly options: FetchS3Options) {
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    const { credentials } = options;
+    this.credentials =
+      typeof credentials === "function" ? credentials : () => Promise.resolve(credentials);
   }
 
   private url(key: string, query: Record<string, string | undefined> = {}): URL {
@@ -89,7 +56,7 @@ export class FetchS3Client {
       headers,
       payloadHash: body ? await sha256Hex(body) : undefined,
       region: this.options.region,
-      credentials: this.options.credentials,
+      credentials: await this.credentials(),
     });
     return this.fetchImpl(url.toString(), {
       method,

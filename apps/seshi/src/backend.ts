@@ -1,6 +1,6 @@
 import type { Principal } from "@seshi/auth";
 import {
-  HttpSessionDB,
+  HttpSeshi,
   type OwnerOption,
   type ReviewDecision,
   type TokenInfo,
@@ -10,18 +10,35 @@ import {
 import type { Instance } from "@seshi/instance";
 import {
   type Identity,
+  isStub,
   localWriter,
   type RenderFormat,
   type SearchRequest,
   type SearchResults,
+  type SessionEvents,
+  type SessionEventsRequest,
+  type SessionList,
+  type SessionListRequest,
   type SessionMetadata,
   type SessionsPage,
+  type SqlRequest,
+  type SqlResult,
+  type SqlSchema,
   type StoredTrace,
-  VERSION,
   type Visibility,
 } from "@seshi/model";
-import type { StoreSessionDB } from "@seshi/pipeline";
-import { LOCAL_VIEWER, type Viewer, viewerFor } from "@seshi/search";
+import type { StoreSeshi } from "@seshi/pipeline";
+import {
+  LOCAL_VIEWER,
+  readSessionEvents,
+  type SearchService,
+  SessionReadError,
+  type SqlCaller,
+  TraceCache,
+  type Viewer,
+  viewerFor,
+} from "@seshi/search";
+import { readMetadata } from "@seshi/store";
 import { type Account, accountCredential, serverOf } from "./account/account";
 import type { Purpose } from "./account/credential";
 import { NotSignedIn } from "./account/credential";
@@ -39,6 +56,60 @@ export interface TraceOptions extends OwnerOption {
 
 export interface SearchHooks {
   building?: () => void;
+}
+
+/** A session as a reader names it: by its format and id (with `owner`, another's), or by its
+ * owner and archive id, as search results and listings name it. */
+export type SessionRef =
+  | { format: string; sessionId: string; owner?: string }
+  | { owner: string; archiveId: string };
+
+const ARCHIVE = /^[0-9a-f]{64}$/;
+
+/** A session named in one string: `owner/archive_id`, `format/session_id`, or a server URL
+ * that ends in either (`…/v1/owners/<owner>/sessions/<archive_id>`,
+ * `…/v1/sessions/<format>/<session_id>`). Undefined for anything else. */
+export function parseSessionRef(text: string): SessionRef | undefined {
+  let path = text.trim();
+  if (/^https?:\/\//.test(path)) {
+    let url: URL;
+    try {
+      url = new URL(path);
+    } catch {
+      return undefined;
+    }
+    const parts = url.pathname
+      .split("/")
+      .filter((p) => p !== "")
+      .map(decodeURIComponent);
+    const owners = parts.lastIndexOf("owners");
+    if (owners >= 0 && parts[owners + 2] === "sessions" && parts[owners + 3] !== undefined) {
+      const [owner, archiveId] = [parts[owners + 1] as string, parts[owners + 3] as string];
+      return ARCHIVE.test(archiveId) ? { owner, archiveId } : undefined;
+    }
+    const sessions = parts.lastIndexOf("sessions");
+    if (sessions >= 0 && parts[sessions + 2] !== undefined) {
+      return {
+        format: parts[sessions + 1] as string,
+        sessionId: parts[sessions + 2] as string,
+        ...(url.searchParams.get("owner")
+          ? { owner: url.searchParams.get("owner") as string }
+          : {}),
+      };
+    }
+    return undefined;
+  }
+  const slash = path.indexOf("/");
+  if (slash <= 0 || slash === path.length - 1) return undefined;
+  const [first, rest] = [path.slice(0, slash), path.slice(slash + 1)];
+  if (ARCHIVE.test(rest)) return { owner: first, archiveId: rest };
+  path = rest;
+  return { format: first, sessionId: path };
+}
+
+/** How a reference is written back: `owner/archive_id` or `format/session_id`. */
+export function sessionRefText(ref: SessionRef): string {
+  return "archiveId" in ref ? `${ref.owner}/${ref.archiveId}` : `${ref.format}/${ref.sessionId}`;
 }
 
 export interface Backend {
@@ -69,6 +140,14 @@ export interface Backend {
     options?: OwnerOption,
   ): Promise<ReviewDecision[] | null>;
   search(request: SearchRequest, hooks?: SearchHooks): Promise<SearchResults>;
+  /** One read-only SELECT over the index's views: the server's `POST /v1/sql`, or a local
+   * worker over a serverless laptop's own index. */
+  sql(request: SqlRequest, hooks?: SearchHooks): Promise<SqlResult>;
+  sqlSchema(window?: { since?: string; until?: string }, hooks?: SearchHooks): Promise<SqlSchema>;
+  /** Sessions by who, where and when, from the search index (`list_sessions`). */
+  searchSessions(request: SessionListRequest, hooks?: SearchHooks): Promise<SessionList>;
+  /** Part of a session's events (`read_session`). */
+  sessionEvents(ref: SessionRef, request: SessionEventsRequest): Promise<SessionEvents>;
   listTokens(filter: { owner?: string; kind?: TokenKind; all?: boolean }): Promise<TokenInfo[]>;
   createToken(request: TokenRequest): Promise<{ token: string; record: TokenInfo }>;
   revokeToken(id: string): Promise<TokenInfo | null>;
@@ -80,7 +159,7 @@ export class ServerBackend implements Backend {
   readonly mode = "server";
 
   constructor(
-    readonly db: HttpSessionDB,
+    readonly db: HttpSeshi,
     readonly user?: string,
   ) {}
 
@@ -117,6 +196,22 @@ export class ServerBackend implements Backend {
   }
   search(request: SearchRequest): Promise<SearchResults> {
     return this.db.search(request);
+  }
+  sql(request: SqlRequest): Promise<SqlResult> {
+    return this.db.sql(request);
+  }
+  sqlSchema(window: { since?: string; until?: string } = {}): Promise<SqlSchema> {
+    return this.db.sqlSchema(window);
+  }
+  searchSessions(request: SessionListRequest): Promise<SessionList> {
+    return this.db.searchSessions(request);
+  }
+  sessionEvents(ref: SessionRef, request: SessionEventsRequest): Promise<SessionEvents> {
+    return "archiveId" in ref
+      ? this.db.sessionEventsByArchive(ref.owner, ref.archiveId, request)
+      : this.db.sessionEvents(ref.format, ref.sessionId, request, {
+          ...(ref.owner ? { owner: ref.owner } : {}),
+        });
   }
   listTokens(filter: { owner?: string; kind?: TokenKind; all?: boolean }) {
     return this.db.listTokens(filter);
@@ -158,7 +253,7 @@ export class ServerlessBackend implements Backend {
     return this.instance.storage.url;
   }
 
-  private sessionsAs(owner?: string): StoreSessionDB {
+  private sessionsAs(owner?: string): StoreSeshi {
     if (owner === undefined || owner === this.owner) {
       return this.instance.localSessions(this.owner, SERVERLESS_BASIS);
     }
@@ -285,7 +380,10 @@ export class ServerlessBackend implements Backend {
     );
     return records as ReviewDecision[];
   }
-  async search(request: SearchRequest, hooks: SearchHooks = {}): Promise<SearchResults> {
+  /** The laptop's own index, caught up unless it caught up within two indexer intervals and
+   * this owner's feed holds nothing it has not read: a session the uploader wrote a moment
+   * ago is answered at once, and a call with nothing new costs one listing of that feed. */
+  private async index(hooks: SearchHooks): Promise<SearchService> {
     const search = this.instance.search;
     if (!search) {
       throw new Refused(
@@ -294,13 +392,82 @@ export class ServerlessBackend implements Backend {
         "search is off on this machine: set [search] enabled = true in the CLI config",
       );
     }
-    if (!search.ready()) hooks.building?.();
-    const caughtUp = search.status().caught_up_at;
+    const status = await search.status();
+    if (!status.ready) hooks.building?.();
+    const caughtUp = status.caught_up_at;
     const fresh =
       caughtUp !== undefined &&
       Date.now() - Date.parse(caughtUp) < 2 * this.instance.config.search.interval;
-    if (!fresh) await this.refused(() => search.catchUp());
-    return search.search(this.viewer(), request);
+    if (!fresh || (await this.refused(() => search.behind(this.owner)))) {
+      await this.refused(() => search.catchUp());
+    }
+    return search;
+  }
+  async search(request: SearchRequest, hooks: SearchHooks = {}): Promise<SearchResults> {
+    return (await this.index(hooks)).search(this.viewer(), request);
+  }
+  async searchSessions(request: SessionListRequest, hooks: SearchHooks = {}): Promise<SessionList> {
+    return (await this.index(hooks)).listSessions(this.viewer(), request);
+  }
+  /** Decoded traces this process has read, for reads of one session a range at a time. */
+  private readonly traceCache = new TraceCache(8);
+  async sessionEvents(ref: SessionRef, request: SessionEventsRequest): Promise<SessionEvents> {
+    const located = await this.refused(async () => {
+      if ("archiveId" in ref) {
+        const metadata = this.readable(
+          await readMetadata(this.instance.store, ref.owner, ref.archiveId),
+        );
+        return metadata && !isStub(metadata) ? { folder: ref.owner, metadata } : null;
+      }
+      const metadata = this.readable(
+        await this.sessionsAs(ref.owner).getSession(ref.format, ref.sessionId),
+      );
+      return metadata && !isStub(metadata) ? { folder: ref.owner ?? this.owner, metadata } : null;
+    });
+    if (located === null) {
+      throw new SessionReadError(404, "not_found", `no session ${sessionRefText(ref)}`);
+    }
+    return this.refused(() =>
+      readSessionEvents({
+        store: this.instance.store,
+        ...located,
+        request,
+        cache: this.traceCache,
+      }),
+    );
+  }
+
+  /** `sql` over the laptop's own index (T11), with the visibility rule `search` follows: the
+   * user's own sessions and the org's, owner-only ones too with `--include-private`. */
+  private sqlCaller(): SqlCaller {
+    return { viewer: this.viewer(), as: this.owner, role: "local", key: this.owner };
+  }
+
+  private localSql() {
+    const sql = this.instance.sql;
+    if (!sql) {
+      throw new Refused(
+        EXIT.config,
+        "search_disabled",
+        "sql reads the search index, which is off on this machine: set [search] enabled = true in the CLI config",
+      );
+    }
+    return sql;
+  }
+
+  async sql(request: SqlRequest, hooks: SearchHooks = {}): Promise<SqlResult> {
+    const sql = this.localSql();
+    await this.index(hooks);
+    return sql.query(this.sqlCaller(), request);
+  }
+
+  async sqlSchema(
+    window: { since?: string; until?: string } = {},
+    hooks: SearchHooks = {},
+  ): Promise<SqlSchema> {
+    const sql = this.localSql();
+    await this.index(hooks);
+    return sql.schema(this.sqlCaller(), window);
   }
   private noTokens(): never {
     throw new Refused(
@@ -362,8 +529,9 @@ export async function openBackend(
   const server = serverOf(account, options.server);
   if (server === undefined) throw new NotSignedIn(undefined);
   const credential = await accountCredential(account, server, options.purpose ?? "read");
+  if (credential.fallback) ctx.stderr(`seshi: warning: ${credential.fallback}`);
   return new ServerBackend(
-    new HttpSessionDB({
+    new HttpSeshi({
       server,
       token: credential.token,
       userAgent: USER_AGENT,

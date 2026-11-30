@@ -67,9 +67,30 @@ MODELS: dict[str, type[BaseModel]] = {
     "ReviewsPage": m.ReviewsPage,
     "SearchResults": m.SearchResults,
     "SearchResult": m.SearchResult,
+    "SqlRequest": m.SqlRequest,
+    "SqlPoolStatus": m.SqlPoolStatus,
+    "SqlResult": m.SqlResult,
+    "SqlSchema": m.SqlSchema,
+    "SqlScope": m.SqlScope,
+    "SqlIndexInfo": m.SqlIndexInfo,
+    "SqlColumn": m.SqlColumn,
     "SearchMatch": m.SearchMatch,
+    "SessionSummary": m.SessionSummary,
+    "SessionList": m.SessionList,
+    "SessionEvents": m.SessionEvents,
+    "SessionEvent": m.SessionEvent,
+    "SessionHeader": m.SessionHeader,
     "SourceStatus": m.SourceStatus,
+    "SourceDetail": m.SourceDetail,
     "SourceRecord": m.SourceRecord,
+    "RuntimeHere": m.RuntimeHere,
+    "RuntimeInstance": m.RuntimeInstance,
+    "RuntimeConfigStatus": m.RuntimeConfigStatus,
+    "RuntimeWrite": m.RuntimeWrite,
+    "RuntimeFileWrite": m.RuntimeFileWrite,
+    "SecretView": m.SecretView,
+    "StoredSourceWrite": m.StoredSourceWrite,
+    "ResealResult": m.ResealResult,
     "RecordsPage": m.RecordsPage,
 }
 
@@ -109,7 +130,14 @@ REQUESTS: dict[str, type[BaseModel]] = {
     "setVisibility": m.VisibilityChange,
     "createToken": m.TokenRequest,
     "revokeOwnerTokens": m.OwnerRevocation,
+    "patchAdminConfig": m.RuntimeConfigPatch,
+    "sql": m.SqlRequest,
 }
+UNTYPED_REQUESTS: dict[str, str] = {
+    "putAdminSource": "a source's settings as in [[sources]], any type: a Mapping",
+    "putAdminConfigFile": "a file's bytes (application/octet-stream)",
+}
+"""Calls whose body has no model, and why."""
 Reads = type[BaseModel] | tuple[type[BaseModel], ...] | None
 RESPONSES: dict[str, dict[str, Reads]] = {
     "health": {"200": m.Health},
@@ -124,13 +152,18 @@ RESPONSES: dict[str, dict[str, Reads]] = {
     "setVisibility": {"200": m.SessionMetadata},
     "tombstone": {"200": m.Removed},
     "getTrace": {"200": (m.Trace, m.LettaTrace, m.OtlpTrace, m.AtifDocument)},
+    "getEvents": {"200": m.SessionEvents},
     "sessionReviews": {"200": m.ReviewsPage},
     "getSessionByArchive": {"200": m.SessionMetadata},
     "getTraceByArchive": {"200": (m.Trace, m.LettaTrace, m.OtlpTrace, m.AtifDocument)},
+    "getEventsByArchive": {"200": m.SessionEvents},
     "sessionReviewsByArchive": {"200": m.ReviewsPage},
     "changes": {"200": m.ChangesPage},
     "allChanges": {"200": m.AllChangesPage},
     "search": {"200": m.SearchResults},
+    "sql": {"200": m.SqlResult},
+    "sqlSchema": {"200": m.SqlSchema},
+    "searchSessions": {"200": m.SessionList},
     "redactionRules": {"200": m.RedactionRules, "304": None},
     "captureRules": {"200": m.CaptureRules, "304": None},
     "createToken": {"201": m.CreatedToken},
@@ -139,10 +172,17 @@ RESPONSES: dict[str, dict[str, Reads]] = {
     "revokeToken": {"200": m.RevokedToken},
     "adminJobs": {"200": m.JobsStatus},
     "adminSources": {"200": m.SourceList},
-    "adminSource": {"200": m.SourceStatus},
+    "adminSource": {"200": m.SourceDetail},
     "adminSourceRecords": {"200": m.RecordsPage},
     "adminReloadStatus": {"200": m.ConfigStatus},
     "adminReload": {"200": m.ReloadResult},
+    "adminConfig": {"200": m.RuntimeConfigStatus},
+    "patchAdminConfig": {"200": m.RuntimeWrite},
+    "putAdminConfigFile": {"200": m.RuntimeFileWrite},
+    "deleteAdminConfigFile": {"200": m.RuntimeFileWrite},
+    "putAdminSource": {"200": m.StoredSourceWrite, "201": m.StoredSourceWrite},
+    "deleteAdminSource": {"200": m.SourceDeleted},
+    "resealSecrets": {"200": m.ResealResult},
 }
 
 
@@ -357,11 +397,27 @@ def test_search_sends_every_filter_the_spec_takes() -> None:
     assert set(m.SearchRequest.model_fields) == set(ROUTES["search"].query)
 
 
+def _query_names(model: type[BaseModel]) -> set[str]:
+    return {info.alias or name for name, info in model.model_fields.items()}
+
+
+def test_search_sessions_sends_every_filter_the_spec_takes() -> None:
+    assert _query_names(m.SessionListRequest) == set(ROUTES["searchSessions"].query)
+
+
+def test_session_events_send_every_parameter_the_spec_takes() -> None:
+    assert _query_names(m.SessionEventsRequest) == set(ROUTES["getEventsByArchive"].query)
+    assert set(ROUTES["getEvents"].query) == {"owner", *ROUTES["getEventsByArchive"].query}
+
+
 @pytest.mark.parametrize("operation_id", sorted(ROUTES))
 def test_each_request_body_is_the_one_the_spec_takes(operation_id: str) -> None:
     operation = operations()[operation_id][2]
     body = operation.get("requestBody")
     if body is None:
+        assert operation_id not in REQUESTS
+        return
+    if operation_id in UNTYPED_REQUESTS:
         assert operation_id not in REQUESTS
         return
     schema = body["content"]["application/json"]["schema"]

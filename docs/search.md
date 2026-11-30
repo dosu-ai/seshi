@@ -1,7 +1,8 @@
 # Search
 
-`seshi search` and `GET /v1/search` find sessions by what was said and done in them (F10). The
-first half of this page is for people searching; the second is for whoever runs the server.
+`seshi search` and `GET /v1/search` find sessions by what was said and done in them (F10), and
+`seshi sql` answers questions across them ([below](#sql)). The first half of this page is for
+people searching; the second is for whoever runs the server.
 
 ## Searching
 
@@ -11,17 +12,21 @@ seshi search '"git push --force"' --repo widget --since 7d
 seshi search deploy NOT staging --owner alice@acme.com --sort recent --json
 ```
 
-`seshi search` finds sessions by what was said and done in them: prompts, assistant text, and
-tool calls (tool names and inputs, so file paths and commands). A record matches when all the
-words appear in it, in any order (a prompt, an answer, one tool call: words spread over two
-records of a session do not match); `"a phrase"` must appear as written; `word*` matches words
+`seshi search` finds sessions by what was said and done in them: prompts, assistant text and
+reasoning, tool calls (tool names and inputs, so file paths and commands), and what the tools
+gave back, each record cut to its role's [cap](#how-much-of-each-record-is-indexed) (the first
+8 KiB of tool output). A record matches when all the words appear in it, in any order (a prompt,
+an answer, one tool call, one tool's output: words spread over two records of a session do not
+match); `"a phrase"` must appear as written; `word*` matches words
 starting with it; `a OR b` matches either; `-word` (or `NOT word`) leaves out records with it
 (on the command line, write `NOT word`, or put `-word` after `--`: `seshi search deploy --
 -staging`, since a leading `-` reads as an option). Case and accents are ignored, and
 punctuation separates words, so `src/app.ts` finds those words in that order.
 
 Each result is a session (format and session id, owner, repository and branch, when it was last
-active, how many records matched) followed by its best matching records with a short excerpt.
+active, how many records matched) followed by its best matching records with a short excerpt,
+each led by `#<seq>`: the record's place in the session, counting its events from 0 across its
+traces, which is where to read around it.
 On a terminal the session and the matched words are in the search colour (lilac; magenta on a
 light background), plain with `NO_COLOR`, `--no-color` or `--json`. `seshi sessions show
 <format>/<session-id> --owner <owner>` opens one.
@@ -34,6 +39,7 @@ light background), plain with `NO_COLOR`, `--no-color` or `--json`. `seshi sessi
 | `--branch <name>`, `--source <id>` | Only this branch; only sessions written through this source (`upload`, `datadog-prod`) |
 | `--harness <name>`, `--harness-version <v>` | Only sessions run by this harness (the meta record's `source`: `claude-code`, `codex`, `cursor`); only those whose `agent_version` is this: the version the session started on (Cursor: at its latest upload) |
 | `--model <name>` | Only sessions that used this model, among every model they used |
+| `--role <role,…>` | Only records of these roles: `user`, `assistant`, `reasoning`, `tool_call`, `tool_result`, `system`, `observation` (`--role tool_result` searches tool output alone) |
 | `--label <key>=<value>` | Only sessions carrying this [label](config.md#labels), key and value exactly (`--label dosu.project=github.com/acme/app`); repeat it for more, and a session must carry every one |
 | `--since`, `--until` | Only records in this time range: a date (`2026-11-01`), an RFC 3339 time, or an age (`7d`, `12h`) |
 | `--sort relevance\|recent` | Best match first (the default), or most recently active first |
@@ -56,22 +62,360 @@ Where it searches:
   caught up, and a search reuses it when it caught up within twice `search.interval`; a change
   of scope or owner empties it and builds it again
   ([serverless.md](serverless.md#search)). `seshi search --status` says where the index file is and what it holds;
-  `seshi search --rebuild` drops it and builds it again.
+  `seshi search --rebuild` drops it and builds it again. With a server whose index is shared
+  (`search.backend = "lance"`, [below](#a-shared-index-lancedb)), the CLI only reads it, as an
+  API instance does: the worker keeps it current.
 
-The output is plain text; `--json` prints the API's `SearchResults`. Exit 0 also when nothing
+The output is plain text; `--json` prints the API's `SearchResults`. When the index stopped
+counting at its cap (LanceDB's `search.lance.max_scored_rows`), the total is a lower bound:
+`"capped": true` in the response, "at least N" in the text. Exit 0 also when nothing
 matches; 2 for a query with nothing to look for; 3 when nothing is configured or search is
-turned off; 5 when not signed in or not allowed (the credential lacks the `search` scope); 7
+turned off; 5 when not signed in or not allowed (`--owner` naming someone else, with a credential that
+lacks the `search` scope); 7
 when the server or bucket cannot answer, or the server's index is still being built.
+
+## Listing and reading sessions
+
+Search needs words. Two more reads answer "what did I work on yesterday in this repo" and
+"what happened around that failure" (the session tools, [agents.md](agents.md), which
+`seshi mcp` gives coding agents):
+
+```sh
+seshi sessions recent --repo widget --since 24h
+seshi sessions recent --owner alice@acme.com --label team=core --json
+seshi sessions read claude-code/4b1a… --around 212 --context 3
+seshi sessions read alice@acme.com/9f3c…e1 --from 200 --full
+```
+
+A search match (`seshi search`, the `search` tool) names its event's `seq`: pass it as
+`--around` (`around` in the API and the tool) to read the events around it.
+
+`seshi sessions recent` (`GET /v1/search/sessions`) lists the sessions you may read that
+overlap a window, newest first by when they were last written, from the index's sessions:
+the last 7 days unless `--since` and `--until` say otherwise (a date, an RFC 3339 time or an
+age). A session overlaps the window when it started before its end and ended after its start
+(its first and last events, or its last update when its events carry no time). It takes
+`--owner`, `--agent`, `--repo`, `--branch`, `--harness`, `--model`, `--label` and `--source` as
+`seshi search` does, `--limit` (20, at most 100) and `--after <cursor>` for the next page. Who
+sees what is as for search, and each session is checked against its current metadata before it
+is listed.
+
+`seshi sessions read <session>` (`GET …/events`) reads a session's events from its stored
+traces, not the index, so tool output comes whole. The session is `<format> <session-id>`,
+`format/session-id`, or `owner/archive-id` as listings and search results name it. Events are
+numbered by `seq`, their place in the session counting from 0 across its traces (a session
+uploaded in chunks has a trace per chunk); a replace numbers them again, which `--head <h>`
+(the `head` an earlier read gave) refuses with exit 6.
+
+| Flag | |
+|---|---|
+| `--from N`, `--to N` | The range `[from, to)` (the whole session by default) |
+| `--around N [--context N]` | `context` events (5, at most 50) either side of one |
+| `--full` | Tool results as stored; without it each is cut to its first 200 characters, with how much was left out |
+| `--roles user,assistant,…` | Only events of these roles |
+| `--max-chars N` | Characters of text to give at most (1,000 to 30,000, the default). The read stops at an event boundary and says `next: <seq>`, or cuts an event that does not fit |
+| `--event N [--offset N]` | One event's text in pieces, from `offset` |
+
+`--json` prints the API's `SessionList` and `SessionEvents`. In serverless mode both read the
+bucket and this machine's index, as `seshi search` does.
+
+## SQL
+
+```sh
+seshi sql "SELECT owner, count(*) AS sessions FROM sessions GROUP BY 1 ORDER BY 2 DESC"
+seshi sql --schema
+seshi sql "SELECT tool_name, count(*) FROM events WHERE role = 'tool_result' AND NOT ok GROUP BY 1" --since 7d --json
+```
+
+`seshi sql` and `POST /v1/sql` answer questions across sessions with one read-only `SELECT`
+over three views of the search index: `sessions` (one row per session), `events` (its indexed
+records, with `seq`, `role`, `tool_name`, `tool_call_id`, `ok`, `chars` and `text`) and
+`llm_calls` (every model request, with its tokens). `seshi sql --schema` and `GET
+/v1/sql/schema` give their columns, with types and comments, the dialect and three examples.
+Use `search` to find words and `seshi sessions read` to read a session; `sql` is for counting,
+grouping and joining. `seshi mcp` gives coding agents the same as its `sql` tool, described from
+`GET /v1/sql/schema` so the agent writes the right dialect over the right columns, and listed
+only to a caller who may use it ([agents.md](agents.md#sql)). The `events` view's `seq` is
+`seshi sessions read`'s, so a row leads to the events around it (`--around <seq>`).
+
+On a SQLite index the statement runs in SQLite itself, so it is written in SQLite's dialect:
+
+- times are UTC text, `YYYY-MM-DD HH:MM:SS.SSS`, so `ts > datetime('now', '-30 days')` and
+  `strftime('%Y-%m', started_at)` work, and text order is time order;
+- `models` is a JSON array and `labels` a JSON object: `EXISTS (SELECT 1 FROM json_each(models)
+  WHERE value = 'claude-opus-5-5')`, `labels ->> '$.team'`;
+- `ok` is `0` or `1` (`NULL` for a record that does not say), and there is no `GROUP BY ALL`:
+  `GROUP BY 1, 2`;
+- `text` is the indexed text, cut to its role's [cap](#how-much-of-each-record-is-indexed);
+  `chars` is the record's full length.
+
+```sql
+-- Tokens per person and model, last 30 days
+SELECT s.owner, c.model, sum(c.input_tokens + c.output_tokens) AS tokens
+FROM llm_calls c JOIN sessions s USING (owner, archive_id)
+WHERE c.started_at > datetime('now', '-30 days') GROUP BY 1, 2 ORDER BY tokens DESC;
+```
+
+On a LanceDB index it runs in DuckDB, reading the index's Lance tables in the bucket through
+DuckDB's `lance` extension, so it is written in DuckDB's dialect. It needs the
+`seshi-server-sql` build of the server, which carries DuckDB ([below](#sql-on-a-lancedb-index)).
+The columns are the same; their types are DuckDB's:
+
+- times are `TIMESTAMPTZ` in UTC: `started_at > now() - INTERVAL 30 DAY`,
+  `date_trunc('day', ts)`; answers write them as `2026-11-25 10:02:03+00`;
+- `models` is a `VARCHAR[]` and `labels` is `JSON`: `list_contains(models, 'claude-opus-5-5')`,
+  `labels ->> '$.team'`;
+- `ok` is a `BOOLEAN`, and `GROUP BY ALL`, `QUALIFY`, `FILTER`, `ASOF` and `LATERAL` joins,
+  `SELECT * EXCLUDE (…)` and `FROM sessions` without a `SELECT` all work.
+
+```sql
+-- Tokens per person and model, last 30 days
+SELECT s.owner, c.model, sum(c.input_tokens + c.output_tokens) AS tokens
+FROM llm_calls c JOIN sessions s USING (owner, archive_id)
+WHERE c.started_at > now() - INTERVAL 30 DAY GROUP BY ALL ORDER BY tokens DESC;
+```
+
+**The window.** The views hold the sessions that overlap `--since` and `--until` (`since` and
+`until` in the request): a date, an RFC 3339 time or an age (`7d`), the last 30 days by default,
+at most 400 days. A statement cannot widen it: the views are built for each statement, with the
+window and who is asking written in.
+
+**What a statement may be.** One `SELECT`: set operations, CTEs and `WITH RECURSIVE`,
+subqueries, `VALUES`, every kind of join, window functions and `FILTER`. It reads only the
+three views and its own CTEs, by their plain names (`main.events` is refused), calls only the
+[functions SQLite's list allows](../packages/ts/search/src/sql/functions.ts) (aggregates,
+window functions, text, time, JSON and numbers; not `load_extension`, `randomblob`, FTS5's
+`snippet` or anything that reads files or settings), and is at most 16 KiB. Anything else is
+refused before it runs, saying what and where: `seshi sql` prints the line with a caret under
+it, and the API gives `at`, the character's offset. On DuckDB the same rules hold over
+[its own list](../packages/ts/search/sql/src/functions.ts): no table functions at all
+(`read_csv`, `glob`, `range`, `__lance_scan`, `duckdb_settings()`…), no quoted paths as tables
+(`FROM 'x.lance'`), no `AT (VERSION => …)`, no `PIVOT`, `DESCRIBE` or `SHOW`, no function
+named with a schema, and a CTE may read only the CTEs written before it, as DuckDB binds them.
+
+| Limit | Default | Setting |
+|---|---|---|
+| Time | 15 s. SQLite: the worker running it is killed and replaced. DuckDB: the statement is interrupted, and the worker killed 5 s later if it has not stopped | `search.sql.timeout` |
+| Memory | 1 GiB inside the engine (SQLite's `hard_heap_limit`, held on Linux, where Bun carries its own SQLite, ignored by macOS's system SQLite; DuckDB's `memory_limit`, with nothing spilled to disk), and the worker is killed above 2 GiB resident | `search.sql.memory`, `search.sql.worker_memory` |
+| Threads | DuckDB: 2 per worker. SQLite: 1 | `search.sql.threads` |
+| Rows | 1,000 and 1 MB of them, then `truncated` (`--max-rows` asks for fewer) | `search.sql.max_rows` |
+| Concurrency | 2 workers, 8 statements waiting, 2 running per caller; then `429 sql_busy` | `search.sql.workers` |
+
+**Who may.** `sql` needs the `sql` scope. Admins have it; a service token can be given it
+(`seshi tokens create service --service reports --scope search --scope sql`); members signed in
+through the IdP have it on a LanceDB server with `[search.sql] members = true`
+([below](#members-sql-on-lancedb)), and never on SQLite or through the org key.
+On a serverless laptop `seshi sql` reads the laptop's own index as its user, with the
+visibility rule `seshi search` follows (your sessions and the org's; `--include-private` for
+owner-only ones too) and the window still applied; the answer says `as <you> (local index)`. Other places are as for `seshi search`
+([above](#searching)): a server (`--server`, `--token`), or in-process with its config
+(`--config`).
+
+**SQLite `sql` is not for production use with members.** `bun:sqlite` has no authorizer, no
+interrupt and no limit on attached databases, so what keeps a statement to the views is the
+statement check alone: SQLite's own tokens (a port of its tokenizer), a parser's tree
+(sqlparser-rs, in its SQLite dialect) and then SQLite's `EXPLAIN` of the statement (every table
+it opens must be one the views read, nothing written, every function on the list). That is
+enough for admins and service tokens, who can read every session anyway; it is not a wall to
+put between members and each other's owner-only sessions. A SQLite server refuses to start with
+`[search.sql] members = true`, naming the LanceDB backend, where members' `sql` runs on DuckDB
+behind a read-only credential ([below](#members-sql-on-lancedb)).
+
+**How it runs.** Each statement runs in a worker process, `seshi sql-worker`, which every seshi
+binary has: the server keeps `search.sql.workers` of them (2; 1 on a laptop), started with the
+first statement, each running one at a time. A worker opens the index file read-only, creates
+the three views as `TEMP` views with the caller's scope, turns on `query_only`, checks the
+statement, and reads at most `max_rows` rows. A query in SQLite cannot be stopped from inside,
+so the server kills a worker that runs past the timeout or whose memory passes
+`search.sql.worker_memory`, answers `sql_timeout` or `sql_memory`, and starts another. Workers
+get an environment of their own (a private `HOME` and `TMPDIR`, `PATH`): no seshi settings,
+tokens or keys. A worker that dies mid-statement answers `500`, and the next statement runs on a
+new one. An index kept in memory (`search.path = ":memory:"`) has no file for a worker to read:
+`501 sql_unavailable`.
+
+### sql on a LanceDB index
+
+On a LanceDB index the workers run DuckDB, which reads the live generation's `sessions`,
+`events` and `llm_calls` tables straight from the bucket. DuckDB and its `lance` extension
+(about 400 MB more on linux-x64) ship only in the `seshi-server-sql` build of the server: the
+`-sql` image, `ghcr.io/dosu-ai/seshi:<version>-sql` (and `latest-sql`), and the
+`seshi-server-sql-linux-x64` and `-arm64` release archives. The plain server build answers
+search but `sql` with `501 sql_unavailable`, naming that build, and so does a `-sql` build whose
+workers cannot load the extension.
+
+The `-sql` archive holds the binary and, beside it, `duckdb/lib/libduckdb.so` (DuckDB's own
+library, which the binary loads from there) and `duckdb/<version>/<platform>/lance.duckdb_extension`;
+the image unpacks it to `/opt/seshi/`. Keep them together. `search.sql.extensions` names another
+folder for the extension, laid out the same way (`<folder>/v2.0.1/linux_amd64/…`). The release
+takes the extension from extensions.duckdb.org and checks it against the SHA-256 that
+`scripts/duckdb-extensions.json` pins; DuckDB checks its signature when it loads it, and loads
+nothing else: autoloading, community and unsigned extensions are off.
+
+For each statement a worker takes a fresh in-memory DuckDB database, which it opened and warmed
+while idle (`lance` loaded from the extension folder; autoloading, community and unsigned
+extensions off), creates the three views over the Lance tables with the caller's scope and the
+window written in, turns off DuckDB's external access with no folder allowed, locks the
+configuration, checks the statement with DuckDB's own parser (`json_serialize_sql`), prepares it
+(which refuses a second statement) and runs it. It never runs another statement in that database.
+
+**The read-only credential.** DuckDB's `lance` extension reads the bucket through Lance's own
+object store, which DuckDB's lock-down does not bind: a statement that named a path, or called
+the extension's table functions, could read any Lance table the worker's credential reaches,
+and its maintenance functions write. The statement check refuses both; the credential is the
+wall behind it. Give the workers one that can only read the index's prefix, in
+`[search.sql.storage]`—either keyless delegation (`impersonate_service_account` on `gs://` or
+`role` on `s3://`, minted and cached by the parent server process and passed per query so the
+workers only ever receive short-lived read-only tokens), or static keys (the same fields as
+`[store] credentials`):
+
+```toml
+[search.sql.storage]
+impersonate_service_account = "seshi-sql-ro@my-project.iam.gserviceaccount.com" # gs:// (keyless)
+# role = { arn = "arn:aws:iam::123456789012:role/seshi-sql-ro" }                # s3:// (keyless)
+# service_account_key = { file = "/secrets/seshi-sql-ro.json" }                 # gs:// (static)
+# access_key_id = "…"                                                           # s3://, r2://
+# secret_access_key = { env = "SESHI_SQL_RO_SECRET" }
+# sas_token = { env = "SESHI_SQL_RO_SAS" }                                      # az://
+```
+
+- **Google Cloud Storage:** a read-only service account with `roles/storage.objectViewer` on the
+  search bucket (or under an IAM condition on the index's prefix when sharing a bucket). Prefer
+  `impersonate_service_account = "<email>"`, granting the API's service account
+  `roles/iam.serviceAccountTokenCreator` on that read-only service account only—no JSON key file
+  is needed. On raw GCE VMs (outside Cloud Run / GKE Workload Identity), the VM's OAuth access
+  scope must include `cloud-platform` so the caller can reach the IAM Credentials API. Because
+  seshi requests the `devstorage.read_only` OAuth scope for the minted token, `seshi doctor`
+  verifies that the minted token cannot write, not that the target service account's own IAM
+  bindings are read-only—still keep the target service account on `roles/storage.objectViewer`
+  for defense in depth. When sharing a bucket, Lance lists the prefix, and a list request is
+  checked against the bucket, not an object, so the condition needs both halves:
+
+  ```
+  resource.name.startsWith("projects/_/buckets/<bucket>/objects/search/<deployment>/")
+    || api.getAttribute("storage.googleapis.com/objectListPrefix", "").startsWith("search/<deployment>/")
+  ```
+
+  (`gcloud storage buckets add-iam-policy-binding … --condition-from-file`: the expression's
+  commas break `--condition`). Static `service_account_key` remains supported where impersonation
+  is not used.
+- **S3 and R2:** on AWS S3, prefer `role = { arn = "…" }` (with optional `external_id` and
+  `session_name`), trusting only the API's task or instance role and allowing `s3:GetObject` on
+  the index prefix and `s3:ListBucket` (with `s3:prefix` when sharing a bucket). When
+  `[search.lance] uri` points at a separate S3 bucket from `[store]`, set `[search.lance] region`
+  explicitly (or `AWS_REGION` in the environment) so both LanceDB and regional STS target the
+  right region. Ambient role resolution uses ECS container credentials, EKS Pod Identity, EC2
+  IMDSv2, or static `AWS_*`/`S3_*` base credentials (not EKS IRSA web-identity files). Static
+  `access_key_id` + `secret_access_key` remain supported for S3 and R2.
+- **Azure:** a SAS token for the container with read and list only, ideally a user-delegation
+  SAS scoped to the index's directory.
+
+Only the workers receive this credential, and only as the index's storage options: the server's
+own keys and workload-identity environment never reach them. Without `[search.sql.storage]` the
+workers read with the index's own credential, which can write, and the server warns at start-up
+(and refuses `members = true`); where that credential is the machine's (Application Default
+Credentials, an instance role), the workers' secret is `PROVIDER credential_chain`, which leaves
+it to Lance's own object-store client.
+
+**Checking it.** `seshi doctor --config <seshi.toml>` runs `SELECT count(*) FROM sessions` in a
+worker of its own, which loads DuckDB and its `lance` extension and reads the index with the
+workers' credential, then tries to write a small file where the index lives with
+`[search.sql.storage]` alone. It fails when the extension does not load, the workers cannot
+read, or that credential can write; it warns when there is none, or when it cannot tell, and
+fails both with `members = true`. `seshi search --status`
+says which engine answers `sql` and which credential its workers hold. Each api process starts
+its own workers with its first statement, so these commands, run beside it, have none: add
+`--server <url>` (an admin's login) to either, or run `seshi workers status --server <url>`,
+for the running server's (`GET /v1/admin/jobs`'s `sql`: started, busy, queued and restarted).
+
+**Scope on LanceDB.** `events` and `llm_calls` hold the rows of the sessions `sessions` admits,
+and `events` also checks each row's own visibility, so a session turned owner-only leaves a
+member's view at the commit that carries it, whichever table the indexer wrote first. `sql`
+cannot re-check live metadata as search does, so a change the indexer has not committed yet is
+not seen.
+
+#### Members' sql on LanceDB
+
+`[search.sql] members = true` gives members' sign-in sessions the `sql` scope, over their own
+sessions and the org's, as search shows them. It is off by default. Admins and service tokens
+are the same either way; the org key's members (who state their username) never get it. The
+server decides on each request, not the session token: turning it off takes `sql` from tokens
+already signed, and turning it on needs no new sign-in. `seshi mcp` then lists its `sql` tool to
+a member, saying `own + org`.
+
+```toml
+[search]
+backend = "lance"
+
+[search.sql]
+members = true
+
+[search.sql.storage]               # required with members: read and list on the index's prefix
+sas_token = { env = "SESHI_SQL_RO_SAS" }
+```
+
+It needs the read-only credential, because DuckDB's `lance` extension ignores DuckDB's own
+lock-down and the credential is all that stands behind the statement check:
+
+- the config is refused when `[search.sql.storage]` is not set, or when the index is a folder
+  (a local path or `file://`), which has no credential to narrow: the workers would read and
+  write it with the server's own file access. Keep members' `sql` to an index in a bucket;
+- an api instance of the `-sql` build tries a write where the index lives with that credential
+  alone, as `seshi doctor` does: one at the index's root and one shaped like a table's data
+  (`….lance/data/…`). It refuses to start, naming `search.sql.members`, unless both are refused
+  and the credential can still list the index (a wrong or expired key is refused writes too).
+  The check tries two paths, not every one: scope the credential to read and list only. A build
+  without DuckDB gives members no `sql`, and warns that `members = true` has no effect;
+- `seshi doctor --config` fails its SQL credential check rather than warning.
+
+A member's `runtime`, `memory` and `internal` errors carry seshi's words, not the engine's,
+which can quote a value; the server's log gets the engine's for `internal`. Two queries per
+caller run at once and there are two workers by default, so one member can keep both busy for
+up to the timeout: raise `search.sql.workers` when members use it. The views and the check were
+reviewed before members got `sql` ([design](seshi/session-tools.md#the-review-gate-3)).
+
+| `POST /v1/sql` answers | |
+|---|---|
+| `200` | `{now, scope: {as, role, since, until}, index: {backend, dialect, updated_at}, columns: [{name, type}], rows: [[…]], truncated, elapsed_ms}` |
+| `400 sql_refused` | The statement check refused it: `message` says what, `at` where |
+| `400 sql_error` | The engine could not compile it: an unknown column, a syntax it does not take |
+| `400 sql_timeout`, `sql_memory` | A limit stopped it |
+| `400 sql_runtime` | It failed while running (malformed JSON, an integer overflow). A member gets no message from the engine, which could quote a row; nor for `sql_memory` |
+| `400 bad_field` | The body: an unknown field, a window that is not one or longer than 400 days |
+| `403 forbidden` | No `sql` scope (a member, unless the server sets `[search.sql] members = true`) |
+| `429 sql_busy` | Two of the caller's statements are running, or eight are waiting |
+| `501 sql_unavailable` | A LanceDB index on a server without DuckDB (not the `seshi-server-sql` build or the `-sql` image, or its `lance` extension missing), or a SQLite index in memory |
+| `503 index_unavailable` | The index has not caught up with the change feed yet |
+
+`seshi sql` exits 0 with an answer, 1 when the worker running it failed, 2 for a statement
+refused or that SQLite cannot run, 3 when nothing is configured, 5 without the scope or a
+sign-in, 7 when the server, the index or the workers cannot answer, and 9 where `sql` is not
+available.
 
 ## How the index works
 
 `GET /v1/search` and `seshi search` find sessions by what was said and done in them (F10):
-prompts, assistant text, and tool calls (names and inputs, so file paths and commands); add
-`tool_result` to `search.events` to search tool output too. Results are sessions, best match
-first (bm25), each with its best matching records: the trace and event each is in, and a short
-excerpt with the matched words marked by offsets. Filters: owner, agent, repository, branch,
-labels, source and time. `GET /v1/search` takes each label as `label=key=value`, repeated for
-more; results carry the session's `labels`.
+every event of every role by default (`search.events`), each cut to its role's cap
+(`search.max_chars`, [below](#how-much-of-each-record-is-indexed)). Results are sessions, best
+match first (bm25), each with its best matching records: the trace and event each is in, its
+`seq` (its place in the session, from 0 across its traces), and a short excerpt with the
+matched words marked by offsets. Filters: owner, agent, repository, branch, labels, source,
+role and time. `GET /v1/search` takes each label as `label=key=value`, repeated for more, and
+roles comma-separated (`role=tool_result,observation`); results carry the session's `labels`.
+
+### How much of each record is indexed
+
+Tool output is most of a session's text, and its first few KiB hold what a search needs: the
+command's error, the file's head. So each role's text is cut before it is indexed:
+`tool_result` and `observation` to 8 KiB, every other role to 32 KiB (`search.max_chars`).
+Words past the cut are not found; the session itself keeps every event whole. Beside its text,
+the index keeps each event's full length, its tool call id and whether a tool reported success,
+and every model call the session's traces record (model, times, token counts, stop reason,
+error), for questions across sessions.
+
+8 KiB is measured: on Dosu's own sessions (5,036 of them, aggregates only), an index of every
+role at these caps is about 2.4 times one of prompts, answers and tool calls alone, the earlier
+default, against 2.1 times at 4 KiB and 1.8 times at 2 KiB. A quarter of tool results run past
+2,500 characters; 8 KiB keeps about three quarters of their text.
 
 Every instance that serves the API keeps its own index, an SQLite file on local disk
 (`search.path`, by default in the user cache folder; FTS5 through Bun's built-in SQLite, so
@@ -101,7 +445,8 @@ only on a server; a laptop's index keeps none.
 A new or wiped instance builds its index from the feeds before it answers: until then search
 answers `503 index_building` with `Retry-After`. The file survives restarts, and deleting it
 only costs a rebuild; so does `seshi search --rebuild` where the config is. Changing
-`search.events`, or pointing the instance at another deployment's bucket, rebuilds it too. The
+`search.events` or `search.max_chars`, a seshi upgrade that changes the index's layout, or
+pointing the instance at another deployment's bucket, rebuilds it too. The
 index holds session text (redacted, but the org's): the file is created readable by its owner
 only.
 
@@ -109,5 +454,98 @@ Who finds what follows the read rules (F10.4): a member finds their own sessions
 visible to the org; admins and services find everything. The server builds that filter from
 the credential, the index applies it, and each result is checked against the session's live
 metadata before it is returned, so a session made private or deleted after it was indexed is
-never shown. The `search` scope is needed: the org key, member session tokens, static tokens,
-admins and service readers have it; device tokens and writing services do not.
+never shown. Anyone else's sessions need the `search` scope: the org key, member session
+tokens, static tokens, admins and service readers have it. Device tokens and writing services
+do not, so they search only their own owner's sessions (X5.10): the server sets the owner
+filter to theirs, and refuses (`403`) an `owner` naming anyone else.
+
+## A shared index (LanceDB)
+
+With `search.backend = "lance"`, a server keeps **one index for every instance**, in object
+storage, instead of an SQLite file on each (F10.6). The worker (X7.2) runs the `search-index`
+job and is the only writer; every API instance only reads, and sees what the worker committed
+within `search.lance.read_consistency` (5 s). Nothing else changes for people searching: the
+same queries, filters, read rules (F10.4) and `GET /v1/changes/all`, which every instance can
+serve because the feed's copy is in the shared index too. It is for teams that run more than one
+API instance, or do not want each one to read every feed and hold a full copy.
+
+```toml
+[search]
+backend = "lance"
+
+[search.lance]                      # all optional
+# uri = "s3://other-bucket/seshi-search"
+read_consistency = "5s"
+optimize = "1h"
+scrub = "24h"
+```
+
+- **Where it lives.** Under `search/<deployment>/` in the store's bucket, reached with
+  `[store]`'s keys, which LanceDB is given as options and never in the URL
+  ([spec/layout.md](../spec/layout.md)). `search.lance.uri` puts it in another bucket (with
+  keys of its own in `[search.lance]`) or a folder on a single host. It is derived data: it can
+  be deleted at any time and is rebuilt from the change feeds. It holds session text, so the
+  same people may read it as may read traces. On `gs://` it must be Google's own Cloud
+  Storage: LanceDB cannot reach a GCS emulator or another endpoint, so a `gs://` store with
+  one (or `STORAGE_EMULATOR_HOST`) needs `search.lance.uri` set to a folder or another
+  bucket.
+- **Which binary.** LanceDB's native library is about 180 MB (280 MB on Linux arm64), so it is
+  only in the **server build**: the container image (`ghcr.io/dosu-ai/seshi`) and the
+  `seshi-server-linux-x64` and `-arm64` release archives. The binaries laptops install (the
+  install scripts, npm) do not carry it, and a server started from one with `backend = "lance"`
+  refuses to start, saying so. The server build strips LanceDB's symbol table to save that
+  much, so a crash or panic inside LanceDB shows its frames without function names; the
+  unstripped library on npm, at the pinned version, names them
+  ([how](seshi/lancedb-search.md#the-binary-the-server-build)).
+- **Who writes.** Only an instance with the worker role indexes; give exactly one instance that
+  role (X7.2). API-only instances open the index read-only and never write it, not even its
+  bookkeeping. A deployment without a worker runs `seshi sync search` from cron instead, which
+  refuses while a worker is running. A second worker by mistake is
+  harmless (writes are idempotent), only wasteful.
+- **Serverless laptops** ignore `search.backend` and `[search.lance]` in the shared config:
+  each keeps its own SQLite index, limited to its scope (F11.9).
+- **The first build** answers `503 index_building` until the worker has read every feed once,
+  as with SQLite. Later rebuilds do not: `seshi search --rebuild` (with the server's config)
+  asks the worker to build a new generation **beside** the live one, which keeps answering
+  until the new one has caught up and takes its place (F10.11). It only records the request,
+  and returns at once: the worker starts the rebuild after its next pass, so it stays the one
+  writer. `--wait` follows the request and the build until the switch, and gives up, pointing
+  to `seshi workers status`, when nothing has moved for 15 minutes and no worker is running. Changing `search.events` to index more roles,
+  or `search.max_chars`, rebuilds the same way; indexing fewer roles stops the old generation
+  answering at once, since it holds records the new config leaves out. A seshi upgrade that
+  changes the index's layout (`seshi search --status` names the old one as `stale schema`)
+  also builds beside it, but the new code cannot read the old generation, so searches answer
+  `503 index_building` until the new one has caught up, as on a first build.
+- **Deleted text.** A retracted, deleted or redacted session leaves search results at the next
+  commit. Its text leaves the index's files when the worker next scrubs: at most once every
+  `search.lance.scrub` (a day), plus 15 minutes for readers still on the old files (F10.12).
+  That is weaker than SQLite, which removes it from its file at once. `seshi search --scrub`
+  asks the worker to scrub on its next pass. A scrub that fails, or stops part-way (the worker
+  killed out of memory, say), drops the copy it was making and is tried again an hour later,
+  then two, four and so on, at most a day apart; meanwhile the worker indexes and optimizes as
+  usual. The failure is in the worker's log and the search-index job's last error. Until a
+  scrub finishes, `seshi search --status` and `seshi doctor --config` say that deleted text is
+  still in the index's files, and the job's backlog counts the failures (`scrub_failures`).
+  `seshi search --scrub` after a failure tries again on the next pass. A graceful shutdown
+  part-way is not a failure.
+- **Upkeep.** After a pass that committed something, at most every `search.lance.optimize` (an
+  hour), the worker compacts the tables and adds new rows to their indexes. That rewrites the
+  indexes, so it takes longer as the index grows: about 2 minutes at 1M records and 17 at 10M.
+  The scrub rewrites the tables the same way: about 7 minutes at 10M records, with up to 15 GB
+  of memory (most of it building the full-text indexes), so size the worker's host for it. The
+  design fits up to about 10M records (about four months of a 50-person team);
+  `seshi doctor --config` warns past 10M
+  ([design](seshi/lancedb-search.md#risks)).
+- **Counts.** A relevance search scores at most `search.lance.max_scored_rows` records (10,000);
+  past it the total is a lower bound (`capped`, "at least N"). Results are the best-scored ones
+  either way.
+- **Prefixes** (`word*`) need at least 2 letters with LanceDB; SQLite takes one. They are slow
+  on a large index: about 1 s at 1M records and 6 s at 10M, longer beside other words or
+  sorted by recent.
+
+`seshi search --status --config <seshi.toml>` shows the backend, the location (never its
+keys), the live generation, when it was ready and last caught up, a rebuild in progress, and
+a scrub that failed; `seshi workers status` and `GET /v1/admin/jobs` show the job's `building`
+flag and `scrub_failures`. `seshi doctor --config <seshi.toml>` checks that the index can be
+read, that the worker's keys can write its location, that it caught up recently, that the last
+scrub did not fail, and its size; and `sql` ([below](#sql-on-a-lancedb-index)).

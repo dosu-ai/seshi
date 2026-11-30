@@ -131,7 +131,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
 <div class="wrap">
 <nav class="rail" aria-label="Contents">
   <div class="brand">seshi</div>
-  <div class="sub">Design decisions for the sessiondb redesign</div>
+  <div class="sub">Design decisions for seshi</div>
   <h4>Start here</h4>
   <a href="#overview"><span class="k">—</span>Overview</a>
   <a href="#first"><span class="k">—</span>Decide these first</a>
@@ -162,9 +162,9 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
 
 <main>
 <section class="first" id="overview">
-  <div class="meta">Working document · started 14 Nov 2026 · base: sessiondb v0.9.0</div>
+  <div class="meta">Working document · started 14 Nov 2026 · base: the pre-seshi session store, v0.9.0</div>
   <h1>Seshi design decisions</h1>
-  <p class="lede">Seshi turns sessiondb from an upload-only session store into a toolkit for the whole session lifecycle: capture, ingest from other systems, redact, store, and search. This page records each decision we need to make, the options, a recommendation, and what is still open.</p>
+  <p class="lede">Seshi turns an upload-only session store into a toolkit for the whole session lifecycle: capture, ingest from other systems, redact, store, and search. This page records each decision we need to make, the options, a recommendation, and what is still open.</p>
   <p>Every decision has an ID (<code>X5.2</code>, <code>F4.3</code>) so we can refer to it in discussion. Recommendations are proposals until we agree on them.</p>
   <div class="legend">
     <span><span class="chip proposed">Proposed</span> recommendation, not yet agreed</span>
@@ -186,7 +186,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <tr><td><span class="k">F7</span> Cursor Cloud sync</td><td>Poll, Cloud Agents API</td><td>Connector (Cursor key)</td><td>The source's service account</td><td>Settled; whether the 24 h stream window counts from a run's start or its finish</td></tr>
       <tr><td><span class="k">F8</span> Session CLI</td><td>Push, HTTP API</td><td>Person (IdP sign-in, or org key with a stated username)</td><td>The signed-in person</td><td>Settled</td></tr>
       <tr><td><span class="k">F9</span> Capture integrations</td><td>Push via hooks and spool</td><td>Device token, or the org key</td><td>The signed-in person</td><td>Settled; how the session toggle learns the session ID</td></tr>
-      <tr><td><span class="k">F10</span> Search</td><td>Reads the change feed</td><td>Person or service</td><td>Filtered by visibility</td><td>Settled; ClickHouse and semantic search later</td></tr>
+      <tr><td><span class="k">F10</span> Search</td><td>Reads the change feed</td><td>Person or service</td><td>Filtered by visibility</td><td>Settled: SQLite per instance, or one LanceDB index for a server; semantic search later</td></tr>
     </tbody>
   </table>
   </div>
@@ -271,7 +271,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>No migration of shared deployments</h3>
         <dl>
-          <dt>Decision</dt><dd class="rec">Assume no hosted multi-org sessiondb deployments exist today. Seshi ships no tool to split a shared bucket by org.</dd>
+          <dt>Decision</dt><dd class="rec">Assume no hosted multi-org deployments of the pre-seshi store exist today. Seshi ships no tool to split a shared bucket by org.</dd>
           <dt>Note</dt><dd>The <code>o-&lt;org&gt;.u-&lt;user&gt;</code> owner naming seen earlier is treated as not in use. If a shared deployment does turn up, its owner names start with the org, so splitting it by prefix stays possible.</dd>
         </dl>
       </div>
@@ -309,7 +309,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
 
 <section id="repo">
   <h2><span class="k">X3</span>Repository structure</h2>
-  <p class="intro">Today: <code>sdks/typescript</code> holds normalize, redact, store, trace and ingest in one published package (<code>@dosu/sessiondb</code>); <code>server/</code> is one HTTP file, an entry point and token code; <code>spec/</code> holds the layout, OpenAPI and test data.</p>
+  <p class="intro">Today: <code>sdks/typescript</code> holds normalize, redact, store, trace and ingest in one published package; <code>server/</code> is one HTTP file, an entry point and token code; <code>spec/</code> holds the layout, OpenAPI and test data.</p>
   <p>Because <a href="#runtime">X2.2</a> puts the CLI, hooks and server in one binary, package boundaries no longer decide what ships: everything is in the binary. They now do two jobs: keep layers apart so each can be tested alone (<a href="#tenancy">X1.2</a>), and let each command load only the code it needs, so hooks start quickly (<a href="#repo">X3.3</a>). Packages are grouped in a folder per language (<a href="#repo">X3.9</a>), and everything specific to one vendor or agent lives in <code>integrations/</code> (<a href="#repo">X3.11</a>).</p>
 <pre class="tree"><span class="d">seshi/</span>
 ├─ <span class="d">apps/</span>
@@ -370,7 +370,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
             <li><b>1</b> <code>ts/kit</code>, <code>ts/formats</code>, <code>ts/redact</code>, <code>ts/config</code>, <code>ts/store</code></li>
             <li><b>2</b> <code>ts/pipeline</code>, <code>ts/auth</code>, <code>integrations/*</code> (which may use only <code>ts/model</code>, <code>ts/kit</code> and <code>ts/formats</code>)</li>
             <li><b>3</b> <code>ts/sources</code>, <code>ts/search</code></li>
-            <li><b>4</b> <code>ts/instance</code></li>
+            <li><b>4</b> <code>ts/instance</code>; <code>ts/search/lance</code> (<code>@seshi/lance</code>, the LanceDB index, <a href="#f10">F10.6</a>), which only <code>apps/seshi</code>'s server entry imports</li>
             <li><b>5</b> <code>ts/api</code>; <code>ts/capture</code> (uses <code>ts/client</code>, <code>ts/config</code>, <code>ts/redact</code>, <code>ts/kit</code>, never <code>ts/instance</code>)</li>
             <li><b>6</b> <code>apps/seshi</code></li>
           </ul><code>ts/client</code> depends only on <code>ts/model</code>. A package may import from lower layers only.</dd>
@@ -429,8 +429,8 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>Names and what gets published</h3>
         <dl>
-          <dt>Decision</dt><dd class="rec">Publish <code>@seshi/client</code> and <code>@seshi/model</code> to npm, and the binary as <code>seshi</code> through npm, Homebrew and GitHub releases. Give <code>@dosu/sessiondb</code> a last release that points to seshi. The <code>seshi</code> npm name is believed to be available.</dd>
-          <dt>Still to do</dt><dd>Register the name and the <code>@seshi</code> scope before announcing; decide whether the repository is renamed from <code>dosu-ai/sessiondb</code>.</dd>
+          <dt>Decision</dt><dd class="rec">Publish <code>@seshi/client</code> and <code>@seshi/model</code> to npm, and the binary as <code>seshi</code> through npm, Homebrew and GitHub releases. Give the pre-seshi package a last release that points to seshi. The <code>seshi</code> npm name is believed to be available.</dd>
+          <dt>Still to do</dt><dd>Register the name and the <code>@seshi</code> scope before announcing; decide whether the repository is renamed (it is now <code>dosu-ai/seshi</code>).</dd>
         </dl>
       </div>
     </div>
@@ -664,7 +664,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>Four kinds of caller</h3>
         <dl>
-          <dt>Kinds</dt><dd><ul><li><b>Person</b>: signed in through the IdP (verified), or named by an org-key caller (claimed).</li><li><b>Device</b>: a person's machine holding a write-only token (IdP mode).</li><li><b>Service account</b>: a reader such as a downstream sync, or a source that writes for the org (an OTLP destination, a poller).</li><li><b>Admin</b>: a person with the admin role.</li></ul> Pollers run inside the server and need no token; each acts as its source's service account (<a href="#identity">X5.4</a>).</dd>
+          <dt>Kinds</dt><dd><ul><li><b>Person</b>: signed in through the IdP (verified), or named by an org-key caller (claimed).</li><li><b>Device</b>: a person's machine holding a token that writes, and reads only its owner's own sessions (IdP mode).</li><li><b>Service account</b>: a reader such as a downstream sync, or a source that writes for the org (an OTLP destination, a poller).</li><li><b>Admin</b>: a person with the admin role.</li></ul> Pollers run inside the server and need no token; each acts as its source's service account (<a href="#identity">X5.4</a>).</dd>
         </dl>
       </div>
     </div>
@@ -685,7 +685,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
         <h3>Scopes and roles</h3>
         <dl>
           <dt>Scopes</dt><dd><code>sessions:write</code>, <code>sessions:read</code>, <code>sessions:delete</code>, <code>search</code>, <code>sources:admin</code>, <code>tokens:admin</code>.</dd>
-          <dt>Roles</dt><dd><b>member</b>: write own sessions; read and search what visibility allows (<a href="#identity">X5.10</a>); delete own sessions. <b>admin</b>: everything, org-wide. <b>service</b>: read and search org-wide, or write as its service account. With an IdP, a person's role comes from an IdP group named in config (<code>admin_group</code>) or an <code>admins</code> list of emails (Google Workspace ID tokens carry no groups). Without one, everyone holding the org key is a member and admins use admin tokens.</dd>
+          <dt>Roles</dt><dd><b>member</b>: write own sessions; read and search what visibility allows (<a href="#identity">X5.10</a>); delete own sessions. <b>admin</b>: everything, org-wide. <b>service</b>: read and search org-wide, or write as its service account (never changing a session's visibility: its source's setting decides it). With an IdP, a person's role comes from an IdP group named in config (<code>admin_group</code>) or an <code>admins</code> list of emails (Google Workspace ID tokens carry no groups). Without one, everyone holding the org key is a member and admins use admin tokens.</dd>
           <dt>Deletes</dt><dd>With an IdP, a delete needs a session token issued within the last 10 minutes. Without one, the org key cannot delete (anyone could claim to be the owner); deletes need an admin token.</dd>
         </dl>
       </div>
@@ -777,7 +777,8 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
               <li>The server's <code>default_visibility</code>, which is <code>org</code>.</li>
             </ul></dd>
           <dt>Without an IdP</dt><dd>The org key reads org-wide, so <code>owner</code> visibility cannot keep anything from another member. Seshi accepts the field but says so in <code>seshi config check</code>.</dd>
-          <dt>Changing it</dt><dd>The owner or an admin can change a session's visibility later (<code>PATCH /v1/sessions/&lt;id&gt;</code>). The change writes a change entry so the search index updates (<a href="#f10">F10.4</a>).</dd>
+          <dt>Changing it</dt><dd>The owner or an admin can change a session's visibility later (<code>PATCH /v1/sessions/&lt;id&gt;</code>; <code>seshi share</code> and <code>seshi unshare</code> from the CLI). The owner may with any of their credentials that writes or reads sessions, so the device token a laptop uploads with shares and unshares that owner's sessions; a service token that only writes may not change visibility. The change writes a change entry so the search index updates (<a href="#f10">F10.4</a>).</dd>
+          <dt>Owning is reading</dt><dd>Being a session's owner is enough to read it: every credential reads, lists, exports and searches its own owner's sessions, private ones too. The device token keeps only <code>sessions:write</code>, yet reads its owner's sessions, so a member enrolled with nothing but a device token can look at their own work. Another owner's sessions need a scope that reads (<code>sessions:read</code>, or <code>search</code> for search): without it a credential finds none of them, <code>org</code> ones included (<code>404</code>, as if not there), and a listing, change feed or search naming another owner is refused (<code>403</code>). A service token that only writes reads only what it wrote.</dd>
         </dl>
       </div>
     </div>
@@ -801,7 +802,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
         <h3>Without an IdP, trust members with an org key</h3>
         <dl>
           <dt>Options</dt><dd><ul>
-            <li><b>Static tokens</b> from config, like today's <code>SESSIONDB_TOKENS</code>: one token per named owner, edited by hand.</li>
+            <li><b>Static tokens</b> from config, like today's token list: one token per named owner, edited by hand.</li>
             <li><b>Managed people</b>: an admin adds each person and sends a single-use invite; seshi issues and revokes their tokens. Verified, but a second people-admin system next to the IdP.</li>
             <li><b>Trusted org key</b>: members share an org key and state their username, like Datadog Trajectory's <code>trajectory.user</code>.</li>
           </ul></dd>
@@ -1006,7 +1007,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>Env names map to TOML paths</h3>
         <dl>
-          <dt>Decision</dt><dd><code>SESHI_</code> plus the TOML path in upper case, with <code>__</code> between levels: <code>[store] url</code> is <code>SESHI_STORE__URL</code>; <code>[auth.oidc] issuer</code> is <code>SESHI_AUTH__OIDC__ISSUER</code>. Only <code>SESHI_*</code> names are read; there is no compatibility with today's <code>SESSIONDB_*</code> names for now.</dd>
+          <dt>Decision</dt><dd><code>SESHI_</code> plus the TOML path in upper case, with <code>__</code> between levels: <code>[store] url</code> is <code>SESHI_STORE__URL</code>; <code>[auth.oidc] issuer</code> is <code>SESHI_AUTH__OIDC__ISSUER</code>. Only <code>SESHI_*</code> names are read; there is no compatibility with today's env names for now.</dd>
           <dt>Sources</dt><dd>Lists of sources (<code>[[sources]]</code>) do not map well to env. Sources are defined in TOML only, with an <code>id</code> each; env can override a field of a named source (<code>SESHI_SOURCES__DATADOG_PROD__API_KEY</code>).</dd>
         </dl>
       </div>
@@ -1483,7 +1484,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>How the CLI signs in</h3>
         <dl>
-          <dt>Detail</dt><dd>With an IdP, <code>seshi login</code> runs the device flow (or browser with PKCE), keeps the IdP refresh token for interactive commands, and gets a write-only device token for unattended uploads (<a href="#identity">X5.7</a>). Without one, <code>seshi login --key</code> stores the org key and the uploader uses it with the resolved username (<a href="#identity">X5.12</a>). Credentials go in the OS keychain, falling back to a 0600 file in <code>~/.config/seshi/</code>.</dd>
+          <dt>Detail</dt><dd>With an IdP, <code>seshi login</code> runs the device flow (or browser with PKCE), keeps the IdP refresh token for interactive commands, and gets a device token for unattended uploads (it writes, and reads only its owner's sessions) (<a href="#identity">X5.7</a>). Without one, <code>seshi login --key</code> stores the org key and the uploader uses it with the resolved username (<a href="#identity">X5.12</a>). Credentials go in the OS keychain, falling back to a 0600 file in <code>~/.config/seshi/</code>.</dd>
         </dl>
       </div>
     </div>
@@ -1611,7 +1612,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>Turning a session off retracts what was uploaded</h3>
         <dl>
-          <dt>Problem</dt><dd>The uploader's credentials cannot delete: the device token is write-only (<a href="#identity">X5.2</a>) and the org key cannot delete at all (<a href="#identity">X5.3</a>).</dd>
+          <dt>Problem</dt><dd>The uploader's credentials cannot delete: the device token has no <code>sessions:delete</code> (<a href="#identity">X5.2</a>) and the org key cannot delete at all (<a href="#identity">X5.3</a>).</dd>
           <dt>Decision</dt><dd class="rec">A retraction secret per session. On a session's first upload the uploader generates a random secret, keeps it in the local state file next to the session's toggle, and sends only its hash, which the server stores in the session's metadata (<code>retract_hash</code>). Turning the session off makes the uploader stop and send <code>DELETE /v1/sessions/{id}</code> with its normal credential and the secret. The server checks it against the hash and runs the normal delete: a tombstone in the change feed, trace objects removed, the session dropped from search.</dd>
           <dt>Why</dt><dd>It works the same with or without an IdP and does not depend on the claimed username. Only the machine that uploaded a session can retract it; a leaked org key or device token cannot delete anyone else's sessions, because the secret never leaves that machine. Nobody has to sign in again mid-session.</dd>
           <dt>Details</dt><dd><ul>
@@ -1627,7 +1628,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
     </div>
   </div>
   <div class="two">
-    <div class="panel"><h4>Access</h4><ul><li>With an IdP: a write-only device token; the owner is the person it was issued to (<a href="#identity">X5.7</a>).</li><li>Without one: the org key plus the resolved username, recorded as <code>owner_basis: claimed</code> (<a href="#identity">X5.12</a>).</li><li>Agent account IDs and git email are sent as claims, for spotting mismatches.</li></ul></div>
+    <div class="panel"><h4>Access</h4><ul><li>With an IdP: a device token that writes (and reads only its owner's sessions); the owner is the person it was issued to (<a href="#identity">X5.7</a>).</li><li>Without one: the org key plus the resolved username, recorded as <code>owner_basis: claimed</code> (<a href="#identity">X5.12</a>).</li><li>Agent account IDs and git email are sent as claims, for spotting mismatches.</li></ul></div>
     <div class="panel"><h4>Data and storage</h4><ul><li>Spool entries hold paths and offsets, not copies of transcripts.</li><li>Optional client-side redaction (<a href="#f2">F2.4</a>) runs in the uploader.</li><li>Capture rules, session toggles and retraction secrets stay on the machine; the server sees only what was uploaded and a hash per session.</li></ul></div>
   </div>
 </section>
@@ -1680,6 +1681,73 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
         <dl>
           <dt>First version</dt><dd><code>GET /v1/search</code> and <code>seshi search</code>.</dd>
           <dt>Later</dt><dd>Semantic search: embeddings per turn, an embedding provider in config (same data-flow rule as <a href="#f3">F3.5</a>), hybrid ranking. Possibly an MCP tool so agents can search past sessions.</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="dec">
+      <div class="id">F10.6<span class="chip agreed">Agreed</span></div>
+      <div class="body">
+        <h3>A shared index on LanceDB, for servers</h3>
+        <dl>
+          <dt>Decision</dt><dd class="rec"><code>[search] backend = "lance"</code> keeps one index for every instance, in object storage, with LanceDB. SQLite (F10.3) stays the default. It is a server option: serverless laptops ignore the shared config's <code>search.backend</code> and keep their own SQLite index, limited to their scope (F11.9, <code>docs/serverless.md</code>), and never write a shared one.</dd>
+          <dt>Why</dt><dd>Every API instance reading every feed into its own copy does not scale with instances. LanceDB is embedded like SQLite, with BM25 full-text search, and stores its tables on a folder, S3, R2, GCS or Azure, so no service is added. The spike found most searches answer in 0.2 to 1 s at 10M records on GCS. Design: <a href="lancedb-search.md">lancedb-search.md</a>.</dd>
+          <dt>The binary</dt><dd>LanceDB's native library is about 200 MB (430 MB on Linux arm64), so only the <b>server build</b> carries it: <code>apps/seshi/src/main-server.ts</code>, which registers <code>@seshi/lance</code> (<code>packages/ts/search/lance</code>, the only package that depends on LanceDB) and runs the same seshi. It ships as the container image and the <code>seshi-server-linux-x64</code> and <code>-arm64</code> release archives; the binaries laptops install are unchanged (<a href="#runtime">X2.2</a> still holds: one program, and the image ships the release's own server archive). A binary without it refuses <code>backend = "lance"</code> at start-up, naming the build that has it.</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="dec">
+      <div class="id">F10.7<span class="chip agreed">Agreed</span></div>
+      <div class="body">
+        <h3>One seam for both backends</h3>
+        <dl>
+          <dt>Decision</dt><dd class="rec"><code>IndexStore</code> is an async <code>IndexReader</code> (queries, state, the cross-owner feed) and <code>IndexWriter</code> (the indexer). The indexer writes one feed page per <code>commit()</code>, every writer call names its generation, and queries take a parsed match tree each backend compiles. SQLite's behaviour did not change.</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="dec">
+      <div class="id">F10.8<span class="chip agreed">Agreed</span></div>
+      <div class="body">
+        <h3>With LanceDB, the worker writes and API instances read</h3>
+        <dl>
+          <dt>Decision</dt><dd class="rec">The <code>search-index</code> job runs on the worker (<a href="#worker">X7.2</a>), with or without the api role; with SQLite it runs on every API instance, as before. API instances open the index read-only and never write it, and see a commit within <code>search.lance.read_consistency</code> (5 s). <code>GET /v1/changes/all</code> is served by every instance from the index's copy of the feeds. <code>seshi search --rebuild</code> and <code>--scrub</code> record a request in the index for the worker; they do not index.</dd>
+          <dt>Second worker</dt><dd>Harmless (<a href="#worker">X7.3</a>): writes are idempotent, sessions are versioned by when they were read, and a refused continuation is planned again.</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="dec">
+      <div class="id">F10.9<span class="chip agreed">Agreed</span></div>
+      <div class="body">
+        <h3>Where the index lives</h3>
+        <dl>
+          <dt>Decision</dt><dd class="rec">Under <code>search/&lt;deployment&gt;/</code> in the store's bucket by default, reached with <code>[store]</code>'s keys, which LanceDB is given as <code>storageOptions</code>, never in the URI; or at <code>search.lance.uri</code>, with keys of its own. It is derived (<a href="#storage">X6.1</a>), holds redacted session text, and is written only by the indexer. <code>spec/layout.md</code> lists <code>search/</code> as a third kind of folder beside the store of record and the server's working state.</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="dec">
+      <div class="id">F10.10<span class="chip agreed">Agreed</span></div>
+      <div class="body">
+        <h3>A page is written content first, cursor last</h3>
+        <dl>
+          <dt>Decision</dt><dd class="rec">For <code>events</code>, an indexed <code>mergeInsert</code> and then a <code>delete</code> of the old rows of replaced and removed sessions; then <code>sessions</code>, the feed copy, the processed keys, and the cursor. Writes are idempotent, so a crash part-way is repaired by reading the page again.</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="dec">
+      <div class="id">F10.11<span class="chip agreed">Agreed</span></div>
+      <div class="body">
+        <h3>Rebuilds happen beside the live index</h3>
+        <dl>
+          <dt>Decision</dt><dd class="rec">A rebuild (<code>seshi search --rebuild</code>, a new index layout, more roles in <code>search.events</code>) writes a new generation beside the live one, which keeps answering, and switches when it has caught up. Only the first build answers <code>503</code>. Indexing fewer roles, or another scope, stops the old generation answering at once, since it holds what the new config leaves out. A <code>meta</code> naming another deployment is an error, and nothing is deleted.</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="dec">
+      <div class="id">F10.12<span class="chip agreed">Agreed</span></div>
+      <div class="body">
+        <h3>Deleted text leaves the bucket within a day</h3>
+        <dl>
+          <dt>Decision</dt><dd class="rec">Retracted, deleted and redacted text is hidden at the next commit, and leaves the index's files within <code>search.lance.scrub</code> (a day) plus a 15-minute grace, when the worker rewrites <code>events</code>, <code>sessions</code> and any table holding deleted rows. LanceDB keeps deleted rows in its data files until a fragment is compacted, and its TypeScript API cannot force that. <code>seshi search --scrub</code> asks for a scrub on the worker's next pass.</dd>
+          <dt>Trade-off</dt><dd>Weaker than SQLite, which deletes in the commit; <code>docs/search.md</code> says so.</dd>
         </dl>
       </div>
     </div>
@@ -1814,6 +1882,8 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
 <section id="log">
   <h2>Change log</h2>
   <ul class="log">
+    <li><b>25 Nov 2026.</b> F10.6–F10.12 agreed: an optional shared search index on LanceDB for servers, written by the worker and read by every API instance, carried only by the server build (the image and the <code>seshi-server-linux-*</code> archives). SQLite stays the default and serverless always uses it.</li>
+    <li><b>20 Nov 2026.</b> X5.10: being a session's owner is enough to read it, as to share it. A device token reads, lists, exports and searches its owner's own sessions without a read scope, and still nothing of anyone else's.</li>
     <li><b>15 Nov 2026.</b> After a security review: a repo&#39;s <code>.seshi/config.toml</code> can only narrow visibility, never widen it (X5.10, F9.5); a session&#39;s retraction hash is set only by the write that creates it (F9.7); only <code>seshi serve</code> reads <code>./seshi.toml</code> without <code>--config</code>.</li>
     <li><b>15 Nov 2026.</b> Ten questions left open by the build review decided: capture pause stops sessions where they are (F9.5); stale sessions are resent by the uploader with a <code>rebuild</code> flag (X4.9); a dropped first envelope leaves a content-free stub so the offset moves past it (F3.4 over F3.1); OTLP bodies capped at 64 MiB, 256 MiB inflated (F4.1); span history stored once (F4.4); an age-guarded sweep deletes orphaned trace objects (F2.5); change entries written before the pointer, with unique keys (X6.4); Windows CI runs the laptop packages&#39; tests (F8.4); the uploader stays up to 30 minutes while retries are pending (F9.1).</li>
     <li><b>14 Nov 2026.</b> Brand files added under <code>brand/</code> (glyphs, lockups, six poses, <code>tokens.json</code>, PDF, README). B1.7 narrowed to light variants of lilac and spark, an eye colour for dark backgrounds, and the happy pose's mouth.</li>
@@ -1836,8 +1906,8 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
     <li><b>14 Nov 2026.</b> F4.5 agreed: metadata-only batches are rejected through <code>partial_success</code>. F4.1 explains why the path is <code>/otlp/v1/traces</code>; overview row corrected to match.</li>
     <li><b>14 Nov 2026.</b> F3 agreed and reworked into two steps: a decision model labels each envelope allow, redact or drop with no free text, and only redact goes to a small configurable LLM that returns findings for code to apply. Default models and prompts, all replaceable; chunks reviewed alone for now; each envelope reviewed once and no daily budget.</li>
     <li><b>14 Nov 2026.</b> F2 agreed: TOML rule packs, RE2 for operator patterns, counts not matches recorded, server always redacts with optional client pre-redaction, backfill over stored traces.</li>
-    <li><b>14 Nov 2026.</b> F1.2 changed: no <code>SESSIONDB_*</code> aliases; only <code>SESHI_*</code> names are read for now.</li>
-    <li><b>14 Nov 2026.</b> F1 agreed: flags over env over TOML; <code>SESHI_</code> env names with <code>__</code> nesting and <code>SESSIONDB_*</code> aliases; sources in TOML only; secrets as references; one strict schema; restart to apply changes.</li>
+    <li><b>14 Nov 2026.</b> F1.2 changed: no aliases for today's env names; only <code>SESHI_*</code> names are read for now.</li>
+    <li><b>14 Nov 2026.</b> F1 agreed: flags over env over TOML; <code>SESHI_</code> env names with <code>__</code> nesting and aliases for today's env names; sources in TOML only; secrets as references; one strict schema; restart to apply changes.</li>
     <li><b>14 Nov 2026.</b> X7.3 to X7.5 agreed. All cross-cutting decisions (X1 to X7) are settled.</li>
     <li><b>14 Nov 2026.</b> X7 changed: one worker instance in the first version (X7.2, agreed), leases deferred to multi-server support (X7.6, agreed). Lease mechanics removed; X7.3 to X7.5 cover safety with a second worker, how jobs find work, and job status.</li>
     <li><b>14 Nov 2026.</b> X7 expanded: lease mechanics (X7.2), correctness without relying on leases (X7.3), how jobs find work (X7.4), assembler sharding later (X7.5), job status (X7.6).</li>

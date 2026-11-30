@@ -1,7 +1,7 @@
 # Serverless mode (F11): spec
 
-Status: built on `seshi-39-serverless` and merged into `seshi-mvp` (dosu-ai/sessiondb#21, on
-dosu-ai/sessiondb#20); the build note is
+Status: built on `seshi-39-serverless` and merged into `seshi-mvp` (dosu-ai/seshi#21, on
+dosu-ai/seshi#20); the build note is
 [`build/39-serverless.md`](build/39-serverless.md), which lists where the build differs from this
 page and what is still open. The design sketch it came from is the "Serverless mode" artifact.
 
@@ -56,7 +56,7 @@ A new `[serverless]` table replaces `[local]`. `server` and `serverless` are exc
 ```toml
 # ~/.config/seshi/config.toml
 [serverless]
-url = "s3://acme-seshi/seshi"        # SESHI_SERVERLESS__URL. s3://, r2:// or file://
+url = "s3://acme-seshi/seshi"        # SESHI_SERVERLESS__URL. s3://, r2://, az://, gs:// or file://
 region = "us-east-1"                 # as [store]: region, endpoint, account_id
 owner = "alice"                      # SESHI_SERVERLESS__OWNER; else user, else the OS user
 config = "~/.config/seshi/seshi.toml"  # optional: a local server config layered on top

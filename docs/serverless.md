@@ -13,7 +13,7 @@ that case, is now serverless mode; a CLI config with `[local]` keeps working
 laptop: hook ─▶ spool ─▶ seshi daemon ─▶ normalize · redact · filter · review ─▶ owners/alice/…
 laptop: hook ─▶ spool ─▶ seshi daemon ─▶ normalize · redact · filter · review ─▶ owners/bob/…
                                                                                       │
-                     the bucket (s3:// r2:// file://): seshi.json, config/, owners/ ◀─┘
+               the bucket (s3:// r2:// az:// gs:// …): seshi.json, config/, owners/ ◀─┘
 ```
 
 ## When to use it
@@ -56,15 +56,19 @@ A bucket can move between the two modes ([below](#switching-modes)).
 ### Just you
 
 ```sh
-seshi init --serverless --url file:///Users/alice/seshi    # or s3://bucket/prefix, r2://bucket/prefix
+seshi init --serverless --url file:///Users/alice/seshi    # or s3://bucket/prefix, r2://, az://container/prefix, gs://bucket/prefix
 seshi capture install
 seshi upload --since 30d
 seshi search flaky checkout test
 ```
 
-For `s3://`, add `--region`; for `r2://`, `--account-id`; for another S3-compatible store,
-`--endpoint`. On a terminal, `init` asks for the bucket's access key (leave it empty to use the
-`AWS_*` variables instead); `--key-from-env` stores the one in the environment without asking.
+For `s3://`, add `--region`; for `r2://`, `--account-id`; for `az://`, `--account-name` (the
+Azure storage account); for another S3-compatible store, `--endpoint`. On a terminal, `init`
+asks for the bucket's access key (for `az://`, the account key or a SAS token; for `gs://`, the
+path of a service account's JSON key file; leave it empty to use the `AWS_*` or
+`AZURE_STORAGE_*` variables, or for `gs://` Application Default Credentials, instead);
+`--key-from-env` stores the one in the environment without asking (for `gs://`, the key file
+`GOOGLE_APPLICATION_CREDENTIALS` names).
 
 ### A team
 
@@ -141,7 +145,11 @@ Each laptop holds a bucket key. The CLI uses, in order:
 1. `[store].credentials` in the local server config `serverless.config` names, when it has them;
 2. the key `seshi init --serverless` stored (keychain name `bucket <url>`);
 3. the environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, or the
-   `S3_*` names, and `R2_*` for `r2://`, as for a server.
+   `S3_*` names, and `R2_*` for `r2://`, as for a server. For `az://`: `AZURE_STORAGE_KEY`,
+   `AZURE_STORAGE_SAS_TOKEN`, `AZURE_STORAGE_CONNECTION_STRING`, then workload identity
+   ([config.md](config.md#azure-blob-storage-az)). For `gs://`: Application Default
+   Credentials, so `gcloud auth application-default login` is enough
+   ([config.md](config.md#google-cloud-storage-gs)).
 
 `init` stores a session token when the environment has one, but temporary credentials expire;
 for those, store nothing and keep them in the environment.
@@ -152,8 +160,10 @@ What a key can be limited to depends on the store:
 |---|---|---|
 | AWS S3 (`s3://`) | Yes | IAM policies can limit a key to `owners/<owner>/`. See the examples below |
 | Cloudflare R2 (`r2://`) | No | R2 API tokens are scoped to buckets, not folders. Only temporary credentials can be limited to a folder, and those need something trusted to mint them. Use one shared read and write key for the team (owners are then claimed and not enforced), or a bucket per person (each laptop then reads only its own bucket). Whether R2 honours `If-Match` on delete is untested; the storage test decides per bucket |
+| Azure Blob Storage (`az://`) | Untested | A SAS is scoped to a container at most, not a folder. Azure role assignment conditions on the blob path might limit a person to `owners/<owner>/`, but seshi has not been tried that way. Use one account key or container SAS for the team (owners are then claimed and not enforced), or a container per person. Conditional writes and deletes pass the storage test |
+| Google Cloud Storage (`gs://`) | Untested | IAM Conditions on `resource.name` starting with `projects/_/buckets/<bucket>/objects/<prefix>/owners/<owner>/` might limit a person's service account to their folder, but seshi has not been tried that way, and listing is granted per bucket. Use one service account for the team (owners are then claimed and not enforced), or a bucket per person. Conditional writes and deletes are generation preconditions, which Google documents for both; fake-gcs-server honours them only on uploads |
 | MinIO, RustFS and other S3-compatible stores (`s3://` with `--endpoint`) | Depends on the store | They must pass the storage test |
-| Backblaze B2, DigitalOcean Spaces, Google Cloud Storage's S3 API | | No conditional writes, so they can't hold a seshi bucket. The storage test says so and `init` refuses them |
+| Backblaze B2, DigitalOcean Spaces, Google Cloud Storage's S3 API (`s3://` with `--endpoint https://storage.googleapis.com`) | | No conditional writes, so they can't hold a seshi bucket. The storage test says so and `init` refuses them. GCS's XML API takes `If-Match` and `If-None-Match` only on reads; use `gs://` for Cloud Storage |
 | A folder (`file://`) | | For one machine. No key |
 
 ## Example AWS IAM policies
@@ -323,8 +333,9 @@ The bucket holds the team's settings, in the server config format:
 ```
 
 Paths in `config/seshi.toml` (`redaction.packs`, a review policy's `prompt_file`) are relative to
-`config/` and must stay inside it. Any server config key may be there. Laptops ignore `[store]` and `search.path` in it
-(they know where the bucket is, and where their own index goes), and `[[sources]]` (OTLP intake
+`config/` and must stay inside it. Any server config key may be there. Laptops ignore `[store]`, `search.path`,
+`search.backend` and `[search.lance]` in it (they know where the bucket is, and keep their own
+SQLite index, never a server's shared one: [search.md](search.md#a-shared-index-lancedb)), and `[[sources]]` (OTLP intake
 included), `[auth]`, `[server]` and `[worker]` wherever they are set, since those need a server; a bucket
 that switches modes may keep them. `doctor` lists what was ignored.
 
@@ -402,13 +413,22 @@ holds (`scope`): `"mine"` (only your sessions; the one scope a key that reads on
 folder can use), `"visible"` (the default: yours and every `org` session) or `"all"` (owner-only
 sessions too, as `--include-private` on every search).
 
-The daemon catches the index up every `search.interval`. `seshi search` uses the index as it is
-when it caught up within twice that interval, catches up first otherwise, and says
+The daemon catches the index up every `search.interval`. `seshi search` (and `seshi sql`) uses
+the index as it is when it caught up within twice that interval and its owner's change
+feed holds nothing it has not read (one listing, so a session uploaded a moment ago is found at
+once), catches up first otherwise, and says
 `Index caught up <time>.` The index records the scope and owner it was built for; when either
 changes, it is emptied and built again, so it never holds sessions the new scope leaves out.
 A result whose session the key may not read is left out. With search off, `seshi search` exits 3
 and says how to turn it on. Turning it off does not delete the index file yet. See
 [search.md](search.md).
+
+`seshi sql` reads the same index, in a worker process this laptop starts for it
+(`search.sql.workers`, 1 by default), as its own user: the views hold what `seshi search`
+shows (your sessions and the org's, owner-only ones too with `--include-private`); the window
+(`--since`, `--until`, the last 30 days by default) still applies
+([search.md](search.md#sql)). A shared config's `search.sql.members` is a server setting, and
+ignored here.
 
 Every owner's change feed as one (`GET /v1/changes/all`) is a server route, so serverless mode
 has none: there is no API to call, and each laptop's index is its own, often limited to its

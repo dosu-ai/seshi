@@ -1,4 +1,38 @@
 export {
+  type AwsCredentialOptions,
+  type AwsCredentialSource,
+  AwsCredentialsError,
+  containerCredentials,
+  instanceCredentials,
+  isAwsEndpoint,
+  roleCredentials,
+} from "./aws-credentials";
+export {
+  type AzureAccess,
+  type AzureAccessOptions,
+  type AzureKey,
+  AzureStore,
+  type AzureStoreOptions,
+  azureKeyFromEnv,
+  parseAzureUrl,
+  resolveAzureAccess,
+} from "./azure";
+export {
+  AZURE_API_VERSION,
+  type AzureCredentials,
+  AzureHttpError,
+  FetchAzureBlobClient,
+  type FetchAzureBlobOptions,
+  sharedKeyAuthorization,
+} from "./azure-fetch";
+export {
+  AzureIdentityError,
+  type IdentitySlot,
+  type WorkloadIdentityOptions,
+  workloadIdentity,
+  workloadIdentityFromEnv,
+} from "./azure-identity";
+export {
   type ChangesPage,
   entryWithFormat,
   type MetadataRead,
@@ -17,6 +51,30 @@ export {
 } from "./check";
 export { FsStore, STALE_LOCK_MS } from "./fs";
 export {
+  type GcsAccess,
+  type GcsAccessOptions,
+  type GcsKey,
+  GcsStore,
+  type GcsStoreOptions,
+  parseGcsUrl,
+  resolveGcsAccess,
+} from "./gcs";
+export {
+  applicationDefaultToken,
+  CLOUD_PLATFORM_SCOPE,
+  credentialsFileToken,
+  GCS_READONLY_SCOPE,
+  GCS_SCOPE,
+  GcsAuthError,
+  type GcsTokenSource,
+  type ImpersonateOptions,
+  impersonatedServiceAccountToken,
+  metadataServerToken,
+  parseCredentialsFile,
+  serviceAccountAssertion,
+} from "./gcs-auth";
+export { FetchGcsClient, type FetchGcsOptions, GCS_ENDPOINT, GcsHttpError } from "./gcs-fetch";
+export {
   addHealth,
   HEALTH_OUTCOMES,
   HEALTH_SCHEMA,
@@ -28,6 +86,7 @@ export {
   readHealth,
   sourcesWithHealth,
 } from "./health";
+export { BucketHttpError } from "./http-error";
 export {
   createJson,
   decodeJson,
@@ -55,7 +114,6 @@ export {
   isOwner,
   keys,
   LAYOUT_KEY,
-  LEGACY_LAYOUT_KEY,
   parseChangeKey,
   type RecordKind,
   recordKeyHash,
@@ -105,7 +163,14 @@ export {
   writeHeartbeat,
   writeReview,
 } from "./objects";
-export { isStoreUrl, type OpenStoreOptions, openStore, type StorageView } from "./open";
+export {
+  isStoreUrl,
+  type OpenStoreOptions,
+  openStore,
+  STORE_SCHEMES,
+  type StorageView,
+  type StoreCredentials,
+} from "./open";
 export { listOwners, type OwnersPage } from "./owners";
 export {
   appendChange,
@@ -187,6 +252,7 @@ export {
   type ListedKey,
   type ListOptions,
   type ListResult,
+  listNamed,
   type ObjectStat,
   PreconditionFailed,
   type PutOptions,
@@ -194,12 +260,19 @@ export {
   type Store,
   type StoredObject,
   StoreError,
+  storeFailure,
   type UpdateOptions,
   type UpdateResult,
   type UpdateStep,
   updateObject,
 } from "./store";
-export { type AssumedCredentials, type AssumeRoleOptions, assumeRole } from "./sts";
+export {
+  type AssumedCredentials,
+  type AssumedRoleCredentialsOptions,
+  type AssumeRoleOptions,
+  assumedRoleCredentials,
+  assumeRole,
+} from "./sts";
 export {
   namedTraces,
   SWEEP_MIN_AGE_MS,

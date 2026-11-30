@@ -1,6 +1,7 @@
 import { OwnerAliases } from "@seshi/auth";
 import {
   type AllChangesPage,
+  DEFAULT_SEARCH_MAX_CHARS,
   type EventRole,
   type Labels,
   labelsProblems,
@@ -10,16 +11,29 @@ import {
   type SearchResult,
   type SearchResults,
   type SearchSort,
+  type SessionList,
+  type SessionListRequest,
   type SessionMetadata,
+  type SessionSummary,
 } from "@seshi/model";
 import { accessDeniedIn, decodeMetadata, getBytes, isOwner, keys, type Store } from "@seshi/store";
-import type { BackendHit, BackendQuery, IndexStore } from "./backend";
+import type {
+  BackendHit,
+  BackendQuery,
+  IndexedSession,
+  IndexStore,
+  OpenIndex,
+  ScrubFailure,
+  SessionListQuery,
+  SessionPosition,
+} from "./backend";
 import { readFeed } from "./feed";
 import { Indexer, type IndexerLogger, type IndexerOptions, type IndexerRun } from "./indexer";
 import { defaultIndexPath } from "./paths";
 import { parseQuery, SearchQueryError } from "./query";
 import { highlights } from "./snippet";
-import { SqliteIndex } from "./sqlite";
+import type { SqlTables } from "./sql/protocol";
+import { sqliteIndex } from "./sqlite";
 import type { Viewer } from "./viewer";
 
 export class SearchUnavailable extends Error {
@@ -38,15 +52,20 @@ export const MAX_OFFSET = 10_000;
 const MAX_FILTER_LENGTH = 512;
 
 export interface SearchSettings {
-  /** The index file; `defaultIndexPath(deployment)` when omitted. `:memory:` for none. */
+  /** The SQLite index file; `defaultIndexPath(deployment)` when omitted. `:memory:` for none.
+   * Not read when `SearchServiceOptions.open` is given. */
   path?: string;
   events: readonly EventRole[];
+  /** How much of each role's text is indexed (`DEFAULT_SEARCH_MAX_CHARS` when omitted). */
+  maxChars?: Readonly<Record<EventRole, number>>;
 }
 
 export interface SearchServiceOptions {
   store: Store;
   deployment: string;
   settings: SearchSettings;
+  /** Opens the index; SQLite at `settings.path` when omitted. */
+  open?: OpenIndex;
   aliases?: OwnerAliases;
   now?: () => Date;
   log?: IndexerLogger;
@@ -58,6 +77,12 @@ export interface SearchServiceOptions {
   /** Keep a copy of every owner's change feed in the index, which `changes()` serves (the
    * server; never an index limited by `indexer.owners` or `indexer.admit`). */
   feed?: boolean;
+  /** The index is shared by every instance and kept by the worker's search job (LanceDB,
+   * F10.8): a rebuild here only starts one, which the worker builds beside the live index. */
+  shared?: boolean;
+  /** This process only reads the index (an API instance, or the CLI, with a shared index): it
+   * never indexes. */
+  readOnly?: boolean;
   indexer?: {
     lagMs?: number;
     pageSize?: number;
@@ -69,12 +94,33 @@ export interface SearchServiceOptions {
 }
 
 export interface SearchStatus {
-  path: string;
+  /** `sqlite`: this instance's own file. `lance`: one index every instance reads, kept by the
+   * worker. */
+  backend: "sqlite" | "lance";
+  /** Where the index is: a file path, or a bucket URI. Never credentials. */
+  location: string;
   ready: boolean;
   ready_at?: string;
   caught_up_at?: string;
   sessions: number;
   events: number;
+  /** The live generation (LanceDB): it changes when a rebuild goes live. */
+  generation?: string;
+  /** A rebuild in progress beside the live generation, and how far it has read. */
+  building?: { generation: string; read_through?: string };
+  /** The live generation was written under another layout: it is not served until rebuilt. */
+  stale_schema?: string;
+  /** Requests waiting for the worker's next pass, with when each was made. */
+  requested?: { rebuild?: string; scrub?: string };
+  /** The last scrub failed: deleted text is still in the bucket until one finishes. */
+  scrub_failed?: ScrubFailure;
+}
+
+/** A rebuild of a shared index, asked for: the worker starts it on its next pass, builds the
+ * new generation beside the live one, and switches when it has caught up (F10.11). */
+export interface RebuildRequested {
+  /** The generation live when it was asked for: the rebuild is done when another is live. */
+  from: string;
 }
 
 interface Checked {
@@ -144,6 +190,7 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
   const model = text(request.model, "model");
   const labels = labelFilter(request.labels);
   const source = text(request.source, "source");
+  const roles = roleFilter(request.role);
   return {
     q: request.q,
     query: {
@@ -157,6 +204,7 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
       ...(model !== undefined ? { model } : {}),
       ...(labels !== undefined ? { labels } : {}),
       ...(source !== undefined ? { source } : {}),
+      ...(roles !== undefined ? { roles } : {}),
       ...(since !== undefined ? { since } : {}),
       ...(until !== undefined ? { until } : {}),
       sort: sort as SearchSort,
@@ -164,6 +212,104 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
       matches: count(request.matches, "matches", DEFAULT_MATCHES, 0, MAX_MATCHES),
       offset,
     },
+  };
+}
+
+/** Every role a trace event can have. */
+const ROLES = Object.keys(DEFAULT_SEARCH_MAX_CHARS) as EventRole[];
+
+/** The role filter: roles a trace event can have, each once. */
+function roleFilter(role: SearchRequest["role"]): EventRole[] | undefined {
+  if (role === undefined || role === null) return undefined;
+  const given = Array.isArray(role) ? role : [role];
+  const roles: EventRole[] = [];
+  for (const r of given) {
+    if (typeof r !== "string" || !ROLES.includes(r as EventRole)) {
+      throw new SearchQueryError(`role must be one or more of ${ROLES.join(", ")}`);
+    }
+    if (!roles.includes(r as EventRole)) roles.push(r as EventRole);
+  }
+  return roles.length > 0 ? roles : undefined;
+}
+
+/** Index pages one listing reads at most to fill a page the live check left short. */
+const LIST_PAGES = 5;
+
+/** The days `list_sessions` looks back when `since` is not given. */
+export const DEFAULT_LIST_DAYS = 7;
+
+/** Where a listing is after `s`: its `updated_ms` and key, as the index orders them. */
+function positionOf(
+  s: Pick<IndexedSession, "owner" | "archive_id" | "updated_at">,
+): SessionPosition {
+  return { updated: Date.parse(s.updated_at) || 0, key: `${s.owner}/${s.archive_id}` };
+}
+
+/** A listing's place as its cursor: the last session's `updated_ms` and key. */
+export function encodeSessionCursor(
+  s: Pick<IndexedSession, "owner" | "archive_id" | "updated_at">,
+): string {
+  const position = positionOf(s);
+  return Buffer.from(JSON.stringify([position.updated, position.key])).toString("base64url");
+}
+
+export function decodeSessionCursor(cursor: string): SessionPosition {
+  const refused = new SearchQueryError("after is not a cursor this server gave");
+  if (cursor.length > 1024 || !/^[A-Za-z0-9_-]+$/.test(cursor)) throw refused;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    throw refused;
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length !== 2 ||
+    !Number.isSafeInteger(parsed[0]) ||
+    typeof parsed[1] !== "string"
+  ) {
+    throw refused;
+  }
+  return { updated: parsed[0] as number, key: parsed[1] as string };
+}
+
+export function checkListRequest(
+  request: SessionListRequest,
+  now: number,
+  aliases = new OwnerAliases(),
+): Omit<SessionListQuery, "viewer"> & { since: number } {
+  const owner = text(request.owner, "owner");
+  if (owner !== undefined && !isOwner(owner)) {
+    throw new SearchQueryError("owner is not an owner id");
+  }
+  const until = time(request.until, "until");
+  // The default window is the 7 days before `until`, or before now.
+  const since =
+    time(request.since, "since") ?? (until ?? now) - DEFAULT_LIST_DAYS * 24 * 60 * 60 * 1000;
+  if (until !== undefined && since > until) throw new SearchQueryError("since is after until");
+  const agent = text(request.agent, "agent");
+  const repo = text(request.repo, "repo");
+  const branch = text(request.branch, "branch");
+  const harness = text(request.harness, "harness");
+  const agentVersion = text(request.agent_version, "agent_version");
+  const model = text(request.model, "model");
+  const labels = labelFilter(request.labels);
+  const source = text(request.source, "source");
+  const after = text(request.after, "after");
+  return {
+    ...(owner !== undefined ? { owners: aliases.storedAs(owner) } : {}),
+    ...(agent !== undefined ? { agent } : {}),
+    ...(repo !== undefined ? { repo } : {}),
+    ...(branch !== undefined ? { branch } : {}),
+    ...(harness !== undefined ? { harness } : {}),
+    ...(agentVersion !== undefined ? { agent_version: agentVersion } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(labels !== undefined ? { labels } : {}),
+    ...(source !== undefined ? { source } : {}),
+    since,
+    ...(until !== undefined ? { until } : {}),
+    limit: count(request.limit, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT),
+    ...(after !== undefined ? { after: decodeSessionCursor(after) } : {}),
   };
 }
 
@@ -189,8 +335,7 @@ async function liveMetadata(
   }
 }
 
-function resultOf(hit: BackendHit): SearchResult {
-  const s = hit.session;
+function summaryOf(s: IndexedSession): SessionSummary {
   const started = iso(s.started_at);
   const ended = iso(s.ended_at);
   return {
@@ -212,6 +357,12 @@ function resultOf(hit: BackendHit): SearchResult {
     ...(started !== undefined ? { started_at: started } : {}),
     ...(ended !== undefined ? { ended_at: ended } : {}),
     updated_at: s.updated_at,
+  };
+}
+
+function resultOf(hit: BackendHit): SearchResult {
+  return {
+    ...summaryOf(hit.session),
     score: hit.score,
     hits: hit.hits,
     matches: hit.matches.map((m) => {
@@ -219,6 +370,7 @@ function resultOf(hit: BackendHit): SearchResult {
       return {
         content_hash: m.content_hash,
         event_index: m.event_index,
+        seq: m.seq,
         role: m.role,
         ...(m.tool_name !== undefined ? { tool_name: m.tool_name } : {}),
         ...(timestamp !== undefined ? { timestamp } : {}),
@@ -228,137 +380,291 @@ function resultOf(hit: BackendHit): SearchResult {
   };
 }
 
+interface Opened {
+  index: IndexStore;
+  indexer: Indexer;
+}
+
 export class SearchService {
-  readonly path: string;
   private readonly options: SearchServiceOptions;
   private readonly aliases: OwnerAliases;
-  private opened: { index: IndexStore; indexer: Indexer } | undefined;
+  private opened: Promise<Opened> | undefined;
   private closed = false;
+  /** Reads in flight, which `close()` lets finish before it closes the index. */
+  private readonly reads = new Set<Promise<unknown>>();
 
   constructor(options: SearchServiceOptions) {
     this.options = options;
     this.aliases = options.aliases ?? new OwnerAliases();
-    this.path = options.settings.path ?? defaultIndexPath({ deployment: options.deployment });
   }
 
-  private open(): { index: IndexStore; indexer: Indexer } {
-    if (this.closed) throw new SearchUnavailable("search is shut down");
+  private open(): Promise<Opened> {
+    if (this.closed) return Promise.reject(new SearchUnavailable("search is shut down"));
     if (!this.opened) {
-      const index = new SqliteIndex({
-        path: this.path,
-        deployment: this.options.deployment,
-        events: this.options.settings.events,
-        ...(this.options.scope !== undefined ? { scope: this.options.scope } : {}),
-        ...(this.options.feed ? { feed: true } : {}),
+      const opening = this.openIndex();
+      // A failed open is tried again on the next call.
+      opening.catch(() => {
+        if (this.opened === opening) this.opened = undefined;
       });
-      const indexer = new Indexer({
-        store: this.options.store,
-        index,
-        events: this.options.settings.events,
-        ...(this.options.now ? { now: this.options.now } : {}),
-        ...(this.options.log ? { log: this.options.log } : {}),
-        ...this.options.indexer,
-        ...(this.options.feed ? { feed: true } : {}),
-      });
-      this.opened = { index, indexer };
+      this.opened = opening;
     }
     return this.opened;
   }
 
-  run(signal?: AbortSignal): Promise<IndexerRun> {
-    return this.open().indexer.run(signal);
+  private async openIndex(): Promise<Opened> {
+    const open =
+      this.options.open ??
+      sqliteIndex({
+        path:
+          this.options.settings.path ?? defaultIndexPath({ deployment: this.options.deployment }),
+      });
+    const index = await open({
+      deployment: this.options.deployment,
+      events: this.options.settings.events,
+      ...(this.options.settings.maxChars ? { max_chars: this.options.settings.maxChars } : {}),
+      ...(this.options.scope !== undefined ? { scope: this.options.scope } : {}),
+      ...(this.options.feed ? { feed: true } : {}),
+    });
+    const indexer = new Indexer({
+      store: this.options.store,
+      index,
+      events: this.options.settings.events,
+      ...(this.options.settings.maxChars ? { maxChars: this.options.settings.maxChars } : {}),
+      ...(this.options.now ? { now: this.options.now } : {}),
+      ...(this.options.log ? { log: this.options.log } : {}),
+      ...this.options.indexer,
+      ...(this.options.feed ? { feed: true } : {}),
+    });
+    return { index, indexer };
   }
 
-  catchUp(signal?: AbortSignal): Promise<IndexerRun> {
-    return this.open().indexer.catchUp(signal);
+  /** Run `read` against the open index. One that starts after `close()` is refused, and
+   * `close()` waits for those already running, so none meets a closed index. */
+  private async reading<T>(read: (index: IndexStore) => Promise<T>): Promise<T> {
+    const { index } = await this.open();
+    if (this.closed) throw new SearchUnavailable("search is shut down");
+    const running = read(index);
+    this.reads.add(running);
+    try {
+      return await running;
+    } finally {
+      this.reads.delete(running);
+    }
+  }
+
+  /** The index is shared by every instance and kept by the worker (LanceDB). */
+  get shared(): boolean {
+    return this.options.shared === true;
+  }
+
+  private writable(): void {
+    if (this.options.readOnly) {
+      throw new Error("this process reads the search index and never writes it: the worker does");
+    }
+  }
+
+  async run(signal?: AbortSignal): Promise<IndexerRun> {
+    this.writable();
+    return (await this.open()).indexer.run(signal);
+  }
+
+  async catchUp(signal?: AbortSignal): Promise<IndexerRun> {
+    this.writable();
+    return (await this.open()).indexer.catchUp(signal);
+  }
+
+  /** Whether `owner`'s change feed holds an entry written since the last catch-up that this
+   * index has not read (one listing). */
+  async behind(owner: string): Promise<boolean> {
+    const { index, indexer } = await this.open();
+    return indexer.behind(owner, (await index.state()).caught_up_at);
   }
 
   /** Drop everything the index holds and build it again from the change feed (F10.2). Until
-   * it has caught up, queries here and in any process sharing the file are refused. */
+   * it has caught up, queries here and in any process sharing the file are refused. Not for a
+   * shared index: see `startRebuild()`. */
   async rebuild(signal?: AbortSignal): Promise<IndexerRun> {
-    const { index, indexer } = this.open();
-    index.reset();
+    this.writable();
+    if (this.shared) throw new Error("a shared index is rebuilt by the worker: startRebuild()");
+    const { index, indexer } = await this.open();
+    await index.reset();
     indexer.forgetOwners();
     return indexer.catchUp(signal);
   }
 
-  status(): SearchStatus {
-    const { index } = this.open();
-    const readyAt = index.readyAt();
-    const caughtUpAt = index.caughtUpAt();
-    return {
-      path: this.path,
-      ready: readyAt !== undefined,
-      ...(readyAt !== undefined ? { ready_at: readyAt } : {}),
-      ...(caughtUpAt !== undefined ? { caught_up_at: caughtUpAt } : {}),
-      ...index.counts(),
-    };
+  /** Ask the worker to rebuild a shared index, and return at once: it starts the rebuild on
+   * its next pass and builds the new generation beside the live one, which keeps answering
+   * until it goes live (F10.11). Only the request is written, so a read-only service may ask:
+   * the worker stays the one writer (F10.8). */
+  async requestRebuild(): Promise<RebuildRequested> {
+    if (!this.shared) throw new Error("this index is rebuilt in process: rebuild()");
+    return this.reading(async (index) => {
+      if (index.requestRebuild === undefined) throw new Error("this index rebuilds in process");
+      const from = (await index.state()).generation;
+      await index.requestRebuild();
+      return { from };
+    });
   }
 
-  ready(): boolean {
-    return this.open().index.readyAt() !== undefined;
+  /** Ask the worker to scrub on its next pass (F10.12, `seshi search --scrub`). False for a
+   * backend with nothing to scrub, which deletes text when it commits (SQLite). Like
+   * `requestRebuild`, it writes only the request. */
+  async requestScrub(): Promise<boolean> {
+    const { index } = await this.open();
+    if (index.requestScrub === undefined) return false;
+    await index.requestScrub();
+    return true;
+  }
+
+  status(): Promise<SearchStatus> {
+    return this.reading(async (index) => {
+      const state = await index.state();
+      return {
+        backend: this.shared ? "lance" : "sqlite",
+        location: index.location(),
+        ready: state.ready_at !== undefined,
+        ...(state.ready_at !== undefined ? { ready_at: state.ready_at } : {}),
+        ...(state.caught_up_at !== undefined ? { caught_up_at: state.caught_up_at } : {}),
+        sessions: state.sessions,
+        events: state.events,
+        ...(this.shared && state.generation !== "" ? { generation: state.generation } : {}),
+        ...(state.building ? { building: state.building } : {}),
+        ...(state.stale_schema ? { stale_schema: state.stale_schema } : {}),
+        ...(state.requested ? { requested: state.requested } : {}),
+        ...(state.scrub_failed ? { scrub_failed: state.scrub_failed } : {}),
+      };
+    });
+  }
+
+  /** The live generation's tables for `sql`'s DuckDB views (LanceDB); undefined for SQLite, or
+   * before a generation is live. */
+  sqlTables(): Promise<SqlTables | undefined> {
+    return this.reading(async (index) => index.sqlTables?.());
+  }
+
+  ready(): Promise<boolean> {
+    return this.reading(async (index) => (await index.state()).ready_at !== undefined);
   }
 
   /** Answer `request` as `viewer` may see it. Throws `SearchQueryError` for a request that
    * cannot be run and `SearchUnavailable` while the index is being built. */
   async search(viewer: Viewer, request: SearchRequest): Promise<SearchResults> {
     const checked = checkRequest(request, this.aliases);
-    const { index } = this.open();
-    const readyAt = index.readyAt();
+    return this.reading((index) => this.answer(index, viewer, checked));
+  }
+
+  private async answer(
+    index: IndexStore,
+    viewer: Viewer,
+    checked: Checked,
+  ): Promise<SearchResults> {
+    const state = await index.state();
+    const readyAt = state.ready_at;
     if (readyAt === undefined) {
       throw new SearchUnavailable(
         "the search index is being built from the change feed; try again shortly",
       );
     }
-    const found = index.query({ ...checked.query, viewer });
-    const verified =
-      this.options.verify === false
-        ? found.hits
-        : (
-            await Promise.all(
-              found.hits.map(async (hit) => {
-                let live: Awaited<ReturnType<typeof liveMetadata>>;
-                try {
-                  live = await liveMetadata(
-                    this.options.store,
-                    hit.session.owner,
-                    hit.session.archive_id,
-                  );
-                } catch (err) {
-                  // The key in use may not read this owner's folder (F11.5): not a result.
-                  if (accessDeniedIn(err)) return null;
-                  throw err;
-                }
-                if (live === null || live.status === "redacted" || live.head === undefined) {
-                  return null;
-                }
-                if (!viewer.canRead({ owner: live.owner, visibility: live.visibility })) {
-                  return null;
-                }
-                return { ...hit, session: { ...hit.session, visibility: live.visibility } };
-              }),
-            )
-          ).filter((h): h is BackendHit => h !== null);
+    const found = await index.query({ ...checked.query, viewer });
+    const verified = (
+      await Promise.all(
+        found.hits.map(async (hit) => {
+          const session = await this.recheck(viewer, hit.session);
+          return session === null ? null : { ...hit, session };
+        }),
+      )
+    ).filter((h): h is BackendHit => h !== null);
     const next = checked.query.offset + checked.query.limit;
-    const caughtUpAt = index.caughtUpAt();
+    const caughtUpAt = state.caught_up_at;
     return {
       query: checked.q,
       total: found.total,
+      ...(found.capped ? { capped: true as const } : {}),
       results: verified.map(resultOf),
       ...(next < found.total && next <= MAX_OFFSET ? { cursor: String(next) } : {}),
       index: {
         ready_at: readyAt,
         ...(caughtUpAt !== undefined ? { caught_up_at: caughtUpAt } : {}),
-        sessions: index.counts().sessions,
+        sessions: state.sessions,
       },
     };
+  }
+
+  /** A session the index gave, checked against its live metadata: null when it is gone,
+   * redacted, a stub, or one `viewer` may no longer read; else with its live visibility. */
+  private async recheck(viewer: Viewer, session: IndexedSession): Promise<IndexedSession | null> {
+    if (this.options.verify === false) return session;
+    let live: SessionMetadata | null;
+    try {
+      live = await liveMetadata(this.options.store, session.owner, session.archive_id);
+    } catch (err) {
+      // The key in use may not read this owner's folder (F11.5): not a result.
+      if (accessDeniedIn(err)) return null;
+      throw err;
+    }
+    if (live === null || live.status === "redacted" || live.head === undefined) return null;
+    if (!viewer.canRead({ owner: live.owner, visibility: live.visibility })) return null;
+    return { ...session, visibility: live.visibility };
+  }
+
+  /** The sessions `viewer` may read that match `request`'s filters and overlap its window (the
+   * last 7 days by default), newest first (`GET /v1/search/sessions`, `list_sessions`). Each is
+   * checked against its live metadata, as search results are. Throws `SearchQueryError` for a
+   * request that cannot be run and `SearchUnavailable` while the index is being built. */
+  async listSessions(viewer: Viewer, request: SessionListRequest): Promise<SessionList> {
+    const now = (this.options.now ?? (() => new Date()))().getTime();
+    const checked = checkListRequest(request, now, this.aliases);
+    return this.reading(async (index) => {
+      const state = await index.state();
+      const readyAt = state.ready_at;
+      if (readyAt === undefined) {
+        throw new SearchUnavailable(
+          "the search index is being built from the change feed; try again shortly",
+        );
+      }
+      // Sessions the live check drops (made owner-only, deleted, since the index read them) leave
+      // a page short: read on, a few pages at most, so an answer is never empty while more
+      // follow.
+      const kept: IndexedSession[] = [];
+      let after = checked.after;
+      let more = false;
+      let last: IndexedSession | undefined;
+      for (let pages = 0; pages < LIST_PAGES && kept.length < checked.limit; pages++) {
+        const page = await index.listSessions({
+          ...checked,
+          ...(after !== undefined ? { after } : {}),
+          limit: checked.limit - kept.length,
+          viewer,
+        });
+        const live = await Promise.all(page.sessions.map((s) => this.recheck(viewer, s)));
+        kept.push(...live.filter((s): s is IndexedSession => s !== null));
+        last = page.sessions.at(-1) ?? last;
+        more = page.more;
+        if (!more || last === undefined) break;
+        after = positionOf(last);
+      }
+      const caughtUpAt = state.caught_up_at;
+      return {
+        sessions: kept.map(summaryOf),
+        window: {
+          since: new Date(checked.since).toISOString(),
+          ...(checked.until !== undefined ? { until: new Date(checked.until).toISOString() } : {}),
+        },
+        ...(more && last !== undefined ? { cursor: encodeSessionCursor(last) } : {}),
+        index: {
+          ready_at: readyAt,
+          ...(caughtUpAt !== undefined ? { caught_up_at: caughtUpAt } : {}),
+          sessions: state.sessions,
+        },
+      };
+    });
   }
 
   /** Every owner's change feed as one, read from this index's copy of it (`GET
    * /v1/changes/all`). Throws `SearchQueryError` for a cursor it did not give and
    * `SearchUnavailable` until the index has read every feed once. Only a service built with
    * `feed` has one; an index limited to some owners or sessions (F11.9) never does. */
-  changes(options: ReadChangesOptions = {}): AllChangesPage {
+  async changes(options: ReadChangesOptions = {}): Promise<AllChangesPage> {
     if (
       !this.options.feed ||
       this.options.indexer?.owners !== undefined ||
@@ -366,7 +672,7 @@ export class SearchService {
     ) {
       throw new Error("this index keeps no copy of every owner's feed");
     }
-    const page = readFeed(this.open().index, options);
+    const page = await this.reading((index) => readFeed(index, options));
     if (page === null) {
       throw new SearchUnavailable(
         "the search index is reading every owner's change feed for the first time; try again shortly",
@@ -375,10 +681,20 @@ export class SearchService {
     return page;
   }
 
-  /** Close the index file. The service is not used after this. */
-  close(): void {
+  /** Close the index, once the reads in flight have finished. The service is not used after
+   * this. */
+  async close(): Promise<void> {
     this.closed = true;
-    this.opened?.index.close();
+    const opened = this.opened;
     this.opened = undefined;
+    if (opened === undefined) return;
+    await Promise.allSettled([...this.reads]);
+    let index: IndexStore;
+    try {
+      ({ index } = await opened);
+    } catch {
+      return;
+    }
+    await index.close();
   }
 }
