@@ -80,6 +80,7 @@ describe("search.sql", () => {
 
   it("takes a read-only storage credential and DuckDB's threads for a LanceDB index only", () => {
     const lance = ok({
+      store: { url: "gs://acme/seshi" },
       search: {
         backend: "lance",
         sql: { threads: 4, storage: { service_account_key: "{}" } },
@@ -94,6 +95,23 @@ describe("search.sql", () => {
     expect(
       messages({ search: { backend: "lance", sql: { storage: { access_key_id: "a" } } } }),
     ).toEqual(["search.sql.storage: access_key_id and secret_access_key go together"]);
+    expect(
+      messages({
+        store: { url: "s3://acme/seshi" },
+        search: {
+          backend: "lance",
+          sql: {
+            storage: { impersonate_service_account: "sql-ro@my-proj.iam.gserviceaccount.com" },
+          },
+        },
+      }),
+    ).toEqual([expect.stringContaining("impersonate_service_account")]);
+    expect(
+      messages({
+        store: { url: "s3://acme/seshi" },
+        search: { backend: "lance", sql: { storage: { role: { arn: "not-an-arn" } } } },
+      }),
+    ).toEqual([expect.stringContaining("an AWS IAM role ARN")]);
     const gcpImpersonated = ok({
       store: { url: "gs://acme/seshi" },
       search: {
@@ -127,6 +145,7 @@ describe("search.sql", () => {
     expect(awsRole.storage?.role?.session_name).toBe("adx-sql");
     expect(
       messages({
+        store: { url: "gs://acme/seshi" },
         search: {
           backend: "lance",
           sql: {

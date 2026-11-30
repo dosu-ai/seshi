@@ -263,6 +263,8 @@ export interface ImpersonateOptions extends TokenOptions {
   lifetimeSeconds?: number;
   /** IAM Credentials API base URL; `https://iamcredentials.googleapis.com` by default. */
   iamEndpoint?: string;
+  /** How long the IAM Credentials API has to answer; 10 s by default. */
+  timeoutMs?: number;
   /** Caller token source; defaults to `applicationDefaultToken(env, { scope: CLOUD_PLATFORM_SCOPE })`. */
   sourceToken?: () => Promise<string>;
   read?: (path: string) => string;
@@ -281,6 +283,7 @@ export function impersonatedServiceAccountToken(
   const now = options.now ?? (() => new Date());
   const scopes = options.scopes ?? [GCS_READONLY_SCOPE];
   const lifetimeSeconds = options.lifetimeSeconds ?? 3600;
+  const timeoutMs = options.timeoutMs ?? METADATA_TIMEOUT_MS;
   const root = (options.iamEndpoint ?? DEFAULT_IAM_CREDENTIALS_ENDPOINT).replace(/\/+$/, "");
   const url = `${root}/v1/projects/-/serviceAccounts/${encodeURIComponent(targetServiceAccount)}:generateAccessToken`;
   const source =
@@ -298,17 +301,26 @@ export function impersonatedServiceAccountToken(
   const what = `impersonated token for service account ${targetServiceAccount}`;
   return renewing(async () => {
     const caller = await source();
-    const response = await fetchImpl(url, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${caller}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        scope: [...scopes],
-        lifetime: `${lifetimeSeconds}s`,
-      }),
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${caller}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          scope: [...scopes],
+          lifetime: `${lifetimeSeconds}s`,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      throw new GcsAuthError(
+        0,
+        `${what} via ${root} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     const text = await response.text().catch(() => "");
     if (!response.ok) {
       let detail = "";

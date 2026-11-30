@@ -12,9 +12,13 @@ import { lanceBackend, type OpenIndex } from "@seshi/search";
 import {
   AccessDenied,
   assumedRoleCredentials,
+  CLOUD_PLATFORM_SCOPE,
+  credentialsFileToken,
   GCS_READONLY_SCOPE,
   impersonatedServiceAccountToken,
+  isAwsEndpoint,
   openStore,
+  parseCredentialsFile,
   resolveAzureAccess,
   type Store,
 } from "@seshi/store";
@@ -69,7 +73,16 @@ function accessFor(config: ServerConfig): Access {
     schemeOf(lance.uri) === schemeOf(store) &&
     schemeOf(store) !== "file" &&
     bucketOf(lance.uri) === bucketOf(store);
-  return Object.keys(own).length === 0 && sameBucket ? config.store : own;
+  if (!sameBucket) return own;
+  if (Object.keys(own).length === 0) return config.store;
+  // On the same bucket, keep [store]'s routing (region/endpoint/account) unless overridden.
+  return {
+    ...(config.store.region ? { region: config.store.region } : {}),
+    ...(config.store.endpoint ? { endpoint: config.store.endpoint } : {}),
+    ...(config.store.account_id ? { account_id: config.store.account_id } : {}),
+    ...(config.store.account_name ? { account_name: config.store.account_name } : {}),
+    ...own,
+  };
 }
 
 /** The index's location for `config` (F10.9): `search/<deployment>` in the store's bucket with
@@ -141,7 +154,8 @@ export function lanceUri(url: string, access: Access, env: Env): LanceLocation {
     set("aws_endpoint", endpoint);
     set(
       "aws_region",
-      access.region ?? (r2 ? "auto" : (env.S3_REGION ?? env.AWS_REGION ?? "us-east-1")),
+      access.region ??
+        (r2 ? "auto" : (env.S3_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION ?? "us-east-1")),
     );
     if (endpoint?.startsWith("http://")) set("allow_http", "true");
     return { uri: `s3://${url.slice(url.indexOf("://") + 3)}`, storageOptions: options };
@@ -266,6 +280,37 @@ function baseS3Credentials(config: ServerConfig):
   return "accessKeyId" in revealed ? revealed : undefined;
 }
 
+function baseGcsToken(
+  config: ServerConfig,
+  delegation: SqlDelegationOptions,
+): (() => Promise<string>) | undefined {
+  const credentials = accessFor(config).credentials ?? config.store.credentials;
+  if (!credentials) return undefined;
+  const revealed = revealBucketCredentials(credentials);
+  if (!("serviceAccountKey" in revealed)) return undefined;
+  return credentialsFileToken(
+    parseCredentialsFile(revealed.serviceAccountKey, "service_account_key"),
+    {
+      scope: CLOUD_PLATFORM_SCOPE,
+      ...(delegation.fetch ? { fetch: delegation.fetch } : {}),
+      ...(delegation.now ? { now: delegation.now } : {}),
+    },
+  );
+}
+
+function assertAwsRoleEndpoint(
+  url: string,
+  endpoint: string | undefined,
+  delegation: SqlDelegationOptions,
+): void {
+  if (delegation.stsEndpoint !== undefined) return;
+  if (endpoint && !isAwsEndpoint(endpoint)) {
+    throw new Error(
+      `search.sql.storage: role credentials are not sent to non-AWS endpoint ${endpoint} for ${url}`,
+    );
+  }
+}
+
 /** The `sql` workers' environment on a LanceDB index (docs/seshi/session-tools.md, "The lance
  * extension and the worker's credential"): the storage options of `[search.sql.storage]`, the
  * read-only credential (static in `SESHI_SQL_STORAGE`, or delegated short-lived options minted per
@@ -294,8 +339,10 @@ export function sqlWorkerEnv(
   if (storage?.impersonate_service_account !== undefined) {
     // Validates that gs:// is not pointed at an emulator or non-Google endpoint.
     lanceUri(url, { ...accessFor(config), credentials: undefined }, withoutKeys(env));
+    const sourceToken = baseGcsToken(config, delegation);
     const token = impersonatedServiceAccountToken(storage.impersonate_service_account, env, {
       scopes: [GCS_READONLY_SCOPE],
+      ...(sourceToken ? { sourceToken } : {}),
       ...(delegation.fetch ? { fetch: delegation.fetch } : {}),
       ...(delegation.now ? { now: delegation.now } : {}),
       ...(delegation.iamEndpoint ? { iamEndpoint: delegation.iamEndpoint } : {}),
@@ -310,8 +357,9 @@ export function sqlWorkerEnv(
   if (storage?.role !== undefined) {
     const access = accessFor(config);
     const base = lanceUri(url, { ...access, credentials: undefined }, withoutKeys(env));
+    assertAwsRoleEndpoint(url, base.storageOptions.aws_endpoint, delegation);
     const baseCredentials = baseS3Credentials(config);
-    const stsRegion = access.region ?? env.S3_REGION ?? env.AWS_REGION;
+    const stsRegion = access.region ?? env.S3_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION;
     const creds = assumedRoleCredentials({
       roleArn: storage.role.arn,
       ...(storage.role.session_name ? { sessionName: storage.role.session_name } : {}),
@@ -417,8 +465,12 @@ export async function probeSqlCredential(
     const { credentials: _own, ...access } = revealedAccess(config);
     try {
       if (storage.impersonate_service_account !== undefined) {
+        // Validates that gs:// is not pointed at an emulator or non-Google endpoint.
+        lanceUri(url, { ...accessFor(config), credentials: undefined }, withoutKeys(env));
+        const sourceToken = baseGcsToken(config, delegation);
         const token = impersonatedServiceAccountToken(storage.impersonate_service_account, env, {
           scopes: [GCS_READONLY_SCOPE],
+          ...(sourceToken ? { sourceToken } : {}),
           ...(delegation.fetch ? { fetch: delegation.fetch } : {}),
           ...(delegation.now ? { now: delegation.now } : {}),
           ...(delegation.iamEndpoint ? { iamEndpoint: delegation.iamEndpoint } : {}),
@@ -430,8 +482,15 @@ export async function probeSqlCredential(
           ...(delegation.fetch ? { fetch: delegation.fetch } : {}),
         }).store;
       } else if (storage.role !== undefined) {
+        const base = lanceUri(
+          url,
+          { ...accessFor(config), credentials: undefined },
+          withoutKeys(env),
+        );
+        assertAwsRoleEndpoint(url, base.storageOptions.aws_endpoint, delegation);
         const baseCredentials = baseS3Credentials(config);
-        const stsRegion = access.region ?? env.S3_REGION ?? env.AWS_REGION;
+        const stsRegion =
+          access.region ?? env.S3_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION;
         const creds = await assumedRoleCredentials({
           roleArn: storage.role.arn,
           ...(storage.role.session_name ? { sessionName: storage.role.session_name } : {}),

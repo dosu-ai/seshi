@@ -57,6 +57,14 @@ export function prepareKind(message: string): SqlErrorKind {
 const CREDENTIAL_OPTIONS =
   /^(aws_(access_key_id|secret_access_key|session_token)|azure_storage_(account_key|sas_token)|azure_federated_token_file|google_(service_account_key|storage_token|bearer_token)|bearer_token)$/;
 
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /** The storage options (from `request.setup.storage_options` or `SESHI_SQL_STORAGE` in the
  * worker's environment), as a `TYPE lance` secret's `STORAGE_OPTIONS` map, which the extension
  * hands to Lance's object store as they are: `PROVIDER config` when they hold a credential, else
@@ -70,6 +78,11 @@ export function storageSecret(
   const entries = Object.entries(options).filter(
     (e): e is [string, string] => typeof e[1] === "string",
   );
+  for (const [k, v] of entries) {
+    if (hasControlChar(k) || hasControlChar(v)) {
+      throw new Error(`storage option "${k}" contains a control character`);
+    }
+  }
   const provider = entries.some(([k]) => CREDENTIAL_OPTIONS.test(k))
     ? "config"
     : "credential_chain";
@@ -135,6 +148,7 @@ export function typeName(type: DuckDBType): string {
  * statement. */
 export class DuckdbEngine implements Omit<SqlEngine, "script"> {
   private warmed: Warm | undefined;
+  private warming: Promise<void> | undefined;
   /** Why the last database could not be made ready (the extension missing): every query is
    * answered `unavailable` with it until one can. */
   private failure: string | undefined;
@@ -146,6 +160,14 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
    * that bound a query (memory, threads) and the lock come per query, after the views. */
   async warm(): Promise<void> {
     if (this.warmed !== undefined) return;
+    if (this.warming !== undefined) return this.warming;
+    this.warming = this.openWarm().finally(() => {
+      this.warming = undefined;
+    });
+    return this.warming;
+  }
+
+  private async openWarm(): Promise<void> {
     let instance: DuckDBInstance | undefined;
     try {
       instance = await DuckDBInstance.create(":memory:", {
@@ -193,7 +215,14 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
     let interrupted = false;
     try {
       const secret = storageSecret(request.setup.storage_options ?? this.env[SQL_STORAGE_ENV]);
-      if (secret !== undefined) await connection.run(secret);
+      if (secret !== undefined) {
+        try {
+          await connection.run(secret);
+        } catch {
+          // Never echo the CREATE SECRET statement or error detail: it carries storage credentials.
+          throw new QueryFailed("internal", "could not configure DuckDB storage secret");
+        }
+      }
       if (limits.memory_bytes !== undefined && limits.memory_bytes > 0) {
         await connection.run(`SET memory_limit = '${Math.floor(limits.memory_bytes)}B'`);
       }

@@ -1,6 +1,6 @@
 import { DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
 import { describe, expect, it } from "vitest";
-import { jsonValue, prepareKind, storageSecret } from "./engine";
+import { DuckdbEngine, jsonValue, prepareKind, storageSecret } from "./engine";
 
 describe("jsonValue", () => {
   it("gives integers as numbers at any depth: lists, arrays, structs, maps, unions", async () => {
@@ -49,6 +49,37 @@ describe("storageSecret", () => {
     expect(storageSecret(JSON.stringify({ aws_region: "us-east-1" }))).toContain(
       "PROVIDER credential_chain, STORAGE_OPTIONS map(['aws_region']::VARCHAR[], ['us-east-1']::VARCHAR[])",
     );
+    expect(() => storageSecret({ google_storage_token: "bad\0token" })).toThrow(
+      /control character/,
+    );
+  });
+
+  it("executes a DuckDB query with per-query request.setup.storage_options", async () => {
+    const engine = new DuckdbEngine();
+    const res = await engine.run({
+      id: "q1",
+      engine: "duckdb",
+      sql: "SELECT 1 AS ok",
+      setup: {
+        tables: { sessions: "", events: "", llm_calls: "" },
+        views: [],
+        storage_options: {
+          google_storage_token: "short-lived-token",
+        },
+      },
+      limits: {
+        max_rows: 10,
+        max_bytes: 65536,
+        timeout_ms: 5000,
+      },
+    });
+    // When the lance extension is not installed in the unit test env, DuckdbEngine reports
+    // unavailable cleanly; when it is installed, the query executes with the per-query secret.
+    if (!res.ok) {
+      expect(res.error.kind).toBe("unavailable");
+    } else {
+      expect(res.rows).toEqual([[1]]);
+    }
   });
 });
 

@@ -4,6 +4,8 @@ import { renewAt, renewing } from "./renewing";
 import { S3HttpError } from "./s3-fetch";
 import { type SigningCredentials, sha256Hex, signRequest } from "./sigv4";
 
+const STS_TIMEOUT_MS = 10_000;
+
 export interface AssumeRoleOptions {
   roleArn: string;
   sessionName: string;
@@ -14,6 +16,8 @@ export interface AssumeRoleOptions {
   /** The STS region; the regional endpoint is used when set, the global one otherwise. */
   region?: string;
   endpoint?: string;
+  /** How long STS has to answer; 10 s by default. */
+  timeoutMs?: number;
   fetch?: Fetch;
   now?: () => Date;
 }
@@ -33,13 +37,17 @@ function xmlValue(xml: string, tag: string): string | undefined {
     .replace(/&amp;/g, "&");
 }
 
+function defaultStsEndpoint(region: string | undefined): string {
+  if (!region) return "https://sts.amazonaws.com";
+  const suffix = region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
+  return `https://sts.${region}.${suffix}`;
+}
+
 /** Call `AssumeRole` and return the role's temporary keys. A refusal (no permission, a wrong
  * external id) is an `S3HttpError` with STS's error code. */
 export async function assumeRole(options: AssumeRoleOptions): Promise<AssumedCredentials> {
   const region = options.region ?? "us-east-1";
-  const endpoint =
-    options.endpoint ??
-    (options.region ? `https://sts.${options.region}.amazonaws.com` : "https://sts.amazonaws.com");
+  const endpoint = options.endpoint ?? defaultStsEndpoint(options.region);
   const url = new URL(`${endpoint.replace(/\/+$/, "")}/`);
   const form = new URLSearchParams({
     Action: "AssumeRole",
@@ -61,11 +69,20 @@ export async function assumeRole(options: AssumeRoleOptions): Promise<AssumedCre
     ...(options.now ? { date: options.now() } : {}),
   });
   const fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
-  const response = await fetchImpl(url.toString(), {
-    method: "POST",
-    headers,
-    body: body as BodyInit,
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(url.toString(), {
+      method: "POST",
+      headers,
+      body: body as BodyInit,
+      signal: AbortSignal.timeout(options.timeoutMs ?? STS_TIMEOUT_MS),
+    });
+  } catch (err) {
+    throw new AwsCredentialsError(
+      `AssumeRole ${options.roleArn} via ${url.origin} failed: ${err instanceof Error ? err.message : String(err)}`,
+      err,
+    );
+  }
   const text = await response.text();
   if (!response.ok) {
     const code = xmlValue(text, "Code");
@@ -97,19 +114,23 @@ export interface AssumedRoleCredentialsOptions {
   baseCredentials?: SigningCredentials | AwsCredentialSource;
   region?: string;
   endpoint?: string;
+  /** How long STS has to answer; 10 s by default. */
+  timeoutMs?: number;
   env?: Readonly<Record<string, string | undefined>>;
   fetch?: Fetch;
   now?: () => Date;
 }
 
 /** A renewing AWS credential source that calls STS `AssumeRole` for `roleArn` and caches the
- * temporary keys until five minutes before expiry. */
+ * temporary keys until five minutes before expiry. STS failures throw `AwsCredentialsError`
+ * (never `S3HttpError`) so a bucket store does not mistake them for a bucket denial. */
 export function assumedRoleCredentials(
   options: AssumedRoleCredentialsOptions,
 ): AwsCredentialSource {
   const now = options.now ?? (() => new Date());
   const env = options.env ?? process.env;
   const sessionName = options.sessionName ?? "seshi-sql";
+  const endpoint = options.endpoint ?? (env.AWS_ENDPOINT_URL_STS || undefined);
   let ambientRole: AwsCredentialSource | undefined;
   const resolveBase = async (): Promise<SigningCredentials> => {
     if (options.baseCredentials) {
@@ -117,14 +138,18 @@ export function assumedRoleCredentials(
         ? await options.baseCredentials()
         : options.baseCredentials;
     }
-    const accessKeyId = env.S3_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID;
-    const secretAccessKey = env.S3_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY;
-    if (accessKeyId && secretAccessKey) {
-      const sessionToken = env.S3_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN;
+    if (env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY) {
       return {
-        accessKeyId,
-        secretAccessKey,
-        ...(sessionToken ? { sessionToken } : {}),
+        accessKeyId: env.S3_ACCESS_KEY_ID,
+        secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+        ...(env.S3_SESSION_TOKEN ? { sessionToken: env.S3_SESSION_TOKEN } : {}),
+      };
+    }
+    if (env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) {
+      return {
+        accessKeyId: env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+        ...(env.AWS_SESSION_TOKEN ? { sessionToken: env.AWS_SESSION_TOKEN } : {}),
       };
     }
     ambientRole ??= roleCredentials(env, {
@@ -139,19 +164,26 @@ export function assumedRoleCredentials(
     return ambientRole();
   };
   return renewing(async () => {
-    const fresh = await assumeRole({
-      roleArn: options.roleArn,
-      sessionName,
-      ...(options.externalId !== undefined ? { externalId: options.externalId } : {}),
-      ...(options.durationSeconds !== undefined
-        ? { durationSeconds: options.durationSeconds }
-        : {}),
-      credentials: await resolveBase(),
-      ...(options.region ? { region: options.region } : {}),
-      ...(options.endpoint ? { endpoint: options.endpoint } : {}),
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-      now,
-    });
+    let fresh: AssumedCredentials;
+    try {
+      fresh = await assumeRole({
+        roleArn: options.roleArn,
+        sessionName,
+        ...(options.externalId !== undefined ? { externalId: options.externalId } : {}),
+        ...(options.durationSeconds !== undefined
+          ? { durationSeconds: options.durationSeconds }
+          : {}),
+        credentials: await resolveBase(),
+        ...(options.region ? { region: options.region } : {}),
+        ...(endpoint ? { endpoint } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+        now,
+      });
+    } catch (err) {
+      if (err instanceof AwsCredentialsError) throw err;
+      throw new AwsCredentialsError(err instanceof Error ? err.message : String(err), err);
+    }
     const at = now().getTime();
     return {
       value: {

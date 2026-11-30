@@ -121,7 +121,13 @@ export type LanceSection = z.output<typeof lanceSection>;
 
 export const sqlStorageRole = z
   .strictObject({
-    arn: z.string().min(1).describe("The read-only AWS IAM role to assume."),
+    arn: z
+      .string()
+      .regex(
+        /^arn:aws(?:-[a-z-]+)?:iam::\d{12}:role\/.+/,
+        "an AWS IAM role ARN (arn:aws:iam::<account>:role/<name>)",
+      )
+      .describe("The read-only AWS IAM role to assume."),
     external_id: secret().optional().describe("The external id the role requires."),
     session_name: z
       .string()
@@ -155,8 +161,7 @@ export const sqlStorageCredentials = z
       ),
     impersonate_service_account: z
       .string()
-      .min(1)
-      .regex(/^[^@\s]+@[^@\s]+$/, "a Google service account email")
+      .regex(/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/, "a Google service account email")
       .optional()
       .describe(
         "A Google service account email to impersonate via IAM Credentials API for short-lived read-only tokens (gs://), instead of a static service account key.",

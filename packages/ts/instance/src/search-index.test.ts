@@ -82,22 +82,45 @@ describe("the sql workers' environment (sqlWorkerEnv)", () => {
   });
 
   it("refuses a credential for another kind of bucket", () => {
-    const c = config(
-      `[store]\nurl = "s3://acme"\n${LANCE}[search.sql.storage]\nsas_token = "sv=1"\n`,
+    expect(() =>
+      config(`[store]\nurl = "s3://acme"\n${LANCE}[search.sql.storage]\nsas_token = "sv=1"\n`),
+    ).toThrow(/search\.sql\.storage/);
+    expect(() =>
+      config(
+        `[store]\nurl = "s3://acme"\n${LANCE}[search.sql.storage]\nimpersonate_service_account = "ro@p.iam.gserviceaccount.com"\n`,
+      ),
+    ).toThrow(/impersonate_service_account/);
+    expect(() =>
+      config(
+        `[store]\nurl = "gs://acme"\n${LANCE}[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/ro" }\n`,
+      ),
+    ).toThrow(/role applies to an s3/);
+    expect(() =>
+      config(
+        `[store]\nurl = "r2://acme"\naccount_id = "abc"\n${LANCE}[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/ro" }\n`,
+      ),
+    ).toThrow(/role applies to an s3/);
+  });
+
+  it("refuses sending AWS role credentials to a non-AWS S3 endpoint and rejects GCS emulator during probe", async () => {
+    const customEndpoint = config(
+      `[store]\nurl = "s3://acme"\nendpoint = "http://127.0.0.1:9000"\n${LANCE}[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/ro" }\n`,
     );
-    expect(() => sqlWorkerEnv(c, "d", {})).toThrow(/search\.sql\.storage/);
-    const impOnS3 = config(
-      `[store]\nurl = "s3://acme"\n${LANCE}[search.sql.storage]\nimpersonate_service_account = "ro@p.iam.gserviceaccount.com"\n`,
+    expect(() => sqlWorkerEnv(customEndpoint, "d", {})).toThrow(/non-AWS endpoint/);
+    expect(await probeSqlCredential(customEndpoint, "d", {})).toEqual({
+      result: "unknown",
+      error: expect.stringContaining("non-AWS endpoint"),
+    });
+
+    const gcs = config(
+      `[store]\nurl = "gs://acme"\n${LANCE}[search.sql.storage]\nimpersonate_service_account = "ro@p.iam.gserviceaccount.com"\n`,
     );
-    expect(() => sqlWorkerEnv(impOnS3, "d", {})).toThrow(/impersonate_service_account/);
-    const roleOnGs = config(
-      `[store]\nurl = "gs://acme"\n${LANCE}[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/ro" }\n`,
-    );
-    expect(() => sqlWorkerEnv(roleOnGs, "d", {})).toThrow(/role applies to an s3/);
-    const roleOnR2 = config(
-      `[store]\nurl = "r2://acme"\naccount_id = "abc"\n${LANCE}[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/ro" }\n`,
-    );
-    expect(() => sqlWorkerEnv(roleOnR2, "d", {})).toThrow(/role applies to an s3/);
+    expect(
+      await probeSqlCredential(gcs, "d", { STORAGE_EMULATOR_HOST: "http://127.0.0.1:4443" }),
+    ).toEqual({
+      result: "unknown",
+      error: expect.stringContaining("Google Cloud Storage only"),
+    });
   });
 
   it("mints short-lived read-only GCS tokens per query via impersonate_service_account and keeps worker env empty", async () => {

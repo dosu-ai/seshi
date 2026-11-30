@@ -2751,15 +2751,14 @@
                 "impersonate_service_account": {
                   "description": "A Google service account email to impersonate via IAM Credentials API for short-lived read-only tokens (gs://), instead of a static service account key.",
                   "type": "string",
-                  "minLength": 1,
-                  "pattern": "^[^@\\s]+@[^@\\s]+$"
+                  "pattern": "^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
                 },
                 "role": {
                   "type": "object",
                   "properties": {
                     "arn": {
                       "type": "string",
-                      "minLength": 1,
+                      "pattern": "^arn:aws(?:-[a-z-]+)?:iam::\\d{12}:role\\/.+",
                       "description": "The read-only AWS IAM role to assume."
                     },
                     "external_id": {

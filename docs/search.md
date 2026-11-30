@@ -282,8 +282,13 @@ impersonate_service_account = "seshi-sql-ro@my-project.iam.gserviceaccount.com" 
   search bucket (or under an IAM condition on the index's prefix when sharing a bucket). Prefer
   `impersonate_service_account = "<email>"`, granting the API's service account
   `roles/iam.serviceAccountTokenCreator` on that read-only service account only—no JSON key file
-  is needed. When sharing a bucket, Lance lists the prefix, and a list request is checked against
-  the bucket, not an object, so the condition needs both halves:
+  is needed. On raw GCE VMs (outside Cloud Run / GKE Workload Identity), the VM's OAuth access
+  scope must include `cloud-platform` so the caller can reach the IAM Credentials API. Because
+  seshi requests the `devstorage.read_only` OAuth scope for the minted token, `seshi doctor`
+  verifies that the minted token cannot write, not that the target service account's own IAM
+  bindings are read-only—still keep the target service account on `roles/storage.objectViewer`
+  for defense in depth. When sharing a bucket, Lance lists the prefix, and a list request is
+  checked against the bucket, not an object, so the condition needs both halves:
 
   ```
   resource.name.startsWith("projects/_/buckets/<bucket>/objects/search/<deployment>/")
@@ -295,7 +300,11 @@ impersonate_service_account = "seshi-sql-ro@my-project.iam.gserviceaccount.com" 
   is not used.
 - **S3 and R2:** on AWS S3, prefer `role = { arn = "…" }` (with optional `external_id` and
   `session_name`), trusting only the API's task or instance role and allowing `s3:GetObject` on
-  the index prefix and `s3:ListBucket` (with `s3:prefix` when sharing a bucket). Static
+  the index prefix and `s3:ListBucket` (with `s3:prefix` when sharing a bucket). When
+  `[search.lance] uri` points at a separate S3 bucket from `[store]`, set `[search.lance] region`
+  explicitly (or `AWS_REGION` in the environment) so both LanceDB and regional STS target the
+  right region. Ambient role resolution uses ECS container credentials, EKS Pod Identity, EC2
+  IMDSv2, or static `AWS_*`/`S3_*` base credentials (not EKS IRSA web-identity files). Static
   `access_key_id` + `secret_access_key` remain supported for S3 and R2.
 - **Azure:** a SAS token for the container with read and list only, ideally a user-delegation
   SAS scoped to the index's directory.

@@ -150,4 +150,40 @@ describe("assumedRoleCredentials", () => {
     });
     await expect(source()).rejects.toThrow(AwsCredentialsError);
   });
+
+  it("wraps STS HTTP refusals into AwsCredentialsError (not S3HttpError) and honors AWS_ENDPOINT_URL_STS and cn-* endpoints", async () => {
+    const denied = sts(
+      () =>
+        new Response(
+          "<ErrorResponse><Error><Code>AccessDenied</Code><Message>denied</Message></Error></ErrorResponse>",
+          { status: 403 },
+        ),
+    );
+    const source = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      region: "cn-north-1",
+      env: { S3_ACCESS_KEY_ID: "AKID", S3_SECRET_ACCESS_KEY: "secret", AWS_SESSION_TOKEN: "stale" },
+      fetch: denied.fetch,
+    });
+    const err = await source().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AwsCredentialsError);
+    expect(err).not.toBeInstanceOf(S3HttpError);
+    expect(denied.seen[0]?.url).toBe("https://sts.cn-north-1.amazonaws.com.cn/");
+    // S3_* keys must not be paired with an unrelated AWS_SESSION_TOKEN.
+    expect(denied.seen[0]?.headers["x-amz-security-token"]).toBeUndefined();
+
+    const custom = sts(() => new Response(OK));
+    const viaEnv = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      region: "us-west-2",
+      env: {
+        AWS_ACCESS_KEY_ID: "AKID",
+        AWS_SECRET_ACCESS_KEY: "secret",
+        AWS_ENDPOINT_URL_STS: "https://sts.internal.example",
+      },
+      fetch: custom.fetch,
+    });
+    await viaEnv();
+    expect(custom.seen[0]?.url).toBe("https://sts.internal.example/");
+  });
 });
