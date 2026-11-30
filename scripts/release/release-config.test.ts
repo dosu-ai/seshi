@@ -148,6 +148,7 @@ describe("ci.yml", () => {
     expect(docker).toContain("SESHI_IMAGE: seshi-smoke");
     const publish = CI.slice(CI.indexOf("\n  sandbox-kit:"), CI.indexOf("\n  npm:"));
     expect(publish).toContain("needs: release");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(publish).toContain("ref: v${{ needs.release.outputs.version }}");
     expect(publish).toContain("file: deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml");
     expect(publish).toContain("platforms: linux/amd64,linux/arm64");
@@ -155,8 +156,10 @@ describe("ci.yml", () => {
     const verify = CI.slice(CI.indexOf("\n  verify-sandbox-kit:"), CI.indexOf("\n  verify-kit:"));
     expect(verify).toContain("needs: [release, image, sandbox-kit]");
     expect(verify).toContain("runner: [ubuntu-latest, ubuntu-24.04-arm]");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(verify).toContain("ref: v${{ needs.release.outputs.version }}");
     expect(verify).toContain("sh scripts/sandbox-kit-smoke.sh");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(verify).toContain("-sandbox-kit:${{ needs.release.outputs.version }}");
     expect(verify).not.toContain("docker/login-action");
   });

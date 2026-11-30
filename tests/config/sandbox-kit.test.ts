@@ -63,6 +63,7 @@ describe("deploy/sandbox/seshi-sandbox-kit", () => {
     expect(descriptor.args.version?.default).toBe(model.version);
     expect(descriptor.args.version?.buildArg).toBe("SESHI_VERSION");
     expect(dockerfile).toContain("ARG SESHI_VERSION");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: sandbox-kit expression, meant literally
     expect(descriptor.provides).toEqual(["seshi@${{ kit.args.version }}"]);
   });
 
@@ -87,6 +88,7 @@ describe("deploy/sandbox/seshi-sandbox-kit", () => {
       expect(network.runtime.allow).toContain(rule.domain);
       expect(rule.format).toBe("Bearer %s");
     }
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: sandbox-kit expression, meant literally
     expect(network.runtime.allow).toEqual(["${{ kit.args.host }}"]);
     // The startup hook signs in with it, so it must see the variable.
     expect(lifecycle.startup[0]?.env).toContain(config.apiKey.name);
