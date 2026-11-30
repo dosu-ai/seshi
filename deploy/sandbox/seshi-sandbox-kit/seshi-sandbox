@@ -23,22 +23,251 @@ if [ -z "${HOME:-}" ] || [ "$HOME" = / ]; then
   export HOME
 fi
 
-# Run a command with a wall-clock timeout when GNU/BusyBox `timeout` is present, so a hung HTTP
-# connection cannot stretch retries across hours (the client default timeout is 120 s).
+state_dir_of() {
+  printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/seshi"
+}
+
+config_dir_of() {
+  printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/seshi"
+}
+
+# Check once in the parent shell whether `timeout` (GNU/BusyBox coreutils) is available.
+# Calling this before any subshell/pipeline ensures the note is logged at most once while the
+# wall-clock deadline check between tries still bounds retries.
+HAS_TIMEOUT=""
+check_timeout() {
+  [ -z "$HAS_TIMEOUT" ] || return 0
+  if command -v timeout >/dev/null 2>&1; then
+    HAS_TIMEOUT=1
+  else
+    HAS_TIMEOUT=0
+    say "note: 'timeout' is not on PATH; individual login/status tries are not bounded (wall-clock retry deadline still applies between tries)"
+  fi
+}
+
+# Run a command with a wall-clock timeout when `timeout` is present, so a hung HTTP connection
+# cannot stretch retries across hours (the client default timeout is 120 s).
 run_with_timeout() {
   secs=$1
   shift
-  if command -v timeout >/dev/null 2>&1; then
+  if [ "${HAS_TIMEOUT:-0}" = 1 ]; then
     timeout "$secs" "$@"
   else
     "$@"
   fi
 }
 
+# Extract the first string value for a JSON key from pretty-printed `seshi --json` output.
+json_string_field() {
+  printf '%s\n' "$2" | awk -v key="\"$1\":" '
+    {
+      idx = index($0, key)
+      if (idx == 0) next
+      rest = substr($0, idx + length(key))
+      if (rest !~ /^[[:space:]]*"/) next
+      sub(/^[[:space:]]*"/, "", rest)
+      sub(/"[[:space:]]*,?[[:space:]]*$/, "", rest)
+      print rest
+      exit
+    }
+  '
+}
+
+# Read a plain `key=value` entry from the sandbox profile file without sourcing or eval.
+profile_get() {
+  [ -r "$2" ] || return 0
+  awk -v prefix="$1=" '
+    index($0, prefix) == 1 {
+      print substr($0, length(prefix) + 1)
+      exit
+    }
+  ' "$2"
+}
+
+# Record the capture profile (HOME, state dir, config dir, and once signed in, server URL and
+# owner) in `$state_dir/sandbox-profile` (0600), so `flush` can verify it is flushing the same
+# capture state and signed-in profile that hooks and `start` use.
+write_profile() {
+  prof_server=${1:-}
+  prof_owner=${2:-}
+  state_dir=$(state_dir_of)
+  config_dir=$(config_dir_of)
+  profile_file="$state_dir/sandbox-profile"
+  mkdir -p "$state_dir" || return 1
+  if [ -r "$profile_file" ]; then
+    existing_home=$(profile_get home "$profile_file")
+    existing_state=$(profile_get state_dir "$profile_file")
+    existing_config=$(profile_get config_dir "$profile_file")
+    if [ "$existing_home" = "$HOME" ] && [ "$existing_state" = "$state_dir" ] &&
+      [ "$existing_config" = "$config_dir" ]; then
+      [ -n "$prof_server" ] || prof_server=$(profile_get server "$profile_file")
+      [ -n "$prof_owner" ] || prof_owner=$(profile_get owner "$profile_file")
+    fi
+  fi
+  tmp="$profile_file.tmp.$$"
+  (
+    umask 077
+    printf 'home=%s\nstate_dir=%s\nconfig_dir=%s\nserver=%s\nowner=%s\n' \
+      "$HOME" "$state_dir" "$config_dir" "$prof_server" "$prof_owner" >"$tmp"
+  ) && mv "$tmp" "$profile_file"
+}
+
+# Extract `uploader.target` from `state.json` (pretty-printed JSON).
+state_uploader_target() {
+  [ -r "$1" ] || return 0
+  awk '
+    !in_uploader && $0 ~ /^ +"uploader":[[:space:]]*\{$/ {
+      match($0, /^ +/)
+      u_indent = RLENGTH
+      in_uploader = 1
+      next
+    }
+    in_uploader {
+      match($0, /^ */)
+      if (RLENGTH == u_indent && $0 ~ /^ +\},?$/) {
+        in_uploader = 0
+        next
+      }
+      if (RLENGTH == u_indent * 2 && $0 ~ /^ +"target":[[:space:]]*"/) {
+        line = $0
+        sub(/^ +"target":[[:space:]]*"/, "", line)
+        sub(/"[[:space:]]*,?[[:space:]]*$/, "", line)
+        print line
+        exit
+      }
+    }
+  ' "$1"
+}
+
+# List sessions from `seshi upload --since 30d --json` whose result is refused or held/not stored.
+# Emits `category<TAB>result<TAB>key<TAB>path` where category is `refused` or `held`.
+upload_unsettled_sessions() {
+  printf '%s\n' "$1" | awk '
+    function flush_item() {
+      if (res == "") return
+      cat = ""
+      if (res ~ /^refused/ || res == "retraction refused") {
+        cat = "refused"
+      } else if (res == "too small yet" || res == "dropped by review" ||
+                 res == "waiting" || res == "retrying" ||
+                 res == "resending" || res == "retracting" || res == "forgotten") {
+        cat = "held"
+      }
+      if (cat != "") {
+        printf "%s\t%s\t%s\t%s\n", cat, res, (key != "" ? key : path), path
+      }
+      key = ""; path = ""; res = ""
+    }
+    !in_sessions && $0 ~ /^ +"sessions":[[:space:]]*\[$/ {
+      in_sessions = 1
+      next
+    }
+    in_sessions && $0 ~ /^ +\],?$/ {
+      flush_item()
+      in_sessions = 0
+      next
+    }
+    in_sessions {
+      if ($0 ~ /^ +\{$/) {
+        key = ""; path = ""; res = ""
+        next
+      }
+      if ($0 ~ /^ +\},?$/) {
+        flush_item()
+        next
+      }
+      if ($0 ~ /^ +"key":[[:space:]]*"/) {
+        v = $0; sub(/^ +"key":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); key = v
+      } else if ($0 ~ /^ +"path":[[:space:]]*"/) {
+        v = $0; sub(/^ +"path":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); path = v
+      } else if ($0 ~ /^ +"result":[[:space:]]*"/) {
+        v = $0; sub(/^ +"result":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); res = v
+      }
+    }
+  '
+}
+
+# Inspect every session in `state.json` (not truncated to 5 like `seshi capture status --json`)
+# for permanently refused, held (`too small yet`), or dropped sessions.
+# Emits `category<TAB>state<TAB>key<TAB>path`.
+state_unsettled_sessions() {
+  [ -r "$1" ] || return 0
+  awk '
+    function flush_session() {
+      if (skey == "") return
+      if (retract == "failed") {
+        printf "refused\tretraction refused\t%s\t%s\n", skey, spath
+      } else if (toggle == "off" || has_excluded || has_frozen) {
+        # Intentionally not captured
+      } else if (perm_err) {
+        printf "refused\trefused (%s)\t%s\t%s\n", (err_code != "" ? err_code : "permanent"), skey, spath
+      } else if (!stored && last_status == "filtered") {
+        printf "held\ttoo small yet\t%s\t%s\n", skey, spath
+      } else if (!stored && last_status == "dropped") {
+        printf "held\tdropped by review\t%s\t%s\n", skey, spath
+      }
+      skey = ""; spath = ""; stored = 0; last_status = ""; toggle = ""; retract = ""
+      has_excluded = 0; has_frozen = 0; perm_err = 0; err_code = ""; in_err = 0
+    }
+    !in_sessions && $0 ~ /^ +"sessions":[[:space:]]*\{$/ {
+      match($0, /^ +/)
+      unit = RLENGTH
+      in_sessions = 1
+      next
+    }
+    in_sessions {
+      match($0, /^ */)
+      ind = RLENGTH
+      if (ind == unit && $0 ~ /^ +\},?$/) {
+        flush_session()
+        in_sessions = 0
+        next
+      }
+      if (ind == unit * 2 && $0 ~ /^ +"[^"]+":[[:space:]]*\{$/) {
+        flush_session()
+        k = $0
+        sub(/^ +"/, "", k)
+        sub(/":[[:space:]]*\{$/, "", k)
+        skey = k
+        next
+      }
+      if (ind == unit * 2 && $0 ~ /^ +\},?$/) {
+        flush_session()
+        next
+      }
+      if (skey == "") next
+      if (ind == unit * 3) {
+        if ($0 ~ /^ +\},?$/) { in_err = 0; next }
+        if ($0 ~ /^ +"error":[[:space:]]*\{$/) { in_err = 1; next }
+        if ($0 ~ /^ +"excluded":[[:space:]]*\{$/) { has_excluded = 1; next }
+        if ($0 ~ /^ +"frozen":[[:space:]]*\{$/) { has_frozen = 1; next }
+        if ($0 ~ /^ +"stored":[[:space:]]*true,?$/) { stored = 1; next }
+        if ($0 ~ /^ +"last_status":[[:space:]]*"/) {
+          v = $0; sub(/^ +"last_status":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); last_status = v; next
+        }
+        if ($0 ~ /^ +"toggle":[[:space:]]*"/) {
+          v = $0; sub(/^ +"toggle":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); toggle = v; next
+        }
+        if ($0 ~ /^ +"retract":[[:space:]]*"/) {
+          v = $0; sub(/^ +"retract":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); retract = v; next
+        }
+        if ($0 ~ /^ +"path":[[:space:]]*"/) {
+          v = $0; sub(/^ +"path":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); spath = v; next
+        }
+      } else if (in_err && ind == unit * 4) {
+        if ($0 ~ /^ +"permanent":[[:space:]]*true,?$/) { perm_err = 1; next }
+        if ($0 ~ /^ +"code":[[:space:]]*"/) {
+          v = $0; sub(/^ +"code":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); err_code = v; next
+        }
+      }
+    }
+  ' "$1"
+}
+
 # Credentials in credentials.json (0600) beside the CLI config, never a keychain: a sandbox has
 # no secret service, and a login would hang or fail looking for one.
 keychain_off() {
-  config="${XDG_CONFIG_HOME:-$HOME/.config}/seshi/config.toml"
+  config="$(config_dir_of)/config.toml"
   mkdir -p "$(dirname "$config")" || return
   if [ ! -e "$config" ]; then
     (umask 077 && printf 'keychain = false\n' >"$config")
@@ -160,6 +389,7 @@ setup() {
   if [ "$install_code" -ne 0 ]; then
     say "capture install exited $install_code (see above); checking installed hooks"
   fi
+  write_profile "" "" || say "warning: could not record sandbox capture profile"
   check_hooks || true
 }
 
@@ -169,6 +399,7 @@ login() {
     say "no SESHI_TOKEN: run 'sbx secret set seshi' on the host with a device token, or 'seshi login --server $server --token -' in the sandbox"
     return 0
   fi
+  check_timeout
   # Device tokens only: `seshi login --token -` never sends X-Seshi-User, so an org key is
   # refused by the server with exit 5. Runs in the background so it can wait out a server that
   # is down or still starting; sessions queue meanwhile and upload once signed in.
@@ -186,6 +417,11 @@ login() {
     case "$code" in
       0)
         [ -n "$out" ] && printf '%s\n' "$out"
+        whoami_json=$(run_with_timeout "$try_timeout" "$SESHI" whoami --json 2>/dev/null || true)
+        signed_server=$(json_string_field where "$whoami_json")
+        signed_owner=$(json_string_field owner "$whoami_json")
+        write_profile "${signed_server:-${server%/}}" "$signed_owner" ||
+          say "warning: could not record signed-in sandbox profile"
         return 0
         ;;
       2 | 3 | 5)
@@ -240,6 +476,7 @@ start() {
 }
 
 status() {
+  check_timeout
   bad=0
   if ! check_hooks; then
     bad=1
@@ -274,9 +511,13 @@ summary_number() {
 }
 
 flush() {
-  # Refuse to run as another user or with another HOME (e.g. `sbx exec --user root`): an empty
-  # state directory would otherwise report 0 queued and let the caller delete the sandbox.
-  state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/seshi"
+  check_timeout
+  # Refuse to run as another user or with a different profile/HOME (e.g. `sbx exec --user root`,
+  # or a different signed-in profile for the same uid): an unrelated or empty state directory
+  # would otherwise report 0 queued and let the caller delete the sandbox.
+  state_dir=$(state_dir_of)
+  config_dir=$(config_dir_of)
+  profile_file="$state_dir/sandbox-profile"
   uid=$(id -u)
   state_owner=$(stat -c %u "$state_dir" 2>/dev/null || true)
   if [ ! -d "$state_dir" ] || [ "$state_owner" != "$uid" ]; then
@@ -290,11 +531,48 @@ flush() {
       return 1
     fi
   fi
-  # Confirm sign-in and server reachability before checking the queue.
-  whoami_out=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami 2>&1)
+  prof_owner_uid=$(stat -c %u "$profile_file" 2>/dev/null || true)
+  if [ ! -r "$profile_file" ] || [ "$prof_owner_uid" != "$uid" ]; then
+    say "refusing to flush: $state_dir was not initialized by seshi-sandbox (run flush as the agent user with its HOME and XDG paths)"
+    return 1
+  fi
+  prof_home=$(profile_get home "$profile_file")
+  prof_state=$(profile_get state_dir "$profile_file")
+  prof_config=$(profile_get config_dir "$profile_file")
+  prof_server=$(profile_get server "$profile_file")
+  prof_owner=$(profile_get owner "$profile_file")
+  if [ "$prof_home" != "$HOME" ] || [ "$prof_state" != "$state_dir" ] || [ "$prof_config" != "$config_dir" ]; then
+    say "refusing to flush: capture state at $state_dir belongs to a different profile (expected HOME=$prof_home, config=$prof_config, state=$prof_state)"
+    return 1
+  fi
+  # Confirm sign-in, server reachability, and that the signed-in profile matches this capture state.
+  whoami_json=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami --json 2>&1)
   whoami_code=$?
   if [ "$whoami_code" -ne 0 ]; then
-    say "refusing to flush: not signed in or cannot reach the server (exit $whoami_code): ${whoami_out:-timed out}"
+    say "refusing to flush: not signed in or cannot reach the server (exit $whoami_code): ${whoami_json:-timed out}"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  whoami_server=$(json_string_field where "$whoami_json")
+  whoami_owner=$(json_string_field owner "$whoami_json")
+  if [ -z "$whoami_server" ] || [ -z "$whoami_owner" ]; then
+    say "refusing to flush: could not determine signed-in server and owner from 'seshi whoami --json'"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  if [ -n "$prof_server" ] && [ "$prof_server" != "$whoami_server" ]; then
+    say "refusing to flush: capture state is for server $prof_server, but signed in to $whoami_server"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  if [ -n "$prof_owner" ] && [ "$prof_owner" != "$whoami_owner" ]; then
+    say "refusing to flush: capture state is for owner $prof_owner, but signed in as $whoami_owner"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  state_target=$(state_uploader_target "$state_dir/state.json")
+  if [ -n "$state_target" ] && [ "$state_target" != "$whoami_server" ]; then
+    say "refusing to flush: capture state targets $state_target, but signed in to $whoami_server"
     say "do not remove this sandbox yet"
     return 1
   fi
@@ -303,15 +581,13 @@ flush() {
   fi
   # Every installed agent's sessions from the past 30 days, through the same queue as hooks, so
   # a session a hook missed is queued too. Do not discard its exit code or permanently refused
-  # outcomes: a permanently refused session is not "pending" in `daemon --once`.
+  # outcomes: a permanently refused or held (`too small yet`) session is not "pending" in
+  # `daemon --once`.
   upload_out=$("$SESHI" upload --since 30d --json 2>&1)
   upload_code=$?
-  upload_compact=$(printf '%s' "$upload_out" | tr -d ' \n\r\t')
-  refused=0
-  case "$upload_compact" in
-    *'"result":"refused'* | *'"result":"retractionrefused'*) refused=1 ;;
-  esac
-  if [ "$upload_code" -ne 0 ] || [ "$refused" -ne 0 ]; then
+  upload_issues=$(upload_unsettled_sessions "$upload_out")
+  upload_refused=$(printf '%s\n' "$upload_issues" | awk -F '\t' '$1 == "refused"')
+  if [ "$upload_code" -ne 0 ] || [ -n "$upload_refused" ]; then
     printf '%s\n' "$upload_out"
     "$SESHI" capture status || true
     say "upload failed or sessions were refused (exit $upload_code); do not remove this sandbox yet"
@@ -345,15 +621,26 @@ flush() {
     say "not everything was sent; do not remove this sandbox yet"
     return 1
   fi
-  status_after=$("$SESHI" capture status --json 2>/dev/null || true)
-  status_compact=$(printf '%s' "$status_after" | tr -d ' \n\r\t')
-  case "$status_compact" in
-    *'"state":"refused'* | *'"state":"retractionrefused'*)
-      "$SESHI" capture status || true
-      say "one or more sessions were permanently refused; do not remove this sandbox yet"
-      return 1
-      ;;
-  esac
+  # Inspect every session in state.json (not just the 5 most recent in capture status --json)
+  # plus any unsettled outcomes from `seshi upload --since 30d --json`.
+  state_issues=$(state_unsettled_sessions "$state_dir/state.json")
+  all_issues=$(printf '%s\n%s\n' "$upload_issues" "$state_issues" | awk -F '\t' 'NF >= 3 && !seen[$1 FS $3]++')
+  refused_list=$(printf '%s\n' "$all_issues" | awk -F '\t' '$1 == "refused"')
+  held_list=$(printf '%s\n' "$all_issues" | awk -F '\t' '$1 == "held"')
+  if [ -n "$refused_list" ]; then
+    say "sessions permanently refused by the server:"
+    printf '%s\n' "$refused_list" | awk -F '\t' '{ printf "  %s  (%s)%s\n", $3, $2, ($4 != "" && $4 != $3 ? "  " $4 : "") }'
+    "$SESHI" capture status || true
+    say "one or more sessions were permanently refused; do not remove this sandbox yet"
+    return 1
+  fi
+  if [ -n "$held_list" ]; then
+    say "sessions held locally and not on the server:"
+    printf '%s\n' "$held_list" | awk -F '\t' '{ printf "  %s  (%s)%s\n", $3, $2, ($4 != "" && $4 != $3 ? "  " $4 : "") }'
+    "$SESHI" capture status || true
+    say "one or more sessions are held (for example, below the server's minimum size filter) and are not on the server; do not remove this sandbox yet"
+    return 1
+  fi
   say "every session is on the server; nothing is queued"
 }
 
