@@ -1,3 +1,10 @@
+# [0.34.0](https://github.com/dosu-ai/seshi/compare/v0.33.0...v0.34.0) (2026-11-30)
+
+
+### Features
+
+* **sources:** let an object in an s3 source carry labels ([#109](https://github.com/dosu-ai/seshi/issues/109)) ([ca179b1](https://github.com/dosu-ai/seshi/commit/ca179b1ff6e5458555c562dc022b60b351784c19)), closes [#108](https://github.com/dosu-ai/seshi/issues/108)
+
 # [0.33.0](https://github.com/dosu-ai/seshi/compare/v0.32.0...v0.33.0) (2026-11-30)
 
 

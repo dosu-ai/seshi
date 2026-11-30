@@ -1,3 +1,5 @@
+import { type Labels, labelsProblems } from "@seshi/model";
+
 export interface KeyFields {
   session?: string;
   format?: string;
@@ -108,4 +110,22 @@ export function metadataFields(metadata: Readonly<Record<string, string>>): KeyF
     if (value) fields[name as keyof KeyFields] = value;
   }
   return fields;
+}
+
+/** The labels a writer put on an object as `x-amz-meta-seshi-labels`, a JSON object of strings.
+ * They are one entry because a label's key may hold `.`, which not every store takes in a
+ * metadata name. `problem` says what is wrong with them, never what they hold. */
+export function metadataLabels(
+  metadata: Readonly<Record<string, string>>,
+): { labels?: Labels } | { problem: string } {
+  const text = metadata["seshi-labels"]?.trim();
+  if (!text) return {};
+  let labels: unknown;
+  try {
+    labels = JSON.parse(text);
+  } catch {
+    return { problem: "not JSON" };
+  }
+  const problems = labelsProblems(labels);
+  return problems.length > 0 ? { problem: problems.join("; ") } : { labels: labels as Labels };
 }
