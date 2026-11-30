@@ -244,9 +244,11 @@ jobs:
         env:
           KIT_IMAGE_REPOSITORY: seshi-smoke
           KIT_IMAGE_TAG: latest
-      # The Docker Sandboxes kit (deploy/sandbox/), built through its own frontend and laid
-      # over a stand-in agent image, against the Docker kit's server. This checkout's seshi
-      # replaces the release the kit pins, so a capture change is tested before it ships.
+      # The Docker Sandboxes kit (deploy/sandbox/), built through its own frontend (including a
+      # multi-platform amd64/arm64 OCI layout whose descriptor annotations are compared in full
+      # against seshi-sandbox-kit.yaml) and laid over a stand-in agent image, against the Docker
+      # kit's server. This checkout's seshi replaces the release the kit pins, so a capture change
+      # is tested before it ships.
       - name: The Docker Sandboxes kit, with this image's seshi
         run: sh scripts/sandbox-kit-smoke.sh
         env:

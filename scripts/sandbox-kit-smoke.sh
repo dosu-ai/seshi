@@ -3,6 +3,9 @@
 # frontend, lays it over a stand-in agent image the way a sandbox composes a mixin, and checks
 # it the way a sandbox would run it, against the Docker kit's server (deploy/docker/):
 #
+# - the kit builds for linux/amd64 and linux/arm64 (either as a published KIT_IMAGE or as a
+#   local multi-platform OCI layout) and every Linux platform manifest carries a kit descriptor
+#   annotation matching deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml in full;
 # - the install hook adds seshi's hooks beside the ones the stock claude and codex kits write,
 #   twice without duplicates, with the shared skills folders mounted read-only, and prints one
 #   verdict line per agent;
@@ -12,12 +15,12 @@
 #   sandbox creation, and warns when --server and --host do not match;
 # - a Claude Code session with a planted secret reaches the server already redacted, so the
 #   server finds nothing left to redact;
-# - `seshi-sandbox flush` refuses to run as root, fails while the server is down, fails when a
-#   session is permanently refused, and leaves nothing queued when everything succeeds;
-# - neither hook fails when the server cannot be reached, and login retries log only the first
-#   and last failure;
-# - a published kit (KIT_IMAGE) carries its descriptor in each platform's manifest matching the
-#   checked-out descriptor for both amd64 and arm64.
+# - `seshi-sandbox flush` refuses to run as root, refuses a different signed-in profile for the
+#   same uid, fails while the server is down, fails when a short session is held (`too small
+#   yet`), fails when a session is permanently refused, and leaves nothing queued when everything
+#   succeeds;
+# - neither hook fails when the server cannot be reached, login retries log only the first and
+#   last failure, and a missing `timeout` binary is noted once.
 #
 # It needs no `sbx`, so it cannot check what only a sandbox does: the network rule, the
 # credential proxy, or the hooks' environment. deploy/sandbox/README.md lists those checks.
@@ -41,6 +44,7 @@ PROJECT="seshi-sandbox-smoke-$RUN"
 BOX="seshi-sandbox-smoke-$RUN"
 TEST_IMAGE="seshi-sandbox-smoke:$RUN"
 BUILT_KIT=""
+OCI_BUILDER=""
 SERVER="http://seshi:7200"
 OWNER=sandbox-smoke@example.com
 EXPECTED_VERSION=${EXPECT_VERSION:-$(jq -r .version "$ROOT/packages/ts/model/package.json")}
@@ -67,6 +71,7 @@ cleanup() {
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   docker image rm -f "$TEST_IMAGE" >/dev/null 2>&1 || true
   if [ -n "$BUILT_KIT" ]; then docker image rm -f "$BUILT_KIT" >/dev/null 2>&1 || true; fi
+  if [ -n "$OCI_BUILDER" ]; then docker buildx rm -f "$OCI_BUILDER" >/dev/null 2>&1 || true; fi
   cd / && rm -rf "$WORK"
   exit "$status"
 }
@@ -84,8 +89,8 @@ as_agent() {
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/agent "$@"
 }
 
-# Convert the checked-out descriptor YAML to JSON when python3+PyYAML or bun is present, so the
-# published manifest annotation can be compared against the checked-out descriptor in full.
+# Convert the checked-out descriptor YAML to JSON so manifest annotations are compared against
+# the checked-out descriptor in full (never silently downgraded to a partial check).
 checked_out_descriptor_json() {
   if command -v bun >/dev/null 2>&1; then
     bun -e 'const d = Bun.YAML.parse(await Bun.file(process.argv[1]).text()); console.log(JSON.stringify(d));' \
@@ -93,9 +98,66 @@ checked_out_descriptor_json() {
   elif command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
     python3 -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' \
       "$DESCRIPTOR_FILE"
+  elif command -v ruby >/dev/null 2>&1 && ruby -ryaml -rjson -e 'exit 0' 2>/dev/null; then
+    ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))' \
+      "$DESCRIPTOR_FILE"
+  elif command -v yq >/dev/null 2>&1; then
+    yq -o=json "$DESCRIPTOR_FILE"
   else
-    return 1
+    fail "need bun, python3+PyYAML, ruby, or yq to parse $DESCRIPTOR_FILE for full descriptor verification"
   fi
+}
+
+# Verify a multi-platform kit index (from a published registry image or a local OCI layout):
+# must carry linux/amd64 and linux/arm64 manifests, each with a `vnd.docker.sandbox.kit.descriptor`
+# annotation matching every field of the checked-out descriptor YAML.
+verify_kit_manifests() {
+  mode=$1
+  label=$2
+  index_json=$3
+  oci_dir=${4:-}
+
+  ARCHES=$(printf '%s' "$index_json" |
+    jq -r '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort | join(",")')
+  case ",$ARCHES," in
+    *,amd64,*) ;;
+    *) fail "$label has no linux/amd64 manifest (got: $ARCHES)" ;;
+  esac
+  case ",$ARCHES," in
+    *,arm64,*) ;;
+    *) fail "$label has no linux/arm64 manifest (got: $ARCHES)" ;;
+  esac
+
+  EXPECTED_DESC=$(checked_out_descriptor_json)
+  # Resolve the build-time ${{ kit.args.version }} expression in `provides` as the frontend does.
+  EXPECTED_DESC=$(printf '%s' "$EXPECTED_DESC" | jq --arg v "$EXPECTED_VERSION" '
+    .args.version.default = $v
+    | .provides = (.provides | map(gsub("\\$\\{\\{ kit\\.args\\.version \\}\\}"; $v)))
+  ')
+
+  checked=0
+  for digest in $(printf '%s' "$index_json" | jq -r '.manifests[] | select(.platform.os == "linux") | .digest'); do
+    if [ "$mode" = registry ]; then
+      MANIFEST=$(docker buildx imagetools inspect --raw "${label%%:*}@$digest")
+    else
+      MANIFEST=$(cat "$oci_dir/blobs/sha256/${digest#sha256:}")
+    fi
+    ANN=$(printf '%s' "$MANIFEST" |
+      jq -er '.annotations["vnd.docker.sandbox.kit.descriptor"] | fromjson') ||
+      fail "$label@$digest has no kit descriptor annotation"
+    # Bind the annotation object before iterating over `$keys` so `$ann[$k]` indexes the object.
+    printf '%s' "$ANN" | jq -e --argjson exp "$EXPECTED_DESC" '
+      . as $ann
+      | ($exp | keys_unsorted) as $keys
+      | all($keys[]; . as $k | ($exp[$k] == $ann[$k]))
+    ' >/dev/null || {
+      echo "expected descriptor: $EXPECTED_DESC" >&2
+      echo "built annotation: $ANN" >&2
+      fail "$label@$digest descriptor annotation differs from $DESCRIPTOR_FILE"
+    }
+    checked=$((checked + 1))
+  done
+  [ "$checked" -ge 2 ] || fail "$label verified only $checked Linux platform manifest(s), expected at least 2"
 }
 
 echo "== build the kit"
@@ -106,52 +168,32 @@ if [ -z "$KIT" ]; then
   docker buildx build --load --progress quiet -t "$KIT" \
     -f "$DESCRIPTOR_FILE" \
     "$ROOT/deploy/sandbox/seshi-sandbox-kit" >/dev/null
-fi
-if [ -n "${KIT_IMAGE:-}" ]; then
+
+  echo "== verify multi-platform OCI descriptor annotations (amd64 + arm64)"
+  if docker buildx inspect 2>/dev/null | grep -Eq '^Driver:[[:space:]]*docker-container$'; then
+    OCI_BUILD_ARGS=""
+  else
+    OCI_BUILDER="seshi-sandbox-smoke-$RUN"
+    docker buildx create --name "$OCI_BUILDER" --driver docker-container >/dev/null
+    OCI_BUILD_ARGS="--builder $OCI_BUILDER"
+  fi
+  # shellcheck disable=SC2086 # optional --builder flag split on purpose
+  docker buildx build $OCI_BUILD_ARGS --progress quiet \
+    --platform linux/amd64,linux/arm64 \
+    --provenance=mode=min \
+    --output "type=oci,dest=$WORK/kit-oci.tar" \
+    -f "$DESCRIPTOR_FILE" \
+    "$ROOT/deploy/sandbox/seshi-sandbox-kit" >/dev/null
+  mkdir -p "$WORK/kit-oci"
+  tar -xf "$WORK/kit-oci.tar" -C "$WORK/kit-oci"
+  TOP_DIGEST=$(jq -er '.manifests[0].digest' "$WORK/kit-oci/index.json")
+  OCI_INDEX=$(cat "$WORK/kit-oci/blobs/sha256/${TOP_DIGEST#sha256:}")
+  verify_kit_manifests oci "local-oci-kit" "$OCI_INDEX" "$WORK/kit-oci"
+else
+  echo "== verify published kit descriptor annotations (amd64 + arm64)"
   # sbx reads a published kit's descriptor from its manifest annotations, per platform.
   INDEX=$(docker buildx imagetools inspect --raw "$KIT")
-  ARCHES=$(echo "$INDEX" | jq -r '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort | join(",")')
-  case ",$ARCHES," in
-    *,amd64,* ) ;;
-    *) fail "$KIT has no linux/amd64 manifest (got: $ARCHES)" ;;
-  esac
-  case ",$ARCHES," in
-    *,arm64,* ) ;;
-    *) fail "$KIT has no linux/arm64 manifest (got: $ARCHES)" ;;
-  esac
-  EXPECTED_DESC=""
-  if EXPECTED_DESC=$(checked_out_descriptor_json); then
-    # Resolve the build-time ${{ kit.args.version }} expression in `provides` as the frontend does.
-    EXPECTED_DESC=$(printf '%s' "$EXPECTED_DESC" | jq --arg v "$EXPECTED_VERSION" '
-      .args.version.default = $v
-      | .provides = (.provides | map(gsub("\\$\\{\\{ kit\\.args\\.version \\}\\}"; $v)))
-    ')
-  fi
-  for digest in $(echo "$INDEX" | jq -r '.manifests[] | select(.platform.os == "linux") | .digest'); do
-    ANN=$(docker buildx imagetools inspect --raw "${KIT%%:*}@$digest" |
-      jq -er '.annotations["vnd.docker.sandbox.kit.descriptor"] | fromjson') ||
-      fail "$KIT@$digest has no kit descriptor annotation"
-    if [ -n "$EXPECTED_DESC" ]; then
-      # Compare every descriptor field declared in the checked-out YAML.
-      printf '%s' "$ANN" | jq -e --argjson exp "$EXPECTED_DESC" '
-        ($exp | keys_unsorted) as $keys
-        | all($keys[]; . as $k | ($exp[$k] == .[$k]))
-      ' >/dev/null || {
-        echo "expected descriptor: $EXPECTED_DESC" >&2
-        echo "published annotation: $ANN" >&2
-        fail "$KIT@$digest descriptor annotation differs from $DESCRIPTOR_FILE"
-      }
-    else
-      printf '%s' "$ANN" | jq -e --arg v "$EXPECTED_VERSION" '
-        .schemaVersion == "3"
-        and .kind == "mixin"
-        and .integrates == ["claude", "codex"]
-        and .args.version.default == $v
-        and .provides == ["seshi@" + $v]
-        and ((.args | keys | sort) == ["host", "server", "version"])
-      ' >/dev/null || fail "$KIT@$digest descriptor annotation failed structural check"
-    fi
-  done
+  verify_kit_manifests registry "$KIT" "$INDEX"
 fi
 docker image inspect "$KIT" >/dev/null 2>&1 || docker pull -q "$KIT" >/dev/null
 docker create --name "$BOX-kit" "$KIT" true >/dev/null
@@ -206,6 +248,9 @@ printf '%s' "$ADMIN_TOKEN" | admin login --server "$SERVER" --token - >/dev/null
 DEVICE_TOKEN=$(admin tokens create device --owner "$OWNER" --expires 1d --json |
   jq -r .token)
 [ -n "$DEVICE_TOKEN" ] && [ "$DEVICE_TOKEN" != null ] || fail "no device token"
+OTHER_TOKEN=$(admin tokens create device --owner "other-smoke@example.com" --expires 1d --json |
+  jq -r .token)
+[ -n "$OTHER_TOKEN" ] && [ "$OTHER_TOKEN" != null ] || fail "no secondary device token"
 
 echo "== install hook"
 SETUP_OUT=$(as_agent seshi-sandbox setup 2>&1)
@@ -246,7 +291,7 @@ as_agent seshi whoami | grep -qF "$OWNER" ||
   fail "not signed in as the token's owner: $(as_agent seshi whoami 2>&1)"
 as_agent seshi-sandbox status || fail "status failed after setup and sign-in"
 
-echo "== flush refuses to run as root"
+echo "== flush refuses to run as root or under a mismatched same-uid profile"
 if docker exec -u 0 "$BOX" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root \
   seshi-sandbox flush >/dev/null 2>&1; then
   fail "flush succeeded as root with HOME=/root"
@@ -255,6 +300,32 @@ if docker exec -u 0 "$BOX" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/a
   seshi-sandbox flush >/dev/null 2>&1; then
   fail "flush succeeded as root with HOME=/home/agent"
 fi
+# Another signed-in profile owned by the same uid (agent): flush must refuse both a separate
+# HOME that was not initialized by seshi-sandbox and a swapped XDG_CONFIG_HOME pointing at a
+# different owner/profile, as well as a re-login to a different owner in the same HOME.
+# shellcheck disable=SC2016 # expanded inside the container
+as_agent HOME=/tmp/other-profile SESHI_KEYCHAIN=false sh -c '
+  mkdir -p /tmp/other-profile/.local/state/seshi
+  printf "%s" "$1" | seshi login --server "$2" --token - >/dev/null
+' sh "$OTHER_TOKEN" "$SERVER"
+if as_agent HOME=/tmp/other-profile seshi-sandbox flush >other-home.out 2>&1; then
+  cat other-home.out
+  fail "flush succeeded under unrelated same-uid HOME=/tmp/other-profile"
+fi
+if as_agent XDG_CONFIG_HOME=/tmp/other-profile/.config seshi-sandbox flush >other-cfg.out 2>&1; then
+  cat other-cfg.out
+  fail "flush succeeded with mismatched same-uid XDG_CONFIG_HOME"
+fi
+# Same HOME and state dir, but re-signed in as a different owner: must refuse until restored.
+printf '%s' "$OTHER_TOKEN" | as_agent seshi login --server "$SERVER" --token - >/dev/null
+if as_agent seshi-sandbox flush >other-owner.out 2>&1; then
+  cat other-owner.out
+  fail "flush succeeded after signing in as a different owner in the same HOME"
+fi
+grep -q "for owner $OWNER" other-owner.out ||
+  fail "flush did not report the owner mismatch: $(cat other-owner.out)"
+# Restore the original sandbox owner via login.
+printf '%s' "$DEVICE_TOKEN" | as_agent seshi login --server "$SERVER" --token - >/dev/null
 
 echo "== a session with a secret"
 SESSION=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
@@ -298,6 +369,39 @@ SERVER_COUNT=$(admin sessions show claude-code "$SESSION" --owner "$OWNER" --jso
   jq '.redaction.counts["github-token"] // 0')
 [ "$SERVER_COUNT" = 0 ] || fail "the token reached the server unredacted ($SERVER_COUNT found there)"
 echo "stored with $(echo "$EXPORT" | grep -o 'redacted:[a-z-]*' | sort -u | tr '\n' ' ')"
+
+echo "== flush fails when a short session is held (too small yet)"
+SHORT_SESSION=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
+SHORT_TRANSCRIPT="/home/agent/.claude/projects/-home-agent-work/$SHORT_SESSION.jsonl"
+jq -nc --arg s "$SHORT_SESSION" --arg ts "$NOW" '
+  {type: "user", uuid: "su1", timestamp: $ts, cwd: "/home/agent/work",
+   sessionId: $s, message: {role: "user", content: "hi"}},
+  {type: "assistant", uuid: "sa1", parentUuid: "su1", timestamp: $ts,
+   sessionId: $s, message: {role: "assistant", model: "claude-x", content: [{type: "text", text: "hello"}]}}
+' | as_agent sh -c "cat >'$SHORT_TRANSCRIPT'"
+if as_agent seshi-sandbox flush >short.out 2>&1; then
+  cat short.out
+  fail "flush reported success even though a short session is held (too small yet)"
+fi
+grep -q "$SHORT_SESSION" short.out || fail "flush did not list the held session: $(cat short.out)"
+grep -q 'too small yet' short.out || fail "flush did not explain the session is too small yet: $(cat short.out)"
+if admin sessions show claude-code "$SHORT_SESSION" --owner "$OWNER" >/dev/null 2>&1; then
+  fail "short session unexpectedly reached the server"
+fi
+# Once the short session grows past the server's filter threshold, flush uploads it and exits 0.
+jq -nc --arg s "$SHORT_SESSION" --arg text "Expanded turn. $STEPS" --arg ts "$NOW" '
+  {type: "user", uuid: "su2", parentUuid: "sa1", timestamp: $ts, cwd: "/home/agent/work",
+   sessionId: $s, message: {role: "user", content: "Please explain in detail."}},
+  {type: "assistant", uuid: "sa2", parentUuid: "su2", timestamp: $ts,
+   sessionId: $s, message: {role: "assistant", model: "claude-x", content: [{type: "text", text: $text}]}}
+' | as_agent sh -c "cat >>'$SHORT_TRANSCRIPT'"
+as_agent seshi-sandbox flush || fail "flush failed after the held session grew past the filter"
+i=0
+until admin sessions show claude-code "$SHORT_SESSION" --owner "$OWNER" >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -ge 30 ] && fail "the grown session never arrived on the server"
+  sleep 1
+done
 
 echo "== flush with the server down"
 SESSION2=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
@@ -352,6 +456,24 @@ if printf '%s\n' "$OFFLINE_OUT" | grep -q 'attempt 2'; then
   fail "logged intermediate failure (attempt 2): $OFFLINE_OUT"
 fi
 as_agent HOME=/tmp/offline seshi-sandbox setup || fail "setup failed with the server unreachable"
+
+echo "== missing timeout logs once and still runs retries"
+# shellcheck disable=SC2016 # expanded inside the container
+as_agent sh -c '
+  mkdir -p /tmp/no-timeout-bin
+  for cmd in sh date sleep dirname mkdir grep tr sed cat id stat getent awk mv rm seshi seshi-sandbox; do
+    p=$(command -v "$cmd" 2>/dev/null || true)
+    [ -n "$p" ] && ln -sf "$p" "/tmp/no-timeout-bin/$cmd"
+  done
+'
+NO_TO_OUT=$(docker exec -i -u agent -w /home/agent "$BOX" \
+  env -i PATH=/tmp/no-timeout-bin HOME=/tmp/no-timeout \
+  LOGIN_TRIES=2 LOGIN_WAIT=1 LOGIN_TIMEOUT=2 LOGIN_DEADLINE=30 \
+  SESHI_TOKEN="$DEVICE_TOKEN" seshi-sandbox start \
+  --server=http://unreachable.invalid:7200 --host=unreachable.invalid:7200 2>&1) ||
+  fail "start failed without timeout on PATH"
+NO_TO_COUNT=$(printf '%s\n' "$NO_TO_OUT" | grep -c "'timeout' is not on PATH" || true)
+[ "$NO_TO_COUNT" = 1 ] || fail "expected 1 missing-timeout note, got $NO_TO_COUNT: $NO_TO_OUT"
 
 echo "== flush fails when a session is permanently refused"
 # A read-only service token passes whoami, but POST /v1/sessions returns 403 forbidden
