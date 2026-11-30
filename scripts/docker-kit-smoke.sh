@@ -6,7 +6,7 @@
 #
 #   sh scripts/docker-kit-smoke.sh
 #
-# Env: IMAGE_REPOSITORY and IMAGE_TAG (default: the image compose.yaml pins), EXPECT_VERSION
+# Env: KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG (default: the image compose.yaml pins), EXPECT_VERSION
 # (the version /healthz must report), VARIANTS (default "file bucket tls lance").
 # Needs docker compose, curl, jq and openssl. Each variant runs as its own Compose project (a
 # random name) in a copy of the kit, on host ports Docker picks, and is removed with its volumes
@@ -33,13 +33,13 @@ cp .env.example .env.base
 cp .env.base .env
 
 # The kit's own variables are exported rather than written to .env: Compose takes the shell's
-# value over .env's, so a HOST_PORT or BIND_ADDRESS the caller happens to have set must not leak
+# value over .env's, so a KIT_HOST_PORT or KIT_BIND_ADDRESS the caller happens to have set must not leak
 # in. Port 0 lets Docker pick a free port, read back with `docker compose port` after each up.
-# IMAGE_REPOSITORY and IMAGE_TAG are the script's inputs and pass through as given.
-export HOST_PORT=0 HTTP_PORT=0 HTTPS_PORT=0 SITE_ADDRESS=localhost
-BUCKET_ACCESS_KEY=$(openssl rand -hex 16)
-BUCKET_SECRET_KEY=$(openssl rand -hex 32)
-export BUCKET_ACCESS_KEY BUCKET_SECRET_KEY
+# KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG are the script's inputs and pass through as given.
+export KIT_HOST_PORT=0 KIT_HTTP_PORT=0 KIT_HTTPS_PORT=0 KIT_SITE_ADDRESS=localhost
+KIT_BUCKET_ACCESS_KEY=$(openssl rand -hex 16)
+KIT_BUCKET_SECRET_KEY=$(openssl rand -hex 32)
+export KIT_BUCKET_ACCESS_KEY KIT_BUCKET_SECRET_KEY
 
 # A Claude Code transcript with more assistant text than the session filter's 2000-character
 # floor (docs/config.md, [filter]), so the server stores it.
@@ -83,7 +83,7 @@ up() {
   if [ -n "$published" ] && [ "${published##*:}" != 0 ]; then
     BASE="http://127.0.0.1:${published##*:}"
     # Without the TLS add-on, seshi is published on loopback only.
-    if [ "$BIND_ADDRESS" = 127.0.0.1 ] && [ "${published%:*}" != 127.0.0.1 ]; then
+    if [ "$KIT_BIND_ADDRESS" = 127.0.0.1 ] && [ "${published%:*}" != 127.0.0.1 ]; then
       fail "seshi is published on ${published%:*}, not loopback"
     fi
   fi
@@ -155,14 +155,14 @@ check_recreate() {
 
 for variant in $VARIANTS; do
   PROJECT="seshi-kit-smoke-$RUN-$variant"
-  BIND_ADDRESS=127.0.0.1
+  KIT_BIND_ADDRESS=127.0.0.1
   cp .env.base .env
   case "$variant" in
     file) COMPOSE_FILE=compose.yaml ;;
     bucket) COMPOSE_FILE=compose.yaml:compose.bucket.yaml ;;
     # With seshi on every interface, as a deployment that adds Caddy later may have it: the
     # overlay must still publish nothing for seshi.
-    tls) COMPOSE_FILE=compose.yaml:compose.tls.yaml BIND_ADDRESS=0.0.0.0 ;;
+    tls) COMPOSE_FILE=compose.yaml:compose.tls.yaml KIT_BIND_ADDRESS=0.0.0.0 ;;
     # LanceDB native addon extraction needs an exec TMPDIR under the kit's read-only root.
     lance)
       COMPOSE_FILE=compose.yaml
@@ -170,7 +170,7 @@ for variant in $VARIANTS; do
       ;;
     *) fail "unknown variant $variant" ;;
   esac
-  export COMPOSE_FILE BIND_ADDRESS
+  export COMPOSE_FILE KIT_BIND_ADDRESS
   echo "== $variant ($COMPOSE_FILE)"
   compose config -q
   up

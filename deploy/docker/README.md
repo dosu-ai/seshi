@@ -35,12 +35,12 @@ Laptops need a URL they can reach, which is the next two sections.
 
 ## One `.env`, two readers
 
-Compose reads `.env` for the kit's own variables (`IMAGE_TAG`, `HOST_PORT`, `SITE_ADDRESS` and
+Compose reads `.env` for the kit's own variables (`KIT_IMAGE_TAG`, `KIT_HOST_PORT`, `KIT_SITE_ADDRESS` and
 the rest, listed at the top of `.env.example`). The container reads the same file for its
 `SESHI_*` settings. The server stops at boot on a `SESHI_*` name that is not a setting, so the
 kit's variables never start with `SESHI_`, and you should not invent one.
 
-Leave `SESHI_SERVER__LISTEN` unset. The container listens on 7200; `HOST_PORT` changes the port
+Leave `SESHI_SERVER__LISTEN` unset. The container listens on 7200; `KIT_HOST_PORT` changes the port
 on the host.
 
 ## Where sessions go
@@ -66,7 +66,7 @@ the server rebuilds from the bucket if it is lost.
 the bucket on first start:
 
 ```sh
-# in .env: BUCKET_ACCESS_KEY=$(openssl rand -hex 16), BUCKET_SECRET_KEY=$(openssl rand -hex 32)
+# in .env: KIT_BUCKET_ACCESS_KEY=$(openssl rand -hex 16), KIT_BUCKET_SECRET_KEY=$(openssl rand -hex 32)
 docker compose -f compose.yaml -f compose.bucket.yaml up -d --wait
 ```
 
@@ -82,20 +82,20 @@ anything over a network.
 **Caddy, bundled.** Point a DNS name at the host, open ports 80 and 443, then:
 
 ```sh
-# in .env: SITE_ADDRESS=seshi.example.com
+# in .env: KIT_SITE_ADDRESS=seshi.example.com
 docker compose -f compose.yaml -f compose.tls.yaml up -d --wait
 ```
 
 With this add-on Caddy is the only service that publishes ports on the host: seshi publishes
-none, whatever `BIND_ADDRESS` says. Containers on the same Docker network, and on Linux the
+none, whatever `KIT_BIND_ADDRESS` says. Containers on the same Docker network, and on Linux the
 host itself, can still reach seshi on its container address, so keep untrusted containers off
 this project's network. Caddy gets a certificate for the name from a public CA (Let's Encrypt, or ZeroSSL as a
 fallback) and renews it. Keep the
-`seshi_caddy-data` volume, which holds the certificates. `SITE_ADDRESS=localhost` uses Caddy's
+`seshi_caddy-data` volume, which holds the certificates. `KIT_SITE_ADDRESS=localhost` uses Caddy's
 own CA instead, which is enough to try it. Caddy sets no response timeout and no body limit by
 default, so long uploads go through.
 
-**Your own proxy or load balancer.** Set `BIND_ADDRESS=0.0.0.0` (or the address your proxy
+**Your own proxy or load balancer.** Set `KIT_BIND_ADDRESS=0.0.0.0` (or the address your proxy
 reaches) and give the proxy a request timeout of 120 seconds or more: a large transcript can
 take that long to normalize.
 
@@ -138,7 +138,7 @@ in `.env`, which bundles DuckDB and its `lance` extension beside the binary
 
 ```sh
 # in .env
-IMAGE_TAG=0.33.0-sql
+KIT_IMAGE_TAG=0.33.0-sql
 SESHI_SEARCH__BACKEND=lance
 ```
 
@@ -150,8 +150,8 @@ Check out the newer release tag and run:
 docker compose pull && docker compose up -d --wait
 ```
 
-To pin a version without changing the checkout, set `IMAGE_TAG=X.Y.Z` (or `IMAGE_TAG=X.Y.Z-sql`)
-in `.env`, or `IMAGE_TAG=X.Y.Z@sha256:…` to pin the exact image. The release notes say when an
+To pin a version without changing the checkout, set `KIT_IMAGE_TAG=X.Y.Z` (or `KIT_IMAGE_TAG=X.Y.Z-sql`)
+in `.env`, or `KIT_IMAGE_TAG=X.Y.Z@sha256:…` to pin the exact image. The release notes say when an
 upgrade needs more than this.
 
 ## What the kit sets, and what it leaves alone
@@ -160,7 +160,7 @@ The `seshi` container runs as uid 1000 with a read-only root filesystem. `/data`
 `/tmp` (in memory, `noexec`), and `/var/tmp/seshi` (`TMPDIR`, in memory with `exec` so the
 compiled binary can load embedded native addons such as LanceDB and DuckDB) are its only writable
 paths. It drops every Linux capability, cannot gain new privileges, and publishes its port on
-loopback unless `BIND_ADDRESS` says otherwise. On Docker Engine before 28.0, other Linux hosts on
+loopback unless `KIT_BIND_ADDRESS` says otherwise. On Docker Engine before 28.0, other Linux hosts on
 the same network segment can still reach a port published on `127.0.0.1`: upgrade Docker, or
 firewall the host. Third-party images are pinned by digest.
 

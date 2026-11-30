@@ -1,6 +1,6 @@
 # A bundled S3-compatible bucket (RustFS) for the store, in place of the /data volume:
 #   docker compose -f compose.yaml -f compose.bucket.yaml up -d --wait
-# Set BUCKET_ACCESS_KEY and BUCKET_SECRET_KEY in .env first (openssl rand -hex 16, and -hex 32).
+# Set KIT_BUCKET_ACCESS_KEY and KIT_BUCKET_SECRET_KEY in .env first (openssl rand -hex 16, and -hex 32).
 #
 # For trying the bucket layout, a host without a cloud bucket, and CI. Its durability is one
 # volume on one machine; for a real bucket, leave this file out and set SESHI_STORE__* in .env.
@@ -15,8 +15,8 @@ services:
       SESHI_STORE__URL: s3://seshi/sessions
       SESHI_STORE__ENDPOINT: http://bucket:9000
       SESHI_STORE__REGION: us-east-1
-      SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID: ${BUCKET_ACCESS_KEY:?set BUCKET_ACCESS_KEY in .env}
-      SESHI_STORE__CREDENTIALS__SECRET_ACCESS_KEY: ${BUCKET_SECRET_KEY:?set BUCKET_SECRET_KEY in .env}
+      SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID: ${KIT_BUCKET_ACCESS_KEY:?set KIT_BUCKET_ACCESS_KEY in .env}
+      SESHI_STORE__CREDENTIALS__SECRET_ACCESS_KEY: ${KIT_BUCKET_SECRET_KEY:?set KIT_BUCKET_SECRET_KEY in .env}
       # Cleared, so credentials .env keeps for another bucket (S3, R2, Azure or GCS) cannot win
       # over or conflict with the two above (the server applies __FILE/__ENV after the plain
       # value, and refuses credentials for another scheme; empty is unset).
@@ -40,8 +40,8 @@ services:
   bucket:
     image: rustfs/rustfs:1.0.5@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74
     environment:
-      RUSTFS_ACCESS_KEY: ${BUCKET_ACCESS_KEY:?set BUCKET_ACCESS_KEY in .env}
-      RUSTFS_SECRET_KEY: ${BUCKET_SECRET_KEY:?set BUCKET_SECRET_KEY in .env}
+      RUSTFS_ACCESS_KEY: ${KIT_BUCKET_ACCESS_KEY:?set KIT_BUCKET_ACCESS_KEY in .env}
+      RUSTFS_SECRET_KEY: ${KIT_BUCKET_SECRET_KEY:?set KIT_BUCKET_SECRET_KEY in .env}
     volumes:
       - bucket:/data
     # For a reader of the bucket on this host:
@@ -52,8 +52,8 @@ services:
     image: amazon/aws-cli:2.41.2@sha256:7a77ccb39e3272191adbf905c50db8c127db88fd79454911a41a6b1c0e419e9b
     depends_on: [bucket]
     environment:
-      AWS_ACCESS_KEY_ID: ${BUCKET_ACCESS_KEY:?set BUCKET_ACCESS_KEY in .env}
-      AWS_SECRET_ACCESS_KEY: ${BUCKET_SECRET_KEY:?set BUCKET_SECRET_KEY in .env}
+      AWS_ACCESS_KEY_ID: ${KIT_BUCKET_ACCESS_KEY:?set KIT_BUCKET_ACCESS_KEY in .env}
+      AWS_SECRET_ACCESS_KEY: ${KIT_BUCKET_SECRET_KEY:?set KIT_BUCKET_SECRET_KEY in .env}
       AWS_DEFAULT_REGION: us-east-1
       AWS_ENDPOINT_URL: http://bucket:9000
     entrypoint: ["/bin/sh", "-c"]

@@ -96,7 +96,7 @@ describe("deploy/docker compose files", () => {
     const seshi = parse("compose.yaml").services.seshi as Service;
     expect(seshi.build).toBeUndefined();
     expect(seshi.image).toMatch(
-      /^\$\{IMAGE_REPOSITORY:-ghcr\.io\/dosu-ai\/seshi\}:\$\{IMAGE_TAG:-\d+\.\d+\.\d+\}$/,
+      /^\$\{KIT_IMAGE_REPOSITORY:-ghcr\.io\/dosu-ai\/seshi\}:\$\{KIT_IMAGE_TAG:-\d+\.\d+\.\d+\}$/,
     );
     expect(seshi.read_only).toBe(true);
     expect(seshi.cap_drop).toContain("ALL");
@@ -156,8 +156,8 @@ describe("deploy/docker compose files", () => {
       Object.entries(bucketEnv).map(([k, v]) => [
         k,
         v
-          .replace(/\$\{BUCKET_ACCESS_KEY:[^}]*\}/g, "rustfs-access")
-          .replace(/\$\{BUCKET_SECRET_KEY:[^}]*\}/g, "rustfs-secret"),
+          .replace(/\$\{KIT_BUCKET_ACCESS_KEY:[^}]*\}/g, "rustfs-access")
+          .replace(/\$\{KIT_BUCKET_SECRET_KEY:[^}]*\}/g, "rustfs-secret"),
       ]),
     );
     const { config } = loadConfig(serverConfigSchema, { env: { ...setEnv, ...stale, ...overlay } });
