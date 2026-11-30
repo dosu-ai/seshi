@@ -1,4 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, commandLine, hookHandler } from "@seshi/kit";
@@ -20,6 +32,18 @@ beforeEach(() => {
   host = { env: {}, home, platform: "linux" };
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+/** Every file and folder under `home`, each file with its text: what an uninstall that fails must
+ * leave as it was. */
+const everything = () =>
+  Object.fromEntries(
+    (readdirSync(home, { recursive: true }) as string[])
+      .sort()
+      .map((p) => [
+        p,
+        lstatSync(join(home, p)).isFile() ? readFileSync(join(home, p), "utf8") : "/",
+      ]),
+  );
 
 describe("Cursor's hooks (F9.2)", () => {
   it("keys a session by its conversation, in the first workspace root", () => {
@@ -196,6 +220,89 @@ describe("the installer (F9.6)", () => {
     expect((await cursorInstaller.uninstall(context())).changed).toEqual([file(), cli, skill]);
     expect(existsSync(skill)).toBe(false);
   });
+
+  it("keeps its skill when the uninstall stops at a hooks.json it cannot read", async () => {
+    await cursorInstaller.install(context());
+    writeFileSync(file(), "{ not json");
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/not valid JSON/);
+    expect(existsSync(join(home, ".cursor", "skills", "session-capture", "SKILL.md"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps its hooks when the uninstall stops at a skill it cannot remove",
+    async () => {
+      await cursorInstaller.install(context());
+      const folder = join(home, ".cursor", "skills", "session-capture");
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, "not a folder");
+      const before = everything();
+      expect(Object.keys(before)).toContain(join(".cursor", "cli-config.json"));
+      await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/ENOTDIR/);
+      expect(everything()).toEqual(before);
+    },
+  );
+
+  it("changes nothing when the uninstall stops at a hook it cannot read", async () => {
+    await cursorInstaller.install(context());
+    const written = JSON.parse(readFileSync(file(), "utf8"));
+    written.hooks.stop.push(null);
+    writeFileSync(file(), JSON.stringify(written));
+    const before = everything();
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow();
+    expect(everything()).toEqual(before);
+  });
+
+  it("changes nothing when the status line it kept is not a file", async () => {
+    mkdirSync(join(home, ".cursor"));
+    const cli = join(home, ".cursor", "cli-config.json");
+    writeFileSync(cli, JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    await cursorInstaller.install(context());
+    const chain = join(home, ".cursor", "seshi-statusline.json");
+    rmSync(chain);
+    mkdirSync(chain);
+    const before = everything();
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/is not a file/);
+    expect(everything()).toEqual(before);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "puts back a status line it kept behind a symlink, removing only the link",
+    async () => {
+      mkdirSync(join(home, ".cursor"));
+      const cli = join(home, ".cursor", "cli-config.json");
+      const theirs = { type: "command", command: "mine" };
+      writeFileSync(cli, JSON.stringify({ statusLine: theirs }));
+      await cursorInstaller.install(context());
+      const chain = join(home, ".cursor", "seshi-statusline.json");
+      const target = join(home, "dotfiles-statusline.json");
+      renameSync(chain, target);
+      symlinkSync(target, chain);
+      await cursorInstaller.uninstall(context());
+      expect(JSON.parse(readFileSync(cli, "utf8")).statusLine).toEqual(theirs);
+      expect(existsSync(chain)).toBe(false);
+      expect(existsSync(target)).toBe(true);
+    },
+  );
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still shows its hooks when the skills folder cannot be read",
+    async () => {
+      await cursorInstaller.install(context());
+      const skills = join(home, ".cursor", "skills");
+      chmodSync(skills, 0o000);
+      try {
+        const status = await cursorInstaller.status(context());
+        expect(status.installed).toBe(true);
+        expect(status.files[1]).toMatchObject({ present: false, ours: false });
+        expect(status.notes).toContain(
+          `${skills} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+        );
+      } finally {
+        chmodSync(skills, 0o755);
+      }
+    },
+  );
 
   it("sets the Cursor CLI's status line, running one someone else set up first", async () => {
     const cli = join(home, ".cursor", "cli-config.json");

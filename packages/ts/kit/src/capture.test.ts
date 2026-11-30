@@ -1,8 +1,18 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  applyFileChanges,
   type CaptureAgent,
   capturesOf,
   commandLine,
@@ -131,5 +141,23 @@ describe("config files", () => {
     writeFileAtomic(file, "b");
     expect(readFileSync(file, "utf8")).toBe("b");
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it("leaves no temporary file behind when the file cannot be replaced", () => {
+    // A folder in the file's place: the rename fails, as it does onto a file that is immutable.
+    const file = join(dir, "c.json");
+    mkdirSync(join(file, "inside"), { recursive: true });
+    expect(() => writeFileAtomic(file, "a")).toThrow();
+    expect(readdirSync(dir)).toEqual(["c.json"]);
+  });
+
+  it("removes nothing when a write fails", () => {
+    const kept = join(dir, "saved.json");
+    writeFileSync(kept, "{}");
+    const blocked = join(dir, "c.json");
+    mkdirSync(join(blocked, "inside"), { recursive: true });
+    // The removal is listed first: writes still go before it.
+    expect(() => applyFileChanges([{ path: kept }, { path: blocked, text: "{}" }])).toThrow();
+    expect(existsSync(kept)).toBe(true);
   });
 });

@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 
 export function readTextFile(path: string): string | undefined {
@@ -21,9 +29,17 @@ export function writeFileAtomic(path: string, text: string, mode?: number): void
     }
   }
   const temp = `${path}.seshi-${process.pid}-${Date.now().toString(36)}.tmp`;
-  writeFileSync(temp, text, { mode: keep });
-  if (process.platform !== "win32") chmodSync(temp, keep);
-  renameSync(temp, path);
+  try {
+    writeFileSync(temp, text, { mode: keep });
+    if (process.platform !== "win32") chmodSync(temp, keep);
+    renameSync(temp, path);
+  } catch (error) {
+    // No temporary file left behind for each try: the error is what the caller needs.
+    try {
+      rmSync(temp, { force: true });
+    } catch {}
+    throw error;
+  }
 }
 
 export function readJsonConfig(path: string): Record<string, unknown> {
@@ -43,8 +59,27 @@ export function readJsonConfig(path: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+/** `value` as seshi writes a JSON config: two-space indented, ending in a newline. */
+export function jsonText(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
 export function writeJsonConfig(path: string, value: unknown): void {
-  writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
+  writeFileAtomic(path, jsonText(value));
+}
+
+/** A file to write (`text`) or, without `text`, to remove: what an uninstall works out before it
+ * changes anything, so a file it cannot handle stops it with nothing changed. */
+export interface FileChange {
+  path: string;
+  text?: string;
+}
+
+/** Every write, then every removal: a write that fails leaves the files a config still points at
+ * (a saved status line) in place. */
+export function applyFileChanges(changes: readonly FileChange[]): void {
+  for (const { path, text } of changes) if (text !== undefined) writeFileAtomic(path, text);
+  for (const { path, text } of changes) if (text === undefined) rmSync(path, { force: true });
 }
 
 /** `words` as one command line that sh (Git Bash, which runs Claude Code's hooks and Bash tool
