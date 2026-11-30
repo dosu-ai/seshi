@@ -28,12 +28,15 @@ import {
   type HookHandler,
   type InstallContext,
   type Installer,
+  type InstallPlan,
   type InstallReport,
   type InstallStatus,
   installSkill,
   isSeshiHook,
   jsonText,
   payloadObject,
+  plannedJson,
+  planSkill,
   readJsonConfig,
   removeSkill,
   type StatusLineTarget,
@@ -307,36 +310,59 @@ function planUninstall(context: InstallContext): FileChange[] {
   ];
 }
 
+/** The settings install writes, with seshi's hooks and status line in them, and someone else's
+ * status line to keep beside them: read, never written. */
+function prepare(context: InstallContext) {
+  const path = settingsPath(context);
+  const settings = readJsonConfig(path);
+  const table = hooksOf(settings);
+  for (const event of CLAUDE_CODE_EVENTS) {
+    const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
+    const groups = groupsOf(table, event);
+    let found = false;
+    for (const group of groups) {
+      for (const hook of group.hooks ?? []) {
+        if (isSeshiHook(hook.command, AGENT, commandLine(context.command))) {
+          hook.command = command;
+          found = true;
+        }
+      }
+    }
+    if (!found) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
+    table[event] = groups;
+  }
+  settings.hooks = table;
+  const target = statusTarget(context);
+  return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
+}
+
 export const claudeCodeInstaller: Installer = {
   detect: (host) => existsSync(claudeDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
-    const path = settingsPath(context);
-    const settings = readJsonConfig(path);
-    const table = hooksOf(settings);
-    const notes: string[] = [];
-    for (const event of CLAUDE_CODE_EVENTS) {
-      const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-      const groups = groupsOf(table, event);
-      let found = false;
-      for (const group of groups) {
-        for (const hook of group.hooks ?? []) {
-          if (isSeshiHook(hook.command, AGENT, commandLine(context.command))) {
-            hook.command = command;
-            found = true;
-          }
-        }
-      }
-      if (!found) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
-      table[event] = groups;
-    }
-    settings.hooks = table;
-    const status = attachStatusLine(settings, context.command, statusTarget(context));
-    const changed = [path, ...status.changed];
-    notes.push(...status.notes);
-    writeJsonConfig(path, settings);
+    const { path, settings, target, chain, notes } = prepare(context);
+    const chained = chain !== undefined && writeJsonConfig(target.chain, chain);
+    const wrote = writeJsonConfig(path, settings);
     const skill = installSkill(skillsDir(context), context.command);
-    return { changed: [...changed, ...skill.changed], notes: [...notes, ...skill.notes] };
+    return {
+      changed: [...(wrote ? [path] : []), ...(chained ? [target.chain] : []), ...skill.changed],
+      notes: [...notes, ...skill.notes],
+    };
+  },
+
+  async plan(context: InstallContext): Promise<InstallPlan> {
+    const { path, settings, target, chain, notes } = prepare(context);
+    const skill = planSkill(skillsDir(context), context.command);
+    return {
+      files: [
+        plannedJson(path, settings, "seshi's hooks and status line"),
+        ...(chain
+          ? [plannedJson(target.chain, chain, "your status line, which seshi's runs first")]
+          : []),
+        ...skill.files,
+      ],
+      notes: [...notes, ...skill.notes],
+    };
   },
 
   async uninstall(context: InstallContext): Promise<InstallReport> {

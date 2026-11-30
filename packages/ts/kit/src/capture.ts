@@ -144,9 +144,26 @@ export interface InstallContext extends CaptureHost {
   command: readonly string[];
 }
 
+/** What `install` would do to one file, as `plan` reports it. */
+export type PlannedFileAction = "create" | "modify" | "remove" | "unchanged";
+
+export interface PlannedFile {
+  path: string;
+  action: PlannedFileAction;
+  summary: string;
+}
+
+export interface InstallPlan {
+  files: PlannedFile[];
+  notes: string[];
+}
+
 export interface Installer {
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
+  /** What `install` would write and remove, read without writing anything; throws as `install`
+   * would on a config it cannot read. */
+  plan?(context: InstallContext): Promise<InstallPlan>;
   uninstall(context: InstallContext): Promise<InstallReport>;
   status(context: InstallContext): Promise<InstallStatus>;
 }

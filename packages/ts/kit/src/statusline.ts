@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { commandLine, isSeshiStatusline, readTextFile, writeJsonConfig } from "./files";
+import { commandLine, isSeshiStatusline, readTextFile } from "./files";
 
 /** Where an agent's status line setting lives (`settings.statusLine`), and where install keeps a
  * status line someone else set up, which seshi's runs first (`seshi statusline --chain <file>`);
@@ -28,13 +28,14 @@ export function chainedNote(target: StatusLineTarget): string {
   return `${target.label} already had a status line: seshi's now shows after it (yours is kept in ${target.chain}, and seshi capture uninstall puts it back)`;
 }
 
-/** Point `settings.statusLine` at seshi's, keeping one someone else set up to run first. Returns
- * the files it wrote besides the settings, and its notes. */
+/** Point `settings.statusLine` at seshi's, keeping one someone else set up to run first. Writes
+ * nothing: returns what to write to `target.chain` when someone else's status line is to be kept
+ * there, and its notes. */
 export function attachStatusLine(
   settings: Record<string, unknown>,
   command: readonly string[],
   target: StatusLineTarget,
-): { changed: string[]; notes: string[] } {
+): { chain?: Record<string, unknown>; notes: string[] } {
   const status = settings.statusLine as { command?: unknown; padding?: unknown } | undefined;
   const ours = (chained: boolean) =>
     commandLine([
@@ -45,19 +46,18 @@ export function attachStatusLine(
     ]);
   if (status === undefined) {
     settings.statusLine = { type: "command", command: ours(false), padding: 0 };
-    return { changed: [], notes: [] };
+    return { notes: [] };
   }
   if (isSeshiStatusline(status.command)) {
     settings.statusLine = { ...status, command: ours(savedStatusLine(target.chain) !== undefined) };
-    return { changed: [], notes: [] };
+    return { notes: [] };
   }
-  writeJsonConfig(target.chain, { statusLine: status });
   settings.statusLine = {
     type: "command",
     command: ours(true),
     padding: typeof status.padding === "number" ? status.padding : 0,
   };
-  return { changed: [target.chain], notes: [chainedNote(target)] };
+  return { chain: { statusLine: status }, notes: [chainedNote(target)] };
 }
 
 /** Take seshi's status line out of `settings`, putting back one it chained. Changes nothing on

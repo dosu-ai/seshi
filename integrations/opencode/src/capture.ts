@@ -33,6 +33,7 @@ import {
   handedTranscriptDir,
   type InstallContext,
   type Installer,
+  type InstallPlan,
   type InstallReport,
   type InstallStatus,
   installOwnedFiles,
@@ -40,6 +41,8 @@ import {
   ownedFileNotes,
   ownedFileState,
   payloadObject,
+  plannedJson,
+  planOwnedFiles,
   readTextFile,
   removeOwnedFiles,
   stringField,
@@ -192,10 +195,16 @@ export function commandPath(host: CaptureHost): string {
   return join(opencodeConfigDir(host), "command", `${CAPTURE_COMMAND}.md`);
 }
 
-/** Remove the command's file under its old name, `seshi.md`, when it is seshi's. */
-function removeOldCommand(host: CaptureHost): string[] {
+/** The command's file under its old name, `seshi.md`, when it is seshi's. */
+function oldCommand(host: CaptureHost): string | undefined {
   const path = join(opencodeConfigDir(host), "command", "seshi.md");
-  if (!readTextFile(path)?.includes(COMMAND_MARKER)) return [];
+  return readTextFile(path)?.includes(COMMAND_MARKER) ? path : undefined;
+}
+
+/** Remove the command's file under its old name, when it is seshi's. */
+function removeOldCommand(host: CaptureHost): string[] {
+  const path = oldCommand(host);
+  if (path === undefined) return [];
   rmSync(path, { force: true });
   return [path];
 }
@@ -215,13 +224,24 @@ const TUI_SCHEMA = "https://opencode.ai/tui.json";
 
 function owned(context: InstallContext): OwnedFile[] {
   return [
-    { path: pluginPath(context), text: opencodePlugin(context.command), marker: PLUGIN_MARKER },
+    {
+      path: pluginPath(context),
+      text: opencodePlugin(context.command),
+      marker: PLUGIN_MARKER,
+      summary: "seshi's plugin, which hands each turn to seshi",
+    },
     {
       path: tuiPluginPath(context),
       text: opencodeTuiPlugin(context.command),
       marker: TUI_PLUGIN_MARKER,
+      summary: "seshi's TUI plugin (Session Capture's status)",
     },
-    { path: commandPath(context), text: opencodeCommand(), marker: COMMAND_MARKER },
+    {
+      path: commandPath(context),
+      text: opencodeCommand(),
+      marker: COMMAND_MARKER,
+      summary: `the /${CAPTURE_COMMAND} command`,
+    },
   ];
 }
 
@@ -239,9 +259,11 @@ function isOurEntry(entry: unknown, target: string): boolean {
   return spec === target || spec === pathToFileURL(target).href;
 }
 
+/** `invalid`, on a file OpenCode could not read either: install refuses it rather than leave it
+ * to the person. */
 type PluginConfig =
   | { present: boolean; config: Record<string, unknown>; plugins: unknown[] }
-  | { present: true; problem: string };
+  | { present: true; problem: string; invalid?: string };
 
 /** A TUI config as seshi may change it: plain JSON holding an object, its `key` a list. OpenCode
  * reads it as JSONC; one with comments is left to the person, since rewriting it would drop them. */
@@ -253,7 +275,17 @@ function readPluginConfig(path: string, key: string): PluginConfig {
   let config: unknown;
   try {
     config = JSON.parse(text);
-  } catch {
+  } catch (err) {
+    try {
+      Bun.JSONC.parse(text);
+    } catch {
+      const message = (err as Error).message;
+      return {
+        present: true,
+        problem: `is not valid JSON (${message})`,
+        invalid: `${path} is not valid JSON (${message}); fix it or move it aside, then run again`,
+      };
+    }
     return { present: true, problem: "is not plain JSON (comments?)" };
   }
   if (!isObject(config)) return { present: true, problem: "does not hold a JSON object" };
@@ -340,41 +372,94 @@ const cliBusy = (path: string, command: "install" | "uninstall") =>
 const byHand = (path: string, file: string, problem: string, key = "plugin") =>
   `${path} ${problem}: left alone, so OpenCode shows no Session Capture status; add "${file}" to its "${key}" list`;
 
+/** What install does to a TUI config: the config to write, or why it leaves it alone (`note`);
+ * neither when it already lists seshi's plugin. Read, never written; throws on a config OpenCode
+ * could not read either. */
+interface ConfigChange {
+  path: string;
+  config?: Record<string, unknown>;
+  note?: string;
+}
+
+/** `tui.json` (1.x) listing the TUI plugin. */
+function tuiChange(host: CaptureHost): ConfigChange {
+  const { path, file, current, listed } = tuiEntry(host);
+  if ("problem" in current) {
+    if (current.invalid) throw new Error(current.invalid);
+    return { path, note: byHand(path, file, current.problem) };
+  }
+  if (listed) return { path };
+  const config: Record<string, unknown> = current.present
+    ? { ...current.config }
+    : { $schema: TUI_SCHEMA };
+  config.plugin = [...current.plugins, file];
+  return { path, config };
+}
+
+/** `cli.json` (2.x) listing the TUI plugin's folder, and no longer its file; only once 2.x has
+ * written it. */
+function cliChange(host: CaptureHost): ConfigChange {
+  const cli = cliEntry(host);
+  if ("problem" in cli.current) {
+    if (cli.current.invalid) throw new Error(cli.current.invalid);
+    return { path: cli.path, note: byHand(cli.path, cli.folder, cli.current.problem, "plugins") };
+  }
+  if (!cli.current.present || (cli.listed && !cli.stale)) return { path: cli.path };
+  const plugins = cli.current.plugins.filter((entry) => !isOurEntry(entry, cli.file));
+  if (!cli.listed) plugins.push(cli.folder);
+  return { path: cli.path, config: { ...cli.current.config, plugins } };
+}
+
+const RESTART = "OpenCode loads the plugin when it starts: restart OpenCode";
+
 export const opencodeInstaller: Installer = {
   detect: (host) => existsSync(opencodeConfigDir(host)) || existsSync(opencodeDataDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
+    // Both configs are read first, so one OpenCode could not read stops install before any write.
+    const tui = tuiChange(context);
+    const cli = existsSync(cliConfigPath(context));
+    if (cli) cliChange(context);
     const { changed, foreign, notes } = installOwnedFiles(owned(context), "OpenCode");
     if (foreign.length > 0) return { changed, notes };
     notes.push(...removeOldCommand(context).map((p) => `removed ${p}, the command's old name`));
-    const { path, file: tui, current, listed } = tuiEntry(context);
-    if ("problem" in current) notes.push(byHand(path, tui, current.problem));
-    else if (!listed) {
-      const config: Record<string, unknown> = current.present
-        ? { ...current.config }
-        : { $schema: TUI_SCHEMA };
-      config.plugin = [...current.plugins, tui];
-      writeJsonConfig(path, config);
-      changed.push(path);
-    }
-    // OpenCode 2.x's cli.json, once 2.x has written it: read and changed under OpenCode's lock.
-    if (existsSync(cliConfigPath(context))) {
-      const locked = await withCliConfigLock(context, () => {
-        const cli = cliEntry(context);
-        if ("problem" in cli.current)
-          notes.push(byHand(cli.path, cli.folder, cli.current.problem, "plugins"));
-        else if (cli.current.present && (!cli.listed || cli.stale)) {
-          const plugins = cli.current.plugins.filter((entry) => !isOurEntry(entry, cli.file));
-          if (!cli.listed) plugins.push(cli.folder);
-          writeJsonConfig(cli.path, { ...cli.current.config, plugins });
-          changed.push(cli.path);
-        }
-      });
+    const apply = (change: ConfigChange) => {
+      if (change.note) notes.push(change.note);
+      if (change.config && writeJsonConfig(change.path, change.config)) changed.push(change.path);
+    };
+    apply(tui);
+    // OpenCode 2.x's cli.json, once 2.x has written it: read again and changed under OpenCode's
+    // lock.
+    if (cli) {
+      const locked = await withCliConfigLock(context, () => apply(cliChange(context)));
       if (!locked) notes.push(cliBusy(cliConfigPath(context), "install"));
     }
-    if (changed.length > 0)
-      notes.push("OpenCode loads the plugin when it starts: restart OpenCode");
+    if (changed.length > 0) notes.push(RESTART);
     return { changed, notes };
+  },
+
+  async plan(context: InstallContext): Promise<InstallPlan> {
+    const changes = [
+      tuiChange(context),
+      ...(existsSync(cliConfigPath(context)) ? [cliChange(context)] : []),
+    ];
+    const own = planOwnedFiles(owned(context), "OpenCode");
+    if (own.foreign.length > 0) return { files: own.files, notes: own.notes };
+    const files = [...own.files];
+    const notes: string[] = [];
+    const old = oldCommand(context);
+    if (old !== undefined) {
+      files.push({ path: old, action: "remove", summary: "seshi's command under its old name" });
+    }
+    for (const change of changes) {
+      if (change.note) notes.push(change.note);
+      if (change.config) {
+        files.push(plannedJson(change.path, change.config, "lists seshi's TUI plugin"));
+      }
+    }
+    const writes = files.filter((f) => f.path !== old && f.action !== "unchanged");
+    if (writes.length > 0) notes.push(RESTART);
+    return { files, notes };
   },
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
