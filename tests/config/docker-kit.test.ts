@@ -28,6 +28,11 @@ type Service = {
   security_opt?: string[];
   volumes?: string[];
   environment?: Record<string, string>;
+  command?: string[];
+  mem_limit?: string;
+  restart?: string;
+  healthcheck?: Record<string, unknown>;
+  logging?: { driver?: string };
 };
 type Compose = { services: Record<string, Service> };
 const parse = (name: string) => Bun.YAML.parse(read(name)) as Compose;
@@ -65,8 +70,9 @@ describe("deploy/docker/.env.example", () => {
     for (const file of COMPOSE_FILES) {
       for (const m of read(file).matchAll(/\$\{([A-Z][A-Z0-9_]*)/g)) used.add(m[1] as string);
     }
-    // The kit's names never start with SESHI_: the container would refuse them.
-    expect([...used].filter((name) => name.startsWith("SESHI_"))).toEqual([]);
+    // The kit's names never start with SESHI_: the container would refuse them. They start with
+    // KIT_, so a generic name exported in the shell (Compose prefers it to .env) is not read.
+    expect([...used].filter((name) => !name.startsWith("KIT_"))).toEqual([]);
     expect([...used].filter((name) => !kitNames.includes(name))).toEqual([]);
     expect(kitNames.filter((name) => !name.startsWith("COMPOSE_") && !used.has(name))).toEqual([]);
   });
@@ -120,6 +126,8 @@ describe("deploy/docker compose files", () => {
     const tmpOpts = mounts.get("/tmp");
     expect(tmpOpts).toBeDefined();
     expect(tmpOpts).not.toContain("exec");
+    expect(tmpOpts).toContain("noexec");
+    expect(tmpOpts?.some((o) => o.startsWith("size="))).toBe(true);
 
     const tmpdirOpts = mounts.get(tmpdir as string);
     expect(tmpdirOpts).toBeDefined();
@@ -127,6 +135,36 @@ describe("deploy/docker compose files", () => {
     expect(tmpdirOpts).not.toContain("noexec");
     expect(tmpdirOpts).toContain("nosuid");
     expect(tmpdirOpts).toContain("nodev");
+    // Sized, and the server's own: uid 1000, mode 0700, not a shared 1777.
+    expect(tmpdirOpts?.some((o) => o.startsWith("size="))).toBe(true);
+    expect(tmpdirOpts).toContain("uid=1000");
+    expect(tmpdirOpts).toContain("mode=0700");
+  });
+
+  it("caps the server's memory, restarts it, and probes it gently", () => {
+    const seshi = parse("compose.yaml").services.seshi as Service;
+    expect(seshi.mem_limit).toMatch(/^\$\{KIT_MEMORY_LIMIT:-\d+[gm]\}$/);
+    expect(seshi.restart).toBe("unless-stopped");
+    // A large upload blocks the server for a while; a 10 s probe marked it unhealthy mid-upload.
+    expect(seshi.healthcheck).toMatchObject({ interval: "30s", start_interval: "2s" });
+    expect(seshi.healthcheck?.start_period).toBeDefined();
+  });
+
+  it("rotate every service's logs", () => {
+    for (const file of COMPOSE_FILES) {
+      for (const [name, service] of Object.entries(parse(file).services)) {
+        if (file !== "compose.yaml" && name === "seshi") continue;
+        expect(service.logging?.driver, `${file}: ${name}`).toBe("local");
+      }
+    }
+  });
+
+  it("drop every capability in the bundled bucket's services", () => {
+    const { services } = parse("compose.bucket.yaml");
+    for (const name of ["bucket", "bucket-init"]) {
+      expect(services[name]?.cap_drop, name).toEqual(["ALL"]);
+      expect(services[name]?.security_opt, name).toContain("no-new-privileges:true");
+    }
   });
 
   it("clears every other bucket credential (plain, __FILE and __ENV) in compose.bucket.yaml", () => {
@@ -171,6 +209,12 @@ describe("deploy/docker compose files", () => {
     expect(read("compose.tls.yaml")).toContain("ports: !reset []");
   });
 
+  it("send HSTS from Caddy", () => {
+    const command = parse("compose.tls.yaml").services.caddy?.command ?? [];
+    const at = command.indexOf("--header-down");
+    expect(command[at + 1]).toMatch(/^Strict-Transport-Security: max-age=\d+/);
+  });
+
   it("pin every third-party image by digest", () => {
     for (const file of COMPOSE_FILES) {
       for (const [name, service] of Object.entries(parse(file).services)) {
@@ -178,5 +222,9 @@ describe("deploy/docker compose files", () => {
         expect(service.image, `${file}: ${name}`).toMatch(/:[\w.-]+@sha256:[0-9a-f]{64}$/);
       }
     }
+    // And the image README.md's backup command runs.
+    const backup = read("README.md").match(/\bdebian:[\w.@:-]+/g) ?? [];
+    expect(backup.length).toBeGreaterThan(0);
+    for (const image of backup) expect(image).toMatch(/@sha256:[0-9a-f]{64}$/);
   });
 });

@@ -36,24 +36,34 @@ services:
       # image) into TMPDIR and dlopens them; /tmp stays noexec.
       TMPDIR: /var/tmp/seshi
     read_only: true
+    # Both in memory, so both are capped: a tmpfs otherwise may grow to half the host's RAM. The
+    # LanceDB addon alone is about 270 MiB; the rest is room for the sql workers and scratch.
+    # TMPDIR belongs to the server's user (uid 1000, gid 999 in the image), not a shared 1777.
     tmpfs:
-      - /tmp
-      - /var/tmp/seshi:exec,nosuid,nodev,mode=1777
+      - /tmp:noexec,nosuid,nodev,size=64m
+      - /var/tmp/seshi:exec,nosuid,nodev,size=512m,uid=1000,gid=999,mode=0700
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    # The image checks every 30 s; 10 s makes `up --wait` return sooner.
+    # A cap on the whole container, tmpfs included. One upload may be 256 MiB, and the pipeline
+    # holds a few copies of it while it works; 4g fits several at once. The -sql image's two sql
+    # workers may each grow to 2 GiB before the watchdog kills one: README.md, "Sizing".
+    mem_limit: ${KIT_MEMORY_LIMIT:-4g}
+    # Every 30 s: a large upload blocks the server for a while, and a faster probe would mark it
+    # unhealthy mid-upload. Every 2 s while it starts (Docker Engine 25+), so `up --wait` returns
+    # soon. retries x interval outlasts a 120 s normalize.
     healthcheck:
       test: ["CMD", "seshi", "healthcheck"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
+    # Restarts after a crash or an out-of-memory kill, not after `docker compose stop`.
     restart: unless-stopped
-    # No default limits: one upload may be 256 MiB and the pipeline holds it in memory, so a
-    # guessed limit kills the server mid-upload. Size from what you see, then:
-    # deploy:
-    #   resources:
-    #     limits: { cpus: "2", memory: 4G }
+    # Rotated on the host: at most 5 files of 20 MiB.
+    logging:
+      driver: local
+      options: { max-size: 20m, max-file: "5" }
 
 volumes:
   data:

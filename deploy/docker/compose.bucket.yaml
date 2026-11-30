@@ -5,6 +5,8 @@
 # For trying the bucket layout, a host without a cloud bucket, and CI. Its durability is one
 # volume on one machine; for a real bucket, leave this file out and set SESHI_STORE__* in .env.
 # The store settings here are `environment`, which wins over any SESHI_STORE__* left in .env.
+# A mounted seshi.toml is another matter: remove its [store.credentials] when switching to this
+# bucket, or the server refuses them (another cloud's key beside these) and stops at boot.
 # bucket-init creates the bucket on every `up` that lacks it, then exits.
 services:
   seshi:
@@ -46,7 +48,12 @@ services:
       - bucket:/data
     # For a reader of the bucket on this host:
     # ports: ["127.0.0.1:9000:9000"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
+    logging:
+      driver: local
+      options: { max-size: 20m, max-file: "5" }
 
   bucket-init:
     image: amazon/aws-cli:2.41.2@sha256:7a77ccb39e3272191adbf905c50db8c127db88fd79454911a41a6b1c0e419e9b
@@ -66,7 +73,12 @@ services:
           sleep 1
         done
         aws s3api head-bucket --bucket seshi 2>/dev/null || aws s3 mb s3://seshi
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     restart: "no"
+    logging:
+      driver: local
+      options: { max-size: 20m, max-file: "5" }
 
 volumes:
   bucket:
