@@ -212,6 +212,19 @@ describe("the installer (F9.6)", () => {
     expect(existsSync(join(home, ".cursor", "skills", "session-capture", "SKILL.md"))).toBe(true);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps its hooks when the uninstall stops at a skill it cannot remove",
+    async () => {
+      await cursorInstaller.install(context());
+      const folder = join(home, ".cursor", "skills", "session-capture");
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, "not a folder");
+      const before = readFileSync(file(), "utf8");
+      await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/ENOTDIR/);
+      expect(readFileSync(file(), "utf8")).toBe(before);
+    },
+  );
+
   // root reads through any mode.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "still shows its hooks when the skills folder cannot be read",

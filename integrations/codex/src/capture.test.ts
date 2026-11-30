@@ -203,6 +203,20 @@ describe("the installer (F9.6)", () => {
     expect(existsSync(skill())).toBe(true);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps notify and its hooks when the uninstall stops at a skill it cannot remove",
+    async () => {
+      await codexInstaller.install({ ...host, ...context });
+      const folder = join(home, ".agents", "skills", "session-capture");
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, "not a folder");
+      const hooks = join(home, ".codex", "hooks.json");
+      const before = [readFileSync(config(), "utf8"), readFileSync(hooks, "utf8")];
+      await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(/ENOTDIR/);
+      expect([readFileSync(config(), "utf8"), readFileSync(hooks, "utf8")]).toEqual(before);
+    },
+  );
+
   // root reads through any mode.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "still shows its notify when the skills folder cannot be read",

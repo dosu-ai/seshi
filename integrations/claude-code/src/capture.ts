@@ -307,9 +307,13 @@ export const claudeCodeInstaller: Installer = {
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const path = settingsPath(context);
     const changed: string[] = [];
-    if (existsSync(path)) {
-      const settings = readJsonConfig(path);
-      const table = hooksOf(settings);
+    // Read the settings, then remove the skill, then write: settings seshi cannot read fail the
+    // uninstall with the skill in place, and a skill seshi cannot remove (a read-only store only
+    // adds a note) fails it with the hooks and the status line in place.
+    const settings = existsSync(path) ? readJsonConfig(path) : undefined;
+    const table = settings ? hooksOf(settings) : undefined;
+    const skill = removeSkill(skillsDir(context));
+    if (settings && table) {
       let touched = false;
       for (const event of Object.keys(table)) {
         const groups = groupsOf(table, event);
@@ -337,7 +341,6 @@ export const claudeCodeInstaller: Installer = {
         changed.push(path);
       }
     }
-    const skill = removeSkill(skillsDir(context));
     return { changed: [...changed, ...skill.changed], notes: skill.notes };
   },
 

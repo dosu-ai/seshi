@@ -397,19 +397,21 @@ export const codexInstaller: Installer = {
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const path = configPath(context);
+    // Read both configs, then remove the skill, then write: a config seshi cannot read fails the
+    // uninstall with the skill in place, and a skill seshi cannot remove (a read-only store only
+    // adds a note) fails it with notify and the hooks in place.
+    const current = existsSync(path) ? readNotify(path) : undefined;
+    const hooks = hooksPath(context);
+    if (existsSync(hooks)) hooksTable(readJsonConfig(hooks), hooks);
+    const skill = removeSkill(skillsDir(context));
     const changed = removeNotice(context);
     const notes: string[] = [];
-    if (existsSync(path)) {
-      const { text, notify } = readNotify(path);
-      if (isSeshiNotify(notify, context.command)) {
-        const chain = unwrapNestedSeshiNotify(notify, context.command);
-        writeFileAtomic(path, withNotify(text, chain.length > 0 ? chain : null));
-        changed.unshift(path);
-        if (chain.length > 0) notes.push(`Codex's notify is ${chain.join(" ")} again`);
-      }
+    if (current && isSeshiNotify(current.notify, context.command)) {
+      const chain = unwrapNestedSeshiNotify(current.notify, context.command);
+      writeFileAtomic(path, withNotify(current.text, chain.length > 0 ? chain : null));
+      changed.unshift(path);
+      if (chain.length > 0) notes.push(`Codex's notify is ${chain.join(" ")} again`);
     }
-    // The skill last, so a config seshi cannot read fails the uninstall with the skill still there.
-    const skill = removeSkill(skillsDir(context));
     return { changed: [...changed, ...skill.changed], notes: [...notes, ...skill.notes] };
   },
 

@@ -268,10 +268,16 @@ export const cursorInstaller: Installer = {
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const path = hooksPath(context);
+    // Read both configs, then remove the skill, then write: a config seshi cannot read fails the
+    // uninstall with the skill in place, and a skill seshi cannot remove (a read-only store only
+    // adds a note) fails it with the hooks and the status line in place.
+    const config = existsSync(path) ? readJsonConfig(path) : undefined;
+    const table = config ? hooksTable(config, path) : undefined;
+    const cli = cliConfigPath(context);
+    if (existsSync(cli)) readJsonConfig(cli);
+    const skill = removeSkill(skillsDir(context));
     const changed = removeStatusLine(context);
-    if (existsSync(path)) {
-      const config = readJsonConfig(path);
-      const table = hooksTable(config, path);
+    if (config && table) {
       let touched = false;
       for (const event of Object.keys(table)) {
         const hooks = list(table[event]);
@@ -288,8 +294,6 @@ export const cursorInstaller: Installer = {
         changed.unshift(path);
       }
     }
-    // The skill last, so a config seshi cannot read fails the uninstall with the skill still there.
-    const skill = removeSkill(skillsDir(context));
     return { changed: [...changed, ...skill.changed], notes: skill.notes };
   },
 
