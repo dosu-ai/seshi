@@ -224,15 +224,20 @@ for variant in $VARIANTS; do
       # Through Caddy, with the same checks (ok, and the version); -k for Caddy's local CA.
       # `up --wait` returns once seshi is healthy and Caddy has started, which can be before
       # Caddy holds its certificate: wait for the first answer, then check it.
+      # Each request has its own time limits, and the wait a deadline: a Caddy that accepts and
+      # then stalls cannot hold the loop.
       https="https://localhost:$(compose port caddy 443 | sed 's/.*://')"
-      i=0
-      until curl -fsSk -o /dev/null "$https/healthz" 2>/dev/null; do
-        i=$((i + 1))
-        [ "$i" -ge 60 ] && fail "Caddy did not answer over HTTPS in 60 s"
+      limits="--connect-timeout 5 --max-time 10"
+      deadline=$(($(date +%s) + 60))
+      # shellcheck disable=SC2086 # $limits is several options
+      until curl -fsSk $limits -o /dev/null "$https/healthz" 2>/dev/null; do
+        [ "$(date +%s)" -ge "$deadline" ] && fail "Caddy did not answer over HTTPS in 60 s"
         sleep 1
       done
-      check_health "$https" -k
-      curl -fsSk -D - -o /dev/null "$https/healthz" | grep -qi '^strict-transport-security: max-age=' ||
+      # shellcheck disable=SC2086
+      check_health "$https" -k $limits
+      # shellcheck disable=SC2086
+      curl -fsSk $limits -D - -o /dev/null "$https/healthz" | grep -qi '^strict-transport-security: max-age=' ||
         fail "Caddy sends no Strict-Transport-Security header"
       ;;
     lance)
