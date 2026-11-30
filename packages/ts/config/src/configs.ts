@@ -140,12 +140,17 @@ export function loadServerlessConfig(
         delete rest[key];
       }
     }
-    // Members' sql is the server's to give (LanceDB only); a laptop's own index answers its
-    // own user.
+    // Members' sql and bucket credentials are the server's (LanceDB only); a laptop's own SQLite
+    // index answers its own user.
     const sql = rest.sql;
-    if (sql && typeof sql === "object" && "members" in sql) {
-      ignored.push(`search.sql.members in ${base?.path}: a server setting`);
-      const { members: _, ...kept } = sql as Record<string, unknown>;
+    if (sql && typeof sql === "object") {
+      const kept = { ...(sql as Record<string, unknown>) };
+      for (const key of ["members", "storage"]) {
+        if (key in kept) {
+          ignored.push(`search.sql.${key} in ${base?.path}: a server setting`);
+          delete kept[key];
+        }
+      }
       rest.sql = kept;
     }
     (base as { tree: Record<string, unknown> }).tree.search = rest;

@@ -114,7 +114,9 @@ export class S3Store implements Store {
       // R2 signs with region `auto`.
       region:
         options.region ??
-        (scheme === "r2" ? "auto" : (env.S3_REGION ?? env.AWS_REGION ?? "us-east-1")),
+        (scheme === "r2"
+          ? "auto"
+          : (env.S3_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION ?? "us-east-1")),
       endpoint,
       credentials: signWith,
       fetch: options.fetch,

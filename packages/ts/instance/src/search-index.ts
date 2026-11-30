@@ -1,13 +1,28 @@
 import { fileURLToPath } from "node:url";
 import {
   type BucketCredentials,
-  credentialsMismatch,
   type RevealedBucketCredentials,
   revealBucketCredentials,
   type ServerConfig,
+  type SqlStorageCredentials,
+  sqlStorageMismatch,
 } from "@seshi/config";
+import type { Fetch } from "@seshi/model";
 import { lanceBackend, type OpenIndex } from "@seshi/search";
-import { AccessDenied, openStore, resolveAzureAccess, type Store } from "@seshi/store";
+import {
+  AccessDenied,
+  type AwsCredentialSource,
+  assumedRoleCredentials,
+  CLOUD_PLATFORM_SCOPE,
+  credentialsFileToken,
+  GCS_READONLY_SCOPE,
+  impersonatedServiceAccountToken,
+  isAwsEndpoint,
+  openStore,
+  parseCredentialsFile,
+  resolveAzureAccess,
+  type Store,
+} from "@seshi/store";
 
 /** Where the LanceDB index is and how it is reached: a URI LanceDB takes, with no credentials
  * in it, and its `storageOptions` (F10.9). */
@@ -59,7 +74,16 @@ function accessFor(config: ServerConfig): Access {
     schemeOf(lance.uri) === schemeOf(store) &&
     schemeOf(store) !== "file" &&
     bucketOf(lance.uri) === bucketOf(store);
-  return Object.keys(own).length === 0 && sameBucket ? config.store : own;
+  if (!sameBucket) return own;
+  if (Object.keys(own).length === 0) return config.store;
+  // On the same bucket, keep [store]'s routing (region/endpoint/account) unless overridden.
+  return {
+    ...(config.store.region ? { region: config.store.region } : {}),
+    ...(config.store.endpoint ? { endpoint: config.store.endpoint } : {}),
+    ...(config.store.account_id ? { account_id: config.store.account_id } : {}),
+    ...(config.store.account_name ? { account_name: config.store.account_name } : {}),
+    ...own,
+  };
 }
 
 /** The index's location for `config` (F10.9): `search/<deployment>` in the store's bucket with
@@ -131,7 +155,8 @@ export function lanceUri(url: string, access: Access, env: Env): LanceLocation {
     set("aws_endpoint", endpoint);
     set(
       "aws_region",
-      access.region ?? (r2 ? "auto" : (env.S3_REGION ?? env.AWS_REGION ?? "us-east-1")),
+      access.region ??
+        (r2 ? "auto" : (env.S3_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION ?? "us-east-1")),
     );
     if (endpoint?.startsWith("http://")) set("allow_http", "true");
     return { uri: `s3://${url.slice(url.indexOf("://") + 3)}`, storageOptions: options };
@@ -233,22 +258,170 @@ export const SQL_STORAGE_ENV = "SESHI_SQL_STORAGE";
  * beside the binary: `[search.sql] extensions`. */
 export const DUCKDB_EXTENSIONS_ENV = "SESHI_DUCKDB_EXTENSIONS";
 
+export interface SqlDelegationOptions {
+  fetch?: Fetch;
+  now?: () => Date;
+  iamEndpoint?: string;
+  stsEndpoint?: string;
+}
+
+function isDelegatedStorage(storage: SqlStorageCredentials): boolean {
+  return storage.impersonate_service_account !== undefined || storage.role !== undefined;
+}
+
+function baseS3Credentials(config: ServerConfig):
+  | {
+      accessKeyId: string;
+      secretAccessKey: string;
+      sessionToken?: string;
+    }
+  | undefined {
+  const credentials = accessFor(config).credentials;
+  if (!credentials) return undefined;
+  const revealed = revealBucketCredentials(credentials);
+  return "accessKeyId" in revealed ? revealed : undefined;
+}
+
+function baseGcsToken(
+  config: ServerConfig,
+  delegation: SqlDelegationOptions,
+): (() => Promise<string>) | undefined {
+  const credentials = accessFor(config).credentials;
+  if (!credentials) return undefined;
+  const revealed = revealBucketCredentials(credentials);
+  if (!("serviceAccountKey" in revealed)) return undefined;
+  return credentialsFileToken(
+    parseCredentialsFile(revealed.serviceAccountKey, "service_account_key"),
+    {
+      scope: CLOUD_PLATFORM_SCOPE,
+      ...(delegation.fetch ? { fetch: delegation.fetch } : {}),
+      ...(delegation.now ? { now: delegation.now } : {}),
+    },
+  );
+}
+
+function assertAwsRoleEndpoint(
+  url: string,
+  endpoint: string | undefined,
+  delegation: SqlDelegationOptions,
+): void {
+  if (delegation.stsEndpoint !== undefined) return;
+  if (endpoint && !isAwsEndpoint(endpoint)) {
+    throw new Error(
+      `search.sql.storage: role credentials are not sent to non-AWS endpoint ${endpoint} for ${url}`,
+    );
+  }
+}
+
+/** A delegated `[search.sql.storage]` (`impersonate_service_account`, `role`) for the index at
+ * `url`: its renewing source, minted in this process under the identity that reads the index,
+ * and the Lance storage options the workers get from it per query. Undefined for static keys.
+ * Throws for an endpoint the credential must not be sent to. */
+type Delegated =
+  | {
+      kind: "gcs";
+      token: () => Promise<string>;
+      storageOptions: () => Promise<Record<string, string>>;
+    }
+  | {
+      kind: "s3";
+      credentials: AwsCredentialSource;
+      storageOptions: () => Promise<Record<string, string>>;
+    };
+
+function delegatedStorage(
+  config: ServerConfig,
+  url: string,
+  storage: SqlStorageCredentials,
+  env: Env,
+  delegation: SqlDelegationOptions,
+): Delegated | undefined {
+  if (!isDelegatedStorage(storage)) return undefined;
+  const access = accessFor(config);
+  const common = {
+    ...(delegation.fetch ? { fetch: delegation.fetch } : {}),
+    ...(delegation.now ? { now: delegation.now } : {}),
+  };
+  // Also refuses a gs:// index behind an emulator or another endpoint.
+  const base = lanceUri(url, { ...access, credentials: undefined }, withoutKeys(env));
+  if (storage.impersonate_service_account !== undefined) {
+    const sourceToken = baseGcsToken(config, delegation);
+    const token = impersonatedServiceAccountToken(storage.impersonate_service_account, env, {
+      scopes: [GCS_READONLY_SCOPE],
+      ...(sourceToken ? { sourceToken } : {}),
+      ...common,
+      ...(delegation.iamEndpoint ? { iamEndpoint: delegation.iamEndpoint } : {}),
+    });
+    return {
+      kind: "gcs",
+      token,
+      storageOptions: async () => ({ google_storage_token: await token() }),
+    };
+  }
+  if (storage.role !== undefined) {
+    assertAwsRoleEndpoint(url, base.storageOptions.aws_endpoint, delegation);
+    const baseCredentials = baseS3Credentials(config);
+    const region = access.region ?? env.S3_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION;
+    const credentials = assumedRoleCredentials({
+      roleArn: storage.role.arn,
+      ...(storage.role.session_name ? { sessionName: storage.role.session_name } : {}),
+      ...(storage.role.external_id ? { externalId: storage.role.external_id.reveal() } : {}),
+      ...(baseCredentials ? { baseCredentials } : {}),
+      ...(region ? { region } : {}),
+      ...(delegation.stsEndpoint ? { endpoint: delegation.stsEndpoint } : {}),
+      env,
+      ...common,
+    });
+    return {
+      kind: "s3",
+      credentials,
+      storageOptions: async () => {
+        const assumed = await credentials();
+        return {
+          ...base.storageOptions,
+          aws_access_key_id: assumed.accessKeyId,
+          aws_secret_access_key: assumed.secretAccessKey,
+          ...(assumed.sessionToken ? { aws_session_token: assumed.sessionToken } : {}),
+        };
+      },
+    };
+  }
+  return undefined;
+}
+
 /** The `sql` workers' environment on a LanceDB index (docs/seshi/session-tools.md, "The lance
  * extension and the worker's credential"): the storage options of `[search.sql.storage]`, the
- * read-only credential, or without one the index's own (`ownCredential`, which the server
- * warns of for a bucket); and where DuckDB's extensions are (`[search.sql] extensions`). Undefined for
- * SQLite, whose workers hold nothing. The variables are the worker's own: never set in the
+ * read-only credential (static in `SESHI_SQL_STORAGE`, or delegated short-lived options minted per
+ * query by `storageOptions`), or without one the index's own (`ownCredential`, which the server
+ * warns of for a bucket); and where DuckDB's extensions are (`[search.sql] extensions`). Undefined
+ * for SQLite, whose workers hold nothing. The variables are the worker's own: never set in the
  * server's environment, where `SESHI_*` names settings. */
 export function sqlWorkerEnv(
   config: ServerConfig,
   deployment: string,
   env: Env,
-): { env: Record<string, string>; ownCredential: boolean } | undefined {
+  delegation: SqlDelegationOptions = {},
+):
+  | {
+      env: Record<string, string>;
+      ownCredential: boolean;
+      storageOptions?: () => Promise<Record<string, string>>;
+    }
+  | undefined {
   if (config.search.backend !== "lance") return undefined;
   const storage = config.search.sql.storage;
   const url = config.search.lance.uri ?? under(config.store.url, SEARCH_PREFIX, deployment);
-  const mismatch = credentialsMismatch(url, storage);
+  const mismatch = sqlStorageMismatch(url, storage);
   if (mismatch) throw new Error(`search.sql.storage: ${mismatch}`);
+  const extensions = config.search.sql.extensions;
+  const delegated = storage && delegatedStorage(config, url, storage, env, delegation);
+  if (delegated) {
+    return {
+      env: extensions ? { [DUCKDB_EXTENSIONS_ENV]: extensions } : {},
+      ownCredential: false,
+      storageOptions: delegated.storageOptions,
+    };
+  }
   const where = storage
     ? // Only the read-only keys: none of the server's own, from config or its environment.
       lanceUri(url, { ...accessFor(config), credentials: storage }, withoutKeys(env))
@@ -262,23 +435,24 @@ export function sqlWorkerEnv(
   if (!storage && schemeOf(url) === "gs" && env.GOOGLE_APPLICATION_CREDENTIALS) {
     out.GOOGLE_APPLICATION_CREDENTIALS = env.GOOGLE_APPLICATION_CREDENTIALS;
   }
-  const extensions = config.search.sql.extensions;
   if (extensions) out[DUCKDB_EXTENSIONS_ENV] = extensions;
   // A folder index has no credential to narrow; a bucket's own credential can write.
   return { env: out, ownCredential: storage === undefined && !folder };
 }
 
-/** `[search.sql.storage]`, the sql workers' read-only credential, as `openStore` takes it at
- * the index's location, and with none of the server's own keys from its environment: what
- * `seshi doctor` checks cannot write. Undefined without one, or for an index that is not on a
- * LanceDB bucket. */
+/** `[search.sql.storage]`, the sql workers' static read-only credential, as `openStore` takes it
+ * at the index's location, and with none of the server's own keys from its environment. Undefined
+ * without one, for delegated credentials (`impersonate_service_account`, `role`), or for an index
+ * that is not on a LanceDB bucket. */
 export function sqlCredentialAccess(
   config: ServerConfig,
   deployment: string,
   env: Env,
 ): { url: string; options: ReturnType<typeof revealedAccess> & { env: Env } } | undefined {
   const storage = config.search.sql.storage;
-  if (config.search.backend !== "lance" || storage === undefined) return undefined;
+  if (config.search.backend !== "lance" || storage === undefined || isDelegatedStorage(storage)) {
+    return undefined;
+  }
   const url = config.search.lance.uri ?? under(config.store.url, SEARCH_PREFIX, deployment);
   if (schemeOf(url) === "file") return undefined;
   const { credentials: _own, ...access } = revealedAccess(config);
@@ -311,11 +485,37 @@ export async function probeSqlCredential(
   deployment: string,
   env: Env,
   store?: Store,
+  delegation: SqlDelegationOptions = {},
 ): Promise<SqlCredentialProbe | undefined> {
-  const access = sqlCredentialAccess(config, deployment, env);
-  if (access === undefined) return undefined;
-  const target = store ?? openStore(access.url, access.options).store;
+  const storage = config.search.sql.storage;
+  if (config.search.backend !== "lance" || storage === undefined) return undefined;
+  const url = config.search.lance.uri ?? under(config.store.url, SEARCH_PREFIX, deployment);
+  if (schemeOf(url) === "file") return undefined;
   const why = (err: unknown) => (err instanceof Error ? err.message : String(err));
+  let target: Store;
+  if (store) {
+    target = store;
+  } else {
+    const mismatch = sqlStorageMismatch(url, storage);
+    if (mismatch) return { result: "unknown", error: `search.sql.storage: ${mismatch}` };
+    const fetch = delegation.fetch ? { fetch: delegation.fetch } : {};
+    try {
+      const delegated = delegatedStorage(config, url, storage, env, delegation);
+      if (delegated) {
+        const { credentials: _own, ...access } = revealedAccess(config);
+        const credentials =
+          delegated.kind === "gcs" ? { token: delegated.token } : await delegated.credentials();
+        target = openStore(url, { ...access, credentials, env: withoutKeys(env), ...fetch }).store;
+      } else {
+        // Static keys: defined here, since the index is in a bucket and storage is set.
+        const fixed = sqlCredentialAccess(config, deployment, env);
+        if (fixed === undefined) return undefined;
+        target = openStore(fixed.url, { ...fixed.options, ...fetch }).store;
+      }
+    } catch (err) {
+      return { result: "unknown", error: why(err) };
+    }
+  }
   for (const key of SQL_PROBE_KEYS) {
     try {
       await target.put(key, new TextEncoder().encode("seshi: may the sql workers write here?\n"));

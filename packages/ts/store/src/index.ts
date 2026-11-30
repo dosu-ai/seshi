@@ -61,10 +61,14 @@ export {
 } from "./gcs";
 export {
   applicationDefaultToken,
+  CLOUD_PLATFORM_SCOPE,
   credentialsFileToken,
+  GCS_READONLY_SCOPE,
   GCS_SCOPE,
   GcsAuthError,
   type GcsTokenSource,
+  type ImpersonateOptions,
+  impersonatedServiceAccountToken,
   metadataServerToken,
   parseCredentialsFile,
   serviceAccountAssertion,
@@ -262,7 +266,13 @@ export {
   type UpdateStep,
   updateObject,
 } from "./store";
-export { type AssumedCredentials, type AssumeRoleOptions, assumeRole } from "./sts";
+export {
+  type AssumedCredentials,
+  type AssumedRoleCredentialsOptions,
+  type AssumeRoleOptions,
+  assumedRoleCredentials,
+  assumeRole,
+} from "./sts";
 export {
   namedTraces,
   SWEEP_MIN_AGE_MS,

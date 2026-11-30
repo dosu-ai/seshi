@@ -2,43 +2,60 @@ import * as z from "zod";
 import { secret } from "../secret";
 import { storeUrl } from "./common";
 
+/** The static keys `[store] credentials` takes, shared with `[search.sql.storage]`. */
+export const bucketKeyFields = {
+  access_key_id: secret().optional().describe("The access key id (s3://, r2://)."),
+  secret_access_key: secret().optional().describe("The secret access key (s3://, r2://)."),
+  session_token: secret()
+    .optional()
+    .describe("A session token, for temporary credentials (s3://, r2://)."),
+  account_key: secret().optional().describe("The storage account's shared key (az://)."),
+  sas_token: secret()
+    .optional()
+    .describe("A shared access signature for the container (az://), with or without its ?."),
+  service_account_key: secret()
+    .optional()
+    .describe(
+      'A Google service account key (gs://): the JSON key file\'s contents, usually { file = "/path/key.json" }.',
+    ),
+};
+
+type BucketKeys = { [K in keyof typeof bucketKeyFields]?: unknown };
+
+/** One kind of key, and an S3 key's halves together: `extra` are further kinds a caller takes
+ * (each one given or not), `oneKind` the message when there is not exactly one. */
+export function checkOneKind(
+  keys: BucketKeys,
+  ctx: z.RefinementCtx,
+  oneKind: string,
+  extra: readonly boolean[] = [],
+): void {
+  const s3 = keys.access_key_id !== undefined || keys.secret_access_key !== undefined;
+  const kinds = [
+    s3,
+    keys.account_key !== undefined,
+    keys.sas_token !== undefined,
+    keys.service_account_key !== undefined,
+    ...extra,
+  ];
+  if (kinds.filter(Boolean).length !== 1) {
+    ctx.addIssue({ code: "custom", message: oneKind });
+  } else if (s3 && (keys.access_key_id === undefined || keys.secret_access_key === undefined)) {
+    ctx.addIssue({ code: "custom", message: "access_key_id and secret_access_key go together" });
+  } else if (!s3 && keys.session_token !== undefined) {
+    ctx.addIssue({ code: "custom", message: "session_token goes with access_key_id" });
+  }
+}
+
 export const bucketCredentials = z
-  .strictObject({
-    access_key_id: secret().optional().describe("The access key id (s3://, r2://)."),
-    secret_access_key: secret().optional().describe("The secret access key (s3://, r2://)."),
-    session_token: secret()
-      .optional()
-      .describe("A session token, for temporary credentials (s3://, r2://)."),
-    account_key: secret().optional().describe("The storage account's shared key (az://)."),
-    sas_token: secret()
-      .optional()
-      .describe("A shared access signature for the container (az://), with or without its ?."),
-    service_account_key: secret()
-      .optional()
-      .describe(
-        'A Google service account key (gs://): the JSON key file\'s contents, usually { file = "/path/key.json" }.',
-      ),
-  })
-  .superRefine((keys, ctx) => {
-    const s3 = keys.access_key_id !== undefined || keys.secret_access_key !== undefined;
-    const kinds = [
-      s3,
-      keys.account_key !== undefined,
-      keys.sas_token !== undefined,
-      keys.service_account_key !== undefined,
-    ];
-    if (kinds.filter(Boolean).length !== 1) {
-      ctx.addIssue({
-        code: "custom",
-        message:
-          "give one kind of key: access_key_id and secret_access_key (s3://, r2://), account_key or sas_token (az://), service_account_key (gs://)",
-      });
-    } else if (s3 && (keys.access_key_id === undefined || keys.secret_access_key === undefined)) {
-      ctx.addIssue({ code: "custom", message: "access_key_id and secret_access_key go together" });
-    } else if (!s3 && keys.session_token !== undefined) {
-      ctx.addIssue({ code: "custom", message: "session_token goes with access_key_id" });
-    }
-  })
+  .strictObject(bucketKeyFields)
+  .superRefine((keys, ctx) =>
+    checkOneKind(
+      keys,
+      ctx,
+      "give one kind of key: access_key_id and secret_access_key (s3://, r2://), account_key or sas_token (az://), service_account_key (gs://)",
+    ),
+  )
   .describe(
     "Static bucket keys: access_key_id and secret_access_key for s3:// and r2://, account_key or sas_token for az://, service_account_key for gs://.",
   );

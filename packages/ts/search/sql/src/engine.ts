@@ -10,6 +10,7 @@ import {
 } from "@duckdb/node-api";
 import {
   type DuckdbRequest,
+  SQL_STORAGE_FAILURE,
   type SqlColumnInfo,
   type SqlEngine,
   type SqlErrorKind,
@@ -55,25 +56,64 @@ export function prepareKind(message: string): SqlErrorKind {
 /** Lance storage options that are a credential: with none of them, the secret leaves the
  * credential to the machine (Application Default Credentials, an instance role, IRSA). */
 const CREDENTIAL_OPTIONS =
-  /^(aws_(access_key_id|secret_access_key|session_token)|azure_storage_(account_key|sas_token)|azure_federated_token_file|google_service_account_key)$/;
+  /^(aws_(access_key_id|secret_access_key|session_token)|azure_storage_(account_key|sas_token)|azure_federated_token_file|google_(service_account_key|storage_token|bearer_token)|bearer_token)$/;
 
-/** The storage options in the worker's environment, as a `TYPE lance` secret's `STORAGE_OPTIONS`
- * map, which the extension hands to Lance's object store as they are: `PROVIDER config` when
- * they hold a credential, else `credential_chain`, which DuckDB's lance docs ask for on an
- * object store whose credential comes from the machine. Nothing for a folder index (no
- * `SESHI_SQL_STORAGE`). */
-export function storageSecret(raw: string | undefined): string | undefined {
+/** Whether `s` holds a control character: none belongs in an option's name. */
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** The storage options (from `request.setup.storage_options` or `SESHI_SQL_STORAGE` in the
+ * worker's environment), as a `TYPE lance` secret's `STORAGE_OPTIONS` map, which the extension
+ * hands to Lance's object store as they are: `PROVIDER config` when they hold a credential, else
+ * `credential_chain`, which DuckDB's lance docs ask for on an object store whose credential comes
+ * from the machine. Nothing for a folder index (neither set). */
+export function storageSecret(
+  raw: string | Readonly<Record<string, string>> | undefined,
+): string | undefined {
   if (raw === undefined || raw === "") return undefined;
-  const options = JSON.parse(raw) as Record<string, unknown>;
+  const options = typeof raw === "string" ? (JSON.parse(raw) as Record<string, unknown>) : raw;
   const entries = Object.entries(options).filter(
     (e): e is [string, string] => typeof e[1] === "string",
   );
+  // A value may span lines (a service account key's JSON does), which a SQL string carries as
+  // it is; a NUL it cannot. A name is one of Lance's option names, so no control character.
+  for (const [k, v] of entries) {
+    if (hasControlChar(k)) throw new Error(`a storage option's name contains a control character`);
+    if (v.includes("\0")) throw new Error(`storage option "${k}" contains a NUL`);
+  }
   const provider = entries.some(([k]) => CREDENTIAL_OPTIONS.test(k))
     ? "config"
     : "credential_chain";
   const keys = entries.map(([k]) => sqlString(k)).join(", ");
   const values = entries.map(([, v]) => sqlString(v)).join(", ");
   return `CREATE SECRET seshi_index (TYPE lance, PROVIDER ${provider}, STORAGE_OPTIONS map([${keys}]::VARCHAR[], [${values}]::VARCHAR[]))`;
+}
+
+/** `message` with each storage option's value (and each line of one) masked, so an error that
+ * quotes the CREATE SECRET statement shows no credential. */
+export function maskValues(
+  message: string,
+  raw: string | Readonly<Record<string, string>> | undefined,
+): string {
+  let options: Record<string, unknown> = {};
+  try {
+    options = typeof raw === "string" ? (JSON.parse(raw) as Record<string, unknown>) : (raw ?? {});
+  } catch {
+    return "the storage options are not JSON";
+  }
+  const secrets = Object.values(options)
+    .filter((v): v is string => typeof v === "string")
+    .flatMap((v) => [v, ...v.split("\n")])
+    .filter((v) => v.trim().length >= 4)
+    .sort((a, b) => b.length - a.length);
+  let out = message;
+  for (const value of secrets) out = out.replaceAll(value, "***");
+  return out;
 }
 
 interface Warm {
@@ -133,6 +173,7 @@ export function typeName(type: DuckDBType): string {
  * statement. */
 export class DuckdbEngine implements Omit<SqlEngine, "script"> {
   private warmed: Warm | undefined;
+  private warming: Promise<void> | undefined;
   /** Why the last database could not be made ready (the extension missing): every query is
    * answered `unavailable` with it until one can. */
   private failure: string | undefined;
@@ -144,6 +185,14 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
    * that bound a query (memory, threads) and the lock come per query, after the views. */
   async warm(): Promise<void> {
     if (this.warmed !== undefined) return;
+    if (this.warming !== undefined) return this.warming;
+    this.warming = this.openWarm().finally(() => {
+      this.warming = undefined;
+    });
+    return this.warming;
+  }
+
+  private async openWarm(): Promise<void> {
     let instance: DuckDBInstance | undefined;
     try {
       instance = await DuckDBInstance.create(":memory:", {
@@ -165,8 +214,6 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       }
       // Lance's times are UTC; TIMESTAMPTZ shows them so.
       await connection.run("SET TimeZone = 'UTC'");
-      const secret = storageSecret(this.env[SQL_STORAGE_ENV]);
-      if (secret !== undefined) await connection.run(secret);
       this.warmed = { instance, connection };
       this.failure = undefined;
     } catch (err) {
@@ -192,6 +239,17 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let interrupted = false;
     try {
+      const options = request.setup.storage_options ?? this.env[SQL_STORAGE_ENV];
+      try {
+        const secret = storageSecret(options);
+        if (secret !== undefined) await connection.run(secret);
+      } catch (err) {
+        // The statement carries the credential: say why with every option's value masked.
+        throw new QueryFailed(
+          "internal",
+          `${SQL_STORAGE_FAILURE} could not be given to DuckDB: ${maskValues(messageOf(err), options)}`,
+        );
+      }
       if (limits.memory_bytes !== undefined && limits.memory_bytes > 0) {
         await connection.run(`SET memory_limit = '${Math.floor(limits.memory_bytes)}B'`);
       }

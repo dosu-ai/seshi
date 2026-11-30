@@ -15,6 +15,7 @@ import { buildInstance, InstanceError } from "./instance";
 import {
   LanceMissing,
   lanceLocation,
+  probeSqlCredential,
   revealedAccess,
   searchOpener,
   sqlWorkerEnv,
@@ -81,10 +82,171 @@ describe("the sql workers' environment (sqlWorkerEnv)", () => {
   });
 
   it("refuses a credential for another kind of bucket", () => {
-    const c = config(
-      `[store]\nurl = "s3://acme"\n${LANCE}[search.sql.storage]\nsas_token = "sv=1"\n`,
+    expect(() =>
+      config(`[store]\nurl = "s3://acme"\n${LANCE}[search.sql.storage]\nsas_token = "sv=1"\n`),
+    ).toThrow(/search\.sql\.storage/);
+    expect(() =>
+      config(
+        `[store]\nurl = "s3://acme"\n${LANCE}[search.sql.storage]\nimpersonate_service_account = "ro@p.iam.gserviceaccount.com"\n`,
+      ),
+    ).toThrow(/impersonate_service_account/);
+    expect(() =>
+      config(
+        `[store]\nurl = "gs://acme"\n${LANCE}[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/ro" }\n`,
+      ),
+    ).toThrow(/role applies to an s3/);
+    expect(() =>
+      config(
+        `[store]\nurl = "r2://acme"\naccount_id = "abc"\n${LANCE}[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/ro" }\n`,
+      ),
+    ).toThrow(/role applies to an s3/);
+  });
+
+  it("refuses sending AWS role credentials to a non-AWS S3 endpoint and rejects GCS emulator during probe", async () => {
+    const customEndpoint = config(
+      `[store]\nurl = "s3://acme"\nendpoint = "http://127.0.0.1:9000"\n${LANCE}[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/ro" }\n`,
     );
-    expect(() => sqlWorkerEnv(c, "d", {})).toThrow(/search\.sql\.storage/);
+    expect(() => sqlWorkerEnv(customEndpoint, "d", {})).toThrow(/non-AWS endpoint/);
+    expect(await probeSqlCredential(customEndpoint, "d", {})).toEqual({
+      result: "unknown",
+      error: expect.stringContaining("non-AWS endpoint"),
+    });
+
+    const gcs = config(
+      `[store]\nurl = "gs://acme"\n${LANCE}[search.sql.storage]\nimpersonate_service_account = "ro@p.iam.gserviceaccount.com"\n`,
+    );
+    expect(
+      await probeSqlCredential(gcs, "d", { STORAGE_EMULATOR_HOST: "http://127.0.0.1:4443" }),
+    ).toEqual({
+      result: "unknown",
+      error: expect.stringContaining("Google Cloud Storage only"),
+    });
+  });
+
+  it("mints short-lived read-only GCS tokens per query via impersonate_service_account and keeps worker env empty", async () => {
+    const c = config(
+      `[store]\nurl = "gs://acme-sessions"\n${LANCE}[search.lance]\nuri = "gs://acme-search/search"\n[search.sql]\nextensions = "/opt/seshi/duckdb"\n[search.sql.storage]\nimpersonate_service_account = "adx-seshi-sql@p.iam.gserviceaccount.com"\n`,
+    );
+    const fetch = async (input: string) => {
+      if (input.includes("/computeMetadata/v1/")) {
+        return new Response(JSON.stringify({ access_token: "caller", expires_in: 3600 }));
+      }
+      return new Response(
+        JSON.stringify({ accessToken: "ro-gcs-token", expireTime: "2099-01-01T00:00:00Z" }),
+      );
+    };
+    const worker = sqlWorkerEnv(c, "dep-1", { HOME: "/nobody" }, { fetch });
+    expect(worker?.ownCredential).toBe(false);
+    expect(worker?.env).toEqual({ SESHI_DUCKDB_EXTENSIONS: "/opt/seshi/duckdb" });
+    expect(await worker?.storageOptions?.()).toEqual({ google_storage_token: "ro-gcs-token" });
+
+    // probeSqlCredential uses the impersonated token: write 403 + list 200 => read-only.
+    const probeFetch = async (input: string, init?: RequestInit) => {
+      if (input.includes("/computeMetadata/v1/")) {
+        return new Response(JSON.stringify({ access_token: "caller", expires_in: 3600 }));
+      }
+      if (input.includes(":generateAccessToken")) {
+        return new Response(
+          JSON.stringify({ accessToken: "ro-gcs-token", expireTime: "2099-01-01T00:00:00Z" }),
+        );
+      }
+      expect((init?.headers as Record<string, string>)?.authorization).toBe("Bearer ro-gcs-token");
+      if (init?.method === "POST") return new Response("denied", { status: 403 });
+      return new Response(JSON.stringify({ items: [] }));
+    };
+    expect(
+      await probeSqlCredential(c, "dep-1", { HOME: "/nobody" }, undefined, { fetch: probeFetch }),
+    ).toEqual({ result: "read-only" });
+  });
+
+  it("impersonates as the identity that reads the index, not [store]'s key for another bucket", async () => {
+    const key = JSON.stringify({
+      type: "service_account",
+      client_email: "store@p.iam.gserviceaccount.com",
+      private_key: "not used",
+    }).replaceAll('"', '\\"');
+    const c = config(
+      `[store]\nurl = "gs://acme-sessions"\ncredentials = { service_account_key = "${key}" }\n${LANCE}[search.lance]\nuri = "gs://acme-search/search"\n[search.sql.storage]\nimpersonate_service_account = "ro@p.iam.gserviceaccount.com"\n`,
+    );
+    const seen: string[] = [];
+    const fetch = async (input: string) => {
+      seen.push(input);
+      if (input.includes("/computeMetadata/v1/")) {
+        return new Response(JSON.stringify({ access_token: "ambient", expires_in: 3600 }));
+      }
+      return new Response(
+        JSON.stringify({ accessToken: "ro", expireTime: "2099-01-01T00:00:00Z" }),
+      );
+    };
+    const worker = sqlWorkerEnv(c, "d", { HOME: "/nobody" }, { fetch });
+    expect(await worker?.storageOptions?.()).toEqual({ google_storage_token: "ro" });
+    expect(seen[0]).toContain("/computeMetadata/v1/");
+    expect(seen.some((url) => url.includes("oauth2.googleapis.com"))).toBe(false);
+  });
+
+  it("assumes an AWS IAM role per query via role and keeps server keys out of worker env", async () => {
+    const c = config(
+      `[store]\nurl = "s3://acme-sessions"\nregion = "us-west-2"\n${LANCE}[search.lance]\nuri = "s3://acme-search/search"\nregion = "us-west-2"\n[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/adx-seshi-sql" }\n`,
+    );
+    const stsXml = `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+      <AssumeRoleResult><Credentials>
+        <AccessKeyId>ASIASQLRO</AccessKeyId>
+        <SecretAccessKey>ro-secret</SecretAccessKey>
+        <SessionToken>ro-session-tok</SessionToken>
+        <Expiration>2099-01-01T00:00:00Z</Expiration>
+      </Credentials></AssumeRoleResult></AssumeRoleResponse>`;
+    const fetch = async (input: string) => {
+      if (input.startsWith("http://169.254.170.2/")) {
+        return new Response(
+          JSON.stringify({
+            AccessKeyId: "ASIAPARENT",
+            SecretAccessKey: "parent-secret",
+            Token: "parent-tok",
+            Expiration: "2099-01-01T00:00:00Z",
+          }),
+        );
+      }
+      return new Response(stsXml);
+    };
+    const worker = sqlWorkerEnv(
+      c,
+      "dep-1",
+      { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/task" },
+      { fetch },
+    );
+    expect(worker?.ownCredential).toBe(false);
+    expect(worker?.env).toEqual({});
+    expect(await worker?.storageOptions?.()).toEqual({
+      aws_region: "us-west-2",
+      aws_access_key_id: "ASIASQLRO",
+      aws_secret_access_key: "ro-secret",
+      aws_session_token: "ro-session-tok",
+    });
+
+    // probeSqlCredential uses the assumed role: PUT 403 + GET list 200 => read-only.
+    const probeFetch = async (input: string, init?: RequestInit) => {
+      if (
+        input.startsWith("http://169.254.170.2/") ||
+        input.includes("sts.us-west-2.amazonaws.com")
+      ) {
+        return fetch(input);
+      }
+      expect((init?.headers as Record<string, string>)?.["x-amz-security-token"]).toBe(
+        "ro-session-tok",
+      );
+      if (init?.method === "PUT")
+        return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+      return new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
+    };
+    expect(
+      await probeSqlCredential(
+        c,
+        "dep-1",
+        { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/task" },
+        undefined,
+        { fetch: probeFetch },
+      ),
+    ).toEqual({ result: "read-only" });
   });
 });
 

@@ -487,6 +487,7 @@ export class Instance {
       settings: sqlSettings(config, parts.sqlWorkers ?? 2),
       ...(parts.sqlWorker ? { command: parts.sqlWorker } : {}),
       ...(worker ? { workerEnv: worker.env } : {}),
+      ...(worker?.storageOptions ? { storageOptions: worker.storageOptions } : {}),
       now: this.now,
       log: (line) => this.log.warn(line),
     });

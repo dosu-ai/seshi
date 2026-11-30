@@ -226,6 +226,9 @@ the request timeout at 120 seconds or more; a large transcript can take that lon
 and verify. Platforms that cap request bodies (Cloud Run's HTTP/1 limit is 32 MiB) are fine as
 long as clients send `Content-Encoding: gzip`, which every route accepts.
 
+On Kubernetes, use the Helm chart `oci://ghcr.io/dosu-ai/charts/seshi`; its
+[README](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi) says how to install it.
+
 Each cloud's own object storage holds the bucket:
 
 | Cloud | `store.url` | Keys |
