@@ -24,8 +24,8 @@ const SANDBOX_KIT = `args:
     buildArg: SESHI_VERSION
   server:
     default: "http://host.docker.internal:7200"
-  user:
-    default: ""
+  host:
+    default: "localhost:7200"
 `;
 
 const LOCK = `{

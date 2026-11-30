@@ -639,8 +639,9 @@ jobs:
 
   # The Docker Sandboxes kit (deploy/sandbox/seshi-sandbox-kit) as an image beside the
   # server's, so `sbx run claude --kit ghcr.io/<repo>-sandbox-kit:X.Y.Z` needs no checkout. At
-  # the release's tag the descriptor's version default is this release, which the kit's
-  # Dockerfile downloads from the GitHub release and checks against SHA256SUMS.
+  # the release's tag the descriptor's version default is this release and the Dockerfile pins
+  # its Linux archive SHA-256 digests (written during release), which the build checks along with
+  # SHA256SUMS.
   sandbox-kit:
     needs: release
     if: needs.release.outputs.released == 'true'
@@ -884,6 +885,7 @@ jobs:
       - run: sh scripts/sandbox-kit-smoke.sh
         env:
           KIT_IMAGE: ghcr.io/${{ github.repository }}-sandbox-kit:${{ needs.release.outputs.version }}
+          EXPECT_VERSION: ${{ needs.release.outputs.version }}
 
   # The Docker kit at the release's tag, against the image the release published, pulled
   # without a login as a user would. The release commit is [skip ci], so this is the one run of

@@ -49,11 +49,14 @@ describe("release.config.js", () => {
 
   it("sets the version before building, into the folder it uploads", () => {
     const prepare = options("@semantic-release/exec").prepareCmd as string;
-    const [version, build] = prepare.split(" && ");
+    const [version, build, digests] = prepare.split(" && ");
     // semantic-release fills in the placeholder.
     const next = ["$", "{nextRelease.version}"].join("");
     expect(version).toBe(`bun run scripts/release-version.ts ${next}`);
     expect(build).toBe(`bun run scripts/release/build.ts --version ${next} --out dist/release`);
+    expect(digests).toBe(
+      "bun run scripts/release/sandbox-digests.ts --checksums dist/release/SHA256SUMS",
+    );
     for (const script of prepare.match(/scripts\/[\w/.-]+\.ts/g) ?? []) {
       expect(existsSync(join(ROOT, script)), script).toBe(true);
     }
@@ -64,6 +67,7 @@ describe("release.config.js", () => {
       "packages/py/client/src/seshi/_version.py",
       "deploy/docker/compose.yaml",
       "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml",
+      "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.dockerfile",
       "bun.lock",
       "CHANGELOG.md",
     ]);
@@ -161,6 +165,8 @@ describe("ci.yml", () => {
     expect(verify).toContain("sh scripts/sandbox-kit-smoke.sh");
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
     expect(verify).toContain("-sandbox-kit:${{ needs.release.outputs.version }}");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
+    expect(verify).toContain("EXPECT_VERSION: ${{ needs.release.outputs.version }}");
     expect(verify).not.toContain("docker/login-action");
   });
 

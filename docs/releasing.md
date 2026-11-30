@@ -26,8 +26,11 @@ from any other branch, and nothing is published by hand.
    `packages/py/client/src/seshi/_version.py`, the image tag the Docker kit pins in
    `deploy/docker/compose.yaml` and the seshi release the Docker Sandboxes kit installs
    (`deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml`, `scripts/release-version.ts`),
-   cross-compiles every target with `scripts/release/build.ts` into `dist/release/`, commits the
-   version, pushes the tag, and publishes the GitHub release with these assets:
+   cross-compiles every target with `scripts/release/build.ts` into `dist/release/`, writes the
+   two Linux archive SHA-256 digests into
+   `deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.dockerfile`
+   (`scripts/release/sandbox-digests.ts`), commits the version and digest pins, pushes the tag,
+   and publishes the GitHub release with these assets:
 
    | Asset | |
    |---|---|
@@ -56,7 +59,8 @@ from any other branch, and nothing is published by hand.
    exist yet (the release commit carries the new pin). If `image` fails, re-run the workflow's
    failed jobs once the cause is fixed: `image` builds the same tag again, and `verify-kit`
    follows it. **`sandbox-kit`** builds the Docker Sandboxes kit at the tag, which downloads
-   this release's Linux binaries and checks them against `SHA256SUMS`, and pushes it as
+   this release's Linux binaries and checks them against both the committed SHA-256 digests in
+   `seshi-sandbox-kit.dockerfile` and `SHA256SUMS`, and pushes it as
    `ghcr.io/<repo>-sandbox-kit` for linux/amd64 and linux/arm64, tagged `X.Y.Z`, `X.Y` and
    `latest`. **`verify-sandbox-kit`** then runs `scripts/sandbox-kit-smoke.sh` at the tag
    against both published images, pulled without a login. GHCR makes a new package private: the
@@ -93,10 +97,15 @@ publishing, in the `pypi` environment) grant themselves more. No checkout keeps 
 credentials: semantic-release pushes the release commit and tag with the abbs-bot app token
 it is handed. Every action is pinned to a commit SHA with its release in a trailing comment
 (`uses: owner/action@<sha> # vX.Y.Z`), as are the S3 test service image (by digest) and
-awscli. Dependabot (`.github/dependabot.yml`) proposes action updates weekly; to bump one by
+awscli. Dependabot (`.github/dependabot.yml`) proposes action and container-pin updates weekly; to bump one by
 hand, resolve the tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated
 tag's object is a tag: follow it through `git/tags/<sha>` to the commit) and update the
 comment with the SHA.
+
+Enable GitHub **immutable releases** in the repository settings (Settings → General → Releases)
+so published `vX.Y.Z` tags and release assets cannot be replaced after publication. That pairs
+with the committed Linux archive digests in `seshi-sandbox-kit.dockerfile` so consumers rebuilding
+the kit from a tag are protected against post-release asset tampering.
 
 ## Trying it locally
 

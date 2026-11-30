@@ -32,7 +32,7 @@ export default {
       "@semantic-release/exec",
       {
         prepareCmd:
-          "bun run scripts/release-version.ts ${nextRelease.version} && bun run scripts/release/build.ts --version ${nextRelease.version} --out dist/release",
+          "bun run scripts/release-version.ts ${nextRelease.version} && bun run scripts/release/build.ts --version ${nextRelease.version} --out dist/release && bun run scripts/release/sandbox-digests.ts --checksums dist/release/SHA256SUMS",
         successCmd:
           "echo 'released=true' >> $GITHUB_OUTPUT && echo 'version=${nextRelease.version}' >> $GITHUB_OUTPUT",
       },
@@ -59,6 +59,7 @@ export default {
           "packages/py/client/src/seshi/_version.py",
           "deploy/docker/compose.yaml",
           "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml",
+          "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.dockerfile",
           "bun.lock",
           "CHANGELOG.md",
         ],
