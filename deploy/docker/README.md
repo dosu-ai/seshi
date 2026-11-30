@@ -55,13 +55,25 @@ port on the host.
 
 **The volume (default).** `SESHI_STORE__URL=file:///data` keeps sessions on the `seshi_data`
 volume, which survives `docker compose down` and container recreation, but not `down -v`. Back
-it up with:
+it up with the commands below. The container writes the archive to its output, and your shell
+creates the file under `umask 077`, so only you can read it: it holds every transcript.
 
 ```sh
-umask 077   # the archive holds every transcript
-docker run --rm -v seshi_data:/data:ro -v "$PWD":/backup \
+(umask 077 && docker run --rm -v seshi_data:/data:ro \
   debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
-  tar czf /backup/seshi-data.tgz -C /data .
+  tar -C /data -czf - . > "seshi-data-$(date +%F).tgz")
+```
+
+To restore, unpack an archive into an empty volume while the server is stopped (tar adds to a
+volume that has files, and keeps the ones the archive lacks). `docker compose create` makes
+the volume, on a new host or after `docker compose down -v`:
+
+```sh
+docker compose create
+docker run --rm -i -v seshi_data:/data \
+  debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+  tar -C /data -xzpf - < seshi-data-YYYY-MM-DD.tgz
+docker compose up -d --wait
 ```
 
 **A bucket you already have.** Set `SESHI_STORE__URL` to `s3://bucket/prefix`,
@@ -167,6 +179,11 @@ in `.env`, which bundles DuckDB and its `lance` extension beside the binary
 KIT_IMAGE_TAG=0.33.0-sql
 SESHI_SEARCH__BACKEND=lance
 ```
+
+The server starts its `sql` workers with the first query after a start, and each loads DuckDB
+and its `lance` extension, which takes a few seconds. On a busy host that can pass 20 seconds,
+and the query is answered `500` (`internal`) while the server logs `no sql worker could start`.
+Retry it: the workers keep running, and later queries do not wait for them.
 
 ## Upgrading
 
