@@ -24,7 +24,7 @@
 #
 #   sh scripts/sandbox-kit-smoke.sh
 #
-# Env: IMAGE_REPOSITORY and IMAGE_TAG pick the server image (default: the one
+# Env: KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG pick the server image (default: the one
 # deploy/docker/compose.yaml pins). SESHI_IMAGE, when set, is an image whose
 # /usr/local/bin/seshi replaces the kit's (CI tests this checkout's seshi with it). KIT_IMAGE,
 # when set, is a kit image to test instead of building one (verify-sandbox-kit pulls the
@@ -50,11 +50,11 @@ cp "$ROOT"/deploy/docker/compose.yaml "$ROOT/deploy/docker/.env.example" "$WORK/
 cd "$WORK"
 cp .env.example .env
 {
-  echo "HOST_PORT=0"
   echo "SESHI_SEARCH__INTERVAL=1s"
-  if [ -n "${IMAGE_REPOSITORY:-}" ]; then echo "IMAGE_REPOSITORY=$IMAGE_REPOSITORY"; fi
-  if [ -n "${IMAGE_TAG:-}" ]; then echo "IMAGE_TAG=$IMAGE_TAG"; fi
 } >>.env
+# Export KIT_HOST_PORT=0 so any KIT_HOST_PORT in the caller's shell cannot collide with a real
+# server; KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG pass through from the caller as given.
+export KIT_HOST_PORT=0
 
 compose() { docker compose --progress quiet -p "$PROJECT" "$@"; }
 

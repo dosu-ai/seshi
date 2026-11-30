@@ -20,17 +20,17 @@ export function syncPythonVersion(source: string, version: string): string {
   return source.replace(PYTHON_VERSION, `__version__ = "${version}"`);
 }
 
-/** The Docker kit's compose file: one `${IMAGE_TAG:-X.Y.Z}` default. */
+/** The Docker kit's compose file: one `${KIT_IMAGE_TAG:-X.Y.Z}` default. */
 export const KIT_COMPOSE_FILE = "deploy/docker/compose.yaml";
 
-const KIT_IMAGE_TAG = /(\$\{IMAGE_TAG:-)[^}]+(\})/g;
+const KIT_PIN = /(\$\{KIT_IMAGE_TAG:-)[^}]+(\})/g;
 
 export function syncKitImage(source: string, version: string): string {
-  const pins = source.match(KIT_IMAGE_TAG) ?? [];
+  const pins = source.match(KIT_PIN) ?? [];
   if (pins.length !== 1) {
-    throw new Error(`${KIT_COMPOSE_FILE}: ${pins.length} IMAGE_TAG pins, expected exactly one`);
+    throw new Error(`${KIT_COMPOSE_FILE}: ${pins.length} KIT_IMAGE_TAG pins, expected exactly one`);
   }
-  return source.replace(KIT_IMAGE_TAG, `$1${version}$2`);
+  return source.replace(KIT_PIN, `$1${version}$2`);
 }
 
 /** The Docker Sandboxes kit's descriptor: its one version-shaped arg default, the seshi

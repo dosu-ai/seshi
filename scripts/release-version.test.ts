@@ -16,7 +16,7 @@ import {
 
 const KIT =
   // biome-ignore lint/suspicious/noTemplateCurlyInString: Compose variable syntax, meant literally
-  "services:\n  seshi:\n    image: ${IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${IMAGE_TAG:-0.9.0}\n";
+  "services:\n  seshi:\n    image: ${KIT_IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${KIT_IMAGE_TAG:-0.9.0}\n";
 
 const SANDBOX_KIT = `args:
   version:
@@ -108,8 +108,13 @@ describe("setVersion", () => {
     const kit = readFileSync(join(root, KIT_COMPOSE_FILE), "utf8");
     const model = JSON.parse(readFileSync(join(root, "packages/ts/model/package.json"), "utf8"));
     expect(syncKitImage(kit, model.version)).toBe(kit);
-    expect(() => syncKitImage("image: seshi:1.0.0\n", "1.0.0")).toThrow(/0 IMAGE_TAG pins/);
-    expect(() => syncKitImage(`${KIT}${KIT}`, "1.0.0")).toThrow(/2 IMAGE_TAG pins/);
+    expect(() => syncKitImage("image: seshi:1.0.0\n", "1.0.0")).toThrow(/0 KIT_IMAGE_TAG pins/);
+    expect(() => syncKitImage(`${KIT}${KIT}`, "1.0.0")).toThrow(/2 KIT_IMAGE_TAG pins/);
+    // The name before the KIT_ prefix is not a pin.
+    expect(() =>
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Compose variable syntax, meant literally
+      syncKitImage("image: ghcr.io/dosu-ai/seshi:${IMAGE_TAG:-0.9.0}\n", "1.0.0"),
+    ).toThrow(/0 KIT_IMAGE_TAG pins/);
   });
 
   it("names the Docker Sandboxes kit's descriptor, which installs the same version", () => {

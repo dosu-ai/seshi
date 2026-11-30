@@ -40,10 +40,10 @@ s() {
 }
 compose() {
   if [ -f "$DEMO_DOCKER_DIR/compose.yaml" ]; then
-    HOST_PORT="$DEMO_PORT" docker compose -p "$DEMO_PROJECT" \
+    KIT_HOST_PORT="$DEMO_PORT" docker compose -p "$DEMO_PROJECT" \
       -f "$DEMO_DOCKER_DIR/compose.yaml" --project-directory "$DEMO_DOCKER_DIR" "$@"
   else
-    HOST_PORT="$DEMO_PORT" docker compose -p "$DEMO_PROJECT" \
+    KIT_HOST_PORT="$DEMO_PORT" docker compose -p "$DEMO_PROJECT" \
       -f "$DOCKER_DIR/compose.yaml" --project-directory "$DOCKER_DIR" "$@"
   fi
 }

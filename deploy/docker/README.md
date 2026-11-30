@@ -6,8 +6,12 @@ Docker volume. Two add-on files swap in a bundled S3-compatible bucket or put Ca
 for HTTPS. The repository root's `compose.yaml` is different: it builds the image from a
 checkout, for working on seshi itself.
 
-You need Docker Engine with Compose v2.24 or later. [docs/server.md](../../docs/server.md)
-covers what the server does, and [docs/config.md](../../docs/config.md) lists every setting.
+**You need Docker Engine 25 or later with Compose v2.24 or later** (`docker version`,
+`docker compose version`). Engine 25 runs the health check's quick probe while the server
+starts (an older one waits the full 30 s interval); Compose 2.24 reads `compose.tls.yaml`'s
+`!reset`, which an older Compose may ignore without an error.
+[docs/server.md](../../docs/server.md) covers what the server does, and
+[docs/config.md](../../docs/config.md) lists every setting.
 
 ## Quick start
 
@@ -35,13 +39,17 @@ Laptops need a URL they can reach, which is the next two sections.
 
 ## One `.env`, two readers
 
-Compose reads `.env` for the kit's own variables (`IMAGE_TAG`, `HOST_PORT`, `SITE_ADDRESS` and
-the rest, listed at the top of `.env.example`). The container reads the same file for its
-`SESHI_*` settings. The server stops at boot on a `SESHI_*` name that is not a setting, so the
-kit's variables never start with `SESHI_`, and you should not invent one.
+Compose reads `.env` for the kit's own variables (`KIT_IMAGE_TAG`, `KIT_HOST_PORT`,
+`KIT_SITE_ADDRESS` and the rest, listed at the top of `.env.example`). The container reads the
+same file for its `SESHI_*` settings. The server stops at boot on a `SESHI_*` name that is not a
+setting, so the kit's variables start with `KIT_`, never `SESHI_`, and you should not invent one.
 
-Leave `SESHI_SERVER__LISTEN` unset. The container listens on 7200; `HOST_PORT` changes the port
-on the host.
+Compose takes a variable exported in your shell over the same name in `.env`. The `KIT_` prefix
+keeps a stray `IMAGE_TAG` or `BIND_ADDRESS` in your shell out of the kit; if you export a `KIT_*`
+name, it wins over `.env`, so check `env | grep ^KIT_` when the kit does not do what `.env` says.
+
+Leave `SESHI_SERVER__LISTEN` unset. The container listens on 7200; `KIT_HOST_PORT` changes the
+port on the host.
 
 ## Where sessions go
 
@@ -50,7 +58,9 @@ volume, which survives `docker compose down` and container recreation, but not `
 it up with:
 
 ```sh
-docker run --rm -v seshi_data:/data:ro -v "$PWD":/backup debian:bookworm-slim \
+umask 077   # the archive holds every transcript
+docker run --rm -v seshi_data:/data:ro -v "$PWD":/backup \
+  debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
   tar czf /backup/seshi-data.tgz -C /data .
 ```
 
@@ -66,11 +76,14 @@ the server rebuilds from the bucket if it is lost.
 the bucket on first start:
 
 ```sh
-# in .env: BUCKET_ACCESS_KEY=$(openssl rand -hex 16), BUCKET_SECRET_KEY=$(openssl rand -hex 32)
+# in .env: KIT_BUCKET_ACCESS_KEY=$(openssl rand -hex 16), KIT_BUCKET_SECRET_KEY=$(openssl rand -hex 32)
 docker compose -f compose.yaml -f compose.bucket.yaml up -d --wait
 ```
 
-Its store settings override any `SESHI_STORE__*` lines in `.env`. All of its data sits on one
+Its store settings override any `SESHI_STORE__*` lines in `.env`, but not a mounted
+`seshi.toml` ([below](#a-config-file)): delete that file's `[store.credentials]` table when you
+switch to the bundled bucket, or the server refuses another cloud's key (an Azure `account_key`,
+say) beside RustFS's and stops at boot. All of its data sits on one
 volume on one machine, so use it to try the bucket layout or on a host with no cloud bucket,
 and back up the `seshi_bucket` volume as you would `seshi_data`.
 
@@ -82,20 +95,33 @@ anything over a network.
 **Caddy, bundled.** Point a DNS name at the host, open ports 80 and 443, then:
 
 ```sh
-# in .env: SITE_ADDRESS=seshi.example.com
+# in .env: KIT_SITE_ADDRESS=seshi.example.com
 docker compose -f compose.yaml -f compose.tls.yaml up -d --wait
+docker compose -f compose.yaml -f compose.tls.yaml port seshi 7200   # must print nothing
 ```
 
 With this add-on Caddy is the only service that publishes ports on the host: seshi publishes
-none, whatever `BIND_ADDRESS` says. Containers on the same Docker network, and on Linux the
-host itself, can still reach seshi on its container address, so keep untrusted containers off
-this project's network. Caddy gets a certificate for the name from a public CA (Let's Encrypt, or ZeroSSL as a
-fallback) and renews it. Keep the
-`seshi_caddy-data` volume, which holds the certificates. `SITE_ADDRESS=localhost` uses Caddy's
-own CA instead, which is enough to try it. Caddy sets no response timeout and no body limit by
-default, so long uploads go through.
+none, whatever `KIT_BIND_ADDRESS` says. That relies on `!reset`: a Compose older than 2.18
+ignores it without an error and leaves seshi's plain-HTTP port published beside Caddy, which
+is why the last command above must print nothing (or `:0`). Containers on the same Docker
+network, and on Linux the host itself, can still reach seshi on its container address, so keep
+untrusted containers off this project's network.
 
-**Your own proxy or load balancer.** Set `BIND_ADDRESS=0.0.0.0` (or the address your proxy
+Caddy gets a certificate for the name from a public CA (Let's Encrypt, or ZeroSSL as a
+fallback) and renews it. Keep the `seshi_caddy-data` volume, which holds the certificates.
+`KIT_SITE_ADDRESS=localhost` uses Caddy's own CA instead, which is enough to try it. Caddy sets
+no response timeout and no body limit by default, so long uploads go through. It also sends
+`Strict-Transport-Security` (one year), so a browser that has visited the name keeps to HTTPS
+for it; with `localhost`, that includes other local servers on that name.
+
+Keep `KIT_SITE_ADDRESS` a bare DNS name. A value starting with `http://`, or ending in `:80`,
+makes Caddy serve plain HTTP with no certificate. A bare IP address (like `localhost`, or a
+`.local` or `.internal` name) gets a certificate from Caddy's own CA, which laptops do not
+trust; any other name must resolve to this host from the internet for a public one. Leave
+`KIT_HTTP_PORT` and `KIT_HTTPS_PORT` at 80 and 443 too: a public certificate needs both, and
+Caddy's HTTP-to-HTTPS redirect names port 443 whatever the host publishes.
+
+**Your own proxy or load balancer.** Set `KIT_BIND_ADDRESS=0.0.0.0` (or the address your proxy
 reaches) and give the proxy a request timeout of 120 seconds or more: a large transcript can
 take that long to normalize.
 
@@ -138,7 +164,7 @@ in `.env`, which bundles DuckDB and its `lance` extension beside the binary
 
 ```sh
 # in .env
-IMAGE_TAG=0.33.0-sql
+KIT_IMAGE_TAG=0.33.0-sql
 SESHI_SEARCH__BACKEND=lance
 ```
 
@@ -150,24 +176,42 @@ Check out the newer release tag and run:
 docker compose pull && docker compose up -d --wait
 ```
 
-To pin a version without changing the checkout, set `IMAGE_TAG=X.Y.Z` (or `IMAGE_TAG=X.Y.Z-sql`)
-in `.env`, or `IMAGE_TAG=X.Y.Z@sha256:…` to pin the exact image. The release notes say when an
-upgrade needs more than this.
+To pin a version without changing the checkout, set `KIT_IMAGE_TAG=X.Y.Z` (or
+`KIT_IMAGE_TAG=X.Y.Z-sql`) in `.env`, or `KIT_IMAGE_TAG=X.Y.Z@sha256:…` to pin the exact image.
+The release notes say when an upgrade needs more than this.
 
 ## What the kit sets, and what it leaves alone
 
 The `seshi` container runs as uid 1000 with a read-only root filesystem. `/data` (the volume),
-`/tmp` (in memory, `noexec`), and `/var/tmp/seshi` (`TMPDIR`, in memory with `exec` so the
-compiled binary can load embedded native addons such as LanceDB and DuckDB) are its only writable
-paths. It drops every Linux capability, cannot gain new privileges, and publishes its port on
-loopback unless `BIND_ADDRESS` says otherwise. On Docker Engine before 28.0, other Linux hosts on
-the same network segment can still reach a port published on `127.0.0.1`: upgrade Docker, or
-firewall the host. Third-party images are pinned by digest.
+`/tmp` (in memory, `noexec`, 64 MiB), and `/var/tmp/seshi` (`TMPDIR`, in memory, 512 MiB, owned
+by the server with mode 700, and `exec` so the compiled binary can load embedded native addons
+such as LanceDB and DuckDB) are its only writable paths. It drops every Linux capability, cannot
+gain new privileges, and publishes its port on loopback unless `KIT_BIND_ADDRESS` says
+otherwise. On Docker Engine before 28.0, other Linux hosts on the same network segment can still
+reach a port published on `127.0.0.1`: upgrade Docker, or firewall the host. RustFS and its
+bucket-init drop every capability too, and third-party images are pinned by digest. Every
+service's log is rotated on the host (Docker's `local` driver, five files of 20 MiB).
 
-The kit sets no CPU or memory limits. One upload can be 256 MiB, and the server holds it in
-memory while it works, so a guessed limit kills the server mid-upload. Watch what it uses, then
-uncomment the `deploy.resources` block in `compose.yaml`. Log rotation belongs to the Docker
-daemon (`log-opts` in `daemon.json`), not this file.
+The health check runs `seshi healthcheck` every 30 seconds (every 2 while the server starts),
+and marks the container unhealthy after five misses in a row. A large upload keeps the server
+busy for a while, and the check outlasts the 120 seconds the worst one takes. It asks
+`/healthz`, which says the server process answers and nothing more: a broken store or search
+index leaves it green, so watch the log and `seshi workers status` as well.
+
+### Sizing
+
+`KIT_MEMORY_LIMIT` (default `4g`) caps the whole container, its two in-memory folders
+included; `restart: unless-stopped` starts it again if the kernel kills it for passing the
+cap. One upload may be 256 MiB, and the server holds a few copies of it while it works: three
+concurrent 200 MiB uploads peaked at 1.4 GiB, of which about 270 MiB is the LanceDB addon
+unpacked in `TMPDIR`. 4 GiB leaves room for several at once.
+
+The `-sql` image adds the `sql` workers: 2 processes by default, each allowed 2 GiB before the
+watchdog kills it (`[search.sql] workers` and `worker_memory`,
+[docs/config.md](../../docs/config.md)). In the worst case they alone fill 4 GiB, so with
+`-sql` raise `KIT_MEMORY_LIMIT` to `8g`, or lower `SESHI_SEARCH__SQL__WORKER_MEMORY` (and
+`SESHI_SEARCH__SQL__MEMORY`, DuckDB's own limit, below it). A host with less memory than the cap
+gets no protection from it; set it below what the host has.
 
 ## Day two
 

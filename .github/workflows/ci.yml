@@ -233,23 +233,25 @@ jobs:
           docker run --rm --entrypoint sh seshi-smoke -c 'test ! -e /opt/seshi/duckdb'
           docker image ls seshi-smoke
           docker image ls seshi-sql-smoke
+      # Whether the steps above passed or not: the containers, and their anonymous /data volumes.
+      - name: Remove the smoke containers
+        if: always()
+        run: docker rm -f -v seshi-smoke seshi-lance seshi-sql || true
       # The Docker kit (deploy/docker/) in each variant, on the image just built: the file
-      # store, the bundled bucket and Caddy in front.
+      # store, the bundled bucket, Caddy in front, and the LanceDB backend.
       - name: The Docker kit, every variant, with this image
-        run: |
-          docker rm -f seshi-smoke seshi-lance seshi-sql
-          sh scripts/docker-kit-smoke.sh
+        run: sh scripts/docker-kit-smoke.sh
         env:
-          IMAGE_REPOSITORY: seshi-smoke
-          IMAGE_TAG: latest
+          KIT_IMAGE_REPOSITORY: seshi-smoke
+          KIT_IMAGE_TAG: latest
       # The Docker Sandboxes kit (deploy/sandbox/), built through its own frontend and laid
       # over a stand-in agent image, against the Docker kit's server. This checkout's seshi
       # replaces the release the kit pins, so a capture change is tested before it ships.
       - name: The Docker Sandboxes kit, with this image's seshi
         run: sh scripts/sandbox-kit-smoke.sh
         env:
-          IMAGE_REPOSITORY: seshi-smoke
-          IMAGE_TAG: latest
+          KIT_IMAGE_REPOSITORY: seshi-smoke
+          KIT_IMAGE_TAG: latest
           SESHI_IMAGE: seshi-smoke
 
   # F8.4: the binary on every platform it ships for, built natively on that platform's runner.
