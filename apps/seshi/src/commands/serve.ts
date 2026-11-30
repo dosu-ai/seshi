@@ -27,6 +27,10 @@ const USAGE =
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/** How long a stop gives the jobs, and each part of the instance, to close; twice this bounds
+ * closing the instance as a whole. */
+const CLOSE_MS = 5_000;
+
 async function start(ctx: CommandContext, argv: string[]): Promise<number | undefined> {
   let values: { config?: string; listen?: string; roles?: string; set?: string[] };
   try {
@@ -98,7 +102,9 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
     ...(owners.length > 0 ? [`static tokens for ${owners.join(", ")}`] : []),
     "seshi tokens",
   ].join(", ");
-  const serving = instance.api ? `accepting ${who}` : "worker only: /healthz and nothing else";
+  const serving = instance.api
+    ? `accepting ${who}`
+    : "worker only: /healthz, /readyz and nothing else";
   const jobs = instance.jobs
     .list()
     .filter((job) => instance.jobs.runsHere(job))
@@ -146,16 +152,31 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
     );
   }
 
-  function stopWithin(graceMs: number): Promise<unknown> {
-    return Promise.race([server.stop(), Bun.sleep(graceMs)]);
+  /** Stop listening and let in-flight requests finish for `graceMs`, then close the
+   * connections still open, so none is mid-request when the index and pools close. */
+  async function drain(graceMs: number): Promise<void> {
+    const drained = await Promise.race([
+      server.stop().then(() => true),
+      Bun.sleep(graceMs).then(() => false),
+    ]);
+    if (!drained) await server.stop(true);
   }
   let stopping = false;
-  async function shutdown(): Promise<void> {
-    if (stopping) return;
+  async function shutdown(signal: NodeJS.Signals): Promise<void> {
+    if (stopping) {
+      log.warn(`${signal} again: exiting without waiting`);
+      process.exit(EXIT.failure);
+    }
     stopping = true;
     watcher?.close();
-    await Promise.all([stopWithin(5000), instance.close(5000)]);
-    process.exit(0);
+    // The jobs stop at once; requests get server.shutdown_grace, and a worker-only instance,
+    // which answers only probes, none.
+    await Promise.all([
+      drain(instance.api ? settings.shutdownGraceMs : 0),
+      instance.jobs.stop(CLOSE_MS),
+    ]);
+    await Promise.race([instance.close(CLOSE_MS), Bun.sleep(2 * CLOSE_MS)]);
+    process.exit(EXIT.ok);
   }
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

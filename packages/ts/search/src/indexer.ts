@@ -448,13 +448,19 @@ export class Indexer {
         if (more) {
           this.resumeAfter = owner;
           run.more = true;
-          return run;
+          break;
         }
       }
     } finally {
       await this.feedRead(list, listedAt, readTo, generation);
     }
     if (signal.aborted) return run;
+    if (run.more) {
+      // Stopped at its budget: a feed that keeps every pass this busy never reaches
+      // maintain(), so compaction that is due runs here.
+      await this.index.compact?.(signal);
+      return run;
+    }
     const caughtUp = await this.index.passDone(generation, this.now().toISOString());
     run.more = !caughtUp;
     run.caught_up = caughtUp;

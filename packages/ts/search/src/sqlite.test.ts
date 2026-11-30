@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ChangeEntry, DEFAULT_SEARCH_MAX_CHARS } from "@seshi/model";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackendQuery, IndexedEvent, IndexedSession, PageCommit } from "./backend";
 import { MEMORY_INDEX } from "./paths";
 import { parseQuery } from "./query";
@@ -233,6 +233,26 @@ describe("SqliteIndex: sessions and events", () => {
     expect((await counts(index)).events).toBe(1);
     expect((await query(index, "needle")).total).toBe(0);
     expect((await query(index, "word")).total).toBe(1);
+  });
+});
+
+describe("SqliteIndex: readiness", () => {
+  it("is ready from the first caught-up pass to a reset, reading one meta row", async () => {
+    const index = memory();
+    const queries = vi.spyOn(Database.prototype, "query");
+    try {
+      expect(await index.ready()).toBe(false);
+      await caughtUp(index, "2026-11-14T10:00:00.000Z");
+      queries.mockClear();
+      expect(await index.ready()).toBe(true);
+      expect(queries.mock.calls.map(([sql]) => sql)).toEqual([
+        "SELECT value FROM meta WHERE key = ?",
+      ]);
+      await index.reset();
+      expect(await index.ready()).toBe(false);
+    } finally {
+      queries.mockRestore();
+    }
   });
 });
 

@@ -70,6 +70,13 @@ export const lanceSection = z
       .describe(
         "How often the worker compacts the tables and adds new rows to their indexes, and only after a commit.",
       ),
+    optimize_commits: z
+      .int()
+      .min(1)
+      .default(64)
+      .describe(
+        "Compact sooner, without waiting for optimize, once a table's version has advanced this many times since the last compaction. It counts LanceDB table versions, not pages: committing a page adds several to events.",
+      ),
     scrub: duration()
       .refine((ms) => ms > 0, "must be above 0")
       .prefault("24h")

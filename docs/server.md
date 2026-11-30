@@ -88,7 +88,8 @@ HTTP API, and `worker` runs the background jobs. The default runs both in one pr
 what one container wants. Any number of instances can run `--roles api`; exactly one should run
 the worker (X7.2). A second worker by mistake corrupts nothing (X7.3: checkpoints are saved
 with `If-Match`, so the run that loses is discarded and anything it submitted is deduplicated),
-and status says when it sees two. An instance without `api` answers `/healthz` only.
+and status says when it sees two. An instance without `api` answers `/healthz` and `/readyz`
+only.
 
 The worker's jobs:
 
@@ -209,8 +210,13 @@ to its GitHub release (`seshi-server-linux-*`, `--build-arg BINARY=prebuilt`,
 LanceDB index ([search.md](search.md#sql-on-a-lancedb-index)); it is about 400 MB larger, so
 the default image leaves it out (`--build-arg VARIANT=sql` builds it). Outside a container, install the same binary ([install.md](install.md)) and
 run `seshi serve`. The image's entry point is `seshi` and its command `serve`. It listens on `server.listen` (default
-`:7200`), reports `/healthz` for liveness (the image's health check is `seshi healthcheck`),
-and needs only the settings above, from env or a mounted `/etc/seshi/seshi.toml`: there is no
+`:7200`), reports `/healthz` for liveness (the image's health check is `seshi healthcheck`)
+and `/readyz` for readiness: `503` until an API instance's search index has caught up once,
+and while it cannot be read. On `SIGTERM` an API instance stops taking connections, gives
+requests in flight `server.shutdown_grace` (5 s) to finish, closes the connections still open,
+then takes up to 10 s to stop its jobs and close the index; keep the platform's grace period (Kubernetes'
+`terminationGracePeriodSeconds`) above both. A second `SIGTERM` exits at once. It needs
+only the settings above, from env or a mounted `/etc/seshi/seshi.toml`: there is no
 database, no volume (unless the store is `file://`), and no state outside the bucket. API
 instances scale to many alike; the worker role wants one instance that stays up (a minimum of
 one, not scaled to zero), or run its jobs from cron with `seshi sync run <id>` for each
@@ -367,7 +373,7 @@ cannot drift apart. What follows is the same API in prose.
 
 All bodies are JSON unless a route says otherwise. Errors are `{ "error": { "code", "message" } }`.
 Request bodies may be `Content-Encoding: gzip` (any other encoding is a `415`). Every route but `/healthz`,
-`/v1/auth/config` and `/v1/auth/exchange` wants `Authorization: Bearer <token>` (and
+`/readyz`, `/v1/auth/config` and `/v1/auth/exchange` wants `Authorization: Bearer <token>` (and
 `X-Seshi-User` with the org key): `401 unauthorized` without a credential the server accepts,
 `403 forbidden` for a call the credential's scopes or the session's owner and visibility do not
 allow. The org key without `X-Seshi-User` gets `403` on a route it cannot use with any username
@@ -376,6 +382,7 @@ allow. The org key without `X-Seshi-User` gets `403` on a route it cannot use wi
 | | |
 |---|---|
 | `GET /healthz` | `{ok, version}`, no auth |
+| `GET /readyz` | `{ok, version}` once this instance can serve: always without search or the `api` role, and otherwise once the search index has caught up once and can be read. `503` `{ok: false, version, reason}` with `Retry-After` before then (`index_building`) or while it cannot be read (`index_unavailable`). No auth |
 | `GET /v1/auth/config` | Which ways in the server takes (X5.7): `org_key`, `oidc` (`issuer`, `client_id`, `audience`, `scopes`) or null, and token lifetimes. No auth |
 | `POST /v1/auth/exchange` | `{id_token, nonce?, machine?: {id, name?}, visibility?}`: an IdP ID token for a session token, and with `machine` a device token for it (earlier device tokens for that machine are revoked). `401` for an ID token that does not check out, `404 no_idp` without an IdP. No bearer |
 | `GET /v1/me` | `{owner, storage, kind, role, scopes, owner_basis, credential_id, visibility?, expires_at?}`: who the credential is, and which bucket this server writes, so a client can point a reader at it. Never a secret |

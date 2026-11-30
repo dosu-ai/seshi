@@ -378,6 +378,27 @@ export function createApp(instance: Instance) {
 
   route("GET", "/healthz", () => json({ ok: true, version: VERSION }));
 
+  route("GET", "/readyz", async () => {
+    if (!instance.api || !instance.search) {
+      return json({ ok: true, version: VERSION });
+    }
+    try {
+      if (await instance.search.ready()) {
+        return json({ ok: true, version: VERSION });
+      }
+      return json({ ok: false, version: VERSION, reason: "index_building" }, 503, {
+        "retry-after": String(SEARCH_RETRY_AFTER_S),
+      });
+    } catch (err) {
+      if (err instanceof SearchUnavailable || err instanceof IndexUnavailable) {
+        return json({ ok: false, version: VERSION, reason: err.code }, 503, {
+          "retry-after": String(SEARCH_RETRY_AFTER_S),
+        });
+      }
+      throw err;
+    }
+  });
+
   if (!instance.api) return { fetch: dispatch(routes), auth, pipeline };
 
   route("GET", "/v1/auth/config", () => json({ version: VERSION, ...auth.modes() }));
@@ -1467,8 +1488,9 @@ export function createApp(instance: Instance) {
 
   const handle = dispatch(routes);
   async function fetch(request: Request): Promise<Response> {
-    // Health answers at once, whatever the bucket is doing.
-    if (new URL(request.url).pathname !== "/healthz") await instance.freshen();
+    // Health and readiness answer at once, whatever the bucket's runtime config is doing.
+    const path = new URL(request.url).pathname;
+    if (path !== "/healthz" && path !== "/readyz") await instance.freshen();
     return handle(request);
   }
 

@@ -259,6 +259,7 @@ describe("the document itself", () => {
     expect(routes).toEqual(
       [
         "GET /healthz",
+        "GET /readyz",
         "GET /v1/auth/config",
         "POST /v1/auth/exchange",
         "GET /v1/me",
@@ -1398,12 +1399,16 @@ describe("search (F10)", () => {
     const as = { app: searching };
 
     // Until the index has caught up once, it says so (F10.3).
+    const notReady = await call("GET", "/readyz", { ...as, token: null });
+    expect(notReady.status).toBe(503);
+    expect(notReady.headers.get("retry-after")).toBeTruthy();
     expect((await call("GET", "/v1/search?q=auth", as)).status).toBe(503);
     expect((await call("GET", "/v1/search/sessions", as)).status).toBe(503);
     const body = { format: "claude-code", session_id: "sess1", transcript: CLAUDE };
     expect((await call("POST", "/v1/sessions", { ...as, body })).status).toBe(201);
     await instance.search?.catchUp();
 
+    expect((await call("GET", "/readyz", { ...as, token: null })).status).toBe(200);
     const found = await call("GET", "/v1/search?q=auth%20flow&limit=5&matches=2&sort=recent", as);
     expect(found.status).toBe(200);
     expect(found.body).toMatchObject({

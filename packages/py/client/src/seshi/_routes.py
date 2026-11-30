@@ -140,5 +140,6 @@ UNCOVERED: dict[str, str] = {
         "the trace getTraceByArchive returns, for a browser download; use get_trace_by_archive"
     ),
     "otlpTraces": "where OTLP exporters (a Claude Console destination) push spans; not a client's",
+    "ready": "the readiness probe of a platform that routes traffic (Kubernetes); use health",
 }
 """Routes in the spec this client leaves out on purpose, and why."""
