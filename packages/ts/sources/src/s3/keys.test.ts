@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { KeyFilter, metadataFields, PathTemplate } from "./keys";
+import { KeyFilter, metadataFields, metadataLabels, PathTemplate } from "./keys";
 
 describe("path templates (F6)", () => {
   it("reads placeholders from the key under the prefix", () => {
@@ -78,5 +78,24 @@ describe("object metadata", () => {
         "seshi-email": "  ",
       }),
     ).toEqual({ session: "s-9", format: "atif", git_email: "dev@x.io" });
+  });
+
+  it("reads x-amz-meta-seshi-labels as the object's labels", () => {
+    expect(metadataLabels({ "seshi-labels": ' {"team":"platform","run.kind":"eval"} ' })).toEqual({
+      labels: { team: "platform", "run.kind": "eval" },
+    });
+    expect(metadataLabels({ "seshi-session": "s-9", "seshi-labels": " " })).toEqual({});
+  });
+
+  it("says what is wrong with labels it cannot keep, never what they hold", () => {
+    expect(metadataLabels({ "seshi-labels": '{"team":"platform"' })).toEqual({
+      problem: "not JSON",
+    });
+    expect(metadataLabels({ "seshi-labels": '["team"]' })).toEqual({
+      problem: "labels must be an object of strings",
+    });
+    expect(metadataLabels({ "seshi-labels": '{"team":"platform","runs":3}' })).toEqual({
+      problem: "label 'runs' must be a string",
+    });
   });
 });

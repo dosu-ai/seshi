@@ -11,7 +11,7 @@ import type {
   Cursor,
   SubmitOutcome,
 } from "@seshi/kit";
-import { ENVELOPE_SCHEMA, type Envelope, type SourceLocation } from "@seshi/model";
+import { ENVELOPE_SCHEMA, type Envelope, type Labels, type SourceLocation } from "@seshi/model";
 import { type AssumedCredentials, parseAzureUrl, parseGcsUrl, parseS3Url } from "@seshi/store";
 import {
   AzureSourceBucket,
@@ -24,7 +24,7 @@ import {
   type SourceObject,
   type SourceRead,
 } from "./bucket";
-import { type KeyFields, KeyFilter, metadataFields, PathTemplate } from "./keys";
+import { type KeyFields, KeyFilter, metadataFields, metadataLabels, PathTemplate } from "./keys";
 import {
   HOLD_BEFORE_ANY_KEY,
   type Manifest,
@@ -486,6 +486,14 @@ class S3Run {
     if (read === null) return "gone";
     const said: KeyFields = { ...fields, ...metadataFields(read.metadata) };
     const session = entry?.session ?? said.session ?? rel;
+    const labelled = metadataLabels(read.metadata);
+    if ("problem" in labelled) {
+      return failing(
+        "bad_labels",
+        `the object's x-amz-meta-seshi-labels cannot be kept: ${labelled.problem}`,
+        session,
+      );
+    }
 
     // Gzip, by its bytes. The bucket client asks fetch not to undo a `Content-Encoding` (that
     // would inflate without limit), so a gzip-encoded object arrives as gzip and is unzipped
@@ -554,6 +562,7 @@ class S3Run {
       idempotency,
       provenance,
       fields: said,
+      labels: labelled.labels,
       replace: true,
     });
     const result = await this.ctx.submit(envelope);
@@ -610,6 +619,7 @@ class S3Run {
     idempotency: string;
     provenance: SourceLocation;
     fields: KeyFields;
+    labels?: Labels;
     replace?: boolean;
   }): Envelope {
     const { fields } = input;
@@ -641,6 +651,7 @@ class S3Run {
       ...(input.replace ? { replace: true } : {}),
       ...(fields.project !== undefined ? { project: fields.project } : {}),
       ...(fields.branch !== undefined ? { branch: fields.branch } : {}),
+      ...(input.labels !== undefined ? { labels: input.labels } : {}),
     };
   }
 

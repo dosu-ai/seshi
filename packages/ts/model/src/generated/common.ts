@@ -34,7 +34,7 @@ export type LogEncoding = "jsonl" | "json";
 /** Who may read a session (X5.10): `org`, every member; `owner`, only its owner. Admins and services see everything. */
 export type Visibility = "org" | "owner";
 
-/** Small key/value strings attached to a session from config: the CLI's `[labels]`, a repo's `.seshi/config.toml`, a server source's `labels`. seshi gives them no meaning. Keys `[a-z0-9][a-z0-9._-]{0,63}`, values 1 to 512 characters, at most 32. */
+/** Small key/value strings attached to a session: from config (the CLI's `[labels]`, a repo's `.seshi/config.toml`, a server source's `labels`), or from an object's metadata in an `s3` source. seshi gives them no meaning. Keys `[a-z0-9][a-z0-9._-]{0,63}`, values 1 to 512 characters, at most 32. */
 export type Labels = {
   [key: string]: string;
 };

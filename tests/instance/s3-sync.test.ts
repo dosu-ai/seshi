@@ -93,6 +93,16 @@ describe("S3 sync (F6)", () => {
     expect(JSON.stringify(trace)).not.toContain("hunter2secretvalue42");
   });
 
+  it("stores the labels an object's metadata names, under the source's own", async () => {
+    fake.put("harness/alice@x.io/sess1.jsonl", CLAUDE, {
+      metadata: { "seshi-labels": '{"team":"platform","task":"t-1"}' },
+    });
+    const instance = await boot('labels = { team = "evals" }');
+    await instance.sources.run("evals");
+    const meta = await readMetadata(instance.store, OWNER, claudeArchive);
+    expect(meta?.labels).toEqual({ team: "evals", task: "t-1" });
+  });
+
   it("continues a grown log, and never filters the continuation", async () => {
     fake.put("harness/alice@x.io/sess1.jsonl", CLAUDE);
     const instance = await boot();

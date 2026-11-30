@@ -41,6 +41,10 @@ source's checkpoint, so an unchanged object is never read again (F6.2).
   `{git_name}`, or `x-amz-meta-seshi-email` and the like, `-` for `_`) is recorded as claims in
   the session's metadata (X5.5), never as its owner. `{project}` and `{branch}` (or
   `x-amz-meta-seshi-project`, `-branch`) fill the session's project and branch.
+- **Labels.** An object's `x-amz-meta-seshi-labels`, a JSON object of strings
+  (`{"team":"platform"}`), are the session's [labels](server.md#labels): what the writer knows
+  about that one session, where the source's `labels` are the same for all of them. They keep
+  to the limits an upload's labels do, and the source's own win for the same key.
 - **Provenance.** The session's metadata records where it came from: `s3://bucket/key` and
   the ETag read. Each envelope's idempotency key is that location and ETag (plus the offset
   for a chunk, X4.7), so a run repeated after a crash is answered from the session. A whole
@@ -56,8 +60,9 @@ source's checkpoint, so an unchanged object is never read again (F6.2).
   for gzip after unzipping as far as the limit), `not_utf8`, `bad_gzip`,
   `unsupported_encoding` (a `Content-Encoding` other than gzip), `access_denied` (the bucket
   refused that one object with 403), `unreadable` (another final 4xx for that one object,
-  such as an archived object), `duplicate_session` (two keys mapping to one session), or the
-  pipeline's own codes. A failure to list, throttling, a 5xx, or a network error fails the
+  such as an archived object), `duplicate_session` (two keys mapping to one session),
+  `bad_labels` (`x-amz-meta-seshi-labels` is not a JSON object of labels within their limits),
+  or the pipeline's own codes. A failure to list, throttling, a 5xx, or a network error fails the
   run instead, and the worker retries it with backoff without moving the checkpoint (X4.8).
   A session the filter removed is only counted, and sent whole again once its object grows.
   `seshi sync failed evals` lists them.
