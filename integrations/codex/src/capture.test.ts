@@ -1,8 +1,10 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -33,6 +35,18 @@ beforeEach(() => {
   host = { env: {}, home, platform: "linux" };
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+/** Every file and folder under `home`, each file with its text: what an uninstall that fails must
+ * leave as it was. */
+const everything = () =>
+  Object.fromEntries(
+    (readdirSync(home, { recursive: true }) as string[])
+      .sort()
+      .map((p) => [
+        p,
+        lstatSync(join(home, p)).isFile() ? readFileSync(join(home, p), "utf8") : "/",
+      ]),
+  );
 
 describe("Codex's notify (F9.2)", () => {
   const notify = hookHandler(CODEX_CAPTURE, "notify");
@@ -210,12 +224,32 @@ describe("the installer (F9.6)", () => {
       const folder = join(home, ".agents", "skills", "session-capture");
       rmSync(folder, { recursive: true });
       writeFileSync(folder, "not a folder");
-      const hooks = join(home, ".codex", "hooks.json");
-      const before = [readFileSync(config(), "utf8"), readFileSync(hooks, "utf8")];
+      const before = everything();
       await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(/ENOTDIR/);
-      expect([readFileSync(config(), "utf8"), readFileSync(hooks, "utf8")]).toEqual(before);
+      expect(everything()).toEqual(before);
     },
   );
+
+  it("changes nothing when the uninstall stops at a hook group it cannot read", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    const written = JSON.parse(readFileSync(hooks(), "utf8"));
+    written.hooks.SessionStart.push({ hooks: {} });
+    writeFileSync(hooks(), JSON.stringify(written));
+    const before = everything();
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow();
+    expect(everything()).toEqual(before);
+  });
+
+  it("changes nothing when the uninstall cannot edit notify", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    // A quoted key is valid TOML, but not one seshi can edit in place.
+    writeFileSync(config(), readFileSync(config(), "utf8").replace(/^notify =/m, '"notify" ='));
+    const before = everything();
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(
+      /could not edit notify/,
+    );
+    expect(everything()).toEqual(before);
+  });
 
   // root reads through any mode.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

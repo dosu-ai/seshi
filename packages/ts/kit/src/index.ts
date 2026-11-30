@@ -54,9 +54,12 @@ export {
   serviceEnvelopeIdentity,
 } from "./connector";
 export {
+  applyFileChanges,
   commandLine,
+  type FileChange,
   isSeshiHook,
   isSeshiStatusline,
+  jsonText,
   readJsonConfig,
   readTextFile,
   writeFileAtomic,

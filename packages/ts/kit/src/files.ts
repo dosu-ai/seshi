@@ -59,8 +59,27 @@ export function readJsonConfig(path: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+/** `value` as seshi writes a JSON config: two-space indented, ending in a newline. */
+export function jsonText(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
 export function writeJsonConfig(path: string, value: unknown): void {
-  writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
+  writeFileAtomic(path, jsonText(value));
+}
+
+/** A file to write (`text`) or, without `text`, to remove: what an uninstall works out before it
+ * changes anything, so a file it cannot handle stops it with nothing changed. */
+export interface FileChange {
+  path: string;
+  text?: string;
+}
+
+export function applyFileChanges(changes: readonly FileChange[]): void {
+  for (const { path, text } of changes) {
+    if (text === undefined) rmSync(path, { force: true });
+    else writeFileAtomic(path, text);
+  }
 }
 
 /** `words` as one command line that sh (Git Bash, which runs Claude Code's hooks and Bash tool

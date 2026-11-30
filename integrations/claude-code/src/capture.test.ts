@@ -1,8 +1,10 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -32,6 +34,18 @@ beforeEach(() => {
   host = { env: {}, home, platform: "linux" };
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+/** Every file and folder under `home`, each file with its text: what an uninstall that fails must
+ * leave as it was. */
+const everything = () =>
+  Object.fromEntries(
+    (readdirSync(home, { recursive: true }) as string[])
+      .sort()
+      .map((p) => [
+        p,
+        lstatSync(join(home, p)).isFile() ? readFileSync(join(home, p), "utf8") : "/",
+      ]),
+  );
 
 const parse = (event: string, body: unknown, h = host) => {
   const handler = hookHandler(CLAUDE_CODE_CAPTURE, event);
@@ -269,11 +283,33 @@ describe("the installer (F9.6)", () => {
       const folder = join(home, ".claude", "skills", "session-capture");
       rmSync(folder, { recursive: true });
       writeFileSync(folder, "not a folder");
-      const before = readFileSync(settings(), "utf8");
+      const before = everything();
       await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow(/ENOTDIR/);
-      expect(readFileSync(settings(), "utf8")).toBe(before);
+      expect(everything()).toEqual(before);
     },
   );
+
+  it("changes nothing when the uninstall stops at a hook group it cannot read", async () => {
+    await claudeCodeInstaller.install(context());
+    const written = JSON.parse(readFileSync(settings(), "utf8"));
+    written.hooks.Stop.push({ hooks: {} });
+    writeFileSync(settings(), JSON.stringify(written));
+    const before = everything();
+    await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow();
+    expect(everything()).toEqual(before);
+  });
+
+  it("changes nothing when the status line it kept is not a file", async () => {
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(settings(), JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    await claudeCodeInstaller.install(context());
+    const chain = chainedStatusPath(context());
+    rmSync(chain);
+    mkdirSync(chain);
+    const before = everything();
+    await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow(/is not a file/);
+    expect(everything()).toEqual(before);
+  });
 
   // root reads through any mode.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

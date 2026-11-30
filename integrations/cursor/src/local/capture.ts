@@ -18,12 +18,14 @@
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
+  applyFileChanges,
   attachStatusLine,
   type CaptureAgent,
   type CaptureHost,
   captureCommandPrompt,
   commandLine,
   detachStatusLine,
+  type FileChange,
   type HookCapture,
   type HookHandler,
   type InstallContext,
@@ -32,6 +34,7 @@ import {
   type InstallStatus,
   installSkill,
   isSeshiHook,
+  jsonText,
   payloadObject,
   readJsonConfig,
   removeSkill,
@@ -197,14 +200,14 @@ function installStatusLine(context: InstallContext): { changed: string[]; notes:
   return { changed: [path, ...status.changed], notes: status.notes };
 }
 
-function removeStatusLine(context: InstallContext): string[] {
+/** The change uninstall makes to the CLI's config, worked out without making it. */
+function planStatusLine(context: InstallContext): FileChange[] {
   const path = cliConfigPath(context);
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
   const status = detachStatusLine(config, statusTarget(context));
-  if (!status.touched) return status.removed;
-  writeJsonConfig(path, config);
-  return [path, ...status.removed];
+  if (!status.touched) return [];
+  return [{ path, text: jsonText(config) }, ...status.remove.map((file) => ({ path: file }))];
 }
 
 export const EXTENSION_ID = "dosu.seshi-cursor";
@@ -242,6 +245,24 @@ function hooksTable(config: Record<string, unknown>, path: string): Record<strin
 
 const list = (value: unknown): CursorHook[] => (Array.isArray(value) ? value : []);
 
+/** The change uninstall makes to `hooks.json`, worked out without making it. */
+function planHooks(context: InstallContext): FileChange[] {
+  const path = hooksPath(context);
+  if (!existsSync(path)) return [];
+  const config = readJsonConfig(path);
+  const table = hooksTable(config, path);
+  let touched = false;
+  for (const event of Object.keys(table)) {
+    const hooks = list(table[event]);
+    const kept = hooks.filter((h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)));
+    if (kept.length === hooks.length) continue;
+    touched = true;
+    if (kept.length > 0) table[event] = kept;
+    else delete table[event];
+  }
+  return touched ? [{ path, text: jsonText({ ...config, hooks: table }) }] : [];
+}
+
 export const cursorInstaller: Installer = {
   detect: (host) => existsSync(cursorDir(host)),
 
@@ -267,34 +288,13 @@ export const cursorInstaller: Installer = {
   },
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
-    const path = hooksPath(context);
-    // Read both configs, then remove the skill, then write: a config seshi cannot read fails the
-    // uninstall with the skill in place, and a skill seshi cannot remove (a read-only store only
+    // Work out every change, then remove the skill, then write: a config seshi cannot handle fails
+    // the uninstall with nothing changed, and a skill seshi cannot remove (a read-only store only
     // adds a note) fails it with the hooks and the status line in place.
-    const config = existsSync(path) ? readJsonConfig(path) : undefined;
-    const table = config ? hooksTable(config, path) : undefined;
-    const cli = cliConfigPath(context);
-    if (existsSync(cli)) readJsonConfig(cli);
+    const changes = [...planHooks(context), ...planStatusLine(context)];
     const skill = removeSkill(skillsDir(context));
-    const changed = removeStatusLine(context);
-    if (config && table) {
-      let touched = false;
-      for (const event of Object.keys(table)) {
-        const hooks = list(table[event]);
-        const kept = hooks.filter(
-          (h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)),
-        );
-        if (kept.length === hooks.length) continue;
-        touched = true;
-        if (kept.length > 0) table[event] = kept;
-        else delete table[event];
-      }
-      if (touched) {
-        writeJsonConfig(path, { ...config, hooks: table });
-        changed.unshift(path);
-      }
-    }
-    return { changed: [...changed, ...skill.changed], notes: skill.notes };
+    applyFileChanges(changes);
+    return { changed: [...changes.map((c) => c.path), ...skill.changed], notes: skill.notes };
   },
 
   async status(context: InstallContext): Promise<InstallStatus> {

@@ -1,8 +1,10 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -28,6 +30,18 @@ beforeEach(() => {
   host = { env: {}, home, platform: "linux" };
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+/** Every file and folder under `home`, each file with its text: what an uninstall that fails must
+ * leave as it was. */
+const everything = () =>
+  Object.fromEntries(
+    (readdirSync(home, { recursive: true }) as string[])
+      .sort()
+      .map((p) => [
+        p,
+        lstatSync(join(home, p)).isFile() ? readFileSync(join(home, p), "utf8") : "/",
+      ]),
+  );
 
 describe("Cursor's hooks (F9.2)", () => {
   it("keys a session by its conversation, in the first workspace root", () => {
@@ -219,11 +233,35 @@ describe("the installer (F9.6)", () => {
       const folder = join(home, ".cursor", "skills", "session-capture");
       rmSync(folder, { recursive: true });
       writeFileSync(folder, "not a folder");
-      const before = readFileSync(file(), "utf8");
+      const before = everything();
+      expect(Object.keys(before)).toContain(join(".cursor", "cli-config.json"));
       await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/ENOTDIR/);
-      expect(readFileSync(file(), "utf8")).toBe(before);
+      expect(everything()).toEqual(before);
     },
   );
+
+  it("changes nothing when the uninstall stops at a hook it cannot read", async () => {
+    await cursorInstaller.install(context());
+    const written = JSON.parse(readFileSync(file(), "utf8"));
+    written.hooks.stop.push(null);
+    writeFileSync(file(), JSON.stringify(written));
+    const before = everything();
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow();
+    expect(everything()).toEqual(before);
+  });
+
+  it("changes nothing when the status line it kept is not a file", async () => {
+    mkdirSync(join(home, ".cursor"));
+    const cli = join(home, ".cursor", "cli-config.json");
+    writeFileSync(cli, JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    await cursorInstaller.install(context());
+    const chain = join(home, ".cursor", "seshi-statusline.json");
+    rmSync(chain);
+    mkdirSync(chain);
+    const before = everything();
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/is not a file/);
+    expect(everything()).toEqual(before);
+  });
 
   // root reads through any mode.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

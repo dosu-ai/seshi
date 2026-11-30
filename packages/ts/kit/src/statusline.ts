@@ -1,4 +1,4 @@
-import { existsSync, rmSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { commandLine, isSeshiStatusline, readTextFile, writeJsonConfig } from "./files";
 
 /** Where an agent's status line setting lives (`settings.statusLine`), and where install keeps a
@@ -60,20 +60,32 @@ export function attachStatusLine(
   return { changed: [target.chain], notes: [chainedNote(target)] };
 }
 
-/** Take seshi's status line out of `settings`, putting back one it chained. Returns whether the
- * settings changed, and the files it removed. */
+/** Take seshi's status line out of `settings`, putting back one it chained. Changes nothing on
+ * disk: returns whether the settings changed, and the files for the caller to remove when it
+ * writes them. A saved status line that is not a file throws here, before anything changed. */
 export function detachStatusLine(
   settings: Record<string, unknown>,
   target: StatusLineTarget,
-): { touched: boolean; removed: string[] } {
+): { touched: boolean; remove: string[] } {
   const status = settings.statusLine as { command?: unknown } | undefined;
-  if (!status || !isSeshiStatusline(status.command)) return { touched: false, removed: [] };
+  if (!status || !isSeshiStatusline(status.command)) return { touched: false, remove: [] };
+  const kind = fileKind(target.chain);
+  if (kind === "other") {
+    throw new Error(`${target.chain} is not a file; move it aside, then run again`);
+  }
   const saved = savedStatusLine(target.chain);
   if (saved) settings.statusLine = saved;
   else delete settings.statusLine;
-  if (!existsSync(target.chain)) return { touched: true, removed: [] };
-  rmSync(target.chain, { force: true });
-  return { touched: true, removed: [target.chain] };
+  return { touched: true, remove: kind === "file" ? [target.chain] : [] };
+}
+
+function fileKind(path: string): "file" | "missing" | "other" {
+  try {
+    return lstatSync(path).isFile() ? "file" : "other";
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    throw err;
+  }
 }
 
 /** What `status` says about the status line. */
