@@ -12,7 +12,7 @@ export type { StorageView };
 export const STORE_SCHEMES = "s3://, r2://, az://, gs:// or file://";
 
 /** Keys given in config: an S3 access key for `s3://` and `r2://`, an account key or SAS token
- * for `az://`, a service account key for `gs://`. */
+ * for `az://`, a service account key or token source for `gs://`. */
 export type StoreCredentials = S3Credentials | AzureKey | GcsKey;
 
 export interface OpenStoreOptions {
@@ -36,7 +36,7 @@ function isS3Credentials(credentials: StoreCredentials): credentials is S3Creden
 }
 
 function isGcsKey(credentials: StoreCredentials): credentials is GcsKey {
-  return "serviceAccountKey" in credentials;
+  return "serviceAccountKey" in credentials || "token" in credentials;
 }
 
 export function openStore(
@@ -50,7 +50,7 @@ export function openStore(
   const { credentials } = options;
   if (url.startsWith("gs://")) {
     if (credentials && !isGcsKey(credentials)) {
-      throw new StoreError(`${url}: a gs:// store takes a service account key`);
+      throw new StoreError(`${url}: a gs:// store takes a service account key or token source`);
     }
     const store = GcsStore.fromUrl(url, {
       ...(options.endpoint ? { endpoint: options.endpoint } : {}),
@@ -85,7 +85,7 @@ export function openStore(
       throw new StoreError(`${url}: takes an access key id and secret access key`);
     }
     const env = options.env ?? process.env;
-    const region = options.region ?? env.AWS_REGION ?? env.S3_REGION;
+    const region = options.region ?? env.S3_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION;
     const accountId = options.accountId ?? env.R2_ACCOUNT_ID;
     const endpoint = options.endpoint ?? env.S3_ENDPOINT;
     if (url.startsWith("r2://") && !accountId && !endpoint) {

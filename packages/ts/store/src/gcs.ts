@@ -22,11 +22,10 @@ import {
   storeFailure,
 } from "./store";
 
-/** A service account key given in config: the JSON key file's contents. Anything else comes
- * from `env` (Application Default Credentials). */
-export interface GcsKey {
-  serviceAccountKey: string;
-}
+/** A service account key given in config (the JSON key file's contents), or an explicit bearer
+ * token source (such as an impersonated service account). Anything else comes from `env`
+ * (Application Default Credentials). */
+export type GcsKey = { serviceAccountKey: string } | { token: () => Promise<string> };
 
 export interface GcsAccessOptions {
   /** The JSON API's root; else `STORAGE_EMULATOR_HOST`, else `https://storage.googleapis.com`. */
@@ -69,10 +68,16 @@ export function resolveGcsAccess(label: string, options: GcsAccessOptions = {}):
   const tokenOptions = options.fetch ? { fetch: options.fetch } : {};
   let token: GcsTokenSource;
   if (options.credentials) {
-    token = credentialsFileToken(
-      parseCredentialsFile(options.credentials.serviceAccountKey, `${label}'s service account key`),
-      tokenOptions,
-    );
+    token =
+      "token" in options.credentials
+        ? options.credentials.token
+        : credentialsFileToken(
+            parseCredentialsFile(
+              options.credentials.serviceAccountKey,
+              `${label}'s service account key`,
+            ),
+            tokenOptions,
+          );
   } else if (!emulator) {
     token = applicationDefaultToken(env, tokenOptions);
   }

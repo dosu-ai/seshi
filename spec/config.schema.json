@@ -2517,7 +2517,7 @@
               "minLength": 1
             },
             "storage": {
-              "description": "A read-only credential for the LanceDB index, which only the sql workers hold (the same fields as [store] credentials): a Google service account key with storage.objectViewer on the index's prefix (gs://), an access key allowed GetObject and ListBucket on it (s3://, r2://), or a SAS token with read and list on it (az://). DuckDB's lance extension does not honour DuckDB's own lock-down, so this is what keeps a statement from reading or writing anything else. Without it the workers use the index's own credential.",
+              "description": "A read-only credential for the LanceDB index, which only the sql workers hold: impersonate_service_account (gs://, keyless via IAM Credentials API) or role (s3://, keyless via AWS STS), or static keys (the same fields as [store] credentials: service_account_key on gs://, access_key_id and secret_access_key on s3:// or r2://, sas_token or account_key on az://). DuckDB's lance extension does not honour DuckDB's own lock-down, so this is what keeps a statement from reading or writing anything else. Without it the workers use the index's own credential.",
               "type": "object",
               "properties": {
                 "access_key_id": {
@@ -2747,6 +2747,71 @@
                       "additionalProperties": false
                     }
                   ]
+                },
+                "impersonate_service_account": {
+                  "description": "A Google service account email to impersonate via IAM Credentials API for short-lived read-only tokens (gs://), instead of a static service account key.",
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
+                },
+                "role": {
+                  "type": "object",
+                  "properties": {
+                    "arn": {
+                      "type": "string",
+                      "pattern": "^arn:aws(?:-[a-z-]+)?:iam::\\d{12}:role\\/.+",
+                      "description": "The read-only AWS IAM role to assume."
+                    },
+                    "external_id": {
+                      "description": "The external id the role requires.",
+                      "x-seshi-secret": true,
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "env": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "the environment variable to read"
+                            }
+                          },
+                          "required": [
+                            "env"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "file": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "the file to read"
+                            }
+                          },
+                          "required": [
+                            "file"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "session_name": {
+                      "description": "The STS role session name (\"seshi-sql\" when unset).",
+                      "type": "string",
+                      "minLength": 2,
+                      "maxLength": 64,
+                      "pattern": "^[\\w+=,.@-]+$"
+                    }
+                  },
+                  "required": [
+                    "arn"
+                  ],
+                  "additionalProperties": false,
+                  "description": "An AWS IAM role to assume via STS for short-lived read-only credentials (s3:// only)."
                 }
               },
               "additionalProperties": false

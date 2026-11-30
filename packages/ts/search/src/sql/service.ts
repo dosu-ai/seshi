@@ -15,6 +15,7 @@ import { MAX_SQL_BYTES } from "./check-sqlite";
 import { SqlPool, type SqlPoolStatus, scriptWorkerCommand } from "./pool";
 import {
   SQL_ENGINE_ENV,
+  SQL_STORAGE_FAILURE,
   type SqlErrorKind,
   type SqlJob,
   type SqlTables,
@@ -205,6 +206,9 @@ export interface SqlServiceOptions {
    * read-only storage credential (`[search.sql.storage]`) and where DuckDB's extensions are.
    * Never the server's own settings or tokens. */
   workerEnv?: Readonly<Record<string, string>>;
+  /** Short-lived storage options minted by the parent before each DuckDB query (delegated
+   * `[search.sql.storage]` such as GCP service account impersonation or AWS STS `AssumeRole`). */
+  storageOptions?: () => Promise<Record<string, string>>;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -334,6 +338,8 @@ export class SqlService {
       max_bytes: SQL_MAX_BYTES,
       memory_bytes: this.settings.memory,
     };
+    const storage_options =
+      target.engine === "duckdb" ? await this.storageOptions(caller) : undefined;
     const request: SqlJob =
       target.engine === "sqlite"
         ? {
@@ -347,6 +353,7 @@ export class SqlService {
             setup: {
               tables: target.tables,
               views: sqlViews("duckdb", caller.viewer, window, target.tables),
+              ...(storage_options !== undefined ? { storage_options } : {}),
             },
             sql: asked.sql,
             limits: { ...limits, threads: this.settings.threads },
@@ -372,6 +379,34 @@ export class SqlService {
       truncated: response.truncated,
       elapsed_ms: response.elapsed_ms,
     };
+  }
+
+  /** Delegated storage options for a DuckDB query, minted in this process; undefined without
+   * a delegated `[search.sql.storage]`. Bounded by the query's own timeout: a hung IAM or STS
+   * endpoint answers `internal` then, not after its own exchanges time out. */
+  private async storageOptions(caller: SqlCaller): Promise<Record<string, string> | undefined> {
+    const mint = this.options.storageOptions;
+    if (mint === undefined) return undefined;
+    const timeout = this.settings.timeout;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        mint(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`took longer than ${Math.round(timeout / 100) / 10} s to mint`)),
+            timeout,
+          );
+        }),
+      ]);
+    } catch (err) {
+      const message = `${SQL_STORAGE_FAILURE} could not be minted: ${err instanceof Error ? err.message : String(err)}`;
+      const shown = caller.viewer.everything ? message : (SCOPED_MESSAGES.internal ?? message);
+      if (shown !== message) this.options.log?.(`sql: internal answering ${caller.as}: ${message}`);
+      throw new SqlFailed("internal", shown);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** The schema a statement may read, in this index's dialect, for `caller`. */
