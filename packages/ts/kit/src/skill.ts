@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CAPTURE_COMMAND } from "./capture";
 import { commandLine, readTextFile, writeFileAtomic } from "./files";
@@ -76,48 +76,76 @@ export function skillFile(skillsDir: string): string {
 /** Write the skill into `skillsDir` unless someone else's skill is there, and remove seshi's own
  * skill under its old name.
  *
- * A skills folder seshi cannot write (a read-only mount, such as the shared skills store Docker
- * Sandboxes mounts at `~/.claude/skills`) only costs the skill: the hooks, written before this,
- * capture without it, so the install goes on and says so in a note. */
+ * A skills folder seshi cannot read or write (a read-only mount, such as the shared skills store
+ * Docker Sandboxes mounts at `~/.claude/skills`) only costs the skill: the hooks, written before
+ * this, capture without it, so the install goes on and says so in a note. */
 export function installSkill(
   skillsDir: string,
   command: readonly string[],
 ): { changed: string[]; notes: string[] } {
   const path = skillFile(skillsDir);
-  const existing = readTextFile(path);
-  if (existing !== undefined && !existing.includes(SKILL_MARKER)) {
-    return { changed: [], notes: [`${path} is someone else's skill, so it was left as it is`] };
-  }
   try {
+    const existing = readTextFile(path);
+    if (existing !== undefined && !existing.includes(SKILL_MARKER)) {
+      return { changed: [], notes: [`${path} is someone else's skill, so it was left as it is`] };
+    }
     writeFileAtomic(path, captureSkill(command));
   } catch (error) {
-    if (!isNotWritable(error)) throw error;
     return {
       changed: [],
       notes: [
-        `${skillsDir} cannot be written, so the ${CAPTURE_COMMAND} skill was not added there; capture works without it`,
+        `${skillsDir} cannot be written (${notWritable(error)}), so the ${CAPTURE_COMMAND} skill was not added there; capture works without it`,
       ],
     };
   }
-  const old = removeOne(join(skillsDir, OLD_SKILL_NAME, "SKILL.md"));
-  return { changed: [path], notes: old.map((p) => `removed ${p}, the skill's old name`) };
-}
-
-/** A file system error that means the folder cannot be written, as opposed to a real fault. */
-function isNotWritable(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === "EROFS" || code === "EACCES" || code === "EPERM";
+  const old = join(skillsDir, OLD_SKILL_NAME, "SKILL.md");
+  try {
+    return {
+      changed: [path],
+      notes: removeOne(old).map((p) => `removed ${p}, the skill's old name`),
+    };
+  } catch (error) {
+    return {
+      changed: [path],
+      notes: [`${old}, the skill's old name, cannot be removed (${notWritable(error)})`],
+    };
+  }
 }
 
 /** Remove the skill's folder from `skillsDir`, under its name and its old one, where the skill
- * there is seshi's. */
-export function removeSkill(skillsDir: string): string[] {
-  return [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")].flatMap(removeOne);
+ * there is seshi's. A folder seshi cannot change (a read-only mount) keeps the skill, with a note:
+ * the uninstall goes on. */
+export function removeSkill(skillsDir: string): { changed: string[]; notes: string[] } {
+  const changed: string[] = [];
+  try {
+    for (const path of [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")]) {
+      changed.push(...removeOne(path));
+    }
+  } catch (error) {
+    return {
+      changed,
+      notes: [
+        `${skillsDir} cannot be changed (${notWritable(error)}), so seshi's skill there, if any, was left`,
+      ],
+    };
+  }
+  return { changed, notes: [] };
+}
+
+/** The code of a file system error that means the folder cannot be read or written (EROFS,
+ * EACCES, EPERM); any other error is a real fault, and is thrown again. */
+function notWritable(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "EROFS" || code === "EACCES" || code === "EPERM") return code;
+  throw error;
 }
 
 /** Remove the folder of the skill at `path` when the skill there is seshi's. */
 function removeOne(path: string): string[] {
   if (!isOurSkill(path)) return [];
+  // The file first: a folder that cannot be changed then fails with why (EROFS, EACCES), where
+  // removing the folder whole fails only with ENOTEMPTY.
+  unlinkSync(path);
   rmSync(dirname(path), { recursive: true, force: true });
   return [path];
 }

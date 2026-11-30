@@ -269,8 +269,10 @@ export const cursorInstaller: Installer = {
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const path = hooksPath(context);
-    const skill = [...removeStatusLine(context), ...removeSkill(skillsDir(context))];
-    if (!existsSync(path)) return { changed: skill, notes: [] };
+    const removed = removeSkill(skillsDir(context));
+    const skill = [...removeStatusLine(context), ...removed.changed];
+    const notes = removed.notes;
+    if (!existsSync(path)) return { changed: skill, notes };
     const config = readJsonConfig(path);
     const table = hooksTable(config, path);
     let touched = false;
@@ -284,9 +286,9 @@ export const cursorInstaller: Installer = {
       if (kept.length > 0) table[event] = kept;
       else delete table[event];
     }
-    if (!touched) return { changed: skill, notes: [] };
+    if (!touched) return { changed: skill, notes };
     writeJsonConfig(path, { ...config, hooks: table });
-    return { changed: [path, ...skill], notes: [] };
+    return { changed: [path, ...skill], notes };
   },
 
   async status(context: InstallContext): Promise<InstallStatus> {

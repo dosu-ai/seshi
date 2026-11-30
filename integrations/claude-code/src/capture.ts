@@ -338,8 +338,8 @@ export const claudeCodeInstaller: Installer = {
         changed.push(path);
       }
     }
-    changed.push(...removeSkill(skillsDir(context)));
-    return { changed, notes: [] };
+    const skill = removeSkill(skillsDir(context));
+    return { changed: [...changed, ...skill.changed], notes: skill.notes };
   },
 
   async status(context: InstallContext): Promise<InstallStatus> {

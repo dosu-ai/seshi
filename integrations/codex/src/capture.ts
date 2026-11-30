@@ -398,15 +398,19 @@ export const codexInstaller: Installer = {
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const path = configPath(context);
-    const others = [...removeNotice(context), ...removeSkill(skillsDir(context))];
-    if (!existsSync(path)) return { changed: others, notes: [] };
+    const skill = removeSkill(skillsDir(context));
+    const others = [...removeNotice(context), ...skill.changed];
+    if (!existsSync(path)) return { changed: others, notes: skill.notes };
     const { text, notify } = readNotify(path);
-    if (!isSeshiNotify(notify, context.command)) return { changed: others, notes: [] };
+    if (!isSeshiNotify(notify, context.command)) return { changed: others, notes: skill.notes };
     const chain = unwrapNestedSeshiNotify(notify, context.command);
     writeFileAtomic(path, withNotify(text, chain.length > 0 ? chain : null));
     return {
       changed: [path, ...others],
-      notes: chain.length > 0 ? [`Codex's notify is ${chain.join(" ")} again`] : [],
+      notes: [
+        ...(chain.length > 0 ? [`Codex's notify is ${chain.join(" ")} again`] : []),
+        ...skill.notes,
+      ],
     };
   },
 

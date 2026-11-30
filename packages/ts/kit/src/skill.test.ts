@@ -78,7 +78,7 @@ describe("the skill on disk", () => {
     const report = installSkill(dir, ["seshi"]);
     expect(report.changed).toEqual([]);
     expect(report.notes).toHaveLength(1);
-    expect(removeSkill(dir)).toEqual([]);
+    expect(removeSkill(dir)).toEqual({ changed: [], notes: [] });
     expect(readFileSync(old(), "utf8")).toBe("my own seshi skill\n");
     expect(readFileSync(skillFile(dir), "utf8")).toBe("my own\n");
 
@@ -88,30 +88,78 @@ describe("the skill on disk", () => {
     expect(existsSync(old())).toBe(true);
   });
 
-  // root writes through a 0555 folder, so the check needs an ordinary user.
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "goes on without the skill when the skills folder cannot be written",
+  // A folder seshi may not change, as a read-only mount (Docker Sandboxes' shared skills store)
+  // is. root reads and writes through any mode, so these need an ordinary user.
+  describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "in a folder seshi cannot change",
     () => {
-      chmodSync(dir, 0o555);
-      try {
-        const report = installSkill(dir, ["seshi"]);
-        expect(report.changed).toEqual([]);
-        expect(report.notes).toEqual([
-          `${dir} cannot be written, so the session-capture skill was not added there; capture works without it`,
-        ]);
+      /** Run `body` with each folder at `mode`, then give them back to their owner. */
+      const locked = <T>(mode: number, folders: string[], body: () => T): T => {
+        for (const folder of folders) chmodSync(folder, mode);
+        try {
+          return body();
+        } finally {
+          for (const folder of folders.toReversed()) chmodSync(folder, 0o755);
+        }
+      };
+      const skipped = (folder: string) =>
+        `${folder} cannot be written (EACCES), so the session-capture skill was not added there; capture works without it`;
+
+      it("goes on without the skill when the skills folder cannot be written", () => {
+        const report = locked(0o555, [dir], () => installSkill(dir, ["seshi"]));
+        expect(report).toEqual({ changed: [], notes: [skipped(dir)] });
         expect(existsSync(skillFile(dir))).toBe(false);
-      } finally {
-        chmodSync(dir, 0o755);
-      }
+      });
+
+      it("goes on without the skill when the skills folder is missing and cannot be made", () => {
+        const skills = join(dir, "skills");
+        const report = locked(0o555, [dir], () => installSkill(skills, ["seshi"]));
+        expect(report).toEqual({ changed: [], notes: [skipped(skills)] });
+        expect(existsSync(skills)).toBe(false);
+      });
+
+      it("goes on without the skill when the skills folder cannot be searched", () => {
+        const report = locked(0o000, [dir], () => installSkill(dir, ["seshi"]));
+        expect(report).toEqual({ changed: [], notes: [skipped(dir)] });
+      });
+
+      it("keeps the new skill when the one under its old name cannot be removed", () => {
+        writeOld(`${SKILL_MARKER}\n`);
+        const report = locked(0o555, [join(dir, "seshi")], () => installSkill(dir, ["seshi"]));
+        expect(report).toEqual({
+          changed: [skillFile(dir)],
+          notes: [`${old()}, the skill's old name, cannot be removed (EACCES)`],
+        });
+        expect(readFileSync(skillFile(dir), "utf8")).toBe(captureSkill(["seshi"]));
+        expect(existsSync(old())).toBe(true);
+      });
+
+      it("leaves its skill on uninstall, with a note", () => {
+        installSkill(dir, ["seshi"]);
+        const folders = [dir, join(dir, "session-capture")];
+        expect(locked(0o555, folders, () => removeSkill(dir))).toEqual({
+          changed: [],
+          notes: [`${dir} cannot be changed (EACCES), so seshi's skill there, if any, was left`],
+        });
+        expect(locked(0o000, [dir], () => removeSkill(dir)).notes).toHaveLength(1);
+        expect(existsSync(skillFile(dir))).toBe(true);
+      });
+
+      it("still fails on any other fault", () => {
+        const file = join(dir, "not-a-folder");
+        writeFileSync(file, "");
+        expect(() => installSkill(file, ["seshi"])).toThrow(/ENOTDIR/);
+        expect(() => removeSkill(file)).toThrow(/ENOTDIR/);
+      });
     },
   );
 
   it("removes its skill under both names on uninstall", () => {
     installSkill(dir, ["seshi"]);
     writeOld(`${SKILL_MARKER}\n`);
-    expect(removeSkill(dir)).toEqual([skillFile(dir), old()]);
+    expect(removeSkill(dir)).toEqual({ changed: [skillFile(dir), old()], notes: [] });
     expect(existsSync(join(dir, "session-capture"))).toBe(false);
     expect(existsSync(join(dir, "seshi"))).toBe(false);
-    expect(removeSkill(dir)).toEqual([]);
+    expect(removeSkill(dir)).toEqual({ changed: [], notes: [] });
   });
 });
