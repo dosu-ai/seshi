@@ -1,6 +1,6 @@
 import { DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
 import { describe, expect, it } from "vitest";
-import { DuckdbEngine, jsonValue, prepareKind, storageSecret } from "./engine";
+import { DuckdbEngine, jsonValue, maskValues, prepareKind, storageSecret } from "./engine";
 
 describe("jsonValue", () => {
   it("gives integers as numbers at any depth: lists, arrays, structs, maps, unions", async () => {
@@ -49,9 +49,24 @@ describe("storageSecret", () => {
     expect(storageSecret(JSON.stringify({ aws_region: "us-east-1" }))).toContain(
       "PROVIDER credential_chain, STORAGE_OPTIONS map(['aws_region']::VARCHAR[], ['us-east-1']::VARCHAR[])",
     );
-    expect(() => storageSecret({ google_storage_token: "bad\0token" })).toThrow(
-      /control character/,
+    // A key file as Google writes it: JSON over several lines.
+    const key = '{\n  "type": "service_account",\n  "private_key": "-----BEGIN-----\\nabc\\n"\n}\n';
+    expect(storageSecret(JSON.stringify({ google_service_account_key: key }))).toContain(
+      `['${key}']::VARCHAR[]`,
     );
+    expect(() => storageSecret({ google_storage_token: "bad\0token" })).toThrow(/NUL/);
+    expect(() => storageSecret({ "google_storage_token\n": "tok" })).toThrow(/control character/);
+  });
+
+  it("masks every option value, and each line of one, in an error about the secret", () => {
+    const options = { google_service_account_key: '{\n  "private_key": "s3cr3t-line"\n}', a: "ab" };
+    const said = maskValues(
+      `Invalid Input Error: near "  "private_key": "s3cr3t-line"" in ${options.google_service_account_key}`,
+      options,
+    );
+    expect(said).not.toContain("s3cr3t-line");
+    expect(said).toContain("Invalid Input Error");
+    expect(maskValues("x", "not json")).toBe("the storage options are not JSON");
   });
 
   it("executes a DuckDB query with per-query request.setup.storage_options", async () => {

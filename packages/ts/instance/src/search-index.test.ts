@@ -159,6 +159,31 @@ describe("the sql workers' environment (sqlWorkerEnv)", () => {
     ).toEqual({ result: "read-only" });
   });
 
+  it("impersonates as the identity that reads the index, not [store]'s key for another bucket", async () => {
+    const key = JSON.stringify({
+      type: "service_account",
+      client_email: "store@p.iam.gserviceaccount.com",
+      private_key: "not used",
+    }).replaceAll('"', '\\"');
+    const c = config(
+      `[store]\nurl = "gs://acme-sessions"\ncredentials = { service_account_key = "${key}" }\n${LANCE}[search.lance]\nuri = "gs://acme-search/search"\n[search.sql.storage]\nimpersonate_service_account = "ro@p.iam.gserviceaccount.com"\n`,
+    );
+    const seen: string[] = [];
+    const fetch = async (input: string) => {
+      seen.push(input);
+      if (input.includes("/computeMetadata/v1/")) {
+        return new Response(JSON.stringify({ access_token: "ambient", expires_in: 3600 }));
+      }
+      return new Response(
+        JSON.stringify({ accessToken: "ro", expireTime: "2099-01-01T00:00:00Z" }),
+      );
+    };
+    const worker = sqlWorkerEnv(c, "d", { HOME: "/nobody" }, { fetch });
+    expect(await worker?.storageOptions?.()).toEqual({ google_storage_token: "ro" });
+    expect(seen[0]).toContain("/computeMetadata/v1/");
+    expect(seen.some((url) => url.includes("oauth2.googleapis.com"))).toBe(false);
+  });
+
   it("assumes an AWS IAM role per query via role and keeps server keys out of worker env", async () => {
     const c = config(
       `[store]\nurl = "s3://acme-sessions"\nregion = "us-west-2"\n${LANCE}[search.lance]\nuri = "s3://acme-search/search"\nregion = "us-west-2"\n[search.sql.storage]\nrole = { arn = "arn:aws:iam::123456789012:role/adx-seshi-sql" }\n`,

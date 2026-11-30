@@ -3,6 +3,7 @@ import { type Instance, probeSqlCredential } from "@seshi/instance";
 import {
   LOCAL_VIEWER,
   SearchUnavailable,
+  SQL_STORAGE_FAILURE,
   type SqlCaller,
   SqlFailed,
   type SqlPoolStatus,
@@ -247,12 +248,26 @@ function probeFailure(err: unknown, lance: boolean, pool: SqlPoolStatus | undefi
       hint: EXTENSION_HINT,
     };
   }
-  if (lance && err instanceof SqlFailed && (err.kind === "runtime" || err.kind === "internal")) {
+  if (lance && err instanceof SqlFailed && err.kind === "runtime") {
     return {
       ...base,
       status: "fail",
       summary: `the sql workers could not read the index: ${message(err)}`,
-      hint: "[search.sql.storage] needs read and list on the index's prefix, and delegation permission (roles/iam.serviceAccountTokenCreator on GCP or sts:AssumeRole on AWS) when keyless (docs/search.md, sql on a LanceDB index)",
+      hint: "[search.sql.storage] needs read and list on the index's prefix (docs/search.md, sql on a LanceDB index)",
+    };
+  }
+  // Minting a delegated credential, or giving one to DuckDB, failed: not the worker itself.
+  if (
+    lance &&
+    err instanceof SqlFailed &&
+    err.kind === "internal" &&
+    err.message.includes(SQL_STORAGE_FAILURE)
+  ) {
+    return {
+      ...base,
+      status: "fail",
+      summary: message(err),
+      hint: "keyless [search.sql.storage] needs the server's own identity allowed to delegate: roles/iam.serviceAccountTokenCreator on the impersonated service account (GCP), or sts:AssumeRole on the role (AWS) (docs/search.md, sql on a LanceDB index)",
     };
   }
   return { ...base, status: "fail", summary: `${SQL_PROBE} failed: ${message(err)}` };

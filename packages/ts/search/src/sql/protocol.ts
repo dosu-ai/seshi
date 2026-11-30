@@ -42,6 +42,11 @@ export interface SqlTables {
   llm_calls: string;
 }
 
+/** Starts the message of an `internal` failure that came from the sql workers' storage
+ * credential (minting a delegated one, or giving it to DuckDB) rather than the worker itself:
+ * what `seshi doctor` tells apart to point at `[search.sql.storage]`. */
+export const SQL_STORAGE_FAILURE = "the sql workers' storage credential";
+
 /** A statement over a LanceDB index, run by DuckDB through its `lance` extension. The worker
  * reads the bucket with the credential in its own environment or short-lived `storage_options`
  * minted by the parent process (never from a caller's request). */

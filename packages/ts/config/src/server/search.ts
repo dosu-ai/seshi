@@ -4,7 +4,7 @@ import * as z from "zod";
 import { secret } from "../secret";
 import { bytes, duration } from "../units";
 import { storeUrl } from "./common";
-import { bucketCredentials, credentialsMismatch } from "./store";
+import { bucketCredentials, bucketKeyFields, checkOneKind, credentialsMismatch } from "./store";
 
 export const SEARCH_EVENT_ROLES = [
   "user",
@@ -145,20 +145,7 @@ export type SqlStorageRole = z.output<typeof sqlStorageRole>;
 
 export const sqlStorageCredentials = z
   .strictObject({
-    access_key_id: secret().optional().describe("The access key id (s3://, r2://)."),
-    secret_access_key: secret().optional().describe("The secret access key (s3://, r2://)."),
-    session_token: secret()
-      .optional()
-      .describe("A session token, for temporary credentials (s3://, r2://)."),
-    account_key: secret().optional().describe("The storage account's shared key (az://)."),
-    sas_token: secret()
-      .optional()
-      .describe("A shared access signature for the container (az://), with or without its ?."),
-    service_account_key: secret()
-      .optional()
-      .describe(
-        'A Google service account key (gs://): the JSON key file\'s contents, usually { file = "/path/key.json" }.',
-      ),
+    ...bucketKeyFields,
     impersonate_service_account: z
       .string()
       .regex(/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/, "a Google service account email")
@@ -168,28 +155,14 @@ export const sqlStorageCredentials = z
       ),
     role: sqlStorageRole.optional(),
   })
-  .superRefine((keys, ctx) => {
-    const s3 = keys.access_key_id !== undefined || keys.secret_access_key !== undefined;
-    const kinds = [
-      s3,
-      keys.account_key !== undefined,
-      keys.sas_token !== undefined,
-      keys.service_account_key !== undefined,
-      keys.impersonate_service_account !== undefined,
-      keys.role !== undefined,
-    ];
-    if (kinds.filter(Boolean).length !== 1) {
-      ctx.addIssue({
-        code: "custom",
-        message:
-          "give one kind of credential: access_key_id and secret_access_key or role (s3://), access_key_id and secret_access_key (r2://), account_key or sas_token (az://), service_account_key or impersonate_service_account (gs://)",
-      });
-    } else if (s3 && (keys.access_key_id === undefined || keys.secret_access_key === undefined)) {
-      ctx.addIssue({ code: "custom", message: "access_key_id and secret_access_key go together" });
-    } else if (!s3 && keys.session_token !== undefined) {
-      ctx.addIssue({ code: "custom", message: "session_token goes with access_key_id" });
-    }
-  })
+  .superRefine((keys, ctx) =>
+    checkOneKind(
+      keys,
+      ctx,
+      "give one kind of credential: access_key_id and secret_access_key or role (s3://), access_key_id and secret_access_key (r2://), account_key or sas_token (az://), service_account_key or impersonate_service_account (gs://)",
+      [keys.impersonate_service_account !== undefined, keys.role !== undefined],
+    ),
+  )
   .describe(
     "A read-only credential for the LanceDB index that only the sql workers hold: static keys (as [store] credentials), impersonate_service_account (gs://, keyless via IAM Credentials API), or role (s3://, keyless via AWS STS).",
   );
