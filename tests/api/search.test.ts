@@ -8,10 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type App, createApp } from "@seshi/api";
 import { Auth } from "@seshi/auth";
-import { HttpSessionDB, ServerError } from "@seshi/client";
+import { HttpSeshi, ServerError } from "@seshi/client";
 import type { Instance } from "@seshi/instance";
 import type { SearchResults, Trace } from "@seshi/model";
-import { StoreSessionDB } from "@seshi/pipeline";
+import { StoreSeshi } from "@seshi/pipeline";
 import { FsStore } from "@seshi/store";
 import { buildFormats } from "seshi/integrations";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -61,8 +61,8 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function client(token: string, user?: string): HttpSessionDB {
-  return new HttpSessionDB({
+function client(token: string, user?: string): HttpSeshi {
+  return new HttpSeshi({
     server: "http://seshi.test",
     token,
     ...(user ? { user } : {}),
@@ -97,7 +97,7 @@ async function seed(): Promise<void> {
     labels: { team: "platform" },
   });
   // Written under alice's old owner id, which [auth.owner_aliases] folds into hers (X5.8).
-  await new StoreSessionDB({ store, owner: "old-alice", formats: FORMATS }).ingest({
+  await new StoreSeshi({ store, owner: "old-alice", formats: FORMATS }).ingest({
     format: "trajectory",
     session_id: "legacy",
     transcript: log("deploy the legacy cron"),
@@ -130,6 +130,37 @@ describe("GET /v1/search (F10)", () => {
     expect(ids(await client(orgKey, "bob").search({ q: "deploy", owner: "alice" }))).toEqual([
       "alice/pay",
     ]);
+  });
+
+  it("lets a credential without the search scope search only its own sessions (X5.10)", async () => {
+    await seed();
+    const issuer = await auth.authenticate(adminToken);
+    const device = await auth.issue({ kind: "device", owner: "alice" }, issuer);
+    const alice = client(device.token);
+    // Its own, private ones and those under its old owner id too; never bob's shared one.
+    expect(ids(await alice.search({ q: "deploy" }))).toEqual([
+      "alice/pay",
+      "alice/rot",
+      "old-alice/legacy",
+    ]);
+    expect(ids(await alice.search({ q: "deploy", owner: "old-alice" }))).toEqual([
+      "alice/pay",
+      "alice/rot",
+      "old-alice/legacy",
+    ]);
+    // A malformed owner is a bad query, as for any caller, before it is anyone's.
+    await expect(alice.search({ q: "deploy", owner: "a/b" })).rejects.toThrow(
+      "owner is not an owner id",
+    );
+    await expect(alice.search({ q: "deploy", owner: "bob" })).rejects.toThrow(
+      "this credential reads only its own sessions: another owner's need the search scope",
+    );
+    // A service that only writes is a service, yet finds nothing but what it wrote.
+    const writer = await auth.issue(
+      { kind: "service", service: "otlp", scopes: ["sessions:write"] },
+      issuer,
+    );
+    expect(ids(await client(writer.token).search({ q: "deploy" }))).toEqual([]);
   });
 
   it("filters by owner (aliases folded), repo, agent, branch, source and time", async () => {
@@ -253,13 +284,30 @@ describe("GET /v1/search (F10)", () => {
     }
   });
 
+  it("searches only the roles asked for (role=a,b)", async () => {
+    await seed();
+    const admin = client(adminToken);
+    const all = ids(await admin.search({ q: "deploy" }));
+    expect(all.length).toBeGreaterThan(0);
+    expect(ids(await admin.search({ q: "deploy", role: ["user", "tool_result"] }))).toEqual(all);
+    expect(ids(await admin.search({ q: "deploy", role: ["assistant"] }))).toEqual([]);
+    expect(ids(await admin.search({ q: "on", role: ["assistant"] }))).toEqual(all);
+    const res = await app.fetch(
+      new Request("http://seshi.test/v1/search?q=deploy&role=user,tool_output", {
+        headers: { authorization: `Bearer ${adminToken}` },
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toContain("role must be one or more of");
+  });
+
   it("points each match at its trace and event, with a snippet", async () => {
     await seed();
     const alice = client(orgKey, "alice");
     const [hit] = (await alice.search({ q: '"payments service"' })).results;
     const match = hit?.matches[0];
     if (!match) throw new Error("no match");
-    expect(match).toMatchObject({ role: "user", event_index: 0 });
+    expect(match).toMatchObject({ role: "user", event_index: 0, seq: 0 });
     const trace = await alice.getTrace("trajectory", "pay", match.content_hash);
     const event = (trace as { events: { index: number; text: string }[] }).events[
       match.event_index
@@ -349,7 +397,7 @@ describe("the indexer job (F10.2, X7)", () => {
       roles: ["api"],
     });
     const liveApp = createApp(live);
-    const alice = new HttpSessionDB({
+    const alice = new HttpSeshi({
       server: "http://seshi.test",
       token: orgKey,
       user: "alice",

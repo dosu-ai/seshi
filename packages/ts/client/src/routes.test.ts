@@ -3,7 +3,7 @@
 
 import { Forbidden } from "@seshi/model";
 import { describe, expect, it } from "vitest";
-import { authConfig, exchangeIdToken, HttpSessionDB } from "./http";
+import { authConfig, exchangeIdToken, HttpSeshi } from "./http";
 
 interface Seen {
   url: string;
@@ -28,7 +28,7 @@ function routed(routes: Record<string, [number, unknown]>, options: { user?: str
     const [status, body] = routes[`${method} ${path}`] ?? [404, { error: { code: "not_found" } }];
     return new Response(JSON.stringify(body), { status });
   };
-  const db = new HttpSessionDB({
+  const db = new HttpSeshi({
     server: "https://seshi.example.com",
     token: "tok",
     fetch,
@@ -231,5 +231,81 @@ describe("every owner's change feed", () => {
       "GET /v1/changes/all": [403, { error: { code: "forbidden", message: "no" } }],
     });
     await expect(refused.db.allChanges()).rejects.toBeInstanceOf(Forbidden);
+  });
+});
+
+describe("the runtime config calls", () => {
+  it("send their conditions and read their refusals", async () => {
+    const { db, seen } = routed({
+      "PUT /v1/admin/sources/cursor-a": [
+        201,
+        { id: "cursor-a", etag: "e1", source: {}, version: "v" },
+      ],
+      "PATCH /v1/admin/config": [
+        412,
+        { error: { code: "precondition_failed", message: "it changed" } },
+      ],
+      "PUT /v1/admin/config/files/packs%2Forg.json": [
+        422,
+        { error: { code: "invalid", message: "bad", problems: ["a", "b"] } },
+      ],
+      "DELETE /v1/admin/sources/gone": [404, { error: { code: "unknown_source", message: "no" } }],
+    });
+    await db.putSource("cursor-a", { type: "otlp" }, { create: true });
+    expect(seen[0]?.headers["if-none-match"]).toBe("*");
+    await expect(
+      db.patchRuntimeConfig({ set: { "filter.min_chars": 1 } }, { ifMatch: "e0" }),
+    ).rejects.toMatchObject({
+      name: "PreconditionFailed",
+    });
+    expect(seen[1]?.headers["if-match"]).toBe('"e0"');
+    await expect(db.putConfigFile("packs/org.json", "{}")).rejects.toMatchObject({
+      name: "ConfigRejected",
+      problems: ["a", "b"],
+    });
+    expect(seen[2]?.headers["content-type"]).toBe("application/octet-stream");
+    expect(await db.deleteSource("gone")).toBeNull();
+    // A server without the route is not "already gone".
+    await expect(db.deleteConfigFile("packs/x.json")).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("sql (docs/seshi/session-tools.md)", () => {
+  it("posts the statement and its window, and reads the rows", async () => {
+    const answer = {
+      now: "2026-11-25T12:00:00.000Z",
+      scope: { as: "ops", role: "admin", since: "a", until: "b" },
+      index: { backend: "sqlite", dialect: "sqlite" },
+      columns: [{ name: "n", type: "INTEGER" }],
+      rows: [[3]],
+      truncated: false,
+      elapsed_ms: 2,
+    };
+    const { db, seen } = routed({ "POST /v1/sql": [200, answer] });
+    expect(await db.sql({ sql: "SELECT count(*) AS n FROM sessions", since: "7d" })).toEqual(
+      answer,
+    );
+    expect(sent(seen[0])).toEqual({ sql: "SELECT count(*) AS n FROM sessions", since: "7d" });
+  });
+
+  it("carries where a refused statement went wrong", async () => {
+    const { db } = routed({
+      "POST /v1/sql": [
+        400,
+        { error: { code: "sql_refused", message: "table meta is not allowed", at: 14 } },
+      ],
+    });
+    await expect(db.sql({ sql: "SELECT * FROM meta" })).rejects.toMatchObject({
+      status: 400,
+      code: "sql_refused",
+      at: 14,
+    });
+  });
+
+  it("reads the schema with the window as query parameters", async () => {
+    const { db, seen } = routed({ "GET /v1/sql/schema": [200, { dialect: "sqlite" }] });
+    expect(await db.sqlSchema({ since: "7d" })).toEqual({ dialect: "sqlite" });
+    expect(param(seen[0], "since")).toBe("7d");
+    expect(param(seen[0], "until")).toBeNull();
   });
 });

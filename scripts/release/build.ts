@@ -1,14 +1,24 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { buildCommand } from "../build-binary";
-import { checksumFile, readArchive, sha256, tarGz, zip } from "./archive";
+import {
+  buildCommand,
+  checkLanceNative,
+  type DuckdbFile,
+  duckdbBindings,
+  duckdbFiles,
+  extensionCache,
+  stripLanceNative,
+} from "../build-binary";
+import { type ArchiveEntry, checksumFile, readArchive, sha256, tarGz, zip } from "./archive";
 import { adhocSign } from "./macho-sign";
 import {
   CHECKSUMS,
   extensionAsset,
   hostTarget,
   INSTALL_SCRIPTS,
+  serverAsset,
+  serverSqlAsset,
   TARGETS,
   type Target,
   targetById,
@@ -29,7 +39,14 @@ export interface BuildReleaseOptions {
   targets?: readonly Target[];
   version?: string;
   mtime?: number;
-  compile?: (target: Target, outfile: string) => Promise<void>;
+  /** Compiles `target` as `variant`: the laptop build, the server build (`main-server.ts`,
+   * with LanceDB), or the `-sql` server build (`main-server-sql.ts`, with DuckDB too). */
+  compile?: (target: Target, outfile: string, variant: Variant) => Promise<void>;
+  /** What a `-sql` binary for `target` needs beside it: DuckDB's library and its extensions,
+   * fetched and checked against scripts/duckdb-extensions.json (`duckdbFiles`). */
+  duckdb?: (target: Target) => Promise<DuckdbFile[]>;
+  /** Build the `-sql` server archives (true): false leaves them out, for a test of the rest. */
+  sql?: boolean;
   /** Packages the Cursor extension into `outfile` (a .vsix). */
   packageExtension?: (outfile: string) => Promise<void>;
   log?: (line: string) => void;
@@ -56,13 +73,31 @@ export function repositoryVersion(root = ROOT): string {
 /** What a compiled binary needs before it ships: a darwin binary gets a fresh ad-hoc signature,
  * because Bun leaves its own, no longer valid, Developer ID signature on the x64 build
  * (`macho-sign.ts`). Both darwin targets are signed the same way, on any build machine. */
+/** Which build of seshi a binary is. */
+export type Variant = "plain" | "server" | "sql";
+
 export function finishBinary(target: Target, outfile: string): void {
   if (target.os !== "darwin") return;
   writeFileSync(outfile, adhocSign(readFileSync(outfile), "seshi"));
 }
 
-export async function compileTarget(target: Target, outfile: string, root = ROOT): Promise<void> {
-  const { argv } = buildCommand({ root, target: target.bun, outfile });
+export async function compileTarget(
+  target: Target,
+  outfile: string,
+  root = ROOT,
+  variant: Variant = "plain",
+): Promise<void> {
+  if (variant !== "plain") {
+    checkLanceNative(root, target.bun);
+    stripLanceNative(root, target.bun);
+  }
+  const { argv } = buildCommand({
+    root,
+    target: target.bun,
+    outfile,
+    server: variant !== "plain",
+    ...(variant === "sql" ? { sql: true, duckdbBindings: duckdbBindings(root) } : {}),
+  });
   mkdirSync(dirname(outfile), { recursive: true });
   const proc = Bun.spawn(argv, { cwd: root, stdout: "pipe", stderr: "pipe" });
   const [code, out, err] = await Promise.all([
@@ -74,10 +109,17 @@ export async function compileTarget(target: Target, outfile: string, root = ROOT
   finishBinary(target, outfile);
 }
 
-export function archiveFor(target: Target, binary: Uint8Array, license: Uint8Array, mtime = 0) {
-  const entries = [
+export function archiveFor(
+  target: Target,
+  binary: Uint8Array,
+  license: Uint8Array,
+  mtime = 0,
+  beside: readonly DuckdbFile[] = [],
+) {
+  const entries: ArchiveEntry[] = [
     { name: target.binary, data: binary, mode: 0o755 },
     { name: "LICENSE", data: license, mode: 0o644 },
+    ...beside.map((f) => ({ name: f.name, data: f.data, mode: 0o644 })),
   ];
   return target.os === "windows" ? zip(entries, mtime) : tarGz(entries, mtime);
 }
@@ -94,30 +136,61 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
   const targets = options.targets ?? TARGETS;
   const mtime = options.mtime ?? Date.now();
   const compile =
-    options.compile ?? ((t: Target, outfile: string) => compileTarget(t, outfile, root));
+    options.compile ??
+    ((t: Target, outfile: string, variant: Variant) => compileTarget(t, outfile, root, variant));
+  const duckdb =
+    options.duckdb ?? ((t: Target) => duckdbFiles(root, t.bun, { cache: extensionCache(root) }));
   const license = readFileSync(join(root, "LICENSE"));
   mkdirSync(options.out, { recursive: true });
 
   const files = new Map<string, Uint8Array>();
   const assets: ReleaseAsset[] = [];
-  for (const target of targets) {
-    const outfile = join(options.out, "bin", target.id, target.binary);
-    rmSync(outfile, { force: true });
-    log(`compile ${target.id} (${target.bun})`);
-    await compile(target, outfile);
-    const binary = readFileSync(outfile);
-    const archive = archiveFor(target, binary, license, mtime);
-    const back = readArchive(target.asset, archive).find((e) => e.name === target.binary);
-    if (!back || sha256(back.data) !== sha256(binary)) {
-      throw new Error(`${target.asset}: the archived binary differs from the compiled one`);
+  const builds = targets.flatMap((target) => {
+    const server = serverAsset(target);
+    const sql = options.sql === false ? undefined : serverSqlAsset(target);
+    return [
+      { target, asset: target.asset, dir: target.id, variant: "plain" as Variant },
+      ...(server
+        ? [{ target, asset: server, dir: `${target.id}-server`, variant: "server" as Variant }]
+        : []),
+      ...(sql
+        ? [{ target, asset: sql, dir: `${target.id}-server-sql`, variant: "sql" as Variant }]
+        : []),
+    ];
+  });
+  for (const { target, asset, dir, variant } of builds) {
+    const outfile = join(options.out, "bin", dir, target.binary);
+    rmSync(join(options.out, "bin", dir), { recursive: true, force: true });
+    // The extension is fetched and checked first: a version without pins fails before any
+    // compile of this target's -sql build.
+    const beside = variant === "sql" ? await duckdb(target) : [];
+    log(`compile ${dir} (${target.bun})`);
+    await compile(target, outfile, variant);
+    // The binary as the archive lays it out, so a smoke test can run it from here.
+    for (const file of beside) {
+      mkdirSync(dirname(join(options.out, "bin", dir, file.name)), { recursive: true });
+      writeFileSync(join(options.out, "bin", dir, file.name), file.data);
     }
-    writeFileSync(join(options.out, target.asset), archive);
-    files.set(target.asset, archive);
+    const binary = readFileSync(outfile);
+    const archive = archiveFor(target, binary, license, mtime, beside);
+    const back = readArchive(asset, archive);
+    const archived = back.find((e) => e.name === target.binary);
+    if (!archived || sha256(archived.data) !== sha256(binary)) {
+      throw new Error(`${asset}: the archived binary differs from the compiled one`);
+    }
+    for (const file of beside) {
+      const entry = back.find((e) => e.name === file.name);
+      if (!entry || sha256(entry.data) !== sha256(file.data)) {
+        throw new Error(`${asset}: the archived ${file.name} differs from the fetched one`);
+      }
+    }
+    writeFileSync(join(options.out, asset), archive);
+    files.set(asset, archive);
     assets.push({
-      name: target.asset,
+      name: asset,
       sha256: sha256(archive),
       size: archive.byteLength,
-      target: target.id,
+      ...(variant === "plain" ? { target: target.id } : {}),
     });
     if (target.id === hostTargetId()) await checkRuns(outfile, version);
   }

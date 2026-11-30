@@ -47,6 +47,22 @@ export const TARGETS: readonly Target[] = [
   target("windows", "arm64"),
 ];
 
+/** The server build's archive for `target` (F10.6): the same seshi with the LanceDB search
+ * backend, 180 MB (x64) to 280 MB (arm64) larger, which is why laptops' binaries do not carry it. Linux only:
+ * it is what the container image ships. Not an npm package, and not what the install scripts
+ * fetch. */
+export function serverAsset(target: Target): string | undefined {
+  return target.os === "linux" ? `seshi-server-${target.id}.tar.gz` : undefined;
+}
+
+/** The `-sql` server build's archive for `target`: the server build with DuckDB, for `sql` on a
+ * LanceDB index (docs/search.md), with DuckDB's library and its `lance` extension in `duckdb/`
+ * beside the binary, about 500 MB more unpacked. Linux only, like the server build: it is what
+ * the `-sql` image ships. */
+export function serverSqlAsset(target: Target): string | undefined {
+  return target.os === "linux" ? `seshi-server-sql-${target.id}.tar.gz` : undefined;
+}
+
 export const CHECKSUMS = "SHA256SUMS";
 
 export const INSTALL_SCRIPTS = ["install.sh", "install.ps1"] as const;

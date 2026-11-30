@@ -12,12 +12,19 @@ import {
   type RenderFormat,
   type SearchRequest,
   type SearchResults,
+  type Seshi,
   SessionConflict,
-  type SessionDB,
+  type SessionEvents,
+  type SessionEventsRequest,
   SessionExcluded,
+  type SessionList,
+  type SessionListRequest,
   type SessionMetadata,
   SessionRejected,
   type SessionsPage,
+  type SqlRequest,
+  type SqlResult,
+  type SqlSchema,
   type StaleSessionsPage,
   type StoredTrace,
   StoreError,
@@ -37,10 +44,13 @@ import type {
   RecordsPage,
   ReloadReport,
   ReviewDecision,
+  RuntimeConfigStatus,
+  SourceDetail,
   SourceStatus,
   TokenInfo,
   TokenKind,
   TokenRequest,
+  WriteCondition,
 } from "./types";
 
 /** How a client reaches the server, with or without a credential. */
@@ -84,18 +94,51 @@ export class ServerError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Where a refused `sql` statement went wrong (`sql_refused`): a 0-based offset into it. */
+    readonly at?: number,
   ) {
     super(message);
     this.name = "ServerError";
   }
 }
 
+/** A conditional runtime config write whose condition did not hold: it changed since its ETag
+ * was read, or exists when created. Read it again and redo the change. */
+export class PreconditionFailed extends Error {
+  readonly code = "precondition_failed";
+  constructor(message: string) {
+    super(message);
+    this.name = "PreconditionFailed";
+  }
+}
+
+/** A runtime config change the server refused before writing anything (`invalid`, `sealing`),
+ * with each problem. */
+export class ConfigRejected extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly problems: string[],
+  ) {
+    super(message);
+    this.name = "ConfigRejected";
+  }
+}
+
 interface ErrorBody {
-  error?: { code?: string; message?: string; expected?: number };
+  error?: {
+    code?: string;
+    message?: string;
+    expected?: number;
+    problems?: string[];
+    at?: number;
+  };
 }
 
 interface RequestOptions {
   body?: unknown;
+  /** Sent as it is (`application/octet-stream`), instead of `body` as JSON. */
+  content?: Uint8Array;
   query?: Record<string, string | number | boolean | readonly string[] | undefined>;
   headers?: Record<string, string>;
   gzipFrom?: number;
@@ -126,7 +169,10 @@ async function send(
     ...options.headers,
   };
   let body: BodyInit | undefined;
-  if (options.body !== undefined) {
+  if (options.content !== undefined) {
+    headers["content-type"] = "application/octet-stream";
+    body = new Uint8Array(options.content);
+  } else if (options.body !== undefined) {
     headers["content-type"] = "application/json";
     const json = new TextEncoder().encode(JSON.stringify(options.body));
     if (json.length >= (options.gzipFrom ?? Number.POSITIVE_INFINITY)) {
@@ -178,7 +224,29 @@ function refuse(status: number, body: unknown, offset = 0): never {
   if (status === 403 && code === "excluded") throw new SessionExcluded(message);
   if (status === 422) throw new SessionRejected(code, message);
   if (status === 502) throw new StoreError(message);
-  throw new ServerError(status, code, message);
+  throw new ServerError(status, code, message, typeof error.at === "number" ? error.at : undefined);
+}
+
+/** A runtime config write's refusal: 412 and 422 as their own errors, the rest as `refuse`. */
+function refuseChange(status: number, body: unknown): never {
+  const error = (body as ErrorBody | null)?.error ?? {};
+  const message = error.message ?? `HTTP ${status}`;
+  if (status === 412) throw new PreconditionFailed(message);
+  if (status === 422)
+    throw new ConfigRejected(error.code ?? "invalid", message, error.problems ?? []);
+  refuse(status, body);
+}
+
+function conditionHeaders(condition: WriteCondition = {}): Record<string, string> {
+  if (condition.ifMatch !== undefined && condition.create) {
+    throw new TypeError("pass ifMatch or create, not both");
+  }
+  if (condition.ifMatch !== undefined) {
+    return {
+      "if-match": condition.ifMatch.startsWith('"') ? condition.ifMatch : `"${condition.ifMatch}"`,
+    };
+  }
+  return condition.create ? { "if-none-match": "*" } : {};
 }
 
 /** `GET /v1/auth/config`: whether the server takes the org key and which IdP it signs in
@@ -203,7 +271,7 @@ export async function exchangeIdToken(
 
 /** The server's API over `fetch`. Every refusal the server maps to a status comes back as the
  * error the pipeline would have thrown. */
-export class HttpSessionDB implements SessionDB {
+export class HttpSeshi implements Seshi {
   readonly server: string;
   private readonly token: string;
   private readonly user: string | undefined;
@@ -441,6 +509,7 @@ export class HttpSessionDB implements SessionDB {
         model: request.model,
         label: Object.entries(request.labels ?? {}).map(([key, value]) => `${key}=${value}`),
         source: request.source,
+        role: request.role && request.role.length > 0 ? request.role.join(",") : undefined,
         since: request.since,
         until: request.until,
         sort: request.sort,
@@ -451,6 +520,105 @@ export class HttpSessionDB implements SessionDB {
     });
     if (status !== 200) refuse(status, body);
     return body as SearchResults;
+  }
+
+  /** One read-only SELECT over the views `sessions`, `events` and `llm_calls`, in the server's
+   * dialect (`POST /v1/sql`; needs the `sql` scope). A statement the server refuses or cannot run
+   * is a `ServerError` with status 400 (`sql_refused` with `at`, `sql_error`, `sql_timeout`,
+   * `sql_memory`, `sql_runtime`); 429 (`sql_busy`) when its workers are busy; 501
+   * (`sql_unavailable`) when its index cannot answer `sql`; 503 while the index is built. */
+  async sql(request: SqlRequest): Promise<SqlResult> {
+    const { status, body } = await this.request("POST", "/v1/sql", {
+      body: {
+        sql: request.sql,
+        ...(request.since ? { since: request.since } : {}),
+        ...(request.until ? { until: request.until } : {}),
+        ...(request.max_rows !== undefined ? { max_rows: request.max_rows } : {}),
+      },
+    });
+    if (status !== 200) refuse(status, body);
+    return body as SqlResult;
+  }
+
+  /** What a `sql` statement may read on this server: its dialect, the views' DDL and examples
+   * (`GET /v1/sql/schema`). */
+  async sqlSchema(window: { since?: string; until?: string } = {}): Promise<SqlSchema> {
+    const { status, body } = await this.request("GET", "/v1/sql/schema", {
+      query: { since: window.since, until: window.until },
+    });
+    if (status !== 200) refuse(status, body);
+    return body as SqlSchema;
+  }
+
+  /** Sessions by who, where and when, with no search words (`GET /v1/search/sessions`): those
+   * this credential may read that overlap the window (the last 7 days by default), newest
+   * first. Refused as `search` is: 400 `bad_query`, 503 while the index is first built, 404
+   * `search_disabled`. */
+  async searchSessions(request: SessionListRequest = {}): Promise<SessionList> {
+    const { status, body } = await this.request("GET", "/v1/search/sessions", {
+      query: {
+        owner: request.owner,
+        agent: request.agent,
+        repo: request.repo,
+        branch: request.branch,
+        harness: request.harness,
+        agent_version: request.agent_version,
+        model: request.model,
+        label: Object.entries(request.labels ?? {}).map(([key, value]) => `${key}=${value}`),
+        source: request.source,
+        since: request.since,
+        until: request.until,
+        limit: request.limit,
+        after: request.after,
+      },
+    });
+    if (status !== 200) refuse(status, body);
+    return body as SessionList;
+  }
+
+  /** Part of a session's events, numbered by `seq` across its current traces (`GET
+   * …/events`). Every refusal is a `ServerError`: 404 for a session not stored or not readable,
+   * 410 `redacted`, 409 `head_changed` (with `head`), 400 `bad_query`. */
+  async sessionEvents(
+    format: string,
+    sessionId: string,
+    request: SessionEventsRequest = {},
+    options: OwnerOption = {},
+  ): Promise<SessionEvents> {
+    return this.events(`${this.sessionPath(format, sessionId)}/events`, request, options.owner);
+  }
+
+  /** `sessionEvents` by owner and archive id, as search results and listings name a session. */
+  async sessionEventsByArchive(
+    owner: string,
+    archiveId: string,
+    request: SessionEventsRequest = {},
+  ): Promise<SessionEvents> {
+    return this.events(`${this.archivePath(owner, archiveId)}/events`, request);
+  }
+
+  private async events(
+    path: string,
+    request: SessionEventsRequest,
+    owner?: string,
+  ): Promise<SessionEvents> {
+    const { status, body } = await this.request("GET", path, {
+      query: {
+        owner,
+        from: request.from,
+        to: request.to,
+        around: request.around,
+        context: request.context,
+        mode: request.mode,
+        roles: request.roles?.join(","),
+        max_chars: request.max_chars,
+        event: request.event,
+        offset: request.offset,
+        head: request.head,
+      },
+    });
+    if (status !== 200) refuse(status, body);
+    return body as SessionEvents;
   }
 
   async me(): Promise<Identity> {
@@ -575,7 +743,7 @@ export class HttpSessionDB implements SessionDB {
   }
 
   /** One source's status; null for an unknown source. */
-  async source(id: string, options: { days?: number } = {}): Promise<SourceStatus | null> {
+  async source(id: string, options: { days?: number } = {}): Promise<SourceDetail | null> {
     const { status, body } = await this.request(
       "GET",
       `/v1/admin/sources/${encodeURIComponent(id)}`,
@@ -583,7 +751,7 @@ export class HttpSessionDB implements SessionDB {
     );
     if (status === 404 && errorCode(body) === "unknown_source") return null;
     if (status !== 200) refuse(status, body);
-    return body as SourceStatus;
+    return body as SourceDetail;
   }
 
   /** A source's failure or drop records, oldest first (X6.4); null for an unknown source. */
@@ -600,5 +768,115 @@ export class HttpSessionDB implements SessionDB {
     if (status === 404 && errorCode(body) === "unknown_source") return null;
     if (status !== 200) refuse(status, body);
     return body as RecordsPage;
+  }
+
+  // The runtime config (server.runtime_config = store; docs/config.md, "Runtime config in the
+  // bucket"). Each write is checked as a reload would check it before anything is written
+  // (`ConfigRejected`), made under its condition (`PreconditionFailed`), and applied on the
+  // server that took it at once; the other instances apply it within `server.config_poll`.
+
+  /** The bucket's runtime config, its version, the settings the files lock, and which live
+   * instances run it; `wait` (`"30s"`) waits for them all to. */
+  async runtimeConfig(options: { wait?: string } = {}): Promise<RuntimeConfigStatus> {
+    const { status, body } = await this.request("GET", "/v1/admin/config", {
+      query: { wait: options.wait },
+    });
+    if (status !== 200) refuse(status, body);
+    return body as RuntimeConfigStatus;
+  }
+
+  /** Change data-policy settings in `config/seshi.toml`: `set` maps dotted paths to values,
+   * `unset` removes paths. */
+  async patchRuntimeConfig(
+    change: { set?: Record<string, unknown>; unset?: string[] },
+    condition: WriteCondition = {},
+  ): Promise<{ etag: string; version: string }> {
+    const { status, body } = await this.request("PATCH", "/v1/admin/config", {
+      body: change,
+      headers: conditionHeaders(condition),
+    });
+    if (status !== 200) refuseChange(status, body);
+    return body as { etag: string; version: string };
+  }
+
+  /** Write a file under `config/` (`packs/org.json`), checked when the doc names it. */
+  async putConfigFile(
+    name: string,
+    content: Uint8Array | string,
+    condition: WriteCondition = {},
+  ): Promise<{ name: string; etag?: string; version: string }> {
+    const { status, body } = await this.request(
+      "PUT",
+      `/v1/admin/config/files/${encodeURIComponent(name)}`,
+      {
+        content: typeof content === "string" ? new TextEncoder().encode(content) : content,
+        headers: conditionHeaders(condition),
+      },
+    );
+    if (status !== 200) refuseChange(status, body);
+    return body as { name: string; etag?: string; version: string };
+  }
+
+  /** Remove a file under `config/`; null when there is none. */
+  async deleteConfigFile(
+    name: string,
+    condition: { ifMatch?: string } = {},
+  ): Promise<{ name: string; deleted: boolean; version: string } | null> {
+    const { status, body } = await this.request(
+      "DELETE",
+      `/v1/admin/config/files/${encodeURIComponent(name)}`,
+      { headers: conditionHeaders(condition) },
+    );
+    if (status === 404 && errorCode(body) === "no_such_file") return null;
+    if (status !== 200) refuseChange(status, body);
+    return body as { name: string; deleted: boolean; version: string };
+  }
+
+  /** Store source `id` in the bucket: its settings as in `[[sources]]`. Secret values are
+   * sealed and never returned; one left out keeps its sealed value when the type stays. */
+  async putSource(
+    id: string,
+    source: Record<string, unknown>,
+    condition: WriteCondition = {},
+  ): Promise<{ id: string; etag: string; source: Record<string, unknown>; version: string }> {
+    const { status, body } = await this.request(
+      "PUT",
+      `/v1/admin/sources/${encodeURIComponent(id)}`,
+      { body: source, headers: conditionHeaders(condition) },
+    );
+    if (status !== 200 && status !== 201) refuseChange(status, body);
+    return body as { id: string; etag: string; source: Record<string, unknown>; version: string };
+  }
+
+  /** Remove a stored source; null when there is none. Its sessions and checkpoint stay. */
+  async deleteSource(
+    id: string,
+    condition: { ifMatch?: string } = {},
+  ): Promise<{ id: string; deleted: boolean; version: string } | null> {
+    const { status, body } = await this.request(
+      "DELETE",
+      `/v1/admin/sources/${encodeURIComponent(id)}`,
+      { headers: conditionHeaders(condition) },
+    );
+    if (status === 404 && errorCode(body) === "unknown_source") return null;
+    if (status !== 200) refuseChange(status, body);
+    return body as { id: string; deleted: boolean; version: string };
+  }
+
+  /** Seal every stored source's secrets again with `secrets.key_id`'s key. */
+  async resealSecrets(): Promise<{
+    key_id: string | null;
+    resealed: string[];
+    changed: string[];
+    current: string[];
+  }> {
+    const { status, body } = await this.request("POST", "/v1/admin/secrets/reseal");
+    if (status !== 200) refuseChange(status, body);
+    return body as {
+      key_id: string | null;
+      resealed: string[];
+      changed: string[];
+      current: string[];
+    };
   }
 }

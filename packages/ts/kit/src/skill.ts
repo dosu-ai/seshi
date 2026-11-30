@@ -11,14 +11,14 @@ export const SKILL_MARKER =
 const OLD_SKILL_NAME = "seshi";
 
 /** The `session-capture` skill: turn Session Capture off or on for the session the agent is in,
- * or say whether it is captured. One text for every agent, since Cursor also reads Claude Code's
+ * say whether it is captured, or share it with the org (and unshare it). One text for every agent, since Cursor also reads Claude Code's
  * and the shared skill folders: the agent names itself with `--agent`. */
 export function captureSkill(command: readonly string[]): string {
   const seshi = commandLine(command);
   const name = CAPTURE_COMMAND;
   return `---
 name: ${name}
-description: Turn Session Capture off or on for this session, or show whether it is being captured. Use when the user runs /${name} or $${name}, or asks to stop, pause, resume or check session capture or seshi.
+description: Turn Session Capture off or on for this session, show whether it is being captured, or share it with the team (or unshare it). Use when the user runs /${name} or $${name}, or asks to stop, pause, resume or check session capture or seshi, or to share or unshare this session.
 ---
 ${SKILL_MARKER}
 
@@ -34,6 +34,10 @@ Codex, \`cursor\` in Cursor.
   its start.
 - Status, or no word after the command: run \`${seshi} capture status --session --agent <agent>\`
   and tell the user what it says.
+- Share (or "share this session"): run \`${seshi} share --session --agent <agent>\`. Every
+  member of the team may then read the session, and its subagents'.
+- Unshare: run \`${seshi} unshare --session --agent <agent>\`. Only its owner (and admins) may
+  read it again.
 
 \`--session\` with no id means this session. seshi knows it in Claude Code (\`SESHI_SESSION_ID\`,
 which its SessionStart hook sets) and in Codex (\`CODEX_THREAD_ID\`). Elsewhere it is the one
@@ -42,17 +46,22 @@ finished a turn yet seshi may not know it: say so. When seshi answers that more 
 here, show the user the sessions it lists and ask which, then run the command again with
 \`--session <id>\`.
 
-In Codex and Cursor, when the user's whole message is \`$${name} off\`, \`$${name} on\` or
-\`$${name} status\` (\`/${name} …\` in Cursor), seshi's own hook has already done it before
-you see the message, and shown the user the result: do not run off or on. Run
-\`${seshi} capture status --session --agent <agent>\`, which only reads, and confirm in one
-sentence.
+In Codex and Cursor, when the user's whole message is \`$${name}\` with \`off\`, \`on\`,
+\`status\`, \`share\` or \`unshare\` after it (\`/${name} …\` in Cursor), seshi's own hook has
+already done it before you see the message, and shown the user the result: do not run it again.
+After off, on or status, run \`${seshi} capture status --session --agent <agent>\`, which only
+reads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's
+answer (shared, or why not), so say in one sentence that seshi's hook took the request, without
+saying whether it worked.
 
-Otherwise, off and on write seshi's state folder (\`~/.local/state/seshi\`, outside the
-workspace), which a sandbox blocks. In a sandbox, run the command with escalated permissions,
-saying it changes Session Capture for this session, and let the user approve it. If that is
-refused, tell the user to type \`$${name} off\` or \`$${name} on\` as a message of its own in
-Codex (\`/${name} off\` in Cursor), or to run the command in a terminal.
+Share and unshare change the session in the session store, so they need the network. Until its
+first turn has finished, seshi has not uploaded the session and says so: tell the user to ask
+again after this turn. Off and on write seshi's state folder (\`~/.local/state/seshi\`, outside
+the workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,
+saying it changes Session Capture for this session (or who may read it), and let the user
+approve it. If that is refused, tell the user to type the command as a message of its own
+(\`$${name} off\`, \`$${name} share\`, … in Codex; \`/${name} off\`, \`/${name} share\`, … in
+Cursor), or to run it in a terminal.
 
 Report the command's output to the user in one or two sentences. Do not run any other seshi
 command unless the user asks for it.

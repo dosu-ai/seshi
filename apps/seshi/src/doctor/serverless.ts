@@ -1,8 +1,8 @@
+import { SHARED_PREFIX } from "@seshi/config";
 import { VERSION } from "@seshi/model";
 import { accessDeniedIn, keys, listOwners, probe, versionAtLeast } from "@seshi/store";
 import type { ServerlessBucket } from "../serverless/open";
 import { missingKeyMessage, refusalOf, runStorageTest } from "../serverless/open";
-import { SHARED_PREFIX } from "../serverless/shared";
 import type { CheckResult } from "./types";
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -97,7 +97,7 @@ async function storageCheck(bucket: ServerlessBucket): Promise<CheckResult> {
       status: "fail",
       summary: `${result.missing}; seshi can't use this store`,
       detail,
-      hint: "use a store with conditional writes: AWS S3, Cloudflare R2, MinIO, RustFS",
+      hint: "use a store with conditional writes: AWS S3, Cloudflare R2, Azure Blob Storage, Google Cloud Storage (gs://), MinIO, RustFS",
     };
   }
   if (!result.conditionalDelete) {
@@ -119,7 +119,7 @@ async function storageCheck(bucket: ServerlessBucket): Promise<CheckResult> {
 }
 
 /** Whether the key can read other owners' folders: read-all or read-own (F11.5). */
-async function readCheck(bucket: ServerlessBucket, scope: string): Promise<CheckResult> {
+async function readCheck(bucket: ServerlessBucket): Promise<CheckResult> {
   const store = bucket.instance.store;
   try {
     const page = await listOwners(store, { limit: 50 });
@@ -233,12 +233,16 @@ function reviewCheck(bucket: ServerlessBucket): CheckResult {
       };
 }
 
-function searchCheck(bucket: ServerlessBucket, scope: string, now: Date): CheckResult {
+async function searchCheck(
+  bucket: ServerlessBucket,
+  scope: string,
+  now: Date,
+): Promise<CheckResult> {
   const search = bucket.instance.search;
   if (!search) {
     return { id: "search", title: "Search", status: "ok", summary: "off on this machine" };
   }
-  const status = search.status();
+  const status = await search.status();
   return {
     id: "search",
     title: "Search",
@@ -246,7 +250,7 @@ function searchCheck(bucket: ServerlessBucket, scope: string, now: Date): CheckR
     summary: status.ready
       ? `scope ${scope}; ${status.sessions} sessions indexed, caught up ${ago(status.caught_up_at, now)}`
       : `scope ${scope}; not built yet (the next search or the daemon builds it)`,
-    detail: [`index ${status.path}`],
+    detail: [`index ${status.location}`],
   };
 }
 
@@ -271,10 +275,10 @@ export async function serverlessChecks(
   const checks: CheckResult[] = [markerCheck(bucket)];
   checks.push(await ownerCheck(bucket));
   checks.push(await storageCheck(bucket));
-  checks.push(await readCheck(bucket, scope));
+  checks.push(await readCheck(bucket));
   checks.push(sharedCheck(bucket, now));
   checks.push(reviewCheck(bucket));
-  checks.push(searchCheck(bucket, scope, now));
+  checks.push(await searchCheck(bucket, scope, now));
   const serverOnly = serverOnlyCheck(bucket);
   if (serverOnly) checks.push(serverOnly);
   for (const warning of bucket.warnings.filter((w) => w.startsWith("[local]"))) {

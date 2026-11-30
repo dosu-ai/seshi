@@ -5,6 +5,7 @@ import {
   type Principal,
   pickClaims,
   requireDelete,
+  requireReadOwner,
   requireScope,
   requireVisibilityChange,
   type Scope,
@@ -13,9 +14,17 @@ import {
   type TokenRequest,
   tokenInfo,
   USER_HEADER,
+  UsernameMissing,
 } from "@seshi/auth";
+import {
+  ConfigError,
+  parseDuration,
+  RUNTIME_SECTIONS,
+  SealingError,
+  sourceId,
+} from "@seshi/config";
 import { renderTrace } from "@seshi/formats";
-import type { Instance } from "@seshi/instance";
+import { type Instance, RuntimeChangeError, type WriteCondition } from "@seshi/instance";
 import {
   CAPTURE_RULES_SCHEMA,
   type CaptureRulesDocument,
@@ -53,7 +62,7 @@ import {
   getSession,
   getTrace,
   listSessions,
-  type StoreSessionDB,
+  type StoreSeshi,
   setVisibility,
   staleSessions,
   tombstone,
@@ -62,12 +71,23 @@ import { rulesDocument } from "@seshi/redact";
 import {
   FEED_DEFAULT_LIMIT,
   FEED_MAX_LIMIT,
+  IndexUnavailable,
+  readSessionEvents,
   SearchQueryError,
   SearchUnavailable,
+  SessionReadError,
+  SqlBusy,
+  SqlFailed,
+  SqlRequestError,
+  type SqlService,
+  SqlUnavailable,
+  sqlCallerFor,
+  TraceCache,
   viewerFor,
 } from "@seshi/search";
 import {
   isOwner,
+  isPreconditionFailed,
   keys,
   listOwners,
   listRecords,
@@ -81,11 +101,14 @@ import {
 } from "@seshi/store";
 import { inflateCapped, readCapped } from "./otlp/body";
 import { otlpTraces } from "./otlp/receiver";
-import { searchRequestOf } from "./search";
+import { eventsRequestOf, searchRequestOf, sessionListRequestOf } from "./search";
 
 export type { StorageView };
 
 const SEARCH_RETRY_AFTER_S = 5;
+/** `POST /v1/sql`'s body: a 16 KiB statement, escaped, and the other fields. */
+const SQL_BODY_BYTES = 128 * 1024;
+const SQL_FIELDS = new Set(["sql", "since", "until", "max_rows"]);
 
 type Handler = (ctx: Context) => Promise<Response> | Response;
 
@@ -107,6 +130,8 @@ class HttpError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Each thing wrong, one a line, when there are several (a refused config change). */
+    readonly problems?: string[],
   ) {
     super(message);
   }
@@ -119,8 +144,8 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
-function error(status: number, code: string, message: string): Response {
-  return json({ error: { code, message } }, status);
+function error(status: number, code: string, message: string, problems?: string[]): Response {
+  return json({ error: { code, message, ...(problems ? { problems } : {}) } }, status);
 }
 
 const RETRACT_HEADER = "x-seshi-retract";
@@ -291,12 +316,22 @@ export function createApp(instance: Instance) {
   }
 
   async function caller(request: Request, scope: Scope): Promise<Principal> {
-    const principal = await authenticate(request);
+    let principal: Principal;
+    try {
+      principal = await authenticate(request);
+    } catch (err) {
+      // The org key without a username, on a route no username would open: refused for what
+      // it is (403), not sent off to add a header that would not help.
+      if (err instanceof UsernameMissing && !err.scopes.has(scope)) {
+        throw new Forbidden(`this credential cannot do that: it needs the ${scope} scope`);
+      }
+      throw err;
+    }
     requireScope(principal, scope);
     return principal;
   }
 
-  function writerClient(principal: Principal): StoreSessionDB {
+  function writerClient(principal: Principal): StoreSeshi {
     return instance.sessions({
       owner: principal.owner,
       writer: writerFor(principal),
@@ -394,7 +429,7 @@ export function createApp(instance: Instance) {
   });
 
   async function stored(
-    db: StoreSessionDB,
+    db: StoreSeshi,
     upload: Upload,
     options: IngestOptions = {},
   ): Promise<Response> {
@@ -506,8 +541,10 @@ export function createApp(instance: Instance) {
   });
 
   route("GET", "/v1/sessions", async ({ request, url }) => {
-    const principal = await caller(request, "sessions:read");
+    // Its own sessions any credential lists (X5.10); another owner's need sessions:read.
+    const principal = await authenticate(request);
     const owner = ownerOf(url, principal);
+    requireReadOwner(principal, owner, aliases);
     const after = url.searchParams.get("after") ?? undefined;
     const limit = intParam(url, "limit", 100, 1000);
     const folders = aliases
@@ -567,13 +604,14 @@ export function createApp(instance: Instance) {
   }
 
   /** The session the request names, by `{format}/{session_id}` (with `?owner=`) or by
-   * `{owner}/{archive_id}`. */
+   * `{owner}/{archive_id}`. Any credential reads its own sessions, being their owner (X5.10);
+   * one without `sessions:read` finds no one else's (canRead), so those are `404`. */
   async function located(
     request: Request,
     params: Record<string, string>,
     url: URL,
   ): Promise<{ principal: Principal; folder: string; metadata: SessionMetadata }> {
-    const principal = await caller(request, "sessions:read");
+    const principal = await authenticate(request);
     if (params.archive_id !== undefined) {
       return { principal, ...(await readableByArchive(principal, params)) };
     }
@@ -639,17 +677,43 @@ export function createApp(instance: Instance) {
     return json({ reviews: records.map(view) });
   }
 
+  /** Decoded traces `read_session` reads, by session, hash and rule set. */
+  const traceCache = new TraceCache();
+
+  async function eventsOf({ request, params, url }: Context): Promise<Response> {
+    const { folder, metadata } = await located(request, params, url);
+    try {
+      return json(
+        await readSessionEvents({
+          store,
+          folder,
+          metadata,
+          request: eventsRequestOf(url),
+          cache: traceCache,
+        }),
+      );
+    } catch (err) {
+      if (err instanceof SessionReadError) throw new HttpError(err.status, err.code, err.message);
+      throw err;
+    }
+  }
+
   route("GET", "/v1/sessions/:format/:session_id", sessionOf);
+  route("GET", "/v1/sessions/:format/:session_id/events", eventsOf);
   route("GET", "/v1/sessions/:format/:session_id/trace", traceOf);
   route("GET", "/v1/sessions/:format/:session_id/export", exportOf);
   route("GET", "/v1/sessions/:format/:session_id/reviews", reviewsOf);
   route("GET", "/v1/owners/:owner/sessions/:archive_id", sessionOf);
+  route("GET", "/v1/owners/:owner/sessions/:archive_id/events", eventsOf);
   route("GET", "/v1/owners/:owner/sessions/:archive_id/trace", traceOf);
   route("GET", "/v1/owners/:owner/sessions/:archive_id/export", exportOf);
   route("GET", "/v1/owners/:owner/sessions/:archive_id/reviews", reviewsOf);
 
   route("PATCH", "/v1/sessions/:format/:session_id", async ({ request, params, url }) => {
-    const principal = await caller(request, "sessions:read");
+    // The owner's own credential may share or unshare: a sign-in reads, a device token only
+    // writes, and either may (X5.10). One without sessions:read finds only its own sessions
+    // (canRead), and requireVisibilityChange checks the scope.
+    const principal = await authenticate(request);
     const { format, sessionId } = sessionParams(params);
     const body = await readJson(request, 64 * 1024);
     const visibility = visibilityField(body.visibility);
@@ -754,8 +818,10 @@ export function createApp(instance: Instance) {
   });
 
   route("GET", "/v1/changes", async ({ request, url }) => {
-    const principal = await caller(request, "sessions:read");
+    // Its own feed any credential reads (X5.10); another owner's needs sessions:read.
+    const principal = await authenticate(request);
     const owner = ownerOf(url, principal);
+    requireReadOwner(principal, owner, aliases);
     // The metadata the page read (to name an old entry's format), so it is not read again here.
     const read: MetadataRead = new Map();
     const page: ChangesPage = await readChanges(
@@ -821,7 +887,7 @@ export function createApp(instance: Instance) {
       return json(await fn(instance.search));
     } catch (err) {
       if (err instanceof SearchQueryError) throw new HttpError(400, err.code, err.message);
-      if (err instanceof SearchUnavailable) {
+      if (err instanceof SearchUnavailable || err instanceof IndexUnavailable) {
         return json({ error: { code: err.code, message: err.message } }, 503, {
           "retry-after": String(SEARCH_RETRY_AFTER_S),
         });
@@ -831,10 +897,111 @@ export function createApp(instance: Instance) {
   }
 
   route("GET", "/v1/search", async ({ request, url }) => {
-    const principal = await caller(request, "search");
-    return fromSearch((search) =>
-      search.search(viewerFor(principal, aliases), searchRequestOf(url)),
+    // A credential without `search` (a device token) searches its own sessions only: the
+    // owner filter is its own owner, and naming another is refused (X5.10).
+    const principal = await authenticate(request);
+    return fromSearch((search) => {
+      const query = searchRequestOf(url);
+      if (!principal.scopes.has("search")) {
+        const owner = query.owner ?? principal.owner;
+        if (!isOwner(owner)) throw new SearchQueryError("owner is not an owner id");
+        requireReadOwner(principal, owner, aliases, "search");
+        query.owner = owner;
+      }
+      return search.search(viewerFor(principal, aliases), query);
+    });
+  });
+
+  /** Run `fn` against `sql`, mapping its refusals to the codes docs/search.md lists. */
+  async function fromSql(
+    fn: (sql: SqlService) => Promise<unknown>,
+    bad: "bad_field" | "bad_query" = "bad_field",
+  ): Promise<Response> {
+    if (!instance.search || !instance.sql) {
+      throw new HttpError(404, "search_disabled", "search is turned off on this server");
+    }
+    try {
+      return json(await fn(instance.sql));
+    } catch (err) {
+      if (err instanceof SqlRequestError) throw new HttpError(400, bad, err.message);
+      if (err instanceof SqlFailed) {
+        if (err.kind === "internal") {
+          console.error(`[seshi] POST /v1/sql: ${err.message}`);
+          throw new HttpError(500, "internal", "the sql worker failed; try again");
+        }
+        return json(
+          {
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.at !== undefined ? { at: err.at } : {}),
+            },
+          },
+          400,
+        );
+      }
+      if (err instanceof SqlBusy) {
+        return json({ error: { code: err.code, message: err.message } }, 429, {
+          "retry-after": "1",
+        });
+      }
+      if (err instanceof SqlUnavailable) throw new HttpError(501, err.code, err.message);
+      if (err instanceof SearchUnavailable || err instanceof IndexUnavailable) {
+        return json({ error: { code: "index_unavailable", message: err.message } }, 503, {
+          "retry-after": String(SEARCH_RETRY_AFTER_S),
+        });
+      }
+      throw err;
+    }
+  }
+
+  route("POST", "/v1/sql", async ({ request }) => {
+    const principal = await caller(request, "sql");
+    const body = await readJson(request, SQL_BODY_BYTES);
+    for (const key of Object.keys(body)) {
+      if (!SQL_FIELDS.has(key)) throw new HttpError(400, "bad_field", `unknown field ${key}`);
+    }
+    const sql = str(body, "sql", true) as string;
+    return fromSql((service) =>
+      service.query(sqlCallerFor(principal, aliases), {
+        sql,
+        since: str(body, "since") ?? null,
+        until: str(body, "until") ?? null,
+        ...(body.max_rows !== undefined ? { max_rows: body.max_rows as number } : {}),
+      }),
     );
+  });
+
+  route("GET", "/v1/sql/schema", async ({ request, url }) => {
+    const principal = await caller(request, "sql");
+    for (const name of url.searchParams.keys()) {
+      if (name !== "since" && name !== "until") {
+        throw new HttpError(400, "bad_query", `unknown parameter ${name}`);
+      }
+    }
+    return fromSql(
+      (service) =>
+        service.schema(sqlCallerFor(principal, aliases), {
+          since: url.searchParams.get("since"),
+          until: url.searchParams.get("until"),
+        }),
+      "bad_query",
+    );
+  });
+
+  route("GET", "/v1/search/sessions", async ({ request, url }) => {
+    // As search: a credential without `search` (a device token) lists its own sessions only.
+    const principal = await authenticate(request);
+    return fromSearch((search) => {
+      const query = sessionListRequestOf(url, now());
+      if (!principal.scopes.has("search")) {
+        const owner = query.owner ?? principal.owner;
+        if (!isOwner(owner)) throw new SearchQueryError("owner is not an owner id");
+        requireReadOwner(principal, owner, aliases, "search");
+        query.owner = owner;
+      }
+      return search.listSessions(viewerFor(principal, aliases), query);
+    });
   });
 
   function tokenKind(value: unknown): TokenKind {
@@ -1005,8 +1172,41 @@ export function createApp(instance: Instance) {
   route("GET", "/v1/admin/sources/:id", async ({ request, params, url }) => {
     await caller(request, "sources:admin");
     const id = decodeURIComponent(params.id as string);
-    if (!(await knownSource(id, false))) throw unknownSource(id);
-    return json(await instance.sources.status(id, { days: daysParam(url) }));
+    const stored = instance.runtime?.storedSource(id);
+    if (!stored && !(await knownSource(id, false))) throw unknownSource(id);
+    // A stored source this instance does not run (left out, or not applied yet) has no
+    // status here beyond what the bucket says.
+    const status =
+      stored && instance.source(id) === undefined
+        ? {
+            id,
+            type: String(stored.source.type ?? ""),
+            enabled: stored.source.enabled !== false,
+            polled: false,
+            note: instance.runtime?.leftOut(id)
+              ? `left out here: ${instance.runtime.leftOut(id)}`
+              : "stored in the bucket; not applied on this instance yet",
+            checkpoint: null,
+            dropped: 0,
+            failed: 0,
+            health: {},
+          }
+        : await instance.sources.status(id, { days: daysParam(url) });
+    if (!stored) {
+      return json({ ...status, managed: id === UPLOAD_SOURCE ? "builtin" : "file" });
+    }
+    return json(
+      {
+        ...status,
+        managed: "store",
+        config: stored.source,
+        updated_at: stored.updated_at,
+        etag: stored.etag,
+        running: instance.source(id) !== undefined,
+      },
+      200,
+      { etag: `"${stored.etag}"` },
+    );
   });
 
   route("GET", "/v1/admin/sources/:id/:kind", async ({ request, params, url }) => {
@@ -1036,7 +1236,243 @@ export function createApp(instance: Instance) {
     return json({ source: id, kind, ...page });
   });
 
-  return { fetch: dispatch(routes), auth, pipeline };
+  // The runtime config (server.runtime_config = store, docs/config.md): the data policy in
+  // the bucket's config/seshi.toml and the files it names, and sources stored one object each.
+  // Each change is checked as a reload would check it, written with the caller's condition,
+  // and applied here at once; the other instances apply it within server.config_poll.
+
+  function runtimeOf() {
+    if (!instance.runtime) {
+      throw new HttpError(
+        409,
+        "runtime_config_off",
+        "this server's config is file-only (server.runtime_config = file): change its config files and reload",
+      );
+    }
+    return instance.runtime;
+  }
+
+  function conditionOf(request: Request): WriteCondition {
+    const match = request.headers.get("if-match");
+    const none = request.headers.get("if-none-match");
+    if (match && none) {
+      throw new HttpError(400, "bad_header", "send If-Match or If-None-Match, not both");
+    }
+    if (none !== null && none.trim() !== "*") {
+      throw new HttpError(400, "bad_header", "If-None-Match takes * (create only)");
+    }
+    return {
+      ...(match ? { ifMatch: match.trim().replace(/^W\//, "").replace(/^"|"$/g, "") } : {}),
+      ...(none !== null ? { ifNoneMatch: "*" as const } : {}),
+    };
+  }
+
+  const CHANGE_STATUS: Record<RuntimeChangeError["code"], number> = {
+    invalid: 422,
+    locked: 409,
+    file_owned: 409,
+    unknown_source: 404,
+    no_such_file: 404,
+    in_use: 409,
+  };
+
+  /** `text` with the server's local copies of `config/` named as the bucket's `config/`. */
+  function tidy(text: string): string {
+    return instance.runtime?.tidy(text) ?? text;
+  }
+
+  async function change<T>(write: () => Promise<T>): Promise<T> {
+    let result: T;
+    try {
+      result = await write();
+    } catch (err) {
+      if (err instanceof RuntimeChangeError) {
+        const problems = err.problems.map(tidy);
+        throw new HttpError(CHANGE_STATUS[err.code], err.code, problems.join("; "), problems);
+      }
+      if (isPreconditionFailed(err)) {
+        throw new HttpError(
+          412,
+          "precondition_failed",
+          "it changed since it was read (or already exists): read it again and redo the change",
+        );
+      }
+      if (err instanceof SealingError) throw new HttpError(422, "sealing", tidy(err.message));
+      if (err instanceof ConfigError) {
+        const issues = err.issues.map(tidy);
+        throw new HttpError(
+          422,
+          "invalid",
+          `the config does not load as it stands: ${issues.join("; ")}`,
+          issues,
+        );
+      }
+      throw err;
+    }
+    // Written: applied here now if the bucket answers, else by the next poll. A failure to
+    // read it back does not make the write a failure.
+    await instance.refreshConfig().catch((err) => {
+      instance.log.warn(
+        `runtime config: written, but not read back yet: ${err instanceof Error ? err.message : err}`,
+      );
+    });
+    return result;
+  }
+
+  const check = (config: Parameters<Instance["check"]>[0]) => instance.check(config);
+
+  function quoted(etag: string): Record<string, string> {
+    return etag ? { etag: `"${etag}"` } : {};
+  }
+
+  function runtimeSettings(): Record<string, unknown> {
+    const config = instance.config as unknown as Record<string, unknown>;
+    return JSON.parse(
+      tidy(JSON.stringify(Object.fromEntries(RUNTIME_SECTIONS.map((key) => [key, config[key]])))),
+    ) as Record<string, unknown>;
+  }
+
+  route("GET", "/v1/admin/config", async ({ request, url }) => {
+    await caller(request, "sources:admin");
+    if (!instance.runtime) {
+      return json({ runtime_config: "file", effective: runtimeSettings() });
+    }
+    const runtime = instance.runtime;
+    await instance.refreshConfig();
+    const waitParam = url.searchParams.get("wait");
+    let waitMs = 0;
+    if (waitParam !== null) {
+      const parsed = parseDuration(waitParam);
+      if (parsed === undefined) {
+        throw new HttpError(400, "bad_query", "wait is a duration such as 10s");
+      }
+      waitMs = Math.min(parsed, 60_000);
+    }
+    const freshMs = 3 * runtime.pollMs + 5_000;
+    const deadline = now().getTime() + waitMs;
+    let instances = await runtime.instances(freshMs);
+    while (instances.some((i) => !i.current) && now().getTime() < deadline) {
+      await Bun.sleep(500);
+      instances = await runtime.instances(freshMs);
+    }
+    const doc = runtime.doc();
+    return json(
+      {
+        runtime_config: "store",
+        version: runtime.version,
+        here: JSON.parse(tidy(JSON.stringify(instance.configStatus().runtime ?? null))),
+        converged: instances.every((i) => i.current),
+        instances,
+        doc,
+        locked: runtime.locked(),
+        effective: runtimeSettings(),
+      },
+      200,
+      quoted(doc.etag ?? ""),
+    );
+  });
+
+  route("PATCH", "/v1/admin/config", async ({ request }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const condition = conditionOf(request);
+    const body = await readJson(request, 1024 * 1024);
+    const set = body.set;
+    const unset = body.unset;
+    if (set !== undefined && (typeof set !== "object" || set === null || Array.isArray(set))) {
+      throw new HttpError(400, "bad_field", "set maps dotted paths to values");
+    }
+    if (
+      unset !== undefined &&
+      (!Array.isArray(unset) || !unset.every((u) => typeof u === "string"))
+    ) {
+      throw new HttpError(400, "bad_field", "unset lists dotted paths");
+    }
+    const { etag } = await change(() =>
+      runtime.patchDoc(
+        {
+          ...(set ? { set: set as Record<string, unknown> } : {}),
+          ...(unset ? { unset: unset as string[] } : {}),
+        },
+        condition,
+        check,
+      ),
+    );
+    return json({ etag, version: runtime.version }, 200, quoted(etag));
+  });
+
+  route("PUT", "/v1/admin/config/files/*name", async ({ request, params }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const name = decodeURIComponent(params.name as string);
+    const condition = conditionOf(request);
+    const body = await readBody(request, 1024 * 1024);
+    const { etag } = await change(() => runtime.putFile(name, body, condition, check));
+    return json({ name, etag, version: runtime.version }, 200, quoted(etag));
+  });
+
+  route("DELETE", "/v1/admin/config/files/*name", async ({ request, params }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const name = decodeURIComponent(params.name as string);
+    const condition = conditionOf(request);
+    await change(() => runtime.deleteFile(name, condition, check));
+    return json({ name, deleted: true, version: runtime.version });
+  });
+
+  function storedSourceId(raw: string): string {
+    const id = decodeURIComponent(raw);
+    if (id === UPLOAD_SOURCE || !sourceId.safeParse(id).success) {
+      throw new HttpError(
+        400,
+        "bad_id",
+        "a source id is lower-case letters and digits, words joined by single -, up to 63 characters, and not 'upload'",
+      );
+    }
+    return id;
+  }
+
+  route("PUT", "/v1/admin/sources/:id", async ({ request, params }) => {
+    const principal = await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const id = storedSourceId(params.id as string);
+    const condition = conditionOf(request);
+    const body = await readJson(request, 1024 * 1024);
+    const { etag, created } = await change(() =>
+      runtime.putSource(id, body, condition, check, principal.owner),
+    );
+    const stored = runtime.storedSource(id);
+    return json(
+      { id, etag, source: stored?.source, version: runtime.version },
+      created ? 201 : 200,
+      quoted(etag),
+    );
+  });
+
+  route("DELETE", "/v1/admin/sources/:id", async ({ request, params }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const id = storedSourceId(params.id as string);
+    const condition = conditionOf(request);
+    await change(() => runtime.deleteSource(id, condition));
+    return json({ id, deleted: true, version: runtime.version });
+  });
+
+  route("POST", "/v1/admin/secrets/reseal", async ({ request }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const result = await change(() => runtime.reseal());
+    return json({ key_id: runtime.keyring.current ?? null, ...result });
+  });
+
+  const handle = dispatch(routes);
+  async function fetch(request: Request): Promise<Response> {
+    // Health answers at once, whatever the bucket is doing.
+    if (new URL(request.url).pathname !== "/healthz") await instance.freshen();
+    return handle(request);
+  }
+
+  return { fetch, auth, pipeline };
 }
 
 function dispatch(routes: readonly Route[]): (request: Request) => Promise<Response> {
@@ -1055,7 +1491,7 @@ function dispatch(routes: readonly Route[]): (request: Request) => Promise<Respo
       try {
         return await r.handler({ request, url, params });
       } catch (err) {
-        if (err instanceof HttpError) return error(err.status, err.code, err.message);
+        if (err instanceof HttpError) return error(err.status, err.code, err.message, err.problems);
         if (err instanceof Unauthorized) return error(401, err.code, err.message);
         if (err instanceof Forbidden) return error(403, err.code, err.message);
         if (err instanceof StoreError) {

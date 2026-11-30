@@ -12,6 +12,7 @@ bun run typecheck
 bun run check
 bun run seshi -- <command>     # the binary, from source
 bun run build                  # the compiled binary, dist/seshi
+bun run build --server         # the server build, with LanceDB (what the image ships)
 ```
 
 The Python client (`packages/py/client`) needs [uv](https://docs.astral.sh/uv/); its tests
@@ -71,7 +72,7 @@ fails when one is stale, so run the generator in the same change as its source:
 Tests sit beside the code (`*.test.ts`). They never call external services: use recorded
 fixtures or local fakes. The S3 store test is the exception CI runs against a live
 S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run it locally, point
-`SESSIONDB_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
+`SESHI_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
 service. Without them it skips.
 
 ## Scenarios
@@ -99,6 +100,13 @@ hook or `capture off` during a pass) need real processes: `bun run scenarios:pro
 runs [tests/scenarios-proc](tests/scenarios/README.md#process-mode) with a real `seshi serve`,
 uploaders and hooks behind a TCP fault proxy, in about a minute. It is not part of `bun run
 test`; CI runs it nightly.
+
+`sql`'s statement check and views have a fuzzer too: `bun run test:sql-fuzz` mutates the hostile
+corpus and generates scope probes on SQLite and on DuckDB over a Lance index, and fails on any
+answer that shows something the caller may not see (docs/seshi/session-tools.md, "The fuzzer").
+It is not part of `bun run test`; CI runs it nightly with a fresh seed, which it prints. A finding
+is fixed in the check or the views, or written down as a corpus case with a `why` and listed in
+`FUZZ_KNOWN`.
 
 ## Verifying a change end to end
 

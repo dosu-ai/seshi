@@ -20,7 +20,7 @@ capture uploader, seshi upload, any client ──POST /v1/sessions──▶ sesh
 OTLP exporters ──POST /otlp/v1/traces──▶       normalize · redact · filter · review · write
 worker: Datadog, S3 sources ──poll──▶                              │
                                                                    ▼
-                                                  the bucket (s3:// r2:// file://)
+                                                  the bucket (s3:// r2:// az:// gs:// file://)
                                                                    ▲
                                       readers: the API with a service token, or changes/
 ```
@@ -73,13 +73,13 @@ The settings most servers need ([config.md](config.md) has all of them):
 | `auth.tokens.<name>` | `SESHI_AUTH__TOKENS__<NAME>` | Static tokens, for one person and development: each is everything for its owner (`SESHI_AUTH__TOKENS__ALICE=…`, 16+ characters, `openssl rand -hex 24`). For a team, use `seshi admin init` and the org key or an IdP instead |
 | `auth.oidc.*`, `auth.session_keys.*` | `SESHI_AUTH__OIDC__ISSUER`, `…__CLIENT_ID`, `SESHI_AUTH__SESSION_KEYS__K1` | Sign-in through your IdP (X5.2) and the key session tokens are signed with (32+ characters) |
 | `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | Default `true`: members holding the org key write as the username they state (X5.12) |
-| `store.url` | `SESHI_STORE__URL` | Required: `r2://bucket/prefix`, `s3://bucket/prefix`, or `file:///path` |
-| `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, … | The bucket's keys and where it is. Unset, the standard `AWS_*` / `S3_*` (and `R2_*` for `r2://`) variables apply |
+| `store.url` | `SESHI_STORE__URL` | Required: `r2://bucket/prefix`, `s3://bucket/prefix`, `az://container/prefix` (Azure Blob Storage), `gs://bucket/prefix` (Google Cloud Storage), or `file:///path` |
+| `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | The bucket's keys and where it is. Unset, the standard `AWS_*` / `S3_*` (and `R2_*` for `r2://`) variables apply, then for `s3://` an ECS task's or EC2 instance's role; for `az://`, `AZURE_STORAGE_*`, then workload identity ([config.md](config.md#azure-blob-storage-az)); for `gs://`, Application Default Credentials ([config.md](config.md#google-cloud-storage-gs)) |
 | `redaction.packs` | `SESHI_REDACTION__PACKS` | Your own redaction rule packs (TOML, or today's JSON rule files), on top of the built-in pack ([redaction.md](redaction.md)). The server refuses to start on a pack it cannot use or a rule that fails its own test strings |
 | `store.deployment_id`, `store.org` | `SESHI_STORE__DEPLOYMENT_ID`, `SESHI_STORE__ORG` | Recorded in the bucket's layout marker (`seshi.json`); the server refuses to start against a bucket marked for another deployment or org (X1.4). See [the layout](../spec/layout.md) |
 | `server.listen` | `SESHI_SERVER__LISTEN` | Default `:7200`; flag `--listen` |
 
-sessiondb's `SESSIONDB_*` names and `PORT` are not read.
+`PORT` is not read.
 
 ## Roles and background work
 
@@ -100,11 +100,12 @@ The worker's jobs:
 | `assembler` | `worker.assembly_interval` (30s) | Publishes sessions whose spans (OTLP, F4; Datadog, F5) have been quiet for their source's `quiet_period`, from the pending markers (X7.4); its backlog is the sessions waiting |
 | `sweep` | 1d, and when the worker starts | Deletes trace objects no session's metadata names that are over an hour old: what a redaction backfill, replace or publish that stopped partway left behind (F2.5, [redaction.md](redaction.md#trying-and-applying-rules)) |
 
-One job runs on every instance with the `api` role instead, worker or not:
+One job runs on every instance with the `api` role instead, worker or not (with
+`search.backend = "lance"`, on the worker instead):
 
 | Job | Every | What it does |
 |---|---|---|
-| `search-index` | `search.interval` (15s) | Reads every owner's change feed into this instance's own search index ([search.md](search.md#how-the-index-works)), which also keeps the copy of the feeds `GET /v1/changes/all` serves |
+| `search-index` | `search.interval` (15s) | Reads every owner's change feed into the search index ([search.md](search.md#how-the-index-works)), which also keeps the copy of the feeds `GET /v1/changes/all` serves. With SQLite, each API instance's own; with `search.backend = "lance"`, the one shared index, and only on the worker ([search.md](search.md#a-shared-index-lancedb)) |
 
 A failed run is retried after 5 seconds, doubling per failure in a row up to the job's
 interval. A poll whose envelope failed transiently (the bucket) never saves its checkpoint
@@ -114,13 +115,16 @@ cron: `seshi sync run <id>` polls a source, `seshi sync assemble` runs the span 
 `seshi sync prune` runs retention, `seshi redact sweep` runs the sweep. A deployment with no
 worker needs all four: polling alone stores OTLP and Datadog spans but never publishes their
 sessions, without `prune` drop and failure records are never removed, and without `sweep` the
-trace objects a stopped write left stay in the bucket (no reader is served them).
+trace objects a stopped write left stay in the bucket (no reader is served them). With
+`search.backend = "lance"` it needs a fifth, `seshi sync search`, which indexes the shared
+search index (a long first build spans several runs).
 
 Where the config and bucket keys are:
 
 - `seshi workers status [--json]`: the worker (`running`, `stopped`, `never`, or `several`),
   each job's last run (and what it did, such as the sweep's `deleted`), last error and backlog,
-  and each source's drop and failure counts.
+  and each source's drop and failure counts; with `--server`, also the sql workers of the api
+  process that answered (started, busy, queued and restarted; none before its first statement).
   Exit 8 when something needs a look. `GET /v1/admin/jobs` answers the same for admins.
 - `seshi sync run <id>`, `sync assemble`, `sync prune`, `sync status [<id>]`,
   `sync failed <id>`, `sync dropped <id>`: poll once; publish the span sessions that went
@@ -196,21 +200,48 @@ keeps the labels it was first stored with.
 
 Every release is published as a container image, `ghcr.io/dosu-ai/seshi:<version>`, built
 from `apps/seshi/Dockerfile` in this repository (`docker build -f apps/seshi/Dockerfile .` from the
-root). The image is the compiled `seshi` binary (X2.2, `bun run build`) on a slim Debian base:
-a release's image holds the very Linux binaries attached to its GitHub release
-(`--build-arg BINARY=prebuilt`, [releasing.md](releasing.md)), while a build from a checkout
-compiles its own. Outside a container, install the same binary ([install.md](install.md)) and
+root). The image is the compiled `seshi` binary (X2.2) on a slim Debian base, in its server
+build (`bun run build --server`, `apps/seshi/src/main-server.ts`), which also carries the
+LanceDB search backend (F10.6): a release's image holds the very Linux server binaries attached
+to its GitHub release (`seshi-server-linux-*`, `--build-arg BINARY=prebuilt`,
+[releasing.md](releasing.md)), while a build from a checkout compiles its own. The `-sql` image,
+`ghcr.io/dosu-ai/seshi:<version>-sql`, is the same server with DuckDB too, for `sql` on a
+LanceDB index ([search.md](search.md#sql-on-a-lancedb-index)); it is about 400 MB larger, so
+the default image leaves it out (`--build-arg VARIANT=sql` builds it). Outside a container, install the same binary ([install.md](install.md)) and
 run `seshi serve`. The image's entry point is `seshi` and its command `serve`. It listens on `server.listen` (default
 `:7200`), reports `/healthz` for liveness (the image's health check is `seshi healthcheck`),
 and needs only the settings above, from env or a mounted `/etc/seshi/seshi.toml`: there is no
 database, no volume (unless the store is `file://`), and no state outside the bucket. API
 instances scale to many alike; the worker role wants one instance that stays up (a minimum of
 one, not scaled to zero), or run its jobs from cron with `seshi sync run <id>` for each
-polled source, `seshi sync assemble` for OTLP and Datadog sessions and `seshi sync prune` for
-retention. Keep
+polled source, `seshi sync assemble` for OTLP and Datadog sessions, `seshi sync prune` for
+retention and, with a shared search index, `seshi sync search`. Keep
 the request timeout at 120 seconds or more; a large transcript can take that long to normalize
 and verify. Platforms that cap request bodies (Cloud Run's HTTP/1 limit is 32 MiB) are fine as
 long as clients send `Content-Encoding: gzip`, which every route accepts.
+
+On Kubernetes, use the Helm chart `oci://ghcr.io/dosu-ai/charts/seshi`; its
+[README](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi) says how to install it.
+
+Each cloud's own object storage holds the bucket:
+
+| Cloud | `store.url` | Keys |
+|---|---|---|
+| AWS | `s3://bucket/prefix` with `store.region` | The ECS task role (Fargate or EC2), EKS Pod Identity, or the EC2 instance profile: seshi asks for the role's keys itself and renews them ([config.md](config.md#amazon-s3-s3)). Or `store.credentials`, or the `AWS_*` variables |
+| Google Cloud | `gs://bucket/prefix` | GKE Workload Identity: the pod's Kubernetes service account bound to a Google service account with **Storage Object User** on the bucket (seshi asks the metadata server for its token), or `store.credentials.service_account_key`, or `GOOGLE_APPLICATION_CREDENTIALS` |
+| Azure | `az://container/prefix` with `store.account_name` | Workload identity on AKS (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, set by AKS for a service account that names a managed identity with **Storage Blob Data Contributor** on the container), or `store.credentials.account_key` / `sas_token` |
+
+On Azure and Google Cloud no S3 gateway is needed: seshi speaks the Blob service's and Cloud
+Storage's own APIs ([config.md](config.md#azure-blob-storage-az),
+[config.md](config.md#google-cloud-storage-gs)). Not GCS's S3-compatible XML API: it takes
+`If-Match` and `If-None-Match` only on reads, so it cannot hold a seshi bucket. To try it locally, run Azurite
+(`docker run -p 10000:10000 mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0`),
+create a container, and set `store.endpoint = "http://127.0.0.1:10000/devstoreaccount1"`,
+`store.account_name = "devstoreaccount1"` and Azurite's documented account key as
+`AZURE_STORAGE_KEY`. For Google Cloud, run fake-gcs-server
+(`docker run -p 4443:4443 fsouza/fake-gcs-server -scheme http -port 4443`), create a bucket,
+and set `STORAGE_EMULATOR_HOST=http://127.0.0.1:4443`; it ignores generation preconditions on
+deletes, so the storage test reports conditional deletes as not supported there.
 
 ## Setting up who may call it
 
@@ -226,9 +257,9 @@ key with `--key`, or through the IdP ([cli.md](cli.md#signing-in-f82)).
 | Org key (no IdP) | Every member's CLI and uploader, with `X-Seshi-User: <username>` | Write as that username (lowercased; owner basis `claimed`); read and search org-wide. No deletes; never writes to, replaces or changes the visibility of a session whose owner was verified; replaces a session it wrote only with that session's retraction secret |
 | IdP ID token | The CLI, briefly | Nothing but `POST /v1/auth/exchange` |
 | Session token | The CLI, after sign-in | Read, search; delete the person's own sessions within 10 minutes of being issued. One hour; signed, not stored. An admin's (IdP group `admin_group` or an email in `admins`) can do everything |
-| Device token | The uploader on a laptop | Write the person's own sessions. 90 days; signing in again from the machine renews it |
+| Device token | The uploader on a laptop | Write the person's own sessions; read, list, export and search them (private ones too), and share or unshare them (`seshi share`), all by being their owner: it has no `sessions:read` or `search`, so it reads no one else's session, even an `org` one. 90 days; signing in again from the machine renews it |
 | Admin token | Admins | Everything, including deletes and token management |
-| Service token | A reader, or an OTLP destination | Read and search org-wide, or write as `svc:<source-id>` |
+| Service token | A reader, or an OTLP destination | Read and search org-wide, and `sql` when created with `--scope sql`, or write as `svc:<source-id>` (and read only what it wrote there); never changes a session's visibility (its source's `visibility` decides it) |
 | Static token | Config | Everything for one owner |
 
 Every seshi token is `seshi_<id>_<secret>`, stored as a hash at `tokens/<id>.json`, revocable,
@@ -241,11 +272,28 @@ rotating the org key, which every member then sets again.
 
 A session is `org` (the default) or `owner` (X5.10). Its visibility is the upload's
 `visibility`, else the token's default, else the source's, else `default_visibility`, and the
-owner or an admin can change it later (`PATCH /v1/sessions/:format/:session_id`), which writes a
-`visibility_changed` change entry. Members read their own sessions and every `org` session;
-admins and service readers read everything. Reads name another owner with `?owner=`; a
-session the caller may not read answers 404, as if it were not there. Another owner's change
-feed (`GET /v1/changes?owner=`) shows only the entries of sessions the caller may read. Every
+owner or an admin can change it later (`PATCH /v1/sessions/:format/:session_id`; `seshi share`
+and `seshi unshare` from the CLI), which writes a `visibility_changed` change entry. The owner
+may with any credential of theirs that writes sessions or reads them, so the device token a
+laptop uploads with shares that person's sessions; a service token that only writes may not
+change any.
+
+Being the owner is enough to read a session: every credential reads, lists, exports and
+searches its own owner's sessions, private ones too, whatever its scopes. So the device token a
+laptop uploads with (which has only `sessions:write`) reads that person's sessions, and a
+service token that only writes reads what it wrote as `svc:<source-id>`. Another owner's
+sessions need a scope that reads: `sessions:read` for the session routes, listings and change
+feeds, `search` for search. `sql` (one read-only statement over the search index,
+[search.md](search.md#sql)) needs the `sql` scope, which only admins and service tokens created
+with it have. Members read their own sessions and every `org` session; admins and service
+readers read everything. Reads name another owner with `?owner=`; a session the caller
+may not read answers `404`, as if it were not there, so a credential without `sessions:read`
+gets `404` for every session not its own owner's, `org` ones included. A listing, change feed
+or search that names another owner (`GET /v1/sessions?owner=`, `GET /v1/changes?owner=`,
+`GET /v1/search?owner=`) from a credential without the scope is refused with `403`: it asks
+for a whole owner, so there is nothing to hide by pretending it is empty. Search without
+`search` is limited to the credential's own owner. Another owner's change feed shows only the
+entries of sessions the caller may read. Every
 owner's feed at once (`GET /v1/changes/all`) is only for callers that read everything, service
 tokens and admins: anyone else gets `403`, never a filtered feed.
 
@@ -325,7 +373,8 @@ Request bodies may be `Content-Encoding: gzip` (any other encoding is a `415`). 
 `/v1/auth/config` and `/v1/auth/exchange` wants `Authorization: Bearer <token>` (and
 `X-Seshi-User` with the org key): `401 unauthorized` without a credential the server accepts,
 `403 forbidden` for a call the credential's scopes or the session's owner and visibility do not
-allow.
+allow. The org key without `X-Seshi-User` gets `403` on a route it cannot use with any username
+(the admin routes), since adding the header would not help.
 
 | | |
 |---|---|
@@ -335,14 +384,14 @@ allow.
 | `GET /v1/me` | `{owner, storage, kind, role, scopes, owner_basis, credential_id, visibility?, expires_at?}`: who the credential is, and which bucket this server writes, so a client can point a reader at it. Never a secret |
 | `GET /v1/owners?limit&after` | The owners the bucket holds sessions for (`sessions:read`) |
 | `POST /v1/sessions` | Store a session (`sessions:write`); see below |
-| `GET /v1/sessions?owner&limit&after` | List an owner's sessions (the caller's own by default), as far as visibility allows; never a stub (F3.4) |
-| `GET /v1/sessions/:format/:session_id?owner` | The session's `metadata.json`; `404` for a stub |
-| `PATCH /v1/sessions/:format/:session_id?owner` | `{visibility}`: change who may read it. The owner or an admin |
+| `GET /v1/sessions?owner&limit&after` | List an owner's sessions (the caller's own by default), as far as visibility allows; never a stub (F3.4). Any credential lists its own owner's; another owner's need `sessions:read` (`403` without it) |
+| `GET /v1/sessions/:format/:session_id?owner` | The session's `metadata.json`; `404` for a stub. Any credential reads its own owner's sessions; another owner's need `sessions:read` (`404` without it). So do its trace, export and reviews |
+| `PATCH /v1/sessions/:format/:session_id?owner` | `{visibility}`: change who may read it. The owner (with `sessions:write` or `sessions:read`, so a device token too) or an admin |
 | `GET /v1/sessions/:format/:session_id/trace?hash&render` | The head trace (or another of the session's `traces`, by hash; `404` for a hash it does not name) as the stored canonical trace (`render=seshi`, the default) or rendered as `letta`, `otlp` or `atif` (until 0.17 also read as `?format=`, its name before 0.16); `400 bad_query` for another render, `404` for a session not stored (a filtered one included), `410` once redacted |
 | `GET /v1/sessions/:format/:session_id/export?hash&render` | The same trace as a download: `Content-Disposition: attachment; filename="<format>-<session>-<hash>.<render>.json"` |
 | `DELETE /v1/sessions/:format/:session_id?owner` | Tombstone: drop the trace objects, append a tombstone change. Irreversible; a later upload of the same session is refused. Needs `sessions:delete`: the owner with a fresh session token or a static token, or an admin. With `X-Seshi-Retract` it is a [retraction](#retraction-f97) by the machine that uploaded the session |
 | `GET /v1/owners/:owner/sessions/:archive_id`, `…/trace?hash&render`, `…/export?hash&render`, `…/reviews` | The same session, trace, download and reviews, by the owner and archive id a change entry, a search result or a listing names: that owner's folder exactly (no `[auth.owner_aliases]` folded in), no default owner. For readers that hold sessions the API gave them; `400 bad_query` for an owner or archive id that is not one, `404` as above |
-| `GET /v1/changes?owner&after&since&limit` | An owner's change feed; another owner's shows the entries of sessions the caller may read |
+| `GET /v1/changes?owner&after&since&limit` | An owner's change feed; another owner's shows the entries of sessions the caller may read, and needs `sessions:read` (`403` without it) |
 | `GET /v1/changes/all?after&since&limit` | Every owner's change feed as one: `{entries: [{owner, key, entry}], cursor?, truncated, through}`, by stamp, then owner, then key ([above](#every-owners-change-feed)). Service tokens and admins only, `403` for anyone else; `400 bad_query`, `404 search_disabled`, `503 index_building` |
 | `POST /v1/tokens` | `{kind: org\|admin\|device\|service, owner?, service?, scopes?, visibility?, expires_at?, label?}`: a new token, shown once (`tokens:admin`) |
 | `GET /v1/tokens?owner&kind&all` | Token records without their hashes (`tokens:admin`) |
@@ -351,9 +400,11 @@ allow.
 | `GET /v1/admin/jobs` | The worker, its jobs and every source, as `seshi workers status --json` prints them (`sources:admin`, X7.5) |
 | `GET /v1/redaction/rules` | The operator's rule packs and the rule-set hash, for redacting before upload (F2.4). Any signed-in caller; `ETag` is the hash, `If-None-Match` gets `304` |
 | `GET /v1/capture/rules` | The org's exclude list (`[capture] exclude`, every file's entries, as written, blanks and `#` comments left out) and its tool-call redaction list (`[capture] redact_tool_calls`, the same way): `{schema: "seshi/capture-rules/1", exclude: [...], redact_tool_calls: [...]}`, which laptops apply before upload ([config.md](config.md#the-orgs-exclude-list-capture-exclude), [capture.md](capture.md#the-orgs-exclude-list-on-a-laptop)). Any signed-in caller; `ETag` is a hash of the answer, `If-None-Match` gets `304`; a reload changes it at once. A server older than the route answers `404`, which a laptop reads as no list |
-| `GET /v1/sessions/:format/:session_id/reviews?owner` | What model review decided for each stored write (`sessions:read`, F3.8): the whole audit record for admins, only `n`, `at`, `content_hash` and `decision` for anyone else who may read the session |
+| `GET /v1/sessions/:format/:session_id/reviews?owner` | What model review decided for each stored write (F3.8; another owner's session needs `sessions:read`): the whole audit record for admins, only `n`, `at`, `content_hash` and `decision` for anyone else who may read the session |
 | `POST /otlp/v1/traces` | OTLP/HTTP trace ingest (F4): `ExportTraceServiceRequest` as protobuf or JSON from an OTLP destination's service token. Outside `/v1`, and its errors are OTLP's (`google.rpc.Status`). See [otlp.md](otlp.md) |
-| `GET /v1/search?q&owner&agent&repo&branch&source&since&until&sort&limit&matches&cursor` | Keyword search over what the caller may read (`search`, F10; [search.md](search.md)): `{query, total, results: [{owner, format, session_id, …, score, hits, matches: [{content_hash, event_index, role, snippet, highlights}]}], cursor?, index}`. `400 bad_query`, `404 search_disabled`, `503 index_building` |
+| `GET /v1/search?q&owner&agent&repo&branch&source&since&until&sort&limit&matches&cursor` | Keyword search over what the caller may read (F10; [search.md](search.md)); without the `search` scope, over its own owner's sessions only (`403` for `owner=` anyone else): `{query, total, results: [{owner, format, session_id, …, score, hits, matches: [{content_hash, event_index, role, snippet, highlights}]}], cursor?, index}`. `400 bad_query`, `404 search_disabled`, `503 index_building` |
+| `POST /v1/sql` | `{sql, since?, until?, max_rows?}`: one read-only `SELECT` over the views `sessions`, `events` and `llm_calls` of the search index, in its engine's dialect ([search.md](search.md#sql)); needs the `sql` scope: `{now, scope, index, columns, rows, truncated, elapsed_ms}`. `400 sql_refused` (with `at`), `sql_error`, `sql_timeout`, `sql_memory`, `sql_runtime`; `404 search_disabled`, `429 sql_busy`, `501 sql_unavailable`, `503 index_unavailable` |
+| `GET /v1/sql/schema?since&until` | What a `sql` statement may read here: `{dialect, hint, ddl, examples, scope, index, limits}`; needs the `sql` scope |
 | `GET /v1/admin/sources?days` | Every configured source and `upload`: checkpoint, drop and failure counts, health over the last `days` (7) days, as `seshi sync status --json` prints them (`sources:admin`) |
 | `GET /v1/admin/sources/:id?days` | One source's status; `404 unknown_source` for an id no source has (`sources:admin`) |
 | `GET /v1/admin/sources/:id/failed`, `…/dropped` `?since&after&limit` | A source's failure or drop records, oldest first, as `seshi sync failed\|dropped --json` prints them; never content. A source no longer configured can still have its records read (`sources:admin`, X6.4) |
@@ -364,7 +415,7 @@ allow.
 
 A person can turn capture off in the middle of a session (`seshi capture off --session`, the
 `/session-capture` skill), and what was already uploaded must go too. The uploader's credentials cannot
-delete (a device token is write-only, the org key cannot delete at all), so each session carries
+delete (a device token cannot, the org key cannot delete at all), so each session carries
 a retraction secret instead. Before a session's first upload, the uploading machine makes a
 random secret and keeps it in its capture state file; every upload sends only its sha256 as
 `retract_hash`, and the server keeps the hash the session's first upload carries in its
@@ -483,7 +534,7 @@ credential) lists the caller's own stale sessions, paged by key like `GET /v1/se
 
 ```jsonc
 { "sessions": [ { "format": "claude-code", "session_id": "…",
-                  "built_with": "1+trajectory.0.3.0", "current": "2+trajectory.0.3.0" } ],
+                  "built_with": "1+trajectory.0.4.4", "current": "2+trajectory.0.4.4" } ],
   "cursor": "…", "truncated": false }
 ```
 

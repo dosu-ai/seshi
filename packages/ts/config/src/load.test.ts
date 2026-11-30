@@ -79,7 +79,10 @@ describe("precedence (F1.1)", () => {
       listen: ":7200",
       roles: ["api", "worker"],
       watch_config: false,
+      runtime_config: "file",
+      config_poll: 10_000,
     });
+    expect(config.secrets).toEqual({ keys: {} });
     expect(config.store).toEqual({ url: "file:///data" });
     expect(config.auth).toEqual({
       tokens: {},
@@ -114,7 +117,39 @@ describe("precedence (F1.1)", () => {
       enabled: true,
       backend: "sqlite",
       interval: 15_000,
-      events: ["user", "assistant", "tool_call"],
+      events: [
+        "user",
+        "assistant",
+        "tool_call",
+        "tool_result",
+        "system",
+        "observation",
+        "reasoning",
+      ],
+      max_chars: {
+        user: 32_768,
+        assistant: 32_768,
+        tool_call: 32_768,
+        tool_result: 8_192,
+        system: 32_768,
+        observation: 8_192,
+        reasoning: 32_768,
+      },
+      lance: {
+        read_consistency: 5_000,
+        optimize: 3_600_000,
+        scrub: 86_400_000,
+        max_scored_rows: 10_000,
+        max_recent_rows: 100_000,
+      },
+      sql: {
+        timeout: 15_000,
+        memory: 1024 ** 3,
+        worker_memory: 2 * 1024 ** 3,
+        max_rows: 1000,
+        threads: 2,
+        members: false,
+      },
     });
     expect(config.worker).toEqual({ heartbeat_interval: 60_000, assembly_interval: 30_000 });
     expect(config.capture).toEqual({ allow_retract: true, exclude: [], redact_tool_calls: [] });

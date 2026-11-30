@@ -10,14 +10,21 @@ import { loadConfig, serverConfigSchema } from "@seshi/config";
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import { Instance } from "@seshi/instance";
 import type { SearchResults } from "@seshi/model";
-import { StoreSessionDB } from "@seshi/pipeline";
+import { StoreSeshi } from "@seshi/pipeline";
 import { ensureLayout, FsStore } from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../cli/exit";
 import { Style, stripStyle } from "../cli/style";
 import { INTEGRATIONS } from "../integrations";
 import { main } from "../main";
-import { highlighted, searchLines, timeArg } from "./search";
+import {
+  highlighted,
+  scrubFailedLine,
+  searchLines,
+  statusLines,
+  timeArg,
+  waitForRebuild,
+} from "./search";
 
 const formats = new FormatRegistry(BUILTIN_FORMATS);
 const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
@@ -66,7 +73,7 @@ async function write(
   repo?: string,
   labels?: Record<string, string>,
 ) {
-  await new StoreSessionDB({ store: new FsStore(bucket), owner, formats }).ingest({
+  await new StoreSeshi({ store: new FsStore(bucket), owner, formats }).ingest({
     format: "trajectory",
     session_id: id,
     transcript: log(prompt),
@@ -95,7 +102,7 @@ describe("seshi search, in-process", () => {
     expect(first.code).toBe(EXIT.ok);
     expect(first.err).toContain("building the search index");
     expect(first.out).toContain("trajectory/s1  alice  github.com/acme/payments  2026-11-01 10:00");
-    expect(first.out).toContain("  user: restart the payments deployment context");
+    expect(first.out).toMatch(/ {2}#\d+ user: restart the payments deployment context/);
     expect(first.out).toContain("1 session match.");
     // Whoever holds the bucket keys reads everything, and tool calls are searchable.
     const again = await seshi(["kubectl", "rollout", "--config", toml]);
@@ -166,6 +173,19 @@ describe("seshi search, in-process", () => {
     expect(JSON.parse(rebuilt.out)).toMatchObject({ ready: true, sessions: 1 });
     const after = await seshi(["--status", "--config", toml]);
     expect(after.out).toContain("1 sessions, 2 records indexed");
+    expect(JSON.parse((await seshi(["--status", "--config", toml, "--json"])).out)).toMatchObject({
+      backend: "sqlite",
+    });
+    // SQLite deletes text when it commits: there is nothing for --scrub to ask for.
+    const scrub = await seshi(["--scrub", "--config", toml, "--json"]);
+    expect(scrub.code).toBe(EXIT.ok);
+    expect(JSON.parse(scrub.out)).toEqual({ scrub: "not_needed" });
+  });
+
+  it("refuses backend = lance in a binary built without LanceDB, naming the one with it", async () => {
+    const result = await seshi(["--status", "--config", toml, "--set", "search.backend=lance"]);
+    expect(result.code).toBe(EXIT.config);
+    expect(result.err).toContain("needs the server build of seshi");
   });
 
   it("finds the server's config where serve would, and says when search is off", async () => {
@@ -186,6 +206,8 @@ describe("seshi search, in-process", () => {
     expect((await seshi(["x", "--nope"])).code).toBe(EXIT.usage);
     expect((await seshi(["x", "--status"])).code).toBe(EXIT.usage);
     expect((await seshi(["--status", "--rebuild"])).code).toBe(EXIT.usage);
+    expect((await seshi(["--rebuild", "--scrub"])).code).toBe(EXIT.usage);
+    expect((await seshi(["--status", "--wait"])).err).toContain("--wait goes with --rebuild");
     const json = await seshi(["--json"]);
     expect(JSON.parse(json.err)).toMatchObject({ error: { code: "usage" } });
   });
@@ -319,6 +341,7 @@ describe("the command's pieces", () => {
             {
               content_hash: "0".repeat(64),
               event_index: 0,
+              seq: 0,
               role: "user",
               snippet: "see \x1b]52;c;Zm9v\x07 here",
               highlights: [[0, 3]],
@@ -360,6 +383,7 @@ describe("the command's pieces", () => {
             {
               content_hash: "0".repeat(64),
               event_index: 2,
+              seq: 7,
               role: "tool_call",
               tool_name: "Bash",
               snippet: "git push\n--force",
@@ -371,7 +395,7 @@ describe("the command's pieces", () => {
     });
     expect(lines).toEqual([
       "claude-code/abc  alice  acme/widget @ main  2026-11-14 09:05  1 match",
-      "  tool_call Bash: git push --force",
+      "  #7 tool_call Bash: git push --force",
       "",
       "1 of 3 sessions shown; more with --cursor 1",
     ]);
@@ -383,5 +407,149 @@ describe("the command's pieces", () => {
         index: { ready_at: "", sessions: 0 },
       }),
     ).toEqual(["Exploring: no more sessions match."]);
+  });
+
+  it("says when the last scrub failed, and that deleted text is still in the files", () => {
+    const lines = statusLines({
+      backend: "lance",
+      location: "gs://b/search/d/",
+      ready: true,
+      ready_at: "2026-11-14T00:00:00.000Z",
+      caught_up_at: "2026-11-14T12:00:00.000Z",
+      sessions: 9,
+      events: 90,
+      generation: "g1",
+      scrub_failed: {
+        at: "2026-11-14T11:00:00.000Z",
+        error: "Resources exhausted",
+        failures: 2,
+        retry_at: "2026-11-14T13:00:00.000Z",
+        due_since: "2026-11-14T09:30:00.000Z",
+      },
+    });
+    expect(lines.at(-1)).toBe(
+      "scrub failed 2026-11-14 11:00 (2 times in a row): Resources exhausted. Text deleted, retracted or redacted since 2026-11-14 09:30 is still in the index's files. The worker tries again at 2026-11-14 13:00, or on its next pass after seshi search --scrub",
+    );
+  });
+
+  it("claims no deleted text when the scrub that failed was only asked for", () => {
+    expect(
+      scrubFailedLine({
+        at: "2026-11-14T11:00:00.000Z",
+        error: "Resources exhausted",
+        failures: 1,
+        retry_at: "2026-11-14T12:00:00.000Z",
+      }),
+    ).toBe(
+      "scrub failed 2026-11-14 11:00: Resources exhausted. The worker tries again at 2026-11-14 12:00, or on its next pass after seshi search --scrub",
+    );
+  });
+
+  it("says at least N when the index stopped counting at its cap", () => {
+    const result = (session_id: string) => ({
+      owner: "alice",
+      format: "codex",
+      session_id,
+      archive_id: "0".repeat(64),
+      visibility: "org" as const,
+      updated_at: "2026-11-14T09:05:00.000Z",
+      score: 1,
+      hits: 1,
+      matches: [],
+    });
+    const index = { ready_at: "2026-11-14T00:00:00.000Z", sessions: 9 };
+    const paged = searchLines({
+      query: "x",
+      total: 40,
+      capped: true,
+      cursor: "1",
+      results: [result("a")],
+      index,
+    });
+    expect(paged.at(-1)).toBe("1 of at least 40 sessions shown; more with --cursor 1");
+    const one = searchLines({ query: "x", total: 1, capped: true, results: [result("a")], index });
+    expect(one.at(-1)).toBe("At least 1 sessions match.");
+  });
+
+  describe("waitForRebuild", () => {
+    const base = {
+      backend: "lance" as const,
+      location: "/i",
+      ready: true,
+      sessions: 1,
+      events: 1,
+    };
+    /** A clock and a status that walk through `steps`, one per poll (the last repeats). */
+    function fake(steps: Record<string, unknown>[]) {
+      let t = 0;
+      let i = 0;
+      return {
+        search: {
+          status: async () => ({ ...base, ...steps[Math.min(i++, steps.length - 1)] }) as never,
+        },
+        now: () => t,
+        sleep: async (ms: number) => {
+          t += ms;
+        },
+      };
+    }
+
+    it("follows the request, the build and the switch", async () => {
+      const f = fake([
+        { generation: "g1", requested: { rebuild: "t" } },
+        { generation: "g1", building: { generation: "g2" } },
+        { generation: "g1", building: { generation: "g2", read_through: "2026-11-01T00:00:00Z" } },
+        { generation: "g2" },
+      ]);
+      const lines: string[] = [];
+      const done = await waitForRebuild(f.search, "g1", {
+        pollMs: 1_000,
+        stallMs: 60_000,
+        workerAlive: async () => true,
+        progress: (l) => lines.push(l),
+        now: f.now,
+        sleep: f.sleep,
+      });
+      expect(done).toMatchObject({ status: { generation: "g2" } });
+      expect(lines).toEqual([
+        "building generation g2, read through the start",
+        "building generation g2, read through 2026-11-01 00:00",
+      ]);
+    });
+
+    it("gives up when nothing moves and no worker is running, and only says so while one is", async () => {
+      const stuck = () => fake([{ generation: "g1", requested: { rebuild: "t" } }]);
+      const lines: string[] = [];
+      const options = (alive: boolean, f: ReturnType<typeof stuck>) => ({
+        pollMs: 1_000,
+        stallMs: 5_000,
+        workerAlive: async () => alive,
+        progress: (l: string) => lines.push(l),
+        now: f.now,
+        sleep: f.sleep,
+      });
+      const none = stuck();
+      const gaveUp = await waitForRebuild(none.search, "g1", options(false, none));
+      expect(gaveUp).toEqual({
+        stalled: expect.stringContaining("no worker is running to carry out the rebuild"),
+      });
+      expect(lines[0]).toMatch(/^warning: no worker is running/);
+      expect((gaveUp as { stalled: string }).stalled).toContain("seshi sync search");
+      // With a worker, it waits on, saying once that nothing has moved.
+      lines.length = 0;
+      const running = stuck();
+      let polls = 0;
+      const status = running.search.status;
+      running.search.status = async () => {
+        if (++polls > 20) return { ...base, generation: "g2" } as never;
+        return status();
+      };
+      expect(await waitForRebuild(running.search, "g1", options(true, running))).toMatchObject({
+        status: { generation: "g2" },
+      });
+      expect(lines).toEqual([
+        "the rebuild has not moved for a while; the worker is running (building a large generation's indexes takes minutes)",
+      ]);
+    });
   });
 });

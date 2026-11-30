@@ -5,14 +5,23 @@
  * document describes that the server never gives. */
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type App, createApp as appOver } from "@seshi/api";
 import { Auth, CREDENTIAL_SCOPES } from "@seshi/auth";
 import { FakeIdp } from "@seshi/auth/testing";
+import {
+  Keyring,
+  loadConfig,
+  type RuntimeLayer,
+  runtimeLoadOptions,
+  serverConfigSchema,
+} from "@seshi/config";
+import { RuntimeConfig } from "@seshi/instance";
 import { storeSession } from "@seshi/pipeline";
 import { compileRuleSet, validatePack } from "@seshi/redact";
+import { SearchService } from "@seshi/search";
 import {
   archiveId,
   FsStore,
@@ -145,7 +154,7 @@ let store: FsStore;
 let app: App;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "sessiondb-openapi-"));
+  dir = mkdtempSync(join(tmpdir(), "seshi-openapi-"));
   store = new FsStore(join(dir, "bucket"));
   app = createApp({
     store,
@@ -173,7 +182,7 @@ async function call(
     headers?: Record<string, string>;
   } = {},
 ): Promise<{ status: number; body: unknown; headers: Headers }> {
-  const url = new URL(`http://sessiondb.test${path}`);
+  const url = new URL(`http://seshi.test${path}`);
   const op = operationFor(method, url.pathname);
   const headers: Record<string, string> = { ...options.headers };
   if (options.encoding) headers["content-encoding"] = options.encoding;
@@ -264,6 +273,7 @@ describe("the document itself", () => {
         "GET /v1/sessions/stale",
         "GET /v1/sessions/{format}/{session_id}",
         "DELETE /v1/sessions/{format}/{session_id}",
+        "GET /v1/sessions/{format}/{session_id}/events",
         "GET /v1/sessions/{format}/{session_id}/trace",
         "GET /v1/sessions/{format}/{session_id}/export",
         "GET /v1/changes",
@@ -273,16 +283,27 @@ describe("the document itself", () => {
         "GET /v1/capture/rules",
         "GET /v1/sessions/{format}/{session_id}/reviews",
         "GET /v1/owners/{owner}/sessions/{archive_id}",
+        "GET /v1/owners/{owner}/sessions/{archive_id}/events",
         "GET /v1/owners/{owner}/sessions/{archive_id}/trace",
         "GET /v1/owners/{owner}/sessions/{archive_id}/export",
         "GET /v1/owners/{owner}/sessions/{archive_id}/reviews",
         "POST /otlp/v1/traces",
         "GET /v1/search",
+        "POST /v1/sql",
+        "GET /v1/sql/schema",
+        "GET /v1/search/sessions",
         "GET /v1/admin/sources",
         "GET /v1/admin/sources/{id}",
         "GET /v1/admin/sources/{id}/{kind}",
         "GET /v1/admin/reload",
         "POST /v1/admin/reload",
+        "GET /v1/admin/config",
+        "PATCH /v1/admin/config",
+        "PUT /v1/admin/config/files/{name}",
+        "DELETE /v1/admin/config/files/{name}",
+        "POST /v1/admin/secrets/reseal",
+        "PUT /v1/admin/sources/{id}",
+        "DELETE /v1/admin/sources/{id}",
       ].sort(),
     );
   });
@@ -504,8 +525,29 @@ describe("the server honours it", () => {
     expect(
       (await call("GET", `/v1/sessions/claude-code/sess1/trace?hash=${content_hash}`)).status,
     ).toBe(200);
+    const events = "/v1/sessions/claude-code/sess1/events";
+    expect((await call("GET", events)).status).toBe(200);
+    expect(
+      (await call("GET", `${events}?from=0&to=3&mode=full&roles=user,assistant&max_chars=1000`))
+        .status,
+    ).toBe(200);
+    expect((await call("GET", `${events}?event=1&offset=2`)).status).toBe(200);
+    expect((await call("GET", `${events}?around=1&context=1`)).status).toBe(200);
+    for (const bad of [
+      "from=x",
+      "bogus=1",
+      "trace=1a2b3c4d",
+      "from=1&around=2",
+      "mode=short",
+      "max_chars=10",
+    ]) {
+      expect((await call("GET", `${events}?${bad}`)).status, bad).toBe(400);
+    }
+    expect((await call("GET", `${events}?head=${"0".repeat(64)}`)).status).toBe(409);
+    expect((await call("GET", `${events}?head=${content_hash}`)).status).toBe(200);
+    expect((await call("GET", events, { token: null })).status).toBe(401);
     const exported = await app.fetch(
-      new Request("http://sessiondb.test/v1/sessions/claude-code/sess1/export?render=letta", {
+      new Request("http://seshi.test/v1/sessions/claude-code/sess1/export?render=letta", {
         headers: { authorization: `Bearer ${TOKEN}` },
       }),
     );
@@ -533,7 +575,9 @@ describe("the server honours it", () => {
     expect((await call("GET", `${byArchive}/trace?render=nope`)).status).toBe(400);
     expect((await call("GET", `${byArchive}/export`)).status).toBe(200);
     expect((await call("GET", `${byArchive}/reviews`)).status).toBe(200);
-    for (const sub of ["", "/trace", "/export", "/reviews"]) {
+    expect((await call("GET", `${byArchive}/events?around=0`)).status).toBe(200);
+    expect((await call("GET", `${byArchive}/events?head=${"0".repeat(64)}`)).status).toBe(409);
+    for (const sub of ["", "/trace", "/export", "/reviews", "/events"]) {
       expect((await call("GET", `/v1/owners/acme/sessions/nope${sub}`)).status, sub).toBe(400);
       expect((await call("GET", `/v1/owners/a%2Fb/sessions/${"0".repeat(64)}${sub}`)).status).toBe(
         400,
@@ -550,6 +594,7 @@ describe("the server honours it", () => {
     expect((await call("GET", "/v1/sessions/claude-code/nope/trace")).status).toBe(404);
     expect((await call("GET", "/v1/sessions/claude-code/nope/export")).status).toBe(404);
     expect((await call("GET", "/v1/sessions/claude-code/nope/reviews")).status).toBe(404);
+    expect((await call("GET", "/v1/sessions/claude-code/nope/events")).status).toBe(404);
     expect((await call("DELETE", "/v1/sessions/claude-code/nope")).status).toBe(404);
     const tiny = await call("POST", "/v1/sessions", {
       body: { format: "claude-code", session_id: "tiny", transcript: SMALL },
@@ -561,6 +606,8 @@ describe("the server honours it", () => {
     expect((await call("GET", "/v1/sessions/claude-code/sess1/export")).status).toBe(410);
     expect((await call("GET", `${byArchive}/trace`)).status).toBe(410);
     expect((await call("GET", `${byArchive}/export`)).status).toBe(410);
+    expect((await call("GET", "/v1/sessions/claude-code/sess1/events")).status).toBe(410);
+    expect((await call("GET", `${byArchive}/events`)).status).toBe(410);
     expect(
       (
         await call("POST", "/v1/sessions", {
@@ -682,10 +729,13 @@ describe("the server honours it", () => {
     expect((await call("GET", "/v1/sessions", { app: down })).status).toBe(502);
     expect((await call("GET", "/v1/sessions/stale", { app: down })).status).toBe(502);
     expect((await call("GET", "/v1/sessions/claude-code/x", { app: down })).status).toBe(502);
-    for (const sub of ["", "/trace", "/export", "/reviews"]) {
+    for (const sub of ["", "/trace", "/export", "/reviews", "/events"]) {
       const path = `/v1/owners/acme/sessions/${"0".repeat(64)}${sub}`;
       expect((await call("GET", path, { app: down })).status, sub).toBe(502);
     }
+    expect((await call("GET", "/v1/sessions/claude-code/x/events", { app: down })).status).toBe(
+      502,
+    );
     expect((await call("GET", "/v1/sessions/claude-code/x/trace", { app: down })).status).toBe(502);
     expect((await call("GET", "/v1/sessions/claude-code/x/export", { app: down })).status).toBe(
       502,
@@ -775,21 +825,30 @@ describe("identity and access (X5)", () => {
     expect((await call("GET", "/v1/owners", alice)).status).toBe(200);
     expect((await call("GET", "/v1/owners?after=a/b", alice)).status).toBe(400);
     expect((await call("GET", "/v1/owners", { app: x5, token: null })).status).toBe(401);
-    // A device token writes and reads nothing.
+    // A device token reads its owner's own sessions, and finds no one else's (X5.10).
+    const other = await call("POST", "/v1/tokens", {
+      ...admin,
+      body: { kind: "device", owner: "bob" },
+    });
+    const bob = { app: x5, token: (other.body as { token: string }).token };
     expect((await call("GET", "/v1/owners", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions/claude-code/s1", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions/claude-code/s1/trace", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions/claude-code/s1/export", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions/claude-code/s1/reviews", device)).status).toBe(403);
+    expect((await call("GET", "/v1/sessions", device)).status).toBe(200);
+    expect((await call("GET", "/v1/sessions?owner=alice", bob)).status).toBe(403);
+    for (const sub of ["", "/trace", "/export", "/reviews"]) {
+      const path = `/v1/sessions/claude-code/s1${sub}`;
+      expect((await call("GET", path, device)).status, sub).toBe(200);
+      expect((await call("GET", `${path}?owner=alice`, bob)).status, sub).toBe(404);
+    }
     const s1 = `/v1/owners/alice/sessions/${archiveId("alice", "claude-code", "s1")}`;
     for (const sub of ["", "/trace", "/export", "/reviews"]) {
-      expect((await call("GET", `${s1}${sub}`, device)).status, sub).toBe(403);
+      expect((await call("GET", `${s1}${sub}`, device)).status, sub).toBe(200);
+      expect((await call("GET", `${s1}${sub}`, bob)).status, sub).toBe(404);
     }
     expect((await call("GET", "/v1/admin/jobs", admin)).status).toBe(200);
     expect((await call("GET", "/v1/admin/jobs", alice)).status).toBe(403);
     expect((await call("GET", "/v1/admin/jobs", { app: x5, token: null })).status).toBe(401);
-    expect((await call("GET", "/v1/changes", device)).status).toBe(403);
+    expect((await call("GET", "/v1/changes", device)).status).toBe(200);
+    expect((await call("GET", "/v1/changes?owner=alice", bob)).status).toBe(403);
     expect((await call("DELETE", "/v1/sessions/claude-code/s1", alice)).status).toBe(403);
 
     const patch = (as: object, visibility: unknown, path = "/v1/sessions/claude-code/s1") =>
@@ -817,7 +876,8 @@ describe("identity and access (X5)", () => {
         })
       ).status,
     ).toBe(401);
-    expect((await patch(device, "org")).status).toBe(403);
+    // The owner's device token reads nothing, but shares the owner's own session.
+    expect((await patch(device, "org")).status).toBe(200);
     expect((await patch(alice, "org", "/v1/sessions/claude-code/nope")).status).toBe(404);
     expect((await call("DELETE", "/v1/sessions/claude-code/s1?owner=alice", admin)).status).toBe(
       200,
@@ -982,6 +1042,201 @@ describe("identity and access (X5)", () => {
     expect((await call("GET", "/v1/admin/sources/upload/failed", nobody)).status).toBe(401);
   });
 
+  it("the runtime config routes (runtime_config = store)", async () => {
+    const { admin: first, org_key } = await auth.initAdmin({ owner: "ops" });
+    const SEAL = "s".repeat(32);
+    const storeUrl = store.url.startsWith("file://") ? store.url : `file://${store.url}`;
+    const text = `default_visibility = "owner"
+[store]
+url = ${JSON.stringify(storeUrl)}
+[server]
+runtime_config = "store"
+[secrets]
+keys = { k1 = "${SEAL}" }
+[[sources]]
+id = "adx-ingest"
+type = "otlp"
+`;
+    const load = (layer?: RuntimeLayer) => {
+      const layered = layer ? runtimeLoadOptions(layer) : undefined;
+      return loadConfig(serverConfigSchema, {
+        file: "seshi.toml",
+        fs: { readFile: () => text, mode: () => 0o100600 },
+        env: { SESHI_SEARCH__PATH: ":memory:" },
+        ...(layered?.base ? { base: layered.base } : {}),
+        ...(layered ? { additions: layered.additions } : {}),
+      });
+    };
+    let down = false;
+    const fail = () => Promise.reject(new StoreError("down"));
+    const switchable: Store = {
+      url: store.url,
+      get: (k) => (down ? fail() : store.get(k)),
+      put: (k, b, o) => (down ? fail() : store.put(k, b, o)),
+      stat: (k) => (down ? fail() : store.stat(k)),
+      delete: (k, o) => (down ? fail() : store.delete(k, o)),
+      list: (p, o) => (down ? fail() : store.list(p, o)),
+    };
+    const runtimeApp = (keyring: Keyring) =>
+      createApp({
+        store: switchable,
+        storage: { url: store.url },
+        auth,
+        config: text,
+        runtime: new RuntimeConfig({
+          store: switchable,
+          keyring,
+          load,
+          cacheDir: join(dir, `runtime-${Math.random().toString(36).slice(2)}`),
+          pollMs: 60_000,
+        }),
+      });
+    const rt = runtimeApp(new Keyring({ k1: SEAL }));
+    const admin = { app: rt, token: first?.token };
+    const alice = { app: rt, token: org_key?.token, user: "alice" };
+    const nobody = { app: rt, token: null };
+    const fileOnly = { app: x5, token: first?.token };
+
+    // Reading it.
+    const status = await call("GET", "/v1/admin/config", admin);
+    expect(status.body).toMatchObject({ runtime_config: "store", locked: ["default_visibility"] });
+    expect((await call("GET", "/v1/admin/config", fileOnly)).body).toMatchObject({
+      runtime_config: "file",
+    });
+    expect((await call("GET", "/v1/admin/config?wait=soon", admin)).status).toBe(400);
+    expect((await call("GET", "/v1/admin/config", alice)).status).toBe(403);
+    expect((await call("GET", "/v1/admin/config", nobody)).status).toBe(401);
+
+    // The data policy.
+    const patched = await call("PATCH", "/v1/admin/config", {
+      ...admin,
+      body: { set: { "capture.exclude": ["acme/hr"] } },
+      headers: { "if-none-match": "*" },
+    });
+    expect(patched.status).toBe(200);
+    const etag = patched.headers.get("etag") as string;
+    const p = (body: unknown, extra: object = {}) =>
+      call("PATCH", "/v1/admin/config", { ...admin, body, ...extra });
+    expect((await call("PATCH", "/v1/admin/config", { ...admin, raw: '{"set":5}' })).status).toBe(
+      400,
+    );
+    expect((await p({ set: { default_visibility: "org" } })).status).toBe(409);
+    expect(
+      (await p({ set: { "filter.min_chars": 1 } }, { headers: { "if-match": '"old"' } })).status,
+    ).toBe(412);
+    expect((await p({ set: { "search.enabled": false } })).status).toBe(422);
+    expect(
+      (await p({ set: { "filter.min_chars": 1 } }, { headers: { "if-match": etag } })).status,
+    ).toBe(200);
+    expect(
+      (await call("PATCH", "/v1/admin/config", { ...fileOnly, body: { set: {} } })).status,
+    ).toBe(409);
+    expect((await call("PATCH", "/v1/admin/config", { ...alice, body: { set: {} } })).status).toBe(
+      403,
+    );
+    expect((await call("PATCH", "/v1/admin/config", { ...nobody, body: { set: {} } })).status).toBe(
+      401,
+    );
+
+    // Files under config/.
+    const file = (method: string, name: string, extra: object = {}) =>
+      call(method, `/v1/admin/config/files/${encodeURIComponent(name)}`, {
+        ...admin,
+        ...(method === "PUT"
+          ? {
+              raw: JSON.stringify({ patterns: ["ACME-[0-9]{6}"] }),
+              contentType: "application/octet-stream",
+            }
+          : {}),
+        ...extra,
+      });
+    expect((await file("PUT", "packs/org.json")).status).toBe(200);
+    expect(
+      (await file("PUT", "packs/org.json", { headers: { "if-none-match": "*" } })).status,
+    ).toBe(412);
+    expect((await file("PUT", "seshi.toml")).status).toBe(422);
+    expect((await file("PUT", "packs/org.json", { app: x5 })).status).toBe(409);
+    expect(
+      (await file("PUT", "packs/org.json", { token: org_key?.token, user: "alice" })).status,
+    ).toBe(403);
+    expect((await file("PUT", "packs/org.json", { token: null })).status).toBe(401);
+    expect((await p({ set: { "redaction.packs": ["packs/org.json"] } })).status).toBe(200);
+    expect((await file("DELETE", "packs/org.json")).status).toBe(409);
+    expect((await file("DELETE", "packs/none.json")).status).toBe(404);
+    expect((await file("PUT", "prompts/p.md")).status).toBe(200);
+    expect(
+      (await file("DELETE", "prompts/p.md", { headers: { "if-match": '"old"' } })).status,
+    ).toBe(412);
+    expect((await file("DELETE", "prompts/p.md")).status).toBe(200);
+    expect(
+      (await file("DELETE", "prompts/p.md", { token: org_key?.token, user: "alice" })).status,
+    ).toBe(403);
+    expect((await file("DELETE", "prompts/p.md", { token: null })).status).toBe(401);
+
+    // Sources.
+    const src = (method: string, id: string, extra: object = {}) =>
+      call(method, `/v1/admin/sources/${id}`, { ...admin, ...extra });
+    const cursor = { type: "cursor-cloud", enabled: false, api_key: "key_cursor_secret" };
+    const created = await src("PUT", "cursor-a", { body: cursor });
+    expect(created.status).toBe(201);
+    expect(JSON.stringify(created.body)).not.toContain("key_cursor_secret");
+    expect(
+      (await src("PUT", "cursor-a", { body: { type: "cursor-cloud", enabled: true } })).status,
+    ).toBe(200);
+    expect(
+      (await src("PUT", "cursor-a", { body: cursor, headers: { "if-none-match": "*" } })).status,
+    ).toBe(412);
+    expect((await src("PUT", "Bad_Id", { body: cursor })).status).toBe(400);
+    expect((await src("PUT", "adx-ingest", { body: { type: "otlp" } })).status).toBe(409);
+    expect((await src("PUT", "other", { body: { type: "nope" } })).status).toBe(422);
+    expect(
+      (await src("PUT", "other", { body: { type: "otlp" }, token: org_key?.token, user: "alice" }))
+        .status,
+    ).toBe(403);
+    expect((await src("PUT", "other", { body: { type: "otlp" }, token: null })).status).toBe(401);
+    const one = await src("GET", "cursor-a");
+    expect(one.body).toMatchObject({
+      managed: "store",
+      running: true,
+      config: { api_key: { set: true } },
+    });
+
+    // Sealing keys.
+    expect((await call("POST", "/v1/admin/secrets/reseal", admin)).body).toMatchObject({
+      key_id: "k1",
+      current: ["cursor-a"],
+    });
+    const noCurrent = runtimeApp(new Keyring({ k1: SEAL, k2: "t".repeat(32) }));
+    expect(
+      (await call("POST", "/v1/admin/secrets/reseal", { ...admin, app: noCurrent })).status,
+    ).toBe(422);
+    expect((await call("POST", "/v1/admin/secrets/reseal", fileOnly)).status).toBe(409);
+    expect((await call("POST", "/v1/admin/secrets/reseal", alice)).status).toBe(403);
+    expect((await call("POST", "/v1/admin/secrets/reseal", nobody)).status).toBe(401);
+
+    expect((await src("DELETE", "nope")).status).toBe(404);
+    expect((await src("DELETE", "adx-ingest")).status).toBe(409);
+    expect((await src("DELETE", "cursor-a", { headers: { "if-match": '"old"' } })).status).toBe(
+      412,
+    );
+    expect((await src("DELETE", "Bad_Id")).status).toBe(400);
+    expect((await src("DELETE", "cursor-a", { token: org_key?.token, user: "alice" })).status).toBe(
+      403,
+    );
+    expect((await src("DELETE", "cursor-a", { token: null })).status).toBe(401);
+    expect((await src("DELETE", "cursor-a")).status).toBe(200);
+
+    // The bucket down.
+    down = true;
+    expect((await call("GET", "/v1/admin/config", admin)).status).toBe(502);
+    expect((await p({ set: { "filter.min_chars": 2 } })).status).toBe(502);
+    expect((await file("PUT", "packs/org.json")).status).toBe(502);
+    expect((await file("DELETE", "packs/org.json")).status).toBe(502);
+    expect((await src("PUT", "cursor-b", { body: cursor })).status).toBe(502);
+    expect((await src("DELETE", "cursor-b")).status).toBe(502);
+    expect((await call("POST", "/v1/admin/secrets/reseal", admin)).status).toBe(502);
+  });
+
   it("the token routes", async () => {
     const { admin: first } = await auth.initAdmin({ owner: "ops" });
     const admin = { app: x5, token: first?.token };
@@ -1144,6 +1399,7 @@ describe("search (F10)", () => {
 
     // Until the index has caught up once, it says so (F10.3).
     expect((await call("GET", "/v1/search?q=auth", as)).status).toBe(503);
+    expect((await call("GET", "/v1/search/sessions", as)).status).toBe(503);
     const body = { format: "claude-code", session_id: "sess1", transcript: CLAUDE };
     expect((await call("POST", "/v1/sessions", { ...as, body })).status).toBe(201);
     await instance.search?.catchUp();
@@ -1157,15 +1413,41 @@ describe("search (F10)", () => {
     for (const bad of ["q=", "q=x&limit=two", "q=x&q=y", "q=x&page=2", "q=x&owner=a/b", "q=--"]) {
       expect((await call("GET", `/v1/search?${bad}`, as)).status, bad).toBe(400);
     }
+    const listed = await call(
+      "GET",
+      "/v1/search/sessions?since=30d&limit=5&agent=claude-code&label=team=core",
+      as,
+    );
+    expect(listed.status).toBe(200);
+    const recent = await call("GET", "/v1/search/sessions?since=3650d&until=2099-01-01", as);
+    expect(recent.body).toMatchObject({ sessions: [{ owner: "acme", session_id: "sess1" }] });
+    for (const bad of [
+      "limit=two",
+      "since=soon",
+      "after=%21",
+      "owner=a/b",
+      "q=x",
+      "since=1d&since=2d",
+    ]) {
+      expect((await call("GET", `/v1/search/sessions?${bad}`, as)).status, bad).toBe(400);
+    }
+    expect((await call("GET", "/v1/search/sessions", { ...as, token: null })).status).toBe(401);
     expect((await call("GET", "/v1/search?q=auth", { ...as, token: null })).status).toBe(401);
     const reader = await auth.sessions?.sign({
       owner: "acme",
       role: "member",
       scopes: ["sessions:read"],
     });
+    // Without the search scope it searches only its own owner's sessions.
     expect((await call("GET", "/v1/search?q=auth", { ...as, token: reader?.token })).status).toBe(
-      403,
+      200,
     );
+    expect(
+      (await call("GET", "/v1/search?q=auth&owner=bob", { ...as, token: reader?.token })).status,
+    ).toBe(403);
+    expect(
+      (await call("GET", "/v1/search/sessions?owner=bob", { ...as, token: reader?.token })).status,
+    ).toBe(403);
     const off = appOver(
       testInstance({
         store,
@@ -1175,9 +1457,141 @@ describe("search (F10)", () => {
       }),
     );
     expect((await call("GET", "/v1/search?q=auth", { app: off })).status).toBe(404);
+    expect((await call("GET", "/v1/search/sessions", { app: off })).status).toBe(404);
     down = true;
     expect((await call("GET", "/v1/search?q=auth", as)).status).toBe(502);
+    expect((await call("GET", "/v1/search/sessions?since=3650d", as)).status).toBe(502);
     await instance.close();
+  });
+});
+
+describe("sql (docs/seshi/session-tools.md)", () => {
+  /** An instance whose search index is a file, which sql reads; `config` as TOML. */
+  function sqlInstance(auth: Auth, config = "", sqlWorker?: string[]) {
+    const search = new SearchService({
+      store,
+      deployment: "test",
+      settings: { path: join(dir, `index-${Math.random()}.sqlite`), events: ["user", "assistant"] },
+      feed: true,
+    });
+    return testInstance({
+      store,
+      storage: { url: store.url },
+      auth,
+      search,
+      config,
+      ...(sqlWorker ? { sqlWorker } : {}),
+    });
+  }
+
+  it("answers, refuses and waits as documented", async () => {
+    const auth = new Auth(
+      {
+        staticTokens: [{ token: TOKEN, owner: "acme" }],
+        orgKey: true,
+        admins: [],
+        aliases: {},
+        sessionKeys: { k1: "k".repeat(32) },
+      },
+      { store, deployment: "test" },
+    );
+    const { admin } = await auth.initAdmin({ owner: "ops" });
+    const instance = sqlInstance(auth, '[search.sql]\ntimeout = "1s"\n');
+    const as = { app: appOver(instance), token: admin?.token };
+    const statement = { sql: "SELECT owner, agent FROM sessions", since: "400d" };
+
+    // Until the index has caught up once, it says so.
+    expect((await call("POST", "/v1/sql", { ...as, body: statement })).status).toBe(503);
+    expect((await call("GET", "/v1/sql/schema", as)).status).toBe(503);
+    const body = { format: "claude-code", session_id: "sql1", transcript: CLAUDE };
+    expect((await call("POST", "/v1/sessions", { ...as, token: TOKEN, body })).status).toBe(201);
+    await instance.search?.catchUp();
+
+    const answer = await call("POST", "/v1/sql", { ...as, body: statement });
+    expect(answer.status).toBe(200);
+    expect(answer.body).toMatchObject({
+      scope: { as: "ops", role: "admin" },
+      index: { backend: "sqlite", dialect: "sqlite" },
+      columns: [{ name: "owner" }, { name: "agent" }],
+      rows: [["acme", "claude-code"]],
+      truncated: false,
+    });
+    const schema = await call("GET", "/v1/sql/schema?since=7d", as);
+    expect(schema.status).toBe(200);
+    expect(schema.body).toMatchObject({ dialect: "sqlite", limits: { timeout_ms: 1000 } });
+
+    const refused = await call("POST", "/v1/sql", { ...as, body: { sql: "SELECT * FROM meta" } });
+    expect(refused).toMatchObject({
+      status: 400,
+      body: { error: { code: "sql_refused", at: 14 } },
+    });
+    expect(
+      (await call("POST", "/v1/sql", { ...as, body: { sql: "SELECT 1", since: "500d" } })).body,
+    ).toMatchObject({ error: { code: "bad_field" } });
+    expect((await call("GET", "/v1/sql/schema?nope=1", as)).status).toBe(400);
+
+    expect((await call("POST", "/v1/sql", { ...as, token: null, body: statement })).status).toBe(
+      401,
+    );
+    expect((await call("GET", "/v1/sql/schema", { ...as, token: null })).status).toBe(401);
+    // A static token, as a member's session, has no sql scope.
+    expect((await call("POST", "/v1/sql", { ...as, token: TOKEN, body: statement })).status).toBe(
+      403,
+    );
+    expect((await call("GET", "/v1/sql/schema", { ...as, token: TOKEN })).status).toBe(403);
+
+    // Two statements in flight per principal; the third waits for neither.
+    const forever = {
+      sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n",
+    };
+    const running = [
+      call("POST", "/v1/sql", { ...as, body: forever }),
+      call("POST", "/v1/sql", { ...as, body: forever }),
+    ];
+    await Bun.sleep(50);
+    const busy = await call("POST", "/v1/sql", { ...as, body: forever });
+    expect(busy.status).toBe(429);
+    expect(busy.headers.get("retry-after")).toBe("1");
+    for (const timedOut of await Promise.all(running)) {
+      expect(timedOut).toMatchObject({ status: 400, body: { error: { code: "sql_timeout" } } });
+    }
+    await instance.close();
+
+    // A worker that dies running the statement: 500.
+    const script = join(dir, "dying-worker.ts");
+    writeFileSync(
+      script,
+      'process.stdout.write(JSON.stringify({ ready: true, pid: process.pid }) + "\\n");\nfor await (const _ of process.stdin) process.exit(3);\n',
+    );
+    const dying = sqlInstance(auth, "", [process.execPath, script]);
+    await dying.search?.catchUp();
+    expect(
+      (await call("POST", "/v1/sql", { app: appOver(dying), token: admin?.token, body: statement }))
+        .status,
+    ).toBe(500);
+    await dying.close();
+
+    // An index kept in memory has no file for the workers to read: 501.
+    const memory = testInstance({ store, storage: { url: store.url }, auth });
+    const inMemory = { app: appOver(memory), token: admin?.token };
+    expect((await call("POST", "/v1/sql", { ...inMemory, body: statement })).status).toBe(501);
+    expect((await call("GET", "/v1/sql/schema", inMemory)).status).toBe(501);
+    await memory.close();
+
+    const off = appOver(
+      testInstance({
+        store,
+        storage: { url: store.url },
+        auth,
+        config: "[search]\nenabled = false\n",
+      }),
+    );
+    expect(
+      (await call("POST", "/v1/sql", { app: off, token: admin?.token, body: statement })).status,
+    ).toBe(404);
+    expect((await call("GET", "/v1/sql/schema", { app: off, token: admin?.token })).status).toBe(
+      404,
+    );
   });
 });
 

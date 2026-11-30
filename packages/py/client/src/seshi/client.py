@@ -7,7 +7,7 @@ error the pipeline would have raised (`seshi.errors`).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
 from typing import Any, Literal, TypeVar, overload
@@ -19,6 +19,19 @@ from . import models as m
 from ._calls import DEFAULT_GZIP_FROM, DEFAULT_TIMEOUT, DEFAULT_USER_AGENT, Call, Settings
 
 T = TypeVar("T")
+
+
+def _time(value: str | datetime | None) -> str | None:
+    return calls.rfc3339(value) if isinstance(value, datetime) else value
+
+
+def _sql_request(
+    statement: str,
+    since: str | datetime | None,
+    until: str | datetime | None,
+    max_rows: int | None,
+) -> m.SqlRequest:
+    return m.SqlRequest(sql=statement, since=_time(since), until=_time(until), max_rows=max_rows)
 
 
 def _search_request(
@@ -33,6 +46,7 @@ def _search_request(
     model: str | None,
     labels: Mapping[str, str] | None,
     source: str | None,
+    role: Sequence[m.EventRole] | None,
     since: str | datetime | None,
     until: str | datetime | None,
     sort: m.SearchSort | None,
@@ -51,12 +65,73 @@ def _search_request(
         model=model,
         label=[f"{key}={value}" for key, value in labels.items()] if labels else None,
         source=source,
-        since=calls.rfc3339(since) if isinstance(since, datetime) else since,
-        until=calls.rfc3339(until) if isinstance(until, datetime) else until,
+        role=",".join(role) if role else None,
+        since=_time(since),
+        until=_time(until),
         sort=sort,
         limit=limit,
         matches=matches,
         cursor=cursor,
+    )
+
+
+def _session_list_request(
+    *,
+    owner: str | None,
+    agent: str | None,
+    repo: str | None,
+    branch: str | None,
+    harness: str | None,
+    agent_version: str | None,
+    model: str | None,
+    labels: Mapping[str, str] | None,
+    source: str | None,
+    since: str | datetime | None,
+    until: str | datetime | None,
+    limit: int | None,
+    after: str | None,
+) -> m.SessionListRequest:
+    return m.SessionListRequest(
+        owner=owner,
+        agent=agent,
+        repo=repo,
+        branch=branch,
+        harness=harness,
+        agent_version=agent_version,
+        model=model,
+        label=[f"{key}={value}" for key, value in labels.items()] if labels else None,
+        source=source,
+        since=_time(since),
+        until=_time(until),
+        limit=limit,
+        after=after,
+    )
+
+
+def _events_request(
+    *,
+    from_: int | None,
+    to: int | None,
+    around: int | None,
+    context: int | None,
+    mode: m.EventsMode | None,
+    roles: Sequence[m.EventRole] | None,
+    max_chars: int | None,
+    event: int | None,
+    offset: int | None,
+    head: str | None,
+) -> m.SessionEventsRequest:
+    return m.SessionEventsRequest(
+        from_=from_,
+        to=to,
+        around=around,
+        context=context,
+        mode=mode,
+        roles=roles if isinstance(roles, str) or roles is None else ",".join(roles),
+        max_chars=max_chars,
+        event=event,
+        offset=offset,
+        head=head,
     )
 
 
@@ -254,7 +329,8 @@ class SeshiClient(_Base):
         self, *, owner: str | None = None, after: str | None = None, limit: int | None = None
     ) -> m.SessionsPage:
         """`GET /v1/sessions`: an owner's sessions (the caller's own by default), a page at a
-        time."""
+        time. Any credential lists its own owner's; another owner's need `sessions:read`
+        (`Forbidden` without it)."""
         return self._run(calls.list_sessions(owner, after, limit))
 
     def iter_sessions(
@@ -294,7 +370,8 @@ class SeshiClient(_Base):
         self, format: str, session_id: str, visibility: m.Visibility, *, owner: str | None = None
     ) -> m.SessionMetadata | None:
         """Change who may read a session (X5.10); the metadata as it now is, None for one not
-        stored. A redacted session is `ServerError` 410."""
+        stored. The owner may, with a token that writes sessions (a device token) or reads them;
+        an admin may change anyone's, naming `owner`. A redacted session is `ServerError` 410."""
         return self._run(calls.set_visibility(format, session_id, visibility, owner))
 
     def reviews(
@@ -364,6 +441,76 @@ class SeshiClient(_Base):
         """`reviews` by owner and archive id."""
         return self._run(calls.reviews_by_archive(owner, archive_id))
 
+    def session_events(
+        self,
+        format: str,
+        session_id: str,
+        *,
+        owner: str | None = None,
+        from_: int | None = None,
+        to: int | None = None,
+        around: int | None = None,
+        context: int | None = None,
+        mode: m.EventsMode | None = None,
+        roles: Sequence[m.EventRole] | None = None,
+        max_chars: int | None = None,
+        event: int | None = None,
+        offset: int | None = None,
+        head: str | None = None,
+    ) -> m.SessionEvents:
+        """`GET …/events`: part of the session's events, numbered by `seq` across its current
+        traces: `[from_, to)`, or `context` events either side of `around`, or one event's text
+        in pieces (`event`, `offset`). `mode` is `condensed` (tool results cut to 200
+        characters; the default) or `full`; `roles` keeps only those roles. A search match's
+        `seq` is what `around` takes. Every refusal raises `ServerError`: 404 for a session not
+        stored or not readable, 410 `redacted`, 409 `head_changed` when it is no longer `head`,
+        400 `bad_query`."""
+        request = _events_request(
+            from_=from_,
+            to=to,
+            around=around,
+            context=context,
+            mode=mode,
+            roles=roles,
+            max_chars=max_chars,
+            event=event,
+            offset=offset,
+            head=head,
+        )
+        return self._run(calls.session_events(format, session_id, request, owner))
+
+    def session_events_by_archive(
+        self,
+        owner: str,
+        archive_id: str,
+        *,
+        from_: int | None = None,
+        to: int | None = None,
+        around: int | None = None,
+        context: int | None = None,
+        mode: m.EventsMode | None = None,
+        roles: Sequence[m.EventRole] | None = None,
+        max_chars: int | None = None,
+        event: int | None = None,
+        offset: int | None = None,
+        head: str | None = None,
+    ) -> m.SessionEvents:
+        """`session_events` by owner and archive id, as search results and listings name a
+        session."""
+        request = _events_request(
+            from_=from_,
+            to=to,
+            around=around,
+            context=context,
+            mode=mode,
+            roles=roles,
+            max_chars=max_chars,
+            event=event,
+            offset=offset,
+            head=head,
+        )
+        return self._run(calls.session_events_by_archive(owner, archive_id, request))
+
     # --- Change feeds ---------------------------------------------------------------------
 
     def changes(
@@ -424,6 +571,30 @@ class SeshiClient(_Base):
                 return
             after = page.cursor
 
+    # --- SQL ------------------------------------------------------------------------------
+
+    def sql(
+        self,
+        statement: str,
+        *,
+        since: str | datetime | None = None,
+        until: str | datetime | None = None,
+        max_rows: int | None = None,
+    ) -> m.SqlResult:
+        """`POST /v1/sql`: one read-only SELECT over `sessions`, `events` and `llm_calls`, in the
+        server's dialect (`sql_schema().dialect`). Needs the `sql` scope. A statement the server
+        refuses is `ServerError` 400 `sql_refused` (with `at`); `sql_error`, `sql_timeout`,
+        `sql_memory` and `sql_runtime` when it cannot run it; 429 `sql_busy`; 501
+        `sql_unavailable` when its index cannot answer `sql`."""
+        return self._run(calls.sql(_sql_request(statement, since, until, max_rows)))
+
+    def sql_schema(
+        self, *, since: str | datetime | None = None, until: str | datetime | None = None
+    ) -> m.SqlSchema:
+        """`GET /v1/sql/schema`: the dialect, the views' DDL and examples, and the scope a
+        statement would be answered under."""
+        return self._run(calls.sql_schema(_time(since), _time(until)))
+
     # --- Search ---------------------------------------------------------------------------
 
     def search(
@@ -439,6 +610,7 @@ class SeshiClient(_Base):
         model: str | None = None,
         labels: Mapping[str, str] | None = None,
         source: str | None = None,
+        role: Sequence[m.EventRole] | None = None,
         since: str | datetime | None = None,
         until: str | datetime | None = None,
         sort: m.SearchSort | None = None,
@@ -459,6 +631,7 @@ class SeshiClient(_Base):
             agent_version=agent_version,
             model=model,
             source=source,
+            role=role,
             since=since,
             until=until,
             sort=sort,
@@ -468,6 +641,45 @@ class SeshiClient(_Base):
             cursor=cursor,
         )
         return self._run(calls.search(request))
+
+    def search_sessions(
+        self,
+        *,
+        owner: str | None = None,
+        agent: str | None = None,
+        repo: str | None = None,
+        branch: str | None = None,
+        harness: str | None = None,
+        agent_version: str | None = None,
+        model: str | None = None,
+        labels: Mapping[str, str] | None = None,
+        source: str | None = None,
+        since: str | datetime | None = None,
+        until: str | datetime | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> m.SessionList:
+        """`GET /v1/search/sessions`: the sessions this credential may read that overlap a
+        window, newest first, with no search words. `since` and `until` are times or ages back
+        from now (`"7d"`, `"24h"`); the last 7 days by default. `after` is the last page's
+        `cursor`. Refused as `search` is: `ServerError` 400 `bad_query`, 503 `index_building`,
+        404 `search_disabled`."""
+        request = _session_list_request(
+            owner=owner,
+            agent=agent,
+            repo=repo,
+            branch=branch,
+            harness=harness,
+            agent_version=agent_version,
+            model=model,
+            labels=labels,
+            source=source,
+            since=since,
+            until=until,
+            limit=limit,
+            after=after,
+        )
+        return self._run(calls.search_sessions(request))
 
     # --- Redaction rules ------------------------------------------------------------------
 
@@ -540,7 +752,7 @@ class SeshiClient(_Base):
         `days`."""
         return self._run(calls.sources(days))
 
-    def source(self, id: str, *, days: int | None = None) -> m.SourceStatus | None:
+    def source(self, id: str, *, days: int | None = None) -> m.SourceDetail | None:
         """One source's status; None for an unknown source."""
         return self._run(calls.source(id, days))
 
@@ -556,6 +768,72 @@ class SeshiClient(_Base):
         """A source's `failed` or `dropped` records, oldest first (X6.4); None for an unknown
         source."""
         return self._run(calls.records(kind, id, since, after, limit))
+
+    # The runtime config (server.runtime_config = store; docs/config.md, "Runtime config in the
+    # bucket"). Each write is checked by the server as a reload would check it before anything
+    # is written (`ConfigRejected` otherwise, with each problem), made under the condition given
+    # (`PreconditionFailed` when it does not hold), and applied on the server that took it at
+    # once; the other instances apply it within `server.config_poll`.
+
+    def runtime_config(self, *, wait: str | None = None) -> m.RuntimeConfigStatus:
+        """`GET /v1/admin/config`: the bucket's runtime config, its version, the settings the
+        server's files lock, and which live instances run it. `wait` (`"30s"`) waits for them
+        all to."""
+        return self._run(calls.runtime_config(wait))
+
+    def patch_runtime_config(
+        self,
+        *,
+        set: Mapping[str, Any] | None = None,
+        unset: list[str] | None = None,
+        if_match: str | None = None,
+        create: bool = False,
+    ) -> m.RuntimeWrite:
+        """Change data-policy settings in the bucket's `config/seshi.toml`: `set` maps dotted
+        paths (`"capture.exclude"`) to values, `unset` removes paths. `if_match` is the ETag
+        `runtime_config().doc.etag` gave; `create=True` when there is none yet."""
+        return self._run(calls.patch_runtime_config(set, unset, if_match, create))
+
+    def put_config_file(
+        self,
+        name: str,
+        content: bytes | str,
+        *,
+        if_match: str | None = None,
+        create: bool = False,
+    ) -> m.RuntimeFileWrite:
+        """Write a file under `config/` (`packs/org.json`), checked when the doc names it."""
+        data = content.encode() if isinstance(content, str) else content
+        return self._run(calls.put_config_file(name, data, if_match, create))
+
+    def delete_config_file(
+        self, name: str, *, if_match: str | None = None
+    ) -> m.RuntimeFileWrite | None:
+        """Remove a file under `config/`; None when there is none. Refused (`ServerError` 409
+        `in_use`) while the doc names it."""
+        return self._run(calls.delete_config_file(name, if_match))
+
+    def put_source(
+        self,
+        id: str,
+        source: Mapping[str, Any],
+        *,
+        if_match: str | None = None,
+        create: bool = False,
+    ) -> m.StoredSourceWrite:
+        """Store source `id` in the bucket: its settings as in `[[sources]]`. Secret values are
+        sealed and never returned; a secret left out keeps its sealed value when the type
+        stays the same."""
+        return self._run(calls.put_source(id, source, if_match, create))
+
+    def delete_source(self, id: str, *, if_match: str | None = None) -> m.SourceDeleted | None:
+        """Remove a stored source; None when the bucket has none by that id. Its sessions,
+        checkpoint and records stay."""
+        return self._run(calls.delete_source(id, if_match))
+
+    def reseal_secrets(self) -> m.ResealResult:
+        """Seal every stored source's secrets again with `secrets.key_id`'s key."""
+        return self._run(calls.reseal_secrets())
 
 
 class AsyncSeshiClient(_Base):
@@ -811,6 +1089,69 @@ class AsyncSeshiClient(_Base):
         """`reviews` by owner and archive id."""
         return await self._run(calls.reviews_by_archive(owner, archive_id))
 
+    async def session_events(
+        self,
+        format: str,
+        session_id: str,
+        *,
+        owner: str | None = None,
+        from_: int | None = None,
+        to: int | None = None,
+        around: int | None = None,
+        context: int | None = None,
+        mode: m.EventsMode | None = None,
+        roles: Sequence[m.EventRole] | None = None,
+        max_chars: int | None = None,
+        event: int | None = None,
+        offset: int | None = None,
+        head: str | None = None,
+    ) -> m.SessionEvents:
+        """`GET …/events` (see `SeshiClient.session_events`)."""
+        request = _events_request(
+            from_=from_,
+            to=to,
+            around=around,
+            context=context,
+            mode=mode,
+            roles=roles,
+            max_chars=max_chars,
+            event=event,
+            offset=offset,
+            head=head,
+        )
+        return await self._run(calls.session_events(format, session_id, request, owner))
+
+    async def session_events_by_archive(
+        self,
+        owner: str,
+        archive_id: str,
+        *,
+        from_: int | None = None,
+        to: int | None = None,
+        around: int | None = None,
+        context: int | None = None,
+        mode: m.EventsMode | None = None,
+        roles: Sequence[m.EventRole] | None = None,
+        max_chars: int | None = None,
+        event: int | None = None,
+        offset: int | None = None,
+        head: str | None = None,
+    ) -> m.SessionEvents:
+        """`session_events` by owner and archive id."""
+        request = _events_request(
+            from_=from_,
+            to=to,
+            around=around,
+            context=context,
+            mode=mode,
+            roles=roles,
+            max_chars=max_chars,
+            event=event,
+            offset=offset,
+            head=head,
+        )
+        return await self._run(calls.session_events_by_archive(owner, archive_id, request))
+
     async def changes(
         self,
         *,
@@ -865,6 +1206,23 @@ class AsyncSeshiClient(_Base):
                 return
             after = page.cursor
 
+    async def sql(
+        self,
+        statement: str,
+        *,
+        since: str | datetime | None = None,
+        until: str | datetime | None = None,
+        max_rows: int | None = None,
+    ) -> m.SqlResult:
+        """`SeshiClient.sql`, awaited."""
+        return await self._run(calls.sql(_sql_request(statement, since, until, max_rows)))
+
+    async def sql_schema(
+        self, *, since: str | datetime | None = None, until: str | datetime | None = None
+    ) -> m.SqlSchema:
+        """`SeshiClient.sql_schema`, awaited."""
+        return await self._run(calls.sql_schema(_time(since), _time(until)))
+
     async def search(
         self,
         q: str,
@@ -878,6 +1236,7 @@ class AsyncSeshiClient(_Base):
         model: str | None = None,
         labels: Mapping[str, str] | None = None,
         source: str | None = None,
+        role: Sequence[m.EventRole] | None = None,
         since: str | datetime | None = None,
         until: str | datetime | None = None,
         sort: m.SearchSort | None = None,
@@ -896,6 +1255,7 @@ class AsyncSeshiClient(_Base):
             agent_version=agent_version,
             model=model,
             source=source,
+            role=role,
             since=since,
             until=until,
             sort=sort,
@@ -905,6 +1265,41 @@ class AsyncSeshiClient(_Base):
             cursor=cursor,
         )
         return await self._run(calls.search(request))
+
+    async def search_sessions(
+        self,
+        *,
+        owner: str | None = None,
+        agent: str | None = None,
+        repo: str | None = None,
+        branch: str | None = None,
+        harness: str | None = None,
+        agent_version: str | None = None,
+        model: str | None = None,
+        labels: Mapping[str, str] | None = None,
+        source: str | None = None,
+        since: str | datetime | None = None,
+        until: str | datetime | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> m.SessionList:
+        """`GET /v1/search/sessions` (see `SeshiClient.search_sessions`)."""
+        request = _session_list_request(
+            owner=owner,
+            agent=agent,
+            repo=repo,
+            branch=branch,
+            harness=harness,
+            agent_version=agent_version,
+            model=model,
+            labels=labels,
+            source=source,
+            since=since,
+            until=until,
+            limit=limit,
+            after=after,
+        )
+        return await self._run(calls.search_sessions(request))
 
     async def redaction_rules(self) -> m.RedactionRules:
         """`GET /v1/redaction/rules`."""
@@ -958,7 +1353,7 @@ class AsyncSeshiClient(_Base):
         """`GET /v1/admin/sources`."""
         return await self._run(calls.sources(days))
 
-    async def source(self, id: str, *, days: int | None = None) -> m.SourceStatus | None:
+    async def source(self, id: str, *, days: int | None = None) -> m.SourceDetail | None:
         """One source's status; None for an unknown source."""
         return await self._run(calls.source(id, days))
 
@@ -973,6 +1368,60 @@ class AsyncSeshiClient(_Base):
     ) -> m.RecordsPage | None:
         """A source's failure or drop records; None for an unknown source."""
         return await self._run(calls.records(kind, id, since, after, limit))
+
+    async def runtime_config(self, *, wait: str | None = None) -> m.RuntimeConfigStatus:
+        """`GET /v1/admin/config`."""
+        return await self._run(calls.runtime_config(wait))
+
+    async def patch_runtime_config(
+        self,
+        *,
+        set: Mapping[str, Any] | None = None,
+        unset: list[str] | None = None,
+        if_match: str | None = None,
+        create: bool = False,
+    ) -> m.RuntimeWrite:
+        """`PATCH /v1/admin/config`."""
+        return await self._run(calls.patch_runtime_config(set, unset, if_match, create))
+
+    async def put_config_file(
+        self,
+        name: str,
+        content: bytes | str,
+        *,
+        if_match: str | None = None,
+        create: bool = False,
+    ) -> m.RuntimeFileWrite:
+        """`PUT /v1/admin/config/files/{name}`."""
+        data = content.encode() if isinstance(content, str) else content
+        return await self._run(calls.put_config_file(name, data, if_match, create))
+
+    async def delete_config_file(
+        self, name: str, *, if_match: str | None = None
+    ) -> m.RuntimeFileWrite | None:
+        """`DELETE /v1/admin/config/files/{name}`; None when there is none."""
+        return await self._run(calls.delete_config_file(name, if_match))
+
+    async def put_source(
+        self,
+        id: str,
+        source: Mapping[str, Any],
+        *,
+        if_match: str | None = None,
+        create: bool = False,
+    ) -> m.StoredSourceWrite:
+        """`PUT /v1/admin/sources/{id}`."""
+        return await self._run(calls.put_source(id, source, if_match, create))
+
+    async def delete_source(
+        self, id: str, *, if_match: str | None = None
+    ) -> m.SourceDeleted | None:
+        """`DELETE /v1/admin/sources/{id}`; None when there is none."""
+        return await self._run(calls.delete_source(id, if_match))
+
+    async def reseal_secrets(self) -> m.ResealResult:
+        """`POST /v1/admin/secrets/reseal`."""
+        return await self._run(calls.reseal_secrets())
 
 
 def auth_config(

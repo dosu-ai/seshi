@@ -31,6 +31,159 @@ const ok = (tree: Record<string, unknown>): ServerConfig => {
   return result.data;
 };
 
+describe("search.sql", () => {
+  it("has the limits docs/search.md gives by default", () => {
+    expect(ok({}).search.sql).toEqual({
+      timeout: 15_000,
+      memory: 1024 ** 3,
+      worker_memory: 2 * 1024 ** 3,
+      max_rows: 1000,
+      threads: 2,
+      members: false,
+    });
+    expect(
+      ok({ search: { sql: { workers: 4, timeout: "30s", memory: "256MiB" } } }).search.sql,
+    ).toMatchObject({ workers: 4, timeout: 30_000, memory: 256 * 1024 ** 2 });
+  });
+
+  it("refuses members = true on a SQLite index, which is not for production use with members", () => {
+    expect(messages({ search: { sql: { members: true } } })).toEqual([
+      'search.sql.members: needs backend = "lance": sql on a SQLite index has no wall below its statement check and is not for production use with members (docs/search.md)',
+    ]);
+    const reader = { access_key_id: "reader", secret_access_key: "reader-secret" };
+    expect(
+      ok({ search: { backend: "lance", sql: { members: true, storage: reader } } }).search.sql
+        .members,
+    ).toBe(true);
+  });
+
+  it("refuses members = true without a read-only credential, or on a folder index (gate 4)", () => {
+    expect(messages({ search: { backend: "lance", sql: { members: true } } })).toEqual([
+      "search.sql.members: needs [search.sql.storage], a read-only credential for the index: without one the sql workers hold the index's own, which can write (docs/search.md)",
+    ]);
+    const folder =
+      "search.sql.members: needs the LanceDB index in a bucket: a folder has no credential to narrow, and the sql workers would read and write it with the server's own file access (docs/search.md)";
+    expect(
+      messages({
+        store: { url: "file:///srv/seshi" },
+        search: { backend: "lance", sql: { members: true } },
+      }),
+    ).toEqual([folder]);
+    expect(
+      messages({
+        search: { backend: "lance", lance: { uri: "/srv/index" }, sql: { members: true } },
+      }),
+    ).toEqual([folder]);
+    // Admins' and service tokens' sql keeps working without one, with doctor's warning.
+    expect(ok({ store: { url: "file:///srv/seshi" }, search: { backend: "lance" } })).toBeDefined();
+  });
+
+  it("takes a read-only storage credential and DuckDB's threads for a LanceDB index only", () => {
+    const lance = ok({
+      store: { url: "gs://acme/seshi" },
+      search: {
+        backend: "lance",
+        sql: { threads: 4, storage: { service_account_key: "{}" } },
+      },
+    }).search.sql;
+    expect(lance.threads).toBe(4);
+    expect(lance.storage?.service_account_key?.reveal()).toBe("{}");
+    expect(ok({}).search.sql.threads).toBe(2);
+    expect(messages({ search: { sql: { storage: { sas_token: "sv=1" } } } })).toEqual([
+      'search.sql.storage: is for backend = "lance": sql on SQLite reads the index file on this disk',
+    ]);
+    expect(
+      messages({ search: { backend: "lance", sql: { storage: { access_key_id: "a" } } } }),
+    ).toEqual(["search.sql.storage: access_key_id and secret_access_key go together"]);
+    expect(
+      messages({
+        store: { url: "s3://acme/seshi" },
+        search: {
+          backend: "lance",
+          sql: {
+            storage: { impersonate_service_account: "sql-ro@my-proj.iam.gserviceaccount.com" },
+          },
+        },
+      }),
+    ).toEqual([expect.stringContaining("impersonate_service_account")]);
+    expect(
+      messages({
+        store: { url: "s3://acme/seshi" },
+        search: { backend: "lance", sql: { storage: { role: { arn: "not-an-arn" } } } },
+      }),
+    ).toEqual([expect.stringContaining("an AWS IAM role ARN")]);
+    const gcpImpersonated = ok({
+      store: { url: "gs://acme/seshi" },
+      search: {
+        backend: "lance",
+        sql: {
+          members: true,
+          storage: { impersonate_service_account: "sql-ro@my-proj.iam.gserviceaccount.com" },
+        },
+      },
+    }).search.sql;
+    expect(gcpImpersonated.storage?.impersonate_service_account).toBe(
+      "sql-ro@my-proj.iam.gserviceaccount.com",
+    );
+    const awsRole = ok({
+      search: {
+        backend: "lance",
+        sql: {
+          members: true,
+          storage: {
+            role: {
+              arn: "arn:aws:iam::123456789012:role/seshi-sql",
+              external_id: "ext-1",
+              session_name: "adx-sql",
+            },
+          },
+        },
+      },
+    }).search.sql;
+    expect(awsRole.storage?.role?.arn).toBe("arn:aws:iam::123456789012:role/seshi-sql");
+    expect(awsRole.storage?.role?.external_id?.reveal()).toBe("ext-1");
+    expect(awsRole.storage?.role?.session_name).toBe("adx-sql");
+    expect(
+      messages({
+        store: { url: "gs://acme/seshi" },
+        search: {
+          backend: "lance",
+          sql: {
+            storage: {
+              impersonate_service_account: "sql-ro@my-proj.iam.gserviceaccount.com",
+              service_account_key: "{}",
+            },
+          },
+        },
+      }),
+    ).toEqual([expect.stringContaining("search.sql.storage: give one kind of credential")]);
+    expect(
+      messages({
+        search: {
+          backend: "lance",
+          sql: {
+            storage: {
+              role: { arn: "arn:aws:iam::123456789012:role/seshi-sql" },
+              access_key_id: "a",
+              secret_access_key: "b",
+            },
+          },
+        },
+      }),
+    ).toEqual([expect.stringContaining("search.sql.storage: give one kind of credential")]);
+  });
+
+  it("refuses limits it cannot keep", () => {
+    expect(messages({ search: { sql: { max_rows: 5000, timeout: "100ms", workers: 0 } } })).toEqual(
+      [
+        "search.sql.workers: Too small: expected number to be >=1",
+        "search.sql.timeout: must be at least 1s",
+        "search.sql.max_rows: Too big: expected number to be <=1000",
+      ],
+    );
+  });
+});
+
 describe("parseListen", () => {
   it("reads host:port, :port and port", () => {
     expect(parseListen(":7200")).toEqual({ hostname: "0.0.0.0", port: 7200 });
@@ -49,11 +202,19 @@ describe("parseListen", () => {
 });
 
 describe("store", () => {
-  it("takes s3, r2 and file URLs", () => {
-    for (const url of ["s3://b", "s3://b/p/q", "r2://b/p", "file:///data", "/data"]) {
+  it("takes s3, r2, az, gs and file URLs", () => {
+    for (const url of [
+      "s3://b",
+      "s3://b/p/q",
+      "r2://b/p",
+      "az://c/p",
+      "gs://b/p",
+      "file:///data",
+      "/data",
+    ]) {
       expect(serverConfigSchema.safeParse({ store: { url } }).success).toBe(true);
     }
-    for (const url of ["http://b", "s3://", "gs://b", "data"]) {
+    for (const url of ["http://b", "s3://", "gs://", "ftp://b", "data"]) {
       expect(serverConfigSchema.safeParse({ store: { url } }).success).toBe(false);
     }
   });
@@ -67,10 +228,69 @@ describe("store", () => {
       },
     });
     expect(config.store.credentials?.access_key_id).toBeInstanceOf(Secret);
-    expect(config.store.credentials?.secret_access_key.ref).toEqual({
+    expect(config.store.credentials?.secret_access_key?.ref).toEqual({
       kind: "file",
       path: "/run/k",
     });
+  });
+
+  it("takes an Azure account key or SAS token for az://, with the account name", () => {
+    const keyed = ok({
+      store: {
+        url: "az://sessions/prod",
+        account_name: "acct",
+        credentials: { account_key: { env: "AZURE_KEY" } },
+      },
+    });
+    expect(keyed.store.account_name).toBe("acct");
+    expect(keyed.store.credentials?.account_key).toBeInstanceOf(Secret);
+    expect(ok({ store: { url: "az://c", credentials: { sas_token: "sv=1&sig=x" } } })).toBeTruthy();
+    expect(ok({ store: { url: "az://c" } }).store.credentials).toBeUndefined();
+  });
+
+  it("takes a service account key for gs://, or none for Application Default Credentials", () => {
+    const keyed = ok({
+      store: {
+        url: "gs://sessions/prod",
+        credentials: { service_account_key: { file: "/k.json" } },
+      },
+    });
+    expect(keyed.store.credentials?.service_account_key).toBeInstanceOf(Secret);
+    expect(ok({ store: { url: "gs://b" } }).store.credentials).toBeUndefined();
+    expect(messages({ store: { url: "gs://b", credentials: { account_key: "k" } } })).toEqual([
+      "store.credentials: a gs:// bucket takes service_account_key, not account_key or sas_token",
+    ]);
+    expect(
+      messages({ store: { url: "s3://b", credentials: { service_account_key: "{}" } } }),
+    ).toEqual([
+      "store.credentials: an s3:// or r2:// bucket takes access_key_id and secret_access_key, not service_account_key",
+    ]);
+    expect(
+      messages({
+        store: { url: "gs://b", credentials: { service_account_key: "{}", access_key_id: "a" } },
+      })[0],
+    ).toContain("give one kind of key");
+  });
+
+  it("refuses mixed keys, half an S3 key, and keys for the other kind of bucket", () => {
+    expect(
+      messages({ store: { url: "az://c", credentials: { account_key: "k", sas_token: "s" } } }),
+    ).toEqual([
+      "store.credentials: give one kind of key: access_key_id and secret_access_key (s3://, r2://), account_key or sas_token (az://), service_account_key (gs://)",
+    ]);
+    expect(messages({ store: { url: "s3://b", credentials: { access_key_id: "a" } } })).toEqual([
+      "store.credentials: access_key_id and secret_access_key go together",
+    ]);
+    expect(
+      messages({
+        store: { url: "az://c", credentials: { access_key_id: "a", secret_access_key: "s" } },
+      }),
+    ).toEqual([
+      "store.credentials: an az:// bucket takes account_key or sas_token, not access_key_id",
+    ]);
+    expect(messages({ store: { url: "r2://b", credentials: { sas_token: "s" } } })[0]).toContain(
+      "an s3:// or r2:// bucket takes access_key_id",
+    );
   });
 });
 

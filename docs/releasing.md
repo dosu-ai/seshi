@@ -31,6 +31,8 @@ from any other branch, and nothing is published by hand.
    |---|---|
    | `seshi-<os>-<cpu>.tar.gz` | macOS and Linux: `seshi` and `LICENSE` |
    | `seshi-windows-<cpu>.zip` | Windows: `seshi.exe` and `LICENSE` |
+   | `seshi-server-linux-<cpu>.tar.gz` | The server build for Linux (x64, arm64): the same `seshi` with the LanceDB search backend (F10.6), what the image ships. Not on npm, and not what the install scripts fetch |
+   | `seshi-server-sql-linux-<cpu>.tar.gz` | The `-sql` server build for Linux: the server build with DuckDB, for `sql` on a LanceDB index, with DuckDB's library and its `lance` extension in `duckdb/` beside the binary, what the `-sql` image ships. The extension comes from extensions.duckdb.org, checked against `scripts/duckdb-extensions.json`; bumping `@duckdb/node-api` needs new pins there, and the build refuses a DuckDB version it has none for |
    | `install.sh`, `install.ps1` | The install scripts (stable at `…/releases/latest/download/`) |
    | `SHA256SUMS` | `sha256sum` format, over every asset above |
 
@@ -41,9 +43,11 @@ from any other branch, and nothing is published by hand.
    `npm i @dosu/seshi` never resolves a
    platform package that is not there yet. A version already on the registry is skipped, so
    the job can be re-run. Prereleases go under the `next` tag.
-4. **`image`** downloads the two Linux archives, checks them, and builds
+4. **`image`** downloads the two Linux server archives, checks them, and builds
    `ghcr.io/<repo>` for linux/amd64 and linux/arm64 from those binaries
-   (`--build-arg BINARY=prebuilt`), tagged `X.Y.Z`, `X.Y` and `latest`.
+   (`--build-arg BINARY=prebuilt`), tagged `X.Y.Z`, `X.Y` and `latest`. From the two
+   `seshi-server-sql-linux-*` archives it builds the `-sql` image the same way
+   (`--build-arg VARIANT=sql`), tagged `X.Y.Z-sql`, `X.Y-sql` and `latest-sql`.
 5. **`pypi`** builds the Python client from the release's tag and publishes it to PyPI as
    `seshi` ([below](#pypi)).
 6. **`verify`** installs the published release on all six platforms with `install.sh` or
@@ -55,6 +59,10 @@ from any other branch, and nothing is published by hand.
    which would install a launcher with no binary.
 
 ## Targets
+
+The release job installs with `bun install --cpu='*'`, so both Linux server builds find
+LanceDB's native package for their CPU (`scripts/build-binary.ts` refuses a server build whose
+package is missing, rather than ship one without it).
 
 `scripts/release/targets.ts` is the one list: darwin-arm64, darwin-x64, linux-x64, linux-arm64
 (glibc), windows-x64 and windows-arm64. x64 builds use Bun's `-baseline` target. The install
@@ -140,16 +148,10 @@ Publishing page) to match, or the upload is refused.
   `publish-npm` logs why and the release goes on. For it to publish, the token must be allowed
   to publish new packages outside `@dosu` as well. Until `seshi` is out, the docs name
   `@dosu/seshi` only.
-- **Repository name.** The repository was `dosu-ai/sessiondb` and is now `dosu-ai/seshi`.
-  `REPOSITORY` in `scripts/release/targets.ts` and the two install scripts name it (a test
-  keeps them equal); GitHub redirects the old URLs, including sessiondb's release downloads.
-  The release job's app token is scoped to the repository by name, which `ci.yml` reads from
-  the event, so a rename needs no change there. The image moves with it to
-  `ghcr.io/dosu-ai/seshi`; the old `ghcr.io/dosu-ai/sessiondb` keeps sessiondb's tags.
-- **The old package.** Give `@dosu/sessiondb` its last release pointing to seshi (X3.8): publish
-  one more patch whose README says it moved to `@dosu/seshi` and `@dosu/seshi-client`, then
-  `npm deprecate @dosu/sessiondb "moved to seshi: npm i -g @dosu/seshi; the client is @dosu/seshi-client"`.
-  This is a one-off, done by hand from the last sessiondb tag.
+- **Repository name.** `REPOSITORY` in `scripts/release/targets.ts` and the two install
+  scripts name the repository, `dosu-ai/seshi` (a test keeps them equal). The release job's app
+  token is scoped to the repository by name, which `ci.yml` reads from the event, so renaming
+  the repository needs no change there; the image is `ghcr.io/dosu-ai/<repository>`.
 - **Open VSX** (the Cursor extension). Create an Eclipse account, sign the Open VSX publisher
   agreement, create the `dosu` namespace (`bunx ovsx@1.3.0 create-namespace dosu -p <token>`)
   and claim it, and give CI an `OVSX_PAT` secret. Without it the `openvsx` job publishes

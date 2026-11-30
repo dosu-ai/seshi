@@ -7,7 +7,7 @@ export type {
   IngestResult,
   ListSessionsOptions,
   ReadChangesOptions,
-  SessionDB,
+  Seshi,
   SessionsPage,
   SessionUpload,
   ShippedPrefix,
@@ -131,7 +131,6 @@ export {
   LAYOUT_SCHEMA,
   LAYOUT_SCHEMA_V1,
   LAYOUT_SCHEMAS,
-  LEGACY_LAYOUT_SCHEMA,
   localWriter,
   METADATA_SCHEMA,
   UPLOAD_SOURCE,
@@ -172,6 +171,8 @@ export {
 } from "./schemas/trajectory";
 export { type SchemaFile, schemaProblems } from "./schemas/validate";
 export {
+  DEFAULT_SEARCH_MAX_CHARS,
+  MAX_SEARCH_CHARS,
   SEARCH_SORTS,
   type SearchIndexState,
   type SearchMatch,
@@ -179,7 +180,25 @@ export {
   type SearchResult,
   type SearchResults,
   type SearchSort,
+  type SessionList,
+  type SessionListRequest,
+  type SessionSummary,
 } from "./search";
+export {
+  CONDENSED_TOOL_CHARS,
+  DEFAULT_READ_CONTEXT,
+  EVENT_ROLES,
+  MAX_READ_CHARS,
+  MAX_READ_CONTEXT,
+  MIN_READ_CHARS,
+  SESSION_READ_MODES,
+  type SessionEvent,
+  type SessionEvents,
+  type SessionEventsRequest,
+  type SessionHeader,
+  type SessionReadMode,
+  type SessionTokens,
+} from "./session-events";
 export type {
   AssembledSpans,
   ReceivedSpan,
@@ -193,4 +212,13 @@ export type {
   SpanTool,
   SpanValue,
 } from "./spans";
+export type {
+  SqlColumn,
+  SqlDialect,
+  SqlIndexInfo,
+  SqlRequest,
+  SqlResult,
+  SqlSchema,
+  SqlScope,
+} from "./sql";
 export { VERSION } from "./version";
