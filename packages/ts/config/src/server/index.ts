@@ -8,7 +8,7 @@ import { limitsSection } from "./limits";
 import { recordsSection } from "./records";
 import { redactionSection } from "./redaction";
 import { reviewSection } from "./review";
-import { searchSection } from "./search";
+import { searchSection, sqlStorageMismatch } from "./search";
 import { secretsSection } from "./secrets";
 import { serverSection } from "./server";
 import { sourcesSection, UPLOAD_SOURCE_ID } from "./sources";
@@ -137,18 +137,24 @@ function crossCheck(
   // statement check. A folder has none to narrow; without [search.sql.storage] the workers hold
   // the index's own, which can write. `seshi serve` also checks the one it is given cannot.
   const { search } = config;
-  if (search.backend === "lance" && search.sql.members) {
+  if (search.backend === "lance") {
     const index = search.lance.uri ?? config.store.url;
-    if (index.startsWith("/") || index.startsWith("file:")) {
-      issue(
-        ["search", "sql", "members"],
-        "needs the LanceDB index in a bucket: a folder has no credential to narrow, and the sql workers would read and write it with the server's own file access (docs/search.md)",
-      );
-    } else if (search.sql.storage === undefined) {
-      issue(
-        ["search", "sql", "members"],
-        "needs [search.sql.storage], a read-only credential for the index: without one the sql workers hold the index's own, which can write (docs/search.md)",
-      );
+    if (search.sql.storage !== undefined) {
+      const mismatch = sqlStorageMismatch(index, search.sql.storage);
+      if (mismatch) issue(["search", "sql", "storage"], mismatch);
+    }
+    if (search.sql.members) {
+      if (index.startsWith("/") || index.startsWith("file:")) {
+        issue(
+          ["search", "sql", "members"],
+          "needs the LanceDB index in a bucket: a folder has no credential to narrow, and the sql workers would read and write it with the server's own file access (docs/search.md)",
+        );
+      } else if (search.sql.storage === undefined) {
+        issue(
+          ["search", "sql", "members"],
+          "needs [search.sql.storage], a read-only credential for the index: without one the sql workers hold the index's own, which can write (docs/search.md)",
+        );
+      }
     }
   }
 }
@@ -219,8 +225,13 @@ export {
   SEARCH_BACKENDS,
   type SearchSection,
   type SqlSection,
+  type SqlStorageCredentials,
+  type SqlStorageRole,
   searchSection,
   sqlSection,
+  sqlStorageCredentials,
+  sqlStorageMismatch,
+  sqlStorageRole,
 } from "./search";
 export {
   MIN_SEALING_KEY_LENGTH,

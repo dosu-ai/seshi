@@ -1,6 +1,6 @@
 import { DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
 import { describe, expect, it } from "vitest";
-import { jsonValue, prepareKind, storageSecret } from "./engine";
+import { DuckdbEngine, jsonValue, maskValues, prepareKind, storageSecret } from "./engine";
 
 describe("jsonValue", () => {
   it("gives integers as numbers at any depth: lists, arrays, structs, maps, unions", async () => {
@@ -34,10 +34,67 @@ describe("storageSecret", () => {
     expect(
       storageSecret(JSON.stringify({ google_service_account_key: "{}", aws_region: "x" })),
     ).toContain("PROVIDER config");
+    expect(storageSecret({ google_storage_token: "tok-123" })).toContain(
+      "PROVIDER config, STORAGE_OPTIONS map(['google_storage_token']::VARCHAR[], ['tok-123']::VARCHAR[])",
+    );
+    expect(
+      storageSecret({
+        aws_access_key_id: "ASIA",
+        aws_secret_access_key: "s",
+        aws_session_token: "t",
+        aws_region: "us-west-2",
+      }),
+    ).toContain("PROVIDER config");
     expect(storageSecret("{}")).toContain("PROVIDER credential_chain");
     expect(storageSecret(JSON.stringify({ aws_region: "us-east-1" }))).toContain(
       "PROVIDER credential_chain, STORAGE_OPTIONS map(['aws_region']::VARCHAR[], ['us-east-1']::VARCHAR[])",
     );
+    // A key file as Google writes it: JSON over several lines.
+    const key = '{\n  "type": "service_account",\n  "private_key": "-----BEGIN-----\\nabc\\n"\n}\n';
+    expect(storageSecret(JSON.stringify({ google_service_account_key: key }))).toContain(
+      `['${key}']::VARCHAR[]`,
+    );
+    expect(() => storageSecret({ google_storage_token: "bad\0token" })).toThrow(/NUL/);
+    expect(() => storageSecret({ "google_storage_token\n": "tok" })).toThrow(/control character/);
+  });
+
+  it("masks every option value, and each line of one, in an error about the secret", () => {
+    const options = { google_service_account_key: '{\n  "private_key": "s3cr3t-line"\n}', a: "ab" };
+    const said = maskValues(
+      `Invalid Input Error: near "  "private_key": "s3cr3t-line"" in ${options.google_service_account_key}`,
+      options,
+    );
+    expect(said).not.toContain("s3cr3t-line");
+    expect(said).toContain("Invalid Input Error");
+    expect(maskValues("x", "not json")).toBe("the storage options are not JSON");
+  });
+
+  it("executes a DuckDB query with per-query request.setup.storage_options", async () => {
+    const engine = new DuckdbEngine();
+    const res = await engine.run({
+      id: "q1",
+      engine: "duckdb",
+      sql: "SELECT 1 AS ok",
+      setup: {
+        tables: { sessions: "", events: "", llm_calls: "" },
+        views: [],
+        storage_options: {
+          google_storage_token: "short-lived-token",
+        },
+      },
+      limits: {
+        max_rows: 10,
+        max_bytes: 65536,
+        timeout_ms: 5000,
+      },
+    });
+    // When the lance extension is not installed in the unit test env, DuckdbEngine reports
+    // unavailable cleanly; when it is installed, the query executes with the per-query secret.
+    if (!res.ok) {
+      expect(res.error.kind).toBe("unavailable");
+    } else {
+      expect(res.rows).toEqual([[1]]);
+    }
   });
 });
 

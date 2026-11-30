@@ -30,6 +30,7 @@ export type {
   SqlWorkerRequest,
   SqlWorkerResponse,
 } from "./protocol";
+export { SQL_STORAGE_FAILURE } from "./protocol";
 export {
   DEFAULT_SQL_SETTINGS,
   SQL_DEFAULT_WINDOW_MS,
