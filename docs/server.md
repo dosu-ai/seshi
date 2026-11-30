@@ -220,12 +220,8 @@ the request timeout at 120 seconds or more; a large transcript can take that lon
 and verify. Platforms that cap request bodies (Cloud Run's HTTP/1 limit is 32 MiB) are fine as
 long as clients send `Content-Encoding: gzip`, which every route accepts.
 
-On Kubernetes, the Helm chart `oci://ghcr.io/dosu-ai/charts/seshi`
-([dosu-ai/helm-charts](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi)) runs
-this image: one pod with both roles, or several API pods beside one worker pod. A Job it runs
-on install makes the first admin token and the org key and keeps them in a Secret. Its README
-also covers bucket keys and workload identity, and trying it on kind with a folder store. The
-chart's `appVersion` is the seshi release it runs, which can trail the latest one.
+On Kubernetes, use the Helm chart `oci://ghcr.io/dosu-ai/charts/seshi`; its
+[README](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi) says how to install it.
 
 Each cloud's own object storage holds the bucket:
 
