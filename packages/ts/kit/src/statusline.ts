@@ -79,9 +79,12 @@ export function detachStatusLine(
   return { touched: true, remove: kind === "file" ? [target.chain] : [] };
 }
 
+/** A symlink counts as a file (a dotfiles manager may link it): it is read through, and removing
+ * it removes only the link. */
 function fileKind(path: string): "file" | "missing" | "other" {
   try {
-    return lstatSync(path).isFile() ? "file" : "other";
+    const stat = lstatSync(path);
+    return stat.isFile() || stat.isSymbolicLink() ? "file" : "other";
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
     throw err;
