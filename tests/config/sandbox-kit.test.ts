@@ -1,8 +1,9 @@
 /** The Docker Sandboxes kit (deploy/sandbox/) read as files: the descriptor installs this
  * repository's version, its token goes only where its network rule lets it, its hooks run a
  * helper the image carries and see the variables they read, it never names a `SESHI_*`
- * variable seshi would refuse, and its base image is pinned. The example environment files
- * hold no secret. scripts/sandbox-kit-smoke.sh builds the kit and runs it for real. */
+ * variable seshi would refuse, it rejects org-key mode, requires a port in `host`, and pins
+ * its frontends, base image, and release binary digests. The example environment files hold no
+ * secret. scripts/sandbox-kit-smoke.sh builds the kit and runs it for real. */
 
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -50,8 +51,13 @@ const examples = ["claude.sbxenv.yaml", "codex.sbxenv.yaml"].map((name) => ({
 }));
 
 describe("deploy/sandbox/seshi-sandbox-kit", () => {
-  it("is a v3 mixin the kit frontend builds", () => {
-    expect(descriptorText.split("\n")[0]).toBe("# syntax=docker/sandbox-kit:3");
+  it("is a v3 mixin whose build frontends are pinned by digest", () => {
+    expect(descriptorText.split("\n")[0]).toMatch(
+      /^# syntax=docker\/sandbox-kit:3@sha256:[0-9a-f]{64}$/,
+    );
+    expect(dockerfile.split("\n")[0]).toMatch(
+      /^# syntax=docker\/dockerfile:1@sha256:[0-9a-f]{64}$/,
+    );
     expect(descriptor.schemaVersion).toBe("3");
     expect(descriptor.kind).toBe("mixin");
     // Orders its hooks after the stock agents', whose settings it adds to.
@@ -65,6 +71,18 @@ describe("deploy/sandbox/seshi-sandbox-kit", () => {
     expect(dockerfile).toContain("ARG SESHI_VERSION");
     // biome-ignore lint/suspicious/noTemplateCurlyInString: sandbox-kit expression, meant literally
     expect(descriptor.provides).toEqual(["seshi@${{ kit.args.version }}"]);
+  });
+
+  it("omits org-key mode (no user arg) and requires a port in host", () => {
+    expect(descriptor.args).not.toHaveProperty("user");
+    const hostPattern = new RegExp(descriptor.args.host?.pattern ?? "");
+    expect(hostPattern.test("localhost:7200")).toBe(true);
+    expect(hostPattern.test("seshi.example.com:443")).toBe(true);
+    expect(hostPattern.test("seshi.example.com")).toBe(false);
+    const startupCmd = [lifecycle.startup[0]?.command].flat();
+    expect(startupCmd.some((part) => part.startsWith("--user="))).toBe(false);
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: sandbox-kit expression, meant literally
+    expect(startupCmd).toContain("--host=${{ kit.args.host }}");
   });
 
   it("declares every arg it references", () => {
@@ -108,13 +126,20 @@ describe("deploy/sandbox/seshi-sandbox-kit", () => {
     expect(dockerfile).toContain("COPY seshi-sandbox /out/usr/local/bin/seshi-sandbox");
     expect(statSync(join(KIT, "seshi-sandbox")).mode & 0o111).not.toBe(0);
     expect(helper.split("\n")[0]).toBe("#!/bin/sh");
+    expect(helper).toContain("status)");
+    expect(helper).toContain("upload --since 30d --json");
   });
 
   it("names no SESHI_* variable that seshi would refuse", () => {
     const shape = shapeOf(cliConfigSchema);
     const files = [descriptorText, dockerfile, helper, demo, ...examples.map((e) => e.text)];
-    // A build arg reaches the Dockerfile only, never seshi's environment.
-    const buildArgs = new Set(Object.values(descriptor.args).map((arg) => arg.buildArg));
+    // Build args reach the Dockerfile only, never seshi's runtime environment.
+    const buildArgs = new Set<string | undefined>(
+      Object.values(descriptor.args).map((arg) => arg.buildArg),
+    );
+    for (const [, name] of dockerfile.matchAll(/^ARG (SESHI_[A-Z0-9_]+)/gm)) {
+      buildArgs.add(name);
+    }
     const names = new Set(
       files
         .flatMap((text) => text.match(/\bSESHI_[A-Z0-9_]+/g) ?? [])
@@ -129,7 +154,12 @@ describe("deploy/sandbox/seshi-sandbox-kit", () => {
     }
   });
 
-  it("checks the release it downloads and pins its base image", () => {
+  it("pins its Linux archive digests and base image", () => {
+    expect(dockerfile).toMatch(/^ARG SESHI_SHA256_AMD64=[0-9a-f]{64}$/m);
+    expect(dockerfile).toMatch(/^ARG SESHI_SHA256_ARM64=[0-9a-f]{64}$/m);
+    expect(dockerfile).toContain(
+      'printf \'%s  %s\\n\' "$expected" "seshi-linux-$arch.tar.gz" | sha256sum -c -',
+    );
     expect(dockerfile).toContain("sha256sum -c -");
     for (const from of dockerfile.match(/^FROM .*$/gm) ?? []) {
       if (/^FROM scratch$/.test(from)) continue;
@@ -139,12 +169,17 @@ describe("deploy/sandbox/seshi-sandbox-kit", () => {
 });
 
 describe("deploy/sandbox/demo.sh", () => {
-  it("is an executable sh script that drives the example environment's sandbox", () => {
+  it("is an executable sh script isolated from the default server and checks flush before rm", () => {
     expect(demo.split("\n")[0]).toBe("#!/bin/sh");
     expect(statSync(join(SANDBOX, "demo.sh")).mode & 0o111).not.toBe(0);
     const env = Bun.YAML.parse(examples[0]?.text ?? "") as { name: string };
     expect(demo).toContain(`BOX=${env.name}`);
     expect(demo).toContain('ENV_FILE="$KIT_DIR/examples/claude.sbxenv.yaml"');
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX shell parameter expansion, meant literally
+    expect(demo).toContain("DEMO_PROJECT=${DEMO_PROJECT:-seshi-demo}");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX shell parameter expansion, meant literally
+    expect(demo).toContain("DEMO_PORT=${DEMO_PORT:-17200}");
+    expect(demo).toContain('if sbx exec "$BOX" -- seshi-sandbox flush');
   });
 });
 
@@ -152,11 +187,13 @@ describe("deploy/sandbox/examples", () => {
   it.each(examples)("$name uses the kit beside it and holds no secret", ({ text }) => {
     const env = Bun.YAML.parse(text) as {
       schemaVersion: string;
+      args?: Record<string, { default?: string }>;
       kits: { source: string; args?: Record<string, string> }[];
       secrets?: Record<string, Record<string, unknown>>;
       lifecycle?: { preRemove?: { command: string }[] };
     };
     expect(env.schemaVersion).toBe("1");
+    expect(env.args).not.toHaveProperty("user");
     expect(env.kits.map((k) => k.source)).toContain("../seshi-sandbox-kit");
     for (const name of Object.keys(env.kits[0]?.args ?? {})) {
       expect(descriptor.args, name).toHaveProperty(name);

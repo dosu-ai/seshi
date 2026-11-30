@@ -1,11 +1,12 @@
 #!/bin/sh
 # seshi's part of a Docker sandbox's life. The seshi sandbox kit runs `setup` once, when the
-# sandbox is created, and `start` on every boot. `flush` is for you, or an environment file's
-# preRemove, before the sandbox is deleted.
+# sandbox is created, and `start` on every boot. `status` checks hooks and sign-in, and `flush`
+# is for you, or an environment file's preRemove, before the sandbox is deleted.
 #
-#   seshi-sandbox setup                                # add capture hooks to the agents here
-#   seshi-sandbox start --server=<url> [--user=<name>] # sign in, then send what is queued
-#   seshi-sandbox flush                                # send everything; exit 1 if any is left
+#   seshi-sandbox setup                                    # add capture hooks to the agents here
+#   seshi-sandbox start --server=<url> [--host=<host:port>] # sign in with a device token, drain queue
+#   seshi-sandbox status                                   # check hooks and sign-in; exit 1 if broken
+#   seshi-sandbox flush                                    # send everything; exit 1 if any is left
 #
 # setup and start always exit 0: a capture kit must never stop a sandbox from starting, so
 # they print what went wrong instead. The sandbox keeps a hook's output in its log.
@@ -21,6 +22,18 @@ if [ -z "${HOME:-}" ] || [ "$HOME" = / ]; then
   HOME=${HOME:-/home/agent}
   export HOME
 fi
+
+# Run a command with a wall-clock timeout when GNU/BusyBox `timeout` is present, so a hung HTTP
+# connection cannot stretch retries across hours (the client default timeout is 120 s).
+run_with_timeout() {
+  secs=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  else
+    "$@"
+  fi
+}
 
 # Credentials in credentials.json (0600) beside the CLI config, never a keychain: a sandbox has
 # no secret service, and a login would hang or fail looking for one.
@@ -50,6 +63,89 @@ agents() {
   printf '%s' "$found"
 }
 
+# Whether `seshi capture status --json` reports `agent` as installed.
+agent_installed() {
+  printf '%s' "$2" | tr -d ' \n\r\t' | grep -q "\"agent\":\"$1\",\"installed\":true"
+}
+
+# Check installed capture hooks per detected agent and print one verdict line per agent.
+# Returns 0 when every detected agent has hooks installed (or none are present), 1 otherwise.
+check_hooks() {
+  found=$(agents)
+  if [ -z "$found" ]; then
+    say "hooks: no Claude Code or Codex here"
+    return 0
+  fi
+  status_json=$("$SESHI" capture status --json 2>/dev/null)
+  if [ -z "$status_json" ]; then
+    for agent in $found; do
+      say "hooks MISSING: $agent (could not read 'seshi capture status --json')"
+    done
+    return 1
+  fi
+  bad=0
+  for agent in $found; do
+    if agent_installed "$agent" "$status_json"; then
+      say "hooks ok: $agent"
+    else
+      say "hooks MISSING: $agent"
+      bad=1
+    fi
+  done
+  return "$bad"
+}
+
+# Derive the proxy host:port corresponding to --server (host.docker.internal maps to localhost,
+# and omitted ports default to 80 for http and 443 for https).
+expected_host_for_server() {
+  url=$1
+  case "$url" in
+    http://*) scheme=http; rest=${url#http://} ;;
+    https://*) scheme=https; rest=${url#https://} ;;
+    *) return 1 ;;
+  esac
+  authority=${rest%%/*}
+  case "$authority" in
+    *:*)
+      h=${authority%:*}
+      p=${authority##*:}
+      ;;
+    *)
+      h=$authority
+      if [ "$scheme" = https ]; then p=443; else p=80; fi
+      ;;
+  esac
+  if [ "$h" = host.docker.internal ]; then h=localhost; fi
+  printf '%s:%s' "$h" "$p"
+}
+
+# Validate --host has an explicit port and matches --server; warn at once if not.
+check_server_host() {
+  server=$1
+  host=$2
+  [ -n "$host" ] || return 0
+  case "$host" in
+    *:*)
+      port=${host##*:}
+      case "$port" in
+        '' | *[!0-9]*)
+          say "warning: --host=$host must include a numeric port (e.g. localhost:7200 or seshi.example.com:443)"
+          return 0
+          ;;
+      esac
+      ;;
+    *)
+      say "warning: --host=$host is missing a port (use :443 for HTTPS servers, e.g. ${host}:443)"
+      return 0
+      ;;
+  esac
+  if expected=$(expected_host_for_server "$server"); then
+    if [ "$host" != "$expected" ]; then
+      say "warning: --server=$server expects --host=$expected, but got --host=$host; the proxy's network rule and token injection will not match"
+    fi
+  fi
+}
+
 setup() {
   keychain_off || say "could not write the seshi CLI config"
   found=$(agents)
@@ -59,52 +155,74 @@ setup() {
   fi
   # Idempotent: a second install changes nothing. Its words are split on purpose.
   # shellcheck disable=SC2086
-  "$SESHI" capture install $found || say "capture install exited $? (see above)"
+  "$SESHI" capture install $found
+  install_code=$?
+  if [ "$install_code" -ne 0 ]; then
+    say "capture install exited $install_code (see above); checking installed hooks"
+  fi
+  check_hooks || true
 }
 
 login() {
   server=$1
-  user=$2
   if [ -z "${SESHI_TOKEN:-}" ]; then
-    say "no SESHI_TOKEN: run 'sbx secret set seshi' on the host, or 'seshi login --server $server' in the sandbox"
+    say "no SESHI_TOKEN: run 'sbx secret set seshi' on the host with a device token, or 'seshi login --server $server --token -' in the sandbox"
     return 0
   fi
-  if [ -n "$user" ]; then
-    set -- --key - --user "$user"
-  else
-    set -- --token -
-  fi
-  # This runs in the background, so it can wait out a server that is down or still starting:
-  # sessions queue meanwhile, and the uploader sends them once it is signed in. A server that
-  # refuses the credential (exit 5) or a usage or config error (2, 3) will not change, so stop.
-  # LOGIN_TRIES and LOGIN_WAIT are for scripts/sandbox-kit-smoke.sh; the kit passes neither.
+  # Device tokens only: `seshi login --token -` never sends X-Seshi-User, so an org key is
+  # refused by the server with exit 5. Runs in the background so it can wait out a server that
+  # is down or still starting; sessions queue meanwhile and upload once signed in.
+  # LOGIN_TRIES, LOGIN_WAIT, LOGIN_TIMEOUT and LOGIN_DEADLINE are overridable for tests.
+  max_tries=${LOGIN_TRIES:-60}
+  wait_secs=${LOGIN_WAIT:-15}
+  try_timeout=${LOGIN_TIMEOUT:-15}
+  deadline=$(($(date +%s) + ${LOGIN_DEADLINE:-900}))
   tries=0
+  last_code=0
+  last_out=""
   while :; do
-    printf '%s' "$SESHI_TOKEN" | "$SESHI" login --server "$server" "$@"
+    out=$(printf '%s' "$SESHI_TOKEN" | run_with_timeout "$try_timeout" "$SESHI" login --server "$server" --token - 2>&1)
     code=$?
     case "$code" in
-      0) return 0 ;;
+      0)
+        [ -n "$out" ] && printf '%s\n' "$out"
+        return 0
+        ;;
       2 | 3 | 5)
-        say "$server refused to sign in (exit $code); check the seshi secret, then run: seshi-sandbox start --server=$server"
+        [ -n "$out" ] && printf '%s\n' "$out"
+        say "$server refused to sign in (exit $code); store a device token (org keys are not supported in sandboxes) with 'sbx secret set seshi', then run: seshi-sandbox start --server=$server"
         return 0
         ;;
     esac
     tries=$((tries + 1))
-    if [ "$tries" -ge "${LOGIN_TRIES:-60}" ]; then
+    last_code=$code
+    last_out=$out
+    if [ "$tries" -eq 1 ]; then
+      say "sign-in to $server failed (attempt 1, exit $code): ${out:-timed out}; retrying for up to 15 minutes"
+    fi
+    now=$(date +%s)
+    if [ "$tries" -ge "$max_tries" ] || [ "$now" -ge "$deadline" ]; then
+      if [ "$tries" -gt 1 ]; then
+        say "sign-in to $server failed (attempt $tries, exit $last_code): ${last_out:-timed out}"
+      fi
       say "could not reach $server; sessions wait in the queue. The next boot tries again, or run: seshi-sandbox start --server=$server"
       return 0
     fi
-    sleep "${LOGIN_WAIT:-15}"
+    sleep "$wait_secs"
   done
 }
 
 start() {
   server=""
-  user=""
+  host=""
   for arg in "$@"; do
     case "$arg" in
       --server=*) server=${arg#--server=} ;;
-      --user=*) user=${arg#--user=} ;;
+      --host=*) host=${arg#--host=} ;;
+      --user=*)
+        say "org-key mode (--user) is not supported in sandboxes; use a device token instead"
+        return 0
+        ;;
       *) say "unknown argument $arg" ;;
     esac
   done
@@ -115,9 +233,27 @@ start() {
     say "no --server given; not signing in"
     return 0
   fi
-  login "$server" "$user"
+  check_server_host "$server" "$host"
+  login "$server"
   # What the uploader had not sent when the sandbox last stopped.
-  "$SESHI" daemon --once || say "the uploader exited $?; 'seshi capture status' says why"
+  "$SESHI" daemon --once || say "the uploader exited $?; 'seshi-sandbox status' and 'seshi capture status' say why"
+}
+
+status() {
+  bad=0
+  if ! check_hooks; then
+    bad=1
+  fi
+  whoami_out=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami 2>&1)
+  whoami_code=$?
+  if [ "$whoami_code" -eq 0 ]; then
+    first_line=$(printf '%s\n' "$whoami_out" | sed -n '1p')
+    say "sign-in ok: $first_line"
+  else
+    say "sign-in FAILED (exit $whoami_code): ${whoami_out:-timed out}"
+    bad=1
+  fi
+  return "$bad"
 }
 
 # Ask the background uploader a hook started (`seshi daemon`) to stop. It finishes the pass it
@@ -138,9 +274,49 @@ summary_number() {
 }
 
 flush() {
+  # Refuse to run as another user or with another HOME (e.g. `sbx exec --user root`): an empty
+  # state directory would otherwise report 0 queued and let the caller delete the sandbox.
+  state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/seshi"
+  uid=$(id -u)
+  state_owner=$(stat -c %u "$state_dir" 2>/dev/null || true)
+  if [ ! -d "$state_dir" ] || [ "$state_owner" != "$uid" ]; then
+    say "refusing to flush: capture state at $state_dir is missing or not owned by uid $uid (run flush as the agent user)"
+    return 1
+  fi
+  if [ -e "$state_dir/state.json" ]; then
+    file_owner=$(stat -c %u "$state_dir/state.json" 2>/dev/null || true)
+    if [ "$file_owner" != "$uid" ]; then
+      say "refusing to flush: $state_dir/state.json is not owned by uid $uid (run flush as the agent user)"
+      return 1
+    fi
+  fi
+  # Confirm sign-in and server reachability before checking the queue.
+  whoami_out=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami 2>&1)
+  whoami_code=$?
+  if [ "$whoami_code" -ne 0 ]; then
+    say "refusing to flush: not signed in or cannot reach the server (exit $whoami_code): ${whoami_out:-timed out}"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  if ! check_hooks >/dev/null 2>&1; then
+    say "warning: one or more agent capture hooks are missing (run 'seshi-sandbox status' for details)"
+  fi
   # Every installed agent's sessions from the past 30 days, through the same queue as hooks, so
-  # a session a hook missed is queued too.
-  "$SESHI" upload --since 30d >/dev/null 2>&1
+  # a session a hook missed is queued too. Do not discard its exit code or permanently refused
+  # outcomes: a permanently refused session is not "pending" in `daemon --once`.
+  upload_out=$("$SESHI" upload --since 30d --json 2>&1)
+  upload_code=$?
+  upload_compact=$(printf '%s' "$upload_out" | tr -d ' \n\r\t')
+  refused=0
+  case "$upload_compact" in
+    *'"result":"refused'* | *'"result":"retractionrefused'*) refused=1 ;;
+  esac
+  if [ "$upload_code" -ne 0 ] || [ "$refused" -ne 0 ]; then
+    printf '%s\n' "$upload_out"
+    "$SESHI" capture status || true
+    say "upload failed or sessions were refused (exit $upload_code); do not remove this sandbox yet"
+    return 1
+  fi
   # Success is only what a pass this command ran says. A running uploader holds the lock, so
   # ask it to stop: it finishes the pass it is in, then exits, and this command takes over.
   tries=0
@@ -165,19 +341,29 @@ flush() {
   failed=$(summary_number failed "$out")
   if [ "$code" -ne 0 ] || [ -z "$queued" ] || [ "$queued" -gt 0 ] || [ "${failed:-0}" -gt 0 ]; then
     printf '%s\n' "$out"
-    "$SESHI" capture status
+    "$SESHI" capture status || true
     say "not everything was sent; do not remove this sandbox yet"
     return 1
   fi
+  status_after=$("$SESHI" capture status --json 2>/dev/null || true)
+  status_compact=$(printf '%s' "$status_after" | tr -d ' \n\r\t')
+  case "$status_compact" in
+    *'"state":"refused'* | *'"state":"retractionrefused'*)
+      "$SESHI" capture status || true
+      say "one or more sessions were permanently refused; do not remove this sandbox yet"
+      return 1
+      ;;
+  esac
   say "every session is on the server; nothing is queued"
 }
 
 case "${1:-}" in
   setup) setup; exit 0 ;;
   start) shift; start "$@"; exit 0 ;;
+  status) status ;;
   flush) flush ;;
   *)
-    echo "usage: seshi-sandbox setup | start --server=<url> [--user=<name>] | flush" >&2
+    echo "usage: seshi-sandbox setup | start --server=<url> [--host=<host:port>] | status | flush" >&2
     exit 2
     ;;
 esac

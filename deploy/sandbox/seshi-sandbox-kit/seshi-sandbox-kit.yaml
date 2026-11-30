@@ -1,4 +1,4 @@
-# syntax=docker/sandbox-kit:3
+# syntax=docker/sandbox-kit:3@sha256:fcd2684c83ae7b17dd4b757d8ff1ab207908453cd457e013c21cc574fd6e20cd
 # seshi for Docker Sandboxes: a mixin for the stock claude and codex agents. It installs a
 # released seshi, hooks it into the agents when the sandbox is created, and signs in when the
 # sandbox boots, so every session the agent runs is captured, redacted in the sandbox, and
@@ -28,14 +28,11 @@ args:
     description: The seshi server's URL, as the sandbox reaches it (https, or http://host.docker.internal for this machine)
   host:
     # The proxy on the host rewrites host.docker.internal to localhost, so a server on this
-    # machine is localhost:<port> here. A remote server is its DNS name.
+    # machine is localhost:<port> here. A remote HTTPS server is its DNS name with :443 (or its
+    # custom port). Always include the port so the network rule and token injection are scoped.
     default: "localhost:7200"
-    pattern: '^[A-Za-z0-9.-]+(:[0-9]{1,5})?$'
-    description: The seshi server as the sandbox proxy sees it, for the network rule and the token
-  user:
-    default: ""
-    pattern: '^[A-Za-z0-9._@+-]*$'
-    description: With the org key as the seshi secret, the username sessions are stored under; empty for a token
+    pattern: '^[A-Za-z0-9.-]+:[0-9]{1,5}$'
+    description: The seshi server as the sandbox proxy sees it (host:port, e.g. localhost:7200 or seshi.example.com:443)
 
 provides: ["seshi@${{ kit.args.version }}"]
 
@@ -81,7 +78,7 @@ capabilities:
             - /usr/local/bin/seshi-sandbox
             - start
             - "--server=${{ kit.args.server }}"
-            - "--user=${{ kit.args.user }}"
+            - "--host=${{ kit.args.host }}"
           user: agent
           background: true
           env:

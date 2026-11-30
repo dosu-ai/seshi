@@ -4,10 +4,10 @@
 #
 #   sbx env run deploy/sandbox/examples/claude.sbxenv.yaml
 #
-# For a server elsewhere:
+# For a server elsewhere (always include the port, e.g. :443 for HTTPS):
 #
 #   sbx env run deploy/sandbox/examples/claude.sbxenv.yaml \
-#     --env-arg server=https://seshi.example.com --env-arg host=seshi.example.com
+#     --env-arg server=https://seshi.example.com --env-arg host=seshi.example.com:443
 schemaVersion: "1"
 name: seshi-claude
 agent: claude
@@ -18,17 +18,13 @@ args:
     description: The seshi server's URL, as the sandbox reaches it
   host:
     default: "localhost:7200"
-    description: The seshi server as the sandbox proxy sees it
-  user:
-    default: ""
-    description: With the org key as the seshi secret, the username sessions are stored under
+    description: The seshi server as the sandbox proxy sees it (host:port, e.g. localhost:7200 or seshi.example.com:443)
 
 kits:
   - source: ../seshi-sandbox-kit
     args:
       server: "${{ env.args.server }}"
       host: "${{ env.args.host }}"
-      user: "${{ env.args.user }}"
 
 # Lets the proxy put the seshi secret in requests to the server, and nowhere else.
 bindings:
