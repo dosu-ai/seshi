@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 
 export function readTextFile(path: string): string | undefined {
@@ -21,9 +29,17 @@ export function writeFileAtomic(path: string, text: string, mode?: number): void
     }
   }
   const temp = `${path}.seshi-${process.pid}-${Date.now().toString(36)}.tmp`;
-  writeFileSync(temp, text, { mode: keep });
-  if (process.platform !== "win32") chmodSync(temp, keep);
-  renameSync(temp, path);
+  try {
+    writeFileSync(temp, text, { mode: keep });
+    if (process.platform !== "win32") chmodSync(temp, keep);
+    renameSync(temp, path);
+  } catch (error) {
+    // No temporary file left behind for each try: the error is what the caller needs.
+    try {
+      rmSync(temp, { force: true });
+    } catch {}
+    throw error;
+  }
 }
 
 export function readJsonConfig(path: string): Record<string, unknown> {

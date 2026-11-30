@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, commandLine, hookHandler } from "@seshi/kit";
@@ -246,6 +254,33 @@ describe("the installer (F9.6)", () => {
     await expect(claudeCodeInstaller.install(context())).rejects.toThrow(/not valid JSON/);
     expect(readFileSync(settings(), "utf8")).toBe("{ not json");
   });
+
+  it("keeps its skill when the uninstall stops at a settings file it cannot read", async () => {
+    await claudeCodeInstaller.install(context());
+    writeFileSync(settings(), "{ not json");
+    await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow(/not valid JSON/);
+    expect(existsSync(join(home, ".claude", "skills", "session-capture", "SKILL.md"))).toBe(true);
+  });
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still shows its hooks when the skills folder cannot be read",
+    async () => {
+      await claudeCodeInstaller.install(context());
+      const skills = join(home, ".claude", "skills");
+      chmodSync(skills, 0o000);
+      try {
+        const status = await claudeCodeInstaller.status(context());
+        expect(status.installed).toBe(true);
+        expect(status.files[1]).toMatchObject({ present: false, ours: false });
+        expect(status.notes).toEqual([
+          `${skills} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+        ]);
+      } finally {
+        chmodSync(skills, 0o755);
+      }
+    },
+  );
 
   it("ships the same hooks and skill as a plugin", () => {
     const plugin = join(import.meta.dirname, "../plugin");

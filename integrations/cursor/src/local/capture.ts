@@ -31,13 +31,12 @@ import {
   type InstallReport,
   type InstallStatus,
   installSkill,
-  isOurSkill,
   isSeshiHook,
   payloadObject,
   readJsonConfig,
   removeSkill,
   type StatusLineTarget,
-  skillFile,
+  skillStatus,
   statusLineNotes,
   stringField,
   type TranscriptInfo,
@@ -269,26 +268,29 @@ export const cursorInstaller: Installer = {
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const path = hooksPath(context);
-    const removed = removeSkill(skillsDir(context));
-    const skill = [...removeStatusLine(context), ...removed.changed];
-    const notes = removed.notes;
-    if (!existsSync(path)) return { changed: skill, notes };
-    const config = readJsonConfig(path);
-    const table = hooksTable(config, path);
-    let touched = false;
-    for (const event of Object.keys(table)) {
-      const hooks = list(table[event]);
-      const kept = hooks.filter(
-        (h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)),
-      );
-      if (kept.length === hooks.length) continue;
-      touched = true;
-      if (kept.length > 0) table[event] = kept;
-      else delete table[event];
+    const changed = removeStatusLine(context);
+    if (existsSync(path)) {
+      const config = readJsonConfig(path);
+      const table = hooksTable(config, path);
+      let touched = false;
+      for (const event of Object.keys(table)) {
+        const hooks = list(table[event]);
+        const kept = hooks.filter(
+          (h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)),
+        );
+        if (kept.length === hooks.length) continue;
+        touched = true;
+        if (kept.length > 0) table[event] = kept;
+        else delete table[event];
+      }
+      if (touched) {
+        writeJsonConfig(path, { ...config, hooks: table });
+        changed.unshift(path);
+      }
     }
-    if (!touched) return { changed: skill, notes };
-    writeJsonConfig(path, { ...config, hooks: table });
-    return { changed: [path, ...skill], notes };
+    // The skill last, so a config seshi cannot read fails the uninstall with the skill still there.
+    const skill = removeSkill(skillsDir(context));
+    return { changed: [...changed, ...skill.changed], notes: skill.notes };
   },
 
   async status(context: InstallContext): Promise<InstallStatus> {
@@ -299,15 +301,12 @@ export const cursorInstaller: Installer = {
       (e) =>
         !list(table[e]).some((h) => isSeshiHook(h.command, AGENT, commandLine(context.command))),
     );
+    const skill = skillStatus(skillsDir(context));
     return {
       installed: present && missing.length === 0,
       files: [
         { path, present, ours: present && missing.length < CURSOR_EVENTS.length },
-        {
-          path: skillFile(skillsDir(context)),
-          present: existsSync(skillFile(skillsDir(context))),
-          ours: isOurSkill(skillFile(skillsDir(context))),
-        },
+        skill.file,
       ],
       notes: [
         ...(present && missing.length > 0 && missing.length < CURSOR_EVENTS.length
@@ -316,6 +315,7 @@ export const cursorInstaller: Installer = {
         ...(existsSync(cliConfigPath(context))
           ? statusLineNotes(readJsonConfig(cliConfigPath(context)), statusTarget(context), AGENT)
           : []),
+        ...skill.notes,
       ],
     };
   },

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, hookHandler } from "@seshi/kit";
@@ -185,6 +193,35 @@ describe("the installer (F9.6)", () => {
     expect(existsSync(hooks())).toBe(false);
     expect((await codexInstaller.uninstall({ ...host, ...context })).changed).toEqual([]);
   });
+
+  it("keeps its skill when the uninstall stops at a config it cannot read", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    writeFileSync(config(), "notify = [");
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(
+      /not valid TOML/,
+    );
+    expect(existsSync(skill())).toBe(true);
+  });
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still shows its notify when the skills folder cannot be read",
+    async () => {
+      await codexInstaller.install({ ...host, ...context });
+      const skills = join(home, ".agents", "skills");
+      chmodSync(skills, 0o000);
+      try {
+        const status = await codexInstaller.status({ ...host, ...context });
+        expect(status.installed).toBe(true);
+        expect(status.files[2]).toMatchObject({ present: false, ours: false });
+        expect(status.notes).toEqual([
+          `${skills} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+        ]);
+      } finally {
+        chmodSync(skills, 0o755);
+      }
+    },
+  );
 
   it("adds a SessionStart hook for the notice to hooks.json, beside the hooks there", async () => {
     mkdirSync(join(home, ".codex"));

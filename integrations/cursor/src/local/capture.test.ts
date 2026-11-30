@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, commandLine, hookHandler } from "@seshi/kit";
@@ -196,6 +204,33 @@ describe("the installer (F9.6)", () => {
     expect((await cursorInstaller.uninstall(context())).changed).toEqual([file(), cli, skill]);
     expect(existsSync(skill)).toBe(false);
   });
+
+  it("keeps its skill when the uninstall stops at a hooks.json it cannot read", async () => {
+    await cursorInstaller.install(context());
+    writeFileSync(file(), "{ not json");
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/not valid JSON/);
+    expect(existsSync(join(home, ".cursor", "skills", "session-capture", "SKILL.md"))).toBe(true);
+  });
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still shows its hooks when the skills folder cannot be read",
+    async () => {
+      await cursorInstaller.install(context());
+      const skills = join(home, ".cursor", "skills");
+      chmodSync(skills, 0o000);
+      try {
+        const status = await cursorInstaller.status(context());
+        expect(status.installed).toBe(true);
+        expect(status.files[1]).toMatchObject({ present: false, ours: false });
+        expect(status.notes).toContain(
+          `${skills} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+        );
+      } finally {
+        chmodSync(skills, 0o755);
+      }
+    },
+  );
 
   it("sets the Cursor CLI's status line, running one someone else set up first", async () => {
     const cli = join(home, ".cursor", "cli-config.json");

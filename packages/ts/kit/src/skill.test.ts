@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ import {
   removeSkill,
   SKILL_MARKER,
   skillFile,
+  skillStatus,
 } from "./index";
 
 describe("the session-capture command", () => {
@@ -136,13 +138,53 @@ describe("the skill on disk", () => {
 
       it("leaves its skill on uninstall, with a note", () => {
         installSkill(dir, ["seshi"]);
-        const folders = [dir, join(dir, "session-capture")];
-        expect(locked(0o555, folders, () => removeSkill(dir))).toEqual({
+        const folder = join(dir, "session-capture");
+        expect(locked(0o555, [dir, folder], () => removeSkill(dir))).toEqual({
           changed: [],
-          notes: [`${dir} cannot be changed (EACCES), so seshi's skill there, if any, was left`],
+          notes: [`${folder} cannot be changed (EACCES), so seshi's skill there, if any, was left`],
         });
-        expect(locked(0o000, [dir], () => removeSkill(dir)).notes).toHaveLength(1);
+        expect(locked(0o000, [dir], () => removeSkill(dir)).notes).toEqual([
+          `${folder} cannot be changed (EACCES), so seshi's skill there, if any, was left`,
+          `${join(dir, "seshi")} cannot be changed (EACCES), so seshi's skill there, if any, was left`,
+        ]);
         expect(existsSync(skillFile(dir))).toBe(true);
+      });
+
+      it("says the skill went when only its empty folder is left", () => {
+        installSkill(dir, ["seshi"]);
+        const folder = join(dir, "session-capture");
+        expect(locked(0o555, [dir], () => removeSkill(dir))).toEqual({
+          changed: [skillFile(dir)],
+          notes: [`${folder} cannot be removed (EACCES), so it was left, without the skill`],
+        });
+        expect(existsSync(folder)).toBe(true);
+        expect(existsSync(skillFile(dir))).toBe(false);
+      });
+
+      it("still removes the skill under its old name when the new one cannot be removed", () => {
+        installSkill(dir, ["seshi"]);
+        writeOld(`${SKILL_MARKER}\n`);
+        const folder = join(dir, "session-capture");
+        expect(locked(0o555, [folder], () => removeSkill(dir))).toEqual({
+          changed: [old()],
+          notes: [`${folder} cannot be changed (EACCES), so seshi's skill there, if any, was left`],
+        });
+        expect(existsSync(join(dir, "seshi"))).toBe(false);
+        expect(existsSync(skillFile(dir))).toBe(true);
+      });
+
+      it("reports the skill as unknown when the skills folder cannot be read", () => {
+        installSkill(dir, ["seshi"]);
+        expect(skillStatus(dir)).toEqual({
+          file: { path: skillFile(dir), present: true, ours: true },
+          notes: [],
+        });
+        expect(locked(0o000, [dir], () => skillStatus(dir))).toEqual({
+          file: { path: skillFile(dir), present: false, ours: false },
+          notes: [
+            `${dir} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+          ],
+        });
       });
 
       it("still fails on any other fault", () => {
@@ -151,6 +193,34 @@ describe("the skill on disk", () => {
         expect(() => installSkill(file, ["seshi"])).toThrow(/ENOTDIR/);
         expect(() => removeSkill(file)).toThrow(/ENOTDIR/);
       });
+    },
+  );
+
+  // A skills folder that is a link (to a shared store, say) goes as a link: what it points to stays.
+  it.skipIf(process.platform === "win32")(
+    "removes a linked skill folder, not what it links to",
+    () => {
+      const store = mkdtempSync(join(tmpdir(), "seshi-store-"));
+      try {
+        for (const name of ["new", "old"]) {
+          mkdirSync(join(store, name));
+          writeFileSync(join(store, name, "SKILL.md"), `${SKILL_MARKER}\n`);
+        }
+        symlinkSync(join(store, "old"), join(dir, "seshi"));
+        expect(installSkill(dir, ["seshi"]).notes).toEqual([
+          `removed ${old()}, the skill's old name`,
+        ]);
+        expect(existsSync(join(dir, "seshi"))).toBe(false);
+        expect(readFileSync(join(store, "old", "SKILL.md"), "utf8")).toBe(`${SKILL_MARKER}\n`);
+
+        rmSync(join(dir, "session-capture"), { recursive: true });
+        symlinkSync(join(store, "new"), join(dir, "session-capture"));
+        expect(removeSkill(dir)).toEqual({ changed: [skillFile(dir)], notes: [] });
+        expect(existsSync(join(dir, "session-capture"))).toBe(false);
+        expect(readFileSync(join(store, "new", "SKILL.md"), "utf8")).toBe(`${SKILL_MARKER}\n`);
+      } finally {
+        rmSync(store, { recursive: true, force: true });
+      }
     },
   );
 

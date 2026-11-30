@@ -1,4 +1,4 @@
-import { rmSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CAPTURE_COMMAND } from "./capture";
 import { commandLine, readTextFile, writeFileAtomic } from "./files";
@@ -100,9 +100,13 @@ export function installSkill(
   }
   const old = join(skillsDir, OLD_SKILL_NAME, "SKILL.md");
   try {
+    const removed = removeOne(old);
     return {
       changed: [path],
-      notes: removeOne(old).map((p) => `removed ${p}, the skill's old name`),
+      notes: [
+        ...removed.changed.map((p) => `removed ${p}, the skill's old name`),
+        ...removed.notes,
+      ],
     };
   } catch (error) {
     return {
@@ -117,19 +121,38 @@ export function installSkill(
  * the uninstall goes on. */
 export function removeSkill(skillsDir: string): { changed: string[]; notes: string[] } {
   const changed: string[] = [];
-  try {
-    for (const path of [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")]) {
-      changed.push(...removeOne(path));
+  const notes: string[] = [];
+  for (const path of [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")]) {
+    try {
+      const removed = removeOne(path);
+      changed.push(...removed.changed);
+      notes.push(...removed.notes);
+    } catch (error) {
+      notes.push(
+        `${dirname(path)} cannot be changed (${notWritable(error)}), so seshi's skill there, if any, was left`,
+      );
     }
+  }
+  return { changed, notes };
+}
+
+/** The skill's entry in an installer's status. A skills folder seshi cannot read leaves it
+ * unknown, with a note, so the status of the hooks still shows. */
+export function skillStatus(skillsDir: string): {
+  file: { path: string; present: boolean; ours: boolean };
+  notes: string[];
+} {
+  const path = skillFile(skillsDir);
+  try {
+    return { file: { path, present: existsSync(path), ours: isOurSkill(path) }, notes: [] };
   } catch (error) {
     return {
-      changed,
+      file: { path, present: false, ours: false },
       notes: [
-        `${skillsDir} cannot be changed (${notWritable(error)}), so seshi's skill there, if any, was left`,
+        `${skillsDir} cannot be read (${notWritable(error)}), so whether the ${CAPTURE_COMMAND} skill is there is not known`,
       ],
     };
   }
-  return { changed, notes: [] };
 }
 
 /** The code of a file system error that means the folder cannot be read or written (EROFS,
@@ -140,14 +163,29 @@ function notWritable(error: unknown): string {
   throw error;
 }
 
-/** Remove the folder of the skill at `path` when the skill there is seshi's. */
-function removeOne(path: string): string[] {
-  if (!isOurSkill(path)) return [];
+/** Remove the folder of the skill at `path` when the skill there is seshi's. A folder that is a
+ * link to another goes as a link: what it points to stays. */
+function removeOne(path: string): { changed: string[]; notes: string[] } {
+  if (!isOurSkill(path)) return { changed: [], notes: [] };
+  const folder = dirname(path);
+  if (lstatSync(folder).isSymbolicLink()) {
+    unlinkSync(folder);
+    return { changed: [path], notes: [] };
+  }
   // The file first: a folder that cannot be changed then fails with why (EROFS, EACCES), where
   // removing the folder whole fails only with ENOTEMPTY.
   unlinkSync(path);
-  rmSync(dirname(path), { recursive: true, force: true });
-  return [path];
+  try {
+    rmSync(folder, { recursive: true, force: true });
+  } catch (error) {
+    return {
+      changed: [path],
+      notes: [
+        `${folder} cannot be removed (${notWritable(error)}), so it was left, without the skill`,
+      ],
+    };
+  }
+  return { changed: [path], notes: [] };
 }
 
 export function isOurSkill(path: string): boolean {

@@ -382,7 +382,11 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         ? ["seshi was not installed in any agent's config"]
         : []),
       ...results.flatMap((r) => [
-        `${style.status("removed", "success")} ${r.agent}${r.changed.length > 0 ? `: ${r.changed.join(", ")}` : " (nothing of seshi's was there)"}`,
+        r.changed.length > 0
+          ? `${style.status("removed", "success")} ${r.agent}: ${r.changed.join(", ")}`
+          : r.notes.length > 0
+            ? `${style.status("nothing removed", "warn")} ${r.agent}`
+            : `${style.status("removed", "success")} ${r.agent} (nothing of seshi's was there)`,
         ...r.notes.map((n) => `  ${style.warn("note")}: ${n}`),
       ]),
       ...failed.map((f) => `${style.status("not removed", "error")} ${f.agent}: ${f.error}`),

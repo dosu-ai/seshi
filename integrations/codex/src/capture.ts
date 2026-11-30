@@ -24,13 +24,12 @@ import {
   type InstallReport,
   type InstallStatus,
   installSkill,
-  isOurSkill,
   isSeshiHook,
   payloadObject,
   readJsonConfig,
   readTextFile,
   removeSkill,
-  skillFile,
+  skillStatus,
   stringField,
   type TranscriptInfo,
   writeFileAtomic,
@@ -398,41 +397,43 @@ export const codexInstaller: Installer = {
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const path = configPath(context);
+    const changed = removeNotice(context);
+    const notes: string[] = [];
+    if (existsSync(path)) {
+      const { text, notify } = readNotify(path);
+      if (isSeshiNotify(notify, context.command)) {
+        const chain = unwrapNestedSeshiNotify(notify, context.command);
+        writeFileAtomic(path, withNotify(text, chain.length > 0 ? chain : null));
+        changed.unshift(path);
+        if (chain.length > 0) notes.push(`Codex's notify is ${chain.join(" ")} again`);
+      }
+    }
+    // The skill last, so a config seshi cannot read fails the uninstall with the skill still there.
     const skill = removeSkill(skillsDir(context));
-    const others = [...removeNotice(context), ...skill.changed];
-    if (!existsSync(path)) return { changed: others, notes: skill.notes };
-    const { text, notify } = readNotify(path);
-    if (!isSeshiNotify(notify, context.command)) return { changed: others, notes: skill.notes };
-    const chain = unwrapNestedSeshiNotify(notify, context.command);
-    writeFileAtomic(path, withNotify(text, chain.length > 0 ? chain : null));
-    return {
-      changed: [path, ...others],
-      notes: [
-        ...(chain.length > 0 ? [`Codex's notify is ${chain.join(" ")} again`] : []),
-        ...skill.notes,
-      ],
-    };
+    return { changed: [...changed, ...skill.changed], notes: [...notes, ...skill.notes] };
   },
 
   async status(context: InstallContext): Promise<InstallStatus> {
     const path = configPath(context);
     const present = existsSync(path);
     const ours = present && isSeshiNotify(readNotify(path).notify, context.command);
-    const skill = skillFile(skillsDir(context));
+    const skill = skillStatus(skillsDir(context));
     const notice = hasNotice(context);
     return {
       installed: ours,
       files: [
         { path, present, ours },
         { path: hooksPath(context), present: existsSync(hooksPath(context)), ours: notice },
-        { path: skill, present: existsSync(skill), ours: isOurSkill(skill) },
+        skill.file,
       ],
-      notes:
-        ours && !notice
+      notes: [
+        ...(ours && !notice
           ? [
               "the session-start notice or the $session-capture hook is missing: run seshi capture install codex",
             ]
-          : [],
+          : []),
+        ...skill.notes,
+      ],
     };
   },
 };

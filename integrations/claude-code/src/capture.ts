@@ -29,13 +29,12 @@ import {
   type InstallReport,
   type InstallStatus,
   installSkill,
-  isOurSkill,
   isSeshiHook,
   payloadObject,
   readJsonConfig,
   removeSkill,
   type StatusLineTarget,
-  skillFile,
+  skillStatus,
   statusLineNotes,
   stringField,
   type TranscriptInfo,
@@ -355,18 +354,14 @@ export const claudeCodeInstaller: Installer = {
       notes.push(`hooks missing for ${missing.join(", ")}: run seshi capture install claude-code`);
     }
     notes.push(...statusLineNotes(settings, statusTarget(context), AGENT));
-    const skill = skillFile(skillsDir(context));
+    const skill = skillStatus(skillsDir(context));
     return {
       installed: present && missing.length === 0,
       files: [
         { path, present, ours: present && missing.length < CLAUDE_CODE_EVENTS.length },
-        {
-          path: skill,
-          present: existsSync(skill),
-          ours: isOurSkill(skill),
-        },
+        skill.file,
       ],
-      notes,
+      notes: [...notes, ...skill.notes],
     };
   },
 };

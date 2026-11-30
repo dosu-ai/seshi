@@ -78,6 +78,7 @@ export {
   removeSkill,
   SKILL_MARKER,
   skillFile,
+  skillStatus,
 } from "./skill";
 export {
   attachStatusLine,
