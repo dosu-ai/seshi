@@ -159,7 +159,7 @@ docker compose exec seshi seshi tokens list        # tokens, once you are signed
 
 ## Moving from the root `compose.yaml`
 
-The root file names its service `sessiondb` and its volume `sessiondb-data`, under a project
+The root file names its service `seshi` and its volume `seshi-data`, under a project
 named after your checkout's folder. To keep a `file://` store from it, point this kit's `data`
 volume at the old one with a `compose.override.yaml` beside `compose.yaml`:
 
@@ -167,7 +167,7 @@ volume at the old one with a `compose.override.yaml` beside `compose.yaml`:
 volumes:
   data:
     external: true
-    name: sessiondb_sessiondb-data   # docker volume ls shows the real name
+    name: seshi_seshi-data   # docker volume ls shows the real name
 ```
 
 Compose reads `compose.override.yaml` on its own when you give no `-f` flags. With `-f` or
