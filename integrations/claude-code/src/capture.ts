@@ -113,7 +113,11 @@ export const CLAUDE_CODE_HOOKS: readonly HookHandler[] = [
       const object = payloadObject(payload, AGENT);
       const agentId = stringField(object, "agent_id");
       const agentPath = stringField(object, "agent_transcript_path");
-      if (!agentId || !agentPath) return { captures: [main] };
+      // Claude Code also stops helper subagents of its own and names a transcript it never
+      // writes (no `subagents/` folder at all). The subagent is over, so a file not there now is
+      // not coming: recorded, it would be a session with nothing to send, which doctor reports
+      // as lost until the sweep forgets it. One written after all is still found by the sweep.
+      if (!agentId || !agentPath || !existsSync(agentPath)) return { captures: [main] };
       return {
         captures: [
           main,
