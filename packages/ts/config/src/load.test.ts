@@ -118,6 +118,7 @@ describe("precedence (F1.1)", () => {
       enabled: true,
       backend: "sqlite",
       interval: 15_000,
+      ready_wait: 30_000,
       events: [
         "user",
         "assistant",

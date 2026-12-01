@@ -2041,6 +2041,22 @@
             }
           ]
         },
+        "ready_wait": {
+          "description": "How long a search, session listing or GET /v1/changes/all waits for an index that has not caught up yet (a new instance building its SQLite file, or a first LanceDB build) before it answers 503 index_building; 0 answers at once. At most 1m.",
+          "default": "30s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
         "events": {
           "default": [
             "user",

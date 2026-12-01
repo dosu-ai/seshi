@@ -24,8 +24,13 @@ export function serverConfig(
     : `[store]\nurl = ${JSON.stringify(options.storeUrl ?? "file:///unused-test-store")}\n${toml}`;
   return loadConfig(serverConfigSchema, {
     file: "seshi.toml",
-    // Each test's search index lives in memory unless the test says otherwise.
-    env: { SESHI_SEARCH__PATH: ":memory:", ...options.env },
+    // Each test's search index lives in memory, and a search before it has caught up is refused
+    // at once, unless the test says otherwise (env, or `ready_wait` in its TOML).
+    env: {
+      SESHI_SEARCH__PATH: ":memory:",
+      ...(/^\s*ready_wait\s*=/m.test(text) ? {} : { SESHI_SEARCH__READY_WAIT: "0s" }),
+      ...options.env,
+    },
     fs: { readFile: () => text, mode: () => 0o100600 },
   }).config;
 }

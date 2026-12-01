@@ -462,6 +462,7 @@ export class Instance {
       now: this.now,
       log: this.log,
       feed: true,
+      readyWaitMs: config.search.ready_wait,
     });
   }
 

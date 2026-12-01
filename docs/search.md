@@ -481,8 +481,14 @@ taken, so an owner it has not read yet, or one that is new, has no entries behin
 cursor (up to the skew of writers' clocks, which readers' lag window covers). The copy is kept
 only on a server; a laptop's index keeps none.
 
-A new or wiped instance builds its index from the feeds before it answers: until then search
-answers `503 index_building` with `Retry-After`. The file survives restarts, and deleting it
+A new or wiped instance builds its index from the feeds before it answers. A search, a session
+listing or `GET /v1/changes/all` sent meanwhile waits for the build, up to `search.ready_wait`
+(30 s), and is answered once it is done; one still waiting then, or one past the 16 already
+waiting, is answered `503 index_building` with `Retry-After`. `/readyz` answers `503` until the
+build is done, so a load balancer that probes it sends such an instance nothing
+([server.md](server.md#deploying)). A build of 5,600 sessions (about 37 indexed records each)
+from a local folder takes about 6 seconds; from a bucket, reading the traces adds the requests'
+round trips. The file survives restarts, and deleting it
 only costs a rebuild; so does `seshi search --rebuild` where the config is. Changing
 `search.events` or `search.max_chars`, a seshi upgrade that changes the index's layout, or
 pointing the instance at another deployment's bucket, rebuilds it too. The

@@ -240,6 +240,8 @@ describe("seshi search, against a server", () => {
       env: {
         SESHI_STORE__URL: bucket,
         SESHI_SEARCH__PATH: ":memory:",
+        // The refusal while the index builds, at once rather than after the default wait.
+        SESHI_SEARCH__READY_WAIT: "0s",
         SESHI_AUTH__TOKENS__ACME: TOKEN,
       },
     }).config;

@@ -51,6 +51,13 @@ export const DEFAULT_MATCHES = 3;
 export const MAX_MATCHES = 20;
 export const MAX_OFFSET = 10_000;
 const MAX_FILTER_LENGTH = 512;
+/** How often requests waiting for the index to be built look again (one look for all of them). */
+export const READY_POLL_MS = 250;
+/** Requests that may wait for the index at once; the rest are refused at once, as without a
+ * wait. Those waiting all run when it is ready, so this bounds that burst: on a 5,600-session
+ * index a search matching every session took 356 ms, so 16 of them hold the event loop for
+ * about 6 seconds, readiness and liveness probes included. */
+export const MAX_WAITING = 16;
 
 export interface SearchSettings {
   /** The SQLite index file; `defaultIndexPath(deployment)` when omitted. `:memory:` for none.
@@ -84,6 +91,10 @@ export interface SearchServiceOptions {
   /** This process only reads the index (an API instance, or the CLI, with a shared index): it
    * never indexes. */
   readOnly?: boolean;
+  /** How long a search, a session listing or a feed read waits for an index that has not caught
+   * up yet before it is refused with `SearchUnavailable` (`search.ready_wait` on a server). 0,
+   * the default, refuses at once. */
+  readyWaitMs?: number;
   indexer?: {
     lagMs?: number;
     pageSize?: number;
@@ -393,6 +404,11 @@ export class SearchService {
   private closed = false;
   /** Reads in flight, which `close()` lets finish before it closes the index. */
   private readonly reads = new Set<Promise<unknown>>();
+  /** Aborted by `close()`: requests waiting for the index to be built stop waiting. */
+  private readonly closing = new AbortController();
+  /** The one readiness poll every waiting request shares, and how many are waiting on it. */
+  private readyPoll: Promise<boolean> | undefined;
+  private waiting = 0;
 
   constructor(options: SearchServiceOptions) {
     this.options = options;
@@ -560,11 +576,86 @@ export class SearchService {
     }
   }
 
+  /** Run `attempt`; when it is refused because the index has not caught up yet, wait for the
+   * index (`readyWaitMs` at most, until `signal` aborts or the service closes) and run it once
+   * more. A ready index costs nothing extra: the wait starts only on a refusal. */
+  private async whenBuilt<T>(attempt: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!(err instanceof SearchUnavailable) || this.closed) throw err;
+      if (!(await this.waitReady(signal))) throw err;
+      return attempt();
+    }
+  }
+
+  /** Whether the index caught up within `readyWaitMs`. Every waiting request shares one poll,
+   * so a burst of searches during a build costs one readiness check per `READY_POLL_MS`. At
+   * most `MAX_WAITING` wait. */
+  private async waitReady(signal?: AbortSignal): Promise<boolean> {
+    const wait = this.options.readyWaitMs ?? 0;
+    if (!(wait > 0) || signal?.aborted || this.waiting >= MAX_WAITING) return false;
+    this.waiting++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = new AbortController();
+    try {
+      return await Promise.race([
+        this.pollReady(),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), wait);
+          const give = () => resolve(false);
+          const opts = { once: true, signal: stop.signal };
+          signal?.addEventListener("abort", give, opts);
+          this.closing.signal.addEventListener("abort", give, opts);
+        }),
+      ]);
+    } finally {
+      this.waiting--;
+      clearTimeout(timer);
+      stop.abort();
+    }
+  }
+
+  /** Look at the index every `READY_POLL_MS` until it is ready, the service closes, or no
+   * request is waiting any more. An index that cannot be read is looked at again: the waiting
+   * requests give up at their own deadlines. */
+  private pollReady(): Promise<boolean> {
+    if (this.readyPoll === undefined) {
+      const poll = (async () => {
+        for (;;) {
+          if (this.closed) return false;
+          try {
+            if (await this.ready()) return true;
+          } catch {
+            // Unreadable for now (or shut down, which the next turn sees).
+          }
+          if (this.waiting === 0 || this.closed) return false;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, READY_POLL_MS);
+            (timer as { unref?: () => void }).unref?.();
+          });
+        }
+      })().finally(() => {
+        if (this.readyPoll === poll) this.readyPoll = undefined;
+      });
+      this.readyPoll = poll;
+    }
+    return this.readyPoll;
+  }
+
   /** Answer `request` as `viewer` may see it. Throws `SearchQueryError` for a request that
-   * cannot be run and `SearchUnavailable` while the index is being built. */
-  async search(viewer: Viewer, request: SearchRequest): Promise<SearchResults> {
+   * cannot be run and `SearchUnavailable` while the index is being built, once `readyWaitMs`
+   * has passed (or `signal` aborted) without it catching up. */
+  async search(
+    viewer: Viewer,
+    request: SearchRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<SearchResults> {
     const checked = checkRequest(request, this.aliases);
-    return this.reading((index) => this.answer(index, viewer, checked));
+    return this.whenBuilt(
+      () => this.reading((index) => this.answer(index, viewer, checked)),
+      options.signal,
+    );
   }
 
   private async answer(
@@ -624,10 +715,22 @@ export class SearchService {
   /** The sessions `viewer` may read that match `request`'s filters and overlap its window (the
    * last 7 days by default), newest first (`GET /v1/search/sessions`, `list_sessions`). Each is
    * checked against its live metadata, as search results are. Throws `SearchQueryError` for a
-   * request that cannot be run and `SearchUnavailable` while the index is being built. */
-  async listSessions(viewer: Viewer, request: SessionListRequest): Promise<SessionList> {
+   * request that cannot be run and `SearchUnavailable` while the index is being built, as
+   * `search()` does. */
+  async listSessions(
+    viewer: Viewer,
+    request: SessionListRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<SessionList> {
     const now = (this.options.now ?? (() => new Date()))().getTime();
     const checked = checkListRequest(request, now, this.aliases);
+    return this.whenBuilt(() => this.listPage(viewer, checked), options.signal);
+  }
+
+  private listPage(
+    viewer: Viewer,
+    checked: ReturnType<typeof checkListRequest>,
+  ): Promise<SessionList> {
     return this.reading(async (index) => {
       const state = await index.state();
       const readyAt = state.ready_at;
@@ -676,9 +779,13 @@ export class SearchService {
 
   /** Every owner's change feed as one, read from this index's copy of it (`GET
    * /v1/changes/all`). Throws `SearchQueryError` for a cursor it did not give and
-   * `SearchUnavailable` until the index has read every feed once. Only a service built with
-   * `feed` has one; an index limited to some owners or sessions (F11.9) never does. */
-  async changes(options: ReadChangesOptions = {}): Promise<AllChangesPage> {
+   * `SearchUnavailable` until the index has read every feed once (waiting for that as
+   * `search()` does). Only a service built with `feed` has one; an index limited to some owners
+   * or sessions (F11.9) never does. */
+  async changes(
+    options: ReadChangesOptions = {},
+    wait: { signal?: AbortSignal } = {},
+  ): Promise<AllChangesPage> {
     if (
       !this.options.feed ||
       this.options.indexer?.owners !== undefined ||
@@ -686,19 +793,22 @@ export class SearchService {
     ) {
       throw new Error("this index keeps no copy of every owner's feed");
     }
-    const page = await this.reading((index) => readFeed(index, options));
-    if (page === null) {
-      throw new SearchUnavailable(
-        "the search index is reading every owner's change feed for the first time; try again shortly",
-      );
-    }
-    return page;
+    return this.whenBuilt(async () => {
+      const page = await this.reading((index) => readFeed(index, options));
+      if (page === null) {
+        throw new SearchUnavailable(
+          "the search index is reading every owner's change feed for the first time; try again shortly",
+        );
+      }
+      return page;
+    }, wait.signal);
   }
 
   /** Close the index, once the reads in flight have finished. The service is not used after
    * this. */
   async close(): Promise<void> {
     this.closed = true;
+    this.closing.abort();
     const opened = this.opened;
     this.opened = undefined;
     if (opened === undefined) return;

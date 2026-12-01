@@ -370,6 +370,61 @@ describe("GET /v1/search (F10)", () => {
     await expect(bad).rejects.toMatchObject({ status: 400, code: "bad_query" });
   });
 
+  it("holds a search sent while the index builds for search.ready_wait, and answers once it has caught up", async () => {
+    await client(orgKey, "alice").ingest({
+      format: "trajectory",
+      session_id: "pay",
+      transcript: log("payment retries"),
+    });
+    const building = testInstance({
+      store,
+      storage: { url: store.url },
+      auth,
+      config: '[search]\nready_wait = "10s"\n',
+    });
+    const buildingApp = createApp(building);
+    const request = (signal?: AbortSignal) =>
+      buildingApp.fetch(
+        new Request("http://seshi.test/v1/search?q=payment", {
+          headers: { authorization: `Bearer ${adminToken}` },
+          ...(signal ? { signal } : {}),
+        }),
+      );
+    try {
+      const held = request();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await building.search?.catchUp();
+      const answered = await held;
+      expect(answered.status).toBe(200);
+      expect(await answered.json()).toMatchObject({ total: 1 });
+    } finally {
+      await building.close();
+    }
+
+    // A client that goes away stops the wait: it gets the 503 at once, not after ten seconds.
+    const again = testInstance({
+      store,
+      storage: { url: store.url },
+      auth,
+      config: '[search]\nready_wait = "10s"\n',
+    });
+    try {
+      const gone = new AbortController();
+      const started = Date.now();
+      const abandoned = createApp(again).fetch(
+        new Request("http://seshi.test/v1/search?q=payment", {
+          headers: { authorization: `Bearer ${adminToken}` },
+          signal: gone.signal,
+        }),
+      );
+      setTimeout(() => gone.abort(), 50);
+      expect((await abandoned).status).toBe(503);
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      await again.close();
+    }
+  });
+
   it("says when search is turned off", async () => {
     const off = createApp(
       testInstance({

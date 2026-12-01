@@ -213,7 +213,14 @@ the default image leaves it out (`--build-arg VARIANT=sql` builds it). Outside a
 run `seshi serve`. The image's entry point is `seshi` and its command `serve`. It listens on `server.listen` (default
 `:7200`), reports `/healthz` for liveness (the image's health check is `seshi healthcheck`)
 and `/readyz` for readiness: `503` until an API instance's search index has caught up once,
-and while it cannot be read. On `SIGTERM` an API instance stops taking connections, gives
+and while it cannot be read. Which one a load balancer's readiness check should ask depends on
+how many API instances there are. With several, ask `/readyz`: with the SQLite index each
+instance builds its own file when it starts, and `/healthz` would send it searches it can only
+refuse. With one instance (both roles, or one API instance), ask `/healthz`: `/readyz` would
+take the only instance out of rotation while it builds, refusing uploads as well as searches,
+where `/healthz` keeps uploads coming and lets searches wait for the build
+(`search.ready_wait`, [search.md](search.md#how-the-index-works)). Liveness asks `/healthz` either way:
+`/readyz` failing is no reason to restart. On `SIGTERM` an API instance stops taking connections, gives
 requests in flight `server.shutdown_grace` (5 s) to finish, closes the connections still open,
 then takes up to 10 s to stop its jobs and close the index; keep the platform's grace period (Kubernetes'
 `terminationGracePeriodSeconds`) above both. A second `SIGTERM` exits at once. It needs
@@ -356,7 +363,8 @@ after its entry), so every entry served has one.
 It is served from this instance's search index, which keeps a copy of every entry it reads, so a
 poll is one SQLite range read and no bucket request, however many owners there are. Search must
 be on (`404 search_disabled` otherwise), and until the index has read every owner's feed once
-the route answers `503 index_building` with `Retry-After`.
+the route waits for it, up to `search.ready_wait`, then answers `503 index_building` with
+`Retry-After`.
 
 A page holds only entries stamped no later than its `through`: the least of how far each
 owner's feed has been read (a feed read to its end, up to when it was listed; one a pass

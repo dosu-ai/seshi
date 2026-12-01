@@ -1083,7 +1083,9 @@ paths:
         "503":
           description: |
             `index_building`: this instance's index has not read every owner's feed yet (it was
-            just started, or wiped). `Retry-After` says when to ask again.
+            just started, or wiped), and did not within `search.ready_wait` (30 s), which the
+            request waited first, or 16 requests were already waiting. `Retry-After` says when
+            to ask again.
           headers:
             Retry-After:
               description: Seconds to wait.
@@ -1579,7 +1581,9 @@ paths:
         "503":
           description: |
             `index_building`: this instance's index has not caught up with the change feed yet
-            (it was just started, or wiped). `Retry-After` says when to ask again.
+            (it was just started, or wiped), and did not within `search.ready_wait` (30 s), which
+            the request waited first, or 16 requests were already waiting. `Retry-After` says
+            when to ask again.
           headers:
             Retry-After:
               description: Seconds to wait.
