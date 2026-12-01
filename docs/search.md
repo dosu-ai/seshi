@@ -617,10 +617,14 @@ scrub = "24h"
   - **When the index alone would hide indexed rows.** LanceDB's index-only search also skips
     every row outside the scalar indexes a filter uses (`owner`, `visibility` and the others).
     After a first build those can hold fewer rows than the full-text index, until the upkeep
-    that follows it has run. While any scalar index is behind, a search scans every unindexed
-    row whatever `scan_rows` says, `0` included, and the instance logs
+    that follows it has run. While any scalar index is behind, a search with a filter scans
+    every unindexed row whatever `scan_rows` says, `0` included, and the instance logs
     `search.lance scan kept generation=<g> reason=index_behind unindexed_rows=<n> scan_rows=<s>`
-    at most once a minute. So `scan_rows` does not cap that scan.
+    at most once a minute. So `scan_rows` does not cap that scan. Every search by a viewer who
+    can't see every session has a filter (`owner` or `visibility`). A search by relevance with
+    no filter at all, by an admin or on a local index, has nothing for a scalar index to skip,
+    so it reads the index alone past `scan_rows` either way. A search by `recent` counts as
+    filtered, since it filters by `session_updated` once it reaches its cap.
     The check compares how many rows are outside each index, not which fragments. LanceDB
     0.41.0's Node API counts an index's rows (`indexStats()`, `listIndices()`) and does not
     name its fragments. The counts are enough for a table only seshi writes. `optimize()` gives
@@ -729,10 +733,12 @@ scrub = "24h"
   by that wait, not by `optimize_rows`: the upkeep at a pass's end does not repeat a
   compaction that made no headway between its pages. A restart forgets the retry, and the
   hourly read finds the rows.
+  A pass's pages run a retry that is due as well, even with fewer rows than `optimize_rows`.
   If the read after an optimize fails, the worker logs `compact stats_failed` and reads the
-  index again on its next pass. If the read after that next optimize also fails, the worker
-  leaves the rows to the hourly compaction, and sets no recheck after a failed read until a
-  read after an optimize succeeds.
+  index again on its next pass. When that optimize was a retry, the worker optimizes again
+  only at the next retry, unless `events` has a new commit. If the read after that next
+  optimize also fails, the worker leaves the rows to the hourly compaction, and sets no
+  recheck after a failed read until a read after an optimize succeeds.
   Once every `search.lance.optimize` (an hour by default), the worker also reads the index of a
   generation with nothing committed since its
   last compaction, before it reads any table version. If any row is outside the index, or the

@@ -1522,6 +1522,23 @@ describe("LanceIndex", () => {
     ]);
     const never = await open({ readOnly: true, scanRows: 0 });
     expect(await sorted(never, "common", { viewer: alice })).toEqual(["s1", "s2", "s3"]);
+    expect(warned).toHaveLength(1);
+
+    // A search with no filter has nothing for a scalar index to prefilter: it reads the
+    // full-text index alone, finds s2 there, and says it left the tail out.
+    const all = await reader.query({
+      match: tree("common"),
+      viewer: LOCAL_VIEWER,
+      sort: "relevance",
+      limit: 20,
+      offset: 0,
+      matches: 0,
+    });
+    expect(all.hits.map((h) => h.session.session_id).sort()).toEqual(["s1", "s2"]);
+    expect(all.partial).toBe(true);
+    expect(warned).toHaveLength(1);
+    // By `recent` it filters by `session_updated` at its cap, so it scans as a filter does.
+    expect(await sorted(reader, "common", { sort: "recent" })).toEqual(["s1", "s2", "s3"]);
 
     // The pass's upkeep brings every index to the same rows. Past scanRows again, the search
     // reads the index alone, and still finds s2.
@@ -1688,12 +1705,12 @@ describe("LanceIndex", () => {
       return read;
     });
     try {
-      await index.afterCommit?.(stopping.signal);
-      expect(stopping.signal.aborted).toBe(true);
-    } finally {
-      stats.mockRestore();
-    }
-    try {
+      try {
+        await index.afterCommit?.(stopping.signal);
+        expect(stopping.signal.aborted).toBe(true);
+      } finally {
+        stats.mockRestore();
+      }
       // LanceDB cannot cancel an optimize, so none was started.
       expect(spy.all()).toEqual([]);
       expect(await unindexedEvents(gen)).toBe(3);
@@ -2869,6 +2886,109 @@ describe("LanceIndex", () => {
       expect(spy.events()).toBe(4);
     } finally {
       spy.restore();
+    }
+  });
+
+  it("runs a due retry between pages though scanRows is below optimizeRows and the rows are fewer", async () => {
+    const signal = new AbortController().signal;
+    // Three rows LanceDB leaves out of `text_idx` on every optimize: more than a search scans,
+    // and fewer than start a compaction by their count.
+    const gen = await indexedWithUnindexed(3);
+    breakTextIndex(gen, "covering");
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 10,
+      scanRows: 1,
+    });
+    const spy = await optimizes(gen);
+    try {
+      // The hourly read finds them, and its compaction indexes none.
+      clock += 60 * 60_000;
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(1);
+      expect(await unindexedEvents(gen)).toBe(3);
+      // The retry is due a minute later, and a pass's pages may run it.
+      clock += 59_999;
+      await worker.afterCommit?.(signal);
+      expect(spy.events()).toBe(1);
+      clock += 1;
+      await worker.afterCommit?.(signal);
+      expect(spy.events()).toBe(2);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("keeps a retry's wait when the read after its optimize fails, and still optimizes rows committed since", async () => {
+    const signal = new AbortController().signal;
+    // Three rows LanceDB leaves out of `text_idx` on every optimize, and a search scans one.
+    const gen = await indexedWithUnindexed(3);
+    breakTextIndex(gen, "covering");
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 3,
+      scanRows: 1,
+    });
+    // The read of `text_idx` straight after an optimize of `events` fails while `failing`.
+    let failing = false;
+    let failNext = false;
+    const restore = await statsHook(gen, async (name, read) => {
+      if (name === "text_idx" && failNext) {
+        failNext = false;
+        throw new Error("stats transport failed");
+      }
+      return read();
+    });
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    events.close();
+    db.close();
+    let optimized = 0;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      const done = await original.call(this, options);
+      if (this.name === "events") {
+        optimized++;
+        if (failing) failNext = true;
+      }
+      return done;
+    });
+    try {
+      // Between two pages the rows are due by their count, and the optimize indexes none.
+      await worker.afterCommit?.(signal);
+      expect(optimized).toBe(1);
+      // The retry a minute later runs, and the read after it fails.
+      clock += 60_000;
+      failing = true;
+      await worker.maintain(signal);
+      failing = false;
+      expect(optimized).toBe(2);
+      expect(await unindexedEvents(gen)).toBe(3);
+      // The table has not changed: the recheck that failed read set waits for the next retry,
+      // two minutes on, and does not optimize the same rows on the next pass.
+      await worker.maintain(signal);
+      await worker.afterCommit?.(signal);
+      expect(optimized).toBe(2);
+      clock += 119_999;
+      await worker.maintain(signal);
+      expect(optimized).toBe(2);
+      clock += 1;
+      await worker.maintain(signal);
+      expect(optimized).toBe(3);
+
+      // Rows committed since are due by their count at once.
+      await commit(worker, [replace(9, ["later"])]);
+      await worker.afterCommit?.(signal);
+      expect(optimized).toBe(4);
+    } finally {
+      spy.mockRestore();
+      restore();
     }
   });
 
