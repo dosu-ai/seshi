@@ -282,28 +282,54 @@ describe.skipIf(process.platform === "win32")("seshi-sandbox against a stand-in 
   const SERVER = "http://seshi:7200";
   const OTHER = "http://other:7300";
   // The stand-in keeps one credential per server, as seshi does: `login --server S` stores
-  // WHOAMI for S (or exits LOGIN_RC), `whoami [--server S]` prints what is stored for S, and
-  // `logout --server S` removes S's. Without --server, S is SESHI_SERVER, as in seshi's config.
+  // WHOAMI for S (or exits LOGIN_RC) and makes S the default in config.toml, `whoami [--server
+  // S]` prints what is stored for S, and `logout [--server S]` removes S's (unless LOGOUT_FAIL).
+  // Without --server, S is SESHI_SERVER, else config.toml's `server`, as in seshi, and without
+  // its trailing slashes. WHOAMI_FILE, when set, is read in place of WHOAMI. `upload` and
+  // `daemon` write the server they would send to in `targets`.
   const credFile = (server: string) => join(dir, `cred-${server.replace(/[^A-Za-z0-9]/g, "_")}`);
+  const configFile = () => join(dir, "home", ".config", "seshi", "config.toml");
+  const defaultServer = () =>
+    existsSync(configFile()) ? /^server = "(.*)"$/m.exec(read(configFile()))?.[1] : undefined;
+  // `seshi login --server <server>` typed by hand: its credential, and the default moved to it.
+  const signInByHand = (server: string, who: string) => {
+    writeFileSync(credFile(server), who);
+    mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+    const rest = existsSync(configFile())
+      ? read(configFile()).replace(/^server = .*\n/m, "")
+      : "keychain = false\n";
+    writeFileSync(configFile(), `server = "${server}"\n${rest}`);
+  };
+  const targets = () => (existsSync(join(dir, "targets")) ? read(join(dir, "targets")) : "");
   function runHelper(args: string[], env: Record<string, string>, input = "") {
     const bin = stubs(dir, {
       seshi: `
-server=\${SESHI_SERVER:-}
+config="$HOME/.config/seshi/config.toml"
+default=$(sed -n 's/^server = "\\(.*\\)"$/\\1/p' "$config" 2>/dev/null | head -n 1)
+server=\${SESHI_SERVER:-$default}
 prev=""
 for a in "$@"; do
   [ "$prev" = --server ] && server=$a
   prev=$a
 done
+while [ "\${server%/}" != "$server" ]; do server=\${server%/}; done
 cred="${dir}/cred-$(printf '%s' "$server" | tr -c 'A-Za-z0-9' '_')"
 case "$1" in
   login) cat >/dev/null; [ "\${LOGIN_RC:-0}" = 0 ] || { echo "refused" >&2; exit "$LOGIN_RC"; }
-    printf '%s' "$WHOAMI" >"$cred" ;;
-  whoami) [ -n "$server" ] && [ -f "$cred" ] || { echo "not signed in" >&2; exit 4; }; cat "$cred" ;;
-  logout) rm -f "$cred" ;;
+    if [ -n "\${WHOAMI_FILE:-}" ]; then cp "$WHOAMI_FILE" "$cred"; else printf '%s' "$WHOAMI" >"$cred"; fi
+    if [ "\${SESHI_SERVER:-$default}" != "$server" ]; then
+      mkdir -p "$(dirname "$config")"; touch "$config"
+      { echo "server = \\"$server\\""; grep -v '^server = ' "$config"; } >"$config.new"; mv "$config.new" "$config"
+    fi ;;
+  whoami) [ -n "$server" ] && [ -f "$cred" ] || {
+      printf '{"error":{"code":"not_signed_in","message":"not signed in to %s"}}\\n' "$server" >&2; exit 5; }
+    cat "$cred" ;;
+  logout) [ -z "\${LOGOUT_FAIL:-}" ] || exit 1; rm -f "$cred" ;;
   capture) printf '{"here": {"capture": true, "reason": "on"}, "agents": []}\\n' ;;
-  upload) n=$(($(cat "${dir}/uploads" 2>/dev/null || echo 0) + 1)); echo "$n" >"${dir}/uploads"
+  upload) echo "upload $server" >>"${dir}/targets"
+    n=$(($(cat "${dir}/uploads" 2>/dev/null || echo 0) + 1)); echo "$n" >"${dir}/uploads"
     if [ "$n" = 1 ]; then printf '%s\\n' "\${UPLOAD_1:-}"; else printf '%s\\n' "\${UPLOAD_2:-}"; exit "\${UPLOAD_2_RC:-0}"; fi ;;
-  daemon) printf '{"started": true, "queued": 0, "failed": 0}\\n' ;;
+  daemon) echo "daemon $server" >>"${dir}/targets"; printf '{"started": true, "queued": 0, "failed": 0}\\n' ;;
 esac
 exit 0`,
       // flush reads owners with GNU stat; the files here are this user's.
@@ -322,7 +348,8 @@ exit 0`,
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, LOGIN_TRIES: "1", ...env },
     });
   }
-  // What the helper records once it has signed in to `server`.
+  // What the helper records once it has signed in to `server`: its profile, and the server as
+  // seshi's default in config.toml.
   const profile = (server: string) => {
     const state = join(dir, "home", ".local", "state", "seshi");
     mkdirSync(state, { recursive: true });
@@ -330,6 +357,8 @@ exit 0`,
       join(state, "sandbox-profile"),
       `home=${join(dir, "home")}\nstate_dir=${state}\nconfig_dir=${join(dir, "home", ".config", "seshi")}\nserver=${server}\nowner=dev@example.com\n`,
     );
+    mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+    writeFileSync(configFile(), `keychain = false\nserver = "${server}"\n`);
   };
   const login = (who: string, env: Record<string, string> = {}) =>
     runHelper(["login", `--server=${SERVER}`], { WHOAMI: who, ...env }, "tok");
@@ -467,55 +496,187 @@ exit 0`,
     });
   });
 
-  describe("with SESHI_SERVER naming another server", () => {
+  describe("pins every upload to the server it checked", () => {
+    // The same server under another URL is another sign-in to seshi.
+    const SAME_BY_IP = "http://10.0.0.5:7200";
     const otherDevice = whoamiOn(OTHER, {
       owner: "other@example.com",
       kind: "device",
       role: "member",
       scopes: ["sessions:write"],
     });
-    const otherAdmin = whoamiOn(OTHER, {
-      owner: "root@example.com",
-      kind: "admin",
-      role: "admin",
-      scopes: ["tokens:admin"],
-    });
+    const adminOn = (where: string) =>
+      whoamiOn(where, {
+        owner: "root@example.com",
+        kind: "admin",
+        role: "admin",
+        scopes: ["tokens:admin"],
+      });
+    const uploaded = JSON.stringify(
+      { sessions: [{ path: "/home/agent/s.jsonl", key: "claude-code/s1", result: "uploaded" }] },
+      null,
+      2,
+    );
 
-    it("checks the server it signed in to, not the configured one", () => {
-      writeFileSync(credFile(OTHER), otherAdmin);
-      const out = login(DEVICE, { SESHI_SERVER: OTHER });
+    it("makes the server it signed in to seshi's default, for the capture hooks", () => {
+      const out = login(DEVICE);
       expect(out.status, out.stdout + out.stderr).toBe(0);
-      expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
-      expect(calls(dir)).toContain(`seshi whoami --server ${SERVER} --json`);
-      // The other server's sign-in is left as it was, whatever it is.
-      expect(calls(dir)).not.toContain("seshi logout");
-      expect(read(credFile(OTHER))).toBe(otherAdmin);
-      const status = runHelper(["status"], { SESHI_SERVER: OTHER });
+      expect(defaultServer()).toBe(SERVER);
+      expect(targets()).toBe(`daemon ${SERVER}\n`);
+      const status = runHelper(["status"], {});
       expect(status.status, status.stdout).toBe(0);
-      expect(status.stdout).toContain("sign-in ok: dev@example.com on http://seshi:7200");
+      expect(status.stdout).toContain("the server the capture hooks upload to");
+      expect(calls(dir)).toContain("seshi whoami --json");
     });
 
-    it("refuses an admin token for its server and signs out of that one only", () => {
-      writeFileSync(credFile(OTHER), otherDevice);
-      const out = login(ADMIN, { SESHI_SERVER: OTHER });
+    it.each([
+      ["another server", OTHER],
+      ["the same server under another URL", SAME_BY_IP],
+    ])(
+      "an admin signed in by hand to %s fails status and flush, and start drops it",
+      (_name, by) => {
+        expect(login(DEVICE).status).toBe(0);
+        signInByHand(by, adminOn(by));
+        let out = runHelper(["status"], {});
+        expect(out.status, out.stdout).toBe(1);
+        expect(out.stdout).toContain(
+          `sign-in FAILED: dev@example.com on ${SERVER} has a device token`,
+        );
+        expect(out.stdout).toContain(`on ${by}, not ${SERVER}`);
+        expect(out.stdout).not.toContain("sign-in ok");
+        rmSync(join(dir, "targets"), { force: true });
+        out = runHelper(["flush"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
+        expect(out.status, out.stdout).toBe(1);
+        expect(out.stdout).toContain("refusing to flush");
+        expect(out.stdout).toContain(`on ${by}, not ${SERVER}`);
+        expect(out.stdout).not.toContain("every session is on the server");
+        expect(targets()).toBe("");
+        // The next boot signs out of the admin token and makes its own server the default again.
+        out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
+        expect(out.status).toBe(0);
+        expect(out.stdout).toContain(`refused to keep the sign-in to ${by} as root@example.com`);
+        expect(out.stdout).toContain("signed out again and removed the stored credential");
+        expect(out.stdout).not.toContain("Sessions from now on are uploaded to");
+        expect(existsSync(credFile(by))).toBe(false);
+        expect(defaultServer()).toBe(SERVER);
+        expect(targets()).toBe(`daemon ${SERVER}\n`);
+        out = runHelper(["status"], {});
+        expect(out.status, out.stdout).toBe(0);
+      },
+    );
+
+    it("flush sends to the server it checked, whatever SESHI_SERVER and config.toml name", () => {
+      profile(SERVER);
+      writeFileSync(credFile(SERVER), DEVICE);
+      // A default that says it is the checked server: the helper still names the server itself.
+      signInByHand(OTHER, DEVICE);
+      const out = runHelper(["flush"], {
+        SESHI_SERVER: OTHER,
+        UPLOAD_1: uploaded,
+        UPLOAD_2: uploaded,
+      });
+      expect(out.status, out.stdout + out.stderr).toBe(0);
+      expect(out.stdout).toContain("every session is on the server");
+      expect(targets()).toBe(`upload ${SERVER}\ndaemon ${SERVER}\nupload ${SERVER}\n`);
+    });
+
+    it("flush sends nothing while the hooks' default is another server", () => {
+      profile(SERVER);
+      writeFileSync(credFile(SERVER), DEVICE);
+      signInByHand(OTHER, otherDevice);
+      const out = runHelper(["flush"], { SESHI_SERVER: OTHER, UPLOAD_1: uploaded });
       expect(out.status).toBe(1);
-      expect(out.stdout).toContain("the credential is admin, not a device token");
-      expect(existsSync(credFile(SERVER))).toBe(false);
-      expect(read(credFile(OTHER))).toBe(otherDevice);
-      expect(calls(dir)).not.toContain(`logout --server ${OTHER}`);
+      expect(out.stdout).toContain(`(SESHI_SERVER=${OTHER}) is other@example.com on ${OTHER}`);
+      expect(targets()).toBe("");
     });
 
-    it("start and status ask about their own server", () => {
-      writeFileSync(credFile(OTHER), otherAdmin);
+    it("status fails when SESHI_SERVER or config.toml names another server", () => {
+      profile(SERVER);
+      writeFileSync(credFile(SERVER), DEVICE);
+      writeFileSync(credFile(OTHER), otherDevice);
+      let out = runHelper(["status"], { SESHI_SERVER: OTHER });
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain(`(SESHI_SERVER=${OTHER}) is other@example.com on ${OTHER}`);
+      // SESHI_SERVER may be the server, while config.toml, which a hook without it reads, is not.
+      signInByHand(OTHER, otherDevice);
+      out = runHelper(["status"], { SESHI_SERVER: SERVER });
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain("(server in ");
+      expect(out.stdout).toContain(`on ${OTHER}, not ${SERVER}`);
+      // A trailing slash is the same server.
+      profile(`${SERVER}/`);
+      out = runHelper(["status"], {});
+      expect(out.status, out.stdout).toBe(0);
+    });
+
+    it("start drops an admin sign-in SESHI_SERVER names, and warns that the hooks use it", () => {
+      writeFileSync(credFile(OTHER), adminOn(OTHER));
       writeFileSync(credFile(SERVER), DEVICE);
       const out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {
         SESHI_SERVER: OTHER,
       });
       expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
-      expect(read(credFile(OTHER))).toBe(otherAdmin);
+      expect(out.stdout).toContain(`refused to keep the sign-in to ${OTHER} as root@example.com`);
+      expect(existsSync(credFile(OTHER))).toBe(false);
+      expect(out.stdout).toContain("Unset SESHI_SERVER, or set it to http://seshi:7200");
+      // Its own pass goes to its server all the same.
+      expect(targets()).toBe(`daemon ${SERVER}\n`);
+      expect(defaultServer()).toBe(SERVER);
       const status = runHelper(["status"], { SESHI_SERVER: OTHER });
-      expect(status.status, status.stdout).toBe(0);
-      expect(calls(dir)).not.toMatch(/seshi whoami --json/);
+      expect(status.status, status.stdout).toBe(1);
+    });
+
+    it("checks the server it signed in to, not the one SESHI_SERVER names", () => {
+      writeFileSync(credFile(OTHER), otherDevice);
+      const out = login(DEVICE, { SESHI_SERVER: OTHER });
+      expect(out.status, out.stdout + out.stderr).toBe(0);
+      expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
+      expect(calls(dir)).toContain(`seshi whoami --server ${SERVER} --json`);
+      // Another server's device token is not the kit's to remove.
+      expect(calls(dir)).not.toContain("seshi logout");
+      expect(read(credFile(OTHER))).toBe(otherDevice);
+      expect(targets()).toBe(`daemon ${SERVER}\n`);
+    });
+
+    it("refuses an admin token for its server, signs out of that one only, and puts the default back", () => {
+      // Signed in to OTHER before, which is the default.
+      signInByHand(OTHER, otherDevice);
+      const out = login(ADMIN);
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain("the credential is admin, not a device token");
+      expect(existsSync(credFile(SERVER))).toBe(false);
+      expect(read(credFile(OTHER))).toBe(otherDevice);
+      expect(calls(dir)).not.toContain(`logout --server ${OTHER}`);
+      expect(out.stdout).toContain(
+        `put seshi's default server back as it was (server = "${OTHER}")`,
+      );
+      expect(defaultServer()).toBe(OTHER);
+      expect(targets()).toBe("");
+    });
+
+    it("after refusing a token, clears a default it set and status fails", () => {
+      expect(login(DEVICE).status).toBe(0);
+      // The default moved to OTHER without a sign-in there (a refusal whose default was not put back).
+      signInByHand(OTHER, otherDevice);
+      rmSync(credFile(OTHER));
+      const out = runHelper(["status"], {});
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain("is not signed in");
+      // A refusal with no default before leaves none.
+      rmSync(configFile());
+      const refused = runHelper(["login", `--server=${OTHER}`], { WHOAMI: adminOn(OTHER) }, "tok");
+      expect(refused.status).toBe(1);
+      expect(defaultServer()).toBeUndefined();
+    });
+
+    it("says so when it cannot sign out", () => {
+      const out = login(ADMIN, { LOGOUT_FAIL: "1" });
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain("could not sign out");
+      expect(out.stdout).toContain("could NOT remove the stored credential");
+      expect(out.stdout).not.toContain("removed the stored credential;");
+      expect(out.stdout).not.toContain("signed out again");
+      expect(existsSync(credFile(SERVER))).toBe(true);
     });
   });
 
@@ -608,6 +769,51 @@ exit 0`,
         `${DEVICE}\n{"identity": {"kind": "admin"}}`,
         "more than one JSON value",
       ],
+      // Top-level keys that only look like paths into identity.
+      [
+        "every field as a dotted top-level key",
+        JSON.stringify({
+          where: SERVER,
+          "identity.owner": "a@example.com",
+          "identity.kind": "device",
+          "identity.role": "member",
+          "identity.scopes": ["sessions:write"],
+        }),
+        "names no owner",
+      ],
+      [
+        "dotted top-level keys with admin scopes",
+        JSON.stringify({
+          where: SERVER,
+          "identity.owner": "a@example.com",
+          "identity.kind": "device",
+          "identity.role": "member",
+          "identity.scopes": ["admin", "tokens:write"],
+        }),
+        "names no owner",
+      ],
+      [
+        "dotted top-level keys beside an empty identity",
+        JSON.stringify({
+          where: SERVER,
+          "identity.owner": "a@example.com",
+          "identity.kind": "device",
+          "identity.role": "member",
+          "identity.scopes": ["admin", "tokens:write"],
+          identity: {},
+        }),
+        "names no owner",
+      ],
+      [
+        "dotted role and scopes beside an identity with only owner and kind",
+        JSON.stringify({
+          where: SERVER,
+          identity: { owner: "a@example.com", kind: "device" },
+          "identity.role": "member",
+          "identity.scopes": ["sessions:write"],
+        }),
+        "the server names no role for the device token",
+      ],
     ];
     it.each(crafted)("refuses %s, and signs out", (_name, answer, why) => {
       const out = login(answer);
@@ -628,6 +834,32 @@ exit 0`,
       expect(out.status, out.stdout).toBe(0);
       expect(out.stdout).toContain("signed in to http://seshi:7200 as c@example.com");
     });
+
+    it("refuses an answer over 64 KiB unread, and quickly", () => {
+      const padding = "x".repeat(1024 * 1024);
+      const huge = whoami({
+        owner: "a@example.com",
+        kind: "device",
+        role: "member",
+        scopes: ["sessions:write"],
+        padding,
+      });
+      const file = join(dir, "huge.json");
+      writeFileSync(file, huge);
+      const started = Date.now();
+      const out = login("", { WHOAMI_FILE: file });
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain("more than the 65536 it reads");
+      expect(out.stdout).toContain("signed out again");
+      expect(out.stdout).not.toContain(padding.slice(0, 100));
+      expect(existsSync(credFile(SERVER))).toBe(false);
+      writeFileSync(credFile(SERVER), huge);
+      profile(SERVER);
+      const status = runHelper(["status"], {});
+      expect(status.status).toBe(1);
+      expect(status.stdout).toContain("more than the 65536 it reads");
+    });
   });
 });
 
@@ -645,7 +877,9 @@ describe.skipIf(process.platform === "win32")("demo.sh reset", () => {
   // DOCKER_RM_FAIL every removal.
   function reset(env: Record<string, string> = {}) {
     const bin = stubs(dir, {
-      sbx: `[ -z "\${SBX_FAIL:-}" ] || exit 1; [ "$1 $2" = "ls --json" ] && printf '%s' "\${SBX_LS-[]}"; exit 0`,
+      sbx: `[ -z "\${SBX_FAIL:-}" ] || exit 1
+[ "$1 $2" = "ls --json" ] && printf '%s' "\${SBX_LS-[]}"
+exit 0`,
       docker: `
 [ -z "\${DOCKER_FAIL:-}" ] || exit 1
 things="${dir}/things"

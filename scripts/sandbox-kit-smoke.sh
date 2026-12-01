@@ -17,14 +17,16 @@
 #   neither takes a listener that is not a seshi server (no owner in `seshi whoami`) for one,
 #   and `status` fails for one signed in by hand;
 # - an admin token, on stdin, in SESHI_TOKEN or signed in by hand, is not kept: login and start
-#   sign it out and remove it, and status fails on it;
+#   sign it out and remove it, and status fails on it; signed in by hand to the same server
+#   under its IP address, it moves seshi's default server, so status and flush fail until the
+#   next boot signs it out and makes the kit's server the default again;
 # - a refusal is explained by where the token came from (typed in, or the proxy's SESHI_TOKEN);
 # - a Claude Code session with a planted secret reaches the server already redacted, so the
 #   server finds nothing left to redact;
 # - `seshi-sandbox flush` refuses to run as root, refuses a different signed-in profile for the
-#   same uid, fails while the server is down, fails when a short session is held (`too small
-#   yet`), fails when a session is permanently refused, and leaves nothing queued when everything
-#   succeeds;
+#   same uid, refuses a sign-in the kit never made, fails while the server is down, fails when a
+#   short session is held (`too small yet`), fails when a session is permanently refused, and
+#   leaves nothing queued when everything succeeds;
 # - neither hook fails when the server cannot be reached, login retries log only the first and
 #   last failure, and a missing `timeout` binary is noted once.
 #
@@ -381,6 +383,38 @@ as_agent HOME=/tmp/admin-hand seshi-sandbox start --server="$SERVER" --host=sesh
 if as_agent HOME=/tmp/admin-hand seshi whoami >/dev/null 2>&1; then
   fail "a boot kept an admin token signed in by hand"
 fi
+# The same server under another URL (its IP address) is another sign-in to seshi, and `seshi
+# login` makes it the default the capture hooks upload to: status and flush fail, flush sends
+# nothing, and the next boot signs it out and makes the kit's server the default again.
+SERVER_IP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"${PROJECT}_default\").IPAddress}}" \
+  "$(compose ps -q seshi)")
+[ -n "$SERVER_IP" ] || fail "no IP address for the server"
+BY_IP="http://$SERVER_IP:7200"
+as_agent HOME=/tmp/admin-ip seshi-sandbox setup >/dev/null
+printf '%s' "$DEVICE_TOKEN" | as_agent HOME=/tmp/admin-ip seshi-sandbox login --server="$SERVER" >/dev/null ||
+  fail "login refused the device token"
+printf '%s' "$ADMIN_TOKEN" | as_agent HOME=/tmp/admin-ip seshi login --server "$BY_IP" --token - >/dev/null
+if as_agent HOME=/tmp/admin-ip seshi-sandbox status >admin-ip-status.out 2>&1; then
+  cat admin-ip-status.out
+  fail "status reported ok while the default sign-in is an admin token at $BY_IP"
+fi
+grep -q "on $BY_IP, not $SERVER" admin-ip-status.out ||
+  fail "status did not name the default server: $(cat admin-ip-status.out)"
+if as_agent HOME=/tmp/admin-ip seshi-sandbox flush >admin-ip-flush.out 2>&1; then
+  cat admin-ip-flush.out
+  fail "flush succeeded while the default sign-in is an admin token at $BY_IP"
+fi
+grep -q 'refusing to flush' admin-ip-flush.out || fail "flush did not refuse: $(cat admin-ip-flush.out)"
+as_agent HOME=/tmp/admin-ip seshi-sandbox start --server="$SERVER" --host=seshi:7200 >admin-ip-start.out 2>&1
+grep -q "refused to keep the sign-in to $BY_IP as" admin-ip-start.out ||
+  fail "start did not drop the admin token at $BY_IP: $(cat admin-ip-start.out)"
+if as_agent HOME=/tmp/admin-ip seshi whoami --server "$BY_IP" >/dev/null 2>&1; then
+  fail "a boot kept an admin token signed in by hand at $BY_IP"
+fi
+as_agent HOME=/tmp/admin-ip seshi whoami --json | jq -er --arg s "$SERVER" '.where == $s' >/dev/null ||
+  fail "the boot did not make $SERVER the default again: $(as_agent HOME=/tmp/admin-ip seshi whoami 2>&1)"
+as_agent HOME=/tmp/admin-ip seshi-sandbox status >/dev/null ||
+  fail "status failed once the boot made $SERVER the default again"
 
 echo "== a listener that is not a seshi server is not taken for one"
 CADDY_IMAGE=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(caddy:[^[:space:]]*\)$/\1/p' \
@@ -610,24 +644,40 @@ NO_TO_COUNT=$(printf '%s\n' "$NO_TO_OUT" | grep -c "'timeout' is not on PATH" ||
 [ "$NO_TO_COUNT" = 1 ] || fail "expected 1 missing-timeout note, got $NO_TO_COUNT: $NO_TO_OUT"
 
 echo "== flush fails when a session is permanently refused"
-# A read-only service token passes whoami, but POST /v1/sessions returns 403 forbidden
-# (permanent refusal). After daemon --once records the permanent refusal, a second daemon --once
-# reports queued 0, failed 0 — flush must still catch the refused session and exit non-zero.
-# The kit keeps only device tokens, so this one is signed in with seshi itself.
+# The kit uploads only with a device token, and a device token may upload, so the refusal here
+# is seshi's own: a Stop event that names one session but points at another's transcript is
+# refused for good (not_a_transcript). After daemon --once records the permanent refusal, a
+# second daemon --once reports queued 0, failed 0; flush must still catch the refused session and
+# exit non-zero. A sign-in that is not a device token (a read-only service token signed in by
+# hand) does not get that far: flush refuses before it uploads anything.
+as_agent sh -c 'mkdir -p /tmp/refused/.claude/projects/-home-agent-work'
+as_agent HOME=/tmp/refused seshi-sandbox setup >/dev/null
 RO_TOKEN=$(admin tokens create service --service smoke-ro --scope sessions:read --expires 1d --json |
   jq -r .token)
 [ -n "$RO_TOKEN" ] && [ "$RO_TOKEN" != null ] || fail "no read-only service token"
-SESSION3=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
-as_agent sh -c 'mkdir -p /tmp/refused/.claude/projects/-home-agent-work'
-as_agent HOME=/tmp/refused seshi-sandbox setup >/dev/null
 printf '%s' "$RO_TOKEN" | as_agent HOME=/tmp/refused seshi login --server "$SERVER" --token - >/dev/null
+if as_agent HOME=/tmp/refused seshi-sandbox flush >refused-ro.out 2>&1; then
+  cat refused-ro.out
+  fail "flush ran with a read-only service token signed in by hand"
+fi
+grep -q 'has not signed in to a server here' refused-ro.out ||
+  fail "flush did not refuse a sign-in the kit never made: $(cat refused-ro.out)"
+as_agent HOME=/tmp/refused seshi logout --server "$SERVER" >/dev/null
+printf '%s' "$DEVICE_TOKEN" | as_agent HOME=/tmp/refused seshi-sandbox login --server="$SERVER" >/dev/null ||
+  fail "login refused the device token"
+SESSION3=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
+SESSION3B=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
+REFUSED_TRANSCRIPT="/tmp/refused/.claude/projects/-home-agent-work/$SESSION3.jsonl"
 jq -nc --arg s "$SESSION3" --arg text "Refused session. $STEPS" --arg ts "$NOW" '
   {type: "user", uuid: "u-refused", timestamp: $ts, cwd: "/home/agent/work",
    sessionId: $s, message: {role: "user", content: "This upload will be permanently refused."}},
   {type: "assistant", uuid: "a-refused", parentUuid: "u-refused", timestamp: $ts,
    sessionId: $s,
    message: {role: "assistant", model: "claude-x", content: [{type: "text", text: $text}]}}
-' | as_agent sh -c "cat >'/tmp/refused/.claude/projects/-home-agent-work/$SESSION3.jsonl'"
+' | as_agent sh -c "cat >'$REFUSED_TRANSCRIPT'"
+jq -nc --arg s "$SESSION3B" --arg t "$REFUSED_TRANSCRIPT" \
+  '{session_id: $s, transcript_path: $t, cwd: "/home/agent/work", hook_event_name: "Stop"}' |
+  as_agent HOME=/tmp/refused SESHI_NO_UPLOADER=1 sh -c "cd /home/agent/work && $STOP"
 # Run daemon --once twice to confirm daemon alone stops reporting the permanently refused session.
 as_agent HOME=/tmp/refused seshi daemon --once --json >/dev/null 2>&1 || true
 DAEMON_OUT=$(as_agent HOME=/tmp/refused seshi daemon --once --json)
@@ -635,9 +685,9 @@ printf '%s' "$DAEMON_OUT" | jq -e '.queued == 0 and .failed == 0' >/dev/null ||
   fail "expected daemon --once to report queued=0, failed=0 for permanently refused session: $DAEMON_OUT"
 if as_agent HOME=/tmp/refused seshi-sandbox flush >refused.out 2>&1; then
   cat refused.out
-  fail "flush reported success even though the server permanently refused a session"
+  fail "flush reported success even though a session was permanently refused"
 fi
-grep -q 'refused (forbidden)' refused.out ||
+grep -q "claude-code:$SESSION3B  (refused (not_a_transcript))" refused.out ||
   fail "flush did not report the refused session outcome: $(cat refused.out)"
 
 echo "ok"

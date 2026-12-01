@@ -167,8 +167,15 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
   <server>`, and no other), which removes the stored credential, so the uploader never sends sessions to some
   other listener on the port and the sandbox keeps nothing that can mint tokens or delete
   sessions. A sign-in to `server` made by hand with anything else (an admin token, say) is
-  signed out the same way. It records the signed-in server and owner beside
-  the capture state, and sends what an earlier run left queued. It runs in the background, so
+  signed out the same way, and so is one at seshi's default server (`SESHI_SERVER`, else
+  `server` in the CLI's `config.toml`), which a `seshi login` by hand moves to the server it
+  signs in to. It records the signed-in server and owner beside the capture state, and makes
+  that server seshi's default in `config.toml`, because the capture hooks' uploader sends to the
+  default. A background uploader a hook started before the default moved keeps the server it
+  read when it started, so it is stopped (after its pass) and the next hook starts one that
+  reads the new default. Its own `seshi daemon --once`, which sends what an earlier run left
+  queued, runs with `SESHI_SERVER` set to the checked server. When it refuses a token, it puts `config.toml`'s
+  `server` back as it was before the sign-in (or leaves none). It runs in the background, so
   an unreachable server never holds up the agent: each attempt is bounded by `timeout` (GNU
   coreutils, verified present in both stock `docker.io/sbx/claude` and `docker.io/sbx/codex`
   images; if `timeout` is absent on another base image, `seshi-sandbox` logs that once and
@@ -178,19 +185,26 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
   proxy's placeholder, and the message says how to sign in inside the sandbox. `sbx exec <name> -- seshi-sandbox start
   --server=<url>` tries again by hand.
 - **When you sign in by hand**, `seshi-sandbox login --server=<url>` reads a device token on
-  stdin, signs in once with the same checks, and sends what is queued. It exits non-zero if
+  stdin, signs in once with the same checks, makes that server the default the same way, and
+  sends what is queued. It exits non-zero if
   the sign-in fails; a token the server refuses is one it does not know, or one that has
   expired or been revoked, and the message says how to make a new one.
 - **On demand**, `seshi-sandbox status` checks `seshi capture status --json` for each detected
   agent's hooks and for capture being on (not turned off with `seshi capture off`, and not
   paused), and makes the same sign-in check as `start`, for the server the helper last signed in
   to (recorded beside the capture state): `seshi whoami --server <server>` must name an owner,
-  and the credential must be a device token. It exits 0 only when all detected agents have hooks
-  installed, capture is on, and that check passes; it changes nothing, so a credential it
-  refuses stays until you sign out (or the next boot signs it out).
+  and the credential must be a device token. Then it checks the sign-in the capture hooks use:
+  `seshi whoami --json` with no `--server` (and, when `SESHI_SERVER` is set, again without it,
+  for `config.toml`'s `server`) must be that same server, with a device token. Server URLs match
+  when they differ only by a trailing slash; the same server under another URL (its IP address
+  for its host name, say) is another sign-in to seshi, and fails. It exits 0 only when all
+  detected agents have hooks installed, capture is on, and those checks pass; it changes
+  nothing, so a credential it refuses stays until you sign out (or the next boot signs it out).
 - **Before the sandbox is removed**, `seshi-sandbox flush` verifies that the current user owns
-  the capture state and that the signed-in `seshi whoami` profile (server URL and owner) matches
-  it, warns if hooks are missing, runs `seshi upload --since 30d --json` (failing on a non-zero
+  the capture state, makes the same sign-in checks as `status` for the server the capture state
+  records (a device token for the recorded owner there, and the hooks' default sign-in the same
+  server), warns if hooks are missing, and then, with `SESHI_SERVER` set to that server, runs
+  `seshi upload --since 30d --json` (failing on a non-zero
   exit or any refused upload), stops any running background uploader, and exits 0 only when a full
   `seshi daemon --once` pass left nothing queued or failed, and a second `seshi upload` after that
   pass finds nothing permanently refused or held locally (such as a short session `too small yet`
@@ -254,8 +268,10 @@ localhost:7200`. `sbx policy log` shows what a sandbox reached and what was refu
 The kit supports **device tokens only**, either signed in inside the sandbox (`seshi-sandbox
 login`) or kept on the host as the `sbx` credential `seshi` (HTTPS servers, [above](#keeping-the-token-on-the-host)).
 `login` and `start` check what the server says the credential is (`GET /v1/me`, through
-`seshi whoami`) and sign out of anything else, an admin or static token included; `status`
-fails on one.
+`seshi whoami`) and sign out of anything else, an admin or static token included, whether at
+the server they sign in to or at seshi's default server; `status` and `flush` fail on one.
+Everything the kit uploads goes to the server it checked: its own `seshi upload` and `seshi
+daemon` run with `SESHI_SERVER` set to it, and it is the default the capture hooks upload to.
 
 | Credential | What someone in control of the sandbox can do while the sandbox runs |
 | --- | --- |
@@ -309,7 +325,8 @@ sbx exec <name> -- seshi-sandbox flush && sbx stop <name> && sbx rm <name>
 
 `sbx exec` starts a sandbox that has stopped, and from 0.55 `sbx rm` refuses a running sandbox
 unless given `--force`, hence the `sbx stop`. `flush` verifies capture-state ownership and that
-the signed-in `seshi whoami` profile (server URL and owner) matches the capture state, runs
+the signed-in `seshi whoami` profile (server URL and owner) matches the capture state, and
+that the capture hooks' default sign-in is that same server, then, sending only there, runs
 `seshi upload --since 30d --json`, drains the queue with `seshi daemon --once`, then runs the
 same upload again to see what is still held. It exits 1,
 and the `&&` keeps the sandbox, if any session is still queued, held locally below the server's
