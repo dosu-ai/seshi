@@ -1,3 +1,15 @@
+# [0.40.0](https://github.com/dosu-ai/seshi/compare/v0.39.0...v0.40.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **search:** index rows a LanceDB optimize leaves out of the full-text index, from what the worker observes ([#114](https://github.com/dosu-ai/seshi/issues/114)) ([9f3f756](https://github.com/dosu-ai/seshi/commit/9f3f756b8ebd6c4c9de17bfcd2bc3df9b62a0fe1))
+
+
+### Features
+
+* **search:** keep LanceDB search fast under heavy ingest, and compact on rows after each page ([#115](https://github.com/dosu-ai/seshi/issues/115)) ([c25bd4f](https://github.com/dosu-ai/seshi/commit/c25bd4fcfb06add7460737851139034f72970db4)), closes [#114](https://github.com/dosu-ai/seshi/issues/114)
+
 # [0.39.0](https://github.com/dosu-ai/seshi/compare/v0.38.0...v0.39.0) (2026-12-01)
 
 

@@ -20,7 +20,7 @@ name: seshi
 
 services:
   seshi:
-    image: ${KIT_IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${KIT_IMAGE_TAG:-0.39.0}
+    image: ${KIT_IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${KIT_IMAGE_TAG:-0.40.0}
     env_file: .env
     ports:
       # Loopback unless KIT_BIND_ADDRESS says otherwise: transcripts arrive here, and a published
