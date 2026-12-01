@@ -349,7 +349,7 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
     if (!agent.installer) continue;
     try {
       const report = await agent.installer.uninstall({ ...host, command });
-      if (report.changed.length > 0 || args.positionals.length > 0)
+      if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });
     } catch (err) {
       failed.push({ agent: agent.name, error: (err as Error).message });
@@ -381,10 +381,14 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       ...(results.length === 0 && failed.length === 0
         ? ["seshi was not installed in any agent's config"]
         : []),
-      ...results.map(
-        (r) =>
-          `${style.status("removed", "success")} ${r.agent}${r.changed.length > 0 ? `: ${r.changed.join(", ")}` : " (nothing of seshi's was there)"}`,
-      ),
+      ...results.flatMap((r) => [
+        r.changed.length > 0
+          ? `${style.status("removed", "success")} ${r.agent}: ${r.changed.join(", ")}`
+          : r.notes.length > 0
+            ? `${style.status("nothing removed", "warn")} ${r.agent}`
+            : `${style.status("removed", "success")} ${r.agent} (nothing of seshi's was there)`,
+        ...r.notes.map((n) => `  ${style.warn("note")}: ${n}`),
+      ]),
       ...failed.map((f) => `${style.status("not removed", "error")} ${f.agent}: ${f.error}`),
       ...(service
         ? [`${service.changed ? "service removed" : "no service entry"}: ${service.entry}`]
