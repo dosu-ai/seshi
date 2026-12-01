@@ -71,9 +71,12 @@ counting at its cap (LanceDB's `search.lance.max_scored_rows`), the total is a l
 `"capped": true` in the response, "at least N" in the text. When the index left out the
 records it has not indexed yet (LanceDB past `search.lance.scan_rows`, during a large upload),
 the answer is partial: `"partial": true` in the response, and a line in the text saying that
-sessions uploaded in the last minutes may be missing. A partial answer and a whole one hold
-different sessions, so a `--cursor` from one does not continue the other. The server then
-answers with the first page again, with `"restarted": true`, and the text says so
+sessions uploaded in the last minutes may be missing. A `--cursor` records how its answer was
+read, and the next page is read the same way: the pages after a partial answer are partial
+too, and the pages after a whole one look at every record. If the records not indexed yet
+grow past twice `scan_rows` while a whole answer is paged, the server answers its cursor with
+the first page again, read from the index alone, with `"restarted": true`, and the text says
+so. That happens once at most while paging
 ([below](#a-shared-index-lancedb)). Exit 0 also when nothing
 matches; 2 for a query with nothing to look for; 3 when nothing is configured or search is
 turned off; 5 when not signed in or not allowed (`--owner` naming someone else, with a credential that
@@ -597,29 +600,64 @@ scrub = "24h"
   - **A partial answer says so.** An answer read from the index alone, with rows left out, has
     `"partial": true`. `total` counts only what the index holds. The CLI and the MCP tool add a
     line to their text.
-  - **A cursor continues only an answer of its own kind.** A partial answer and a whole one
-    hold different sessions, so the offset a cursor carries would skip a match if it moved
-    from one to the other. An upload that has nothing to do with the query can cause that
-    between two pages, by taking the unindexed rows past `scan_rows`. The server then answers
-    with the first page again and `"restarted": true`: some sessions repeat, and none is
-    skipped. The same happens the other way, once a compaction makes the answer whole again.
-    Rejecting the cursor would have made every client handle an error during a large upload,
-    which is when paging is slowest.
+  - **Every page is read as the first was.** A partial answer and a whole one hold different
+    sessions, so the offset a cursor carries would skip a match if it moved from one to the
+    other. An upload that has nothing to do with the query could cause that between two
+    pages, by taking the unindexed rows past `scan_rows`. So a cursor records how its answer
+    was read. A cursor from an answer read from the index alone starts with `p`, and every
+    instance reads each later page from the index alone, with `"partial": true` until every
+    row is indexed. A cursor from an answer that scanned is a bare number, and each later page
+    scans while there are at most twice `scan_rows` unindexed rows. The instance logs
+    `search.lance scan kept generation=<g> reason=cursor unindexed_rows=<n> scan_rows=<s>`
+    when that is past `scan_rows`, at most once a minute, and
+    `search.lance scan skipped generation=<g> reason=cursor unindexed_rows=<n> scan_rows=<s>`
+    for a page it reads from the index alone only because of its cursor. Cursors from a
+    seshi older than this are bare numbers, and they scan.
+    The bound is there because a client writes its own cursor. Without it, a bare number on
+    every request would make each one scan every unindexed row, which is the cost `scan_rows`
+    caps. Twice `scan_rows` lets an unrelated upload pass `scan_rows` between two pages
+    without changing how the next is read, and a later page costs two first pages at most.
+    Past the bound, the page is read as a first page would be, from the index alone. The
+    offset into the whole answer would skip a match there, so the server answers with the
+    first page again and `"restarted": true`: some sessions repeat, and none is skipped. Only
+    a whole answer's cursor can start again, and the cursor it then gets starts with `p`,
+    which every instance continues. So a client that follows every cursor is sent back once
+    at most and reaches the last page, whatever version of the table each instance has loaded
+    and whatever its `scan_rows`.
+  - **Only the indexes a query reads count.** `events` has two full-text indexes: one of whole
+    words, and one of word prefixes for `word*`. A query made of prefixes alone reads only
+    the second, and a query with no prefix, or only a negated one, reads only the first. The
+    unindexed rows of an index the query does not read are not counted, and a query still
+    answers while LanceDB cannot read that index.
   - **One version per search.** A search counts the unindexed rows and runs its queries on the
     same version of `events`, so a page committed meanwhile changes neither.
   - **When the index alone would hide indexed rows.** LanceDB's index-only search also skips
     every row outside the scalar indexes a filter uses (`owner`, `visibility` and the others).
     After a first build those can hold fewer rows than the full-text index, until the upkeep
-    that follows it has run. While any scalar index is behind, a search scans whatever
+    that follows it has run. While any scalar index is behind, a first page scans whatever
     `scan_rows` says, `0` included, and the instance logs
     `search.lance scan kept generation=<g> reason=index_behind unindexed_rows=<n> scan_rows=<s>`
-    at most once a minute.
+    at most once a minute. A page after an answer read from the index alone is still read
+    that way, and says `"partial": true`.
+    The check compares how many rows are outside each index, not which fragments. LanceDB
+    0.41.0's Node API counts an index's rows (`indexStats()`, `listIndices()`) and does not
+    name its fragments. The counts are enough for a table only seshi writes. `optimize()` gives
+    each index it updates every fragment the table has then. An index it skips gains none, and
+    loses each fragment the compaction rewrites. So an index holds what is left of the table
+    as it was at its last update, and of two indexes the one updated later holds every
+    fragment of the other. Two indexes with as many rows outside them in different fragments take
+    another tool, one that builds an index over chosen fragments (pylance's
+    `create_index_uncommitted`). seshi does not detect a table changed that way, and a
+    filtered search of it that reads the index alone can leave out indexed sessions. Rebuild
+    such an index (`seshi search --rebuild`).
   - **When the count cannot be read.** A failed read of the index's row counts does not fail
-    the search. It scans, and the instance logs
+    the search. A first page scans, a page after an answer read from the index alone is
+    `partial`, and the instance logs
     `search.lance scan stats_failed generation=<g> error=<e>` at most once a minute. If LanceDB
-    no longer lists the full-text index at all (it drops one of a format version it does not
-    support), every row would be scanned. A search does that for a table of up to `scan_rows`
-    rows. Past that it answers `503 index_unavailable` and the instance logs
+    no longer lists a full-text index the query reads (it drops one of a format version it
+    does not support), every row would be scanned. A search does that for a table of up to
+    `scan_rows` rows. Past that, and for a page after an answer read from the index alone, it
+    answers `503 index_unavailable` and the instance logs
     `search.lance scan index_unavailable generation=<g> rows=<n> scan_rows=<s>`.
     `seshi search --rebuild` makes a new index.
 - **Serverless laptops** ignore `search.backend` and `[search.lance]` in the shared config:
@@ -670,7 +708,8 @@ scrub = "24h"
   the pass's end, so a short pass can spend most of its time compacting. One that fails
   between pages logs
   `search.lance compact deferred generation=<g> error=<e>` and does not fail the pass, whose own
-  upkeep runs it again. A worker told to stop starts no compaction between pages. One already
+  upkeep runs it again. A worker told to stop starts no compaction between pages, and it
+  checks again after the reads that precede each table's optimize. One already
   running runs to its end, since LanceDB cannot cancel it.
   Each compaction logs one `search.lance compact` line: `generation=<g> trigger=<t>` for a
   generation's tables (`time`, `commits`, `rows` with `unindexed_rows`, or `build` with
@@ -704,7 +743,10 @@ scrub = "24h"
   four times, and never longer than `search.lance.optimize`, where the retry and the hourly
   compaction become one. A race is over by the first retry. An index LanceDB keeps skipping
   costs five more compactions in its first hour (after 1, 2, 4, 8 and 16 minutes) and one an
-  hour after that. A restart forgets the retry, and the hourly read finds the rows.
+  hour after that. Until `events` changes again, the rows such an optimize left are due only
+  by that wait, not by `optimize_rows`: the upkeep at a pass's end does not repeat a
+  compaction that made no headway between its pages. A restart forgets the retry, and the
+  hourly read finds the rows.
   If the read after an optimize fails, the worker logs `compact stats_failed` and reads the
   index again on its next pass. If the read after that next optimize also fails, the worker
   leaves the rows to the hourly compaction, and sets no recheck after a failed read until a
