@@ -63,12 +63,29 @@ npm i -g @dosu/seshi                                                            
 On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex`.
 [docs/install.md](docs/install.md) has the platforms, options and checksums.
 
+### Try it in under a minute (private local sandbox)
+
+Start a private, loopback-only sandbox with a synthetic session that runs through the real
+normalization, redaction, local storage, and SQLite search pipeline. Nothing outside
+`~/.local/share/seshi/local` is changed (no agent hooks, no keychain, no `~/.config/seshi` edits):
+
+```sh
+seshi local                                                          # source checkout: bun run seshi -- local
+seshi local sessions read claude-code/00000000-5e51-4000-8000-000000000001
+seshi local search "pool timeout"
+seshi local capture                                                  # preview real capture before changing anything
+```
+
 ### Run it locally
 
-With no server, the CLI writes your own bucket directly:
+When you are ready to capture real sessions into a local folder or your own bucket without a server,
+run `seshi local capture --yes` (which writes a separate local store at `~/.local/share/seshi/store`,
+or keeps the bucket you already configured once it checks seshi can write there)
+or configure a bucket explicitly:
 
 ```sh
 seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id), az://container/prefix (with --account-name), gs://bucket/prefix
+seshi capture install --dry-run    # preview agent hook changes first
 seshi capture install              # hooks into every agent found on this machine
 seshi upload --since 30d           # the last 30 days of those agents' sessions
 seshi sessions ls

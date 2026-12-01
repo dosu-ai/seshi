@@ -210,6 +210,26 @@ describe("seshi capture install pi", () => {
     expect(await piInstaller.uninstall(context())).toEqual({ changed: [], notes: [] });
     expect(readFileSync(path, "utf8")).toBe("export default function () {}\n");
     expect(piInstaller.detect({ ...host, home: join(home, "nobody") })).toBe(false);
+    expect(await piInstaller.plan?.(context())).toEqual({
+      files: [],
+      notes: [expect.stringContaining(`${path} is not seshi's`)],
+    });
+  });
+
+  it("plans what install writes, writing nothing", async () => {
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    const path = extensionPath(host);
+    const plan = await piInstaller.plan?.(context());
+    expect(existsSync(path)).toBe(false);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([[path, "create"]]);
+    expect(plan?.notes).toEqual([expect.stringContaining("restart pi")]);
+    await piInstaller.install(context());
+    expect(await piInstaller.plan?.(context())).toMatchObject({
+      files: [{ path, action: "unchanged" }],
+      notes: [],
+    });
+    const moved = { ...context(), command: ["/usr/local/bin/seshi"] };
+    expect((await piInstaller.plan?.(moved))?.files[0]?.action).toBe("modify");
   });
 });
 

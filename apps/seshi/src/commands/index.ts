@@ -69,6 +69,11 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     summary: "set this machine up to write a shared bucket directly, with no server (--serverless)",
     load: () => import("./init"),
   },
+  local: {
+    summary:
+      "start a private local sandbox with a redacted sample session (or: local <cmd>, local capture, local reset)",
+    load: () => import("./local"),
+  },
   login: {
     summary: "sign in to a seshi server",
     load: () => import("./login"),

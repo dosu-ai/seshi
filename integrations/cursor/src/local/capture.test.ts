@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, commandLine, hookHandler } from "@seshi/kit";
+import { type CaptureHost, commandLine, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CURSOR_CAPTURE,
@@ -335,6 +335,52 @@ describe("the installer (F9.6)", () => {
     expect(note).toEqual([expect.stringContaining("dosu.seshi-cursor")]);
     mkdirSync(join(home, ".cursor", "extensions", "dosu.seshi-cursor-0.9.0"), { recursive: true });
     expect((await cursorInstaller.install(context())).notes).toEqual([]);
+  });
+
+  it("plans what install writes and removes, writing nothing", async () => {
+    const cli = join(home, ".cursor", "cli-config.json");
+    const chain = join(home, ".cursor", "seshi-statusline.json");
+    const skills = join(home, ".cursor", "skills");
+    const old = join(skills, "seshi", "SKILL.md");
+    mkdirSync(join(skills, "seshi"), { recursive: true });
+    writeFileSync(cli, JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    writeFileSync(old, `${SKILL_MARKER}\n`);
+    writeFileSync(join(skills, "seshi", "notes.md"), "mine\n");
+    const before = everything();
+    const plan = await cursorInstaller.plan?.(context());
+    expect(everything()).toEqual(before);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([
+      [file(), "create"],
+      [cli, "modify"],
+      [chain, "create"],
+      [join(skills, "session-capture", "SKILL.md"), "create"],
+      [old, "remove"],
+    ]);
+    expect(plan?.notes).toEqual([
+      expect.stringContaining(`yours is kept in ${chain}`),
+      expect.stringContaining("dosu.seshi-cursor"),
+    ]);
+
+    await cursorInstaller.install(context());
+    expect(readFileSync(join(skills, "seshi", "notes.md"), "utf8")).toBe("mine\n");
+    expect((await cursorInstaller.plan?.(context()))?.files.map((f) => f.action)).toEqual([
+      "unchanged",
+      "unchanged",
+      "unchanged",
+    ]);
+  });
+
+  it("refuses a hooks.json or CLI config it cannot read, in a plan as in install", async () => {
+    mkdirSync(join(home, ".cursor"));
+    writeFileSync(file(), "{ broken");
+    await expect(cursorInstaller.plan?.(context())).rejects.toThrow(/not valid JSON/);
+    writeFileSync(file(), "{}");
+    const cli = join(home, ".cursor", "cli-config.json");
+    writeFileSync(cli, "[1]");
+    await expect(cursorInstaller.plan?.(context())).rejects.toThrow(/does not hold a JSON object/);
+    await expect(cursorInstaller.install(context())).rejects.toThrow(/does not hold a JSON object/);
+    // Nothing was written before install found the CLI config unreadable.
+    expect(readFileSync(file(), "utf8")).toBe("{}");
   });
 
   it("gives the Cursor CLI seshi's own status line when it has none", async () => {

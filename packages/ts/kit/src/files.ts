@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -8,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
+import type { PlannedFile } from "./capture";
 
 export function readTextFile(path: string): string | undefined {
   try {
@@ -64,8 +66,18 @@ export function jsonText(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-export function writeJsonConfig(path: string, value: unknown): void {
-  writeFileAtomic(path, jsonText(value));
+/** Write `text` to `path` unless the file already holds it, so a file that would not change keeps
+ * its inode and modification time. Returns whether it wrote. */
+export function writeChangedFile(path: string, text: string): boolean {
+  if (readTextFile(path) === text) return false;
+  writeFileAtomic(path, text);
+  return true;
+}
+
+/** Write `value` as JSON to `path`, unless the file already holds exactly that. Returns whether it
+ * wrote. */
+export function writeJsonConfig(path: string, value: unknown): boolean {
+  return writeChangedFile(path, jsonText(value));
 }
 
 /** A file to write (`text`) or, without `text`, to remove: what an uninstall works out before it
@@ -80,6 +92,23 @@ export interface FileChange {
 export function applyFileChanges(changes: readonly FileChange[]): void {
   for (const { path, text } of changes) if (text !== undefined) writeFileAtomic(path, text);
   for (const { path, text } of changes) if (text === undefined) rmSync(path, { force: true });
+}
+
+/** How writing `text` to `path` would change it, read without writing. */
+export function plannedText(path: string, text: string, summary: string): PlannedFile {
+  const existing = readTextFile(path);
+  const action = existing === undefined ? "create" : existing === text ? "unchanged" : "modify";
+  return { path, action, summary };
+}
+
+/** `plannedText` for what `writeJsonConfig` would write. */
+export function plannedJson(path: string, value: unknown, summary: string): PlannedFile {
+  return plannedText(path, jsonText(value), summary);
+}
+
+/** Removing `path`: nothing to plan when it is not there. */
+export function plannedRemoval(path: string, summary: string): PlannedFile[] {
+  return existsSync(path) ? [{ path, action: "remove", summary }] : [];
 }
 
 /** `words` as one command line that sh (Git Bash, which runs Claude Code's hooks and Bash tool

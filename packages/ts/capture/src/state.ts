@@ -173,10 +173,19 @@ export function readState(paths: CapturePaths): CaptureState {
     throw new StateUnreadable(paths.state, (err as Error).message);
   }
   const state = parsed as Partial<CaptureState>;
-  if (state?.schema !== STATE_SCHEMA || typeof state.sessions !== "object") {
+  if (
+    state?.schema !== STATE_SCHEMA ||
+    !isTable(state.sessions) ||
+    (state.agents !== undefined && !isTable(state.agents))
+  ) {
     throw new StateUnreadable(paths.state, `not a ${STATE_SCHEMA} file`);
   }
+  // An older state has no `agents` yet.
   return { ...state, agents: state.agents ?? {}, sessions: state.sessions } as CaptureState;
+}
+
+function isTable(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /** Change the state under its lock: `step` gets the current state and changes it in place, or

@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, hookHandler } from "@seshi/kit";
+import { type CaptureHost, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CODEX_CAPTURE,
@@ -358,7 +358,42 @@ describe("the installer (F9.6)", () => {
     mkdirSync(join(home, ".codex"));
     writeFileSync(config(), "notify = = [");
     await expect(codexInstaller.install({ ...host, ...context })).rejects.toThrow(/not valid TOML/);
+    await expect(codexInstaller.plan?.({ ...host, ...context })).rejects.toThrow(/not valid TOML/);
     writeFileSync(config(), "notify = 3\n");
     await expect(codexInstaller.install({ ...host, ...context })).rejects.toThrow(/list of words/);
+    await expect(codexInstaller.plan?.({ ...host, ...context })).rejects.toThrow(/list of words/);
+    // A hooks.json it cannot read stops install before config.toml is touched.
+    writeFileSync(config(), "");
+    writeFileSync(hooks(), "{ broken");
+    await expect(codexInstaller.install({ ...host, ...context })).rejects.toThrow(/not valid JSON/);
+    await expect(codexInstaller.plan?.({ ...host, ...context })).rejects.toThrow(/not valid JSON/);
+    expect(readFileSync(config(), "utf8")).toBe("");
+  });
+
+  it("plans what install writes and removes, writing nothing", async () => {
+    mkdirSync(join(home, ".codex"));
+    writeFileSync(config(), 'notify = ["say", "hi"]\n');
+    const old = join(home, ".agents", "skills", "seshi", "SKILL.md");
+    mkdirSync(join(home, ".agents", "skills", "seshi"), { recursive: true });
+    writeFileSync(old, `${SKILL_MARKER}\n`);
+    writeFileSync(join(home, ".agents", "skills", "seshi", "notes.md"), "mine\n");
+    const before = everything();
+    const plan = await codexInstaller.plan?.({ ...host, ...context });
+    expect(everything()).toEqual(before);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([
+      [config(), "modify"],
+      [hooks(), "create"],
+      [skill(), "create"],
+      [old, "remove"],
+    ]);
+    expect(plan?.notes).toEqual(["Codex's notify program (say hi) still runs, after seshi's hook"]);
+
+    await codexInstaller.install({ ...host, ...context });
+    expect(readFileSync(join(home, ".agents", "skills", "seshi", "notes.md"), "utf8")).toBe(
+      "mine\n",
+    );
+    expect(
+      (await codexInstaller.plan?.({ ...host, ...context }))?.files.map((f) => f.action),
+    ).toEqual(["unchanged", "unchanged", "unchanged"]);
   });
 });
