@@ -1813,8 +1813,17 @@ describe("LanceIndex", () => {
    * lands under the worker's next `optimize()` of `events`: after the worker opened the table,
    * before LanceDB indexes it. Compaction has nothing to merge here (one indexed fragment, one
    * not), so LanceDB indexes the version the worker opened and commits that index above the
-   * second writer's commit, without its row. No version is newer than the one optimize wrote. */
-  async function racedOptimize() {
+   * second writer's commit, without its row. No version is newer than the one optimize wrote.
+   * `every` leaves one such row behind every optimize of `events`. JS cannot reach the window a
+   * race needs once compaction has fragments to merge, so after the first, the second writer
+   * commits a session of one row just after the optimize, and the optimizing handle then loads
+   * it: the row sits under the version that handle reports, outside the index, as a race leaves
+   * it. `skip` races none, and makes every optimize of `events` do nothing, as Lance 14.0.2 does
+   * when it skips an index whose version it does not support. */
+  async function racedOptimize(
+    mode: "once" | "every" | "skip" = "once",
+    secondOptions: Partial<LanceIndexOptions> = {},
+  ) {
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
     const worker = await open({
       optimizeEvery: 60 * 60_000,
@@ -1831,23 +1840,43 @@ describe("LanceIndex", () => {
     await worker.maintain(new AbortController().signal);
     logs.info.length = 0;
 
-    const second = await open();
+    const second = await open(secondOptions);
     await commit(worker, [replace(2, ["two", "three"])]);
     const gen = await worker.generation();
     const db = await connect(join(uri, gen), { readConsistencyInterval: 0 });
     const events = await db.openTable("events");
     const proto = Object.getPrototypeOf(events);
     const original = proto.optimize;
-    let raced = false;
+    let races = 0;
+    let racing = false;
+    /** How many times `events` was optimized, by either writer. */
+    let optimized = 0;
+    const race = async (text: string) => {
+      racing = true;
+      try {
+        await commit(second, [replace(3 + races, [text])]);
+      } finally {
+        racing = false;
+      }
+      races++;
+    };
     const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
-      this: { name?: string },
+      this: { name?: string; checkoutLatest(): Promise<void> },
       options,
     ) {
-      if (!raced && this.name === "events") {
-        raced = true;
-        await commit(second, [replace(3, ["four"])]);
+      if (this.name !== "events" || racing) return original.call(this, options);
+      optimized++;
+      if (mode === "skip") return undefined;
+      if (races === 0) {
+        await race("four");
+        return original.call(this, options);
       }
-      return original.call(this, options);
+      const stats = await original.call(this, options);
+      if (mode === "every") {
+        await race(`race ${races}`);
+        await this.checkoutLatest();
+      }
+      return stats;
     });
     const meta = async (key: string) => {
       const root = await connect(uri);
@@ -1862,9 +1891,11 @@ describe("LanceIndex", () => {
     };
     return {
       worker,
+      second,
       logs,
       gen,
       meta,
+      optimized: () => optimized,
       current: () => events.version(),
       unindexed: async () => (await events.indexStats("text_idx"))?.numUnindexedRows,
       /** The version of `events` that `meta` records as compacted. */
@@ -1941,6 +1972,117 @@ describe("LanceIndex", () => {
       expect(await race.meta("optimized_at")).toBe(scheduled);
       expect(race.logs.warn).toHaveLength(1);
     } finally {
+      race.close();
+    }
+  });
+
+  it("forgets the rows left over once another worker has indexed them, though other tables still changed", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize("once", { optimizeRows: 1 });
+    try {
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(1);
+      // The other worker optimizes `events` alone and records it compacted. `sessions` stays
+      // past its baseline, so the generation still has changes.
+      await race.second.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(await race.recorded()).toBe(await race.current());
+      const optimized = race.optimized();
+
+      // Nothing is left to index: no optimize, and no `unindexed_rows=1` that is not there.
+      const lines = race.logs.info.length;
+      await race.worker.compact?.(signal);
+      await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(optimized);
+      expect(race.logs.info).toHaveLength(lines);
+      expect(race.logs.warn).toHaveLength(1);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("forgets the rows left over in a table a scrub replaced", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    try {
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(1);
+      await race.worker.scrub(signal);
+      expect(await unindexedEvents(race.gen)).toBe(0);
+      // One row in the copy, fewer than optimizeRows (2): the next pass leaves it.
+      await commit(race.worker, [replace(9, ["after the scrub"])]);
+      const optimized = race.optimized();
+      const lines = race.logs.info.length;
+      await race.worker.compact?.(signal);
+      expect(race.logs.info).toHaveLength(lines);
+      expect(race.optimized()).toBe(optimized);
+      expect(await unindexedEvents(race.gen)).toBe(1);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("does not take an optimize that committed nothing for a race, and stops after it", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize("skip");
+    try {
+      await race.worker.compact?.(signal);
+      expect(race.logs.info.at(-1)).toContain("trigger=rows scope=events");
+      expect(race.optimized()).toBe(1);
+      // LanceDB indexed none of the 2 rows, and wrote no version: no other writer is involved.
+      expect(await race.unindexed()).toBe(2);
+      expect(race.logs.warn).toEqual([
+        `search.lance compact index_skipped generation=${race.gen} table=events unindexed_rows=2`,
+      ]);
+      expect(await race.recorded()).toBe(await race.current());
+
+      // Idle passes leave it: another optimize would skip the index again.
+      for (let i = 0; i < 5; i++) await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(1);
+      expect(race.logs.warn).toHaveLength(1);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("stops forcing optimizes of events when each one leaves as many rows behind", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize("every");
+    try {
+      // The first optimize, then 3 forced by what each left: every one raced again.
+      for (let i = 0; i < 4; i++) await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(4);
+      expect(race.logs.warn.filter((l) => l.includes("compact raced "))).toHaveLength(4);
+      expect(race.logs.warn.at(-1)).toBe(
+        `search.lance compact raced_unresolved generation=${race.gen} table=events unindexed_rows=1 retries=3`,
+      );
+      // The row stays for optimizeRows and the hourly pass; idle passes no longer optimize.
+      for (let i = 0; i < 3; i++) await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(4);
+      expect(await race.unindexed()).toBe(1);
+      expect(await race.recorded()).toBeLessThan(await race.current());
+    } finally {
+      race.close();
+    }
+  });
+
+  it("looks again on the next pass when meta fails to record a raced optimize", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    const worker = race.worker as unknown as {
+      setMeta(values: Record<string, string>): Promise<void>;
+    };
+    const setMeta = vi.spyOn(worker, "setMeta").mockRejectedValueOnce(new Error("meta down"));
+    try {
+      await expect(race.worker.compact?.(signal)).rejects.toThrow("meta down");
+      expect(await race.unindexed()).toBe(1);
+      // The next pass is idle, but the generation is still owed one: it indexes the row.
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(race.logs.info.at(-1)).toMatch(/trigger=rows scope=events .* unindexed_rows=1 /);
+      expect(await race.recorded()).toBe(await race.current());
+    } finally {
+      setMeta.mockRestore();
       race.close();
     }
   });

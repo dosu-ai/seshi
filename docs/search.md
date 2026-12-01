@@ -604,8 +604,19 @@ scrub = "24h"
   and every search scans them. So the worker counts the unindexed rows after each optimize of
   `events`. When it finds any, it logs a warning,
   `search.lance compact raced generation=<g> table=<name> unindexed_rows=<n>`, and optimizes
-  `events` again on its next pass, however few the rows are. A `raced` line on every pass means
-  two workers are still running.
+  `events` again on its next pass, however few the rows are. That pass uses the `commits`
+  trigger, which also removes old versions, when `events` is still `optimize_commits` versions
+  past its last compaction, and the `rows` trigger otherwise. The worker skips that pass when
+  the other worker has optimized `events` since, or a scrub has replaced it. After 3 such
+  passes in a row that each leave at least as many rows, it logs `compact raced_unresolved`
+  and leaves the rows to `optimize_rows` and the hourly compaction. A `raced` line on every
+  pass means two workers are still running.
+  Rows left by an optimize that wrote no new version are not a race. LanceDB skipped the index,
+  which it does for an index format it does not support, as a newer seshi can leave during a
+  rolling deploy or before a rollback. The worker logs `compact index_skipped` and does not
+  repeat the optimize.
+  Only `events` is checked. The scalar indexes of the other tables can miss a second writer's
+  rows the same way, and lookups scan those rows until the next compaction of their table.
   Compacting rewrites the indexes, so it takes longer as the index grows: about 2
   minutes at 1M records and 17 at 10M.
   The scrub rewrites the tables the same way: about 7 minutes at 10M records, with up to 15 GB
