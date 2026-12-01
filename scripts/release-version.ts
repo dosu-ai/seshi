@@ -34,17 +34,28 @@ export function syncKitImage(source: string, version: string): string {
 }
 
 /** The Docker Sandboxes kit's descriptor: its one version-shaped arg default, the seshi
- * release the kit installs. */
+ * release the kit installs, and the pattern that admits that release alone (the kit's
+ * Dockerfile pins that release's archive digests, so another version could not be built). */
 export const SANDBOX_KIT_FILE = "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml";
 
 const SANDBOX_KIT_VERSION = /^(\s+default: ")\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(")$/gm;
+const SANDBOX_KIT_PATTERN = /^(\s+pattern: '\^)\d+\\\.\d+\\\.\d+(?:-[0-9A-Za-z\\.-]+)?(\$')$/gm;
 
 export function syncSandboxKitVersion(source: string, version: string): string {
   const pins = source.match(SANDBOX_KIT_VERSION) ?? [];
   if (pins.length !== 1) {
     throw new Error(`${SANDBOX_KIT_FILE}: ${pins.length} version defaults, expected exactly one`);
   }
-  return source.replace(SANDBOX_KIT_VERSION, `$1${version}$2`);
+  const patterns = source.match(SANDBOX_KIT_PATTERN) ?? [];
+  if (patterns.length !== 1) {
+    throw new Error(
+      `${SANDBOX_KIT_FILE}: ${patterns.length} version patterns, expected exactly one`,
+    );
+  }
+  const exact = version.replaceAll(".", "\\.");
+  return source
+    .replace(SANDBOX_KIT_VERSION, `$1${version}$2`)
+    .replace(SANDBOX_KIT_PATTERN, (_all, head: string, tail: string) => `${head}${exact}${tail}`);
 }
 
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;

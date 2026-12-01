@@ -83,6 +83,12 @@ describe("deploy/sandbox/seshi-sandbox-kit", () => {
     const model = JSON.parse(read(join(ROOT, "packages/ts/model/package.json")));
     expect(descriptor.args.version?.default).toBe(model.version);
     expect(descriptor.args.version?.buildArg).toBe("SESHI_VERSION");
+    // The Dockerfile pins this release's archive digests, so no other version is offered.
+    const pattern = new RegExp(descriptor.args.version?.pattern ?? "");
+    expect(pattern.test(model.version)).toBe(true);
+    for (const other of ["0.0.0", `${model.version}0`, `9${model.version}`, "1.2.3"]) {
+      expect(pattern.test(other), other).toBe(false);
+    }
     expect(dockerfile).toContain("ARG SESHI_VERSION");
     // biome-ignore lint/suspicious/noTemplateCurlyInString: sandbox-kit expression, meant literally
     expect(descriptor.provides).toEqual(["seshi@${{ kit.args.version }}"]);

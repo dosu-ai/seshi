@@ -21,6 +21,7 @@ const KIT =
 const SANDBOX_KIT = `args:
   version:
     default: "0.9.0"
+    pattern: '^0\\.9\\.0$'
     buildArg: SESHI_VERSION
   server:
     default: "http://host.docker.internal:7200"
@@ -87,7 +88,7 @@ describe("setVersion", () => {
     );
     expect(readFileSync(join(root, KIT_COMPOSE_FILE), "utf8")).toBe(KIT.replace("0.9.0", "1.0.0"));
     expect(readFileSync(join(root, SANDBOX_KIT_FILE), "utf8")).toBe(
-      SANDBOX_KIT.replace("0.9.0", "1.0.0"),
+      SANDBOX_KIT.replace("0.9.0", "1.0.0").replace("0\\.9\\.0", "1\\.0\\.0"),
     );
   });
 
@@ -125,6 +126,13 @@ describe("setVersion", () => {
     expect(() => syncSandboxKitVersion("args: {}\n", "1.0.0")).toThrow(/0 version defaults/);
     expect(() => syncSandboxKitVersion(`${SANDBOX_KIT}${SANDBOX_KIT}`, "1.0.0")).toThrow(
       /2 version defaults/,
+    );
+    // The pattern moves with the default, so the kit offers its own release and no other.
+    expect(() =>
+      syncSandboxKitVersion(SANDBOX_KIT.replace(/^ +pattern: .*\n/m, ""), "1.0.0"),
+    ).toThrow(/0 version patterns/);
+    expect(syncSandboxKitVersion(SANDBOX_KIT, "1.2.3-rc.1")).toContain(
+      "pattern: '^1\\.2\\.3-rc\\.1$'",
     );
   });
 
