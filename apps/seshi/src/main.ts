@@ -46,6 +46,8 @@ function usage(commands: Readonly<Record<string, CommandSpec>>): string {
     `  ${"--help".padEnd(width)}  show this help`,
     "",
     "every command takes --json (one JSON document on stdout) and --no-color (also NO_COLOR)",
+    "",
+    "new here? run: seshi local  (private local sandbox with a redacted sample session)",
   ].join("\n");
 }
 

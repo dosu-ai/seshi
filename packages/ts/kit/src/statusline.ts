@@ -1,5 +1,5 @@
-import { existsSync, rmSync } from "node:fs";
-import { commandLine, isSeshiStatusline, readTextFile, writeJsonConfig } from "./files";
+import { lstatSync } from "node:fs";
+import { commandLine, isSeshiStatusline, readTextFile } from "./files";
 
 /** Where an agent's status line setting lives (`settings.statusLine`), and where install keeps a
  * status line someone else set up, which seshi's runs first (`seshi statusline --chain <file>`);
@@ -28,13 +28,14 @@ export function chainedNote(target: StatusLineTarget): string {
   return `${target.label} already had a status line: seshi's now shows after it (yours is kept in ${target.chain}, and seshi capture uninstall puts it back)`;
 }
 
-/** Point `settings.statusLine` at seshi's, keeping one someone else set up to run first. Returns
- * the files it wrote besides the settings, and its notes. */
+/** Point `settings.statusLine` at seshi's, keeping one someone else set up to run first. Writes
+ * nothing: returns what to write to `target.chain` when someone else's status line is to be kept
+ * there, and its notes. */
 export function attachStatusLine(
   settings: Record<string, unknown>,
   command: readonly string[],
   target: StatusLineTarget,
-): { changed: string[]; notes: string[] } {
+): { chain?: Record<string, unknown>; notes: string[] } {
   const status = settings.statusLine as { command?: unknown; padding?: unknown } | undefined;
   const ours = (chained: boolean) =>
     commandLine([
@@ -45,35 +46,49 @@ export function attachStatusLine(
     ]);
   if (status === undefined) {
     settings.statusLine = { type: "command", command: ours(false), padding: 0 };
-    return { changed: [], notes: [] };
+    return { notes: [] };
   }
   if (isSeshiStatusline(status.command)) {
     settings.statusLine = { ...status, command: ours(savedStatusLine(target.chain) !== undefined) };
-    return { changed: [], notes: [] };
+    return { notes: [] };
   }
-  writeJsonConfig(target.chain, { statusLine: status });
   settings.statusLine = {
     type: "command",
     command: ours(true),
     padding: typeof status.padding === "number" ? status.padding : 0,
   };
-  return { changed: [target.chain], notes: [chainedNote(target)] };
+  return { chain: { statusLine: status }, notes: [chainedNote(target)] };
 }
 
-/** Take seshi's status line out of `settings`, putting back one it chained. Returns whether the
- * settings changed, and the files it removed. */
+/** Take seshi's status line out of `settings`, putting back one it chained. Changes nothing on
+ * disk: returns whether the settings changed, and the files for the caller to remove when it
+ * writes them. A saved status line that is not a file throws here, before anything changed. */
 export function detachStatusLine(
   settings: Record<string, unknown>,
   target: StatusLineTarget,
-): { touched: boolean; removed: string[] } {
+): { touched: boolean; remove: string[] } {
   const status = settings.statusLine as { command?: unknown } | undefined;
-  if (!status || !isSeshiStatusline(status.command)) return { touched: false, removed: [] };
+  if (!status || !isSeshiStatusline(status.command)) return { touched: false, remove: [] };
+  const kind = fileKind(target.chain);
+  if (kind === "other") {
+    throw new Error(`${target.chain} is not a file; move it aside, then run again`);
+  }
   const saved = savedStatusLine(target.chain);
   if (saved) settings.statusLine = saved;
   else delete settings.statusLine;
-  if (!existsSync(target.chain)) return { touched: true, removed: [] };
-  rmSync(target.chain, { force: true });
-  return { touched: true, removed: [target.chain] };
+  return { touched: true, remove: kind === "file" ? [target.chain] : [] };
+}
+
+/** A symlink counts as a file (a dotfiles manager may link it): it is read through, and removing
+ * it removes only the link. */
+function fileKind(path: string): "file" | "missing" | "other" {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() || stat.isSymbolicLink() ? "file" : "other";
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    throw err;
+  }
 }
 
 /** What `status` says about the status line. */

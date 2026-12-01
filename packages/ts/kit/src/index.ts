@@ -36,10 +36,13 @@ export {
   hookHandler,
   type InstallContext,
   type Installer,
+  type InstallPlan,
   type InstallReport,
   type InstallStatus,
   keptAgentDir,
   keptSessionDir,
+  type PlannedFile,
+  type PlannedFileAction,
   payloadObject,
   type StoredSession,
   type SweepPath,
@@ -54,11 +57,18 @@ export {
   serviceEnvelopeIdentity,
 } from "./connector";
 export {
+  applyFileChanges,
   commandLine,
+  type FileChange,
   isSeshiHook,
   isSeshiStatusline,
+  jsonText,
+  plannedJson,
+  plannedRemoval,
+  plannedText,
   readJsonConfig,
   readTextFile,
+  writeChangedFile,
   writeFileAtomic,
   writeJsonConfig,
 } from "./files";
@@ -68,6 +78,7 @@ export {
   type OwnedFileState,
   ownedFileNotes,
   ownedFileState,
+  planOwnedFiles,
   removeOwnedFiles,
 } from "./owned";
 export { normalizeRemote, repoLabel } from "./remote";
@@ -75,9 +86,11 @@ export {
   captureSkill,
   installSkill,
   isOurSkill,
+  planSkill,
   removeSkill,
   SKILL_MARKER,
   skillFile,
+  skillStatus,
 } from "./skill";
 export {
   attachStatusLine,

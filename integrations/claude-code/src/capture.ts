@@ -15,6 +15,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
+  applyFileChanges,
   attachStatusLine,
   type CaptureAgent,
   type CaptureHost,
@@ -22,20 +23,24 @@ import {
   commandLine,
   detachStatusLine,
   expandTilde,
+  type FileChange,
   type HookCapture,
   type HookHandler,
   type InstallContext,
   type Installer,
+  type InstallPlan,
   type InstallReport,
   type InstallStatus,
   installSkill,
-  isOurSkill,
   isSeshiHook,
+  jsonText,
   payloadObject,
+  plannedJson,
+  planSkill,
   readJsonConfig,
   removeSkill,
   type StatusLineTarget,
-  skillFile,
+  skillStatus,
   statusLineNotes,
   stringField,
   type TranscriptInfo,
@@ -273,73 +278,101 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
   return { label: "Claude Code", chain: chainedStatusPath(host), args: [] };
 }
 
+/** The files uninstall writes or removes, worked out without changing any. */
+function planUninstall(context: InstallContext): FileChange[] {
+  const path = settingsPath(context);
+  if (!existsSync(path)) return [];
+  const settings = readJsonConfig(path);
+  const table = hooksOf(settings);
+  let touched = false;
+  for (const event of Object.keys(table)) {
+    const groups = groupsOf(table, event);
+    const kept: HookGroup[] = [];
+    for (const group of groups) {
+      const hooks = (group.hooks ?? []).filter(
+        (h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)),
+      );
+      if (hooks.length !== (group.hooks ?? []).length) touched = true;
+      if (hooks.length > 0 || group.hooks === undefined) kept.push({ ...group, hooks });
+    }
+    if (kept.length > 0) table[event] = kept;
+    else {
+      delete table[event];
+      touched = true;
+    }
+  }
+  if (Object.keys(table).length === 0) delete settings.hooks;
+  else settings.hooks = table;
+  const status = detachStatusLine(settings, statusTarget(context));
+  return [
+    ...status.remove.map((file) => ({ path: file })),
+    ...(touched || status.touched ? [{ path, text: jsonText(settings) }] : []),
+  ];
+}
+
+/** The settings install writes, with seshi's hooks and status line in them, and someone else's
+ * status line to keep beside them: read, never written. */
+function prepare(context: InstallContext) {
+  const path = settingsPath(context);
+  const settings = readJsonConfig(path);
+  const table = hooksOf(settings);
+  for (const event of CLAUDE_CODE_EVENTS) {
+    const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
+    const groups = groupsOf(table, event);
+    let found = false;
+    for (const group of groups) {
+      for (const hook of group.hooks ?? []) {
+        if (isSeshiHook(hook.command, AGENT, commandLine(context.command))) {
+          hook.command = command;
+          found = true;
+        }
+      }
+    }
+    if (!found) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
+    table[event] = groups;
+  }
+  settings.hooks = table;
+  const target = statusTarget(context);
+  return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
+}
+
 export const claudeCodeInstaller: Installer = {
   detect: (host) => existsSync(claudeDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
-    const path = settingsPath(context);
-    const settings = readJsonConfig(path);
-    const table = hooksOf(settings);
-    const notes: string[] = [];
-    for (const event of CLAUDE_CODE_EVENTS) {
-      const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-      const groups = groupsOf(table, event);
-      let found = false;
-      for (const group of groups) {
-        for (const hook of group.hooks ?? []) {
-          if (isSeshiHook(hook.command, AGENT, commandLine(context.command))) {
-            hook.command = command;
-            found = true;
-          }
-        }
-      }
-      if (!found) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
-      table[event] = groups;
-    }
-    settings.hooks = table;
-    const status = attachStatusLine(settings, context.command, statusTarget(context));
-    const changed = [path, ...status.changed];
-    notes.push(...status.notes);
-    writeJsonConfig(path, settings);
+    const { path, settings, target, chain, notes } = prepare(context);
+    const chained = chain !== undefined && writeJsonConfig(target.chain, chain);
+    const wrote = writeJsonConfig(path, settings);
     const skill = installSkill(skillsDir(context), context.command);
-    return { changed: [...changed, ...skill.changed], notes: [...notes, ...skill.notes] };
+    return {
+      changed: [...(wrote ? [path] : []), ...(chained ? [target.chain] : []), ...skill.changed],
+      notes: [...notes, ...skill.notes],
+    };
+  },
+
+  async plan(context: InstallContext): Promise<InstallPlan> {
+    const { path, settings, target, chain, notes } = prepare(context);
+    const skill = planSkill(skillsDir(context), context.command);
+    return {
+      files: [
+        plannedJson(path, settings, "seshi's hooks and status line"),
+        ...(chain
+          ? [plannedJson(target.chain, chain, "your status line, which seshi's runs first")]
+          : []),
+        ...skill.files,
+      ],
+      notes: [...notes, ...skill.notes],
+    };
   },
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
-    const path = settingsPath(context);
-    const changed: string[] = [];
-    if (existsSync(path)) {
-      const settings = readJsonConfig(path);
-      const table = hooksOf(settings);
-      let touched = false;
-      for (const event of Object.keys(table)) {
-        const groups = groupsOf(table, event);
-        const kept: HookGroup[] = [];
-        for (const group of groups) {
-          const hooks = (group.hooks ?? []).filter(
-            (h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)),
-          );
-          if (hooks.length !== (group.hooks ?? []).length) touched = true;
-          if (hooks.length > 0 || group.hooks === undefined) kept.push({ ...group, hooks });
-        }
-        if (kept.length > 0) table[event] = kept;
-        else {
-          delete table[event];
-          touched = true;
-        }
-      }
-      if (Object.keys(table).length === 0) delete settings.hooks;
-      else settings.hooks = table;
-      const status = detachStatusLine(settings, statusTarget(context));
-      if (status.touched) touched = true;
-      changed.push(...status.removed);
-      if (touched) {
-        writeJsonConfig(path, settings);
-        changed.push(path);
-      }
-    }
-    changed.push(...removeSkill(skillsDir(context)));
-    return { changed, notes: [] };
+    // Work out every change, then remove the skill, then write: settings seshi cannot handle fail
+    // the uninstall with nothing changed, and a skill seshi cannot remove (a read-only store only
+    // adds a note) fails it with the hooks and the status line in place.
+    const changes = planUninstall(context);
+    const skill = removeSkill(skillsDir(context));
+    applyFileChanges(changes);
+    return { changed: [...changes.map((c) => c.path), ...skill.changed], notes: skill.notes };
   },
 
   async status(context: InstallContext): Promise<InstallStatus> {
@@ -355,18 +388,14 @@ export const claudeCodeInstaller: Installer = {
       notes.push(`hooks missing for ${missing.join(", ")}: run seshi capture install claude-code`);
     }
     notes.push(...statusLineNotes(settings, statusTarget(context), AGENT));
-    const skill = skillFile(skillsDir(context));
+    const skill = skillStatus(skillsDir(context));
     return {
       installed: present && missing.length === 0,
       files: [
         { path, present, ours: present && missing.length < CLAUDE_CODE_EVENTS.length },
-        {
-          path: skill,
-          present: existsSync(skill),
-          ours: isOurSkill(skill),
-        },
+        skill.file,
       ],
-      notes,
+      notes: [...notes, ...skill.notes],
     };
   },
 };

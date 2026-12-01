@@ -1,3 +1,39 @@
+## [0.36.1](https://github.com/dosu-ai/seshi/compare/v0.36.0...v0.36.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **search:** start DuckDB sql workers at boot, one at a time, and wait for them ([#111](https://github.com/dosu-ai/seshi/issues/111)) ([303a209](https://github.com/dosu-ai/seshi/commit/303a2099247deeeb9d6cb68039cbd04d42738dde))
+
+# [0.36.0](https://github.com/dosu-ai/seshi/compare/v0.35.0...v0.36.0) (2026-12-01)
+
+
+### Features
+
+* **capture:** add dry-run install preview and preserve legacy skill siblings ([#106](https://github.com/dosu-ai/seshi/issues/106)) ([5a25352](https://github.com/dosu-ai/seshi/commit/5a2535286c6fc1b190842f168426103f033a3c80))
+* **cli:** add seshi local first-run sandbox with redacted sample session ([#107](https://github.com/dosu-ai/seshi/issues/107)) ([c908d63](https://github.com/dosu-ai/seshi/commit/c908d6370c2786b67d2ee1d92c57b2e671f29f57))
+
+# [0.35.0](https://github.com/dosu-ai/seshi/compare/v0.34.1...v0.35.0) (2026-12-01)
+
+
+### Features
+
+* **docker:** a Compose kit that runs the published image ([#57](https://github.com/dosu-ai/seshi/issues/57)) ([550f3e2](https://github.com/dosu-ai/seshi/commit/550f3e27e0777d657b35c7ee4140c24a631afdee))
+
+## [0.34.1](https://github.com/dosu-ai/seshi/compare/v0.34.0...v0.34.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **capture:** keep install and uninstall going when an agent's skills folder is read-only ([#59](https://github.com/dosu-ai/seshi/issues/59)) ([86ec867](https://github.com/dosu-ai/seshi/commit/86ec867198cdf1a8fa73c597d26bc3c69fa1d226))
+
+# [0.34.0](https://github.com/dosu-ai/seshi/compare/v0.33.0...v0.34.0) (2026-11-30)
+
+
+### Features
+
+* **sources:** let an object in an s3 source carry labels ([#109](https://github.com/dosu-ai/seshi/issues/109)) ([ca179b1](https://github.com/dosu-ai/seshi/commit/ca179b1ff6e5458555c562dc022b60b351784c19)), closes [#108](https://github.com/dosu-ai/seshi/issues/108)
+
 # [0.33.0](https://github.com/dosu-ai/seshi/compare/v0.32.0...v0.33.0) (2026-11-30)
 
 

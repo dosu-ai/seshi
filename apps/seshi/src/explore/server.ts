@@ -189,6 +189,7 @@ export function startExploreServer(options: ExploreServerOptions): ExploreServer
     hostname: "127.0.0.1",
     port: options.port ?? 0,
     development: false,
+    reusePort: false,
     fetch: exploreHandler({ api: options.api, assets: options.assets, token }, () => port),
     error: () => text(500, "seshi explore: internal error"),
   });

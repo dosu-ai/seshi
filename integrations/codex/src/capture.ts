@@ -10,30 +10,36 @@
  * `notify = ["seshi", "hook", "codex", "notify", "--", <the old program>…]`. The rollouts are
  * also swept (F9.2), which catches turns that end without a notification. */
 
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
+  applyFileChanges,
   type CaptureAgent,
   type CaptureHost,
   captureCommandPrompt,
   commandLine,
   expandTilde,
+  type FileChange,
   type HookHandler,
   type InstallContext,
   type Installer,
+  type InstallPlan,
   type InstallReport,
   type InstallStatus,
   installSkill,
-  isOurSkill,
   isSeshiHook,
+  jsonText,
   payloadObject,
+  plannedJson,
+  plannedText,
+  planSkill,
   readJsonConfig,
   readTextFile,
   removeSkill,
-  skillFile,
+  skillStatus,
   stringField,
   type TranscriptInfo,
-  writeFileAtomic,
+  writeChangedFile,
   writeJsonConfig,
 } from "@seshi/kit";
 import { redactCodexToolCalls } from "./tool-calls";
@@ -311,7 +317,8 @@ const LIFECYCLE: readonly { event: string; matcher?: string; timeout: number }[]
   { event: "UserPromptSubmit", timeout: 20 },
 ];
 
-function installNotice(context: InstallContext): string {
+/** `hooks.json` with seshi's lifecycle hooks in it, as install writes it: read, never written. */
+function noticeConfig(context: InstallContext): { path: string; config: Record<string, unknown> } {
   const path = hooksPath(context);
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
@@ -327,11 +334,32 @@ function installNotice(context: InstallContext): string {
       });
     table[event] = groups;
   }
-  writeJsonConfig(path, { ...config, hooks: table });
-  return path;
+  return { path, config: { ...config, hooks: table } };
 }
 
-function removeNotice(context: InstallContext): string[] {
+/** `config.toml` with `notify` pointing at seshi, keeping the program that was there: read,
+ * never written. */
+function notifyConfig(context: InstallContext): { path: string; text: string; notes: string[] } {
+  const path = configPath(context);
+  const { text, notify } = readNotify(path);
+  const notes: string[] = [];
+  let chain: string[] = [];
+  if (isSeshiNotify(notify, context.command)) {
+    chain = unwrapNestedSeshiNotify(notify, context.command);
+  } else if (Array.isArray(notify) && notify.every((w) => typeof w === "string")) {
+    chain = notify as string[];
+    if (chain.length > 0) {
+      notes.push(`Codex's notify program (${chain.join(" ")}) still runs, after seshi's hook`);
+    }
+  } else if (notify !== undefined) {
+    throw new Error(`${path}: notify is not a list of words; fix it, then run again`);
+  }
+  const value = [...context.command, ...HOOK_WORDS, ...(chain.length > 0 ? ["--", ...chain] : [])];
+  return { path, text: withNotify(text, value), notes };
+}
+
+/** The change uninstall makes to `hooks.json`, worked out without making it. */
+function planNotice(context: InstallContext): FileChange[] {
   const path = hooksPath(context);
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
@@ -353,9 +381,7 @@ function removeNotice(context: InstallContext): string[] {
   if (!touched) return [];
   const { hooks: _hooks, ...rest } = config;
   const next = Object.keys(table).length > 0 ? { ...rest, hooks: table } : rest;
-  if (Object.keys(next).length === 0) rmSync(path, { force: true });
-  else writeJsonConfig(path, next);
-  return [path];
+  return [Object.keys(next).length === 0 ? { path } : { path, text: jsonText(next) }];
 }
 
 function hasNotice(context: InstallContext): boolean {
@@ -371,42 +397,54 @@ export const codexInstaller: Installer = {
   detect: (host) => existsSync(codexDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
-    const path = configPath(context);
-    const { text, notify } = readNotify(path);
-    const notes: string[] = [];
-    let chain: string[] = [];
-    if (isSeshiNotify(notify, context.command)) {
-      chain = unwrapNestedSeshiNotify(notify, context.command);
-    } else if (Array.isArray(notify) && notify.every((w) => typeof w === "string")) {
-      chain = notify as string[];
-      if (chain.length > 0) {
-        notes.push(`Codex's notify program (${chain.join(" ")}) still runs, after seshi's hook`);
-      }
-    } else if (notify !== undefined) {
-      throw new Error(`${path}: notify is not a list of words; fix it, then run again`);
-    }
-    const value = [
-      ...context.command,
-      ...HOOK_WORDS,
-      ...(chain.length > 0 ? ["--", ...chain] : []),
-    ];
-    writeFileAtomic(path, withNotify(text, value));
-    const hooks = installNotice(context);
+    const notify = notifyConfig(context);
+    const notice = noticeConfig(context);
+    const notified = writeChangedFile(notify.path, notify.text);
+    const noticed = writeJsonConfig(notice.path, notice.config);
     const skill = installSkill(skillsDir(context), context.command);
-    return { changed: [path, hooks, ...skill.changed], notes: [...notes, ...skill.notes] };
+    return {
+      changed: [
+        ...(notified ? [notify.path] : []),
+        ...(noticed ? [notice.path] : []),
+        ...skill.changed,
+      ],
+      notes: [...notify.notes, ...skill.notes],
+    };
+  },
+
+  async plan(context: InstallContext): Promise<InstallPlan> {
+    const notify = notifyConfig(context);
+    const notice = noticeConfig(context);
+    const skill = planSkill(skillsDir(context), context.command);
+    return {
+      files: [
+        plannedText(notify.path, notify.text, "notify runs seshi's hook after every turn"),
+        plannedJson(notice.path, notice.config, "seshi's session-start and prompt hooks"),
+        ...skill.files,
+      ],
+      notes: [...notify.notes, ...skill.notes],
+    };
   },
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const path = configPath(context);
-    const others = [...removeNotice(context), ...removeSkill(skillsDir(context))];
-    if (!existsSync(path)) return { changed: others, notes: [] };
-    const { text, notify } = readNotify(path);
-    if (!isSeshiNotify(notify, context.command)) return { changed: others, notes: [] };
-    const chain = unwrapNestedSeshiNotify(notify, context.command);
-    writeFileAtomic(path, withNotify(text, chain.length > 0 ? chain : null));
+    // Work out every change, then remove the skill, then write: a config seshi cannot handle fails
+    // the uninstall with nothing changed, and a skill seshi cannot remove (a read-only store only
+    // adds a note) fails it with notify and the hooks in place.
+    const changes: FileChange[] = [];
+    const notes: string[] = [];
+    const current = existsSync(path) ? readNotify(path) : undefined;
+    if (current && isSeshiNotify(current.notify, context.command)) {
+      const chain = unwrapNestedSeshiNotify(current.notify, context.command);
+      changes.push({ path, text: withNotify(current.text, chain.length > 0 ? chain : null) });
+      if (chain.length > 0) notes.push(`Codex's notify is ${chain.join(" ")} again`);
+    }
+    changes.push(...planNotice(context));
+    const skill = removeSkill(skillsDir(context));
+    applyFileChanges(changes);
     return {
-      changed: [path, ...others],
-      notes: chain.length > 0 ? [`Codex's notify is ${chain.join(" ")} again`] : [],
+      changed: [...changes.map((c) => c.path), ...skill.changed],
+      notes: [...notes, ...skill.notes],
     };
   },
 
@@ -414,21 +452,23 @@ export const codexInstaller: Installer = {
     const path = configPath(context);
     const present = existsSync(path);
     const ours = present && isSeshiNotify(readNotify(path).notify, context.command);
-    const skill = skillFile(skillsDir(context));
+    const skill = skillStatus(skillsDir(context));
     const notice = hasNotice(context);
     return {
       installed: ours,
       files: [
         { path, present, ours },
         { path: hooksPath(context), present: existsSync(hooksPath(context)), ours: notice },
-        { path: skill, present: existsSync(skill), ours: isOurSkill(skill) },
+        skill.file,
       ],
-      notes:
-        ours && !notice
+      notes: [
+        ...(ours && !notice
           ? [
               "the session-start notice or the $session-capture hook is missing: run seshi capture install codex",
             ]
-          : [],
+          : []),
+        ...skill.notes,
+      ],
     };
   },
 };

@@ -62,6 +62,9 @@ behaviour. It then has exactly four H2 sections, in this order:
   test` shows what each rule takes out.
 - [Doctor and explore](./doctor-explore.md): `seshi doctor` checks a session end to end, and the
   `seshi explore` page shows the same evidence read-only.
+- [First-run local sandbox](./local.md): `seshi local` starts a private sandbox with a redacted
+  sample session, survives restarts, refuses occupied explicit ports, and previews real capture
+  without writing until `--yes`.
 - [IdP sign-in](./idp-sign-in.md): `seshi login` through a stand-in IdP, the session token's
   renewal, and what a person sees when the IdP refuses renewal or is down.
 

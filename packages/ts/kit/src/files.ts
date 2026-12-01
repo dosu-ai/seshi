@@ -1,5 +1,15 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
+import type { PlannedFile } from "./capture";
 
 export function readTextFile(path: string): string | undefined {
   try {
@@ -21,9 +31,17 @@ export function writeFileAtomic(path: string, text: string, mode?: number): void
     }
   }
   const temp = `${path}.seshi-${process.pid}-${Date.now().toString(36)}.tmp`;
-  writeFileSync(temp, text, { mode: keep });
-  if (process.platform !== "win32") chmodSync(temp, keep);
-  renameSync(temp, path);
+  try {
+    writeFileSync(temp, text, { mode: keep });
+    if (process.platform !== "win32") chmodSync(temp, keep);
+    renameSync(temp, path);
+  } catch (error) {
+    // No temporary file left behind for each try: the error is what the caller needs.
+    try {
+      rmSync(temp, { force: true });
+    } catch {}
+    throw error;
+  }
 }
 
 export function readJsonConfig(path: string): Record<string, unknown> {
@@ -43,8 +61,54 @@ export function readJsonConfig(path: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-export function writeJsonConfig(path: string, value: unknown): void {
-  writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
+/** `value` as seshi writes a JSON config: two-space indented, ending in a newline. */
+export function jsonText(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+/** Write `text` to `path` unless the file already holds it, so a file that would not change keeps
+ * its inode and modification time. Returns whether it wrote. */
+export function writeChangedFile(path: string, text: string): boolean {
+  if (readTextFile(path) === text) return false;
+  writeFileAtomic(path, text);
+  return true;
+}
+
+/** Write `value` as JSON to `path`, unless the file already holds exactly that. Returns whether it
+ * wrote. */
+export function writeJsonConfig(path: string, value: unknown): boolean {
+  return writeChangedFile(path, jsonText(value));
+}
+
+/** A file to write (`text`) or, without `text`, to remove: what an uninstall works out before it
+ * changes anything, so a file it cannot handle stops it with nothing changed. */
+export interface FileChange {
+  path: string;
+  text?: string;
+}
+
+/** Every write, then every removal: a write that fails leaves the files a config still points at
+ * (a saved status line) in place. */
+export function applyFileChanges(changes: readonly FileChange[]): void {
+  for (const { path, text } of changes) if (text !== undefined) writeFileAtomic(path, text);
+  for (const { path, text } of changes) if (text === undefined) rmSync(path, { force: true });
+}
+
+/** How writing `text` to `path` would change it, read without writing. */
+export function plannedText(path: string, text: string, summary: string): PlannedFile {
+  const existing = readTextFile(path);
+  const action = existing === undefined ? "create" : existing === text ? "unchanged" : "modify";
+  return { path, action, summary };
+}
+
+/** `plannedText` for what `writeJsonConfig` would write. */
+export function plannedJson(path: string, value: unknown, summary: string): PlannedFile {
+  return plannedText(path, jsonText(value), summary);
+}
+
+/** Removing `path`: nothing to plan when it is not there. */
+export function plannedRemoval(path: string, summary: string): PlannedFile[] {
+  return existsSync(path) ? [{ path, action: "remove", summary }] : [];
 }
 
 /** `words` as one command line that sh (Git Bash, which runs Claude Code's hooks and Bash tool

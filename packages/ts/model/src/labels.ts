@@ -1,6 +1,6 @@
 /** Labels: small key/value strings attached to a session from config (the CLI's `[labels]`, a
- * repo's `.seshi/config.toml`, a server source's `labels`), stored on its metadata and
- * searchable. seshi gives them no meaning. A leaf module with no runtime imports, so the config loader
+ * repo's `.seshi/config.toml`, a server source's `labels`) or from an object's metadata in an
+ * `s3` source, stored on its metadata and searchable. seshi gives them no meaning. A leaf module with no runtime imports, so the config loader
  * and the hook can use it without loading the rest of the model (the type import is erased). */
 
 import type { Labels } from "./generated/common";

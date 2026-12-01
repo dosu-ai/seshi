@@ -77,6 +77,7 @@ import {
   SearchUnavailable,
   SessionReadError,
   SqlBusy,
+  SqlCancelled,
   SqlFailed,
   SqlRequestError,
   type SqlService,
@@ -961,6 +962,10 @@ export function createApp(instance: Instance) {
           400,
         );
       }
+      // The client went away while its statement waited for a worker: nobody reads this.
+      if (err instanceof SqlCancelled) {
+        return json({ error: { code: err.code, message: err.message } }, 499);
+      }
       if (err instanceof SqlBusy) {
         return json({ error: { code: err.code, message: err.message } }, 429, {
           "retry-after": "1",
@@ -984,12 +989,17 @@ export function createApp(instance: Instance) {
     }
     const sql = str(body, "sql", true) as string;
     return fromSql((service) =>
-      service.query(sqlCallerFor(principal, aliases), {
-        sql,
-        since: str(body, "since") ?? null,
-        until: str(body, "until") ?? null,
-        ...(body.max_rows !== undefined ? { max_rows: body.max_rows as number } : {}),
-      }),
+      service.query(
+        sqlCallerFor(principal, aliases),
+        {
+          sql,
+          since: str(body, "since") ?? null,
+          until: str(body, "until") ?? null,
+          ...(body.max_rows !== undefined ? { max_rows: body.max_rows as number } : {}),
+        },
+        // A client that disconnects while its statement waits for a worker takes it off the queue.
+        request.signal,
+      ),
     );
   });
 

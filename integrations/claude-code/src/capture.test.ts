@@ -1,7 +1,18 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, commandLine, hookHandler } from "@seshi/kit";
+import { type CaptureHost, commandLine, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CLAUDE_CODE_CAPTURE,
@@ -24,6 +35,18 @@ beforeEach(() => {
   host = { env: {}, home, platform: "linux" };
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+/** Every file and folder under `home`, each file with its text: what an uninstall that fails must
+ * leave as it was. */
+const everything = () =>
+  Object.fromEntries(
+    (readdirSync(home, { recursive: true }) as string[])
+      .sort()
+      .map((p) => [
+        p,
+        lstatSync(join(home, p)).isFile() ? readFileSync(join(home, p), "utf8") : "/",
+      ]),
+  );
 
 const parse = (event: string, body: unknown, h = host) => {
   const handler = hookHandler(CLAUDE_CODE_CAPTURE, event);
@@ -244,7 +267,105 @@ describe("the installer (F9.6)", () => {
     mkdirSync(join(home, ".claude"));
     writeFileSync(settings(), "{ not json");
     await expect(claudeCodeInstaller.install(context())).rejects.toThrow(/not valid JSON/);
+    await expect(claudeCodeInstaller.plan?.(context())).rejects.toThrow(/not valid JSON/);
     expect(readFileSync(settings(), "utf8")).toBe("{ not json");
+  });
+
+  it("keeps its skill when the uninstall stops at a settings file it cannot read", async () => {
+    await claudeCodeInstaller.install(context());
+    writeFileSync(settings(), "{ not json");
+    await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow(/not valid JSON/);
+    expect(existsSync(join(home, ".claude", "skills", "session-capture", "SKILL.md"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps its hooks when the uninstall stops at a skill it cannot remove",
+    async () => {
+      await claudeCodeInstaller.install(context());
+      const folder = join(home, ".claude", "skills", "session-capture");
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, "not a folder");
+      const before = everything();
+      await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow(/ENOTDIR/);
+      expect(everything()).toEqual(before);
+    },
+  );
+
+  it("changes nothing when the uninstall stops at a hook group it cannot read", async () => {
+    await claudeCodeInstaller.install(context());
+    const written = JSON.parse(readFileSync(settings(), "utf8"));
+    written.hooks.Stop.push({ hooks: {} });
+    writeFileSync(settings(), JSON.stringify(written));
+    const before = everything();
+    await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow();
+    expect(everything()).toEqual(before);
+  });
+
+  it("changes nothing when the status line it kept is not a file", async () => {
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(settings(), JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    await claudeCodeInstaller.install(context());
+    const chain = chainedStatusPath(context());
+    rmSync(chain);
+    mkdirSync(chain);
+    const before = everything();
+    await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow(/is not a file/);
+    expect(everything()).toEqual(before);
+  });
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still shows its hooks when the skills folder cannot be read",
+    async () => {
+      await claudeCodeInstaller.install(context());
+      const skills = join(home, ".claude", "skills");
+      chmodSync(skills, 0o000);
+      try {
+        const status = await claudeCodeInstaller.status(context());
+        expect(status.installed).toBe(true);
+        expect(status.files[1]).toMatchObject({ present: false, ours: false });
+        expect(status.notes).toEqual([
+          `${skills} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+        ]);
+      } finally {
+        chmodSync(skills, 0o755);
+      }
+    },
+  );
+
+  it("plans what install writes and removes, writing nothing", async () => {
+    const skills = join(home, ".claude", "skills");
+    const old = join(skills, "seshi", "SKILL.md");
+    mkdirSync(join(skills, "seshi"), { recursive: true });
+    writeFileSync(settings(), JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    writeFileSync(old, `${SKILL_MARKER}\n`);
+    writeFileSync(join(skills, "seshi", "notes.md"), "mine\n");
+    const before = everything();
+    const plan = await claudeCodeInstaller.plan?.(context());
+    expect(everything()).toEqual(before);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([
+      [settings(), "modify"],
+      [chainedStatusPath(host), "create"],
+      [join(skills, "session-capture", "SKILL.md"), "create"],
+      [old, "remove"],
+    ]);
+    expect(plan?.notes).toEqual([expect.stringContaining("already had a status line")]);
+
+    await claudeCodeInstaller.install(context());
+    expect(existsSync(old)).toBe(false);
+    expect(readFileSync(join(skills, "seshi", "notes.md"), "utf8")).toBe("mine\n");
+    expect((await claudeCodeInstaller.plan?.(context()))?.files.map((f) => f.action)).toEqual([
+      "unchanged",
+      "unchanged",
+    ]);
+    // What the plan calls unchanged, a second install leaves as it is: same file, same time.
+    const stamp = (p: string) => [statSync(p).ino, statSync(p).mtimeMs];
+    const skill = join(skills, "session-capture", "SKILL.md");
+    const stamps = [settings(), chainedStatusPath(host), skill].map(stamp);
+    expect(await claudeCodeInstaller.install(context())).toEqual({ changed: [], notes: [] });
+    expect([settings(), chainedStatusPath(host), skill].map(stamp)).toEqual(stamps);
+    await claudeCodeInstaller.uninstall(context());
+    expect(readFileSync(join(skills, "seshi", "notes.md"), "utf8")).toBe("mine\n");
   });
 
   it("ships the same hooks and skill as a plugin", () => {
