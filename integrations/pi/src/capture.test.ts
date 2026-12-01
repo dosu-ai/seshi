@@ -72,7 +72,12 @@ afterEach(async () => {
   await vi.waitFor(() => {
     expect(pids.filter((pid) => pid !== undefined && running(pid))).toEqual([]);
   }, 10_000);
-  rmSync(home, { recursive: true, force: true });
+  // Windows can hold the folder for a moment after pi's last process exits: removing it then
+  // throws EBUSY, so try again for a few seconds.
+  await vi.waitFor(() => rmSync(home, { recursive: true, force: true }), {
+    timeout: 5_000,
+    interval: 100,
+  });
 });
 
 describe("pi's hooks, from seshi's extension (F9.2)", () => {
