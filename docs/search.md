@@ -284,6 +284,18 @@ start; give `/v1/sql` a longer one, or retry after a `504`. A client that discon
 statement waits for a worker takes it off the queue; one a worker has taken runs to its end or
 its timeout.
 
+**What warm workers cost.** Every api process on a LanceDB index with the `-sql` build starts
+its workers, whether or not anyone sends `sql`. Measured on arm64 (OrbStack, 4 CPUs, 3.9 GiB),
+with one small index: an idle warmed DuckDB worker holds 33 to 55 MiB of its own memory
+(`RssAnon`), plus 15 to 120 MiB of shared, reclaimable pages of the binary and the extension,
+and the api process 33 to 50 MiB of its own. One api replica with its two idle workers came to
+120 to 133 MiB (`docker stats`). Starting reads the library and the extension from disk: 0.75 to
+1.3 GB of block reads per replica from a cold page cache. Three replicas started at once on one
+bucket (one `api,worker`, two `api`) each answered their first statement 5 to 6 s after
+`/healthz`, without contending enough to matter. A replica that should not pay for them can run
+without the `-sql` build (it answers `sql` `501`), or with `search.sql.workers = 1`; a running
+statement's memory comes on top, up to `search.sql.worker_memory` each.
+
 **The read-only credential.** DuckDB's `lance` extension reads the bucket through Lance's own
 object store, which DuckDB's lock-down does not bind: a statement that named a path, or called
 the extension's table functions, could read any Lance table the worker's credential reaches,
