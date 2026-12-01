@@ -248,6 +248,7 @@ export function searchOpener(
     optimizeEvery: lance.optimize,
     optimizeCommits: lance.optimize_commits,
     optimizeRows: lance.optimize_rows,
+    scanRows: lance.scan_rows,
     scrubEvery: lance.scrub,
     maxScoredRows: lance.max_scored_rows,
     maxRecentRows: lance.max_recent_rows,

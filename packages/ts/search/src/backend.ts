@@ -316,6 +316,10 @@ export interface IndexWriter {
   /** The compaction `maintain` would run when due, alone: for a pass stopped at its budget,
    * which does not call `maintain`. Absent for SQLite. */
   compact?(signal: AbortSignal): Promise<void>;
+  /** Called after each commit of a pass, for the upkeep that cannot wait for the pass to end,
+   * which on a busy feed is ten pages later. It never fails the pass. A failure is the
+   * backend's to log and to try again. Absent for SQLite. */
+  afterCommit?(signal: AbortSignal): Promise<void>;
   /** Ask the indexer to scrub on its next pass, so deleted text leaves the storage now rather
    * than at the next scheduled scrub (`seshi search --scrub`). Absent for a backend that
    * deletes text when it commits (SQLite). */

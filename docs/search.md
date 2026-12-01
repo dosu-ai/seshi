@@ -528,6 +528,7 @@ read_consistency = "5s"
 optimize = "1h"
 optimize_commits = 64
 optimize_rows = 10000
+scan_rows = 20000
 scrub = "24h"
 ```
 
@@ -553,6 +554,26 @@ scrub = "24h"
   bookkeeping. A deployment without a worker runs `seshi sync search` from cron instead, which
   refuses while a worker is running. A second worker by mistake is
   harmless (writes are idempotent), only wasteful.
+- **How soon a session is found.** The worker reads the change feed every `search.interval`
+  (15 s) and commits a page of up to 500 entries at a time. An API instance sees each commit
+  within `search.lance.read_consistency` (5 s). A committed row is not in the full-text index
+  until the worker next compacts, and LanceDB finds such rows by scanning them. Every search
+  reads their text from the bucket and tokenizes it again, and keeps nothing for the next
+  search. That costs about 35 µs of CPU and 1 KB read for each 4,000-character row, on a
+  laptop core. So a search scans them only while there are at most `search.lance.scan_rows`
+  (20,000), and then finds a session as soon as it is committed. Past that number, which
+  takes a bulk upload, the search reads the index alone. It then takes as long as on an idle
+  index, and it leaves out the sessions committed since the last compaction until the next
+  one finishes. In a local run
+  that indexed 10,000 sessions back to back into an index that grew to 350,000 records, behind
+  30 ms of added latency a request, the oldest session a search left out had been committed
+  27 s earlier at the median and 108 s at most. That time grows with the index, as a
+  compaction does (see Upkeep). The instance logs
+  `search.lance scan skipped generation=<g> unindexed_rows=<n> scan_rows=<s>` while it does, at
+  most once a minute. A deleted or retracted session leaves the results at its commit either
+  way, and so does the old text of a replaced one. `scan_rows = 0` never scans, so a session
+  is found only after a compaction. A value under `optimize_rows` leaves the rows between the
+  two unfound until the next scheduled compaction.
 - **Serverless laptops** ignore `search.backend` and `[search.lance]` in the shared config:
   each keeps its own SQLite index, limited to its scope (F11.9).
 - **The first build** answers `503 index_building` until the worker has read every feed once,
@@ -588,8 +609,15 @@ scrub = "24h"
   new or replaced sessions adds 2 versions to `events` (1 for continuations), so one busy pass
   of 10 pages does not reach it. Once the full-text index on `events` has
   `search.lance.optimize_rows` (10,000) unindexed rows, the worker optimizes `events` alone and
-  removes no versions, which keeps searches fast during large uploads. The worker checks after
-  each pass and when a pass stops at its budget, so it compacts even when no pass finishes.
+  removes no versions, so new sessions reach the index sooner during large uploads. The worker
+  checks at the end of each pass, when a pass stops at its budget of 5,000 entries, and after
+  every page a pass commits. The check after a page reads the count from the table's manifest,
+  in one request. It compacts only once three times as long as the last compaction took
+  has passed since that one ended. A pass that is still reading is behind its feed, and a
+  compaction on a bucket costs as much as indexing a page or two, so the compactions this adds
+  take at most a quarter of the pass. One that fails there logs
+  `search.lance compact deferred generation=<g> error=<e>` and does not fail the pass, whose own
+  upkeep runs it again.
   Each compaction logs one `search.lance compact` line: `generation=<g> trigger=<t>` for a
   generation's tables (`time`, `commits`, `rows` with `unindexed_rows`, or `build` with
   `build_rows`), `table=meta` for `meta`, and `trigger=scrub table=<name>` when a scrub
@@ -646,6 +674,12 @@ scrub = "24h"
   design fits up to about 10M records (about four months of a 50-person team);
   `seshi doctor --config` warns past 10M
   ([design](seshi/lancedb-search.md#risks)).
+  A compaction's time follows the size of the index far more than the number of new rows.
+  Behind 30 ms of added latency, 13,600 new rows took 26 s at 225,000 records, and 145,000 new
+  rows took 34 s at 347,000. In the first, 86% of the time went to rewriting the eleven indexes
+  of `events`: once to follow the rows that file compaction moved, and once to add the new
+  rows. LanceDB 0.41.0 runs both with the file compaction in one call that takes no options, so
+  the worker cannot run the second alone.
 - **Counts.** A relevance search scores at most `search.lance.max_scored_rows` records (10,000);
   past it the total is a lower bound (`capped`, "at least N"). Results are the best-scored ones
   either way.

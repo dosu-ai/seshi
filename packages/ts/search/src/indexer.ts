@@ -531,6 +531,10 @@ export class Indexer {
       const end = !page.truncated || last === undefined;
       if (end || batch.records >= gather || batch.entries.length >= this.budget) {
         if (await this.flush(owner, generation, run, batch, prefix, next, nextAt)) return true;
+        // A pass reads up to its budget of entries before its upkeep runs, and one page of
+        // long sessions is already thousands of records. So the index gets its turn after
+        // each page.
+        await this.index.afterCommit?.(signal);
         batch = newBatch();
         if (end) {
           reached(listedAt);

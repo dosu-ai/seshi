@@ -434,6 +434,7 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
       readConsistency?: number;
       optimizeCommits?: number;
       optimizeRows?: number;
+      scanRows?: number;
       maxScoredRows?: number;
       log?: unknown;
     }[] = [];
@@ -461,8 +462,11 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
       readConsistency: 2,
       optimizeCommits: 64,
       optimizeRows: 10_000,
+      scanRows: 20_000,
       maxScoredRows: 500,
     });
+    // The API instance logs too: it says when its searches stop scanning unindexed rows.
+    expect(opened[0]?.log).toBeDefined();
     expect(opened[1]?.log).toBeDefined();
 
     // SQLite: every API instance indexes its own file; a worker without the api role, none.

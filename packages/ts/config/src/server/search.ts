@@ -86,7 +86,14 @@ export const lanceSection = z
       .min(1)
       .default(10_000)
       .describe(
-        "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. It removes no old versions and does not move the next optimize.",
+        "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks after every page it commits, and between pages waits three times as long as its last compaction took. It removes no old versions and does not move the next optimize.",
+      ),
+    scan_rows: z
+      .int()
+      .min(0)
+      .default(20_000)
+      .describe(
+        "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Past it the search reads the full-text index alone, so it stays fast during a large upload and finds the newest sessions once the worker has indexed them. 0 never scans. Keep it above optimize_rows.",
       ),
     scrub: duration()
       .refine((ms) => ms > 0, "must be above 0")

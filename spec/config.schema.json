@@ -2446,9 +2446,16 @@
             },
             "optimize_rows": {
               "default": 10000,
-              "description": "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. It removes no old versions and does not move the next optimize.",
+              "description": "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks after every page it commits, and between pages waits three times as long as its last compaction took. It removes no old versions and does not move the next optimize.",
               "type": "integer",
               "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "scan_rows": {
+              "default": 20000,
+              "description": "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Past it the search reads the full-text index alone, so it stays fast during a large upload and finds the newest sessions once the worker has indexed them. 0 never scans. Keep it above optimize_rows.",
+              "type": "integer",
+              "minimum": 0,
               "maximum": 9007199254740991
             },
             "scrub": {

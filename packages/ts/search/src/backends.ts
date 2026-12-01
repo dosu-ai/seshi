@@ -25,6 +25,10 @@ export interface LanceSettings {
   /** Optimize `events` sooner once its full-text index has this many unindexed rows (10,000),
    * keeping search latency bounded between full compactions. */
   optimizeRows?: number;
+  /** A search scans the `events` rows not yet in the full-text index only while there are at
+   * most this many (20,000). Past it the search reads the index alone, and finds those rows
+   * once the worker has indexed them. 0 never scans. */
+  scanRows?: number;
   /** A due scrub at most this often, in ms (a day). */
   scrubEvery?: number;
   /** Rows a relevance search scores at most (10,000). */

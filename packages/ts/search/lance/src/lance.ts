@@ -233,6 +233,18 @@ const DAY = 24 * HOUR;
  * changed table on its own: the `optimizeRows` trigger keeps search fresh between passes. */
 const DEFAULT_OPTIMIZE_COMMITS = 64;
 const DEFAULT_OPTIMIZE_ROWS = 10_000;
+/** A compaction between the pages of a pass waits this many times as long as the last
+ * compaction took, from when that one ended. Every `optimize()` rewrites the indexes of
+ * `events` whole, however few rows are new. On a bucket that takes as long as indexing a page
+ * or two. A pass that is still reading is behind its feed, so compacting at every
+ * `optimizeRows` would put it further behind. With 3, the compactions a pass adds take at most
+ * a quarter of its time. The ones at a pass's end and at its budget do not wait. */
+const MID_PASS_REST = 3;
+/** Twice `DEFAULT_OPTIMIZE_ROWS`, so a search still scans the rows the worker is busy
+ * indexing. It stops only once as many again have been committed meanwhile. */
+const DEFAULT_SCAN_ROWS = 20_000;
+/** A reader says at most this often that its searches are leaving unindexed rows out. */
+const SCAN_LOG_EVERY = MINUTE;
 const SKIP_LOG_EVERY = 5 * MINUTE;
 const FULL_OPTIMIZE_PENDING = "full_optimize_pending";
 type CompactTrigger = "time" | "commits" | "rows" | "build";
@@ -729,6 +741,15 @@ export class LanceIndex implements IndexStore {
   private metaOptimizePending = false;
   /** Last scrub-skip warning emitted, to rate-limit expected skips during a long scrub. */
   private lastSkipLog: { key: string; at: number } | undefined;
+  /** When this worker's last compaction ended and how long it took, in ms. A compaction
+   * between the pages of a pass waits `MID_PASS_REST` times that long (`resting`). A restart
+   * forgets it, so the first one after a restart does not wait. */
+  private compacted: { at: number; took: number } | undefined;
+  /** The `events` rows outside the full-text index, as a search last counted them. It is kept
+   * for one version of one table, and the searches that ask meanwhile share it. */
+  private tail: { table: Table; version: number; rows: Promise<number> } | undefined;
+  /** When a reader last said its searches leave unindexed rows out. */
+  private lastScanLog: number | undefined;
 
   constructor(options: LanceIndexOptions, index: IndexOptions) {
     this.options = options;
@@ -1053,6 +1074,7 @@ export class LanceIndex implements IndexStore {
         return { total: 0, hits: [] };
       }
       const events = await this.table(meta, gen, "events");
+      const indexOnly = await this.indexOnly(events, gen);
       const check = needsCheck(q.match);
       const cap =
         q.sort === "recent"
@@ -1081,6 +1103,7 @@ export class LanceIndex implements IndexStore {
             ...(check ? ["text"] : []),
           ])
           .limit(cap);
+        if (indexOnly) query = query.fastSearch();
         if (clauses.length > 0) query = query.where(clauses.join(" AND "));
         const table = await query.toArrow();
         return { groups: this.group(table, q, check), capped: table.numRows >= cap };
@@ -1098,6 +1121,41 @@ export class LanceIndex implements IndexStore {
       const hits = await this.hitsOf(meta, gen, page, q);
       return { total: found.groups.size, hits, ...(found.capped ? { capped: true } : {}) };
     });
+  }
+
+  /** Whether a search reads the full-text index alone (`fastSearch()`), leaving out the rows
+   * committed since the worker last indexed. LanceDB finds those by scanning them. Every search
+   * reads their text from storage and tokenizes it again, about as much work per row as
+   * indexing it, and keeps nothing for the next search. So a search scans at most `scanRows`
+   * of them. Past that it answers from the index, and finds the newest sessions once the worker
+   * has compacted, which `optimizeRows` has made due by then. Rows deleted or replaced since
+   * are left out either way.
+   *
+   * The count comes from the table's manifest, which the search reads anyway. It is read once
+   * per version of the table. */
+  private async indexOnly(events: Table, gen: string): Promise<boolean> {
+    const most = this.options.scanRows ?? DEFAULT_SCAN_ROWS;
+    const version = await events.version();
+    let held = this.tail;
+    if (held?.table !== events || held.version !== version) {
+      const rows = events.indexStats("text_idx").then((stats) => stats?.numUnindexedRows ?? 0);
+      held = { table: events, version, rows };
+      this.tail = held;
+      // A failed read is not kept: the next search reads again.
+      rows.catch(() => {
+        if (this.tail?.rows === rows) this.tail = undefined;
+      });
+    }
+    const rows = await held.rows;
+    if (rows <= most) return false;
+    const now = this.now();
+    if (this.lastScanLog === undefined || now - this.lastScanLog >= SCAN_LOG_EVERY) {
+      this.lastScanLog = now;
+      this.options.log?.info(
+        `search.lance scan skipped generation=${gen} unindexed_rows=${rows} scan_rows=${most}`,
+      );
+    }
+    return true;
   }
 
   async listSessions(q: SessionListQuery): Promise<SessionListPage> {
@@ -1739,6 +1797,51 @@ export class LanceIndex implements IndexStore {
     return { stale: false, refused, removed };
   }
 
+  /** After each commit of a pass (the indexer calls it): once the rows outside the live
+   * generation's full-text index reach `optimizeRows`, run the compaction that is due, without
+   * waiting for the pass to end. A pass on a busy feed is ten pages of 500 sessions, and a
+   * single page of long sessions can hold `optimizeRows` rows. Reading the count is one small
+   * request, for the manifest the last commit wrote. It does nothing for a generation still
+   * being built, which `commit()` optimizes by its own count.
+   *
+   * It waits after the last compaction (`resting`), so the ones it adds never take more than a
+   * quarter of a pass. The pass's own upkeep (`maintain` at its end, `compact` at its budget)
+   * does not wait, and compacts as it always has.
+   *
+   * A failure is logged and does not fail the pass. Its pages are committed either way, and
+   * the ones after them should be too. That upkeep runs the compaction again and reports it,
+   * and the next try from here waits as after a compaction. */
+  async afterCommit(signal: AbortSignal): Promise<void> {
+    if (this.options.readOnly) return;
+    const started = this.now();
+    if (this.resting(started)) return;
+    let gen: string | undefined;
+    try {
+      const meta = await this.meta();
+      gen = this.writing(meta);
+      if (gen === undefined || meta.get(gk(gen, "indexed")) === undefined) return;
+      const rows = await this.unindexedEventRows(meta, gen);
+      if (rows < (this.options.optimizeRows ?? DEFAULT_OPTIMIZE_ROWS)) return;
+      await this.compact(signal);
+    } catch (err) {
+      const now = this.now();
+      this.compacted = { at: now, took: Math.max(0, now - started) };
+      this.options.log?.warn(
+        `search.lance compact deferred generation=${gen ?? ""} error=${failureMessage(err)}`,
+      );
+    }
+  }
+
+  /** Whether a compaction between pages must still wait. It waits until `MID_PASS_REST` times
+   * as long as the last compaction took has passed since that one ended. A clock set back
+   * counts as waited. */
+  private resting(now: number): boolean {
+    const last = this.compacted;
+    if (last === undefined) return false;
+    const since = now - last.at;
+    return since >= 0 && since < last.took * MID_PASS_REST;
+  }
+
   /** A first build or a rebuild commits gathered pages: each commit is a table version (six or
    * seven a page), so at one page per commit a year of a team's sessions takes hours. Once the
    * generation has caught up, each page is committed on its own, so it is searchable at once. */
@@ -2010,6 +2113,7 @@ export class LanceIndex implements IndexStore {
       const trigger: CompactTrigger = hourly ? "time" : byCommits ? "commits" : "rows";
       const scope: CompactScope = hourly ? "all" : byCommits ? "changed" : "events";
       const prune = trigger !== "rows";
+      const began = this.now();
       const targetKinds: readonly Kind[] =
         scope === "events"
           ? ["events"]
@@ -2102,6 +2206,8 @@ export class LanceIndex implements IndexStore {
         }
       }
 
+      const ended = this.now();
+      this.compacted = { at: ended, took: Math.max(0, ended - began) };
       this.logCompact({
         gen,
         trigger,
