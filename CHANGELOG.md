@@ -1,3 +1,11 @@
+# [0.36.0](https://github.com/dosu-ai/seshi/compare/v0.35.0...v0.36.0) (2026-12-01)
+
+
+### Features
+
+* **capture:** add dry-run install preview and preserve legacy skill siblings ([#106](https://github.com/dosu-ai/seshi/issues/106)) ([5a25352](https://github.com/dosu-ai/seshi/commit/5a2535286c6fc1b190842f168426103f033a3c80))
+* **cli:** add seshi local first-run sandbox with redacted sample session ([#107](https://github.com/dosu-ai/seshi/issues/107)) ([c908d63](https://github.com/dosu-ai/seshi/commit/c908d6370c2786b67d2ee1d92c57b2e671f29f57))
+
 # [0.35.0](https://github.com/dosu-ai/seshi/compare/v0.34.1...v0.35.0) (2026-12-01)
 
 
