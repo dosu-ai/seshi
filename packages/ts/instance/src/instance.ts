@@ -443,6 +443,7 @@ export class Instance {
         deployment: this.deployment,
         env: parts.env ?? process.env,
         readOnly,
+        log: this.log,
       });
     } catch (err) {
       throw new InstanceError(message(err), { cause: err });

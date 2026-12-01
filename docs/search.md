@@ -526,7 +526,8 @@ backend = "lance"
 # uri = "s3://other-bucket/seshi-search"
 read_consistency = "5s"
 optimize = "1h"
-optimize_commits = 64
+optimize_commits = 16
+optimize_rows = 10000
 scrub = "24h"
 ```
 
@@ -580,10 +581,13 @@ scrub = "24h"
   part-way is not a failure.
 - **Upkeep.** After a pass that committed something, at most every `search.lance.optimize` (an
   hour), the worker compacts the tables and adds new rows to their indexes. It does so sooner
-  once any table's version has advanced `search.lance.optimize_commits` (64) times since the
-  last compaction (each page committed adds several versions to `events`). The worker checks
+  once any table's version has advanced `search.lance.optimize_commits` (16) times since the
+  last compaction (committing a page of new or replaced sessions adds 2 versions to `events`, 1
+  for continuations), or optimizes `events` alone once its full-text index has
+  `search.lance.optimize_rows` (10,000) unindexed rows so search latency stays bounded under
+  large uploads. The worker checks
   after each pass and when a pass stops at its budget, so it compacts even when no pass
-  finishes. Compacting rewrites the indexes, so it takes longer as the index grows: about 2
+  finishes, and logs one structured line per compaction. Compacting rewrites the indexes, so it takes longer as the index grows: about 2
   minutes at 1M records and 17 at 10M.
   The scrub rewrites the tables the same way: about 7 minutes at 10M records, with up to 15 GB
   of memory (most of it building the full-text indexes), so size the worker's host for it. The

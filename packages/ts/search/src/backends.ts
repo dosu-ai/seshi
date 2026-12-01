@@ -1,6 +1,13 @@
 import type { OpenIndex } from "./backend";
 import type { DuckdbRequest, SqlWorkerResponse } from "./sql/protocol";
 
+/** Logging sink for LanceDB upkeep events (compactions, skips, failures). */
+export interface LanceLogger {
+  info(line: string): void;
+  warn(line: string): void;
+  error(line: string): void;
+}
+
 /** What the server configures the LanceDB index with (`[search.lance]`, F10.6). `@seshi/lance`'s
  * `LanceIndexOptions` adds what only its tests set. */
 export interface LanceSettings {
@@ -13,8 +20,11 @@ export interface LanceSettings {
   /** `optimize()` at most this often, in ms, and only after a commit (an hour). */
   optimizeEvery?: number;
   /** Compact sooner, without waiting for `optimizeEvery`, once a table's version has advanced
-   * this many times since the last `optimize()` (64). */
+   * this many times since the last `optimize()` (16). */
   optimizeCommits?: number;
+  /** Optimize `events` sooner once its full-text index has this many unindexed rows (10,000),
+   * keeping search latency bounded between full compactions. */
+  optimizeRows?: number;
   /** A due scrub at most this often, in ms (a day). */
   scrubEvery?: number;
   /** Rows a relevance search scores at most (10,000). */
@@ -23,6 +33,8 @@ export interface LanceSettings {
   maxRecentRows?: number;
   /** An API instance: it reads and never writes, not even `meta`. */
   readOnly?: boolean;
+  /** Structured upkeep logs (compactions, skips, failures). */
+  log?: LanceLogger;
 }
 
 /** Opens the LanceDB index from its settings: `lanceIndex` in `@seshi/lance`. */

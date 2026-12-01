@@ -147,11 +147,24 @@ function formatVersions(versions: Versions): string {
   return [...versions].map(([name, version]) => `${name}:${version}`).join(",");
 }
 
-/** What `formatVersions` wrote. Anything else, as the positional list written before tables
- * were named in it, reads as no baseline. */
-function parseVersions(text: string | undefined): Versions {
+/** What `formatVersions` wrote. Also reads the legacy positional list written before tables were
+ * named in it when `fallbackNames` is given, so an upgraded index still counts commits before
+ * `optimizeEvery` elapses. */
+function parseVersions(text: string | undefined, fallbackNames?: readonly string[]): Versions {
   const out: Versions = new Map();
-  for (const part of (text ?? "").split(",")) {
+  if (!text) return out;
+  const parts = text.split(",");
+  if (
+    fallbackNames &&
+    parts.length === fallbackNames.length &&
+    parts.every((p) => /^\d+$/.test(p))
+  ) {
+    for (let i = 0; i < parts.length; i++) {
+      out.set(fallbackNames[i] as string, Number(parts[i]));
+    }
+    return out;
+  }
+  for (const part of parts) {
     const at = part.lastIndexOf(":");
     const version = Number(part.slice(at + 1));
     if (at > 0 && Number.isInteger(version)) out.set(part.slice(0, at), version);
@@ -160,7 +173,8 @@ function parseVersions(text: string | undefined): Versions {
 }
 
 /** The most versions any table has advanced past its baseline (Lance table versions, not
- * pages: a page's commit writes several to `events`). A table with no baseline counts 0. */
+ * pages: committing a page of new or replaced sessions adds 2 to `events`, 1 for continuations).
+ * A table with no baseline counts 0. */
 function mostAdvanced(baseline: Versions, current: Versions): number {
   let most = 0;
   for (const [name, version] of current) {
@@ -173,7 +187,9 @@ function mostAdvanced(baseline: Versions, current: Versions): number {
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-const DEFAULT_OPTIMIZE_COMMITS = 64;
+const DEFAULT_OPTIMIZE_COMMITS = 16;
+const DEFAULT_OPTIMIZE_ROWS = 10_000;
+type CompactTrigger = "time" | "commits" | "rows" | "build";
 /** Rows copied per `add()` in a scrub. */
 const COPY_BATCH = 50_000;
 /** A scrub indexes its copy of a table in parts of this many rows (1,000,000): see
@@ -1618,8 +1634,16 @@ export class LanceIndex implements IndexStore {
     if (meta.get(gk(gen, "indexed")) === undefined) {
       this.buildRows += eventRows.length + sessionRows.length + page.seen.length;
       if (this.buildRows >= (this.options.buildOptimizeRows ?? 100_000)) {
+        const rows = this.buildRows;
         this.buildRows = 0;
-        await this.optimize(meta, gen);
+        const started = performance.now();
+        try {
+          await this.optimize(meta, gen);
+          this.logCompact(gen, "build", "all", 0, rows, performance.now() - started, false);
+        } catch (err) {
+          this.logCompactFailed(gen, "build", "all", 0, rows, performance.now() - started, err);
+          throw err;
+        }
       }
     }
     return { stale: false, refused, removed };
@@ -1721,7 +1745,12 @@ export class LanceIndex implements IndexStore {
       const beat = Date.parse(meta.get(SCRUB_BEAT) || started) || 0;
       // A beat this recent is another worker's scrub (X7.2 asks for one worker, but a rolling
       // deploy runs two for a while): leave it, its copy and the upkeep to that worker.
-      if (now - beat < SCRUB_STALE) return;
+      if (now - beat < SCRUB_STALE) {
+        this.options.log?.warn(
+          `search.lance compact skipped reason=other_worker_scrub scrub_started_at=${started}`,
+        );
+        return;
+      }
       // Stopped part-way, killed out of memory perhaps. Without this, the next pass would
       // start it again, and again, and never index or optimize.
       failure = new Error(
@@ -1750,19 +1779,27 @@ export class LanceIndex implements IndexStore {
   async compact(signal: AbortSignal): Promise<void> {
     if (this.options.readOnly) return;
     const meta = await this.meta(true);
-    if (meta.get(SCRUB_STARTED)) return;
+    const scrubStarted = meta.get(SCRUB_STARTED);
+    if (scrubStarted) {
+      this.options.log?.warn(
+        `search.lance compact skipped reason=scrub_in_progress scrub_started_at=${scrubStarted}`,
+      );
+      return;
+    }
     await this.optimizeDue(meta, this.now(), signal);
   }
 
   /** `optimize()` the live generation and one being built when something was committed and
-   * either `optimizeEvery` has elapsed or a table has advanced `optimizeCommits` versions since
-   * the last `optimize()`. Versions are read only for a generation committed to since they were
-   * last read, or one found behind then whose `optimizeEvery` has come: an idle pass reads
-   * none. */
+   * `optimizeEvery` has elapsed, a table has advanced `optimizeCommits` versions since the last
+   * `optimize()`, or `events`'s full-text index has `optimizeRows` unindexed rows (which
+   * optimizes `events` alone to bound search latency between full compactions). Versions are
+   * read only for a generation committed to since they were last read, or one found behind then
+   * whose `optimizeEvery` has come: an idle pass reads none. */
   private async optimizeDue(meta: Meta, now: number, signal: AbortSignal): Promise<void> {
     const grace = this.options.grace ?? 15 * MINUTE;
     const every = this.options.optimizeEvery ?? HOUR;
     const most = this.options.optimizeCommits ?? DEFAULT_OPTIMIZE_COMMITS;
+    const maxUnindexed = this.options.optimizeRows ?? DEFAULT_OPTIMIZE_ROWS;
     // The live generation, and one being built: a build's scalar indexes need it too.
     const gens = [this.live(meta), this.building(meta)].filter((g): g is string => g !== undefined);
     let optimized = false;
@@ -1771,25 +1808,80 @@ export class LanceIndex implements IndexStore {
       const byTime = now - last >= every;
       const recount = this.committed === undefined || this.committed.has(gen);
       if (!recount && !(byTime && this.uncompacted.has(gen))) continue;
-      const baseline = meta.get(gk(gen, "optimized_versions"));
+      const kinds = this.kinds(meta, gen);
+      const tableNames = kinds.map((k) => this.tableName(meta, gen, k));
+      const baselineStr = meta.get(gk(gen, "optimized_versions"));
+      const baseline = parseVersions(baselineStr, tableNames);
       const versions = await this.versions(meta, gen);
       this.committed?.delete(gen);
-      if (formatVersions(versions) === baseline) {
+      if (formatVersions(versions) === baselineStr) {
         this.uncompacted.delete(gen);
         continue;
       }
       this.uncompacted.add(gen);
-      if (!byTime && mostAdvanced(parseVersions(baseline), versions) < most) continue;
-      if (!(await this.optimize(meta, gen, signal))) {
+      const advanced = mostAdvanced(baseline, versions);
+      const byCommits = advanced >= most;
+      const indexed = meta.get(gk(gen, "indexed")) !== undefined;
+      const unindexed = indexed ? await this.unindexedEventRows(meta, gen) : 0;
+      const byRows = indexed && unindexed >= maxUnindexed;
+      if (!byTime && !byCommits && !byRows) continue;
+
+      const trigger: CompactTrigger = byTime ? "time" : byCommits ? "commits" : "rows";
+      const scope: "all" | "events" = byTime || byCommits ? "all" : "events";
+      const targetKinds: readonly Kind[] =
+        scope === "events"
+          ? ["events"]
+          : byTime
+            ? kinds
+            : kinds.filter((k) => {
+                const name = this.tableName(meta, gen, k);
+                return baseline.get(name) !== versions.get(name);
+              });
+
+      const started = performance.now();
+      let completed: boolean;
+      try {
+        completed = await this.optimize(meta, gen, signal, targetKinds);
+      } catch (err) {
         this.committed?.add(gen);
+        this.logCompactFailed(
+          gen,
+          trigger,
+          scope,
+          advanced,
+          unindexed,
+          performance.now() - started,
+          err,
+        );
+        throw err;
+      }
+      const elapsed = performance.now() - started;
+      if (!completed) {
+        this.committed?.add(gen);
+        this.logCompact(gen, trigger, scope, advanced, unindexed, elapsed, true);
         return;
       }
-      await this.setMeta({
-        [gk(gen, "optimized_at")]: new Date(now).toISOString(),
-        [gk(gen, "optimized_versions")]: formatVersions(await this.versions(meta, gen)),
-      });
-      this.uncompacted.delete(gen);
-      optimized = true;
+      if (scope === "events") {
+        // Only `events` was optimized: advance its version in the baseline while keeping the
+        // other tables' baselines and `optimized_at` intact for the next full compaction.
+        const eventsName = this.tableName(meta, gen, "events");
+        const eventsVersion = await (await this.table(meta, gen, "events")).version();
+        const updated = new Map(baseline);
+        updated.set(eventsName, eventsVersion);
+        const formatted = formatVersions(updated);
+        await this.setMeta({ [gk(gen, "optimized_versions")]: formatted });
+        const after = new Map(versions);
+        after.set(eventsName, eventsVersion);
+        if (formatVersions(after) === formatted) this.uncompacted.delete(gen);
+      } else {
+        await this.setMeta({
+          [gk(gen, "optimized_at")]: new Date(now).toISOString(),
+          [gk(gen, "optimized_versions")]: formatVersions(await this.versions(meta, gen)),
+        });
+        this.uncompacted.delete(gen);
+        optimized = true;
+      }
+      this.logCompact(gen, trigger, scope, advanced, unindexed, elapsed, false);
     }
     this.committed ??= new Set();
     for (const gen of [...this.committed, ...this.uncompacted]) {
@@ -1799,21 +1891,66 @@ export class LanceIndex implements IndexStore {
       }
     }
     if (optimized) {
-      await (this.metaTable as Table).optimize({ cleanupOlderThan: new Date(now - grace) });
+      try {
+        await (this.metaTable as Table).optimize({ cleanupOlderThan: new Date(now - grace) });
+      } catch (err) {
+        this.options.log?.error(
+          `search.lance compact failed table=meta error=${failureMessage(err)}`,
+        );
+        throw err;
+      }
     }
   }
 
-  /** `optimize()` every table of `gen`: compaction, new rows into the indexes, old versions
-   * pruned. False when aborted part-way. */
+  private logCompact(
+    gen: string,
+    trigger: CompactTrigger,
+    scope: "all" | "events",
+    versionsAdvanced: number,
+    unindexedRows: number,
+    elapsedMs: number,
+    aborted: boolean,
+  ): void {
+    const line = `search.lance compact generation=${gen} trigger=${trigger} scope=${scope} versions_advanced=${versionsAdvanced} unindexed_rows=${unindexedRows} duration_ms=${Math.round(elapsedMs)} aborted=${aborted}`;
+    if (aborted) this.options.log?.warn(line);
+    else this.options.log?.info(line);
+  }
+
+  private logCompactFailed(
+    gen: string,
+    trigger: CompactTrigger,
+    scope: "all" | "events",
+    versionsAdvanced: number,
+    unindexedRows: number,
+    elapsedMs: number,
+    err: unknown,
+  ): void {
+    this.options.log?.error(
+      `search.lance compact failed generation=${gen} trigger=${trigger} scope=${scope} versions_advanced=${versionsAdvanced} unindexed_rows=${unindexedRows} duration_ms=${Math.round(elapsedMs)} error=${failureMessage(err)}`,
+    );
+  }
+
+  private async unindexedEventRows(meta: Meta, gen: string): Promise<number> {
+    const events = await this.table(meta, gen, "events");
+    return (await events.indexStats("text_idx"))?.numUnindexedRows ?? 0;
+  }
+
+  /** `optimize()` every table of `gen` (or `kinds` alone): compaction, new rows into the indexes,
+   * old versions pruned. False when aborted part-way. */
   /** The tables a generation has: one written under schema 1, still live while its rebuild
    * catches up, has no `llm_calls`. */
   private kinds(meta: Meta, gen: string): readonly Kind[] {
     return this.servable(meta, gen) ? KINDS : KINDS.filter((k) => k !== "llm_calls");
   }
 
-  private async optimize(meta: Meta, gen: string, signal?: AbortSignal): Promise<boolean> {
+  private async optimize(
+    meta: Meta,
+    gen: string,
+    signal?: AbortSignal,
+    kinds?: readonly Kind[],
+  ): Promise<boolean> {
     const grace = this.options.grace ?? 15 * MINUTE;
-    for (const kind of this.kinds(meta, gen)) {
+    for (const kind of kinds ?? this.kinds(meta, gen)) {
       if (signal?.aborted) return false;
       await (await this.table(meta, gen, kind)).optimize({
         cleanupOlderThan: new Date(this.now() - grace),
@@ -1955,7 +2092,8 @@ export class LanceIndex implements IndexStore {
           // The copy is compacted, and its versions start again: it is the baseline the next
           // commits count from, in the same write that switches to it.
           const oldName = this.tableName(meta, gen, kind);
-          const baseline = parseVersions(meta.get(gk(gen, "optimized_versions")));
+          const tableNames = this.kinds(meta, gen).map((k) => this.tableName(meta, gen, k));
+          const baseline = parseVersions(meta.get(gk(gen, "optimized_versions")), tableNames);
           baseline.delete(oldName);
           baseline.set(name, await copied.version());
           await this.trash([{ gen, table: oldName, at: this.now() }], {

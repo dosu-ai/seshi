@@ -140,7 +140,8 @@ describe("precedence (F1.1)", () => {
       lance: {
         read_consistency: 5_000,
         optimize: 3_600_000,
-        optimize_commits: 64,
+        optimize_commits: 16,
+        optimize_rows: 10_000,
         scrub: 86_400_000,
         max_scored_rows: 10_000,
         max_recent_rows: 100_000,

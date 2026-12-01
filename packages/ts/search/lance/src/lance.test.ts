@@ -1050,6 +1050,226 @@ describe("LanceIndex", () => {
     expect(state.requested).toEqual({ rebuild: expect.any(String), scrub: expect.any(String) });
   });
 
+  it("compacts under sustained 15s-interval passes well before a 5m timer at default thresholds", async () => {
+    const signal = new AbortController().signal;
+    const index = await open({ optimizeEvery: 5 * 60_000 });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    const gen = await index.generation();
+
+    // Simulate 10 passes 15s apart (150s < 5m), each committing one page of new sessions
+    // (+2 events table versions per page = 20 versions total). With the old default of 64,
+    // 20 versions never triggered compaction before the 5-minute timer.
+    let compactedAtPass: number | undefined;
+    for (let n = 2; n <= 11; n++) {
+      clock += 15_000;
+      await commit(index, [replace(n, [`batch ${n}`])]);
+      await index.maintain(signal);
+      if ((await unindexedEvents(gen)) === 0) {
+        compactedAtPass = n - 1;
+        break;
+      }
+    }
+    expect(compactedAtPass).toBeDefined();
+    expect(compactedAtPass as number).toBeLessThanOrEqual(8);
+  });
+
+  it("counts commits against a legacy positional optimized_versions baseline after an upgrade", async () => {
+    const signal = new AbortController().signal;
+    const index = await open({ optimizeEvery: 60 * 60_000, optimizeCommits: 5 });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    const gen = await index.generation();
+
+    // Rewrite optimized_versions to 0.36.1's unnamed positional CSV format.
+    const db = await connect(join(uri, gen));
+    const positional = (
+      await Promise.all(
+        ["events", "sessions", "llm_calls", "cursors", "seen", "changes"].map(async (k) => {
+          const t = await db.openTable(k);
+          try {
+            return String(await t.version());
+          } finally {
+            t.close();
+          }
+        }),
+      )
+    ).join(",");
+    db.close();
+    const root = await connect(uri);
+    const meta = await root.openTable("meta");
+    await meta
+      .mergeInsert("key")
+      .whenMatchedUpdateAll()
+      .whenNotMatchedInsertAll()
+      .execute(
+        makeArrowTable([{ key: `${gen}.optimized_versions`, value: positional }], {
+          schema: new Schema([
+            new Field("key", new Utf8(), false),
+            new Field("value", new Utf8(), false),
+          ]),
+        }),
+      );
+    meta.close();
+    root.close();
+
+    // Restarted worker reads the legacy positional baseline and still triggers at 6 >= 5 versions.
+    const restarted = await open({ optimizeEvery: 60 * 60_000, optimizeCommits: 5 });
+    await commit(restarted, [replace(2, ["two"])]);
+    await commit(restarted, [replace(3, ["three"])]);
+    await commit(restarted, [replace(4, ["four"])]);
+    await restarted.maintain(signal);
+    expect(await unindexedEvents(gen)).toBe(0);
+  });
+
+  it("optimizes events alone when unindexed full-text rows reach optimizeRows, without resetting optimizeEvery", async () => {
+    const signal = new AbortController().signal;
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const index = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 5,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+    });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    const gen = await index.generation();
+    expect(logs.info).toHaveLength(1);
+    expect(logs.info[0]).toMatch(
+      new RegExp(
+        `^search\\.lance compact generation=${gen} trigger=time scope=all versions_advanced=\\d+ unindexed_rows=\\d+ duration_ms=\\d+ aborted=false$`,
+      ),
+    );
+    logs.info.length = 0;
+
+    // One single commit with 6 event rows (only +2 events versions << 100, well before 1h)
+    // crosses optimizeRows (5) -> optimizes events alone and keeps optimized_at intact.
+    const root = await connect(uri);
+    const readMeta = async (key: string) => {
+      const m = await root.openTable("meta");
+      try {
+        const rows = await m.query().where(`key = '${key}'`).toArray();
+        return rows[0]?.value as string | undefined;
+      } finally {
+        m.close();
+      }
+    };
+    const initialOptAt = await readMeta(`${gen}.optimized_at`);
+
+    clock += 15_000;
+    await commit(index, [replace(2, ["one", "two", "three", "four", "five", "six"])]);
+    await index.maintain(signal);
+    expect(await unindexedEvents(gen)).toBe(0);
+    expect(await names(index, "six")).toEqual(["s2"]);
+    expect(await readMeta(`${gen}.optimized_at`)).toBe(initialOptAt);
+    expect(logs.info).toHaveLength(1);
+    expect(logs.info[0]).toMatch(
+      new RegExp(
+        `^search\\.lance compact generation=${gen} trigger=rows scope=events versions_advanced=2 unindexed_rows=6 duration_ms=\\d+ aborted=false$`,
+      ),
+    );
+    logs.info.length = 0;
+
+    // Idle pass does not re-optimize; once optimizeEvery elapses, full compaction runs for the
+    // remaining uncompacted tables (sessions, seen, cursors) and advances optimized_at.
+    await index.maintain(signal);
+    expect(logs.info).toEqual([]);
+
+    clock += 60 * 60_000;
+    await index.maintain(signal);
+    expect(await readMeta(`${gen}.optimized_at`)).not.toBe(initialOptAt);
+    expect(logs.info).toHaveLength(1);
+    expect(logs.info[0]).toContain("trigger=time scope=all");
+    root.close();
+  });
+
+  it("logs every compaction (time, commits, aborted, skipped, failed)", async () => {
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const log = {
+      info: (l: string) => logs.info.push(l),
+      warn: (l: string) => logs.warn.push(l),
+      error: (l: string) => logs.error.push(l),
+    };
+    const signal = new AbortController().signal;
+    const index = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 4,
+      optimizeRows: 10_000,
+      log,
+    });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    const gen = await index.generation();
+    expect(logs.info.at(-1)).toMatch(
+      new RegExp(`generation=${gen} trigger=time scope=all .* aborted=false$`),
+    );
+
+    // Trigger commits compaction (2 commits = 4 versions >= 4).
+    await commit(index, [replace(2, ["two"])]);
+    await commit(index, [replace(3, ["three"])]);
+    await index.maintain(signal);
+    expect(logs.info.at(-1)).toMatch(
+      new RegExp(
+        `generation=${gen} trigger=commits scope=all versions_advanced=4 unindexed_rows=2 duration_ms=\\d+ aborted=false$`,
+      ),
+    );
+
+    // Aborted compaction logs a warning with aborted=true.
+    await commit(index, [replace(4, ["four"])]);
+    await commit(index, [replace(5, ["five"])]);
+    const aborted = new AbortController();
+    aborted.abort();
+    await index.compact?.(aborted.signal);
+    expect(logs.warn.at(-1)).toMatch(
+      new RegExp(`generation=${gen} trigger=commits scope=all .* aborted=true$`),
+    );
+
+    // Failed compaction logs an error and rethrows.
+    const probe = await (await connect(join(uri, gen))).openTable("events");
+    const optSpy = vi
+      .spyOn(Object.getPrototypeOf(probe), "optimize")
+      .mockRejectedValueOnce(new Error("boom-s3"));
+    probe.close();
+    try {
+      await expect(index.compact?.(signal)).rejects.toThrow("boom-s3");
+      expect(logs.error.at(-1)).toMatch(
+        new RegExp(
+          `search\\.lance compact failed generation=${gen} trigger=commits .* error=boom-s3$`,
+        ),
+      );
+    } finally {
+      optSpy.mockRestore();
+    }
+
+    // Skipped compaction during an in-progress scrub logs a warning.
+    const root = await connect(uri);
+    const meta = await root.openTable("meta");
+    await meta
+      .mergeInsert("key")
+      .whenMatchedUpdateAll()
+      .whenNotMatchedInsertAll()
+      .execute(
+        makeArrowTable([{ key: "scrub_started_at", value: new Date(clock).toISOString() }], {
+          schema: new Schema([
+            new Field("key", new Utf8(), false),
+            new Field("value", new Utf8(), false),
+          ]),
+        }),
+      );
+    meta.close();
+    root.close();
+    await index.compact?.(signal);
+    expect(logs.warn.at(-1)).toMatch(/search\.lance compact skipped reason=scrub_in_progress/);
+  });
+
   it("is ready once the live generation caught up and its tables can be read", async () => {
     const index = await open();
     expect(await index.ready?.()).toBe(false);

@@ -77,9 +77,16 @@ export const lanceSection = z
     optimize_commits: z
       .int()
       .min(1)
-      .default(64)
+      .default(16)
       .describe(
-        "Compact sooner, without waiting for optimize, once a table's version has advanced this many times since the last compaction. It counts LanceDB table versions, not pages: committing a page adds several to events.",
+        "Compact sooner, without waiting for optimize, once a table's version has advanced this many times since the last compaction. It counts LanceDB table versions, not pages: committing a page of new or replaced sessions adds 2 to events (1 for continuations).",
+      ),
+    optimize_rows: z
+      .int()
+      .min(1)
+      .default(10_000)
+      .describe(
+        "Optimize the events table sooner, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows.",
       ),
     scrub: duration()
       .refine((ms) => ms > 0, "must be above 0")
