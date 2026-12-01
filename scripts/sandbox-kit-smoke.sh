@@ -366,8 +366,11 @@ printf '%s\n' "$ADMIN_START" | grep -q 'not a device token' ||
 if as_agent HOME=/tmp/admin-env seshi whoami >/dev/null 2>&1; then
   fail "start left the admin token signed in"
 fi
-# Signed in by hand, past the kit: status fails, and the next boot signs it out.
+# Signed in by hand, past the kit, over the device token the kit signed in with: status (which
+# asks about the server the kit recorded) fails, and the next boot signs it out.
 as_agent HOME=/tmp/admin-hand seshi-sandbox setup >/dev/null
+printf '%s' "$DEVICE_TOKEN" | as_agent HOME=/tmp/admin-hand seshi-sandbox login --server="$SERVER" >/dev/null ||
+  fail "login refused the device token"
 printf '%s' "$ADMIN_TOKEN" | as_agent HOME=/tmp/admin-hand seshi login --server "$SERVER" --token - >/dev/null
 if as_agent HOME=/tmp/admin-hand seshi-sandbox status >admin-status.out 2>&1; then
   cat admin-status.out
@@ -407,7 +410,8 @@ printf '%s\n' "$FAKE_START" | grep -q 'names no owner' ||
 if as_agent HOME=/tmp/fake-start grep -q '^owner=.' /tmp/fake-start/.local/state/seshi/sandbox-profile 2>/dev/null; then
   fail "start recorded a sign-in against a listener that is not a seshi server"
 fi
-# Signed in to it by hand, past the kit: seshi takes the 200, status must not.
+# Signed in to it by hand, past the kit: seshi takes the 200, status must not (the kit never
+# recorded a sign-in there, so status names none).
 as_agent HOME=/tmp/fake-direct seshi-sandbox setup >/dev/null
 printf '%s' "$DEVICE_TOKEN" | as_agent HOME=/tmp/fake-direct seshi login --server http://fake:7300 \
   --token - >/dev/null 2>&1 || true
@@ -415,7 +419,7 @@ if as_agent HOME=/tmp/fake-direct seshi-sandbox status >fake-status.out 2>&1; th
   cat fake-status.out
   fail "status reported ok for a listener that is not a seshi server"
 fi
-grep -q 'names no owner' fake-status.out || fail "status did not say why: $(cat fake-status.out)"
+grep -q 'has not signed in to a server here' fake-status.out || fail "status did not say why: $(cat fake-status.out)"
 if grep -q 'sign-in ok' fake-status.out; then
   fail "status said sign-in ok for a listener that is not a seshi server: $(cat fake-status.out)"
 fi

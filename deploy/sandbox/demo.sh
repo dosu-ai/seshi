@@ -333,6 +333,8 @@ compose_things() {
   for x in $v; do echo "volume $x"; done
   for x in $n; do echo "network $x"; done
 }
+# compose_things lines as one: `kind a, kind b`.
+one_line() { printf '%s\n' "$1" | paste -s -d , - | sed 's/,/, /g'; }
 # Remove the run's server: the containers, volumes and network of its Compose project that carry
 # its label ($LABEL=<run id>), by name, with docker itself. Never `compose down`, which takes
 # the whole project, whoever made what is in it; anything in the project without the label is
@@ -359,14 +361,14 @@ remove_server() {
     done
     left=$(compose_things "$PROJECT" mine) || left="(docker could not say)"
     if [ -n "$left" ]; then
-      note "could not remove all of the demo server ($PROJECT): $(printf '%s' "$left" | tr '\n' ' ')"
+      note "could not remove all of the demo server ($PROJECT): $(one_line "$left")"
       return 1
     fi
     ok "removed the demo seshi server ($PROJECT) and its sessions: $(printf '%s\n' "$mine" | awk '{ n[$1]++ } END { printf "%d container(s), %d volume(s), %d network(s)", n["container"], n["volume"], n["network"] }')"
   fi
   others=$(compose_things "$PROJECT") || others=""
   if [ -n "$others" ]; then
-    note "Compose project $PROJECT also has $(printf '%s' "$others" | tr '\n' ' ')without this run's label; demo.sh did not make them, so it left them alone"
+    note "Compose project $PROJECT also has $(one_line "$others"), without this run's label; demo.sh did not make them, so it left them alone"
   fi
   run_unset project
   PROJECT=""
