@@ -596,7 +596,16 @@ scrub = "24h"
   optimizes its copy. The line is at info level, warn when the compaction was aborted, and
   error (`compact failed`) when it failed. A compaction skipped while a scrub runs logs a
   warning at most every 5 minutes. A failed read of the full-text index's row counts logs
-  `compact stats_failed`, does not fail the pass, and is tried again on the next one.
+  `compact stats_failed` and does not fail the pass. The worker reads them again on the next
+  pass when it was deciding whether to compact. After a compaction, it skips that one check
+  for a second writer, described next.
+  One worker is the intent, but a rolling deploy runs two for a while. If the other one commits
+  while this one optimizes `events`, LanceDB can leave those rows out of the full-text index,
+  and every search scans them. So the worker counts the unindexed rows after each optimize of
+  `events`. When it finds any, it logs a warning,
+  `search.lance compact raced generation=<g> table=<name> unindexed_rows=<n>`, and optimizes
+  `events` again on its next pass, however few the rows are. A `raced` line on every pass means
+  two workers are still running.
   Compacting rewrites the indexes, so it takes longer as the index grows: about 2
   minutes at 1M records and 17 at 10M.
   The scrub rewrites the tables the same way: about 7 minutes at 10M records, with up to 15 GB
