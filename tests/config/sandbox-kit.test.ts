@@ -3,13 +3,25 @@
  * helper the image carries and see the variables they read, it never names a `SESHI_*`
  * variable seshi would refuse, it rejects org-key mode, requires a port in `host`, and pins
  * its frontends, base image, and release binary digests. The example environment files hold no
- * secret. scripts/sandbox-kit-smoke.sh builds the kit and runs it for real. */
+ * secret. The helper and `demo.sh reset` also run here against stand-in `seshi`, `sbx` and
+ * `docker` programs. scripts/sandbox-kit-smoke.sh builds the kit and runs it for real. */
 
-import { readFileSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliConfigSchema, isSettingName, shapeOf } from "@seshi/config";
 import { NOT_SETTINGS_ENV } from "@seshi/config/paths";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const SANDBOX = join(ROOT, "deploy", "sandbox");
@@ -173,12 +185,15 @@ describe("deploy/sandbox/demo.sh", () => {
     expect(demo.split("\n")[0]).toBe("#!/bin/sh");
     expect(statSync(join(SANDBOX, "demo.sh")).mode & 0o111).not.toBe(0);
     expect(demo).toContain("BOX_PREFIX=seshi-claude-demo");
-    expect(demo).toContain("box_owned_by_demo");
-    // It keeps no token on the host, and removes only a binding it added.
+    // It keeps no token on the host. It never prunes the whole seshi binding (a person's own
+    // domains are in it), never runs `sbx exec` to tell whose a sandbox is (that boots a stopped
+    // one), and runs Compose only for its own run's project.
     expect(demo).not.toMatch(/sbx secret (set|rm)/);
-    expect(demo).toContain("--prune-bindings");
-    expect(demo).toContain('[ ! -e "$STATE/binding-created" ] || set -- "$@" --prune-bindings');
-    expect(demo).toContain(': >"$STATE/binding-added"');
+    expect(demo).not.toMatch(/^\s*sbx env rm/m);
+    expect(demo).not.toMatch(/sbx exec "\$target"/);
+    expect(demo).toContain('PROJECT="$DEMO_PROJECT-$RUN_ID"');
+    expect(demo).toContain('docker compose -p "$PROJECT"');
+    expect(demo).not.toMatch(/docker compose -p "\$DEMO_PROJECT"/);
     // Scene 1 showed the plan; without --force a non-TTY run fails and a TTY run hides the prompt.
     expect(demo).toContain('sbx env run --detach --force "$DEMO_ENV_FILE"');
     expect(demo).toContain("seshi-sandbox login --server=");
@@ -214,5 +229,250 @@ describe("deploy/sandbox/examples", () => {
     expect(env.lifecycle?.preRemove?.map((c) => c.command).join("\n")).toContain(
       "seshi-sandbox flush",
     );
+  });
+});
+
+/** A folder of stand-in programs. Each logs its arguments to `calls` and runs `body`. */
+function stubs(dir: string, programs: Record<string, string>) {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const [name, body] of Object.entries(programs)) {
+    const path = join(bin, name);
+    writeFileSync(path, `#!/bin/sh\necho "${name} $*" >>"${join(dir, "calls")}"\n${body}\n`);
+    chmodSync(path, 0o755);
+  }
+  return bin;
+}
+const calls = (dir: string) => (existsSync(join(dir, "calls")) ? read(join(dir, "calls")) : "");
+
+// `seshi whoami --json` as seshi prints it, for a credential of this kind and these scopes.
+const whoami = (identity: Record<string, unknown>) =>
+  JSON.stringify(
+    {
+      mode: "server",
+      where: "http://seshi:7200",
+      identity: { storage: { url: "file:///data" }, ...identity },
+      login: { mode: "token", stored_in: "file" },
+    },
+    null,
+    2,
+  );
+const DEVICE = whoami({
+  owner: "dev@example.com",
+  kind: "device",
+  role: "member",
+  scopes: ["sessions:write"],
+});
+const ADMIN = whoami({
+  owner: "admin@example.com",
+  kind: "admin",
+  role: "admin",
+  scopes: ["sessions:write", "sessions:read", "sessions:delete", "search", "tokens:admin"],
+});
+// A listener that answers 200 to everything: seshi prints what it got, which names no owner.
+const OWNERLESS = JSON.stringify(
+  { mode: "server", where: "http://fake:7300", identity: {} },
+  null,
+  2,
+);
+
+describe.skipIf(process.platform === "win32")("seshi-sandbox against a stand-in seshi", () => {
+  let dir: string;
+  // The helper with its seshi swapped for a stand-in: `login` stores a credential file (or
+  // exits LOGIN_RC), `whoami --json` prints WHOAMI while the file is there, `logout` removes it.
+  function runHelper(args: string[], env: Record<string, string>, input = "") {
+    const bin = stubs(dir, {
+      seshi: `
+case "$1" in
+  login) cat >/dev/null; [ "\${LOGIN_RC:-0}" = 0 ] || { echo "refused" >&2; exit "$LOGIN_RC"; }
+    printf '%s' "$WHOAMI" >"${dir}/credential" ;;
+  whoami) [ -f "${dir}/credential" ] || { echo "not signed in" >&2; exit 4; }; cat "${dir}/credential" ;;
+  logout) rm -f "${dir}/credential" ;;
+  capture) printf '{"here": {"capture": true, "reason": "on"}, "agents": []}\\n' ;;
+esac
+exit 0`,
+    });
+    const script = join(dir, "seshi-sandbox");
+    writeFileSync(
+      script,
+      helper.replace("SESHI=/usr/local/bin/seshi", `SESHI=${join(bin, "seshi")}`),
+    );
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    return spawnSync("sh", [script, ...args], {
+      input,
+      encoding: "utf8",
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, LOGIN_TRIES: "1", ...env },
+    });
+  }
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "seshi-sandbox-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("keeps a device token typed in", () => {
+    const out = runHelper(["login", "--server=http://seshi:7200"], { WHOAMI: DEVICE }, "tok");
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
+    expect(existsSync(join(dir, "credential"))).toBe(true);
+    const status = runHelper(["status"], {});
+    expect(status.status, status.stdout).toBe(0);
+    expect(status.stdout).toContain("sign-in ok: dev@example.com on http://seshi:7200");
+  });
+
+  it("refuses an admin token on stdin, signs out and removes it", () => {
+    const out = runHelper(["login", "--server=http://seshi:7200"], { WHOAMI: ADMIN }, "tok");
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain("the credential is admin, not a device token");
+    expect(out.stdout).toContain("removed the stored credential");
+    expect(calls(dir)).toContain("seshi logout --server http://seshi:7200");
+    expect(existsSync(join(dir, "credential"))).toBe(false);
+  });
+
+  it("refuses a device token that carries more than upload and read scopes", () => {
+    const wide = whoami({ owner: "d@example.com", kind: "device", scopes: ["sessions:delete"] });
+    const out = runHelper(["login", "--server=http://seshi:7200"], { WHOAMI: wide }, "tok");
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain("the device token has the sessions:delete scope");
+    expect(existsSync(join(dir, "credential"))).toBe(false);
+  });
+
+  it("refuses an admin token from SESHI_TOKEN at start, without failing the boot", () => {
+    const out = runHelper(["start", "--server=http://seshi:7200", "--host=seshi:7200"], {
+      WHOAMI: ADMIN,
+      SESHI_TOKEN: "tok",
+    });
+    expect(out.status).toBe(0);
+    expect(out.stdout).toContain("the credential is admin, not a device token");
+    expect(existsSync(join(dir, "credential"))).toBe(false);
+  });
+
+  it("signs out of an admin token signed in by hand when the sandbox boots", () => {
+    writeFileSync(join(dir, "credential"), ADMIN);
+    const out = runHelper(["start", "--server=http://seshi:7200", "--host=seshi:7200"], {});
+    expect(out.stdout).toContain("the credential is admin, not a device token");
+    expect(existsSync(join(dir, "credential"))).toBe(false);
+  });
+
+  it("status fails for an ownerless 200 and for an admin token signed in by hand", () => {
+    writeFileSync(join(dir, "credential"), OWNERLESS);
+    let out = runHelper(["status"], {});
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain("names no owner");
+    expect(out.stdout).not.toContain("sign-in ok");
+    expect(out.stdout).not.toContain("undefined");
+    writeFileSync(join(dir, "credential"), ADMIN);
+    out = runHelper(["status"], {});
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain("sign-in REFUSED");
+    expect(out.stdout).not.toContain("sign-in ok");
+  });
+
+  it("explains a refusal by where the token came from", () => {
+    const typed = runHelper(["login", "--server=http://seshi:7200"], { LOGIN_RC: "5" }, "bad");
+    expect(typed.status).toBe(1);
+    expect(typed.stdout).toContain("refused the device token on stdin");
+    expect(typed.stdout).not.toContain("placeholder");
+    const proxied = runHelper(["start", "--server=http://seshi:7200", "--host=seshi:7200"], {
+      LOGIN_RC: "5",
+      SESHI_TOKEN: "proxy-managed",
+    });
+    expect(proxied.stdout).toContain("refused the token in SESHI_TOKEN");
+    expect(proxied.stdout).toContain("placeholder");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("demo.sh reset", () => {
+  let dir: string;
+  let state: string;
+  let home: string;
+  // sbx lists SBX_LS; docker lists DOCKER_PS as the project's containers, started from DOCKER_WD.
+  function reset(env: Record<string, string> = {}) {
+    const bin = stubs(dir, {
+      sbx: `[ "$1 $2" = "ls --json" ] && printf '%s' "\${SBX_LS:-[]}"; exit 0`,
+      docker: `
+case "$1" in
+  ps) printf '%s\\n' "\${DOCKER_PS:-}" | sed '/^$/d' ;;
+  inspect) printf '%s\\n' "\${DOCKER_WD:-}" ;;
+esac
+exit 0`,
+      seshi: "exit 0",
+    });
+    return spawnSync("sh", [join(SANDBOX, "demo.sh"), "reset"], {
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, DEMO_STATE: state, ...env },
+    });
+  }
+  const record = (lines: string) => {
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "run.env"), lines);
+  };
+  const credentials = () => join(home, ".config", "sbx", "credentials.yaml");
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "seshi-demo-"));
+    state = join(dir, "state");
+    home = join(dir, "home");
+    mkdirSync(join(home, ".config", "sbx"), { recursive: true });
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("with no run record, touches nothing", () => {
+    const out = reset({ SBX_LS: '[{"name":"seshi-claude-demo-0a0b0c0d","id":"x"}]' });
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stdout).toContain("nothing to remove");
+    // Not even a look: no sbx, no docker, no compose.
+    expect(calls(dir)).toBe("");
+  });
+
+  it("removes only its own binding domain and leaves the rest of credentials.yaml", () => {
+    writeFileSync(
+      credentials(),
+      [
+        "bindings:",
+        "    seshi:",
+        "        apiKey:",
+        "            domains:",
+        "                - localhost:17431",
+        "                - seshi.example.com:443",
+        "",
+      ].join("\n"),
+    );
+    record("run_id=0a0b0c0d\nport=17431\nproject=seshi-demo-0a0b0c0d\nbinding=localhost:17431\n");
+    const out = reset();
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    const left = read(credentials());
+    expect(left).not.toContain("localhost:17431");
+    expect(left).toContain("- seshi.example.com:443");
+    expect(existsSync(join(state, "run.env"))).toBe(false);
+    expect(calls(dir)).not.toContain("docker compose");
+  });
+
+  it("leaves a sandbox whose id is not the one it recorded", () => {
+    record(
+      "run_id=0a0b0c0d\nport=17431\nproject=seshi-demo-0a0b0c0d\nsandbox=seshi-claude-demo-0a0b0c0d\nsandbox_id=mine\n",
+    );
+    const out = reset({ SBX_LS: '[{"name":"seshi-claude-demo-0a0b0c0d","id":"theirs"}]' });
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("is not the one this run made");
+    expect(calls(dir)).not.toContain("sbx rm");
+    expect(calls(dir)).not.toContain("sbx exec");
+    expect(existsSync(join(state, "run.env"))).toBe(true);
+  });
+
+  it("leaves a Compose project started from somewhere else", () => {
+    record("run_id=0a0b0c0d\nport=17431\nproject=seshi-demo-0a0b0c0d\n");
+    const out = reset({ DOCKER_PS: "c0ffee", DOCKER_WD: "/somewhere/else" });
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("left the project alone");
+    expect(calls(dir)).not.toContain("down");
+  });
+
+  it("refuses a record it did not write", () => {
+    record("run_id=0a0b0c0d\nport=17431\nproject=seshi-demo\n");
+    const out = reset({ DOCKER_PS: "c0ffee" });
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("which demo.sh did not write");
+    expect(calls(dir)).not.toContain("down");
   });
 });

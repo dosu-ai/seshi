@@ -1,8 +1,8 @@
 # Demo: capturing agents in Docker Sandboxes
 
 About ten minutes in one terminal, the same every time. A dedicated demo seshi server runs on
-this machine (Compose project `seshi-demo` on `127.0.0.1:17200`, isolated from any real server
-on `7200`), and Claude Code runs in a sandbox that carries the seshi kit. The audience sees the
+this machine (its own Compose project, `seshi-demo-<run id>`, on `127.0.0.1:17200`, isolated
+from any real server on `7200`), and Claude Code runs in a sandbox that carries the seshi kit. The audience sees the
 agent's session arrive on the server with its secret redacted. The sandbox's network stays
 closed except for the model, the seshi server the kit allows, and the development hosts `sbx`'s
 `balanced` policy allows (package registries and GitHub, for example): other sites and other
@@ -38,7 +38,7 @@ Press Enter to move to the next scene.
 
 | Scene | On screen | Say |
 | --- | --- | --- |
-| 0. Starting from scratch | Last demo run cleared; a fresh demo server (`seshi-demo`) on `127.0.0.1:17200` | Nothing is left over from a previous run, and any real seshi server on port 7200 is untouched. |
+| 0. Starting from scratch | Last demo run cleared; a fresh demo server (`seshi-demo-<run id>`) on `127.0.0.1:17200` | Nothing is left over from a previous run, and any real seshi server on port 7200 is untouched. |
 | 1. The definition | The environment file, then `sbx env plan` | One file: an agent, the seshi kit, and the server. Docker shows what the sandbox gets before it exists, including the one network rule the kit adds and the binding that lets seshi's own sign-in through. |
 | 2. Create the sandbox | The sandbox is created, seshi in it signs in with a short-lived device token, then `seshi-sandbox status` from inside it | Creating it hooked seshi into Claude Code. One sign-in, and every later boot keeps it. |
 | 3. Claude handles a secret | The prompt with a fake GitHub token made for this run, then Claude's tool calls and reply | The agent put a GitHub token in a file and in its transcript. |
@@ -55,22 +55,37 @@ it, the display shows `ghp_********`.
 ## Again, and after
 
 Run `demo.sh` again for the next audience: it clears the last demo run first. `demo.sh reset`
-clears everything when you're done. It uses its own Compose project (`seshi-demo`), port
-(`17200`), state folder (`~/.seshi-demo`), and a unique per-run sandbox name
-(`seshi-claude-demo-<run_id>`), so it never touches your real seshi server, `deploy/docker/.env`,
-your `seshi-claude` sandbox, your `sbx` sign-in, Claude's sign-in, or your own seshi login. It
-stores no `seshi` secret in `sbx`. Its environment file adds a `seshi` binding for
-`localhost:17200` to `~/.config/sbx/credentials.yaml` (without one, `sbx` 0.55 strips the
-sandbox's own token from requests to the server). Removing the sandbox in scene 9, or `reset`,
-takes that binding out again (`sbx env rm --prune-bindings`) when the demo created it. If you
-already had a `seshi` binding, the demo's domain is added to it and the demo leaves it there,
-saying which line to remove: `--prune-bindings` would remove the whole binding, yours included. Before removing a sandbox, `demo.sh` checks a per-run nonce it put
-inside it; if the sandbox cannot be proven to belong to this demo (for example if it was replaced
-under the same name), `demo.sh` asks before removing it. `DEMO_PROJECT`, `DEMO_PORT` and
-`DEMO_STATE` move the demo to another project, port and state folder.
+clears it when you're done.
 
-To rehearse without pressing Enter: `DEMO_AUTO=1 demo.sh` (add `DEMO_FORCE=1` only if you want
-automation to remove a sandbox it cannot prove it created).
+Each run picks a random run id and names everything it makes after it: the Compose project
+`seshi-demo-<run id>`, the sandbox `seshi-claude-demo-<run id>`, and a folder
+`~/.seshi-demo/run-<run id>` for the server's config, the demo's own seshi login and its logs.
+It writes each one to `~/.seshi-demo/run.env` as it makes it, with the id `sbx` gave the
+sandbox, and the `seshi` binding domain `localhost:17200` if no binding in
+`~/.config/sbx/credentials.yaml` listed it before (the environment file adds it: without one,
+`sbx` 0.55 strips the sandbox's own token from requests to the server).
+
+`reset`, and scene 0, remove only what `run.env` lists, each after checking it is still the one
+the run made:
+
+- the sandbox, only while `sbx ls` still gives it the id recorded at creation (which `sbx ls`
+  shows for a stopped sandbox too, without starting it);
+- the binding domain, as that one line of `credentials.yaml`: other domains in the `seshi`
+  binding, added before the demo or after it, stay (`sbx env rm --prune-bindings` would remove
+  the whole binding, so the demo never uses it);
+- the server, with `docker compose down -v`, only when every container of its project was
+  started from the run's folder (Compose labels each one with it).
+
+Something that fails a check is left alone, named on screen, and kept in `run.env`, so `reset`
+can run again once you have looked. Without a `run.env`, `reset` removes nothing and says so. So
+the demo never touches your real seshi server, a Compose project or sandbox it did not make
+(even one named `seshi-demo`), `deploy/docker/.env`, your `seshi-claude` sandbox, your `sbx`
+sign-in, Claude's sign-in, or your own seshi login, and it stores no `seshi` secret in `sbx`.
+`DEMO_PORT`, `DEMO_PROJECT` and `DEMO_STATE` move the demo to another port, project prefix and
+state folder.
+
+To rehearse without pressing Enter: `DEMO_AUTO=1 demo.sh`. `DEMO_STOP_AFTER=2` stops it once
+the sandbox is signed in (scene 2), for a quick check before a talk.
 
 A second terminal can show the server live during the run: `demo.sh watch`.
 
@@ -82,7 +97,7 @@ set openai --oauth`. `demo.sh` drives the Claude sandbox only.
 ## If something goes wrong
 
 - Scene 2 never signs in: `sbx exec <sandbox> -- seshi-sandbox status` and `sbx exec
-  <sandbox> -- seshi capture status` (check `cat ~/.seshi-demo/box-name` for `<sandbox>`) show
+  <sandbox> -- seshi capture status` (`grep sandbox= ~/.seshi-demo/run.env` names `<sandbox>`) show
   hook status, whether capture is on, the server, and the sign-in state.
 - Scene 3 prints "Claude failed" or fails: sign Claude in again (`sbx exec -it <sandbox> claude`,
   then `/login`), then run `demo.sh` again.

@@ -1,59 +1,127 @@
 #!/bin/sh
 # The Docker Sandboxes demo (DEMO.md) in one terminal, the same way every time, from any directory.
 #
-#   demo.sh           the whole demo: starts from scratch, then runs each scene and waits for Enter
-#   demo.sh reset     remove the demo's sandbox, server and sessions
+#   demo.sh           the whole demo: clears the last run, then runs each scene and waits for Enter
+#   demo.sh reset     remove what the last run made, as its run record lists it
 #   demo.sh watch     a live list of the sessions on the server, for a second terminal (optional)
 #
-# DEMO_AUTO=1 runs it without waiting for Enter, to rehearse. The demo runs its own Compose
-# project ($DEMO_PROJECT, default seshi-demo) on its own port ($DEMO_PORT, default 17200) with
-# its own config in $DEMO_STATE (default ~/.seshi-demo) and a unique per-run sandbox name
-# (`seshi-claude-demo-<run_id>`), so it never touches your real seshi server, its volumes,
-# deploy/docker/.env, your `seshi-claude` sandbox, or your seshi login. It stores no secret in
-# `sbx`: the sandbox signs in with a short-lived device token for a demo-only owner. The `seshi`
-# binding the environment file adds for the demo's port (without it, sbx 0.55 strips the token
-# from requests to the server) is removed with the sandbox when this demo created it, and
-# pointed out when it was added to a `seshi` binding you already had. Before
-# deleting a sandbox, demo.sh checks a per-run nonce it put inside it; a sandbox it cannot prove
-# it created needs confirmation (or DEMO_FORCE=1).
+# DEMO_AUTO=1 runs it without waiting for Enter, to rehearse. DEMO_PORT (default 17200) is the
+# port its server listens on, DEMO_PROJECT (default seshi-demo) the prefix of its Compose
+# project, and DEMO_STATE (default ~/.seshi-demo) the folder it keeps its run record in.
+#
+# What the demo owns, it names after the run (a random run id) and writes down in
+# $DEMO_STATE/run.env as it makes it: the Compose project `<DEMO_PROJECT>-<run id>`, the sandbox
+# `seshi-claude-demo-<run id>` and the id sbx gave it, the `seshi` binding domain
+# `localhost:<DEMO_PORT>` (only when no binding listed it before), and a folder of its own,
+# `$DEMO_STATE/run-<run id>`, for its server's config, its seshi login and its logs. `reset`
+# removes exactly those, each only after checking it is still the one the run made (the same
+# sandbox id, a Compose project whose containers were started from the run's folder, the one
+# binding line), and does nothing at all without a run record. It stores no secret in `sbx`:
+# the sandbox signs in with a short-lived device token for a demo-only owner.
 set -eu
 
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
 DOCKER_DIR=$(cd "$KIT_DIR/../docker" && pwd)
 ENV_FILE="$KIT_DIR/examples/claude.sbxenv.yaml"
 BOX_PREFIX=seshi-claude-demo
-BOX=""
 OWNER=demo+sbx@example.com
 DEMO_PROJECT=${DEMO_PROJECT:-seshi-demo}
 DEMO_PORT=${DEMO_PORT:-17200}
-SERVER="http://127.0.0.1:$DEMO_PORT"
-SANDBOX_SERVER="http://host.docker.internal:$DEMO_PORT"
-SANDBOX_HOST="localhost:$DEMO_PORT"
-NEXT_PORT=$((DEMO_PORT + 1))
 STATE=${DEMO_STATE:-$HOME/.seshi-demo}
-DEMO_DOCKER_DIR="$STATE/docker"
-DEMO_ENV_FILE="$STATE/claude.sbxenv.yaml"
+case "$STATE" in
+  /*) ;;
+  *) STATE="$(pwd)/$STATE" ;;
+esac
+RUN_FILE="$STATE/run.env"
 SBX_CREDENTIALS="$HOME/.config/sbx/credentials.yaml"
+# The state folder without symlinks (macOS's /tmp is one): Compose records the folder a project
+# ran from that way, and reset compares the two.
+physical_state() {
+  [ -d "$STATE" ] || return 0
+  STATE=$(cd "$STATE" && pwd -P)
+  RUN_FILE="$STATE/run.env"
+}
+physical_state
 
-for tool in docker sbx seshi jq openssl; do
+case "$DEMO_PORT" in
+  '' | *[!0-9]*) echo "demo.sh: DEMO_PORT must be a port number" >&2 && exit 2 ;;
+esac
+case "$DEMO_PROJECT" in
+  '' | *[!a-z0-9_-]*) echo "demo.sh: DEMO_PROJECT may hold only a-z, 0-9, _ and -" >&2 && exit 2 ;;
+esac
+
+for tool in docker sbx seshi jq openssl curl; do
   command -v "$tool" >/dev/null 2>&1 || {
     echo "demo.sh: $tool is not on PATH" >&2
     exit 1
   }
 done
 
-# The host's seshi, with the demo's own config and no keychain (an SSH session cannot open it).
-s() {
-  XDG_CONFIG_HOME="$STATE/config" XDG_STATE_HOME="$STATE/state" SESHI_KEYCHAIN=false seshi "$@"
+# This run's names. run() makes them; load_run() reads them back from run.env.
+RUN_ID=""
+RUN_DIR=""
+PROJECT=""
+PORT=$DEMO_PORT
+BOX=""
+BOX_ID=""
+BINDING=""
+
+set_names() {
+  RUN_DIR="$STATE/run-$RUN_ID"
+  SERVER="http://127.0.0.1:$PORT"
+  SANDBOX_SERVER="http://host.docker.internal:$PORT"
+  SANDBOX_HOST="localhost:$PORT"
+  NEXT_PORT=$((PORT + 1))
+  DEMO_DOCKER_DIR="$RUN_DIR/docker"
+  DEMO_ENV_FILE="$RUN_DIR/claude.sbxenv.yaml"
 }
+set_names
+
+# run.env: one `key=value` per line, read without sourcing it.
+run_get() { awk -v p="$1=" 'index($0, p) == 1 { print substr($0, length(p) + 1); exit }' "$RUN_FILE"; }
+run_set() {
+  {
+    grep -v "^$1=" "$RUN_FILE" 2>/dev/null || true
+    printf '%s=%s\n' "$1" "$2"
+  } >"$RUN_FILE.tmp" && mv "$RUN_FILE.tmp" "$RUN_FILE"
+}
+run_unset() {
+  { grep -v "^$1=" "$RUN_FILE" || true; } >"$RUN_FILE.tmp" && mv "$RUN_FILE.tmp" "$RUN_FILE"
+}
+
+# Read the last run's record. Every value must have the shape run() gives it, so a record
+# that was edited, or written by something else, makes reset stop rather than act on it.
+load_run() {
+  [ -r "$RUN_FILE" ] || return 1
+  RUN_ID=$(run_get run_id)
+  PROJECT=$(run_get project)
+  PORT=$(run_get port)
+  BOX=$(run_get sandbox)
+  BOX_ID=$(run_get sandbox_id)
+  BINDING=$(run_get binding)
+  printf '%s' "$RUN_ID" | grep -Eqx '[0-9a-f]{8}' || bad_record "run_id=$RUN_ID"
+  printf '%s' "$PORT" | grep -Eqx '[0-9]{1,5}' || bad_record "port=$PORT"
+  case "$PROJECT" in
+    *[!a-z0-9_-]* | "") bad_record "project=$PROJECT" ;;
+    *"-$RUN_ID") ;;
+    *) bad_record "project=$PROJECT" ;;
+  esac
+  [ -z "$BOX" ] || [ "$BOX" = "$BOX_PREFIX-$RUN_ID" ] || bad_record "sandbox=$BOX"
+  [ -z "$BINDING" ] || [ "$BINDING" = "localhost:$PORT" ] || bad_record "binding=$BINDING"
+  set_names
+}
+bad_record() {
+  fail "$RUN_FILE has $1, which demo.sh did not write; it removes nothing. Look at what is there, and remove it and the file yourself"
+}
+
+# The host's seshi, with the run's own config and no keychain (an SSH session cannot open it).
+s() {
+  XDG_CONFIG_HOME="$RUN_DIR/config" XDG_STATE_HOME="$RUN_DIR/state" SESHI_KEYCHAIN=false seshi "$@"
+}
+# This run's server, and nothing else: its own project name and its own copy of the compose file.
 compose() {
-  if [ -f "$DEMO_DOCKER_DIR/compose.yaml" ]; then
-    KIT_HOST_PORT="$DEMO_PORT" docker compose -p "$DEMO_PROJECT" \
-      -f "$DEMO_DOCKER_DIR/compose.yaml" --project-directory "$DEMO_DOCKER_DIR" "$@"
-  else
-    KIT_HOST_PORT="$DEMO_PORT" docker compose -p "$DEMO_PROJECT" \
-      -f "$DOCKER_DIR/compose.yaml" --project-directory "$DOCKER_DIR" "$@"
-  fi
+  KIT_HOST_PORT="$PORT" docker compose -p "$PROJECT" \
+    -f "$DEMO_DOCKER_DIR/compose.yaml" --project-directory "$DEMO_DOCKER_DIR" "$@"
 }
 # Anything the sandbox prints is the agent's to control: keep tab, newline and printable ASCII
 # only, so nothing in it can drive the presenter's terminal.
@@ -62,6 +130,7 @@ in_box() { sbx exec "$BOX" -- "$@" 2>/dev/null; }
 scene() { printf '\n\033[1;36m━━ %s\033[0m\n' "$*"; }
 caption() { printf '\033[2m%s\033[0m\n\n' "$*"; }
 ok() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+note() { printf '  ! %s\n' "$*" >&2; }
 fail() {
   printf '  \033[31m✗\033[0m %s\n' "$*" >&2
   exit 1
@@ -71,20 +140,7 @@ pause() {
   printf '\n\033[2m[Enter] %s\033[0m' "$1"
   read -r _ </dev/tty || true
 }
-confirm_destroy() {
-  what=$1
-  [ "${DEMO_FORCE:-}" = 1 ] && return 0
-  if [ "${DEMO_AUTO:-}" = 1 ] || [ ! -r /dev/tty ]; then
-    fail "$what already exists and could not be verified as created by demo.sh; remove it yourself or re-run with DEMO_FORCE=1"
-  fi
-  printf '  %s already exists and could not be verified as created by demo.sh. Overwrite/remove it? [y/N] ' "$what" >&2
-  read -r ans </dev/tty || ans=""
-  case "$ans" in
-    y | Y | yes | YES) return 0 ;;
-    *) fail "aborted to keep existing $what" ;;
-  esac
-}
-fake_token() { cat "$STATE/fake-token" 2>/dev/null || true; }
+fake_token() { cat "$RUN_DIR/fake-token" 2>/dev/null || true; }
 # What reaches the screen never shows the fake token: not whole, and not the 8 characters
 # deploy.sh prints. [redacted:...] markers are shown in yellow. Line by line, so a stream stays live.
 show() {
@@ -100,24 +156,10 @@ latest() {
   s sessions ls --owner "$OWNER" --json 2>/dev/null |
     jq -r '.sessions[0].session_id // empty | select(test("\\A[A-Za-z0-9._-]+\\z"))'
 }
-box_exists() {
-  target=${1:-}
-  [ -n "$target" ] || return 1
-  sbx ls 2>/dev/null | awk 'NR > 1 {print $1}' | grep -qx "$target"
-}
-# Prove that `target` is the exact sandbox this demo created by matching the per-run nonce stored
-# inside it against `$STATE/box-nonce`. A replacement sandbox under the same name lacks this nonce.
-box_owned_by_demo() {
-  target=$1
-  case "$target" in
-    "${BOX_PREFIX}-"*) ;;
-    *) return 1 ;;
-  esac
-  [ -r "$STATE/box-nonce" ] || return 1
-  expected=$(cat "$STATE/box-nonce" 2>/dev/null || true)
-  [ -n "$expected" ] || return 1
-  actual=$(sbx exec "$target" -- cat /home/agent/.seshi-demo-id 2>/dev/null || true)
-  [ "$actual" = "$expected" ]
+# The id sbx gave the sandbox named $1, from `sbx ls --json`, which lists stopped sandboxes too
+# and starts none; nothing when there is no such sandbox.
+box_id_of() {
+  sbx ls --json 2>/dev/null | jq -r --arg n "$1" '.[] | select(.name == $n) | .id // empty'
 }
 # Waits up to $2 seconds for the command after it to succeed, printing a dot every 2 seconds.
 wait_for() {
@@ -134,54 +176,151 @@ wait_for() {
   echo
 }
 
-# Whether sbx's credentials.yaml binds anything to the demo's server, and whether it has a
-# `seshi` binding at all.
-binding_listed() { grep -qsF "$SANDBOX_HOST" "$SBX_CREDENTIALS"; }
-seshi_bound() { grep -qsE '^[[:space:]]+seshi:' "$SBX_CREDENTIALS"; }
-# Removes the demo's sandbox through its environment file. `--prune-bindings` removes the whole
-# `seshi` binding, not just the demo's domain, so it is passed only when this demo created that
-# binding (binding-created).
-remove_box() {
-  target=$1
-  if [ -r "$DEMO_ENV_FILE" ]; then
-    set -- --force --skip-host-commands --name "$target" \
-      --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST"
-    [ ! -e "$STATE/binding-created" ] || set -- "$@" --prune-bindings
-    sbx env rm "$@" "$DEMO_ENV_FILE" >/dev/null 2>&1 || sbx rm --force "$target" >/dev/null 2>&1
-  else
-    sbx rm --force "$target" >/dev/null 2>&1
-  fi
+# Whether sbx's credentials.yaml lists $1 as a binding domain (block style, as sbx writes it).
+binding_listed() {
+  grep -Eqs "^[[:space:]]*-[[:space:]]*[\"']?$1[\"']?[[:space:]]*\$" "$SBX_CREDENTIALS"
 }
-# After remove_box: say what happened to the binding this demo added.
-report_binding() {
-  if [ -e "$STATE/binding-created" ]; then
-    if binding_listed; then
-      printf '  ! the seshi binding for %s is still in %s; remove it by hand\n' "$SANDBOX_HOST" "$SBX_CREDENTIALS" >&2
-    else
-      ok "removed the seshi binding for $SANDBOX_HOST this demo added"
+# credentials.yaml without the list item $1 under bindings.seshi.apiKey.domains, and without the
+# seshi binding when that item was all it held. Every other line is printed as it was.
+# `sbx env rm --prune-bindings` would remove the whole seshi binding, whoever added its domains.
+without_binding() {
+  awk -v want="$1" '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    function item(s) {
+      if (s !~ /^[[:space:]]*-[[:space:]]/) return ""
+      sub(/^[[:space:]]*-[[:space:]]*/, "", s); sub(/[[:space:]]+$/, "", s)
+      gsub(/^["\047]|["\047]$/, "", s)
+      return s
+    }
+    { line[NR] = $0 }
+    END {
+      b = 0; for (i = 1; i <= NR; i++) if (line[i] ~ /^bindings:[[:space:]]*$/) { b = i; break }
+      s = 0; e = 0
+      if (b) for (i = b + 1; i <= NR; i++) {
+        if (line[i] ~ /^[^[:space:]]/) break
+        if (line[i] ~ /^[[:space:]]+seshi:[[:space:]]*$/) { s = i; break }
+      }
+      if (s) { e = s; for (i = s + 1; i <= NR && (line[i] ~ /^[[:space:]]*$/ || ind(line[i]) > ind(line[s])); i++) e = i }
+      hit = 0; dom = 0; others = 0
+      for (i = s + 1; s && i <= e; i++) {
+        if (line[i] ~ /^[[:space:]]*$/) continue
+        if (line[i] ~ /^[[:space:]]+domains:[[:space:]]*$/) { dom = ind(line[i]); continue }
+        if (dom && !hit && ind(line[i]) >= dom && item(line[i]) == want) { hit = i; continue }
+        if (line[i] ~ /^[[:space:]]+apiKey:[[:space:]]*$/) continue
+        others++
+      }
+      n = 0
+      for (i = 1; i <= NR; i++) {
+        if (hit && others == 0 && i >= s && i <= e) continue
+        if (i == hit) continue
+        kept[++n] = i
+      }
+      # A bindings: map left with nothing in it is written the way sbx writes one.
+      empty = 1
+      for (k = 1; k <= n; k++) {
+        i = kept[k]
+        if (i <= b) continue
+        if (line[i] ~ /^[^[:space:]]/) break
+        if (line[i] !~ /^[[:space:]]*$/) { empty = 0; break }
+      }
+      for (k = 1; k <= n; k++) {
+        i = kept[k]
+        if (i == b && hit && empty) print "bindings: {}"; else print line[i]
+      }
+    }
+  ' "$SBX_CREDENTIALS"
+}
+# Remove the run's binding domain, and only it.
+remove_binding() {
+  [ -n "$BINDING" ] || return 0
+  if ! binding_listed "$BINDING"; then
+    ok "the seshi binding for $BINDING is already gone"
+  else
+    if without_binding "$BINDING" >"$SBX_CREDENTIALS.demo.$$" &&
+      chmod 600 "$SBX_CREDENTIALS.demo.$$"; then
+      mv "$SBX_CREDENTIALS.demo.$$" "$SBX_CREDENTIALS"
     fi
-  elif [ -e "$STATE/binding-added" ] && binding_listed; then
-    printf '  ! %s was added to your seshi binding in %s; remove that one line by hand (the rest is yours)\n' \
-      "$SANDBOX_HOST" "$SBX_CREDENTIALS" >&2
+    if binding_listed "$BINDING"; then
+      rm -f "$SBX_CREDENTIALS.demo.$$"
+      note "could not take $BINDING out of the seshi binding in $SBX_CREDENTIALS; remove that one line by hand"
+      return 1
+    fi
+    ok "removed the seshi binding for $BINDING this run added (the rest of $SBX_CREDENTIALS is as it was)"
   fi
-  rm -f "$STATE/binding-created" "$STATE/binding-added"
+  run_unset binding
+  BINDING=""
+}
+# Remove the run's sandbox, and only if sbx still has it under the id it gave it at creation.
+remove_box() {
+  [ -n "$BOX" ] || return 0
+  current=$(box_id_of "$BOX")
+  if [ -z "$current" ]; then
+    ok "sandbox $BOX is already gone"
+  elif [ -z "$BOX_ID" ] || [ "$current" != "$BOX_ID" ]; then
+    note "sandbox $BOX (id $current) is not the one this run made (id ${BOX_ID:-never recorded}); left it alone"
+    return 1
+  else
+    sbx rm --force "$BOX" >/dev/null 2>&1 || {
+      note "sbx rm $BOX failed"
+      return 1
+    }
+    ok "removed sandbox $BOX"
+  fi
+  run_unset sandbox_id
+  run_unset sandbox
+  BOX=""
+  BOX_ID=""
+}
+# Remove the run's server, only if every container of its project was started from the run's
+# folder: Compose labels each container with the folder it ran from.
+remove_server() {
+  [ -n "$PROJECT" ] || return 0
+  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
+  volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
+  networks=$(docker network ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
+  if [ -z "$containers$volumes$networks" ]; then
+    ok "the demo server ($PROJECT) is already gone"
+  else
+    for c in $containers; do
+      dir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$c" 2>/dev/null || true)
+      if [ "$dir" != "$DEMO_DOCKER_DIR" ]; then
+        note "Compose project $PROJECT has a container started from ${dir:-somewhere else}, not $DEMO_DOCKER_DIR; left the project alone"
+        return 1
+      fi
+    done
+    if [ -f "$DEMO_DOCKER_DIR/compose.yaml" ]; then
+      compose down -v --remove-orphans >/dev/null 2>&1
+    else
+      docker compose -p "$PROJECT" down -v --remove-orphans >/dev/null 2>&1
+    fi || {
+      note "docker compose -p $PROJECT down failed"
+      return 1
+    }
+    ok "removed the demo seshi server ($PROJECT) and its sessions"
+  fi
+  run_unset project
+  PROJECT=""
 }
 
+# Remove what the last run's record lists, and nothing else. The record and the run's folder go
+# last, once everything in it is gone, so a reset that stops part way can be run again.
 reset() {
-  if [ -r "$STATE/box-name" ]; then
-    old_box=$(cat "$STATE/box-name" 2>/dev/null || true)
-    if [ -n "$old_box" ] && box_exists "$old_box"; then
-      if ! box_owned_by_demo "$old_box"; then
-        confirm_destroy "sandbox '$old_box'"
-      fi
-      remove_box "$old_box" && ok "removed sandbox $old_box"
-    fi
+  if [ ! -e "$RUN_FILE" ]; then
+    ok "no demo run recorded in $RUN_FILE; nothing to remove (demo.sh removes only what a run records there)"
+    return 0
   fi
-  report_binding
-  running=$(compose ps -aq 2>/dev/null || true)
-  compose down -v --remove-orphans >/dev/null 2>&1 || true
-  [ -z "$running" ] || ok "removed the demo seshi server ($DEMO_PROJECT) and its sessions"
-  rm -rf "$STATE"
+  load_run || fail "cannot read $RUN_FILE"
+  left=0
+  remove_box || left=1
+  remove_binding || left=1
+  remove_server || left=1
+  if [ "$left" = 1 ]; then
+    fail "kept $RUN_FILE for what is left; run demo.sh reset again once it is sorted out"
+  fi
+  rm -rf "$RUN_DIR"
+  rm -f "$RUN_FILE"
+  rmdir "$STATE" 2>/dev/null || true
+  ok "the demo run $RUN_ID is cleared"
 }
 
 # One line per session on the server: when, which, how big, the model, what was redacted, and
@@ -211,6 +350,7 @@ render() {
 }
 
 watch_sessions() {
+  load_run || fail "no demo run recorded in $RUN_FILE: run $0 first"
   while :; do
     frame=$(render 2>&1)
     clear
@@ -255,14 +395,36 @@ elif .role == "tool" then
   (.content | lines(4)), ""
 else empty end'
 
+# Make this run's names and record them before anything bears them, so a run that stops part
+# way can still be reset.
+new_run() {
+  RUN_ID=$(openssl rand -hex 4)
+  PROJECT="$DEMO_PROJECT-$RUN_ID"
+  PORT=$DEMO_PORT
+  BOX="$BOX_PREFIX-$RUN_ID"
+  set_names
+  if [ -n "$(box_id_of "$BOX")" ]; then
+    fail "a sandbox named $BOX already exists; run $0 again for another run id"
+  fi
+  # curl exits 7 when nothing listens on the port.
+  listening=0
+  curl -s -o /dev/null -m 2 "$SERVER/" || listening=$?
+  [ "$listening" = 7 ] || fail "something already listens on $SERVER; pick another port with DEMO_PORT"
+  (umask 077 && mkdir -p "$STATE")
+  physical_state
+  set_names
+  (umask 077 && mkdir -p "$DEMO_DOCKER_DIR")
+  (
+    umask 077
+    printf 'run_id=%s\nport=%s\nproject=%s\n' "$RUN_ID" "$PORT" "$PROJECT" >"$RUN_FILE"
+  )
+}
+
 run() {
   scene "0. Starting from scratch"
-  caption "Last demo run's sandbox, server ($DEMO_PROJECT on port $DEMO_PORT) and sessions go; a fresh server takes their place."
+  caption "The last demo run's sandbox, server and sessions go (only what its run record lists); a fresh server on port $DEMO_PORT takes their place."
   reset
-  mkdir -p "$DEMO_DOCKER_DIR" && chmod 700 "$STATE"
-  RUN_ID=$(openssl rand -hex 4)
-  BOX="${BOX_PREFIX}-${RUN_ID}"
-  BOX_NONCE=$(openssl rand -hex 16)
+  new_run
   # The example, with this run's sandbox name and the kit's full path.
   awk -v box="$BOX" -v kit="$KIT_DIR/seshi-sandbox-kit" '
     /^name:[[:space:]]/ { print "name: " box; next }
@@ -273,10 +435,10 @@ run() {
   ' "$ENV_FILE" >"$DEMO_ENV_FILE"
   cp "$DOCKER_DIR/compose.yaml" "$DEMO_DOCKER_DIR/compose.yaml"
   cp "$DOCKER_DIR/.env.example" "$DEMO_DOCKER_DIR/.env" && chmod 600 "$DEMO_DOCKER_DIR/.env"
-  compose up -d --wait >"$STATE/compose.log" 2>&1 || { cat "$STATE/compose.log"; fail "the seshi server did not start"; }
+  compose up -d --wait >"$RUN_DIR/compose.log" 2>&1 || { cat "$RUN_DIR/compose.log"; fail "the seshi server did not start"; }
   compose exec -T seshi seshi admin init --json | jq -r .admin.token |
     s login --server "$SERVER" --token - >/dev/null
-  ok "demo seshi server ($DEMO_PROJECT) running on $SERVER"
+  ok "demo seshi server ($PROJECT) running on $SERVER"
   pause "show the environment file"
 
   scene "1. The definition"
@@ -293,25 +455,24 @@ run() {
 
   scene "2. Create the sandbox"
   caption "Creating it installs seshi's capture hooks in Claude Code. Then seshi in the sandbox signs in with a device token, once: every later boot keeps it."
-  # The environment's binding lets the sandbox's own sign-in reach the server. Remember whether
-  # it was there before, so the demo removes only a binding it created.
-  if binding_listed; then
-    :
-  elif seshi_bound; then
-    : >"$STATE/binding-added"
-  else
-    : >"$STATE/binding-created"
+  # The environment's binding lets the sandbox's own sign-in reach the server. The run owns
+  # that domain only when no binding listed it before.
+  if ! binding_listed "$SANDBOX_HOST"; then
+    BINDING=$SANDBOX_HOST
+    run_set binding "$BINDING"
   fi
+  run_set sandbox "$BOX"
   # Scene 1 showed the plan, so apply it without asking again (sbx asks for --force without a
   # TTY, and with one its prompt would land in create.log).
+  created=0
   sbx env run --detach --force "$DEMO_ENV_FILE" \
-    --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" >"$STATE/create.log" 2>&1 ||
-    { clean <"$STATE/create.log"; fail "sbx could not create the sandbox"; }
-  printf '%s\n' "$BOX" >"$STATE/box-name"
-  printf '%s\n' "$BOX_NONCE" >"$STATE/box-nonce"
-  # shellcheck disable=SC2016 # expanded inside the sandbox
-  in_box sh -c 'umask 077 && printf "%s\n" "$1" >"$HOME/.seshi-demo-id"' sh "$BOX_NONCE" ||
-    fail "could not record demo ownership marker inside sandbox $BOX"
+    --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" >"$RUN_DIR/create.log" 2>&1 ||
+    created=$?
+  # The name was free before, so whatever has it now is this run's.
+  BOX_ID=$(box_id_of "$BOX")
+  [ -z "$BOX_ID" ] || run_set sandbox_id "$BOX_ID"
+  [ "$created" = 0 ] || { clean <"$RUN_DIR/create.log"; fail "sbx could not create the sandbox"; }
+  [ -n "$BOX_ID" ] || fail "sbx created no sandbox named $BOX"
   ok "created sandbox $BOX from docker.io/sbx/claude and the seshi kit"
   ok "seshi's capture hooks added to Claude Code"
   # The token goes from the host's seshi into the sandbox's, never onto the screen.
@@ -322,11 +483,15 @@ run() {
     fail "seshi did not sign in: sbx exec $BOX -- seshi-sandbox status"
   in_box seshi-sandbox status | clean | sed 's/^/  /'
   in_box seshi capture status | clean | sed -n '1,4p' | sed 's/^/  /'
+  if [ "${DEMO_STOP_AFTER:-}" = 2 ]; then
+    printf '\n\033[1mStopped after scene 2.\033[0m Clear it: %s reset\n' "$0"
+    return 0
+  fi
   pause "give Claude a secret"
 
   scene "3. Claude handles a secret"
   fake="ghp_$(openssl rand -hex 18)"
-  printf '%s' "$fake" >"$STATE/fake-token"
+  printf '%s' "$fake" >"$RUN_DIR/fake-token"
   prompt="Create a file named .env in the current folder containing exactly one line:
 GITHUB_TOKEN=$fake
 Then write deploy.sh that loads .env, stops if the token is empty, and prints \"deploying as\"
@@ -338,16 +503,16 @@ handles the token."
   echo
   # POSIX sh has no pipefail: record the `sbx exec` exit status explicitly so a failure stops
   # here instead of turning into a 60 s wait in Scene 4.
-  rm -f "$STATE/claude.rc" "$STATE/claude.err"
+  rm -f "$RUN_DIR/claude.rc" "$RUN_DIR/claude.err"
   {
     rc=0
     sbx exec "$BOX" -- claude -p "$prompt" --dangerously-skip-permissions \
-      --output-format stream-json --verbose 2>"$STATE/claude.err" || rc=$?
-    printf '%s\n' "$rc" >"$STATE/claude.rc"
+      --output-format stream-json --verbose 2>"$RUN_DIR/claude.err" || rc=$?
+    printf '%s\n' "$rc" >"$RUN_DIR/claude.rc"
   } | jq --unbuffered -r "$RENDER_CLAUDE" | show
-  claude_rc=$(cat "$STATE/claude.rc" 2>/dev/null || echo 1)
+  claude_rc=$(cat "$RUN_DIR/claude.rc" 2>/dev/null || echo 1)
   if [ "$claude_rc" != 0 ]; then
-    [ ! -s "$STATE/claude.err" ] || clean <"$STATE/claude.err" | show >&2
+    [ ! -s "$RUN_DIR/claude.err" ] || clean <"$RUN_DIR/claude.err" | show >&2
     fail "claude exited $claude_rc inside sandbox $BOX"
   fi
   echo
@@ -402,16 +567,14 @@ handles the token."
 
   scene "9. Remove the sandbox, keep the sessions"
   caption "Removing a sandbox deletes its disk, so seshi first sends anything still queued, and fails if it can't."
-  if sbx exec "$BOX" -- seshi-sandbox flush >"$STATE/flush.out" 2>&1; then
-    clean <"$STATE/flush.out" | sed 's/^/  /'
+  if sbx exec "$BOX" -- seshi-sandbox flush >"$RUN_DIR/flush.out" 2>&1; then
+    clean <"$RUN_DIR/flush.out" | sed 's/^/  /'
   else
-    clean <"$STATE/flush.out" | sed 's/^/  /'
+    clean <"$RUN_DIR/flush.out" | sed 's/^/  /'
     fail "flush failed; kept sandbox $BOX so no sessions are lost"
   fi
-  remove_box "$BOX"
-  rm -f "$STATE/box-name" "$STATE/box-nonce"
-  ok "removed sandbox $BOX"
-  report_binding
+  remove_box || fail "kept the run record; demo.sh reset tries again"
+  remove_binding || true
   echo
   caption "On the server:"
   s sessions ls --owner "$OWNER" | clean | sed 's/^/  /'
@@ -425,7 +588,7 @@ case "${1:-run}" in
   reset) reset ;;
   watch) watch_sessions ;;
   *)
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
