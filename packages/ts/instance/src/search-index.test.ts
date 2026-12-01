@@ -429,7 +429,14 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
   });
 
   it("opens LanceDB read-only on API instances; the worker alone runs the indexer", async () => {
-    const opened: { readOnly?: boolean; readConsistency?: number; maxScoredRows?: number }[] = [];
+    const opened: {
+      readOnly?: boolean;
+      readConsistency?: number;
+      optimizeCommits?: number;
+      optimizeRows?: number;
+      maxScoredRows?: number;
+      log?: unknown;
+    }[] = [];
     provideLance((options) => {
       opened.push(options);
       return () => Promise.reject(new Error("not opened in this test"));
@@ -450,7 +457,13 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
     expect(await jobsOf(["worker"])).toEqual({ shared: true, job: "worker" });
     expect(await jobsOf(["api", "worker"])).toEqual({ shared: true, job: "worker" });
     expect(opened.map((o) => o.readOnly)).toEqual([true, false, false]);
-    expect(opened[0]).toMatchObject({ readConsistency: 2, maxScoredRows: 500 });
+    expect(opened[0]).toMatchObject({
+      readConsistency: 2,
+      optimizeCommits: 64,
+      optimizeRows: 10_000,
+      maxScoredRows: 500,
+    });
+    expect(opened[1]?.log).toBeDefined();
 
     // SQLite: every API instance indexes its own file; a worker without the api role, none.
     const sqlite = config(`${toml("sqlite")}`, { SESHI_SEARCH__PATH: ":memory:" });

@@ -72,14 +72,21 @@ export const lanceSection = z
       .refine((ms) => ms > 0, "must be above 0")
       .prefault("1h")
       .describe(
-        "How often the worker compacts the tables and adds new rows to their indexes, and only after a commit.",
+        "How often the worker compacts every table and adds new rows to their indexes, and only after a commit. It also removes old versions, keeping each one that was current in the last 15 minutes for API instances still reading it.",
       ),
     optimize_commits: z
       .int()
       .min(1)
       .default(64)
       .describe(
-        "Compact sooner, without waiting for optimize, once a table's version has advanced this many times since the last compaction. It counts LanceDB table versions, not pages: committing a page adds several to events.",
+        "Compact the tables that changed sooner, without waiting for optimize, once a table's version has advanced this many times since its last compaction. It counts LanceDB table versions, not pages: committing a page of new or replaced sessions adds 2 to events (1 for continuations). It does not move the next optimize.",
+      ),
+    optimize_rows: z
+      .int()
+      .min(1)
+      .default(10_000)
+      .describe(
+        "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. It removes no old versions and does not move the next optimize.",
       ),
     scrub: duration()
       .refine((ms) => ms > 0, "must be above 0")

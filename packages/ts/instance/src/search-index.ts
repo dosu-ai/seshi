@@ -23,6 +23,7 @@ import {
   resolveAzureAccess,
   type Store,
 } from "@seshi/store";
+import type { Logger } from "./log";
 
 /** Where the LanceDB index is and how it is reached: a URI LanceDB takes, with no credentials
  * in it, and its `storageOptions` (F10.9). */
@@ -213,6 +214,8 @@ export interface SearchOpenOptions {
   env: Env;
   /** An API instance, or a CLI that only reads: never writes the index (F10.8). */
   readOnly: boolean;
+  /** Structured upkeep logs from the LanceDB backend. */
+  log?: Logger;
 }
 
 /** Thrown when `[search] backend = "lance"` meets a binary built without LanceDB. */
@@ -244,10 +247,12 @@ export function searchOpener(
     readConsistency: lance.read_consistency / 1000,
     optimizeEvery: lance.optimize,
     optimizeCommits: lance.optimize_commits,
+    optimizeRows: lance.optimize_rows,
     scrubEvery: lance.scrub,
     maxScoredRows: lance.max_scored_rows,
     maxRecentRows: lance.max_recent_rows,
     readOnly: options.readOnly,
+    ...(options.log ? { log: options.log } : {}),
   });
 }
 
