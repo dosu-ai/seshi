@@ -196,10 +196,9 @@ KIT_IMAGE_TAG=X.Y.Z-sql      # the version compose.yaml pins, with -sql
 SESHI_SEARCH__BACKEND=lance
 ```
 
-The server starts its `sql` workers with the first query after a start, and each loads DuckDB
-and its `lance` extension, which takes a few seconds. On a busy host that can pass 20 seconds,
-and the query is answered `500` (`internal`) while the server logs `no sql worker could start`.
-Retry it: the workers keep running, and later queries do not wait for them.
+The server starts its `sql` workers in the background as it starts, one at a time, and each
+loads DuckDB and its `lance` extension, which takes a few seconds (longer on a busy host). A
+query sent before then waits for the first worker.
 
 ## Upgrading
 
