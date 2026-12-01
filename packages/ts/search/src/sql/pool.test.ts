@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -141,15 +141,15 @@ describe("the sql workers (SqlPool)", () => {
   });
 
   it("keep a queue deeper than the workers waiting while they are busy", async () => {
-    // Each answer takes 300 ms, so the fourth waits about 900 ms: past startMs, which only
-    // counts while no worker is up.
+    // Each answer takes 600 ms, so the fourth waits about 1.8 s: past startMs, which bounds
+    // only a worker's start.
     const workers = pool({
       command: fake(
         "slow-answers",
         `const id = request.id;
-         setTimeout(() => answer({ id, ok: true, columns: [], rows: [[request.sql]], truncated: false, elapsed_ms: 300 }), 300);`,
+         setTimeout(() => answer({ id, ok: true, columns: [], rows: [[request.sql]], truncated: false, elapsed_ms: 600 }), 600);`,
       ),
-      startMs: 200,
+      startMs: 1_000,
     });
     const answers = await Promise.all(
       ["a", "b", "c", "d"].map((who) => workers.run(who, request(who, 1_000))),
@@ -172,6 +172,105 @@ describe("the sql workers (SqlPool)", () => {
       error: { kind: "internal", message: expect.stringContaining("could start") },
     });
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  /** A worker that takes `ms` of a shared resource to warm before it says ready: each warming
+   * worker gets an equal share, so two at once take twice as long each (DuckDB's cold start:
+   * two workers reading the same 350 MB of library and extension). Each appends `spawn` and
+   * `ready` to `log`. */
+  function contended(name: string, ms: number, log: string): string[] {
+    const warming = join(dir, `${name}-warming`);
+    const file = join(dir, `${name}.ts`);
+    writeFileSync(
+      file,
+      `import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+const warming = ${JSON.stringify(warming)};
+mkdirSync(warming, { recursive: true });
+appendFileSync(${JSON.stringify(log)}, "spawn " + process.pid + " " + Date.now() + "\\n");
+const mine = warming + "/" + process.pid;
+writeFileSync(mine, "");
+let done = 0;
+while (done < ${ms}) {
+  await Bun.sleep(10);
+  done += 10 / Math.max(1, readdirSync(warming).length);
+}
+rmSync(mine);
+appendFileSync(${JSON.stringify(log)}, "ready " + process.pid + " " + Date.now() + "\\n");
+const answer = (r: unknown) => process.stdout.write(JSON.stringify(r) + "\\n");
+answer({ ready: true, pid: process.pid });
+let buffered = "";
+for await (const chunk of process.stdin) {
+  buffered += new TextDecoder().decode(chunk);
+  let nl = buffered.indexOf("\\n");
+  while (nl !== -1) {
+    const request = JSON.parse(buffered.slice(0, nl));
+    buffered = buffered.slice(nl + 1);
+    nl = buffered.indexOf("\\n");
+    answer({ id: request.id, ok: true, columns: [], rows: [[1]], truncated: false, elapsed_ms: 0 });
+  }
+}
+`,
+    );
+    return [process.execPath, file];
+  }
+
+  it("answer the first query when workers warming together pass startMs (the -sql cold start)", async () => {
+    // Each worker alone warms in 600 ms; two at once take 1.2 s each, plus Bun's own start:
+    // past startMs (1.2 s), where both starting together answered "no sql worker could start".
+    const log = join(dir, "contended.log");
+    const workers = pool({
+      command: contended("contended", 600, log),
+      workers: 2,
+      startsAtOnce: 1,
+      startMs: 1_200,
+    });
+    expect(await workers.run("ops", request("SELECT 1", 200))).toMatchObject({ ok: true });
+    const events = () =>
+      readFileSync(log, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => l.split(" ")[0]);
+    while (events().length < 4) await Bun.sleep(20);
+    // One cold start at a time: the second worker started after the first was ready.
+    expect(events()).toEqual(["spawn", "ready", "spawn", "ready"]);
+  });
+
+  it("wait for a worker that is slow to start, past the query's own timeout", async () => {
+    const workers = pool({ command: contended("slow-start", 500, join(dir, "slow.log")) });
+    // The 200 ms timeout counts once the worker has the query, not while it starts.
+    expect(await workers.run("ops", request("SELECT 1", 200))).toMatchObject({
+      ok: true,
+      rows: [[1]],
+    });
+  });
+
+  it("answer internal at once when a worker exits before it is ready, not at startMs", async () => {
+    const file = join(dir, "exits-at-start.ts");
+    writeFileSync(file, "process.exit(7);\n");
+    const workers = pool({ command: [process.execPath, file], startMs: 30_000 });
+    const started = Date.now();
+    expect(await workers.run("ops", request("SELECT 1", 5_000))).toMatchObject({
+      ok: false,
+      error: { kind: "internal", message: expect.stringContaining("exited (7)") },
+    });
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  it("kill a worker that never says ready at startMs, and start another", async () => {
+    const file = join(dir, "hangs-at-start.ts");
+    writeFileSync(file, "await new Promise(() => setInterval(() => {}, 1_000));\n");
+    const logged: string[] = [];
+    const workers = pool({
+      command: [process.execPath, file],
+      startMs: 200,
+      log: (l) => logged.push(l),
+    });
+    expect(await workers.run("ops", request("SELECT 1", 5_000))).toMatchObject({
+      ok: false,
+      error: { kind: "internal", message: expect.stringContaining("within 0.2 s") },
+    });
+    while (workers.status().restarts === 0) await Bun.sleep(20);
+    expect(logged.join("\n")).toMatch(/did not start within 0\.2 s/);
   });
 
   it("keep reading a worker's answers when handling one throws", async () => {

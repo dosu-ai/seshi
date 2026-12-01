@@ -62,6 +62,11 @@ export const DEFAULT_SQL_SETTINGS: SqlSettings = {
  * interrupts itself at the timeout. SQLite has no interrupt: its worker is killed at once. */
 export const SQL_DUCKDB_GRACE_MS = 5_000;
 
+/** How long a DuckDB worker has to start before it is killed and replaced: it loads DuckDB and
+ * its `lance` extension (about 350 MB) first, which took 20 s from cold on a busy 4-CPU
+ * container. A SQLite worker, ready in well under a second, has the pool's 20 s. */
+export const SQL_DUCKDB_START_MS = 60_000;
+
 /** Who asks, as the views and the answer's header need it. */
 export interface SqlCaller {
   viewer: Viewer;
@@ -222,7 +227,7 @@ type Target =
  * index, in views built from the caller. On a SQLite index SQLite runs it over the index file;
  * on a LanceDB index DuckDB runs it over the live generation's Lance tables, in a build that
  * carries DuckDB (`provideSql`), and a build without it answers `SqlUnavailable`. The workers
- * start with the first query. */
+ * start with the first query, or, for DuckDB, when the server starts (`warm`). */
 export class SqlService {
   private readonly options: SqlServiceOptions;
   readonly settings: SqlSettings;
@@ -246,6 +251,9 @@ export class SqlService {
       workers: this.settings.workers,
       workerMemory: this.settings.workerMemory,
       graceMs: engine === "duckdb" ? SQL_DUCKDB_GRACE_MS : 0,
+      // A DuckDB worker reads a few hundred MB of library and extension as it starts: one at a
+      // time, so the first is up as soon as it can be, and the next finds them in the cache.
+      ...(engine === "duckdb" ? { startsAtOnce: 1, startMs: SQL_DUCKDB_START_MS } : {}),
       env: {
         ...this.options.workerEnv,
         ...(engine === "duckdb"
@@ -433,7 +441,17 @@ export class SqlService {
     };
   }
 
-  /** The workers, once the first query started them. */
+  /** Start the workers now, in the background, on a server whose `sql` runs on DuckDB (a
+   * LanceDB index, in a build that carries it), instead of with the first query: a DuckDB
+   * worker takes seconds to start, and 20 s or more from cold on a busy machine. Nothing
+   * waits for them, and a SQLite index's workers (ready in well under a second) still start
+   * with the first query. */
+  warm(backend: SqlIndexInfo["backend"]): void {
+    if (this.closed || backend !== "lance" || sqlBackend() === undefined) return;
+    this.pool("duckdb");
+  }
+
+  /** The workers, once the first query (or `warm`) started them. */
   status(): SqlPoolStatus | undefined {
     return this.workers?.status();
   }

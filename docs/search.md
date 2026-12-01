@@ -223,10 +223,15 @@ behind a read-only credential ([below](#members-sql-on-lancedb)).
 
 **How it runs.** Each statement runs in a worker process, `seshi sql-worker`, which every seshi
 binary has: the server keeps `search.sql.workers` of them (2; 1 on a laptop), started with the
-first statement, each running one at a time. A worker opens the index file read-only, creates
-the three views as `TEMP` views with the caller's scope, turns on `query_only`, checks the
-statement, and reads at most `max_rows` rows. A query in SQLite cannot be stopped from inside,
-so the server kills a worker that runs past the timeout or whose memory passes
+first statement (on a LanceDB index, when the server starts: [below](#sql-on-a-lancedb-index)),
+each running one at a time. A statement sent while the workers are still starting waits for
+one, and its timeout counts from when a worker takes it. A worker that has not started within
+20 s (60 s on DuckDB) is killed and replaced; when it, or one that exits before it is ready,
+leaves no worker up or starting, the statements waiting are answered `500` at once.
+
+A SQLite worker opens the index file read-only, creates the three views as `TEMP` views with
+the caller's scope, turns on `query_only`, checks the statement, and reads at most `max_rows`
+rows. A query in SQLite cannot be stopped from inside, so the server kills a worker that runs past the timeout or whose memory passes
 `search.sql.worker_memory`, answers `sql_timeout` or `sql_memory`, and starts another. Workers
 get an environment of their own (a private `HOME` and `TMPDIR`, `PATH`): no seshi settings,
 tokens or keys. A worker that dies mid-statement answers `500`, and the next statement runs on a
@@ -257,6 +262,13 @@ extensions off), creates the three views over the Lance tables with the caller's
 window written in, turns off DuckDB's external access with no folder allowed, locks the
 configuration, checks the statement with DuckDB's own parser (`json_serialize_sql`), prepares it
 (which refuses a second statement) and runs it. It never runs another statement in that database.
+
+A DuckDB worker takes a few seconds to start, since it loads DuckDB's library and the `lance`
+extension (about 350 MB on arm64) before it says it is ready, and longer on a machine busy with
+other work: 20 s was measured on a 4-CPU container whose indexer ran every second. So each api
+process starts its workers when the server starts, in the background (`/healthz` does not wait
+for them), and starts them one at a time: the first is up as soon as it can be, and the next
+finds the files already read. A statement sent before then waits for the first.
 
 **The read-only credential.** DuckDB's `lance` extension reads the bucket through Lance's own
 object store, which DuckDB's lock-down does not bind: a statement that named a path, or called
@@ -323,7 +335,8 @@ workers' credential, then tries to write a small file where the index lives with
 read, or that credential can write; it warns when there is none, or when it cannot tell, and
 fails both with `members = true`. `seshi search --status`
 says which engine answers `sql` and which credential its workers hold. Each api process starts
-its own workers with its first statement, so these commands, run beside it, have none: add
+its own workers (with its first statement on SQLite, as it starts on LanceDB), so these
+commands, run beside it, have none: add
 `--server <url>` (an admin's login) to either, or run `seshi workers status --server <url>`,
 for the running server's (`GET /v1/admin/jobs`'s `sql`: started, busy, queued and restarted).
 
