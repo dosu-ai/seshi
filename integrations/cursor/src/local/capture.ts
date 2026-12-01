@@ -30,12 +30,15 @@ import {
   type HookHandler,
   type InstallContext,
   type Installer,
+  type InstallPlan,
   type InstallReport,
   type InstallStatus,
   installSkill,
   isSeshiHook,
   jsonText,
   payloadObject,
+  plannedJson,
+  planSkill,
   readJsonConfig,
   removeSkill,
   type StatusLineTarget,
@@ -192,12 +195,13 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
   };
 }
 
-function installStatusLine(context: InstallContext): { changed: string[]; notes: string[] } {
+/** The CLI's config with seshi's status line in it, and someone else's status line to keep beside
+ * it: read, never written. */
+function statusLineConfig(context: InstallContext) {
   const path = cliConfigPath(context);
   const config = readJsonConfig(path);
-  const status = attachStatusLine(config, context.command, statusTarget(context));
-  writeJsonConfig(path, config);
-  return { changed: [path, ...status.changed], notes: status.notes };
+  const target = statusTarget(context);
+  return { path, config, target, ...attachStatusLine(config, context.command, target) };
 }
 
 /** The change uninstall makes to the CLI's config, worked out without making it. */
@@ -263,26 +267,63 @@ function planHooks(context: InstallContext): FileChange[] {
   return touched ? [{ path, text: jsonText({ ...config, hooks: table }) }] : [];
 }
 
+/** `hooks.json` with seshi's hooks in it, as install writes it: read, never written. */
+function hooksConfig(context: InstallContext): { path: string; config: Record<string, unknown> } {
+  const path = hooksPath(context);
+  const config = readJsonConfig(path);
+  const table = hooksTable(config, path);
+  for (const event of CURSOR_EVENTS) {
+    const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
+    const hooks = list(table[event]);
+    const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commandLine(context.command)));
+    if (ours.length > 0) for (const hook of ours) hook.command = command;
+    else hooks.push({ command });
+    table[event] = hooks;
+  }
+  return { path, config: { version: config.version ?? 1, ...config, hooks: table } };
+}
+
 export const cursorInstaller: Installer = {
   detect: (host) => existsSync(cursorDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
-    const path = hooksPath(context);
-    const config = readJsonConfig(path);
-    const table = hooksTable(config, path);
-    for (const event of CURSOR_EVENTS) {
-      const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-      const hooks = list(table[event]);
-      const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commandLine(context.command)));
-      if (ours.length > 0) for (const hook of ours) hook.command = command;
-      else hooks.push({ command });
-      table[event] = hooks;
-    }
-    writeJsonConfig(path, { version: config.version ?? 1, ...config, hooks: table });
-    const status = installStatusLine(context);
+    const hooks = hooksConfig(context);
+    const status = statusLineConfig(context);
+    const hooked = writeJsonConfig(hooks.path, hooks.config);
+    const chained =
+      status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
+    const lined = writeJsonConfig(status.path, status.config);
     const skill = installSkill(skillsDir(context), context.command);
     return {
-      changed: [path, ...status.changed, ...skill.changed],
+      changed: [
+        ...(hooked ? [hooks.path] : []),
+        ...(lined ? [status.path] : []),
+        ...(chained ? [status.target.chain] : []),
+        ...skill.changed,
+      ],
+      notes: [...status.notes, ...skill.notes, ...(hasExtension(context) ? [] : [EXTENSION_NOTE])],
+    };
+  },
+
+  async plan(context: InstallContext): Promise<InstallPlan> {
+    const hooks = hooksConfig(context);
+    const status = statusLineConfig(context);
+    const skill = planSkill(skillsDir(context), context.command);
+    return {
+      files: [
+        plannedJson(hooks.path, hooks.config, "seshi's hooks"),
+        plannedJson(status.path, status.config, "seshi's status line in the Cursor CLI"),
+        ...(status.chain
+          ? [
+              plannedJson(
+                status.target.chain,
+                status.chain,
+                "your status line, which seshi's runs first",
+              ),
+            ]
+          : []),
+        ...skill.files,
+      ],
       notes: [...status.notes, ...skill.notes, ...(hasExtension(context) ? [] : [EXTENSION_NOTE])],
     };
   },

@@ -140,7 +140,9 @@ export function windowsTaskCommand(command: readonly string[]): string {
   return [...command, "daemon", "--keep-alive"].map((w) => (/\s/.test(w) ? `"${w}"` : w)).join(" ");
 }
 
-function entryOf(context: ServiceContext): string {
+/** Where the uploader's service entry lives: the LaunchAgent plist, the systemd user unit, or the
+ * Task Scheduler task's name. */
+export function serviceEntry(context: Pick<ServiceContext, "home" | "platform">): string {
   switch (context.platform) {
     case "darwin":
       return join(context.home, "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
@@ -171,7 +173,7 @@ export async function installService(context: ServiceContext): Promise<ServiceRe
 }
 
 async function install(context: ServiceContext): Promise<ServiceReport> {
-  const entry = entryOf(context);
+  const entry = serviceEntry(context);
   const carried = carriedEnvironment(context.env ?? {}, context.platform);
   switch (context.platform) {
     case "darwin": {
@@ -213,7 +215,7 @@ async function install(context: ServiceContext): Promise<ServiceReport> {
 }
 
 export async function uninstallService(context: ServiceContext): Promise<ServiceReport> {
-  const entry = entryOf(context);
+  const entry = serviceEntry(context);
   switch (context.platform) {
     case "darwin": {
       if (!existsSync(entry)) return { entry, changed: false, problems: [] };
@@ -241,7 +243,7 @@ export async function serviceInstalled(context: ServiceContext): Promise<boolean
   if (context.platform === "win32") {
     return (await runAll(context, [["schtasks", "/Query", "/TN", WINDOWS_TASK]])).length === 0;
   }
-  return existsSync(entryOf(context));
+  return existsSync(serviceEntry(context));
 }
 
 export const exec: Exec = async (words) => {

@@ -23,19 +23,23 @@ import {
   type HookHandler,
   type InstallContext,
   type Installer,
+  type InstallPlan,
   type InstallReport,
   type InstallStatus,
   installSkill,
   isSeshiHook,
   jsonText,
   payloadObject,
+  plannedJson,
+  plannedText,
+  planSkill,
   readJsonConfig,
   readTextFile,
   removeSkill,
   skillStatus,
   stringField,
   type TranscriptInfo,
-  writeFileAtomic,
+  writeChangedFile,
   writeJsonConfig,
 } from "@seshi/kit";
 import { redactCodexToolCalls } from "./tool-calls";
@@ -313,7 +317,8 @@ const LIFECYCLE: readonly { event: string; matcher?: string; timeout: number }[]
   { event: "UserPromptSubmit", timeout: 20 },
 ];
 
-function installNotice(context: InstallContext): string {
+/** `hooks.json` with seshi's lifecycle hooks in it, as install writes it: read, never written. */
+function noticeConfig(context: InstallContext): { path: string; config: Record<string, unknown> } {
   const path = hooksPath(context);
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
@@ -329,8 +334,28 @@ function installNotice(context: InstallContext): string {
       });
     table[event] = groups;
   }
-  writeJsonConfig(path, { ...config, hooks: table });
-  return path;
+  return { path, config: { ...config, hooks: table } };
+}
+
+/** `config.toml` with `notify` pointing at seshi, keeping the program that was there: read,
+ * never written. */
+function notifyConfig(context: InstallContext): { path: string; text: string; notes: string[] } {
+  const path = configPath(context);
+  const { text, notify } = readNotify(path);
+  const notes: string[] = [];
+  let chain: string[] = [];
+  if (isSeshiNotify(notify, context.command)) {
+    chain = unwrapNestedSeshiNotify(notify, context.command);
+  } else if (Array.isArray(notify) && notify.every((w) => typeof w === "string")) {
+    chain = notify as string[];
+    if (chain.length > 0) {
+      notes.push(`Codex's notify program (${chain.join(" ")}) still runs, after seshi's hook`);
+    }
+  } else if (notify !== undefined) {
+    throw new Error(`${path}: notify is not a list of words; fix it, then run again`);
+  }
+  const value = [...context.command, ...HOOK_WORDS, ...(chain.length > 0 ? ["--", ...chain] : [])];
+  return { path, text: withNotify(text, value), notes };
 }
 
 /** The change uninstall makes to `hooks.json`, worked out without making it. */
@@ -372,29 +397,33 @@ export const codexInstaller: Installer = {
   detect: (host) => existsSync(codexDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
-    const path = configPath(context);
-    const { text, notify } = readNotify(path);
-    const notes: string[] = [];
-    let chain: string[] = [];
-    if (isSeshiNotify(notify, context.command)) {
-      chain = unwrapNestedSeshiNotify(notify, context.command);
-    } else if (Array.isArray(notify) && notify.every((w) => typeof w === "string")) {
-      chain = notify as string[];
-      if (chain.length > 0) {
-        notes.push(`Codex's notify program (${chain.join(" ")}) still runs, after seshi's hook`);
-      }
-    } else if (notify !== undefined) {
-      throw new Error(`${path}: notify is not a list of words; fix it, then run again`);
-    }
-    const value = [
-      ...context.command,
-      ...HOOK_WORDS,
-      ...(chain.length > 0 ? ["--", ...chain] : []),
-    ];
-    writeFileAtomic(path, withNotify(text, value));
-    const hooks = installNotice(context);
+    const notify = notifyConfig(context);
+    const notice = noticeConfig(context);
+    const notified = writeChangedFile(notify.path, notify.text);
+    const noticed = writeJsonConfig(notice.path, notice.config);
     const skill = installSkill(skillsDir(context), context.command);
-    return { changed: [path, hooks, ...skill.changed], notes: [...notes, ...skill.notes] };
+    return {
+      changed: [
+        ...(notified ? [notify.path] : []),
+        ...(noticed ? [notice.path] : []),
+        ...skill.changed,
+      ],
+      notes: [...notify.notes, ...skill.notes],
+    };
+  },
+
+  async plan(context: InstallContext): Promise<InstallPlan> {
+    const notify = notifyConfig(context);
+    const notice = noticeConfig(context);
+    const skill = planSkill(skillsDir(context), context.command);
+    return {
+      files: [
+        plannedText(notify.path, notify.text, "notify runs seshi's hook after every turn"),
+        plannedJson(notice.path, notice.config, "seshi's session-start and prompt hooks"),
+        ...skill.files,
+      ],
+      notes: [...notify.notes, ...skill.notes],
+    };
   },
 
   async uninstall(context: InstallContext): Promise<InstallReport> {

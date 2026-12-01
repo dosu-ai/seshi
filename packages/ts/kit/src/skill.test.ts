@@ -1,10 +1,13 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,6 +19,8 @@ import {
   captureCommandPrompt,
   captureSkill,
   installSkill,
+  isOurSkill,
+  planSkill,
   removeSkill,
   SKILL_MARKER,
   skillFile,
@@ -187,6 +192,45 @@ describe("the skill on disk", () => {
         });
       });
 
+      it("plans nothing for the skill when the skills folder cannot be searched or written", () => {
+        const note = skipped(dir).replace("was not added", "is not added");
+        expect(locked(0o000, [dir], () => planSkill(dir, ["seshi"]))).toEqual({
+          files: [],
+          notes: [note],
+        });
+        // Readable but write-protected (e.g. a 0o555 read-only mount), even with a legacy skill:
+        // plan matches install by skipping both the new write and legacy removal.
+        writeOld(`${SKILL_MARKER}\n`);
+        expect(locked(0o555, [dir], () => planSkill(dir, ["seshi"]))).toEqual({
+          files: [],
+          notes: [note],
+        });
+        expect(locked(0o555, [dir], () => installSkill(dir, ["seshi"]))).toEqual({
+          changed: [],
+          notes: [skipped(dir)],
+        });
+        // Missing skills folder under a write-protected parent also plans nothing.
+        const nested = join(dir, "skills");
+        expect(locked(0o555, [dir], () => planSkill(nested, ["seshi"]))).toEqual({
+          files: [],
+          notes: [skipped(nested).replace("was not added", "is not added")],
+        });
+      });
+
+      it("plans the new skill when the one under its old name cannot be read or removed", () => {
+        writeOld(`${SKILL_MARKER}\n`);
+        const note = `${old()}, the skill's old name, cannot be removed (EACCES)`;
+        for (const mode of [0o000, 0o555]) {
+          const plan = locked(mode, [join(dir, "seshi")], () => planSkill(dir, ["seshi"]));
+          expect(plan.files.map((f) => [f.path, f.action])).toEqual([[skillFile(dir), "create"]]);
+          expect(plan.notes).toEqual([note]);
+        }
+        expect(locked(0o000, [join(dir, "seshi")], () => installSkill(dir, ["seshi"]))).toEqual({
+          changed: [skillFile(dir)],
+          notes: [note],
+        });
+      });
+
       it("still fails on any other fault", () => {
         const file = join(dir, "not-a-folder");
         writeFileSync(file, "");
@@ -239,5 +283,167 @@ describe("the skill on disk", () => {
     expect(existsSync(join(dir, "session-capture"))).toBe(false);
     expect(existsSync(join(dir, "seshi"))).toBe(false);
     expect(removeSkill(dir)).toEqual({ changed: [], notes: [] });
+  });
+
+  it("keeps a file someone put beside its old skill, on install and on uninstall", () => {
+    writeOld(`${SKILL_MARKER}\n`);
+    writeFileSync(join(dir, "seshi", "notes.md"), "mine\n");
+    installSkill(dir, ["seshi"]);
+    expect(existsSync(old())).toBe(false);
+    expect(readFileSync(join(dir, "seshi", "notes.md"), "utf8")).toBe("mine\n");
+
+    writeOld(`${SKILL_MARKER}\n`);
+    mkdirSync(join(dir, "seshi", "refs"));
+    writeFileSync(join(dir, "seshi", "refs", "a.md"), "a\n");
+    expect(removeSkill(dir)).toEqual({ changed: [skillFile(dir), old()], notes: [] });
+    expect(readdirSync(join(dir, "seshi")).sort()).toEqual(["notes.md", "refs"]);
+    expect(readFileSync(join(dir, "seshi", "refs", "a.md"), "utf8")).toBe("a\n");
+  });
+
+  it("leaves a skill that is already current as it is, file and time", () => {
+    installSkill(dir, ["seshi"]);
+    const before = statSync(skillFile(dir));
+    expect(installSkill(dir, ["seshi"])).toEqual({ changed: [], notes: [] });
+    const after = statSync(skillFile(dir));
+    expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
+    expect(installSkill(dir, ["/opt/seshi"]).changed).toEqual([skillFile(dir)]);
+  });
+
+  it("keeps a file someone put beside its skill on uninstall", () => {
+    installSkill(dir, ["seshi"]);
+    writeFileSync(join(dir, "session-capture", "extra.md"), "mine\n");
+    expect(removeSkill(dir)).toEqual({ changed: [skillFile(dir)], notes: [] });
+    expect(existsSync(skillFile(dir))).toBe(false);
+    expect(readdirSync(join(dir, "session-capture"))).toEqual(["extra.md"]);
+  });
+});
+
+describe("a skill folder that is a link", () => {
+  let dir: string;
+  let shared: string;
+  const marked = `${SKILL_MARKER}\n`;
+  const sharedSkill = () => join(shared, "SKILL.md");
+  /** Link `name` in the skills folder to the shared folder: a junction on Windows, as a user
+   * without the right to make symlinks would. */
+  const link = (name: string) =>
+    symlinkSync(shared, join(dir, name), process.platform === "win32" ? "junction" : "dir");
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "seshi-skill-link-"));
+    shared = mkdtempSync(join(tmpdir(), "seshi-skill-shared-"));
+    writeFileSync(sharedSkill(), marked);
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(shared, { recursive: true, force: true });
+  });
+
+  it("under the old name goes as a link, in a plan, on install and on uninstall", () => {
+    link("seshi");
+    const old = join(dir, "seshi", "SKILL.md");
+    expect(isOurSkill(old)).toBe(true);
+    expect(planSkill(dir, ["seshi"]).files.map((f) => [f.path, f.action])).toEqual([
+      [skillFile(dir), "create"],
+      [old, "remove"],
+    ]);
+    expect(installSkill(dir, ["seshi"])).toEqual({
+      changed: [skillFile(dir)],
+      notes: [`removed ${old}, the skill's old name`],
+    });
+    expect(readdirSync(dir)).toEqual(["session-capture"]);
+    expect(readFileSync(sharedSkill(), "utf8")).toBe(marked);
+
+    link("seshi");
+    expect(removeSkill(dir)).toEqual({ changed: [skillFile(dir), old], notes: [] });
+    expect(readdirSync(dir)).toEqual([]);
+    expect(readFileSync(sharedSkill(), "utf8")).toBe(marked);
+  });
+
+  it("under the new name is never written through, and goes as a link on uninstall", () => {
+    link("session-capture");
+    const note = `${skillFile(dir)} is a link or in a linked folder, so it is left as it is`;
+    expect(planSkill(dir, ["seshi"])).toEqual({ files: [], notes: [note] });
+    expect(installSkill(dir, ["seshi"])).toEqual({
+      changed: [],
+      notes: [note.replace("it is left", "it was left")],
+    });
+    expect(readdirSync(shared)).toEqual(["SKILL.md"]);
+    expect(readFileSync(sharedSkill(), "utf8")).toBe(marked);
+    expect(removeSkill(dir)).toEqual({ changed: [skillFile(dir)], notes: [] });
+    expect(readdirSync(dir)).toEqual([]);
+    expect(readFileSync(sharedSkill(), "utf8")).toBe(marked);
+  });
+
+  it("to someone else's skill stays on uninstall", () => {
+    writeFileSync(sharedSkill(), "my own\n");
+    link("session-capture");
+    expect(removeSkill(dir)).toEqual({ changed: [], notes: [] });
+    expect(lstatSync(join(dir, "session-capture")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(sharedSkill(), "utf8")).toBe("my own\n");
+  });
+
+  it("skips a cyclic symlink skill folder without throwing ELOOP", () => {
+    if (process.platform === "win32") return;
+    const cycle = join(dir, "seshi");
+    symlinkSync(cycle, cycle);
+    const old = join(cycle, "SKILL.md");
+    expect(isOurSkill(old)).toBe(false);
+    expect(planSkill(dir, ["seshi"]).files.map((f) => [f.path, f.action])).toEqual([
+      [skillFile(dir), "create"],
+    ]);
+    expect(installSkill(dir, ["seshi"])).toEqual({ changed: [skillFile(dir)], notes: [] });
+    expect(removeSkill(dir)).toEqual({ changed: [skillFile(dir)], notes: [] });
+    expect(lstatSync(cycle).isSymbolicLink()).toBe(true);
+
+    const current = join(dir, "session-capture");
+    symlinkSync(current, current);
+    expect(planSkill(dir, ["seshi"]).notes).toEqual([
+      `${skillFile(dir)} is a link or in a linked folder, so it is left as it is`,
+    ]);
+    expect(removeSkill(dir)).toEqual({ changed: [], notes: [] });
+    expect(lstatSync(current).isSymbolicLink()).toBe(true);
+  });
+});
+
+describe("planning the skill", () => {
+  let dir: string;
+  const old = () => join(dir, "seshi", "SKILL.md");
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "seshi-skill-plan-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const actions = (plan: { files: { path: string; action: string }[] }) =>
+    plan.files.map(({ path, action }) => [path, action]);
+
+  it("says what install would write and remove, writing nothing", () => {
+    mkdirSync(join(dir, "seshi"));
+    writeFileSync(old(), `${SKILL_MARKER}\n`);
+    writeFileSync(join(dir, "seshi", "notes.md"), "mine\n");
+    expect(actions(planSkill(dir, ["seshi"]))).toEqual([
+      [skillFile(dir), "create"],
+      [old(), "remove"],
+    ]);
+    expect(existsSync(skillFile(dir))).toBe(false);
+    expect(existsSync(old())).toBe(true);
+
+    installSkill(dir, ["seshi"]);
+    expect(actions(planSkill(dir, ["seshi"]))).toEqual([[skillFile(dir), "unchanged"]]);
+    expect(actions(planSkill(dir, ["/opt/seshi"]))).toEqual([[skillFile(dir), "modify"]]);
+  });
+
+  it("names someone else's skill and plans nothing for it", () => {
+    mkdirSync(join(dir, "session-capture"));
+    writeFileSync(skillFile(dir), "my own\n");
+    mkdirSync(join(dir, "seshi"));
+    writeFileSync(old(), `${SKILL_MARKER}\n`);
+    expect(planSkill(dir, ["seshi"])).toEqual({
+      files: [],
+      notes: [`${skillFile(dir)} is someone else's skill, so it is left as it is`],
+    });
+  });
+
+  it("leaves someone else's skill under the old name out", () => {
+    mkdirSync(join(dir, "seshi"));
+    writeFileSync(old(), "my own seshi skill\n");
+    expect(actions(planSkill(dir, ["seshi"]))).toEqual([[skillFile(dir), "create"]]);
   });
 });

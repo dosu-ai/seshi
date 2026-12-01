@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -99,6 +107,23 @@ describe("the state file (F9.5)", () => {
     writeFileSync(paths.state, JSON.stringify({ schema: "other" }));
     expect(() => readState(paths)).toThrow(/move it aside/);
     await expect(updateState(paths, () => {})).rejects.toThrow(StateUnreadable);
+  });
+
+  it("refuses agents that are not a table, and takes a state with none", async () => {
+    mkdirSync(paths.dir, { recursive: true });
+    for (const agents of [[], null, "bad", 1]) {
+      const text = JSON.stringify({ schema: "seshi/capture-state/1", agents, sessions: {} });
+      writeFileSync(paths.state, text);
+      expect(() => readState(paths)).toThrow(StateUnreadable);
+      await expect(
+        updateState(paths, (s) => {
+          s.agents.pi = { installed_at: "x" };
+        }),
+      ).rejects.toThrow(StateUnreadable);
+      expect(readFileSync(paths.state, "utf8")).toBe(text);
+    }
+    writeFileSync(paths.state, JSON.stringify({ schema: "seshi/capture-state/1", sessions: {} }));
+    expect(readState(paths).agents).toEqual({});
   });
 
   it("knows a pause, timed or not", () => {
