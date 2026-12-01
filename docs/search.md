@@ -486,8 +486,9 @@ listing or `GET /v1/changes/all` sent meanwhile waits for the build, up to `sear
 (30 s by default, at most 1 minute), and is answered once it is done; one still waiting then,
 or one past the 16 already waiting, is answered `503 index_building` with `Retry-After`. The
 feed route needs only every owner's feed read once, which can come before search is ready.
-Once the build is done, the requests that waited run one per turn of the event loop, so a
-probe or a new connection is answered between two of them. `/readyz` answers `503` until the
+Once the build is done, the requests that waited run one at a time, and each yields to the
+event loop before the next starts. Probes and new connections can then make progress between
+them, though no single gap guarantees that one finishes. `/readyz` answers `503` until the
 build is done, so a load balancer that probes it sends such an instance nothing
 ([server.md](server.md#deploying)). A build of 5,600 sessions (about 37 indexed records each)
 from a local folder takes about 6 seconds; from a bucket, reading the traces adds the requests'
