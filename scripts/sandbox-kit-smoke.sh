@@ -27,6 +27,10 @@
 #   same uid, refuses a sign-in the kit never made, fails while the server is down, fails when a
 #   short session is held (`too small yet`), fails when a session is permanently refused, and
 #   leaves nothing queued when everything succeeds;
+# - after a `seshi login` by hand at another URL moved the default, `seshi-sandbox login` signs
+#   that out before signing in, stops the hook's uploader, and flush names that URL until
+#   `--moved-ok`; a sign-in stored with SESHI_SERVER alone fails status and flush, and `start`
+#   signs it out;
 # - neither hook fails when the server cannot be reached, login retries log only the first and
 #   last failure, and a missing `timeout` binary is noted once.
 #
@@ -117,6 +121,24 @@ checked_out_descriptor_json() {
 }
 
 # Verify a multi-platform kit index (from a published registry image or a local OCI layout):
+# The repository of an image reference: without its digest, then without a tag, which only the
+# last path component can carry (a registry's port is not one).
+repository_of() {
+  ref=${1%@*}
+  case "${ref##*/}" in
+    *:*) ref=${ref%:*} ;;
+  esac
+  printf '%s' "$ref"
+}
+for pair in \
+  "ghcr.io/dosu-ai/seshi-sandbox-kit:0.36.1 ghcr.io/dosu-ai/seshi-sandbox-kit" \
+  "registry.example.com:5000/team/kit:0.36.1 registry.example.com:5000/team/kit" \
+  "registry.example.com:5000/team/kit registry.example.com:5000/team/kit" \
+  "localhost:5000/kit@sha256:0123 localhost:5000/kit"; do
+  got=$(repository_of "${pair% *}")
+  [ "$got" = "${pair#* }" ] || fail "repository_of ${pair% *} gave $got, not ${pair#* }"
+done
+
 # must carry linux/amd64 and linux/arm64 manifests, each with a `vnd.docker.sandbox.kit.descriptor`
 # annotation matching every field of the checked-out descriptor YAML.
 verify_kit_manifests() {
@@ -146,7 +168,7 @@ verify_kit_manifests() {
   checked=0
   for digest in $(printf '%s' "$index_json" | jq -r '.manifests[] | select(.platform.os == "linux") | .digest'); do
     if [ "$mode" = registry ]; then
-      MANIFEST=$(docker buildx imagetools inspect --raw "${label%%:*}@$digest")
+      MANIFEST=$(docker buildx imagetools inspect --raw "$(repository_of "$label")@$digest")
     else
       MANIFEST=$(cat "$oci_dir/blobs/sha256/${digest#sha256:}")
     fi
@@ -354,10 +376,12 @@ if printf '%s' "$ADMIN_TOKEN" | as_agent HOME=/tmp/admin-typed seshi-sandbox log
   fail "login kept an admin token"
 fi
 grep -q 'not a device token' admin-typed.out || fail "login did not say why: $(cat admin-typed.out)"
-if as_agent HOME=/tmp/admin-typed seshi whoami >/dev/null 2>&1; then
+# Asked by name, whatever default the helper put back.
+if as_agent HOME=/tmp/admin-typed seshi whoami --server "$SERVER" >/dev/null 2>&1; then
   fail "still signed in with the admin token"
 fi
-if as_agent HOME=/tmp/admin-typed sh -c 'cat .config/seshi/credentials.json 2>/dev/null' |
+# shellcheck disable=SC2016 # expanded inside the container, with the profile's own HOME
+if as_agent HOME=/tmp/admin-typed sh -c 'cat "$HOME/.config/seshi/credentials.json" 2>/dev/null' |
   grep -qF "$ADMIN_TOKEN"; then
   fail "the admin token is still in credentials.json"
 fi
@@ -415,6 +439,81 @@ as_agent HOME=/tmp/admin-ip seshi whoami --json | jq -er --arg s "$SERVER" '.whe
   fail "the boot did not make $SERVER the default again: $(as_agent HOME=/tmp/admin-ip seshi whoami 2>&1)"
 as_agent HOME=/tmp/admin-ip seshi-sandbox status >/dev/null ||
   fail "status failed once the boot made $SERVER the default again"
+
+echo "== a sign-in that moved the default is repaired: its uploader stopped, its server named"
+# `seshi login` by hand at the server's IP address with an admin token moves the default there,
+# and a hook session starts an uploader that keeps sending there with it. seshi-sandbox login
+# must sign that out before `seshi login` moves the default back, stop the uploader, and flush
+# must name the server the earlier sessions went to until told it is known.
+moved_uploader() {
+  # shellcheck disable=SC2016 # expanded inside the container
+  as_agent sh -c 'for d in /proc/[0-9]*; do
+    [ "$(tr "\0" " " <"$d/cmdline" 2>/dev/null)" = "/usr/local/bin/seshi daemon " ] || continue
+    tr "\0" "\n" <"$d/environ" 2>/dev/null | grep -qx HOME=/tmp/moved && exit 0
+  done
+  exit 1'
+}
+as_agent mkdir -p /tmp/moved/.claude/projects/-home-agent-work
+as_agent HOME=/tmp/moved seshi-sandbox setup >/dev/null
+printf '%s' "$ADMIN_TOKEN" | as_agent HOME=/tmp/moved seshi login --server "$BY_IP" --token - >/dev/null
+MOVED_SESSION=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
+MOVED_TRANSCRIPT="/tmp/moved/.claude/projects/-home-agent-work/$MOVED_SESSION.jsonl"
+MOVED_TEXT=$(printf 'Before the repair. %.0s' $(seq 1 120))
+MOVED_NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+jq -nc --arg s "$MOVED_SESSION" --arg text "$MOVED_TEXT" --arg ts "$MOVED_NOW" '
+  {type: "user", uuid: "mu1", timestamp: $ts, cwd: "/home/agent/work",
+   sessionId: $s, message: {role: "user", content: "Where does this go?"}},
+  {type: "assistant", uuid: "ma1", parentUuid: "mu1", timestamp: $ts,
+   sessionId: $s, message: {role: "assistant", model: "claude-x", content: [{type: "text", text: $text}]}}
+' | as_agent sh -c "cat >'$MOVED_TRANSCRIPT'"
+jq -nc --arg s "$MOVED_SESSION" --arg t "$MOVED_TRANSCRIPT" \
+  '{session_id: $s, transcript_path: $t, cwd: "/home/agent/work", hook_event_name: "Stop"}' |
+  as_agent HOME=/tmp/moved sh -c "cd /home/agent/work && $STOP"
+i=0
+until moved_uploader; do
+  i=$((i + 1))
+  [ "$i" -ge 20 ] && fail "the Stop hook started no uploader for HOME=/tmp/moved"
+  sleep 1
+done
+printf '%s' "$DEVICE_TOKEN" | as_agent HOME=/tmp/moved seshi-sandbox login --server="$SERVER" \
+  >moved-login.out 2>&1 || { cat moved-login.out; fail "login refused the device token"; }
+grep -q "refused to keep the sign-in to $BY_IP as" moved-login.out ||
+  fail "login did not drop the admin sign-in at the old default: $(cat moved-login.out)"
+grep -q 'stopped the uploader started before this sign-in' moved-login.out ||
+  fail "login did not stop the uploader sending to $BY_IP: $(cat moved-login.out)"
+if moved_uploader; then fail "the uploader sending to $BY_IP is still running"; fi
+if as_agent HOME=/tmp/moved seshi whoami --server "$BY_IP" >/dev/null 2>&1; then
+  fail "login kept the admin sign-in at $BY_IP"
+fi
+if as_agent HOME=/tmp/moved seshi-sandbox flush >moved-flush.out 2>&1; then
+  cat moved-flush.out
+  fail "flush succeeded while sessions may have gone to $BY_IP before the repair"
+fi
+grep -qx "  $BY_IP" moved-flush.out || fail "flush did not name $BY_IP: $(cat moved-flush.out)"
+as_agent HOME=/tmp/moved seshi-sandbox flush --moved-ok >/dev/null ||
+  fail "flush --moved-ok failed"
+as_agent HOME=/tmp/moved seshi-sandbox flush >/dev/null || fail "flush failed once the move was known"
+
+echo "== a sign-in stored with SESHI_SERVER alone fails status and flush; the next boot drops it"
+printf '%s' "$DEVICE_TOKEN" |
+  as_agent HOME=/tmp/moved SESHI_SERVER="$BY_IP" seshi login --token - >/dev/null
+if as_agent HOME=/tmp/moved seshi-sandbox status >env-login-status.out 2>&1; then
+  cat env-login-status.out
+  fail "status reported ok while seshi is also signed in to $BY_IP"
+fi
+grep -q "also signed in to $BY_IP" env-login-status.out ||
+  fail "status did not name $BY_IP: $(cat env-login-status.out)"
+if as_agent HOME=/tmp/moved seshi-sandbox flush >env-login-flush.out 2>&1; then
+  cat env-login-flush.out
+  fail "flush succeeded while seshi is also signed in to $BY_IP"
+fi
+as_agent HOME=/tmp/moved seshi-sandbox start --server="$SERVER" --host=seshi:7200 >env-login-start.out 2>&1
+grep -q "signed out of $BY_IP" env-login-start.out ||
+  fail "start did not sign out of $BY_IP: $(cat env-login-start.out)"
+if as_agent HOME=/tmp/moved seshi whoami --server "$BY_IP" >/dev/null 2>&1; then
+  fail "start kept the sign-in to $BY_IP"
+fi
+as_agent HOME=/tmp/moved seshi-sandbox status >/dev/null || fail "status failed after start signed out of $BY_IP"
 
 echo "== a listener that is not a seshi server is not taken for one"
 CADDY_IMAGE=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(caddy:[^[:space:]]*\)$/\1/p' \

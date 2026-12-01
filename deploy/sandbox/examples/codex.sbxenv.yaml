@@ -42,8 +42,10 @@ bindings:
 
 lifecycle:
   # A last try at sending what is queued. Only `sbx env rm` runs it (plain `sbx rm` runs no
-  # step), after the removal is approved, and a failure only warns, so flush first:
-  #   sbx exec <name> -- seshi-sandbox flush && sbx stop <name> && sbx env rm <file>
+  # step), after the removal is approved, and a failure only warns, so flush first. Its `sbx
+  # exec` starts a stopped sandbox, and sbx 0.55's `env rm` then refuses a running one, so
+  # stopping it first does not help; `--force` removes it once the flush before has passed:
+  #   sbx exec <name> -- seshi-sandbox flush && sbx env rm --force <file>
   preRemove:
     - name: Send the sessions seshi has not uploaded yet
       command: sbx exec "$SBX_SANDBOX_NAME" -- seshi-sandbox flush

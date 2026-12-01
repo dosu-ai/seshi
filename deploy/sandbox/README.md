@@ -358,7 +358,13 @@ there first. Then `seshi-sandbox flush --moved-ok` succeeds and clears the recor
 `sbx rm` runs no step of its own before it deletes the sandbox. Only `sbx env rm` runs the
 example environment files' `preRemove` flush, and that is a last try, not a guard: it runs after
 you approve the removal, and if it fails, `sbx` warns and removes the sandbox anyway. Flush with
-`sbx exec` before `sbx env rm` too. `sbx run --rm` removes the sandbox when the agent exits, with
+`sbx exec` before `sbx env rm` too. The `preRemove` step's own `sbx exec` starts a stopped
+sandbox, and `sbx env rm` (0.55) then refuses to remove a running one ("stop it or re-run with
+--force"), so `sbx stop` before it does not help. Let the flush decide, and force the removal:
+
+```sh
+sbx exec <name> -- seshi-sandbox flush && sbx env rm --force <file>
+``` `sbx run --rm` removes the sandbox when the agent exits, with
 no step in between, so don't use `--rm` for sessions you want kept.
 
 ## Codex
