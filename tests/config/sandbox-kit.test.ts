@@ -879,6 +879,7 @@ describe.skipIf(process.platform === "win32")("demo.sh reset", () => {
     const bin = stubs(dir, {
       sbx: `[ -z "\${SBX_FAIL:-}" ] || exit 1
 [ "$1 $2" = "ls --json" ] && printf '%s' "\${SBX_LS-[]}"
+[ "$1 $2 $3" = "template ls --json" ] && printf '%s' "\${SBX_TPL-[]}"
 exit 0`,
       docker: `
 [ -z "\${DOCKER_FAIL:-}" ] || exit 1
@@ -1100,6 +1101,74 @@ exit 0`,
     expect(out.status, out.stdout + out.stderr).toBe(0);
     expect(out.stdout).toContain("is cleared");
     expect(existsSync(join(state, "run.env"))).toBe(false);
+  });
+
+  describe("template tags", () => {
+    const id = (c: string) => `sha256:${c.repeat(64)}`;
+    const tag = (repo: string, name: string) => `docker.io/library/${repo}:${name}`;
+    const ASSEMBLED = tag("sandbox-kit-assembled", "1054b9592f115157");
+    const KIT0 = tag("sandbox-kit-assembled", "1054b9592f115157-kit-0");
+    const SRC = tag("sbx-kit-src", "seshi-sandbox-kit-03ba1576c7bf");
+    const listed = (items: [string, string][]) =>
+      JSON.stringify(
+        items.map(([t, i]) => ({
+          repository: t.slice(0, t.lastIndexOf(":")),
+          tag: t.slice(t.lastIndexOf(":") + 1),
+          id: i,
+        })),
+      );
+    const RECORD = `${BASE}templates=${ASSEMBLED}@${id("a")} ${KIT0}@${id("b")} ${SRC}@${id("c")}\n`;
+
+    it("removes the tags its run added once the sandbox is gone, and none that changed", () => {
+      record(RECORD);
+      // KIT0 was rebuilt by something else since; SRC is gone already.
+      const out = reset({
+        SBX_TPL: listed([
+          [ASSEMBLED, id("a")],
+          [KIT0, id("d")],
+        ]),
+      });
+      expect(out.status, out.stdout + out.stderr).toBe(0);
+      expect(calls(dir)).toContain(`sbx template rm --force ${ASSEMBLED}`);
+      expect(calls(dir)).not.toContain(`rm --force ${KIT0}`);
+      expect(calls(dir)).not.toContain(`rm --force ${SRC}`);
+      expect(out.stderr).toContain(`sbx template ${KIT0} names another image now`);
+      expect(out.stdout).toContain("removed the 1 sbx template tag(s)");
+      expect(existsSync(join(state, "run.env"))).toBe(false);
+    });
+
+    it("keeps them while the sandbox they made is still on the record", () => {
+      record(`${RECORD}sandbox=seshi-claude-demo-${RUN}\nsandbox_id=mine\n`);
+      const out = reset({
+        SBX_LS: '[{"name":"seshi-claude-demo-0a0b0c0d","id":"theirs"}]',
+        SBX_TPL: listed([[ASSEMBLED, id("a")]]),
+      });
+      expect(out.status).toBe(1);
+      expect(calls(dir)).not.toContain("sbx template rm");
+      expect(out.stderr).toContain("left the sbx template tags it was built from");
+      expect(runEnv()).toContain(`templates=${ASSEMBLED}@${id("a")}`);
+    });
+
+    it("keeps them on the record when sbx cannot list its templates", () => {
+      record(RECORD);
+      const out = reset({ SBX_TPL: '{"error": "down"}' });
+      expect(out.status).toBe(1);
+      expect(calls(dir)).not.toContain("sbx template rm");
+      expect(runEnv()).toContain("templates=");
+    });
+
+    it("refuses a template that is not a kit's", () => {
+      record(`${BASE}templates=docker.io/library/mine:latest@${id("a")}\n`);
+      const out = reset();
+      expect(out.status).toBe(1);
+      expect(out.stderr).toContain("which demo.sh did not write");
+      expect(calls(dir)).toBe("");
+    });
+
+    it("records the tags sbx env run adds, and only those", () => {
+      expect(demo).toContain('kit_templates >"$RUN_DIR/templates.before"');
+      expect(demo).toMatch(/^\s+remove_templates \|\| true$/m);
+    });
   });
 
   it("clears a record with nothing left on it", () => {

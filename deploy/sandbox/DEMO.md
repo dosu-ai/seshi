@@ -64,7 +64,9 @@ It writes each one to `~/.seshi-demo/run.env` as it makes it, with the id `sbx` 
 sandbox, and the `seshi` binding domain `localhost:17200` if no binding in `sbx`'s
 `credentials.yaml` (in `~/.config/sbx/`, or `$XDG_CONFIG_HOME/sbx/` when that is set) listed it
 before (the environment file adds it: without one, `sbx` 0.55 strips the sandbox's own token
-from requests to the server).
+from requests to the server). It also writes down the template tags `sbx` adds while it builds
+the sandbox from the kit (`sandbox-kit-assembled:*` and `sbx-kit-src:*`, five a run), each with
+its image id: the tags `sbx template ls` lists after `sbx env run` and did not list before.
 
 `reset`, and scene 0, remove only what `run.env` lists, each after checking it is still the one
 the run made:
@@ -78,7 +80,13 @@ the run made:
   `dev.seshi.demo.run=<run id>` (the run adds it to everything the project makes), each removed
   by name with `docker` itself. Never `docker compose down -v`, which would take a volume
   someone else left under the same project name; anything there without the label stays, and
-  is named on screen. When nothing carries the label, it removes nothing and says so.
+  is named on screen. When nothing carries the label, it removes nothing and says so;
+- the template tags, once the sandbox is gone, each only while it still names the image id
+  recorded for it, with `sbx template rm`, which takes the tag off and leaves any other tag on
+  the same image. A tag that names another image now is left alone. `sbx` does not say which
+  build made a tag, so a tag another build added while the run's `sbx env run` ran is taken for
+  the run's, and a run stopped inside `sbx env run` records none: `sbx template ls` lists what
+  is left, and `sbx template rm` removes it.
 
 Each item leaves `run.env` once it is gone; something that fails a check is left alone, named on
 screen, and stays in `run.env`, so `reset` can run again once you have looked, and takes up only

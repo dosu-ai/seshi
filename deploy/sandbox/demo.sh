@@ -13,12 +13,17 @@
 # $DEMO_STATE/run.env as it makes it: the Compose project `<DEMO_PROJECT>-<run id>`, whose
 # containers, volumes and network carry the label `dev.seshi.demo.run=<run id>`, the sandbox
 # `seshi-claude-demo-<run id>` and the id sbx gave it, the `seshi` binding domain
-# `localhost:<DEMO_PORT>` (only when no binding listed it before), and a folder of its own,
-# `$DEMO_STATE/run-<run id>`, for its server's config, its seshi login and its logs. `reset`
-# removes exactly those, each only after checking it is still the one the run made (the same
-# sandbox id, the run's label, the one binding line), takes each off the record as it goes, and
-# deletes the record only once nothing on it is left. Without a run record it does nothing at
-# all. It stores no secret in `sbx`: the sandbox signs in with a short-lived device token for a
+# `localhost:<DEMO_PORT>` (only when no binding listed it before), the template tags sbx adds
+# while it builds the sandbox from the kit (`sandbox-kit-assembled:*` and `sbx-kit-src:*`, each
+# with its image id: the ones `sbx template ls` lists after `sbx env run` and not before), and
+# a folder of its own, `$DEMO_STATE/run-<run id>`, for its server's config, its seshi login and
+# its logs. `reset` removes exactly those, each only after checking it is still the one the run
+# made (the same sandbox id, the run's label, the one binding line, a tag that still names the
+# image it recorded), takes each off the record as it goes, and deletes the record only once
+# nothing on it is left. Without a run record it does nothing at all. A template tag some other
+# build added to sbx while this run's `sbx env run` ran is taken for the run's, and a run that
+# stops inside `sbx env run` records none of its tags: `sbx template ls` lists what is left. It
+# stores no secret in `sbx`: the sandbox signs in with a short-lived device token for a
 # demo-only owner.
 set -eu
 
@@ -70,6 +75,7 @@ PORT=$DEMO_PORT
 BOX=""
 BOX_ID=""
 BINDING=""
+TEMPLATES=""
 
 set_names() {
   RUN_DIR="$STATE/run-$RUN_ID"
@@ -98,7 +104,7 @@ run_unset() {
 }
 # The things a run makes, as their keys in run.env. Each goes from the record on its own once it
 # is gone, so a record may hold any of them, or none.
-ITEMS="project sandbox sandbox_id binding"
+ITEMS="project sandbox sandbox_id binding templates"
 items_left() {
   for key in $ITEMS; do
     [ -z "$(run_get "$key")" ] || printf '%s ' "$key"
@@ -117,6 +123,7 @@ load_run() {
   BOX=$(run_get sandbox)
   BOX_ID=$(run_get sandbox_id)
   BINDING=$(run_get binding)
+  TEMPLATES=$(run_get templates)
   printf '%s' "$RUN_ID" | grep -Eqx '[0-9a-f]{8}' || bad_record "run_id=$RUN_ID"
   printf '%s' "$PORT" | grep -Eqx '[0-9]{1,5}' || bad_record "port=$PORT"
   case "$PROJECT" in
@@ -129,6 +136,11 @@ load_run() {
   # demo.sh writes the sandbox's name before its id, and takes both off together.
   [ -z "$BOX_ID" ] || [ -n "$BOX" ] || bad_record "sandbox_id=$BOX_ID without sandbox="
   [ -z "$BINDING" ] || [ "$BINDING" = "localhost:$PORT" ] || bad_record "binding=$BINDING"
+  for t in $TEMPLATES; do
+    printf '%s' "$t" |
+      grep -Eqx 'docker\.io/library/(sandbox-kit-assembled|sbx-kit-src):[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' ||
+      bad_record "templates=$TEMPLATES"
+  done
   set_names
 }
 bad_record() {
@@ -211,6 +223,18 @@ box_id_of() {
   list=$(sbx ls --json 2>/dev/null) || return 1
   printf '%s' "$list" | jq -er --arg n "$1" \
     'if type == "array" then ([.[] | select(.name == $n) | .id // empty] | first // "") else error("not a list") end'
+}
+# The template tags sbx keeps for the kits it builds, one `<repository>:<tag>@<image id>` per
+# line, from `sbx template ls --json`. Fails when sbx cannot list its templates or prints
+# something other than a JSON list.
+kit_templates() {
+  list=$(sbx template ls --json 2>/dev/null) || return 1
+  printf '%s' "$list" | jq -r '
+    if type == "array" then
+      .[] | select((.repository // "") | test("^docker\\.io/library/(sandbox-kit-assembled|sbx-kit-src)$"))
+        | select((.tag // "") | test("^[A-Za-z0-9._-]+$")) | select((.id // "") | test("^sha256:[0-9a-f]{64}$"))
+        | "\(.repository):\(.tag)@\(.id)"
+    else error("not a list") end'
 }
 # Waits up to $2 seconds for the command after it to succeed, printing a dot every 2 seconds.
 wait_for() {
@@ -331,6 +355,45 @@ remove_box() {
   BOX=""
   BOX_ID=""
 }
+# Remove the template tags this run's `sbx env run` added, once its sandbox is gone, each only
+# while it still names the image it named then. `sbx template rm` takes the tag off; another tag
+# on the same image keeps it. A tag that names another image now was rebuilt by something else,
+# and is left alone and taken off the record.
+remove_templates() {
+  [ -n "$TEMPLATES" ] || return 0
+  if [ -n "$BOX" ]; then
+    note "sandbox $BOX is still on the record; left the sbx template tags it was built from"
+    return 1
+  fi
+  now=$(kit_templates) || {
+    note "sbx could not list its templates; left this run's template tags on the record"
+    return 1
+  }
+  keep=""
+  removed=0
+  for t in $TEMPLATES; do
+    tag=${t%@*}
+    current=$(printf '%s\n' "$now" | awk -v tag="$tag" '{ at = index($0, "@") } at && substr($0, 1, at - 1) == tag { print substr($0, at + 1); exit }')
+    if [ -z "$current" ]; then
+      continue
+    elif [ "$current" != "${t#*@}" ]; then
+      note "sbx template $tag names another image now ($current), not the one this run's build made; left it alone"
+    elif sbx template rm --force "$tag" >/dev/null 2>&1; then
+      removed=$((removed + 1))
+    else
+      note "sbx template rm $tag failed"
+      keep="$keep $t"
+    fi
+  done
+  if [ -n "$keep" ]; then
+    TEMPLATES=${keep# }
+    run_set templates "$TEMPLATES"
+    return 1
+  fi
+  ok "removed the $removed sbx template tag(s) this run's sandbox was built from"
+  run_unset templates
+  TEMPLATES=""
+}
 # What of the Compose project $1 docker lists, as `<kind> <id or name>` lines; $2 narrows it
 # to this run's label. Fails when docker cannot say.
 compose_things() {
@@ -400,6 +463,7 @@ reset() {
   fi
   load_run || fail "cannot read $RUN_FILE"
   remove_box || true
+  remove_templates || true
   remove_binding || true
   remove_server || true
   left=$(items_left)
@@ -554,9 +618,20 @@ run() {
   # Scene 1 showed the plan, so apply it without asking again (sbx asks for --force without a
   # TTY, and with one its prompt would land in create.log).
   created=0
+  # The kit template tags sbx has before it builds this sandbox; those it has after and not
+  # before are this run's.
+  kit_templates >"$RUN_DIR/templates.before" 2>/dev/null || rm -f "$RUN_DIR/templates.before"
   sbx env run --detach --force "$DEMO_ENV_FILE" \
     --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" >"$RUN_DIR/create.log" 2>&1 ||
     created=$?
+  if [ -e "$RUN_DIR/templates.before" ] && after=$(kit_templates); then
+    made=$(printf '%s\n' "$after" | awk -v before="$RUN_DIR/templates.before" '
+      BEGIN { while ((getline line <before) > 0) seen[substr(line, 1, index(line, "@") - 1)] = 1 }
+      $0 != "" && !(substr($0, 1, index($0, "@") - 1) in seen)')
+    [ -z "$made" ] || run_set templates "$(printf '%s\n' "$made" | paste -s -d ' ' -)"
+  else
+    note "sbx could not list its templates, so demo.sh cannot tell which tags this run adds; reset leaves them (sbx template ls)"
+  fi
   # The name was free before, so whatever has it now is this run's.
   BOX_ID=$(box_id_of "$BOX") || BOX_ID=""
   [ -z "$BOX_ID" ] || run_set sandbox_id "$BOX_ID"
@@ -663,6 +738,7 @@ handles the token."
     fail "flush failed; kept sandbox $BOX so no sessions are lost"
   fi
   remove_box || fail "kept the run record; demo.sh reset tries again"
+  remove_templates || true
   remove_binding || true
   echo
   caption "On the server:"
