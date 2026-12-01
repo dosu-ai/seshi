@@ -251,6 +251,10 @@ export interface IndexReader {
   location(): string;
   /** One read; the backend may cache it for a few seconds. */
   state(): Promise<IndexState>;
+  /** Whether the live generation has caught up once and can be read: what a readiness probe
+   * asks, every few seconds on every instance, so it reads as little as it can (no counts).
+   * Throws `IndexUnavailable` when the index cannot be read. `state().ready_at` when absent. */
+  ready?(): Promise<boolean>;
   query(query: BackendQuery): Promise<BackendResults>;
   /** Sessions the viewer may see that match the filters, not removed, newest first by
    * `updated_at`: at most `limit`, after `after`. */
@@ -309,6 +313,9 @@ export interface IndexWriter {
   reset(): Promise<string>;
   /** Housekeeping after a pass; nothing for SQLite. */
   maintain(signal: AbortSignal): Promise<void>;
+  /** The compaction `maintain` would run when due, alone: for a pass stopped at its budget,
+   * which does not call `maintain`. Absent for SQLite. */
+  compact?(signal: AbortSignal): Promise<void>;
   /** Ask the indexer to scrub on its next pass, so deleted text leaves the storage now rather
    * than at the next scheduled scrub (`seshi search --scrub`). Absent for a backend that
    * deletes text when it commits (SQLite). */

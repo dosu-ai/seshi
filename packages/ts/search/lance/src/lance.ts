@@ -138,9 +138,42 @@ const SCRUB_KEYS = [
   SCRUB_FAILURES,
 ];
 
+/** A generation's tables' versions by table name, as `meta` keeps them (`<gen>.optimized_versions`
+ * = `sessions:7,events_k3x9:13,…`): keyed by name, so a table a scrub replaces starts again from
+ * its copy's version rather than being compared with the one it replaced. */
+type Versions = Map<string, number>;
+
+function formatVersions(versions: Versions): string {
+  return [...versions].map(([name, version]) => `${name}:${version}`).join(",");
+}
+
+/** What `formatVersions` wrote. Anything else, as the positional list written before tables
+ * were named in it, reads as no baseline. */
+function parseVersions(text: string | undefined): Versions {
+  const out: Versions = new Map();
+  for (const part of (text ?? "").split(",")) {
+    const at = part.lastIndexOf(":");
+    const version = Number(part.slice(at + 1));
+    if (at > 0 && Number.isInteger(version)) out.set(part.slice(0, at), version);
+  }
+  return out;
+}
+
+/** The most versions any table has advanced past its baseline (Lance table versions, not
+ * pages: a page's commit writes several to `events`). A table with no baseline counts 0. */
+function mostAdvanced(baseline: Versions, current: Versions): number {
+  let most = 0;
+  for (const [name, version] of current) {
+    const from = baseline.get(name);
+    if (from !== undefined) most = Math.max(most, version - from);
+  }
+  return most;
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+const DEFAULT_OPTIMIZE_COMMITS = 64;
 /** Rows copied per `add()` in a scrub. */
 const COPY_BATCH = 50_000;
 /** A scrub indexes its copy of a table in parts of this many rows (1,000,000): see
@@ -592,8 +625,20 @@ export class LanceIndex implements IndexStore {
   private readonly gens = new Map<string, Promise<Connection>>();
   private readonly tables = new Map<string, Promise<Table>>();
   private cached: { meta: Meta; at: number } | undefined;
+  /** The read of `meta` in flight, which callers asking at once (readiness probes) share. */
+  private metaRead: Promise<Meta> | undefined;
+  /** Counts writes to `meta`, so a read that started before one is not kept. */
+  private metaWrites = 0;
+  /** The last check that the live generation's tables can be read (`ready()`), kept like `meta`. */
+  private probe: { tables: string; at: number; done: Promise<void> } | undefined;
   /** Rows committed to a generation being built since its tables were last optimized. */
   private buildRows = 0;
+  /** Generations committed to since `optimizeDue` last read their versions. Undefined until
+   * its first run after opening, which reads every generation's, so commits made before a
+   * restart still count. */
+  private committed: Set<string> | undefined;
+  /** Generations whose tables have advanced past their `optimized_versions`, as last read. */
+  private readonly uncompacted = new Set<string>();
 
   constructor(options: LanceIndexOptions, index: IndexOptions) {
     this.options = options;
@@ -663,23 +708,44 @@ export class LanceIndex implements IndexStore {
 
   // --- meta ---------------------------------------------------------------------------------
 
-  /** `meta` as one map. Readers keep it `readConsistency` seconds; `fresh` reads it now. */
-  private async meta(fresh = false): Promise<Meta> {
+  /** `meta` as one map. Readers keep it `readConsistency` seconds, and share one read when
+   * several ask at once (every API instance's readiness probe asks); `fresh` reads it now. */
+  private meta(fresh = false): Promise<Meta> {
     const now = this.now();
-    if (!fresh && this.cached && now - this.cached.at < this.consistency * 1000) {
-      return this.cached.meta;
+    if (fresh) return this.readMeta(true, now);
+    if (this.cached && now - this.cached.at < this.consistency * 1000) {
+      return Promise.resolve(this.cached.meta);
     }
+    if (this.metaRead === undefined) {
+      const read = this.readMeta(false, now);
+      const done = () => {
+        if (this.metaRead === read) this.metaRead = undefined;
+      };
+      read.then(done, done);
+      this.metaRead = read;
+    }
+    return this.metaRead;
+  }
+
+  private async readMeta(fresh: boolean, now: number): Promise<Meta> {
+    const writes = this.metaWrites;
     const meta: Meta = new Map();
-    if (this.metaTable === undefined) {
-      // A reader opened before the indexer made the index.
-      this.metaTable = await this.openMeta();
-      if (this.metaTable === undefined) return meta;
+    // A reader opened before the indexer made the index finds none, and keeps that as long.
+    this.metaTable ??= await this.openMeta();
+    if (this.metaTable !== undefined) {
+      if (fresh) await this.metaTable.checkoutLatest();
+      const rows = await this.metaTable.query().select(["key", "value"]).toArray();
+      for (const row of rows) meta.set(String(row.key), String(row.value));
     }
-    if (fresh) await this.metaTable.checkoutLatest();
-    const rows = await this.metaTable.query().select(["key", "value"]).toArray();
-    for (const row of rows) meta.set(String(row.key), String(row.value));
-    this.cached = { meta, at: now };
+    if (writes === this.metaWrites) this.cached = { meta, at: now };
     return meta;
+  }
+
+  /** Forget what was read of `meta`, after writing it. */
+  private metaChanged(): void {
+    this.metaWrites++;
+    this.cached = undefined;
+    this.metaRead = undefined;
   }
 
   private async openMeta(): Promise<Table | undefined> {
@@ -696,7 +762,7 @@ export class LanceIndex implements IndexStore {
       .whenMatchedUpdateAll()
       .whenNotMatchedInsertAll()
       .execute(makeArrowTable(rows, { schema: SCHEMAS.meta }));
-    this.cached = undefined;
+    this.metaChanged();
   }
 
   private live(meta: Meta): string | undefined {
@@ -835,6 +901,34 @@ export class LanceIndex implements IndexStore {
     const at = (kind: Kind) =>
       under(under(this.options.uri, gen), `${this.tableName(meta, gen, kind)}.lance`);
     return { sessions: at("sessions"), events: at("events"), llm_calls: at("llm_calls") };
+  }
+
+  /** The live generation has caught up once and each of its tables can be read; throws
+   * `IndexUnavailable` when one cannot. The tables are checked at most every
+   * `readConsistency` seconds, once for however many probes ask meanwhile. */
+  async ready(): Promise<boolean> {
+    return this.reading(async () => {
+      const meta = await this.meta();
+      const gen = this.live(meta);
+      if (gen === undefined || !this.servable(meta, gen)) return false;
+      if (meta.get(gk(gen, "ready_at")) === undefined) return false;
+      await this.readable(meta, gen);
+      return true;
+    });
+  }
+
+  private readable(meta: Meta, gen: string): Promise<void> {
+    const kinds = this.kinds(meta, gen);
+    const tables = kinds.map((kind) => `${gen}/${this.tableName(meta, gen, kind)}`).join(",");
+    const now = this.now();
+    const held = this.probe;
+    if (held?.tables === tables && now - held.at < this.consistency * 1000) return held.done;
+    const done = (async () => {
+      for (const kind of kinds) await (await this.table(meta, gen, kind)).countRows();
+    })();
+    done.catch(() => undefined);
+    this.probe = { tables, at: now, done };
+    return done;
   }
 
   /** A generation this code can read: written under its schema. */
@@ -1263,6 +1357,7 @@ export class LanceIndex implements IndexStore {
     const meta = await this.meta(true);
     const gen = page.generation;
     if (this.writing(meta) !== gen) return { stale: true, refused: [], removed: 0 };
+    this.committed?.add(gen);
     const step = async (name: CommitStep) => this.options.beforeStep?.(name);
     const owner = page.owner;
     const archives = [
@@ -1557,6 +1652,7 @@ export class LanceIndex implements IndexStore {
     if (meta.get(gk(gen, "ready_at")) === undefined) values[gk(gen, "ready_at")] = at;
     if (meta.get(gk(gen, "indexed")) === undefined) {
       // A generation's full-text indexes are built once, when it has caught up.
+      this.committed?.add(gen);
       for (const kind of KINDS) await this.textIndexes(await this.table(meta, gen, kind), kind);
       values[gk(gen, "indexed")] = at;
     }
@@ -1648,24 +1744,59 @@ export class LanceIndex implements IndexStore {
     if (failure !== undefined) throw failure;
   }
 
-  /** `optimize()` the live generation and one being built, each at most every
-   * `optimizeEvery` and only when something was committed since. */
+  /** Mid-pass upkeep, for a pass stopped at its budget: the compaction `optimizeDue` finds due,
+   * without the trash, rebuild or scrub `maintain()` also runs. A feed busy enough that no
+   * pass finishes would otherwise never compact. Nothing while a scrub runs. */
+  async compact(signal: AbortSignal): Promise<void> {
+    if (this.options.readOnly) return;
+    const meta = await this.meta(true);
+    if (meta.get(SCRUB_STARTED)) return;
+    await this.optimizeDue(meta, this.now(), signal);
+  }
+
+  /** `optimize()` the live generation and one being built when something was committed and
+   * either `optimizeEvery` has elapsed or a table has advanced `optimizeCommits` versions since
+   * the last `optimize()`. Versions are read only for a generation committed to since they were
+   * last read, or one found behind then whose `optimizeEvery` has come: an idle pass reads
+   * none. */
   private async optimizeDue(meta: Meta, now: number, signal: AbortSignal): Promise<void> {
     const grace = this.options.grace ?? 15 * MINUTE;
+    const every = this.options.optimizeEvery ?? HOUR;
+    const most = this.options.optimizeCommits ?? DEFAULT_OPTIMIZE_COMMITS;
     // The live generation, and one being built: a build's scalar indexes need it too.
     const gens = [this.live(meta), this.building(meta)].filter((g): g is string => g !== undefined);
     let optimized = false;
     for (const gen of gens) {
       const last = Date.parse(meta.get(gk(gen, "optimized_at")) ?? "") || 0;
-      if (now - last < (this.options.optimizeEvery ?? HOUR)) continue;
+      const byTime = now - last >= every;
+      const recount = this.committed === undefined || this.committed.has(gen);
+      if (!recount && !(byTime && this.uncompacted.has(gen))) continue;
+      const baseline = meta.get(gk(gen, "optimized_versions"));
       const versions = await this.versions(meta, gen);
-      if (meta.get(gk(gen, "optimized_versions")) === versions) continue;
-      if (!(await this.optimize(meta, gen, signal))) return;
+      this.committed?.delete(gen);
+      if (formatVersions(versions) === baseline) {
+        this.uncompacted.delete(gen);
+        continue;
+      }
+      this.uncompacted.add(gen);
+      if (!byTime && mostAdvanced(parseVersions(baseline), versions) < most) continue;
+      if (!(await this.optimize(meta, gen, signal))) {
+        this.committed?.add(gen);
+        return;
+      }
       await this.setMeta({
         [gk(gen, "optimized_at")]: new Date(now).toISOString(),
-        [gk(gen, "optimized_versions")]: await this.versions(meta, gen),
+        [gk(gen, "optimized_versions")]: formatVersions(await this.versions(meta, gen)),
       });
+      this.uncompacted.delete(gen);
       optimized = true;
+    }
+    this.committed ??= new Set();
+    for (const gen of [...this.committed, ...this.uncompacted]) {
+      if (!gens.includes(gen)) {
+        this.committed.delete(gen);
+        this.uncompacted.delete(gen);
+      }
     }
     if (optimized) {
       await (this.metaTable as Table).optimize({ cleanupOlderThan: new Date(now - grace) });
@@ -1691,13 +1822,14 @@ export class LanceIndex implements IndexStore {
     return true;
   }
 
-  /** The tables' versions: what changes when anything was committed. */
-  private async versions(meta: Meta, gen: string): Promise<string> {
-    const out: number[] = [];
+  /** The tables' versions, by name: what changes when anything was committed. */
+  private async versions(meta: Meta, gen: string): Promise<Versions> {
+    const out: Versions = new Map();
     for (const kind of this.kinds(meta, gen)) {
-      out.push(await (await this.table(meta, gen, kind)).version());
+      const table = await this.table(meta, gen, kind);
+      out.set(this.tableName(meta, gen, kind), await table.version());
     }
-    return out.join(",");
+    return out;
   }
 
   /** Whether this pass scrubs: something is due, and it is a `scrubEvery` since the last
@@ -1745,7 +1877,7 @@ export class LanceIndex implements IndexStore {
           schema: SCHEMAS.meta,
         }),
       );
-    this.cached = undefined;
+    this.metaChanged();
   }
 
   /** Delete these `meta` keys, each only while it still holds the value read: a request made
@@ -1757,13 +1889,13 @@ export class LanceIndex implements IndexStore {
       .map(([key, value]) => `(key = ${sqlString(key)} AND value = ${sqlString(value)})`)
       .join(" OR ");
     await (this.metaTable as Table).delete(where);
-    this.cached = undefined;
+    this.metaChanged();
   }
 
   private async deleteMeta(keys: readonly string[]): Promise<void> {
     if (keys.length === 0) return;
     await (this.metaTable as Table).delete(`key IN (${sqlList(keys)})`);
-    this.cached = undefined;
+    this.metaChanged();
   }
 
   /** Rewrite `events`, `sessions` and every other table that holds deleted rows, in the live
@@ -1811,7 +1943,7 @@ export class LanceIndex implements IndexStore {
           if (!TEXT_KINDS.has(kind) && (await old.stats()).numDeletedRows === 0) continue;
           const name = `${kind}_${Date.now().toString(36)}${crypto.randomUUID().slice(0, 6)}`;
           copy = { gen, name };
-          await this.copyTable(
+          const copied = await this.copyTable(
             old,
             gen,
             kind,
@@ -1820,8 +1952,15 @@ export class LanceIndex implements IndexStore {
             run,
           );
           await this.options.beforeScrubStep?.("switch", kind);
-          await this.trash([{ gen, table: this.tableName(meta, gen, kind), at: this.now() }], {
+          // The copy is compacted, and its versions start again: it is the baseline the next
+          // commits count from, in the same write that switches to it.
+          const oldName = this.tableName(meta, gen, kind);
+          const baseline = parseVersions(meta.get(gk(gen, "optimized_versions")));
+          baseline.delete(oldName);
+          baseline.set(name, await copied.version());
+          await this.trash([{ gen, table: oldName, at: this.now() }], {
             [gk(gen, `table.${kind}`)]: name,
+            [gk(gen, "optimized_versions")]: formatVersions(baseline),
           });
           await this.options.beforeScrubStep?.("switched", kind);
           copy = undefined;
@@ -1857,7 +1996,7 @@ export class LanceIndex implements IndexStore {
    * sorts only the new rows: built over the whole table at once from a bucket, the btree on
    * `events.id` outgrew LanceDB's memory pool at 10M records (`Resources exhausted`), and that
    * pool is set only by the environment the worker starts in (docs/seshi/lancedb-search.md,
-   * "The scrub at 10M records"). Its full-text indexes are built once it is filled. */
+   * "The scrub at 10M records"). Its full-text indexes are built once it is filled. Returns the copy. */
   private async copyTable(
     old: Table,
     gen: string,
@@ -1865,7 +2004,7 @@ export class LanceIndex implements IndexStore {
     name: string,
     text: boolean,
     run: ScrubRun,
-  ): Promise<void> {
+  ): Promise<Table> {
     const step = (s: ScrubStep) => this.options.beforeScrubStep?.(s, kind);
     const part = this.options.scrubPartRows ?? SCRUB_PART_ROWS;
     await step("copy");
@@ -1909,6 +2048,7 @@ export class LanceIndex implements IndexStore {
       await run.beat();
       await this.textIndexes(copy, kind);
     }
+    return copy;
   }
 
   /** Drop the copy a scrub was making, unless `meta` already names it: a switch that wrote
@@ -2003,7 +2143,7 @@ export class LanceIndex implements IndexStore {
         const stale = [...meta.keys()].filter((k) => k.startsWith(prefix));
         if (stale.length > 0) {
           await (this.metaTable as Table).delete(`key IN (${sqlList(stale)})`);
-          this.cached = undefined;
+          this.metaChanged();
         }
       }
       changed = true;

@@ -516,6 +516,7 @@ backend = "lance"
 # uri = "s3://other-bucket/seshi-search"
 read_consistency = "5s"
 optimize = "1h"
+optimize_commits = 64
 scrub = "24h"
 ```
 
@@ -568,8 +569,12 @@ scrub = "24h"
   `seshi search --scrub` after a failure tries again on the next pass. A graceful shutdown
   part-way is not a failure.
 - **Upkeep.** After a pass that committed something, at most every `search.lance.optimize` (an
-  hour), the worker compacts the tables and adds new rows to their indexes. That rewrites the
-  indexes, so it takes longer as the index grows: about 2 minutes at 1M records and 17 at 10M.
+  hour), the worker compacts the tables and adds new rows to their indexes. It does so sooner
+  once any table's version has advanced `search.lance.optimize_commits` (64) times since the
+  last compaction (each page committed adds several versions to `events`). The worker checks
+  after each pass and when a pass stops at its budget, so it compacts even when no pass
+  finishes. Compacting rewrites the indexes, so it takes longer as the index grows: about 2
+  minutes at 1M records and 17 at 10M.
   The scrub rewrites the tables the same way: about 7 minutes at 10M records, with up to 15 GB
   of memory (most of it building the full-text indexes), so size the worker's host for it. The
   design fits up to about 10M records (about four months of a 50-person team);

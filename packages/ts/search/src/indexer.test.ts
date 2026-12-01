@@ -826,6 +826,39 @@ describe("the indexer (F10.2)", () => {
     expect((await index.state()).sessions).toBe(7);
   });
 
+  it("compacts when a pass stops at its budget, and leaves the rest of the upkeep to one that finishes", async () => {
+    for (let i = 0; i < 7; i++) {
+      await db().ingest({ format: "trajectory", session_id: `s${i}`, transcript: log(`t${i}`) });
+    }
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const upkeep: string[] = [];
+    const writer = new Proxy(index, {
+      get(target, prop) {
+        if (prop === "compact" || prop === "maintain") {
+          return async () => {
+            upkeep.push(prop);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const indexer = new Indexer({
+      store,
+      index: writer,
+      events: EVENTS,
+      now: () => clock,
+      ownerRefreshMs: 0,
+      pageSize: 2,
+      budget: 3,
+    });
+    expect(await indexer.run()).toMatchObject({ more: true });
+    expect(upkeep).toEqual(["compact"]);
+    expect((await indexer.catchUp()).caught_up).toBe(true);
+    expect(upkeep.at(-1)).toBe("maintain");
+    expect(upkeep.filter((u) => u === "maintain")).toHaveLength(1);
+  });
+
   it("adds a continuation written by a clock behind the one that wrote the session", async () => {
     // Two API instances (or a laptop in local mode) stamp updated_at with clocks that
     // disagree: the continuation's metadata says it is older than what it extends.

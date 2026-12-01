@@ -33,7 +33,7 @@ import {
   type Store,
 } from "@seshi/store";
 import { Field, Schema, Utf8 } from "apache-arrow";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lanceIndex } from "./index";
 import {
   COMMIT_STEPS,
@@ -918,6 +918,150 @@ describe("LanceIndex", () => {
     expect(await events.version()).toBe(version);
     expect(await names(index, "second")).toEqual(["s2"]);
     events.close();
+  });
+
+  it("compacts early once uncompacted commits reach optimizeCommits, even before optimizeEvery", async () => {
+    // Each replace commit writes 2 versions to events (delete + add), so 2 commits = 4 versions
+    // (< 5) and the 3rd commit reaches 6 versions (>= 5).
+    const index = await open({ optimizeEvery: 60 * 60_000, optimizeCommits: 5 });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(new AbortController().signal); // initial optimize
+
+    const gen = await index.generation();
+    const events = await (await connect(join(uri, gen))).openTable("events");
+    const unindexed = async () => {
+      await events.checkoutLatest();
+      return (await events.indexStats("text_idx"))?.numUnindexedRows;
+    };
+
+    // 2 commits (4 table versions): below threshold (5) and well before 1h -> does not compact yet
+    await commit(index, [replace(2, ["commit two"])]);
+    await commit(index, [replace(3, ["commit three"])]);
+    await index.maintain(new AbortController().signal);
+    expect(await unindexed()).toBe(2);
+
+    // 3rd commit (6 table versions) reaches optimizeCommits -> compacts early without advancing clock
+    await commit(index, [replace(4, ["commit four"])]);
+    await index.maintain(new AbortController().signal);
+    expect(await unindexed()).toBe(0);
+    expect(await names(index, "four")).toEqual(["s4"]);
+    events.close();
+  });
+
+  /** The rows of `gen`'s `events` its full-text index does not cover yet: 0 just after a
+   * compaction. Reads the table a scrub switched to, when it has. */
+  async function unindexedEvents(gen: string): Promise<number | undefined> {
+    const name = readdirSync(join(uri, gen))
+      .map((f) => f.replace(/\.lance$/, ""))
+      .filter((f) => f === "events" || f.startsWith("events_"))
+      .sort()
+      .at(-1) as string;
+    const events = await (await connect(join(uri, gen))).openTable(name);
+    try {
+      return (await events.indexStats("text_idx"))?.numUnindexedRows;
+    } finally {
+      events.close();
+    }
+  }
+
+  it("counts commits after a scrub from its copy's versions, so the scrub never delays compaction", async () => {
+    const signal = new AbortController().signal;
+    const index = await open({ optimizeEvery: 60 * 60_000, optimizeCommits: 5 });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    // Take `events` well past the version the scrub's copy starts again from.
+    for (let n = 2; n < 14; n++) {
+      await commit(index, [replace(n, [`before ${n}`])]);
+      await index.maintain(signal);
+    }
+    const gen = await index.generation();
+    await index.scrub(signal);
+    expect(await unindexedEvents(gen)).toBe(0);
+
+    await commit(index, [replace(14, ["after one"])]);
+    await commit(index, [replace(15, ["after two"])]);
+    await index.maintain(signal);
+    expect(await unindexedEvents(gen)).toBe(2);
+    // The third commit takes the copy 6 versions past its own: compacted, an hour early.
+    await commit(index, [replace(16, ["after three"])]);
+    await index.maintain(signal);
+    expect(await unindexedEvents(gen)).toBe(0);
+    expect(await names(index, "three")).toEqual(["s16"]);
+  });
+
+  it("reads no table versions on a pass that committed nothing, and all of them after a restart", async () => {
+    const signal = new AbortController().signal;
+    const options = { optimizeEvery: 60 * 60_000, optimizeCommits: 5 };
+    const index = await open(options);
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    const gen = await index.generation();
+    const probe = await (await connect(join(uri, gen))).openTable("events");
+    const version = vi.spyOn(Object.getPrototypeOf(probe), "version");
+    probe.close();
+    try {
+      for (let i = 0; i < 3; i++) await index.maintain(signal);
+      expect(version).not.toHaveBeenCalled();
+
+      // Below optimizeCommits: read once after the commits, then not again until another.
+      await commit(index, [replace(2, ["two"])]);
+      await commit(index, [replace(3, ["three"])]);
+      await index.maintain(signal);
+      expect(version).toHaveBeenCalled();
+      version.mockClear();
+      await index.maintain(signal);
+      expect(version).not.toHaveBeenCalled();
+
+      // A worker started now reads them once, and finds the commits the last one left.
+      await commit(index, [replace(4, ["four"])]);
+      const restarted = await open(options);
+      await restarted.maintain(signal);
+      expect(version).toHaveBeenCalled();
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      version.mockRestore();
+    }
+  });
+
+  it("compacts at a pass's budget what is due, and leaves a requested rebuild and scrub to maintain()", async () => {
+    const signal = new AbortController().signal;
+    const index = await open({ optimizeEvery: 60 * 60_000, optimizeCommits: 5 });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    const gen = await index.generation();
+    await index.requestScrub?.();
+    await index.requestRebuild?.();
+
+    await commit(index, [replace(2, ["two"])]);
+    await commit(index, [replace(3, ["three"])]);
+    await index.compact?.(signal);
+    expect(await unindexedEvents(gen)).toBe(2);
+    await commit(index, [replace(4, ["four"])]);
+    await index.compact?.(signal);
+    expect(await unindexedEvents(gen)).toBe(0);
+
+    const state = await index.state();
+    expect(state.generation).toBe(gen);
+    expect(state.building).toBeUndefined();
+    expect(state.requested).toEqual({ rebuild: expect.any(String), scrub: expect.any(String) });
+  });
+
+  it("is ready once the live generation caught up and its tables can be read", async () => {
+    const index = await open();
+    expect(await index.ready?.()).toBe(false);
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    expect(await index.ready?.()).toBe(true);
+    const gen = await index.generation();
+    rmSync(join(uri, gen, "events.lance"), { recursive: true, force: true });
+    // The instance that had its tables open notices too, as does one opened since.
+    await expect(index.ready?.()).rejects.toBeInstanceOf(IndexUnavailable);
+    const reader = await open({ readOnly: true });
+    await expect(reader.ready?.()).rejects.toBeInstanceOf(IndexUnavailable);
   });
 
   it("answers IndexUnavailable when its storage cannot be read", async () => {

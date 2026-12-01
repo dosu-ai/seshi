@@ -17,15 +17,16 @@ import {
   type SessionSummary,
 } from "@seshi/model";
 import { accessDeniedIn, decodeMetadata, getBytes, isOwner, keys, type Store } from "@seshi/store";
-import type {
-  BackendHit,
-  BackendQuery,
-  IndexedSession,
-  IndexStore,
-  OpenIndex,
-  ScrubFailure,
-  SessionListQuery,
-  SessionPosition,
+import {
+  type BackendHit,
+  type BackendQuery,
+  type IndexedSession,
+  type IndexStore,
+  IndexUnavailable,
+  type OpenIndex,
+  type ScrubFailure,
+  type SessionListQuery,
+  type SessionPosition,
 } from "./backend";
 import { readFeed } from "./feed";
 import { Indexer, type IndexerLogger, type IndexerOptions, type IndexerRun } from "./indexer";
@@ -542,8 +543,21 @@ export class SearchService {
     return this.reading(async (index) => index.sqlTables?.());
   }
 
-  ready(): Promise<boolean> {
-    return this.reading(async (index) => (await index.state()).ready_at !== undefined);
+  /** Whether the index has caught up once and can be read: a readiness probe's question.
+   * Throws `IndexUnavailable` when the index cannot be opened or read, whatever the backend
+   * threw (a damaged SQLite file, a bucket that refuses), and `SearchUnavailable` once shut
+   * down. */
+  async ready(): Promise<boolean> {
+    try {
+      return await this.reading(async (index) =>
+        index.ready ? index.ready() : (await index.state()).ready_at !== undefined,
+      );
+    } catch (err) {
+      if (err instanceof SearchUnavailable || err instanceof IndexUnavailable) throw err;
+      throw new IndexUnavailable(`the search index cannot be read: ${(err as Error).message}`, {
+        cause: err,
+      });
+    }
   }
 
   /** Answer `request` as `viewer` may see it. Throws `SearchQueryError` for a request that

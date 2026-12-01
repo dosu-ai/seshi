@@ -81,6 +81,7 @@ describe("precedence (F1.1)", () => {
       watch_config: false,
       runtime_config: "file",
       config_poll: 10_000,
+      shutdown_grace: 5_000,
     });
     expect(config.secrets).toEqual({ keys: {} });
     expect(config.store).toEqual({ url: "file:///data" });
@@ -138,6 +139,7 @@ describe("precedence (F1.1)", () => {
       lance: {
         read_consistency: 5_000,
         optimize: 3_600_000,
+        optimize_commits: 64,
         scrub: 86_400_000,
         max_scored_rows: 10_000,
         max_recent_rows: 100_000,

@@ -12,6 +12,9 @@ export interface LanceSettings {
   readConsistency?: number;
   /** `optimize()` at most this often, in ms, and only after a commit (an hour). */
   optimizeEvery?: number;
+  /** Compact sooner, without waiting for `optimizeEvery`, once a table's version has advanced
+   * this many times since the last `optimize()` (64). */
+  optimizeCommits?: number;
   /** A due scrub at most this often, in ms (a day). */
   scrubEvery?: number;
   /** Rows a relevance search scores at most (10,000). */

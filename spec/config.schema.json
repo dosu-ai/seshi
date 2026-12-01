@@ -68,6 +68,22 @@
               "maximum": 9007199254740991
             }
           ]
+        },
+        "shutdown_grace": {
+          "description": "On SIGTERM or SIGINT, how long an API instance lets in-flight requests finish before it closes their connections; at most 10m. It then takes up to 10s more to stop its jobs and close the index, so on Kubernetes keep terminationGracePeriodSeconds above both. A second signal exits at once.",
+          "default": "5s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -2404,6 +2420,13 @@
                   "maximum": 9007199254740991
                 }
               ]
+            },
+            "optimize_commits": {
+              "default": 64,
+              "description": "Compact sooner, without waiting for optimize, once a table's version has advanced this many times since the last compaction. It counts LanceDB table versions, not pages: committing a page adds several to events.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
             },
             "scrub": {
               "description": "How often, at most, the worker rewrites the tables so that deleted, retracted and redacted text leaves the bucket (F10.12). seshi search --scrub asks for one sooner.",

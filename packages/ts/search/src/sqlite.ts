@@ -675,6 +675,11 @@ export class SqliteIndex implements IndexStore {
     return out;
   }
 
+  /** One `meta` row: `state()` also counts every session and event. */
+  async ready(): Promise<boolean> {
+    return this.meta("ready_at") !== undefined;
+  }
+
   async state(): Promise<IndexState> {
     // One read snapshot: readiness and counts as of one moment.
     return this.db

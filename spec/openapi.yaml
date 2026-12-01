@@ -14,7 +14,7 @@ info:
     the JSON Schemas in `schemas/`, which these components reference. A reader can read the
     bucket, or ask for a trace rendered as Letta, OTLP or ATIF (`GET …/trace?format=`).
 
-    Every request but `/healthz`, `/v1/auth/config` and `/v1/auth/exchange` carries
+    Every request but `/healthz`, `/readyz`, `/v1/auth/config` and `/v1/auth/exchange` carries
     `Authorization: Bearer <token>` (X5): the org key with the caller's username in
     `X-Seshi-User`, a session, device, admin or service token, or a static token from config.
     The credential names the caller's owner ID and carries scopes (`sessions:write`,
@@ -76,6 +76,46 @@ paths:
                     type: string
                     description: The server's release.
               example: { ok: true, version: "0.1.1" }
+
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness.
+      operationId: ready
+      security: []
+      responses:
+        "200":
+          description: The server is ready to serve requests (and its search index is ready, when search is enabled on an API instance).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, version]
+                properties:
+                  ok: { const: true }
+                  version:
+                    type: string
+                    description: The server's release.
+              example: { ok: true, version: "0.32.0" }
+        "503":
+          description: The search index is still building or unavailable.
+          headers:
+            Retry-After:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, version, reason]
+                properties:
+                  ok: { const: false }
+                  version:
+                    type: string
+                    description: The server's release.
+                  reason:
+                    type: string
+                    description: Why the instance is not ready (e.g. index_building or index_unavailable).
+              example: { ok: false, version: "0.32.0", reason: "index_building" }
 
   /v1/auth/config:
     get:
