@@ -1,3 +1,10 @@
+# [0.37.0](https://github.com/dosu-ai/seshi/compare/v0.36.1...v0.37.0) (2026-12-01)
+
+
+### Features
+
+* **server:** add /readyz probe, shutdown_grace, and LanceDB commit-count compaction ([#104](https://github.com/dosu-ai/seshi/issues/104)) ([10a377e](https://github.com/dosu-ai/seshi/commit/10a377e73128ad4a08f2573ec59723076f510312))
+
 ## [0.36.1](https://github.com/dosu-ai/seshi/compare/v0.36.0...v0.36.1) (2026-12-01)
 
 
