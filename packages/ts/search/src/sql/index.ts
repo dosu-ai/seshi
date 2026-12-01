@@ -11,6 +11,7 @@ export { SQLITE_FUNCTIONS, SQLITE_TABLE_FUNCTIONS } from "./functions";
 export {
   residentBytes,
   SqlBusy,
+  SqlCancelled,
   SqlPool,
   type SqlPoolOptions,
   type SqlPoolStatus,

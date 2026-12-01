@@ -751,6 +751,8 @@ export class Instance {
   start(): void {
     if (this.closed) throw new Error("this instance is closed");
     this.jobs.start();
+    // Only an API instance answers sql: its DuckDB workers start now, not with the first query.
+    if (this.api) this.sql?.warm(this.config.search.backend);
   }
 
   /** Stop the jobs and write what source health counted, each bounded by `timeoutMs`. The

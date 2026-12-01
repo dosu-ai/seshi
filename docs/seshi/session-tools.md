@@ -329,8 +329,15 @@ Worker thread running a query did not stop when `terminate()` was called (the sp
 API's does not.
 
 - **The pool.** The API (or, on a laptop, `seshi sql` and `seshi mcp`) keeps
-  `[search.sql] workers` processes (default 2 on a server, 1 on a laptop), started when the
-  index is servable, each running one query at a time.
+  `[search.sql] workers` processes (default 2 on a server, 1 on a laptop), each running one
+  query at a time. SQLite's start with the first query; DuckDB's, which take seconds each to
+  load DuckDB and the `lance` extension, start in the background as the API starts, one at a
+  time so two cold starts do not share the disk. A query waits for a worker that is starting; one
+  that has not said ready within 20 s (DuckDB's: 60 s) is killed and replaced (a `ready` it writes
+  after that is ignored), and one that exits before it is ready, or whose process cannot be
+  started, answers the queries waiting `internal` at once when no other worker is up or starting,
+  and is retried after a backoff. Starting them never fails the API's own start. A query whose
+  HTTP request goes away while it waits leaves the queue.
 - **Its environment** is built, not inherited: `PATH`, `HOME` and `TMPDIR` pointing at a private
   folder, and on LanceDB only the read-only credential from `[search.sql.storage]` (see
   [the lance extension](#the-lance-extension-and-the-workers-credential)). No seshi secrets,

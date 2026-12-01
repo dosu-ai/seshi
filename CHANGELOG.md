@@ -1,3 +1,10 @@
+## [0.36.1](https://github.com/dosu-ai/seshi/compare/v0.36.0...v0.36.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **search:** start DuckDB sql workers at boot, one at a time, and wait for them ([#111](https://github.com/dosu-ai/seshi/issues/111)) ([303a209](https://github.com/dosu-ai/seshi/commit/303a2099247deeeb9d6cb68039cbd04d42738dde))
+
 # [0.36.0](https://github.com/dosu-ai/seshi/compare/v0.35.0...v0.36.0) (2026-12-01)
 
 
