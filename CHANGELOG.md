@@ -1,3 +1,10 @@
+# [0.39.0](https://github.com/dosu-ai/seshi/compare/v0.38.0...v0.39.0) (2026-12-01)
+
+
+### Features
+
+* **search:** compact the LanceDB index on unindexed rows, prune only versions no reader holds, and log every compaction ([#113](https://github.com/dosu-ai/seshi/issues/113)) ([9ca84ef](https://github.com/dosu-ai/seshi/commit/9ca84efe791fcc8f90c1c09fccbaf5d6fcd0da6a))
+
 # [0.38.0](https://github.com/dosu-ai/seshi/compare/v0.37.0...v0.38.0) (2026-12-01)
 
 
