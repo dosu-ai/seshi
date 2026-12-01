@@ -198,7 +198,11 @@ SESHI_SEARCH__BACKEND=lance
 
 The server starts its `sql` workers in the background as it starts, one at a time, and each
 loads DuckDB and its `lance` extension, which takes a few seconds (longer on a busy host). A
-query sent before then waits for the first worker.
+query sent before then waits for the first worker. Before any of that, a query sent while the
+index is still being built is answered `503` (`index_unavailable`, with `Retry-After`) at once:
+retry it. A query that waits for a cold worker can take up to about 80 s
+([search.md](../../docs/search.md#sql-on-a-lancedb-index)); the TLS add-on's Caddy sets no
+response timeout, but a proxy of your own in front may need a longer one for `/v1/sql`.
 
 ## Upgrading
 

@@ -226,8 +226,9 @@ binary has: the server keeps `search.sql.workers` of them (2; 1 on a laptop), st
 first statement (on a LanceDB index, when the server starts: [below](#sql-on-a-lancedb-index)),
 each running one at a time. A statement sent while the workers are still starting waits for
 one, and its timeout counts from when a worker takes it. A worker that has not started within
-20 s (60 s on DuckDB) is killed and replaced; when it, or one that exits before it is ready,
-leaves no worker up or starting, the statements waiting are answered `500` at once.
+20 s (60 s on DuckDB) is killed and replaced; when it, or one that exits before it is ready or
+cannot be started at all, leaves no worker up or starting, the statements waiting are answered
+`500` at once, and another is started after a backoff (100 ms, doubling to 5 s).
 
 A SQLite worker opens the index file read-only, creates the three views as `TEMP` views with
 the caller's scope, turns on `query_only`, checks the statement, and reads at most `max_rows`
@@ -269,6 +270,19 @@ other work: 20 s was measured on a 4-CPU container whose indexer ran every secon
 process starts its workers when the server starts, in the background (`/healthz` does not wait
 for them), and starts them one at a time: the first is up as soon as it can be, and the next
 finds the files already read. A statement sent before then waits for the first.
+
+**How long a statement can take.** With the default settings, a statement that has to wait for a
+cold DuckDB worker can take about 80 s before it is answered: up to 60 s for the worker to start
+(past that it is killed, and the statement answered `500`), then up to `search.sql.timeout` (15
+s) to run, and 5 s more before a worker that has not stopped is killed (`sql_timeout`). Before
+any of that come reading the index's status, which answers `503 index_unavailable` at once while
+the index is still being built, and, with a delegated `[search.sql.storage]`, minting the
+workers' credential (up to `search.sql.timeout`). A statement queued behind busy workers waits
+for each ahead of it in turn, up to 20 s each, so 80 s is no end-to-end bound either. A proxy or
+load balancer in front with a 60 s timeout can answer `504` for the first statements after a
+start; give `/v1/sql` a longer one, or retry after a `504`. A client that disconnects while its
+statement waits for a worker takes it off the queue; one a worker has taken runs to its end or
+its timeout.
 
 **The read-only credential.** DuckDB's `lance` extension reads the bucket through Lance's own
 object store, which DuckDB's lock-down does not bind: a statement that named a path, or called

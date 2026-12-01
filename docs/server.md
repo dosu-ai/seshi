@@ -218,7 +218,9 @@ one, not scaled to zero), or run its jobs from cron with `seshi sync run <id>` f
 polled source, `seshi sync assemble` for OTLP and Datadog sessions, `seshi sync prune` for
 retention and, with a shared search index, `seshi sync search`. Keep
 the request timeout at 120 seconds or more; a large transcript can take that long to normalize
-and verify. Platforms that cap request bodies (Cloud Run's HTTP/1 limit is 32 MiB) are fine as
+and verify. That is no ceiling for every route: on the `-sql` image, a `POST /v1/sql` sent while
+the DuckDB workers are still starting can take about 80 seconds with the default settings, and
+longer behind busy workers ([search.md](search.md#sql-on-a-lancedb-index) works it out). Platforms that cap request bodies (Cloud Run's HTTP/1 limit is 32 MiB) are fine as
 long as clients send `Content-Encoding: gzip`, which every route accepts.
 
 To run the image on one host, use the Docker kit in
