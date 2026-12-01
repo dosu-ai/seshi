@@ -9,7 +9,8 @@ import { SqlService } from "./service";
 const dir = mkdtempSync(join(tmpdir(), "seshi-sql-warm-"));
 const log = join(dir, "workers.log");
 const script = join(dir, "worker.ts");
-// A stand-in for a DuckDB worker: 200 ms to warm, then it answers every query with 1.
+// A stand-in for a DuckDB worker: 200 ms to warm, then it answers every query with 1. It logs
+// `spawn`, `ready` and an `answer` for each query.
 writeFileSync(
   script,
   `import { appendFileSync } from "node:fs";
@@ -26,6 +27,7 @@ for await (const chunk of process.stdin) {
     const request = JSON.parse(buffered.slice(0, nl));
     buffered = buffered.slice(nl + 1);
     nl = buffered.indexOf("\\n");
+    appendFileSync(${JSON.stringify(log)}, "answer\\n");
     answer({ id: request.id, ok: true, columns: [{ name: "n", type: "BIGINT" }], rows: [[1]], truncated: false, elapsed_ms: 0 });
   }
 }
@@ -48,8 +50,12 @@ afterEach(async () => {
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-function service(backend: "lance" | "sqlite"): SqlService {
+function service(
+  backend: "lance" | "sqlite",
+  more: { command?: string[]; log?: (line: string) => void } = {},
+): SqlService {
   const made = new SqlService({
+    ...more,
     search: {
       status: async () => ({
         backend,
@@ -85,12 +91,23 @@ describe("starting the sql workers with the server (SqlService.warm)", () => {
     expect(sql.status()).toBeDefined();
     while (events().length < 4) await Bun.sleep(20);
     expect(events()).toEqual(["spawn", "ready", "spawn", "ready"]);
-    // The first query takes a worker that is up already.
-    const started = Date.now();
+    // The first query goes to a worker that is up already: no worker starts for it.
     const answer = await sql.query(caller, { sql: "SELECT count(*) AS n FROM sessions" });
     expect(answer.rows).toEqual([[1]]);
-    expect(Date.now() - started).toBeLessThan(150);
-    expect(events()).toHaveLength(4);
+    expect(events()).toEqual(["spawn", "ready", "spawn", "ready", "answer"]);
+  });
+
+  it("starts the server when a worker cannot be started, and answers the query what failed", async () => {
+    const logged: string[] = [];
+    const sql = service("lance", {
+      command: [join(dir, "no-such-seshi"), "sql-worker"],
+      log: (line) => logged.push(line),
+    });
+    // As `seshi serve` calls it: it does not throw.
+    expect(() => sql.warm("lance")).not.toThrow();
+    expect(logged.join("\n")).toMatch(/could not be started/);
+    await expect(sql.query(caller, { sql: "SELECT 1" })).rejects.toThrow(/could not be started/);
+    expect(sql.status()?.restarts).toBeGreaterThan(0);
   });
 
   it("leaves a SQLite index's workers to start with the first query", async () => {

@@ -16,6 +16,25 @@ export class SqlBusy extends Error {
   }
 }
 
+/** The query's caller went away (its request was aborted) before a worker took it: it left the
+ * queue, and nothing ran. A query a worker has already taken runs to its end or its timeout. */
+export class SqlCancelled extends Error {
+  readonly code = "sql_cancelled";
+  constructor(message = "the request went away before a sql worker took it") {
+    super(message);
+    this.name = "SqlCancelled";
+  }
+}
+
+/** How a worker is started, as `Bun.spawn` is called. */
+export interface SqlWorkerSpawnOptions {
+  stdin: "pipe";
+  stdout: "pipe";
+  stderr: "pipe";
+  env: Record<string, string>;
+  cwd: string;
+}
+
 export interface SqlPoolOptions {
   /** How to start a worker: `[seshi, "sql-worker"]` from a binary. */
   command: readonly string[];
@@ -48,13 +67,17 @@ export interface SqlPoolOptions {
   log?: (line: string) => void;
   /** Reads a process's resident memory in bytes, or undefined where it cannot. */
   rss?: (pid: number) => Promise<number | undefined>;
+  /** Starts a worker process (`Bun.spawn`). One that throws (a missing or unreadable binary,
+   * no file descriptors left) counts as a worker that exited before it was ready. */
+  spawn?: (command: string[], options: SqlWorkerSpawnOptions) => Subprocess<"pipe", "pipe", "pipe">;
 }
 
 export interface SqlPoolStatus {
   workers: number;
   busy: number;
   queued: number;
-  /** Workers killed by the watchdog or that exited, since the pool started. */
+  /** Workers killed by the watchdog, that exited, or that could not be started, since the pool
+   * started. */
   restarts: number;
 }
 
@@ -76,12 +99,16 @@ interface Job {
   resolve: (response: SqlWorkerResponse) => void;
 }
 
+const spawnWorker = (command: string[], options: SqlWorkerSpawnOptions) =>
+  Bun.spawn(command, options);
+
 interface Slot {
   proc: Subprocess<"pipe", "pipe", "pipe">;
   ready: boolean;
   /** Armed until it says ready: past `startMs` it is killed. */
   starting?: ReturnType<typeof setTimeout>;
-  /** Set when it was killed for not starting within `startMs`. */
+  /** Set when it was killed for not starting within `startMs`: from then on it takes no job,
+   * and a `ready` it still manages to write is ignored. */
   hung?: boolean;
   job?: {
     id: string;
@@ -95,19 +122,24 @@ interface Slot {
   exited?: boolean;
 }
 
+/** A worker on its way out: killed by a watchdog, or exited. */
+function going(slot: Slot): boolean {
+  return slot.killed === true || slot.exited === true || slot.hung === true;
+}
+
 /** A worker that can take a job now, or will once it has started. */
 function free(slot: Slot): boolean {
-  return slot.job === undefined && !slot.killed && !slot.exited;
+  return slot.job === undefined && !going(slot);
 }
 
 /** A worker that has started and is not going away: it will take a job once it is done. */
 function up(slot: Slot): boolean {
-  return slot.ready && !slot.killed && !slot.exited;
+  return slot.ready && !going(slot);
 }
 
 /** A worker that is still starting: it will be up, or killed at `startMs`. */
 function starting(slot: Slot): boolean {
-  return !slot.ready && !slot.killed && !slot.exited;
+  return !slot.ready && !going(slot);
 }
 
 /** Resident memory of `pid` in bytes: `/proc` on Linux, `ps` elsewhere, nothing on Windows. */
@@ -148,9 +180,10 @@ function seconds(ms: number): number {
  * query at a time; the watchdog kills one that runs past its deadline or its memory limit,
  * answers its query `timeout` or `memory`, and starts another. */
 export class SqlPool {
-  private readonly options: Required<Omit<SqlPoolOptions, "log" | "rss" | "env">> &
+  private readonly options: Required<Omit<SqlPoolOptions, "log" | "rss" | "env" | "spawn">> &
     Pick<SqlPoolOptions, "log" | "env">;
   private readonly rss: (pid: number) => Promise<number | undefined>;
+  private readonly spawnProcess: NonNullable<SqlPoolOptions["spawn"]>;
   private readonly slots: Slot[] = [];
   private readonly queue: Job[] = [];
   private readonly inFlight = new Map<string, number>();
@@ -173,6 +206,7 @@ export class SqlPool {
       ...options,
     };
     this.rss = options.rss ?? residentBytes;
+    this.spawnProcess = options.spawn ?? spawnWorker;
     // The workers' own folder: their HOME and TMPDIR, nothing of this process's.
     this.home = mkdtempSync(join(tmpdir(), "seshi-sql-"));
     this.fill();
@@ -183,14 +217,17 @@ export class SqlPool {
   }
 
   /** Start workers until there are `workers`, with at most `startsAtOnce` starting at a time;
-   * the rest start as those say ready (or go). */
+   * the rest start as those say ready (or go). Never throws: a worker that cannot be started
+   * is retried after the backoff, like one that exited before it was ready. */
   private fill(): void {
     while (
       !this.closed &&
       this.slots.length + this.restarting < this.wanted &&
       this.slots.filter(starting).length < Math.max(1, this.options.startsAtOnce)
     ) {
-      this.slots.push(this.spawn());
+      const slot = this.spawn();
+      if (slot === undefined) return;
+      this.slots.push(slot);
     }
   }
 
@@ -213,18 +250,32 @@ export class SqlPool {
     return env;
   }
 
-  private spawn(): Slot {
+  /** A new worker, or undefined when its process could not be started: then a retry is due
+   * after the backoff, and the queries waiting are answered if no other worker is coming. */
+  private spawn(): Slot | undefined {
     const [program, ...args] = this.options.command;
-    const proc = Bun.spawn([program as string, ...args], {
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: this.env(),
-      cwd: this.home,
-    });
+    let proc: Subprocess<"pipe", "pipe", "pipe">;
+    try {
+      proc = this.spawnProcess([program as string, ...args], {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: this.env(),
+        cwd: this.home,
+      });
+    } catch (err) {
+      const why = `a worker could not be started (${err instanceof Error ? err.message : String(err)})`;
+      this.restarts++;
+      this.options.log?.(`sql pool: ${why}; retrying in ${this.backoff} ms`);
+      this.retryLater();
+      this.startFailed(why);
+      return undefined;
+    }
     const slot: Slot = { proc, ready: false };
     slot.starting = setTimeout(() => {
       if (!starting(slot)) return;
+      // Out from now, not when its process has gone: no job goes to it, and a late `ready`
+      // from it is ignored.
       slot.hung = true;
       this.options.log?.(
         `sql worker ${proc.pid} did not start within ${seconds(this.options.startMs)} s; replacing it`,
@@ -236,7 +287,11 @@ export class SqlPool {
     void this.readLines(proc.stderr, (line) =>
       this.options.log?.(`sql worker ${proc.pid}: ${line}`),
     );
-    void proc.exited.then((code) => this.onExit(slot, code));
+    void proc.exited
+      .then((code) => this.onExit(slot, code))
+      .catch((err) =>
+        this.options.log?.(`sql pool: handling a worker's exit failed: ${(err as Error).message}`),
+      );
     return slot;
   }
 
@@ -278,10 +333,13 @@ export class SqlPool {
       return;
     }
     if (typeof message === "object" && message !== null && "ready" in message) {
+      // Killed at startMs, or going already: its `ready` changes nothing.
+      if (!starting(slot)) return;
       clearTimeout(slot.starting);
       slot.ready = true;
-      this.fill();
+      // The queries waiting first, then the next worker.
       this.pump();
+      this.fill();
       return;
     }
     const response = message as SqlWorkerResponse;
@@ -302,10 +360,14 @@ export class SqlPool {
   }
 
   private settle(job: Job, response: SqlWorkerResponse): void {
-    const left = (this.inFlight.get(job.principal) ?? 1) - 1;
-    if (left <= 0) this.inFlight.delete(job.principal);
-    else this.inFlight.set(job.principal, left);
+    this.release(job.principal);
     job.resolve(response);
+  }
+
+  private release(principal: string): void {
+    const left = (this.inFlight.get(principal) ?? 1) - 1;
+    if (left <= 0) this.inFlight.delete(principal);
+    else this.inFlight.set(principal, left);
   }
 
   private onExit(slot: Slot, code: number | null): void {
@@ -344,6 +406,12 @@ export class SqlPool {
     this.options.log?.(
       `sql worker ${slot.proc.pid} exited (${code}); restarting in ${this.backoff} ms`,
     );
+    this.retryLater();
+  }
+
+  /** Start a worker in place of one that went, after the backoff (100 ms, doubling to 5 s; back
+   * to 100 ms once a worker answers). */
+  private retryLater(): void {
     const wait = this.backoff;
     this.backoff = Math.min(this.backoff * 2, RESTART_MAX_MS);
     this.restarting++;
@@ -433,9 +501,12 @@ export class SqlPool {
   }
 
   /** Run one request on the next free worker. Throws `SqlBusy` when the caller has
-   * `perPrincipal` queries in flight already, or `maxQueue` are waiting. */
-  run(principal: string, request: Request): Promise<SqlWorkerResponse> {
+   * `perPrincipal` queries in flight already, or `maxQueue` are waiting, and `SqlCancelled`
+   * when `signal` aborts (the caller's request went away) before a worker took it: it leaves
+   * the queue then. A query a worker has taken runs on, bounded by its timeout. */
+  run(principal: string, request: Request, signal?: AbortSignal): Promise<SqlWorkerResponse> {
     if (this.closed) return Promise.reject(new Error("the sql workers are shut down"));
+    if (signal?.aborted) return Promise.reject(new SqlCancelled());
     const mine = this.inFlight.get(principal) ?? 0;
     if (mine >= this.options.perPrincipal) {
       return Promise.reject(
@@ -449,8 +520,23 @@ export class SqlPool {
       return Promise.reject(new SqlBusy("the sql workers are busy; try again shortly"));
     }
     this.inFlight.set(principal, mine + 1);
-    return new Promise((resolve) => {
-      const job: Job = { principal, request, resolve };
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        const at = this.queue.indexOf(job);
+        if (at === -1) return;
+        this.queue.splice(at, 1);
+        this.release(principal);
+        reject(new SqlCancelled());
+      };
+      const job: Job = {
+        principal,
+        request,
+        resolve: (response) => {
+          signal?.removeEventListener("abort", cancel);
+          resolve(response);
+        },
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
       this.queue.push(job);
       this.pump();
     });

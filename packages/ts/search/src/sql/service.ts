@@ -331,8 +331,9 @@ export class SqlService {
   }
 
   /** Run `asked` as `caller`. Throws `SqlRequestError`, `SqlUnavailable`,
-   * `SearchUnavailable` (the index is building), `SqlBusy` and `SqlFailed`. */
-  async query(caller: SqlCaller, asked: SqlRequest): Promise<SqlResult> {
+   * `SearchUnavailable` (the index is building), `SqlBusy` and `SqlFailed`, and `SqlCancelled`
+   * when `signal` (the HTTP request's) aborts while the statement waits for a worker. */
+  async query(caller: SqlCaller, asked: SqlRequest, signal?: AbortSignal): Promise<SqlResult> {
     if (typeof asked?.sql !== "string" || asked.sql.trim() === "") {
       throw new SqlRequestError("sql is required: one SELECT over sessions, events and llm_calls");
     }
@@ -367,7 +368,11 @@ export class SqlService {
             limits: { ...limits, threads: this.settings.threads },
           };
     const { index } = target;
-    const response: SqlWorkerResponse = await this.pool(target.engine).run(caller.key, request);
+    const response: SqlWorkerResponse = await this.pool(target.engine).run(
+      caller.key,
+      request,
+      signal,
+    );
     if (!response.ok) {
       const { kind, message, at } = response.error;
       // Only callers who see everything get the engine's own words for these.
@@ -448,7 +453,14 @@ export class SqlService {
    * with the first query. */
   warm(backend: SqlIndexInfo["backend"]): void {
     if (this.closed || backend !== "lance" || sqlBackend() === undefined) return;
-    this.pool("duckdb");
+    try {
+      this.pool("duckdb");
+    } catch (err) {
+      // The server starts regardless: the first query tries again, and answers what failed.
+      this.options.log?.(
+        `sql: the workers could not be started: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /** The workers, once the first query (or `warm`) started them. */

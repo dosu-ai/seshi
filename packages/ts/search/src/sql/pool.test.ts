@@ -1,10 +1,18 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Subprocess } from "bun";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { LOCAL_VIEWER } from "../viewer";
 import { buildFixture, FIXTURE_NOW } from "./fixture";
-import { residentBytes, SqlBusy, SqlPool, scriptWorkerCommand } from "./pool";
+import {
+  residentBytes,
+  SqlBusy,
+  SqlCancelled,
+  SqlPool,
+  type SqlPoolOptions,
+  scriptWorkerCommand,
+} from "./pool";
 import type { SqliteJob } from "./protocol";
 import { sqlViews } from "./views";
 
@@ -67,6 +75,100 @@ function request(sql: string, timeout = 2_000): SqliteJob {
     },
     sql,
     limits: { timeout_ms: timeout, max_rows: 1000, max_bytes: 1024 * 1024 },
+  };
+}
+
+/** A `spawn` that throws on the calls numbered in `refuse` (from 1) and starts the real
+ * process otherwise. */
+function failing(refuse: number[]): NonNullable<SqlPoolOptions["spawn"]> {
+  let calls = 0;
+  return (command, options) => {
+    calls++;
+    if (refuse.includes(calls)) throw new Error(`spawn ${calls} refused`);
+    return Bun.spawn(command, options);
+  };
+}
+
+/** A worker that exits (7) before it is ready the first time it runs, and from then on answers
+ * each query with its statement. */
+function exitsOnce(name: string): string[] {
+  const marker = join(dir, `${name}.started`);
+  const [bun, file] = fake(
+    name,
+    `answer({ id: request.id, ok: true, columns: [], rows: [[Number(request.sql.split(" ")[1])]], truncated: false, elapsed_ms: 0 });`,
+  ) as [string, string];
+  writeFileSync(
+    file,
+    `import { existsSync, writeFileSync } from "node:fs";
+if (!existsSync(${JSON.stringify(marker)})) {
+  writeFileSync(${JSON.stringify(marker)}, "");
+  process.exit(7);
+}
+${readFileSync(file, "utf8")}`,
+  );
+  return [bun, file];
+}
+
+/** A worker that hangs at start the first time it runs (it never says ready), and from then on
+ * answers each query with its own pid. */
+function hangsOnce(name: string): string[] {
+  const marker = join(dir, `${name}.started`);
+  const [bun, file] = fake(
+    name,
+    `answer({ id: request.id, ok: true, columns: [], rows: [[process.pid]], truncated: false, elapsed_ms: 0 });`,
+  ) as [string, string];
+  writeFileSync(
+    file,
+    `import { existsSync, writeFileSync } from "node:fs";
+if (!existsSync(${JSON.stringify(marker)})) {
+  writeFileSync(${JSON.stringify(marker)}, "");
+  await new Promise(() => setInterval(() => {}, 1_000));
+}
+${readFileSync(file, "utf8")}`,
+  );
+  return [bun, file];
+}
+
+/** A stand-in worker process the test drives: lines it writes, when it exits, and what was
+ * written to it. */
+function controlled() {
+  const stdout = new TransformStream<Uint8Array, Uint8Array>();
+  const out = stdout.writable.getWriter();
+  let exit!: (code: number | null) => void;
+  const exited = new Promise<number | null>((resolve) => {
+    exit = resolve;
+  });
+  let onKill!: () => void;
+  const killed = new Promise<void>((resolve) => {
+    onKill = resolve;
+  });
+  const written: string[] = [];
+  const proc = {
+    pid: 999_999,
+    stdin: {
+      write: (line: string) => {
+        written.push(line);
+        return line.length;
+      },
+      flush: () => 0,
+      end: () => undefined,
+    },
+    stdout: stdout.readable,
+    stderr: new ReadableStream<Uint8Array>(),
+    exited,
+    // SIGKILL is asked for; the process goes when the test says.
+    kill: () => onKill(),
+  } as unknown as Subprocess<"pipe", "pipe", "pipe">;
+  return {
+    proc,
+    killed,
+    written,
+    say: (message: unknown) =>
+      void out.write(new TextEncoder().encode(`${JSON.stringify(message)}\n`)),
+    exit: (code: number | null) => {
+      void out.close();
+      exit(code);
+    },
   };
 }
 
@@ -214,15 +316,15 @@ for await (const chunk of process.stdin) {
     return [process.execPath, file];
   }
 
-  it("answer the first query when workers warming together pass startMs (the -sql cold start)", async () => {
-    // Each worker alone warms in 600 ms; two at once take 1.2 s each, plus Bun's own start:
-    // past startMs (1.2 s), where both starting together answered "no sql worker could start".
+  it("start DuckDB's workers one at a time, and answer the first query on the first", async () => {
+    // Each worker alone warms in 600 ms; two at once take 1.2 s each, which, with Bun's own
+    // start, passed the 1.2 s startMs this was found with. One at a time, the second starts
+    // only once the first is ready. Ordering, not time, is what this checks.
     const log = join(dir, "contended.log");
     const workers = pool({
       command: contended("contended", 600, log),
       workers: 2,
       startsAtOnce: 1,
-      startMs: 1_200,
     });
     expect(await workers.run("ops", request("SELECT 1", 200))).toMatchObject({ ok: true });
     const events = () =>
@@ -231,7 +333,6 @@ for await (const chunk of process.stdin) {
         .split("\n")
         .map((l) => l.split(" ")[0]);
     while (events().length < 4) await Bun.sleep(20);
-    // One cold start at a time: the second worker started after the first was ready.
     expect(events()).toEqual(["spawn", "ready", "spawn", "ready"]);
   });
 
@@ -244,24 +345,24 @@ for await (const chunk of process.stdin) {
     });
   });
 
-  it("answer internal at once when a worker exits before it is ready, not at startMs", async () => {
+  it("answer internal when a worker exits before it is ready, not at startMs", async () => {
     const file = join(dir, "exits-at-start.ts");
     writeFileSync(file, "process.exit(7);\n");
-    const workers = pool({ command: [process.execPath, file], startMs: 30_000 });
-    const started = Date.now();
+    const workers = pool({ command: [process.execPath, file], startMs: 60_000 });
+    // Answered from the exit, not the 60 s ceiling (which would say "did not start within").
     expect(await workers.run("ops", request("SELECT 1", 5_000))).toMatchObject({
       ok: false,
-      error: { kind: "internal", message: expect.stringContaining("exited (7)") },
+      error: {
+        kind: "internal",
+        message: expect.stringContaining("exited (7) before it was ready"),
+      },
     });
-    expect(Date.now() - started).toBeLessThan(3_000);
   });
 
-  it("kill a worker that never says ready at startMs, and start another", async () => {
-    const file = join(dir, "hangs-at-start.ts");
-    writeFileSync(file, "await new Promise(() => setInterval(() => {}, 1_000));\n");
+  it("kill a worker that never says ready at startMs, and answer on the one that replaces it", async () => {
     const logged: string[] = [];
     const workers = pool({
-      command: [process.execPath, file],
+      command: hangsOnce("hangs-at-start"),
       startMs: 200,
       log: (l) => logged.push(l),
     });
@@ -269,8 +370,105 @@ for await (const chunk of process.stdin) {
       ok: false,
       error: { kind: "internal", message: expect.stringContaining("within 0.2 s") },
     });
-    while (workers.status().restarts === 0) await Bun.sleep(20);
-    expect(logged.join("\n")).toMatch(/did not start within 0\.2 s/);
+    const hung = Number(
+      /sql worker (\d+) did not start within 0\.2 s/.exec(logged.join("\n"))?.[1],
+    );
+    expect(hung).toBeGreaterThan(0);
+    // The next query waits for the replacement, a new process, and gets its answer.
+    const answer = await workers.run("ops", request("SELECT 2", 5_000));
+    expect(answer).toMatchObject({ ok: true });
+    const pid = (answer as { rows: number[][] }).rows[0]?.[0];
+    expect(pid).toBeGreaterThan(0);
+    expect(pid).not.toBe(hung);
+  });
+
+  it("send nothing to a worker that says ready after startMs killed it", async () => {
+    // A stand-in process: its `ready` arrives after the watchdog's SIGKILL, before it exits.
+    const fakeProc = controlled();
+    const workers = pool({ startMs: 100, spawn: () => fakeProc.proc });
+    const answer = workers.run("ops", request("SELECT 1", 5_000));
+    await fakeProc.killed;
+    fakeProc.say({ ready: true, pid: fakeProc.proc.pid });
+    // Give the late line its turn through the reader before the process goes.
+    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    fakeProc.exit(null);
+    expect(await answer).toMatchObject({
+      ok: false,
+      error: { kind: "internal", message: expect.stringContaining("did not start within 0.1 s") },
+    });
+    expect(fakeProc.written).toEqual([]);
+  });
+
+  it("answer from a worker that is up when the next one cannot be started", async () => {
+    // The first worker starts; starting the second (as the first says ready) throws.
+    const logged: string[] = [];
+    const workers = pool({
+      command: contended("second-fails", 200, join(dir, "second-fails.log")),
+      workers: 2,
+      startsAtOnce: 1,
+      log: (l) => logged.push(l),
+      spawn: failing([2]),
+    });
+    // Waiting since before the first was ready: it takes the query when it is.
+    expect(await workers.run("ops", request("SELECT 1", 5_000))).toMatchObject({ ok: true });
+    expect(logged.join("\n")).toMatch(/could not be started \(spawn 2 refused\); retrying in/);
+  });
+
+  it("start the pool when its first worker cannot be started, and retry it", async () => {
+    const logged: string[] = [];
+    const calls = failing([1]);
+    // As at a server's start: the constructor does not throw.
+    const workers = pool({ log: (l) => logged.push(l), spawn: calls });
+    expect(logged.join("\n")).toMatch(/could not be started \(spawn 1 refused\)/);
+    // The retry, after the backoff, answers.
+    expect(await workers.run("ops", request("SELECT 1", 5_000))).toMatchObject({
+      ok: true,
+      rows: [[1]],
+    });
+    expect(workers.status().restarts).toBe(1);
+  });
+
+  it("answer internal, and keep going, when a retried worker cannot be started", async () => {
+    // Start one exits before it is ready; start two (its retry) throws; start three works.
+    const logged: string[] = [];
+    const workers = pool({
+      command: exitsOnce("exits-then-spawn-fails"),
+      log: (l) => logged.push(l),
+      spawn: failing([2]),
+    });
+    expect(await workers.run("ops", request("SELECT 1", 5_000))).toMatchObject({
+      ok: false,
+      error: { kind: "internal", message: expect.stringContaining("before it was ready") },
+    });
+    while (!logged.some((l) => l.includes("spawn 2 refused"))) await Bun.sleep(20);
+    // The pool is still here (a throw from the retry's timer ended the process), and the next
+    // start answers.
+    expect(await workers.run("ops", request("SELECT 2", 5_000))).toMatchObject({
+      ok: true,
+      rows: [[2]],
+    });
+  });
+
+  it("take a query off the queue when its caller goes away", async () => {
+    const file = join(dir, "never-ready-cancel.ts");
+    writeFileSync(file, "await new Promise(() => setInterval(() => {}, 1_000));\n");
+    const workers = pool({ command: [process.execPath, file], perPrincipal: 1 });
+    const gone = new AbortController();
+    const waiting = workers.run("ops", request("SELECT 1", 5_000), gone.signal);
+    expect(workers.status().queued).toBe(1);
+    gone.abort();
+    await expect(waiting).rejects.toBeInstanceOf(SqlCancelled);
+    expect(workers.status().queued).toBe(0);
+    // Its place is free: the same caller may ask again (perPrincipal is 1).
+    const again = new AbortController();
+    const next = workers.run("ops", request("SELECT 2", 5_000), again.signal);
+    expect(workers.status().queued).toBe(1);
+    again.abort();
+    await expect(next).rejects.toBeInstanceOf(SqlCancelled);
+    // Already gone: refused before it queues.
+    await expect(workers.run("ops", request("SELECT 3"), again.signal)).rejects.toBeInstanceOf(
+      SqlCancelled,
+    );
   });
 
   it("keep reading a worker's answers when handling one throws", async () => {
