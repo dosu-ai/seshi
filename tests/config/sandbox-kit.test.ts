@@ -6,15 +6,18 @@
  * secret. The helper and `demo.sh reset` also run here against stand-in `seshi`, `sbx` and
  * `docker` programs. scripts/sandbox-kit-smoke.sh builds the kit and runs it for real. */
 
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -139,7 +142,9 @@ describe("deploy/sandbox/seshi-sandbox-kit", () => {
     expect(statSync(join(KIT, "seshi-sandbox")).mode & 0o111).not.toBe(0);
     expect(helper.split("\n")[0]).toBe("#!/bin/sh");
     expect(helper).toContain("status)");
-    expect(helper).toContain("upload --since 30d --json");
+    // Every transcript the agents wrote, however old: not only the last 30 days.
+    expect(helper).toContain('upload --since "$FLUSH_SINCE" --json');
+    expect(helper).toMatch(/^FLUSH_SINCE=\$\{FLUSH_SINCE:-36500d\}$/m);
   });
 
   it("names no SESHI_* variable that seshi would refuse", () => {
@@ -286,8 +291,19 @@ describe.skipIf(process.platform === "win32")("seshi-sandbox against a stand-in 
   // S]` prints what is stored for S, and `logout [--server S]` removes S's (unless LOGOUT_FAIL).
   // Without --server, S is SESHI_SERVER, else config.toml's `server`, as in seshi, and without
   // its trailing slashes. WHOAMI_FILE, when set, is read in place of WHOAMI. `upload` and
-  // `daemon` write the server they would send to in `targets`.
-  const credFile = (server: string) => join(dir, `cred-${server.replace(/[^A-Za-z0-9]/g, "_")}`);
+  // `daemon` write the server they would send to in `targets`. Each run starts by writing
+  // logins.json, seshi's list of its sign-ins, from the servers in `known` that have a credential
+  // (credFile adds its server there).
+  const credFile = (server: string) => {
+    const known = join(dir, "known");
+    if (!(existsSync(known) && read(known).split("\n").includes(server))) {
+      writeFileSync(known, `${server}\n`, { flag: "a" });
+    }
+    return join(dir, `cred-${server.replace(/[^A-Za-z0-9]/g, "_")}`);
+  };
+  const loginsFile = () => join(dir, "home", ".config", "seshi", "logins.json");
+  const profileFile = () => join(dir, "home", ".local", "state", "seshi", "sandbox-profile");
+  const moved = () => /^moved=(.*)$/m.exec(read(profileFile()))?.[1] ?? "";
   const configFile = () => join(dir, "home", ".config", "seshi", "config.toml");
   const defaultServer = () =>
     existsSync(configFile()) ? /^server = "(.*)"$/m.exec(read(configFile()))?.[1] : undefined;
@@ -313,18 +329,30 @@ for a in "$@"; do
   prev=$a
 done
 while [ "\${server%/}" != "$server" ]; do server=\${server%/}; done
-cred="${dir}/cred-$(printf '%s' "$server" | tr -c 'A-Za-z0-9' '_')"
+cred_of() { printf '%s/cred-%s' "${dir}" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')"; }
+cred=$(cred_of "$server")
+logins() {
+  entries=""
+  [ -f "${dir}/known" ] && for s in $(awk '!seen[$0]++' "${dir}/known"); do
+    [ -f "$(cred_of "$s")" ] && entries="$entries\${entries:+, }\\"$s\\": {\\"server\\": \\"$s\\", \\"mode\\": \\"token\\"}"
+  done
+  mkdir -p "$HOME/.config/seshi"
+  printf '{"schema": "seshi/logins/1", "logins": {%s}}\n' "$entries" >"$HOME/.config/seshi/logins.json"
+}
+[ -n "\${KEEP_LOGINS:-}" ] || logins
 case "$1" in
   login) cat >/dev/null; [ "\${LOGIN_RC:-0}" = 0 ] || { echo "refused" >&2; exit "$LOGIN_RC"; }
+    echo "$server" >>"${dir}/known"
     if [ -n "\${WHOAMI_FILE:-}" ]; then cp "$WHOAMI_FILE" "$cred"; else printf '%s' "$WHOAMI" >"$cred"; fi
     if [ "\${SESHI_SERVER:-$default}" != "$server" ]; then
       mkdir -p "$(dirname "$config")"; touch "$config"
       { echo "server = \\"$server\\""; grep -v '^server = ' "$config"; } >"$config.new"; mv "$config.new" "$config"
-    fi ;;
+    fi
+    logins ;;
   whoami) [ -n "$server" ] && [ -f "$cred" ] || {
       printf '{"error":{"code":"not_signed_in","message":"not signed in to %s"}}\\n' "$server" >&2; exit 5; }
     cat "$cred" ;;
-  logout) [ -z "\${LOGOUT_FAIL:-}" ] || exit 1; rm -f "$cred" ;;
+  logout) [ -z "\${LOGOUT_FAIL:-}" ] || exit 1; rm -f "$cred"; logins ;;
   capture) printf '{"here": {"capture": true, "reason": "on"}, "agents": []}\\n' ;;
   upload) echo "upload $server" >>"${dir}/targets"
     n=$(($(cat "${dir}/uploads" 2>/dev/null || echo 0) + 1)); echo "$n" >"${dir}/uploads"
@@ -332,20 +360,30 @@ case "$1" in
   daemon) echo "daemon $server" >>"${dir}/targets"; printf '{"started": true, "queued": 0, "failed": 0}\\n' ;;
 esac
 exit 0`,
-      // flush reads owners with GNU stat; the files here are this user's.
-      stat: `[ -e "$3" ] && id -u`,
+      // flush and the uploader check read owners with GNU stat; the files here are this user's,
+      // but a stand-in /proc/<pid> with a .uid file is that uid's.
+      stat: `[ -e "$3" ] || exit 1; if [ -f "$3/.uid" ]; then cat "$3/.uid"; else id -u; fi`,
     });
     const script = join(dir, "seshi-sandbox");
     writeFileSync(
       script,
-      helper.replace("SESHI=/usr/local/bin/seshi", `SESHI=${join(bin, "seshi")}`),
+      helper.replace(
+        "SESHI=/usr/local/bin/seshi",
+        `SESHI='${join(bin, "seshi").replaceAll("'", "'\\''")}'`,
+      ),
     );
     const home = join(dir, "home");
     mkdirSync(home, { recursive: true });
     return spawnSync("sh", [script, ...args], {
       input,
       encoding: "utf8",
-      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, LOGIN_TRIES: "1", ...env },
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        HOME: home,
+        LOGIN_TRIES: "1",
+        PROC_ROOT: join(dir, "proc"),
+        ...env,
+      },
     });
   }
   // What the helper records once it has signed in to `server`: its profile, and the server as
@@ -362,12 +400,18 @@ exit 0`,
   };
   const login = (who: string, env: Record<string, string> = {}) =>
     runHelper(["login", `--server=${SERVER}`], { WHOAMI: who, ...env }, "tok");
+  // A space in the folder's name, as a TMPDIR may have: the helper's paths must stay quoted.
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "seshi-sandbox-"));
+    dir = mkdtempSync(join(tmpdir(), "seshi sandbox-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("keeps a device token typed in", () => {
+  it.each([
+    ["a folder with a space in its name", "seshi sandbox-"],
+    ["a plain folder", "seshi-sandbox-"],
+  ])("keeps a device token typed in, run from %s", (_name, prefix) => {
+    rmSync(dir, { recursive: true, force: true });
+    dir = mkdtempSync(join(tmpdir(), prefix));
     const out = login(DEVICE);
     expect(out.status, out.stdout + out.stderr).toBe(0);
     expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
@@ -453,7 +497,8 @@ exit 0`,
   });
 
   describe("flush", () => {
-    // `seshi upload --since 30d --json` as seshi prints it, one session with this result.
+    // `seshi upload --since <FLUSH_SINCE> --json` as seshi prints it, one session with this
+    // result.
     const uploaded = (result: string) =>
       JSON.stringify(
         { sessions: [{ path: "/home/agent/s.jsonl", key: "claude-code/s1", result }] },
@@ -469,8 +514,8 @@ exit 0`,
     it("lets a session the uploader's pass sent stop blocking removal", () => {
       const out = flush(uploaded("waiting"), uploaded("uploaded"));
       expect(out.status, out.stdout + out.stderr).toBe(0);
-      expect(out.stdout).toContain("every session is on the server");
-      expect(calls(dir).match(/seshi upload --since 30d --json/g)).toHaveLength(2);
+      expect(out.stdout).toContain(`every session the agents here wrote is on ${SERVER}`);
+      expect(calls(dir).match(/seshi upload --since 36500d --json/g)).toHaveLength(2);
     });
 
     it.each(["waiting", "retrying", "resending"])(
@@ -549,7 +594,7 @@ exit 0`,
         expect(out.status, out.stdout).toBe(1);
         expect(out.stdout).toContain("refusing to flush");
         expect(out.stdout).toContain(`on ${by}, not ${SERVER}`);
-        expect(out.stdout).not.toContain("every session is on the server");
+        expect(out.stdout).not.toContain("every session the agents here wrote");
         expect(targets()).toBe("");
         // The next boot signs out of the admin token and makes its own server the default again.
         out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
@@ -570,13 +615,16 @@ exit 0`,
       writeFileSync(credFile(SERVER), DEVICE);
       // A default that says it is the checked server: the helper still names the server itself.
       signInByHand(OTHER, DEVICE);
+      // seshi itself would list a sign-in to OTHER, which fails flush; this checks only where
+      // flush's own calls go.
+      writeFileSync(join(dir, "known"), `${SERVER}\n`);
       const out = runHelper(["flush"], {
         SESHI_SERVER: OTHER,
         UPLOAD_1: uploaded,
         UPLOAD_2: uploaded,
       });
       expect(out.status, out.stdout + out.stderr).toBe(0);
-      expect(out.stdout).toContain("every session is on the server");
+      expect(out.stdout).toContain(`every session the agents here wrote is on ${SERVER}`);
       expect(targets()).toBe(`upload ${SERVER}\ndaemon ${SERVER}\nupload ${SERVER}\n`);
     });
 
@@ -604,6 +652,7 @@ exit 0`,
       expect(out.stdout).toContain("(server in ");
       expect(out.stdout).toContain(`on ${OTHER}, not ${SERVER}`);
       // A trailing slash is the same server.
+      rmSync(credFile(OTHER));
       profile(`${SERVER}/`);
       out = runHelper(["status"], {});
       expect(out.status, out.stdout).toBe(0);
@@ -632,9 +681,10 @@ exit 0`,
       expect(out.status, out.stdout + out.stderr).toBe(0);
       expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
       expect(calls(dir)).toContain(`seshi whoami --server ${SERVER} --json`);
-      // Another server's device token is not the kit's to remove.
-      expect(calls(dir)).not.toContain("seshi logout");
-      expect(read(credFile(OTHER))).toBe(otherDevice);
+      // A sandbox keeps one sign-in: a hook run with SESHI_SERVER=OTHER would upload there.
+      expect(calls(dir)).toContain(`seshi logout --server ${OTHER}`);
+      expect(existsSync(credFile(OTHER))).toBe(false);
+      expect(moved()).toBe(OTHER);
       expect(targets()).toBe(`daemon ${SERVER}\n`);
     });
 
@@ -677,6 +727,191 @@ exit 0`,
       expect(out.stdout).not.toContain("removed the stored credential;");
       expect(out.stdout).not.toContain("signed out again");
       expect(existsSync(credFile(SERVER))).toBe(true);
+    });
+  });
+
+  describe("repairs a sign-in the capture hooks used before it", () => {
+    const otherDevice = whoamiOn(OTHER, {
+      owner: "other@example.com",
+      kind: "device",
+      role: "member",
+      scopes: ["sessions:write"],
+    });
+    const adminOn = (where: string) =>
+      whoamiOn(where, {
+        owner: "root@example.com",
+        kind: "admin",
+        role: "admin",
+        scopes: ["tokens:admin"],
+      });
+    const uploaded = JSON.stringify(
+      { sessions: [{ path: "/home/agent/s.jsonl", key: "claude-code/s1", result: "uploaded" }] },
+      null,
+      2,
+    );
+    const procs: ChildProcess[] = [];
+    afterEach(() => {
+      for (const child of procs.splice(0)) child.kill("SIGKILL");
+    });
+    // A live process with a stand-in /proc/<pid> (PROC_ROOT): its command line, the program its
+    // exe link names, its environment, and, with `uid`, another owner. The hook's uploader
+    // (`uploader`) removes its entry when it stops, as the kernel would.
+    const fakeProc = (
+      opts: { args?: string[]; exe?: string; home?: string; uid?: number; uploader?: boolean } = {},
+    ) => {
+      const root = join(dir, "proc");
+      mkdirSync(root, { recursive: true });
+      const child = opts.uploader
+        ? spawn(
+            "sh",
+            ["-c", `trap 'rm -rf "$0/$$"; exit 0' TERM; while :; do sleep 0.2; done`, root],
+            {
+              stdio: "ignore",
+            },
+          )
+        : spawn("sleep", ["60"], { stdio: "ignore" });
+      procs.push(child);
+      const entry = join(root, String(child.pid));
+      mkdirSync(entry);
+      const seshi = join(dir, "bin", "seshi");
+      writeFileSync(
+        join(entry, "cmdline"),
+        `${[seshi, ...(opts.args ?? ["daemon"])].join("\0")}\0`,
+      );
+      symlinkSync(opts.exe ?? join(realpathSync(dir), "bin", "seshi"), join(entry, "exe"));
+      writeFileSync(
+        join(entry, "environ"),
+        `PATH=/usr/bin\0HOME=${opts.home ?? join(dir, "home")}\0`,
+      );
+      if (opts.uid !== undefined) writeFileSync(join(entry, ".uid"), `${opts.uid}\n`);
+      return entry;
+    };
+
+    it("login drops a stray at the old default before signing in, and stops only the hooks' uploader", () => {
+      signInByHand(OTHER, adminOn(OTHER));
+      const uploader = fakeProc({ uploader: true });
+      // Not the hooks' uploader: a service's, a look-alike program, another profile's, root's.
+      const others = [
+        fakeProc({ args: ["daemon", "--keep-alive"] }),
+        fakeProc({ exe: "/usr/bin/true" }),
+        fakeProc({ home: join(dir, "other-home") }),
+        fakeProc({ uid: 0 }),
+      ];
+      const out = login(DEVICE);
+      expect(out.status, out.stdout + out.stderr).toBe(0);
+      expect(out.stdout).toContain(
+        `refused to keep the sign-in to ${OTHER} as root@example.com at seshi's default server`,
+      );
+      expect(existsSync(credFile(OTHER))).toBe(false);
+      expect(defaultServer()).toBe(SERVER);
+      expect(out.stdout).toContain("stopped the uploader started before this sign-in");
+      expect(out.stdout).not.toContain("still running");
+      expect(existsSync(uploader)).toBe(false);
+      for (const entry of others) expect(existsSync(entry), entry).toBe(true);
+      expect(moved()).toBe(OTHER);
+      // flush names the server the hooks used before, and fails until that is known.
+      let flush = runHelper(["flush"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
+      expect(flush.status, flush.stdout).toBe(1);
+      expect(flush.stdout).toContain(`  ${OTHER}\n`);
+      expect(flush.stdout).toContain("seshi-sandbox flush --moved-ok");
+      flush = runHelper(["flush", "--moved-ok"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
+      expect(flush.status, flush.stdout).toBe(0);
+      expect(moved()).toBe("");
+      flush = runHelper(["flush"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
+      expect(flush.status, flush.stdout).toBe(0);
+    });
+
+    it("start signs out of the device token at the old default and stops its uploader", () => {
+      signInByHand(OTHER, otherDevice);
+      const uploader = fakeProc({ uploader: true });
+      const out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {
+        WHOAMI: DEVICE,
+        SESHI_TOKEN: "tok",
+      });
+      expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
+      expect(out.stdout).toContain(`signed out of ${OTHER}`);
+      expect(existsSync(credFile(OTHER))).toBe(false);
+      expect(existsSync(uploader)).toBe(false);
+      expect(defaultServer()).toBe(SERVER);
+      expect(moved()).toBe(OTHER);
+      const status = runHelper(["status"], {});
+      expect(status.status, status.stdout).toBe(0);
+      expect(status.stdout).toContain(`sessions may have gone to ${OTHER}`);
+    });
+
+    it("status and flush fail while seshi keeps a sign-in config.toml never names, and start drops it", () => {
+      profile(SERVER);
+      writeFileSync(credFile(SERVER), DEVICE);
+      // `SESHI_SERVER=OTHER seshi login --token -`: a credential, and config.toml as it was.
+      writeFileSync(credFile(OTHER), otherDevice);
+      let out = runHelper(["status"], {});
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain(`seshi is also signed in to ${OTHER}`);
+      out = runHelper(["flush"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain(`refusing to flush: seshi is also signed in to ${OTHER}`);
+      expect(targets()).toBe("");
+      out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
+      expect(out.stdout).toContain(`signed out of ${OTHER}`);
+      expect(existsSync(credFile(OTHER))).toBe(false);
+      expect(moved()).toBe(OTHER);
+      out = runHelper(["status"], {});
+      expect(out.status, out.stdout).toBe(0);
+    });
+
+    it("status fails when it cannot read logins.json", () => {
+      profile(SERVER);
+      writeFileSync(credFile(SERVER), DEVICE);
+      writeFileSync(loginsFile(), `{"logins": {"${SERVER}": {}, "${SERVER}": {}}}\n`);
+      const out = runHelper(["status"], { KEEP_LOGINS: "1" });
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain("logins.json cannot be read");
+    });
+  });
+
+  describe("config.toml", () => {
+    it.each([
+      ["a double-quoted", '"server"'],
+      ["a single-quoted", "'server'"],
+    ])("pins the default over %s server key, leaving one, and every other byte", (_name, key) => {
+      writeFileSync(credFile(SERVER), DEVICE);
+      mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+      // No newline at the end, a comment, a table, and keychain on.
+      writeFileSync(
+        configFile(),
+        `# mine\n${key} = "${OTHER}" # was\nkeychain = true\n\n[capture]\nx = "\\t"`,
+      );
+      const out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
+      expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
+      const text = read(configFile());
+      expect(text).toBe(`# mine\nserver = "${SERVER}"\nkeychain = false\n\n[capture]\nx = "\\t"`);
+      expect(Bun.TOML.parse(text)).toEqual({
+        server: SERVER,
+        keychain: false,
+        capture: { x: "\t" },
+      });
+    });
+
+    it("writes through a config.toml that is a symlink", () => {
+      writeFileSync(credFile(SERVER), DEVICE);
+      const real = join(dir, "dotfiles", "seshi.toml");
+      mkdirSync(join(dir, "dotfiles"), { recursive: true });
+      writeFileSync(real, `server = "${OTHER}"\n`);
+      mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+      symlinkSync(real, configFile());
+      runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
+      expect(lstatSync(configFile()).isSymbolicLink()).toBe(true);
+      expect(read(real)).toBe(`server = "${SERVER}"\nkeychain = false\n`);
+    });
+
+    it("puts a refused sign-in's default back byte for byte, escapes and all", () => {
+      mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+      const before = "server = 'http://old:7300/a\\tb'\nkeychain = false\n";
+      writeFileSync(configFile(), before);
+      const out = login(ADMIN);
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain("put seshi's default server back as it was");
+      expect(read(configFile())).toBe(before);
     });
   });
 
