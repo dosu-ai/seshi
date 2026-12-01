@@ -87,6 +87,23 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
       `cannot listen on ${loaded.config.server.listen}: ${why}; set server.listen or --listen`,
     );
   }
+  // Shutdown is in place before the instance starts anything: a SIGINT or SIGTERM from here on
+  // closes the instance, and with it the sql workers it starts in the background.
+  let watcher: ReturnType<typeof watchConfig> | undefined;
+  function stopWithin(graceMs: number): Promise<unknown> {
+    return Promise.race([server.stop(), Bun.sleep(graceMs)]);
+  }
+  let stopping = false;
+  async function shutdown(): Promise<void> {
+    if (stopping) return;
+    stopping = true;
+    watcher?.close();
+    await Promise.all([stopWithin(5000), instance.close(5000)]);
+    process.exit(0);
+  }
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
   instance.start();
   const marker = await readLayout(instance.store).catch(() => null);
   if (marker?.mode === "serverless") log.warn(SERVERLESS_BUCKET_WARNING);
@@ -118,7 +135,6 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
   // Config reload (F1.5, revised): SIGHUP, POST /v1/admin/reload and, with
   // server.watch_config, a change to the files all run instance.reload, one at a time.
   const configFile = loaded.file;
-  let watcher: ReturnType<typeof watchConfig> | undefined;
   async function reload(trigger: ReloadTrigger): Promise<void> {
     const report = await instance.reload(trigger);
     if (report.outcome === "unchanged") {
@@ -145,20 +161,6 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
       log.warn("config reload: this server was started without a config file; nothing to read"),
     );
   }
-
-  function stopWithin(graceMs: number): Promise<unknown> {
-    return Promise.race([server.stop(), Bun.sleep(graceMs)]);
-  }
-  let stopping = false;
-  async function shutdown(): Promise<void> {
-    if (stopping) return;
-    stopping = true;
-    watcher?.close();
-    await Promise.all([stopWithin(5000), instance.close(5000)]);
-    process.exit(0);
-  }
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
 
   function announceListening(): void {
     ctx.stdout(
