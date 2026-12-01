@@ -111,24 +111,6 @@ ${readFileSync(file, "utf8")}`,
 
 /** A worker that hangs at start the first time it runs (it never says ready), and from then on
  * answers each query with its own pid. */
-function hangsOnce(name: string): string[] {
-  const marker = join(dir, `${name}.started`);
-  const [bun, file] = fake(
-    name,
-    `answer({ id: request.id, ok: true, columns: [], rows: [[process.pid]], truncated: false, elapsed_ms: 0 });`,
-  ) as [string, string];
-  writeFileSync(
-    file,
-    `import { existsSync, writeFileSync } from "node:fs";
-if (!existsSync(${JSON.stringify(marker)})) {
-  writeFileSync(${JSON.stringify(marker)}, "");
-  await new Promise(() => setInterval(() => {}, 1_000));
-}
-${readFileSync(file, "utf8")}`,
-  );
-  return [bun, file];
-}
-
 /** A stand-in worker process the test drives: lines it writes, when it exits, and what was
  * written to it. */
 function controlled() {
@@ -360,10 +342,39 @@ for await (const chunk of process.stdin) {
   });
 
   it("kill a worker that never says ready at startMs, and answer on the one that replaces it", async () => {
+    // Stand-in processes, so a slow scheduler cannot make the replacement miss startMs too.
+    // Each goes when it is killed: the watchdog kills the one that hangs, and close the rest.
+    const standIn = () => {
+      const made = controlled();
+      void made.killed.then(() => made.exit(null));
+      return made;
+    };
+    const hangs = standIn();
+    const next = standIn();
+    (next.proc as { pid: number }).pid = 1_000_001;
+    // The replacement is ready at once, and answers each request with its pid.
+    next.say({ ready: true, pid: next.proc.pid });
+    const stdin = (next.proc as unknown as { stdin: { write: (line: string) => number } }).stdin;
+    const write = stdin.write;
+    stdin.write = (line: string) => {
+      const sent = write(line);
+      const { id } = JSON.parse(line) as { id: unknown };
+      next.say({
+        id,
+        ok: true,
+        columns: [],
+        rows: [[next.proc.pid]],
+        truncated: false,
+        elapsed_ms: 0,
+      });
+      return sent;
+    };
+    const procs = [hangs.proc, next.proc];
     const logged: string[] = [];
     const workers = pool({
-      command: hangsOnce("hangs-at-start"),
+      workers: 1,
       startMs: 200,
+      spawn: () => procs.shift() ?? standIn().proc,
       log: (l) => logged.push(l),
     });
     expect(await workers.run("ops", request("SELECT 1", 5_000))).toMatchObject({
