@@ -202,10 +202,26 @@ export function resultLines(result: SearchResult, style: Style = Style.plain()):
   return lines;
 }
 
+/** What a `partial` or a `restarted` answer adds to its summary. */
+function answerNotes(results: SearchResults): string[] {
+  return [
+    ...(results.restarted
+      ? ["The cursor could not be continued, so this is the first page again."]
+      : []),
+    ...(results.partial
+      ? [
+          "The index is behind a large upload: sessions uploaded in the last minutes may be missing.",
+        ]
+      : []),
+  ];
+}
+
 export function searchLines(results: SearchResults, style: Style = Style.plain()): string[] {
+  const notes = answerNotes(results);
   if (results.results.length === 0) {
     return [
       `${style.status("Exploring", "search")}: ${results.total === 0 ? "no sessions match." : "no more sessions match."}`,
+      ...notes.map((note) => style.muted(note)),
     ];
   }
   const lines: string[] = [];
@@ -222,7 +238,7 @@ export function searchLines(results: SearchResults, style: Style = Style.plain()
         results.cursor
           ? `${shown} of ${results.capped ? "at least " : ""}${results.total} sessions shown; more with --cursor ${results.cursor}`
           : `${results.capped ? "At least " : ""}${results.total} ${results.total === 1 && !results.capped ? "session" : "sessions"} match.`
-      }${caughtUp ? ` Index caught up ${when(caughtUp)}.` : ""}`,
+      }${caughtUp ? ` Index caught up ${when(caughtUp)}.` : ""}${notes.map((note) => ` ${note}`).join("")}`,
     ),
   );
   return lines;

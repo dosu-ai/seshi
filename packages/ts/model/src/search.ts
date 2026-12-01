@@ -142,6 +142,14 @@ export interface SearchResults {
   /** The index stopped counting at its cap (LanceDB's `max_scored_rows`): at least `total`
    * sessions match. Absent when `total` is exact. */
   capped?: true;
+  /** The index left out the records committed since it last indexed, instead of scanning them
+   * (LanceDB past `scan_rows`, during a large upload): sessions uploaded or replaced in the last
+   * minutes may be missing, and `total` does not count them. Absent when nothing was left out. */
+  partial?: true;
+  /** The `cursor` given came with an answer of the other kind (`partial` or not), which holds
+   * other sessions, so this is the first page again and not the page asked for. Absent when
+   * the cursor was continued. */
+  restarted?: true;
   results: SearchResult[];
   /** Pass as `cursor` for the next page; absent on the last. */
   cursor?: string;

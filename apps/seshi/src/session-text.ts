@@ -171,7 +171,9 @@ export function searchLines(results: SearchResults): string[] {
   lines.push(
     `${results.capped ? "at least " : ""}${results.total} session${results.total === 1 ? "" : "s"} match${
       results.cursor !== undefined ? ` · more after cursor ${results.cursor}` : ""
-    }${results.capped ? " · capped" : ""}`,
+    }${results.capped ? " · capped" : ""}${
+      results.partial ? " · partial: sessions uploaded in the last minutes may be missing" : ""
+    }${results.restarted ? " · the cursor could not be continued: this is the first page again" : ""}`,
   );
   return lines;
 }

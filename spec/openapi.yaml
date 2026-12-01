@@ -3751,6 +3751,22 @@ components:
             The index stopped counting at its cap (the LanceDB backend's
             `search.lance.max_scored_rows`): at least `total` sessions match. Absent when
             `total` is exact.
+        partial:
+          type: boolean
+          enum: [true]
+          description: |
+            The index left out the records committed since it last indexed, instead of
+            scanning them (the LanceDB backend past `search.lance.scan_rows`, during a large
+            upload). Sessions uploaded or replaced in the last minutes may be missing, and
+            `total` does not count them. Absent when nothing was left out.
+        restarted:
+          type: boolean
+          enum: [true]
+          description: |
+            The `cursor` given came with an answer of the other kind (`partial` or not). The
+            two hold different sessions, so an offset into one would skip matches in the other:
+            this is the first page again, not the page asked for. Absent when the cursor was
+            continued.
         results:
           type: array
           items: { $ref: "#/components/schemas/SearchResult" }

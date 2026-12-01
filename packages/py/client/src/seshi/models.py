@@ -1004,6 +1004,12 @@ class SearchResults(Response):
     total: int
     capped: bool | None = None
     """True when the index stopped counting at its cap: at least `total` sessions match."""
+    partial: bool | None = None
+    """True when the index left out the records committed since it last indexed: sessions
+    uploaded or replaced in the last minutes may be missing."""
+    restarted: bool | None = None
+    """True when the `cursor` given came with an answer of the other kind (`partial` or not):
+    this is the first page again, not the page asked for."""
     results: list[SearchResult]
     cursor: str | None = None
     """Pass as `cursor` for the next page; absent on the last."""

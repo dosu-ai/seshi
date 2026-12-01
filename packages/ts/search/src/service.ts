@@ -132,7 +132,14 @@ export interface RebuildRequested {
 interface Checked {
   query: Omit<BackendQuery, "viewer">;
   q: string;
+  /** Whether the request's cursor came with a `partial` answer. */
+  partial: boolean;
 }
+
+/** A search cursor is the offset of the next page. One given with a `partial` answer starts
+ * with `p`: a partial answer and a whole one hold different sessions, so the offset into one
+ * says nothing about the other (`SearchService.answer`). */
+const CURSOR = /^(p?)(\d{1,9})$/;
 
 function text(value: unknown, name: string): string | undefined {
   if (value === undefined || value === null || value === "") return undefined;
@@ -182,11 +189,14 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
     throw new SearchQueryError(`sort must be one of ${SEARCH_SORTS.join(", ")}`);
   }
   let offset = 0;
+  let partial = false;
   if (request.cursor !== undefined && request.cursor !== "") {
-    if (!/^\d{1,9}$/.test(request.cursor) || Number(request.cursor) > MAX_OFFSET) {
+    const given = CURSOR.exec(request.cursor);
+    if (given === null || Number(given[2]) > MAX_OFFSET) {
       throw new SearchQueryError("cursor is not one this server gave");
     }
-    offset = Number(request.cursor);
+    offset = Number(given[2]);
+    partial = given[1] === "p";
   }
   const agent = text(request.agent, "agent");
   const repo = text(request.repo, "repo");
@@ -199,6 +209,7 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
   const roles = roleFilter(request.role);
   return {
     q: request.q,
+    partial,
     query: {
       match,
       ...(owner !== undefined ? { owners: aliases.storedAs(owner) } : {}),
@@ -625,7 +636,17 @@ export class SearchService {
         "the search index is being built from the change feed; try again shortly",
       );
     }
-    const found = await index.query({ ...checked.query, viewer });
+    let query = checked.query;
+    let found = await index.query({ ...query, viewer });
+    // A cursor continues only an answer of its own kind. A partial answer leaves out the
+    // sessions the index has not indexed yet, and a whole one has them, so the same offset
+    // falls somewhere else in each: carrying it over would skip a match that never changed.
+    // The answer starts again from the first page instead, and says so.
+    const restarted = query.offset > 0 && (found.partial === true) !== checked.partial;
+    if (restarted) {
+      query = { ...query, offset: 0 };
+      found = await index.query({ ...query, viewer });
+    }
     const verified = (
       await Promise.all(
         found.hits.map(async (hit) => {
@@ -634,14 +655,18 @@ export class SearchService {
         }),
       )
     ).filter((h): h is BackendHit => h !== null);
-    const next = checked.query.offset + checked.query.limit;
+    const next = query.offset + query.limit;
     const caughtUpAt = state.caught_up_at;
     return {
       query: checked.q,
       total: found.total,
       ...(found.capped ? { capped: true as const } : {}),
+      ...(found.partial ? { partial: true as const } : {}),
+      ...(restarted ? { restarted: true as const } : {}),
       results: verified.map(resultOf),
-      ...(next < found.total && next <= MAX_OFFSET ? { cursor: String(next) } : {}),
+      ...(next < found.total && next <= MAX_OFFSET
+        ? { cursor: `${found.partial ? "p" : ""}${next}` }
+        : {}),
       index: {
         ready_at: readyAt,
         ...(caughtUpAt !== undefined ? { caught_up_at: caughtUpAt } : {}),
