@@ -2,7 +2,15 @@
  * built beside the live one, the scrub, the caps, read-only readers, and crash repair. The
  * behaviour it shares with SQLite is in conformance.test.ts. */
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, Index, MatchQuery, makeArrowTable, Operator } from "@lancedb/lancedb";
@@ -1821,9 +1829,10 @@ describe("LanceIndex", () => {
    * it. `skip` races none, and makes every optimize of `events` do nothing, as Lance 14.0.2 does
    * when it skips an index whose version it does not support. */
   async function racedOptimize(
-    mode: "once" | "every" | "skip" = "once",
+    initial: "once" | "every" | "skip" = "once",
     secondOptions: Partial<LanceIndexOptions> = {},
   ) {
+    let mode = initial;
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
     const worker = await open({
       optimizeEvery: 60 * 60_000,
@@ -1896,6 +1905,10 @@ describe("LanceIndex", () => {
       gen,
       meta,
       optimized: () => optimized,
+      /** From now on, no more commits under an optimize. */
+      stopRacing: () => {
+        mode = "once";
+      },
       current: () => events.version(),
       unindexed: async () => (await events.indexStats("text_idx"))?.numUnindexedRows,
       /** The version of `events` that `meta` records as compacted. */
@@ -1925,9 +1938,12 @@ describe("LanceIndex", () => {
       expect(await race.unindexed()).toBe(1);
       expect(await race.recorded()).toBeLessThan(await race.current());
       expect(await names(race.worker, "four")).toEqual(["s3"]);
-      expect(race.logs.warn).toEqual([
-        `search.lance compact raced generation=${race.gen} table=events unindexed_rows=1`,
-      ]);
+      expect(race.logs.warn).toHaveLength(1);
+      expect(race.logs.warn[0]).toMatch(
+        new RegExp(
+          `^search\\.lance compact left_unindexed generation=${race.gen} table=events unindexed_rows=1 version_before=\\d+ version_after=\\d+$`,
+        ),
+      );
 
       // The next pass indexes it, though it is fewer than optimizeRows (2).
       await race.worker.compact?.(signal);
@@ -1959,9 +1975,10 @@ describe("LanceIndex", () => {
       expect(scheduled).not.toBe(before);
       expect(await race.unindexed()).toBe(1);
       expect(await race.recorded()).toBeLessThan(await race.current());
-      expect(race.logs.warn).toEqual([
-        `search.lance compact raced generation=${race.gen} table=events unindexed_rows=1`,
-      ]);
+      expect(race.logs.warn).toHaveLength(1);
+      expect(race.logs.warn[0]).toContain(
+        `search.lance compact left_unindexed generation=${race.gen} table=events unindexed_rows=1 `,
+      );
 
       // The next pass optimizes `events` alone, and leaves the hourly compaction where it was.
       await race.worker.maintain(signal);
@@ -2022,24 +2039,29 @@ describe("LanceIndex", () => {
     }
   });
 
-  it("does not take an optimize that committed nothing for a race, and stops after it", async () => {
+  it("retries an optimize of events that left rows though it wrote no version, and stops at the cap", async () => {
     const signal = new AbortController().signal;
     const race = await racedOptimize("skip");
     try {
       await race.worker.compact?.(signal);
       expect(race.logs.info.at(-1)).toContain("trigger=rows scope=events");
       expect(race.optimized()).toBe(1);
-      // LanceDB indexed none of the 2 rows, and wrote no version: no other writer is involved.
+      // LanceDB indexed none of the 2 rows and wrote no version. No second writer is involved,
+      // and the worker reports what it saw the same way.
       expect(await race.unindexed()).toBe(2);
+      const version = await race.current();
       expect(race.logs.warn).toEqual([
-        `search.lance compact index_skipped generation=${race.gen} table=events unindexed_rows=2`,
+        `search.lance compact left_unindexed generation=${race.gen} table=events unindexed_rows=2 version_before=${version} version_after=${version}`,
       ]);
-      expect(await race.recorded()).toBe(await race.current());
+      expect(await race.recorded()).toBeLessThan(version);
 
-      // Idle passes leave it: another optimize would skip the index again.
-      for (let i = 0; i < 5; i++) await race.worker.compact?.(signal);
-      expect(race.optimized()).toBe(1);
-      expect(race.logs.warn).toHaveLength(1);
+      // Three forced retries, then it stops: idle passes leave the rows.
+      for (let i = 0; i < 8; i++) await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(4);
+      expect(race.logs.warn.filter((l) => l.includes("compact left_unindexed "))).toHaveLength(4);
+      expect(race.logs.warn.at(-1)).toBe(
+        `search.lance compact left_unindexed_unresolved generation=${race.gen} table=events unindexed_rows=2 retries=3`,
+      );
     } finally {
       race.close();
     }
@@ -2052,9 +2074,9 @@ describe("LanceIndex", () => {
       // The first optimize, then 3 forced by what each left: every one raced again.
       for (let i = 0; i < 4; i++) await race.worker.compact?.(signal);
       expect(race.optimized()).toBe(4);
-      expect(race.logs.warn.filter((l) => l.includes("compact raced "))).toHaveLength(4);
+      expect(race.logs.warn.filter((l) => l.includes("compact left_unindexed "))).toHaveLength(4);
       expect(race.logs.warn.at(-1)).toBe(
-        `search.lance compact raced_unresolved generation=${race.gen} table=events unindexed_rows=1 retries=3`,
+        `search.lance compact left_unindexed_unresolved generation=${race.gen} table=events unindexed_rows=1 retries=3`,
       );
       // The row stays for optimizeRows and the hourly pass; idle passes no longer optimize.
       for (let i = 0; i < 3; i++) await race.worker.compact?.(signal);
@@ -2084,6 +2106,314 @@ describe("LanceIndex", () => {
     } finally {
       setMeta.mockRestore();
       race.close();
+    }
+  });
+
+  it("keeps what an optimize left when reloading the table after it fails", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    const db = await connect(join(uri, race.gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.checkoutLatest;
+    let fail = true;
+    const spy = vi.spyOn(proto, "checkoutLatest").mockImplementation(async function (this: {
+      name?: string;
+    }) {
+      // The reload just after the worker counted the rows its optimize left.
+      if (fail && this.name === "events" && race.logs.warn.length > 0) {
+        fail = false;
+        throw new Error("one reload failure");
+      }
+      return original.call(this);
+    });
+    try {
+      await expect(race.worker.compact?.(signal)).rejects.toThrow("one reload failure");
+      expect(await race.unindexed()).toBe(1);
+      // One row, under optimizeRows (2): only the record of what the optimize left brings it in.
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(race.logs.info.at(-1)).toMatch(/trigger=rows scope=events .* unindexed_rows=1 /);
+      expect(await race.recorded()).toBe(await race.current());
+    } finally {
+      spy.mockRestore();
+      events.close();
+      db.close();
+      race.close();
+    }
+  });
+
+  it("keeps the hourly compaction due after it stops forcing optimizes of events", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize("every");
+    try {
+      // The first optimize and 2 forced ones, then the hourly one reaches the cap.
+      for (let i = 0; i < 3; i++) await race.worker.compact?.(signal);
+      clock += 60 * 60_000;
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(4);
+      expect(race.logs.warn.at(-1)).toContain("_unresolved generation=");
+      expect(await race.unindexed()).toBe(1);
+      const capped = await race.meta("optimized_at");
+
+      // Idle passes leave it, but the next hourly pass compacts the generation again.
+      race.stopRacing();
+      for (let i = 0; i < 3; i++) await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(4);
+      clock += 60 * 60_000;
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(5);
+      expect(await race.unindexed()).toBe(0);
+      expect(await race.meta("optimized_at")).not.toBe(capped);
+      expect(await race.recorded()).toBe(await race.current());
+
+      // Settled: a later hour with nothing committed compacts nothing.
+      clock += 60 * 60_000;
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(5);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("keeps what an optimize left when meta fails and its baseline has no events entry", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    const worker = race.worker as unknown as {
+      setMeta(values: Record<string, string>): Promise<void>;
+    };
+    const original = (await race.meta("optimized_versions")) as string;
+    const baseline = original
+      .split(",")
+      .filter((v) => !v.startsWith("events:"))
+      .join(",");
+    await worker.setMeta({ [`${race.gen}.optimized_versions`]: baseline });
+    const setMeta = vi.spyOn(worker, "setMeta").mockRejectedValueOnce(new Error("meta down"));
+    try {
+      await expect(race.worker.compact?.(signal)).rejects.toThrow("meta down");
+      expect(await race.unindexed()).toBe(1);
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(race.logs.info.at(-1)).toMatch(/trigger=rows scope=events .* unindexed_rows=1 /);
+      expect(await race.recorded()).toBe(await race.current());
+    } finally {
+      setMeta.mockRestore();
+      race.close();
+    }
+  });
+
+  /** Rewrites the newest manifest of `gen`'s `events` so that LanceDB 0.41.0 (Lance 14.0.2) no
+   * longer updates `text_idx`, as a newer seshi's index can leave it during a rolling deploy or
+   * after a rollback. `unsupported` gives the index a format version Lance does not support, and
+   * Lance then leaves it out of `indexStats` and every search. `covering` declares a covering
+   * field no index builder writes yet, and Lance then skips it in `optimize()` while it still
+   * updates the other indexes and writes a version. No second writer is involved either way. */
+  function breakTextIndex(gen: string, how: "unsupported" | "covering") {
+    const varint = (bytes: Buffer, start: number): [number, number] => {
+      let value = 0;
+      let shift = 0;
+      let pos = start;
+      while (bytes[pos] >= 128) {
+        value += (bytes[pos++] - 128) * 2 ** shift;
+        shift += 7;
+      }
+      return [value + bytes[pos++] * 2 ** shift, pos];
+    };
+    /** The protobuf fields between `start` and `end`, with where each value starts and ends. */
+    const fields = (bytes: Buffer, start: number, end: number) => {
+      const out: { tag: number; value: number; start: number; end: number }[] = [];
+      for (let pos = start; pos < end; ) {
+        const [key, at] = varint(bytes, pos);
+        const wire = key % 8;
+        if (wire === 0 || wire === 2) {
+          const [value, next] = varint(bytes, at);
+          pos = wire === 2 ? next + value : next;
+          out.push({ tag: Math.floor(key / 8), value, start: wire === 2 ? next : at, end: pos });
+        } else if (wire === 1 || wire === 5) {
+          pos = at + (wire === 1 ? 8 : 4);
+        } else {
+          throw new Error(`unexpected protobuf wire type ${wire}`);
+        }
+      }
+      return out;
+    };
+    const encode = (value: number): Buffer => {
+      const out: number[] = [];
+      for (; value >= 128; value = Math.floor(value / 128)) out.push((value % 128) + 128);
+      out.push(value);
+      return Buffer.from(out);
+    };
+    const sized = (bytes: Buffer): Buffer => {
+      const length = Buffer.alloc(4);
+      length.writeUInt32LE(bytes.length);
+      return Buffer.concat([length, bytes]);
+    };
+    const dir = join(uri, gen, "events.lance", "_versions");
+    const newest = readdirSync(dir)
+      .filter((f) => f.endsWith(".manifest"))
+      .map((f) => {
+        const path = join(dir, f);
+        const bytes = readFileSync(path);
+        const manifest = Number(bytes.readBigUInt64LE(bytes.length - 16));
+        const top = fields(bytes, manifest + 4, manifest + 4 + bytes.readUInt32LE(manifest));
+        return { path, bytes, manifest, top, version: top.find((f) => f.tag === 3)?.value ?? 0 };
+      })
+      .sort((a, b) => b.version - a.version)[0];
+    if (newest === undefined) throw new Error("no manifest");
+    const { path, bytes, manifest, top } = newest;
+    const index = top.find((f) => f.tag === 6)?.value;
+    if (index === undefined) throw new Error("no index section");
+    const entries = fields(bytes, index + 4, index + 4 + bytes.readUInt32LE(index));
+    const text = entries.find((entry) =>
+      fields(bytes, entry.start, entry.end).some(
+        (f) => f.tag === 3 && bytes.toString("utf8", f.start, f.end) === "text_idx",
+      ),
+    );
+    if (text === undefined) throw new Error("no text_idx");
+    if (how === "unsupported") {
+      const format = fields(bytes, text.start, text.end).find((f) => f.tag === 7);
+      if (format === undefined || format.end - format.start !== 1) {
+        throw new Error("unexpected index version field");
+      }
+      bytes[format.start] = 99;
+      writeFileSync(path, bytes);
+      return;
+    }
+    // Field 0 as one of the index's fields and as a covering field, in a new index section
+    // written after the old one, then the manifest pointing at it.
+    const covered = Buffer.concat([
+      bytes.subarray(text.start, text.end),
+      Buffer.from([0x10, 0, 0x58, 0]),
+    ]);
+    const section = sized(
+      Buffer.concat(
+        entries.map((entry) => {
+          const payload = entry === text ? covered : bytes.subarray(entry.start, entry.end);
+          return Buffer.concat([Buffer.from([0x0a]), encode(payload.length), payload]);
+        }),
+      ),
+    );
+    const pointer = top.find((f) => f.tag === 6);
+    if (pointer === undefined) throw new Error("no index pointer");
+    const at = bytes.length - 16;
+    const body = sized(
+      Buffer.concat([
+        bytes.subarray(manifest + 4, pointer.start),
+        encode(at),
+        bytes.subarray(pointer.end, at),
+      ]),
+    );
+    const footer = Buffer.from(bytes.subarray(at));
+    footer.writeBigUInt64LE(BigInt(at + section.length));
+    writeFileSync(path, Buffer.concat([bytes.subarray(0, at), section, body, footer]));
+  }
+
+  /** A worker with a live, indexed generation, `rows` more sessions committed after its full-text
+   * index was built, and every handle closed, so `breakTextIndex` can rewrite the manifest. */
+  async function indexedWithUnindexed(rows: number) {
+    const first = await open();
+    await commit(first, [replace(1, ["seed"])]);
+    await pass(first);
+    await first.maintain(new AbortController().signal);
+    for (let i = 0; i < rows; i++) await commit(first, [replace(2 + i, [`row ${i}`])]);
+    const gen = await first.generation();
+    for (const index of opened.splice(0)) await index.close();
+    return gen;
+  }
+
+  /** A spy on every table's `optimize()`, which still runs it, and how many were of `events`. */
+  async function optimizes(gen: string) {
+    const db = await connect(join(uri, gen));
+    const table = await db.openTable("events");
+    const spy = vi.spyOn(Object.getPrototypeOf(table), "optimize");
+    table.close();
+    db.close();
+    return {
+      events: () =>
+        spy.mock.contexts.filter((t) => (t as { name?: string }).name === "events").length,
+      restore: () => spy.mockRestore(),
+    };
+  }
+
+  async function reopened() {
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 2,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+    });
+    return { worker, logs };
+  }
+
+  it("reports rows LanceDB left out of the full-text index with no second writer, though the version moved", async () => {
+    const signal = new AbortController().signal;
+    const gen = await indexedWithUnindexed(2);
+    breakTextIndex(gen, "covering");
+    const { worker, logs } = await reopened();
+    const spy = await optimizes(gen);
+    try {
+      await worker.compact?.(signal);
+      expect(logs.info.at(-1)).toContain("trigger=rows scope=events");
+      expect(await unindexedEvents(gen)).toBe(2);
+      // Lance updated the other indexes and wrote a version, with no other writer in sight: no
+      // claim of one.
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.warn[0]).not.toContain("compact raced");
+      const [, before, after] =
+        /^search\.lance compact left_unindexed generation=\S+ table=events unindexed_rows=2 version_before=(\d+) version_after=(\d+)$/.exec(
+          logs.warn[0] as string,
+        ) ?? [];
+      expect(Number(after)).toBeGreaterThan(Number(before));
+
+      // Retried 3 times, then left to the hourly pass.
+      for (let i = 0; i < 6; i++) await worker.compact?.(signal);
+      expect(spy.events()).toBe(4);
+      expect(logs.warn.at(-1)).toBe(
+        `search.lance compact left_unindexed_unresolved generation=${gen} table=events unindexed_rows=2 retries=3`,
+      );
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      expect(spy.events()).toBe(5);
+      expect(logs.info.some((l) => l.includes("trigger=time scope=all"))).toBe(true);
+      expect(logs.error).toEqual([]);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("reports a full-text index LanceDB cannot read after an optimize, once", async () => {
+    const signal = new AbortController().signal;
+    const gen = await indexedWithUnindexed(1);
+    breakTextIndex(gen, "unsupported");
+    const { worker, logs } = await reopened();
+    const spy = await optimizes(gen);
+    try {
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      expect(logs.info.some((l) => l.includes("trigger=time scope=all"))).toBe(true);
+      expect(await unindexedEvents(gen)).toBeUndefined();
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.warn[0]).toMatch(
+        new RegExp(
+          `^search\\.lance compact index_unavailable generation=${gen} table=events index=text_idx version_before=\\d+ version_after=\\d+$`,
+        ),
+      );
+
+      // Not a retry: idle passes, and the next hour with nothing committed, leave it.
+      const optimized = spy.events();
+      for (let i = 0; i < 3; i++) await worker.compact?.(signal);
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      expect(spy.events()).toBe(optimized);
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.error).toEqual([]);
+    } finally {
+      spy.restore();
     }
   });
 
