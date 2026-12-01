@@ -1008,11 +1008,13 @@ class SearchResults(Response):
     """True when the index left out the records committed since it last indexed: sessions
     uploaded or replaced in the last minutes may be missing."""
     restarted: bool | None = None
-    """True when the `cursor` given came with an answer of the other kind (`partial` or not):
-    this is the first page again, not the page asked for."""
+    """True when the `cursor` given came with an answer that looked at every record, and the
+    records not indexed yet are now too many to scan: this is the first page again, read from
+    the index alone, not the page asked for. It happens once at most while paging."""
     results: list[SearchResult]
     cursor: str | None = None
-    """Pass as `cursor` for the next page; absent on the last."""
+    """Pass as `cursor` for the next page; absent on the last. It also records how this answer
+    was read, and the next page is read the same way."""
     index: SearchIndexState
 
 

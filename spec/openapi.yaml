@@ -3763,16 +3763,23 @@ components:
           type: boolean
           enum: [true]
           description: |
-            The `cursor` given came with an answer of the other kind (`partial` or not). The
-            two hold different sessions, so an offset into one would skip matches in the other:
-            this is the first page again, not the page asked for. Absent when the cursor was
+            The `cursor` given came with an answer that looked at every record, and the records
+            not indexed yet are now too many to scan (the LanceDB backend, past twice
+            `search.lance.scan_rows`). The index alone holds other sessions, so an offset into
+            the earlier answer would skip matches: this is the first page again, read from the
+            index alone, and not the page asked for. It happens once at most while paging,
+            since the `cursor` of this answer is always continued. Absent when the cursor was
             continued.
         results:
           type: array
           items: { $ref: "#/components/schemas/SearchResult" }
         cursor:
           type: string
-          description: Pass as `cursor` for the next page; absent on the last.
+          description: |
+            Pass as `cursor` for the next page; absent on the last. It also records how this
+            answer was read, and the next page is read the same way: the pages after a
+            `partial` answer leave out the records not indexed yet, and the pages after a whole
+            one look at every record, or start again (`restarted`).
         index:
           type: object
           required: [ready_at, sessions]

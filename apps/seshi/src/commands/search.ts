@@ -202,7 +202,7 @@ export function resultLines(result: SearchResult, style: Style = Style.plain()):
   return lines;
 }
 
-/** What a `partial` or a `restarted` answer adds to its summary. */
+/** What a `restarted` or a `partial` answer adds to its summary. */
 function answerNotes(results: SearchResults): string[] {
   return [
     ...(results.restarted

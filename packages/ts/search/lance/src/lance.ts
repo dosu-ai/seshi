@@ -36,6 +36,7 @@ import {
   type PageCommit,
   type ScrubFailure,
   SearchQueryError,
+  type SearchRead,
   type SessionListPage,
   type SessionListQuery,
   type SessionUpdate,
@@ -58,6 +59,7 @@ import {
   compileMatch,
   type FtsQuery,
   filterSql,
+  ftsColumns,
   matchesTree,
   needsCheck,
   prefixesOf,
@@ -246,6 +248,13 @@ const MID_PASS_REST = 3;
 const DEFAULT_SCAN_ROWS = 20_000;
 /** A reader says each thing about how its searches read unindexed rows at most this often. */
 const SCAN_LOG_EVERY = MINUTE;
+/** A page after an answer that scanned scans up to this many times `scanRows` unindexed rows.
+ * A cursor is the client's to send, and a bare number asks for a scan: with no bound, any
+ * client could make every one of its searches scan the whole tail, which is the cost
+ * `scanRows` exists to cap. Twice lets an unrelated upload between two pages take the count
+ * past `scanRows` without changing how the next page is read, and a later page costs at most
+ * two first pages. */
+const CURSOR_SCAN = 2;
 /** The first wait after an optimize of `events` that made no headway while searches read the
  * index alone (`stuck`). It doubles with each such optimize in a row, up to `optimizeEvery`. */
 const STUCK_RETRY = MINUTE;
@@ -1093,7 +1102,11 @@ export class LanceIndex implements IndexStore {
 
   async query(q: BackendQuery): Promise<BackendResults> {
     // Compile first: a bad query is the caller's, not the index's.
-    const fts = toFts(compileMatch(q.match));
+    const compiled = compileMatch(q.match);
+    const fts = toFts(compiled);
+    // The full-text indexes this query reads. One it does not read can be behind, or missing,
+    // and change nothing in its answer.
+    const needed = ftsColumns(compiled).map((column) => `${column}_idx`);
     const where = filterSql(q);
     if (where === null) return { total: 0, hits: [] };
     return this.reading(async () => {
@@ -1106,7 +1119,7 @@ export class LanceIndex implements IndexStore {
       try {
         const events = await pinned.table;
         const check = needsCheck(q.match);
-        const { indexOnly, partial } = await this.tail(pinned, gen, check);
+        const { indexOnly, partial } = await this.tail(pinned, gen, needed, q.read);
         const cap =
           q.sort === "recent"
             ? (this.options.maxRecentRows ?? 100_000)
@@ -1155,6 +1168,7 @@ export class LanceIndex implements IndexStore {
           hits,
           ...(found.capped ? { capped: true } : {}),
           ...(partial ? { partial: true } : {}),
+          ...(indexOnly ? { read: "index" as const } : {}),
         };
       } finally {
         this.unpin(pinned);
@@ -1225,31 +1239,61 @@ export class LanceIndex implements IndexStore {
   /** How a search reads the rows of `events` committed since the worker last indexed.
    * LanceDB's normal query finds them by scanning: every search reads their text from storage
    * and tokenizes it again, about as much work per row as indexing it, and keeps nothing for
-   * the next search. So a search scans at most `scanRows` of them. Past that it reads the
+   * the next search. So a first page scans at most `scanRows` of them. Past that it reads the
    * full-text index alone (`indexOnly`, LanceDB's `fastSearch()`), and its answer is `partial`:
    * it leaves those rows out until the worker has indexed them, which `optimizeRows` has made
    * due by then. With `scanRows` 0 it reads the index alone whatever the count. Rows deleted or
    * replaced since are left out either way.
+   *
+   * A later page is read as the first was (`read`, from its cursor), whatever this instance's
+   * `scanRows`. The two ways hold different sessions, so an offset into one would skip matches
+   * in the other, and instances that disagreed about the count would send a client back and
+   * forth. After the index alone it always reads the index alone, and is `partial` unless
+   * every index holds every row. After a scan it scans up to `CURSOR_SCAN` times `scanRows`
+   * rows, and logs `reason=cursor` past `scanRows`. Past that bound it is read as a first page
+   * would be, which is from the index alone unless a first page would scan too. The caller
+   * sees the answer was not read as its cursor said, and starts the search again
+   * (`SearchService.answer`). That happens once at most: the cursors after it are of the
+   * index alone, which is always continued.
+   *
+   * `needed` names the full-text indexes the query reads (`ftsColumns`). Only their rows
+   * count: `com*` reads `text_prefix_idx` alone, and is answered from it while `text_idx` is
+   * behind or cannot be read.
    *
    * `fastSearch()` leaves out more than the full-text tail. It also skips every fragment
    * outside a scalar index the filter uses (Lance 14.0.2, `Scanner::prefilter_source`), and
    * LanceDB 0.41.0 has no option that skips the full-text tail alone. A scalar index behind the
    * full-text one would hide rows that are in the full-text index: after a first build, the
    * scalar indexes hold the rows up to the build's last optimize and the full-text index holds
-   * every row. Every index of a table takes its rows in order, so one with no more rows outside
-   * it than the full-text index has covers at least the same fragments. The search reads the
-   * index alone only when that holds for every scalar index, and for both full-text indexes
-   * when the query has a prefix. Otherwise it scans, whatever `scanRows` says.
+   * every row. A first page reads the index alone only when no scalar index has more rows
+   * outside it than the full-text indexes it reads. Otherwise it scans, whatever `scanRows`
+   * says.
    *
-   * A count that cannot be read is unknown, and the search scans rather than fail. A full-text
-   * index LanceDB no longer lists leaves every row to be scanned: the search does that for up
-   * to `scanRows` rows, and past that it is `IndexUnavailable`.
+   * That compares counts, not fragments, because LanceDB 0.41.0's Node API gives no more:
+   * `indexStats()` and `listIndices()` count an index's rows and do not name its fragments. The
+   * counts decide only while the indexes' fragments are nested, each index holding every
+   * fragment a smaller one holds. This writer keeps them so. `optimize()` gives an index it
+   * updates every fragment the table has then. An index it skips gains none, and loses each
+   * fragment the compaction rewrites. So an index holds what is left of the table as it was at
+   * its last update, and one updated later holds all of that. Read with pylance after each of
+   * 450 random commits, replacements, raced optimizes and skipped indexes, the fragments were
+   * nested every time. Two indexes with as many rows outside them, in different fragments,
+   * take another tool that builds an index over chosen fragments (pylance's
+   * `create_index_uncommitted`). A table changed that way is not checked for here: an
+   * index-only search with a filter could then leave out indexed rows.
+   *
+   * A count that cannot be read is unknown: the search scans rather than fail, and a page
+   * after the index alone says `partial`. A full-text index the query reads that LanceDB no
+   * longer lists leaves every row to be scanned: the search does that for up to `scanRows`
+   * rows, and past that it is `IndexUnavailable`. So is a page after the index alone, which
+   * has no index to read.
    *
    * The counts come from the pinned version's manifest, read once per version. */
   private async tail(
     pinned: Pinned,
     gen: string,
-    prefix: boolean,
+    needed: readonly string[],
+    read: SearchRead | undefined,
   ): Promise<{ indexOnly: boolean; partial: boolean }> {
     const most = this.options.scanRows ?? DEFAULT_SCAN_ROWS;
     const scan = { indexOnly: false, partial: false };
@@ -1259,33 +1303,42 @@ export class LanceIndex implements IndexStore {
         "warn",
         `search.lance scan stats_failed generation=${gen} error=${failureMessage(err)}`,
       );
-      return scan;
+      return read === "index" ? { indexOnly: true, partial: true } : scan;
     };
     let texts: Tail[];
     try {
-      texts = await Promise.all(
-        (prefix ? ["text_idx", "text_prefix_idx"] : ["text_idx"]).map((name) =>
-          this.unindexed(pinned, name),
-        ),
-      );
+      texts = await Promise.all(needed.map((name) => this.unindexed(pinned, name)));
     } catch (err) {
       return unknown(err);
     }
     const counted = texts.filter((rows): rows is number => rows !== undefined);
     if (counted.length < texts.length) {
       const rows = await (await pinned.table).countRows();
-      if (most > 0 && rows <= most) return scan;
+      if (read !== "index" && most > 0 && rows <= most) return scan;
       this.scanLog(
         "index_unavailable",
         "warn",
         `search.lance scan index_unavailable generation=${gen} rows=${rows} scan_rows=${most}`,
       );
       throw new IndexUnavailable(
-        `the search index at ${this.location()} has no full-text index this seshi can read, and ${rows} records are more than a search scans (search.lance.scan_rows = ${most}); seshi search --rebuild makes a new one`,
+        read === "index"
+          ? `the search index at ${this.location()} has no full-text index this seshi can read, and this cursor continues an answer read from the index alone; seshi search --rebuild makes a new one`
+          : `the search index at ${this.location()} has no full-text index this seshi can read, and ${rows} records are more than a search scans (search.lance.scan_rows = ${most}); seshi search --rebuild makes a new one`,
       );
     }
     const rows = Math.max(...counted);
-    if (most > 0 && rows <= most) return scan;
+    const within = most > 0 && rows <= most;
+    if (read === "scan" && rows <= most * CURSOR_SCAN) {
+      if (!within && rows > 0) {
+        this.scanLog(
+          "cursor",
+          "info",
+          `search.lance scan kept generation=${gen} reason=cursor unindexed_rows=${rows} scan_rows=${most}`,
+        );
+      }
+      return scan;
+    }
+    if (read !== "index" && within) return scan;
     let scalars: Tail[];
     try {
       scalars = await Promise.all(
@@ -1295,7 +1348,8 @@ export class LanceIndex implements IndexStore {
       return unknown(err);
     }
     const covered = Math.min(...counted);
-    if (scalars.some((behind) => behind === undefined || behind > covered)) {
+    const behind = scalars.some((tail) => tail === undefined || tail > covered);
+    if (behind && read !== "index") {
       this.scanLog(
         "index_behind",
         "warn",
@@ -1303,11 +1357,13 @@ export class LanceIndex implements IndexStore {
       );
       return scan;
     }
-    if (rows === 0) return { indexOnly: true, partial: false };
+    if (rows === 0 && !behind) return { indexOnly: true, partial: false };
+    // Only the cursor makes this page read the index alone: a first page would have scanned.
+    const forced = read === "index" && (within || behind);
     this.scanLog(
-      "skipped",
+      forced ? "skipped_cursor" : "skipped",
       "info",
-      `search.lance scan skipped generation=${gen} unindexed_rows=${rows} scan_rows=${most}`,
+      `search.lance scan skipped generation=${gen}${forced ? " reason=cursor" : ""} unindexed_rows=${rows} scan_rows=${most}`,
     );
     return { indexOnly: true, partial: true };
   }
@@ -2285,8 +2341,15 @@ export class LanceIndex implements IndexStore {
           if (unindexed === 0) clean();
           // Few enough rows left for a search to scan them: nothing waits on a retry.
           else if (unindexed <= scanned) this.stuck.delete(gen);
+          // `events` is still at the version an optimize that made no headway left it at: the
+          // same rows would get the same result. They wait for the retry (`retryDue`), and
+          // are not due by their count meanwhile. Between pages and at the pass's end, both
+          // would otherwise optimize them, and the second would double the retry's wait.
+          const events = this.tableName(meta, gen, "events");
+          const sameTail =
+            this.stuck.has(gen) && !retry && baseline.get(events) === versions.get(events);
           byRows =
-            unindexed >= maxUnindexed ||
+            (unindexed >= maxUnindexed && !sameTail) ||
             (flagged && unindexed > 0) ||
             (retry && unindexed > scanned);
           byHour = byTime && unindexed > 0;
@@ -2627,8 +2690,9 @@ export class LanceIndex implements IndexStore {
    * stopped being current more than `grace` ago (`pruneCutoff`). Without it, it removes none.
    * Each table is opened on a connection of its own that never reloads, so the versions returned
    * are the ones this optimize wrote, not a later commit by another writer; `concurrent` says one
-   * came in. Not `completed` when aborted part-way. In an indexed generation, it reads the
-   * full-text index of `events` before and after optimizing it (`checkIndexed`). */
+   * came in. Not `completed` when aborted part-way: it checks `signal` before each table, and
+   * again after the reads that precede that table's `optimize()`. In an indexed generation, it
+   * reads the full-text index of `events` before and after optimizing it (`checkIndexed`). */
   private async optimize(
     meta: Meta,
     gen: string,
@@ -2663,6 +2727,9 @@ export class LanceIndex implements IndexStore {
                 () => undefined,
               )
             : undefined;
+          // The reads above take time, on object storage most of all, and LanceDB cannot
+          // cancel an optimize. One told to stop meanwhile starts none.
+          if (signal?.aborted) return { completed: false, versions, concurrent };
           await table.optimize({ cleanupOlderThan });
           const produced = await table.version();
           versions.set(name, produced);

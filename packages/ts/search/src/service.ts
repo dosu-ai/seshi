@@ -25,6 +25,7 @@ import {
   IndexUnavailable,
   type OpenIndex,
   type ScrubFailure,
+  type SearchRead,
   type SessionListQuery,
   type SessionPosition,
 } from "./backend";
@@ -132,13 +133,14 @@ export interface RebuildRequested {
 interface Checked {
   query: Omit<BackendQuery, "viewer">;
   q: string;
-  /** Whether the request's cursor came with a `partial` answer. */
-  partial: boolean;
 }
 
-/** A search cursor is the offset of the next page. One given with a `partial` answer starts
- * with `p`: a partial answer and a whole one hold different sessions, so the offset into one
- * says nothing about the other (`SearchService.answer`). */
+/** A search cursor is the offset of the next page, and how the answer it came with was read.
+ * One from an answer read from the index alone starts with `p` (`SearchRead`'s `index`), and
+ * the next page is read from the index alone too, on every server. A bare number is from an
+ * answer that scanned, and the next page scans, up to the bound the backend puts on a scan
+ * (`SearchService.answer`). The cursors of servers older than the `p` are bare numbers, and
+ * theirs were answers that scanned. Offset 0 is a first page, which no answer came before. */
 const CURSOR = /^(p?)(\d{1,9})$/;
 
 function text(value: unknown, name: string): string | undefined {
@@ -189,14 +191,14 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
     throw new SearchQueryError(`sort must be one of ${SEARCH_SORTS.join(", ")}`);
   }
   let offset = 0;
-  let partial = false;
+  let read: SearchRead | undefined;
   if (request.cursor !== undefined && request.cursor !== "") {
     const given = CURSOR.exec(request.cursor);
     if (given === null || Number(given[2]) > MAX_OFFSET) {
       throw new SearchQueryError("cursor is not one this server gave");
     }
     offset = Number(given[2]);
-    partial = given[1] === "p";
+    if (offset > 0) read = given[1] === "p" ? "index" : "scan";
   }
   const agent = text(request.agent, "agent");
   const repo = text(request.repo, "repo");
@@ -209,9 +211,9 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
   const roles = roleFilter(request.role);
   return {
     q: request.q,
-    partial,
     query: {
       match,
+      ...(read !== undefined ? { read } : {}),
       ...(owner !== undefined ? { owners: aliases.storedAs(owner) } : {}),
       ...(agent !== undefined ? { agent } : {}),
       ...(repo !== undefined ? { repo } : {}),
@@ -638,13 +640,16 @@ export class SearchService {
     }
     let query = checked.query;
     let found = await index.query({ ...query, viewer });
-    // A cursor continues only an answer of its own kind. A partial answer leaves out the
-    // sessions the index has not indexed yet, and a whole one has them, so the same offset
-    // falls somewhere else in each: carrying it over would skip a match that never changed.
-    // The answer starts again from the first page instead, and says so.
-    const restarted = query.offset > 0 && (found.partial === true) !== checked.partial;
+    // A cursor is the client's to send, so a backend bounds the scan one can ask for
+    // (LanceDB: twice `scan_rows`). Past that bound it reads the index alone, which leaves out
+    // the sessions not indexed yet: the cursor's offset into the answer that had them would
+    // skip a match that never changed. So the search starts again from its first page, read
+    // from the index alone, and says so. Only a cursor of a scan can come to this, and the
+    // cursors after it are of the index alone, which every server continues: a client that
+    // follows every cursor is sent back once at most, and reaches the last page.
+    const restarted = query.read === "scan" && found.read === "index";
     if (restarted) {
-      query = { ...query, offset: 0 };
+      query = { ...query, offset: 0, read: "index" };
       found = await index.query({ ...query, viewer });
     }
     const verified = (
@@ -664,8 +669,9 @@ export class SearchService {
       ...(found.partial ? { partial: true as const } : {}),
       ...(restarted ? { restarted: true as const } : {}),
       results: verified.map(resultOf),
+      // The cursor says how this answer was read, and the next page is read the same way.
       ...(next < found.total && next <= MAX_OFFSET
-        ? { cursor: `${found.partial ? "p" : ""}${next}` }
+        ? { cursor: `${found.read === "index" ? "p" : ""}${next}` }
         : {}),
       index: {
         ready_at: readyAt,
