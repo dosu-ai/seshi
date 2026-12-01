@@ -61,9 +61,10 @@ Each run picks a random run id and names everything it makes after it: the Compo
 `seshi-demo-<run id>`, the sandbox `seshi-claude-demo-<run id>`, and a folder
 `~/.seshi-demo/run-<run id>` for the server's config, the demo's own seshi login and its logs.
 It writes each one to `~/.seshi-demo/run.env` as it makes it, with the id `sbx` gave the
-sandbox, and the `seshi` binding domain `localhost:17200` if no binding in
-`~/.config/sbx/credentials.yaml` listed it before (the environment file adds it: without one,
-`sbx` 0.55 strips the sandbox's own token from requests to the server).
+sandbox, and the `seshi` binding domain `localhost:17200` if no binding in `sbx`'s
+`credentials.yaml` (in `~/.config/sbx/`, or `$XDG_CONFIG_HOME/sbx/` when that is set) listed it
+before (the environment file adds it: without one, `sbx` 0.55 strips the sandbox's own token
+from requests to the server).
 
 `reset`, and scene 0, remove only what `run.env` lists, each after checking it is still the one
 the run made:

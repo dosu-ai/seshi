@@ -590,12 +590,13 @@ describe.skipIf(process.platform === "win32")("demo.sh reset", () => {
   const PROJECT = `seshi-demo-${RUN}`;
   const MINE = `com.docker.compose.project=${PROJECT},dev.seshi.demo.run=${RUN}`;
   const THEIRS = `com.docker.compose.project=${PROJECT}`;
-  // sbx lists SBX_LS. docker keeps its containers, volumes and networks in `things`, one
-  // `<kind> <name> <label>,<label>` per line, lists them by --filter label=..., all filters
-  // applying, and removes them by name. DOCKER_FAIL makes every docker call fail.
+  // sbx lists SBX_LS; SBX_FAIL makes it fail. docker keeps its containers, volumes and networks
+  // in `things`, one `<kind> <name> <label>,<label>` per line, lists them by --filter label=...,
+  // all filters applying, and removes them by name. DOCKER_FAIL makes every docker call fail,
+  // DOCKER_RM_FAIL every removal.
   function reset(env: Record<string, string> = {}) {
     const bin = stubs(dir, {
-      sbx: `[ "$1 $2" = "ls --json" ] && printf '%s' "\${SBX_LS:-[]}"; exit 0`,
+      sbx: `[ -z "\${SBX_FAIL:-}" ] || exit 1; [ "$1 $2" = "ls --json" ] && printf '%s' "\${SBX_LS-[]}"; exit 0`,
       docker: `
 [ -z "\${DOCKER_FAIL:-}" ] || exit 1
 things="${dir}/things"
@@ -627,8 +628,8 @@ case "$1" in
   ps) shift; list container "$@" ;;
   volume|network)
     kind=$1; verb=$2; shift 2
-    case "$verb" in ls) list "$kind" "$@" ;; rm) drop "$kind" "$@" ;; esac ;;
-  rm) shift; [ "$1" = -f ] && shift; drop container "$@" ;;
+    case "$verb" in ls) list "$kind" "$@" ;; rm) [ -z "\${DOCKER_RM_FAIL:-}" ] || exit 1; drop "$kind" "$@" ;; esac ;;
+  rm) [ -z "\${DOCKER_RM_FAIL:-}" ] || exit 1; shift; [ "$1" = -f ] && shift; drop container "$@" ;;
 esac
 exit 0`,
       seshi: "exit 0",
@@ -685,6 +686,55 @@ exit 0`,
     expect(remaining).toContain("- seshi.example.com:443");
     expect(existsSync(join(state, "run.env"))).toBe(false);
     expect(calls(dir)).not.toContain("docker compose");
+  });
+
+  it("edits the credentials.yaml sbx reads when XDG_CONFIG_HOME is set", () => {
+    const xdg = join(dir, "xdg");
+    mkdirSync(join(xdg, "sbx"), { recursive: true });
+    const yaml = (domains: string[]) =>
+      [
+        "bindings:",
+        "  seshi:",
+        "    apiKey:",
+        "      domains:",
+        ...domains.map((d) => `        - ${d}`),
+        "",
+      ].join("\n");
+    writeFileSync(join(xdg, "sbx", "credentials.yaml"), yaml(["localhost:17431", "other:443"]));
+    // The file sbx does not read with XDG_CONFIG_HOME set stays as it is.
+    writeFileSync(credentials(), yaml(["localhost:17431"]));
+    record(`${BASE}binding=localhost:17431\n`);
+    const out = reset({ XDG_CONFIG_HOME: xdg });
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(out.stdout).toContain(`removed the seshi binding for localhost:17431`);
+    expect(read(join(xdg, "sbx", "credentials.yaml"))).toBe(yaml(["other:443"]));
+    expect(read(credentials())).toBe(yaml(["localhost:17431"]));
+    expect(existsSync(join(state, "run.env"))).toBe(false);
+  });
+
+  it.each([
+    ["fails", { SBX_FAIL: "1" }],
+    ["prints nothing", { SBX_LS: "" }],
+    ["prints something other than a list", { SBX_LS: '{"error": "daemon down"}' }],
+  ])("keeps the sandbox on the record when sbx ls %s", (_name, env) => {
+    record(`${BASE}sandbox=seshi-claude-demo-${RUN}\nsandbox_id=mine\n`);
+    const out = reset(env);
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("sbx could not list its sandboxes");
+    expect(out.stdout).not.toContain("already gone");
+    expect(calls(dir)).not.toContain("sbx rm");
+    expect(runEnv()).toContain(`sandbox=seshi-claude-demo-${RUN}`);
+    expect(runEnv()).toContain("sandbox_id=mine");
+  });
+
+  it("keeps the project on the record when docker cannot remove what it lists", () => {
+    things([`container c0ffee ${MINE}`, `volume ${PROJECT}_data ${MINE}`]);
+    record(`${BASE}project=${PROJECT}\n`);
+    const out = reset({ DOCKER_RM_FAIL: "1" });
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("could not remove all of the demo server");
+    expect(left()).toContain("c0ffee");
+    expect(runEnv()).toContain(`project=${PROJECT}`);
   });
 
   it("leaves a sandbox whose id is not the one it recorded", () => {

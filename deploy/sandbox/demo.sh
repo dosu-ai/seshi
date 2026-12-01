@@ -37,7 +37,8 @@ case "$STATE" in
   *) STATE="$(pwd)/$STATE" ;;
 esac
 RUN_FILE="$STATE/run.env"
-SBX_CREDENTIALS="$HOME/.config/sbx/credentials.yaml"
+# Where sbx keeps its bindings: under XDG_CONFIG_HOME when that is set, as sbx itself reads it.
+SBX_CREDENTIALS="${XDG_CONFIG_HOME:-$HOME/.config}/sbx/credentials.yaml"
 # The state folder without symlinks (macOS's /tmp is one): Compose records the folder a project
 # ran from that way, and reset compares the two.
 physical_state() {
@@ -203,9 +204,13 @@ latest() {
     jq -r '.sessions[0].session_id // empty | select(test("\\A[A-Za-z0-9._-]+\\z"))'
 }
 # The id sbx gave the sandbox named $1, from `sbx ls --json`, which lists stopped sandboxes too
-# and starts none; nothing when there is no such sandbox.
+# and starts none; nothing when there is no such sandbox. Fails when sbx cannot list its
+# sandboxes or prints something other than a JSON list, so a failed look is never taken for
+# "no such sandbox".
 box_id_of() {
-  sbx ls --json 2>/dev/null | jq -r --arg n "$1" '.[] | select(.name == $n) | .id // empty'
+  list=$(sbx ls --json 2>/dev/null) || return 1
+  printf '%s' "$list" | jq -er --arg n "$1" \
+    'if type == "array" then ([.[] | select(.name == $n) | .id // empty] | first // "") else error("not a list") end'
 }
 # Waits up to $2 seconds for the command after it to succeed, printing a dot every 2 seconds.
 wait_for() {
@@ -222,9 +227,11 @@ wait_for() {
   echo
 }
 
-# Whether sbx's credentials.yaml lists $1 as a binding domain (block style, as sbx writes it).
+# Whether sbx's credentials.yaml lists $1 as a binding domain (block style, as sbx writes it):
+# 0 when it does, 1 when it does not (or there is no such file), 2 when the file cannot be read.
 binding_listed() {
-  grep -Eqs "^[[:space:]]*-[[:space:]]*[\"']?$1[\"']?[[:space:]]*\$" "$SBX_CREDENTIALS"
+  [ -e "$SBX_CREDENTIALS" ] || return 1
+  grep -Eq "^[[:space:]]*-[[:space:]]*[\"']?$1[\"']?[[:space:]]*\$" "$SBX_CREDENTIALS"
 }
 # credentials.yaml without the list item $1 under bindings.seshi.apiKey.domains, and without the
 # seshi binding when that item was all it held. Every other line is printed as it was.
@@ -279,8 +286,13 @@ without_binding() {
 # Remove the run's binding domain, and only it.
 remove_binding() {
   [ -n "$BINDING" ] || return 0
-  if ! binding_listed "$BINDING"; then
+  listed=0
+  binding_listed "$BINDING" || listed=$?
+  if [ "$listed" = 1 ]; then
     ok "the seshi binding for $BINDING is already gone"
+  elif [ "$listed" != 0 ]; then
+    note "could not read $SBX_CREDENTIALS; left the binding for $BINDING on the record"
+    return 1
   else
     if without_binding "$BINDING" >"$SBX_CREDENTIALS.demo.$$" &&
       chmod 600 "$SBX_CREDENTIALS.demo.$$"; then
@@ -299,7 +311,10 @@ remove_binding() {
 # Remove the run's sandbox, and only if sbx still has it under the id it gave it at creation.
 remove_box() {
   [ -n "$BOX" ] || return 0
-  current=$(box_id_of "$BOX")
+  current=$(box_id_of "$BOX") || {
+    note "sbx could not list its sandboxes; left sandbox $BOX on the record"
+    return 1
+  }
   if [ -z "$current" ]; then
     ok "sandbox $BOX is already gone"
   elif [ -z "$BOX_ID" ] || [ "$current" != "$BOX_ID" ]; then
@@ -366,8 +381,9 @@ remove_server() {
     fi
     ok "removed the demo seshi server ($PROJECT) and its sessions: $(printf '%s\n' "$mine" | awk '{ n[$1]++ } END { printf "%d container(s), %d volume(s), %d network(s)", n["container"], n["volume"], n["network"] }')"
   fi
-  others=$(compose_things "$PROJECT") || others=""
-  if [ -n "$others" ]; then
+  if ! others=$(compose_things "$PROJECT"); then
+    note "docker could not list the rest of Compose project $PROJECT; demo.sh removed only what carries this run's label"
+  elif [ -n "$others" ]; then
     note "Compose project $PROJECT also has $(one_line "$others"), without this run's label; demo.sh did not make them, so it left them alone"
   fi
   run_unset project
@@ -476,9 +492,8 @@ new_run() {
   PORT=$DEMO_PORT
   BOX="$BOX_PREFIX-$RUN_ID"
   set_names
-  if [ -n "$(box_id_of "$BOX")" ]; then
-    fail "a sandbox named $BOX already exists; run $0 again for another run id"
-  fi
+  existing=$(box_id_of "$BOX") || fail "sbx could not list its sandboxes"
+  [ -z "$existing" ] || fail "a sandbox named $BOX already exists; run $0 again for another run id"
   # curl exits 7 when nothing listens on the port.
   listening=0
   curl -s -o /dev/null -m 2 "$SERVER/" || listening=$?
@@ -543,7 +558,7 @@ run() {
     --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" >"$RUN_DIR/create.log" 2>&1 ||
     created=$?
   # The name was free before, so whatever has it now is this run's.
-  BOX_ID=$(box_id_of "$BOX")
+  BOX_ID=$(box_id_of "$BOX") || BOX_ID=""
   [ -z "$BOX_ID" ] || run_set sandbox_id "$BOX_ID"
   [ "$created" = 0 ] || { clean <"$RUN_DIR/create.log"; fail "sbx could not create the sandbox"; }
   [ -n "$BOX_ID" ] || fail "sbx created no sandbox named $BOX"

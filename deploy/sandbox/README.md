@@ -32,8 +32,9 @@ gets the sandbox's placeholder, and sign-in fails with "does not accept that cre
 ## Quick start
 
 With the server kit running on this machine (it answers on `http://127.0.0.1:7200`), first bind
-the kit's `seshi` credential to the server in `~/.config/sbx/credentials.yaml` (merge it into
-any `bindings:` you already have):
+the kit's `seshi` credential to the server in `~/.config/sbx/credentials.yaml`
+(`$XDG_CONFIG_HOME/sbx/credentials.yaml` when `XDG_CONFIG_HOME` is set; merge it into any
+`bindings:` you already have):
 
 ```yaml
 bindings:
@@ -98,7 +99,7 @@ sbx secret set seshi    # paste the device token
 The first time, `sbx` may ask you to approve the `seshi` credential for `host`. Without that
 approval it starts the sandbox with the credential withheld, and sign-in fails with "does not
 accept that credential". To approve it ahead of time, for a script or CI, add the binding to
-`~/.config/sbx/credentials.yaml` before creating the sandbox, as in the
+`sbx`'s `credentials.yaml` before creating the sandbox, as in the
 [Quick start](#quick-start) but for this host:
 
 ```yaml
