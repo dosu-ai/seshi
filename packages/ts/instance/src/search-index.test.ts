@@ -459,7 +459,7 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
     expect(opened.map((o) => o.readOnly)).toEqual([true, false, false]);
     expect(opened[0]).toMatchObject({
       readConsistency: 2,
-      optimizeCommits: 16,
+      optimizeCommits: 64,
       optimizeRows: 10_000,
       maxScoredRows: 500,
     });

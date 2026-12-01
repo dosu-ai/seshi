@@ -19,8 +19,8 @@ export interface LanceSettings {
   readConsistency?: number;
   /** `optimize()` at most this often, in ms, and only after a commit (an hour). */
   optimizeEvery?: number;
-  /** Compact sooner, without waiting for `optimizeEvery`, once a table's version has advanced
-   * this many times since the last `optimize()` (16). */
+  /** Compact changed tables sooner, without waiting for `optimizeEvery`, once a table's version
+   * has advanced this many times since the last `optimize()` (64). */
   optimizeCommits?: number;
   /** Optimize `events` sooner once its full-text index has this many unindexed rows (10,000),
    * keeping search latency bounded between full compactions. */

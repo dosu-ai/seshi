@@ -2422,7 +2422,7 @@
               ]
             },
             "optimize": {
-              "description": "How often the worker compacts the tables and adds new rows to their indexes, and only after a commit.",
+              "description": "How often the worker compacts every table and adds new rows to their indexes, and only after a commit. It also removes old versions, keeping each one that was current in the last 15 minutes for API instances still reading it.",
               "default": "1h",
               "x-seshi-format": "duration",
               "anyOf": [
@@ -2438,15 +2438,15 @@
               ]
             },
             "optimize_commits": {
-              "default": 16,
-              "description": "Compact sooner, without waiting for optimize, once a table's version has advanced this many times since the last compaction. It counts LanceDB table versions, not pages: committing a page of new or replaced sessions adds 2 to events (1 for continuations).",
+              "default": 64,
+              "description": "Compact the tables that changed sooner, without waiting for optimize, once a table's version has advanced this many times since its last compaction. It counts LanceDB table versions, not pages: committing a page of new or replaced sessions adds 2 to events (1 for continuations). It does not move the next optimize.",
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
             },
             "optimize_rows": {
               "default": 10000,
-              "description": "Optimize the events table sooner, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows.",
+              "description": "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. It removes no old versions and does not move the next optimize.",
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991

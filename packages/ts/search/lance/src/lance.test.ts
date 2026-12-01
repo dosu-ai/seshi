@@ -815,16 +815,37 @@ describe("LanceIndex", () => {
   });
 
   it("keeps a build's scalar indexes current before its text is indexed", async () => {
-    const index = await open({ buildOptimizeRows: 2 });
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const index = await open({
+      buildOptimizeRows: 2,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+    });
     await commit(index, [replace(1, ["one"]), replace(2, ["two"]), replace(3, ["three"])]);
     const events = await (await connect(join(uri, await index.generation()))).openTable("events");
     expect((await events.indexStats("id_idx"))?.numUnindexedRows).toBe(0);
     expect(await events.indexStats("text_idx")).toBeUndefined();
+    expect(logs.info).toHaveLength(1);
+    expect(logs.info[0]).toMatch(/trigger=build scope=all versions_advanced=0 build_rows=\d+/);
+    expect(logs.info[0]).not.toContain("unindexed_rows=");
     events.close();
   });
 
   it("indexes a scrub's copy in parts, and leaves no row unindexed", async () => {
-    const index = await open({ scrubEvery: 0, grace: 0, scrubPartRows: 2 });
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const index = await open({
+      scrubEvery: 0,
+      grace: 0,
+      scrubPartRows: 2,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+    });
     // One commit each, so the copy reads them as several batches.
     for (const n of [1, 2, 3, 4, 5]) {
       await commit(index, [replace(n, [`zebra${n} one`, `zebra${n} two`])]);
@@ -848,6 +869,7 @@ describe("LanceIndex", () => {
     await index.maintain(new AbortController().signal);
     // events: indexed over its first part, then extended part by part.
     expect(optimized.length).toBeGreaterThan(1);
+    expect(logs.info.some((l) => /trigger=scrub table=events_/.test(l))).toBe(true);
     const copy = (await db.tableNames([])).find((n) => n.startsWith("events_")) as string;
     const events = await db.openTable(copy);
     expect(await events.countRows()).toBe(8);
@@ -1050,29 +1072,45 @@ describe("LanceIndex", () => {
     expect(state.requested).toEqual({ rebuild: expect.any(String), scrub: expect.any(String) });
   });
 
-  it("compacts under sustained 15s-interval passes well before a 5m timer at default thresholds", async () => {
+  it("at its defaults, optimizes events once a few large passes are unindexed, and leaves a busy pass of small pages alone", async () => {
     const signal = new AbortController().signal;
-    const index = await open({ optimizeEvery: 5 * 60_000 });
+    const logs: string[] = [];
+    const index = await open({
+      optimizeEvery: 5 * 60_000,
+      log: { info: (l) => logs.push(l), warn: () => {}, error: () => {} },
+    });
     await commit(index, [replace(1, ["seed"])]);
     await pass(index);
     await index.maintain(signal);
     const gen = await index.generation();
+    logs.length = 0;
 
-    // Simulate 10 passes 15s apart (150s < 5m), each committing one page of new sessions
-    // (+2 events table versions per page = 20 versions total). With the old default of 64,
-    // 20 versions never triggered compaction before the 5-minute timer.
+    // One busy pass of 10 small pages adds 20 versions to `events`: below optimize_commits (64),
+    // and too few rows for optimize_rows (10,000), so it compacts nothing.
+    for (let n = 2; n <= 11; n++) await commit(index, [replace(n, [`page ${n}`])]);
+    clock += 15_000;
+    await index.maintain(signal);
+    expect(logs).toEqual([]);
+    expect(await unindexedEvents(gen)).toBe(10);
+
+    // Passes 15 s apart of 4,000 rows each: the third takes the unindexed rows past 10,000, and
+    // `events` alone is optimized, minutes before the 5-minute timer.
     let compactedAtPass: number | undefined;
-    for (let n = 2; n <= 11; n++) {
+    for (let n = 1; n <= 3; n++) {
       clock += 15_000;
-      await commit(index, [replace(n, [`batch ${n}`])]);
+      const texts = Array.from({ length: 4_000 }, (_, i) => `large ${n} row ${i}`);
+      await commit(index, [replace(100 + n, texts)]);
       await index.maintain(signal);
       if ((await unindexedEvents(gen)) === 0) {
-        compactedAtPass = n - 1;
+        compactedAtPass = n;
         break;
       }
     }
-    expect(compactedAtPass).toBeDefined();
-    expect(compactedAtPass as number).toBeLessThanOrEqual(8);
+    expect(compactedAtPass).toBe(3);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(
+      /trigger=rows scope=events versions_advanced=\d+ unindexed_rows=12010 /,
+    );
   });
 
   it("counts commits against a legacy positional optimized_versions baseline after an upgrade", async () => {
@@ -1141,12 +1179,13 @@ describe("LanceIndex", () => {
     await pass(index);
     await index.maintain(signal);
     const gen = await index.generation();
-    expect(logs.info).toHaveLength(1);
+    expect(logs.info).toHaveLength(2);
     expect(logs.info[0]).toMatch(
       new RegExp(
-        `^search\\.lance compact generation=${gen} trigger=time scope=all versions_advanced=\\d+ unindexed_rows=\\d+ duration_ms=\\d+ aborted=false$`,
+        `^search\\.lance compact generation=${gen} trigger=time scope=all versions_advanced=\\d+ duration_ms=\\d+ aborted=false$`,
       ),
     );
+    expect(logs.info[1]).toMatch(/^search\.lance compact table=meta duration_ms=\d+$/);
     logs.info.length = 0;
 
     // One single commit with 6 event rows (only +2 events versions << 100, well before 1h)
@@ -1185,12 +1224,13 @@ describe("LanceIndex", () => {
     clock += 60 * 60_000;
     await index.maintain(signal);
     expect(await readMeta(`${gen}.optimized_at`)).not.toBe(initialOptAt);
-    expect(logs.info).toHaveLength(1);
+    expect(logs.info).toHaveLength(2);
     expect(logs.info[0]).toContain("trigger=time scope=all");
+    expect(logs.info[1]).toMatch(/^search\.lance compact table=meta duration_ms=\d+$/);
     root.close();
   });
 
-  it("logs every compaction (time, commits, aborted, skipped, failed)", async () => {
+  it("logs every compaction (time, commits, aborted, skipped, failed) and rate-limits scrub skips", async () => {
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
     const log = {
       info: (l: string) => logs.info.push(l),
@@ -1208,9 +1248,10 @@ describe("LanceIndex", () => {
     await pass(index);
     await index.maintain(signal);
     const gen = await index.generation();
-    expect(logs.info.at(-1)).toMatch(
+    expect(logs.info[0]).toMatch(
       new RegExp(`generation=${gen} trigger=time scope=all .* aborted=false$`),
     );
+    expect(logs.info[1]).toMatch(/^search\.lance compact table=meta duration_ms=\d+$/);
 
     // Trigger commits compaction (2 commits = 4 versions >= 4).
     await commit(index, [replace(2, ["two"])]);
@@ -1218,7 +1259,7 @@ describe("LanceIndex", () => {
     await index.maintain(signal);
     expect(logs.info.at(-1)).toMatch(
       new RegExp(
-        `generation=${gen} trigger=commits scope=all versions_advanced=4 unindexed_rows=2 duration_ms=\\d+ aborted=false$`,
+        `generation=${gen} trigger=commits scope=changed versions_advanced=4 duration_ms=\\d+ aborted=false$`,
       ),
     );
 
@@ -1229,7 +1270,7 @@ describe("LanceIndex", () => {
     aborted.abort();
     await index.compact?.(aborted.signal);
     expect(logs.warn.at(-1)).toMatch(
-      new RegExp(`generation=${gen} trigger=commits scope=all .* aborted=true$`),
+      new RegExp(`generation=${gen} trigger=commits scope=changed .* aborted=true$`),
     );
 
     // Failed compaction logs an error and rethrows.
@@ -1242,14 +1283,14 @@ describe("LanceIndex", () => {
       await expect(index.compact?.(signal)).rejects.toThrow("boom-s3");
       expect(logs.error.at(-1)).toMatch(
         new RegExp(
-          `search\\.lance compact failed generation=${gen} trigger=commits .* error=boom-s3$`,
+          `search\\.lance compact failed generation=${gen} trigger=commits scope=changed .* error=boom-s3$`,
         ),
       );
     } finally {
       optSpy.mockRestore();
     }
 
-    // Skipped compaction during an in-progress scrub logs a warning.
+    // Skipped compaction during an in-progress scrub logs a rate-limited warning.
     const root = await connect(uri);
     const meta = await root.openTable("meta");
     await meta
@@ -1266,8 +1307,497 @@ describe("LanceIndex", () => {
       );
     meta.close();
     root.close();
+    logs.warn.length = 0;
     await index.compact?.(signal);
-    expect(logs.warn.at(-1)).toMatch(/search\.lance compact skipped reason=scrub_in_progress/);
+    await index.compact?.(signal);
+    clock += 60_000;
+    await index.compact?.(signal);
+    expect(logs.warn).toHaveLength(1);
+    expect(logs.warn[0]).toMatch(/search\.lance compact skipped reason=scrub_in_progress/);
+    // Past the 5-minute rate limit, another warning is emitted.
+    clock += 5 * 60_000;
+    await index.compact?.(signal);
+    expect(logs.warn).toHaveLength(2);
+  });
+
+  /** A reader on the version of `events` committed more than `grace` ago, which a commit
+   * replaced a moment before the worker compacts. Real time throughout: LanceDB stamps versions
+   * with the wall clock, so `clock` follows it here. The reader never reloads: an API instance
+   * keeps its version for up to `read_consistency`. */
+  async function staleReader(options: Partial<LanceIndexOptions>) {
+    const grace = 1_000;
+    clock = Date.now();
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const index = await open({
+      grace,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+      ...options,
+    });
+    await commit(index, [replace(1, ["original"])]);
+    await pass(index);
+    await index.maintain(new AbortController().signal);
+    const gen = await index.generation();
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const held = await events.version();
+    const read = async () =>
+      (await events.query().select(["text"]).toArray()).map((r) => String(r.text)).sort();
+    expect(await read()).toEqual(["original"]);
+    await Bun.sleep(grace + 200);
+    clock = Date.now();
+    // Only the held version reads the file "original" is in once this replaces it.
+    await commit(index, [replace(1, ["redacted", "extra"])]);
+    clock = Date.now();
+    logs.info.length = 0;
+    return {
+      index,
+      logs,
+      held,
+      read,
+      versions: async () => (await events.listVersions()).map((v) => v.version),
+      close: () => {
+        events.close();
+        db.close();
+      },
+    };
+  }
+
+  it("removes no version when it optimizes events for its unindexed rows", async () => {
+    const reader = await staleReader({ optimizeEvery: 60 * 60_000, optimizeRows: 2 });
+    try {
+      await reader.index.compact?.(new AbortController().signal);
+      expect(reader.logs.info[0]).toContain("trigger=rows scope=events");
+      expect(await reader.versions()).toContain(reader.held);
+      expect(await reader.read()).toEqual(["original"]);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it("keeps the version current until its scheduled compaction, and removes the ones before it", async () => {
+    const reader = await staleReader({ optimizeEvery: 0 });
+    try {
+      await reader.index.maintain(new AbortController().signal);
+      expect(reader.logs.info[0]).toContain("trigger=time scope=all");
+      const versions = await reader.versions();
+      expect(versions).toContain(reader.held);
+      // Superseded by the held version more than `grace` ago: no reader is on them.
+      expect(versions.filter((v) => v < reader.held)).toEqual([]);
+      expect(await reader.read()).toEqual(["original"]);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it("proceeds with commit and time triggers without reading indexStats, and retries failed stats probes", async () => {
+    const signal = new AbortController().signal;
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const log = {
+      info: (l: string) => logs.info.push(l),
+      warn: (l: string) => logs.warn.push(l),
+      error: (l: string) => logs.error.push(l),
+    };
+    const index = await open({
+      optimizeEvery: 300_000,
+      optimizeCommits: 4,
+      optimizeRows: 1,
+      log,
+    });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    logs.info.length = 0;
+    logs.warn.length = 0;
+    logs.error.length = 0;
+
+    const gen = await index.generation();
+    const db = await connect(join(uri, gen));
+    const table = await db.openTable("events");
+    const spy = vi.spyOn(Object.getPrototypeOf(table), "indexStats");
+    try {
+      // 1. Commit trigger does not touch indexStats even if indexStats would reject.
+      spy.mockRejectedValueOnce(new Error("stats unavailable"));
+      await commit(index, [replace(2, ["two"])]);
+      await commit(index, [replace(3, ["three"])]);
+      await index.compact?.(signal);
+      expect(spy).not.toHaveBeenCalled();
+      expect(logs.info.at(-1)).toContain("trigger=commits scope=changed");
+      spy.mockReset();
+
+      // 2. Row-only check fails stats probe: logged as warning, does not reject, and retries on
+      // the next idle compact() once stats recovers.
+      spy.mockRejectedValueOnce(new Error("stats temporarily unavailable"));
+      await commit(index, [replace(4, ["four"])]);
+      await expect(index.compact?.(signal)).resolves.toBeUndefined();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(logs.warn.at(-1)).toContain("search.lance compact stats_failed");
+      expect(logs.error).toEqual([]);
+      // Idle retry succeeds and compacts events by rows.
+      await index.compact?.(signal);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(logs.info.at(-1)).toContain("trigger=rows scope=events");
+      expect(await unindexedEvents(gen)).toBe(0);
+
+      // 3. Time trigger also proceeds without calling indexStats.
+      spy.mockClear();
+      spy.mockRejectedValueOnce(new Error("stats still unavailable"));
+      await commit(index, [replace(5, ["five"])]);
+      clock += 300_000;
+      await index.compact?.(signal);
+      expect(spy).not.toHaveBeenCalled();
+      expect(logs.info.some((l) => l.includes("trigger=time scope=all"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+      table.close();
+      db.close();
+    }
+  });
+
+  it("runs scheduled full pruning even under frequent commit compactions and retries failed meta optimize", async () => {
+    clock = Date.now();
+    const signal = new AbortController().signal;
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const log = {
+      info: (l: string) => logs.info.push(l),
+      warn: (l: string) => logs.warn.push(l),
+      error: (l: string) => logs.error.push(l),
+    };
+    const index = await open({ optimizeEvery: 300_000, optimizeCommits: 4, log });
+    await commit(index, [replace(1, ["seed"])]);
+    await pass(index);
+    await index.maintain(signal);
+    logs.info.length = 0;
+
+    const gen = await index.generation();
+    const db = await connect(join(uri, gen));
+    const calls = await db.openTable("llm_calls");
+    const startVersions = (await calls.listVersions()).length;
+    expect(startVersions).toBeGreaterThan(1);
+    try {
+      // Ten commit-triggered bursts 2m apart (20m total > 15m grace and > 5m optimizeEvery):
+      // commit compactions do not reset optimized_at, so scheduled full passes still prune quiet
+      // tables like llm_calls.
+      for (let n = 0; n < 10; n++) {
+        clock += 120_000;
+        await commit(index, [replace(2 + n * 2, ["more"])]);
+        await commit(index, [replace(3 + n * 2, ["more"])]);
+        await index.compact?.(signal);
+      }
+      const endVersions = (await calls.listVersions()).length;
+      const triggers = logs.info
+        .map((line) => line.match(/trigger=(\w+)/)?.[1])
+        .filter((t): t is string => t !== undefined);
+      expect(triggers).toContain("commits");
+      expect(triggers).toContain("time");
+      expect(endVersions).toBeLessThan(startVersions);
+
+      // If meta-table optimize fails after a full pass advances optimized_at, the next idle pass
+      // retries meta cleanup without waiting for another commit or optimizeEvery.
+      logs.info.length = 0;
+      logs.error.length = 0;
+      clock += 300_000;
+      const proto = Object.getPrototypeOf(calls);
+      const original = proto.optimize;
+      let failedMeta = false;
+      const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+        this: { name?: string },
+        options,
+      ) {
+        if (!failedMeta && this.name === "meta") {
+          failedMeta = true;
+          throw new Error("meta boom");
+        }
+        return original.call(this, options);
+      });
+      try {
+        await expect(index.maintain(signal)).rejects.toThrow("meta boom");
+        expect(logs.error.at(-1)).toContain("search.lance compact failed table=meta");
+        logs.info.length = 0;
+        // Idle retry: generation tables are already clean, but meta optimize still retries.
+        await index.maintain(signal);
+        expect(logs.info).toHaveLength(1);
+        expect(logs.info[0]).toMatch(/^search\.lance compact table=meta duration_ms=\d+$/);
+        // Subsequent idle pass does nothing.
+        logs.info.length = 0;
+        await index.maintain(signal);
+        expect(logs.info).toEqual([]);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      calls.close();
+      db.close();
+    }
+  });
+
+  it("establishes a fresh baseline for scrubbed 0.36.1 tables instead of inheriting stale positional versions", async () => {
+    const signal = new AbortController().signal;
+    const index = await open({ optimizeEvery: 60 * 60_000, optimizeCommits: 100 });
+    await commit(index, [replace(1, ["seed"])]);
+    for (let n = 2; n <= 10; n++) await commit(index, [replace(n, ["legacy data"])]);
+    await pass(index);
+    await index.maintain(signal);
+    const gen = await index.generation();
+
+    // Capture pre-scrub positional versions (high version on events), then scrub so events is
+    // replaced by events_<suffix> starting at a much lower version, and restore the stale
+    // positional CSV that real 0.36.1 left behind after a scrub.
+    const db = await connect(join(uri, gen));
+    const root = await connect(uri);
+    const meta = await root.openTable("meta");
+    try {
+      const preScrubPositional = (
+        await Promise.all(
+          ["events", "sessions", "llm_calls", "cursors", "seen", "changes"].map(async (k) => {
+            const t = await db.openTable(k);
+            try {
+              return String(await t.version());
+            } finally {
+              t.close();
+            }
+          }),
+        )
+      ).join(",");
+      const oldEventsBaseline = Number(preScrubPositional.split(",")[0]);
+
+      await index.scrub(signal);
+      await meta
+        .mergeInsert("key")
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute(
+          makeArrowTable([{ key: `${gen}.optimized_versions`, value: preScrubPositional }], {
+            schema: new Schema([
+              new Field("key", new Utf8(), false),
+              new Field("value", new Utf8(), false),
+            ]),
+          }),
+        );
+
+      const eventsName = String(
+        (await meta.query().where(`key = '${gen}.table.events'`).toArray())[0]?.value,
+      );
+      expect(eventsName).toMatch(/^events_/);
+      const copied = await db.openTable(eventsName);
+      const copyVersion = await copied.version();
+      copied.close();
+      expect(oldEventsBaseline).toBeGreaterThan(copyVersion + 4);
+
+      const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+      const upgraded = await open({
+        optimizeEvery: 60 * 60_000,
+        optimizeCommits: 4,
+        log: {
+          info: (l) => logs.info.push(l),
+          warn: (l) => logs.warn.push(l),
+          error: (l) => logs.error.push(l),
+        },
+      });
+      // First pass establishes a fresh named baseline for the scrubbed tables instead of mapping
+      // the stale positional number (oldEventsBaseline) onto events_<suffix>.
+      await upgraded.compact?.(signal);
+      // This handle never reloads: read what the worker wrote since.
+      await meta.checkoutLatest();
+      const repaired = String(
+        (await meta.query().where(`key = '${gen}.optimized_versions'`).toArray())[0]?.value,
+      );
+      expect(repaired).toContain(`${eventsName}:${copyVersion}`);
+
+      // Two pages (+4 versions on events_<suffix>) now trigger compaction right away.
+      await commit(upgraded, [replace(11, ["one"])]);
+      await commit(upgraded, [replace(12, ["two"])]);
+      await upgraded.compact?.(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      expect(logs.info.some((l) => l.includes("trigger=commits"))).toBe(true);
+    } finally {
+      meta.close();
+      root.close();
+      db.close();
+    }
+  });
+
+  it("counts commits against a schema-1 five-table positional baseline", async () => {
+    const signal = new AbortController().signal;
+    const first = await open();
+    await commit(first, [replace(1, ["schema one"])]);
+    await pass(first);
+    const gen = await first.generation();
+    const db = await connect(join(uri, gen));
+    const root = await connect(uri);
+    const meta = await root.openTable("meta");
+    const names = ["events", "sessions", "cursors", "seen", "changes"];
+    const tables = await Promise.all(names.map((name) => db.openTable(name)));
+    try {
+      const after = await Promise.all(tables.map((t) => t.version()));
+      await db.dropTable("llm_calls");
+      await meta
+        .mergeInsert("key")
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute(
+          makeArrowTable(
+            [
+              {
+                key: `${gen}.config`,
+                value: JSON.stringify({
+                  schema: "seshi/search-lance/1",
+                  events: JSON.stringify([...EVENTS].sort()),
+                }),
+              },
+              { key: `${gen}.optimized_at`, value: new Date(clock).toISOString() },
+              {
+                key: `${gen}.optimized_versions`,
+                value: after.map((v, i) => (i === 0 ? v - 2 : v)).join(","),
+              },
+            ],
+            {
+              schema: new Schema([
+                new Field("key", new Utf8(), false),
+                new Field("value", new Utf8(), false),
+              ]),
+            },
+          ),
+        );
+      const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+      const upgraded = await open({
+        optimizeEvery: 60 * 60_000,
+        optimizeCommits: 2,
+        log: {
+          info: (l) => logs.info.push(l),
+          warn: (l) => logs.warn.push(l),
+          error: (l) => logs.error.push(l),
+        },
+      });
+      await upgraded.compact?.(signal);
+      expect(
+        logs.info.some((l) => l.includes(`generation=${gen}`) && l.includes("trigger=commits")),
+      ).toBe(true);
+    } finally {
+      for (const table of tables) table.close();
+      meta.close();
+      root.close();
+      db.close();
+    }
+  });
+
+  it("records the exact version optimize produced so a concurrent writer's commit is not swallowed", async () => {
+    const signal = new AbortController().signal;
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 2,
+      readConsistency: 0,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+    });
+    await commit(worker, [replace(1, ["seed"])]);
+    await pass(worker);
+    await worker.maintain(signal);
+    logs.info.length = 0;
+
+    const second = await open({ readConsistency: 0 });
+    await commit(worker, [replace(2, ["two", "three"])]);
+    const gen = await worker.generation();
+    const db = await connect(join(uri, gen), { readConsistencyInterval: 0 });
+    const events = await db.openTable("events");
+    const root = await connect(uri);
+    const meta = await root.openTable("meta");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    const spy = vi.spyOn(proto, "optimize").mockImplementationOnce(async function (
+      this: unknown,
+      options,
+    ) {
+      const result = await original.call(this, options);
+      await commit(second, [replace(3, ["four", "five"])]);
+      return result;
+    });
+    try {
+      await worker.compact?.(signal);
+      const current = await events.version();
+      const notes = await meta.query().where(`key = '${gen}.optimized_versions'`).toArray();
+      const entry = String(notes[0]?.value)
+        .split(",")
+        .find((p) => p.startsWith("events:"));
+      const baseline = Number(entry?.split(":")[1]);
+      // Baseline recorded the version optimize produced, strictly below the concurrent commit.
+      expect(baseline).toBeLessThan(current);
+      // Next compact sees the concurrent write's unindexed rows and compacts them.
+      await worker.compact?.(signal);
+      expect((await events.indexStats("text_idx"))?.numUnindexedRows).toBe(0);
+      expect(logs.info.filter((l) => l.includes("trigger=rows scope=events"))).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+      meta.close();
+      root.close();
+      events.close();
+      db.close();
+    }
+  });
+
+  it("does not swallow a concurrent writer's commit during a commit-triggered compaction", async () => {
+    const signal = new AbortController().signal;
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 4,
+      optimizeRows: 10_000,
+      readConsistency: 0,
+    });
+    await commit(worker, [replace(1, ["seed"])]);
+    await pass(worker);
+    await worker.maintain(signal);
+
+    const second = await open({ readConsistency: 0 });
+    await commit(worker, [replace(2, ["two"])]);
+    await commit(worker, [replace(3, ["three"])]);
+    const gen = await worker.generation();
+    const db = await connect(join(uri, gen), { readConsistencyInterval: 0 });
+    const events = await db.openTable("events");
+    const root = await connect(uri);
+    const meta = await root.openTable("meta");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    let raced = false;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      const result = await original.call(this, options);
+      if (!raced && this.name === "events") {
+        raced = true;
+        await commit(second, [replace(4, ["raced-four"])]);
+        await commit(second, [replace(5, ["raced-five"])]);
+      }
+      return result;
+    });
+    try {
+      await worker.compact?.(signal);
+      const current = await events.version();
+      const notes = await meta.query().where(`key = '${gen}.optimized_versions'`).toArray();
+      const entry = String(notes[0]?.value)
+        .split(",")
+        .find((p) => p.startsWith("events:"));
+      const baseline = Number(entry?.split(":")[1]);
+      expect(baseline).toBeLessThan(current);
+      expect(current - baseline).toBeGreaterThanOrEqual(4);
+      // Next compact picks up the raced commits immediately.
+      await worker.compact?.(signal);
+      expect((await events.indexStats("text_idx"))?.numUnindexedRows).toBe(0);
+    } finally {
+      spy.mockRestore();
+      meta.close();
+      root.close();
+      events.close();
+      db.close();
+    }
   });
 
   it("is ready once the live generation caught up and its tables can be read", async () => {
