@@ -1,3 +1,10 @@
+# [0.35.0](https://github.com/dosu-ai/seshi/compare/v0.34.1...v0.35.0) (2026-12-01)
+
+
+### Features
+
+* **docker:** a Compose kit that runs the published image ([#57](https://github.com/dosu-ai/seshi/issues/57)) ([550f3e2](https://github.com/dosu-ai/seshi/commit/550f3e27e0777d657b35c7ee4140c24a631afdee))
+
 ## [0.34.1](https://github.com/dosu-ai/seshi/compare/v0.34.0...v0.34.1) (2026-11-30)
 
 
