@@ -1,13 +1,22 @@
-import { existsSync, lstatSync, rmSync, unlinkSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  rmdirSync,
+  type Stats,
+  unlinkSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
-import { CAPTURE_COMMAND } from "./capture";
-import { commandLine, readTextFile, writeFileAtomic } from "./files";
+import { CAPTURE_COMMAND, type PlannedFile } from "./capture";
+import { commandLine, plannedText, readTextFile, writeChangedFile } from "./files";
 
 export const SKILL_MARKER =
   "<!-- written by seshi capture install; seshi capture uninstall removes it -->";
 
 /** The skill's folder name before it was `session-capture`. seshi's own skill there is removed
- * by install and by uninstall; anyone else's is left. */
+ * by install and by uninstall (the folder too, when nothing else is in it); anyone else's is
+ * left. */
 const OLD_SKILL_NAME = "seshi";
 
 /** The `session-capture` skill: turn Session Capture off or on for the session the agent is in,
@@ -73,8 +82,47 @@ export function skillFile(skillsDir: string): string {
   return join(skillsDir, CAPTURE_COMMAND, "SKILL.md");
 }
 
-/** Write the skill into `skillsDir` unless someone else's skill is there, and remove seshi's own
- * skill under its old name.
+function oldSkillFile(skillsDir: string): string {
+  return join(skillsDir, OLD_SKILL_NAME, "SKILL.md");
+}
+
+function lstatOrNone(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw err;
+  }
+}
+
+/** The link the skill at `path` is reached through, if any: its folder or its file (a junction,
+ * on Windows). A link reaches a skill kept elsewhere, perhaps shared, so seshi never writes
+ * through it, and removes only the link, never what it reaches. The folder is looked at first, so
+ * a folder that links to itself is never followed (ELOOP). */
+function linkOf(path: string): string | undefined {
+  const folder = dirname(path);
+  if (lstatOrNone(folder)?.isSymbolicLink()) return folder;
+  return lstatOrNone(path)?.isSymbolicLink() ? path : undefined;
+}
+
+/** Why install leaves the skill at `path` as it is, if it does: it is someone else's, or a link. */
+function blockedSkill(path: string, verb: "was" | "is"): string | undefined {
+  if (linkOf(path) !== undefined) {
+    return `${path} is a link or in a linked folder, so it ${verb} left as it is`;
+  }
+  const existing = readTextFile(path);
+  return existing !== undefined && !existing.includes(SKILL_MARKER)
+    ? `${path} is someone else's skill, so it ${verb} left as it is`
+    : undefined;
+}
+
+function unwritableNote(skillsDir: string, error: unknown, verb: "was" | "is"): string {
+  return `${skillsDir} cannot be written (${notWritable(error)}), so the ${CAPTURE_COMMAND} skill ${verb} not added there; capture works without it`;
+}
+
+/** Write the skill into `skillsDir` unless someone else's skill (or a link) is there, and remove
+ * seshi's own skill under its old name.
  *
  * A skills folder seshi cannot read or write (a read-only mount, such as the shared skills store
  * Docker Sandboxes mounts at `~/.claude/skills`) only costs the skill: the hooks, written before
@@ -84,25 +132,19 @@ export function installSkill(
   command: readonly string[],
 ): { changed: string[]; notes: string[] } {
   const path = skillFile(skillsDir);
+  let changed: string[];
   try {
-    const existing = readTextFile(path);
-    if (existing !== undefined && !existing.includes(SKILL_MARKER)) {
-      return { changed: [], notes: [`${path} is someone else's skill, so it was left as it is`] };
-    }
-    writeFileAtomic(path, captureSkill(command));
+    const blocked = blockedSkill(path, "was");
+    if (blocked !== undefined) return { changed: [], notes: [blocked] };
+    changed = writeChangedFile(path, captureSkill(command)) ? [path] : [];
   } catch (error) {
-    return {
-      changed: [],
-      notes: [
-        `${skillsDir} cannot be written (${notWritable(error)}), so the ${CAPTURE_COMMAND} skill was not added there; capture works without it`,
-      ],
-    };
+    return { changed: [], notes: [unwritableNote(skillsDir, error, "was")] };
   }
-  const old = join(skillsDir, OLD_SKILL_NAME, "SKILL.md");
+  const old = oldSkillFile(skillsDir);
   try {
     const removed = removeOne(old);
     return {
-      changed: [path],
+      changed,
       notes: [
         ...removed.changed.map((p) => `removed ${p}, the skill's old name`),
         ...removed.notes,
@@ -110,15 +152,73 @@ export function installSkill(
     };
   } catch (error) {
     return {
-      changed: [path],
+      changed,
       notes: [`${old}, the skill's old name, cannot be removed (${notWritable(error)})`],
     };
   }
 }
 
-/** Remove the skill's folder from `skillsDir`, under its name and its old one, where the skill
- * there is seshi's. A folder seshi cannot change (a read-only mount) keeps the skill, with a note:
- * the uninstall goes on. */
+/** Throw `EROFS`/`EACCES`/`EPERM` (without writing) when the nearest existing folder that would
+ * receive a write at `dir` cannot be written to. */
+function assertWritableDir(dir: string): void {
+  let current = dir;
+  for (;;) {
+    try {
+      lstatSync(current);
+      accessSync(current, constants.W_OK);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        const parent = dirname(current);
+        if (parent === current) return;
+        current = parent;
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/** What `installSkill` would write and remove, without writing. A skills folder seshi cannot read
+ * or write plans nothing, with the note install would leave. */
+export function planSkill(
+  skillsDir: string,
+  command: readonly string[],
+): { files: PlannedFile[]; notes: string[] } {
+  const path = skillFile(skillsDir);
+  let file: PlannedFile;
+  try {
+    const blocked = blockedSkill(path, "is");
+    if (blocked !== undefined) return { files: [], notes: [blocked] };
+    file = plannedText(path, captureSkill(command), `the /${CAPTURE_COMMAND} skill`);
+    if (file.action !== "unchanged") assertWritableDir(dirname(path));
+  } catch (error) {
+    return { files: [], notes: [unwritableNote(skillsDir, error, "is")] };
+  }
+  const old = oldSkillFile(skillsDir);
+  try {
+    if (!isOurSkill(old)) return { files: [file], notes: [] };
+    const removeIn = linkOf(old) === dirname(old) ? skillsDir : dirname(old);
+    accessSync(removeIn, constants.W_OK);
+    return {
+      files: [
+        file,
+        { path: old, action: "remove" as const, summary: "seshi's skill under its old name" },
+      ],
+      notes: [],
+    };
+  } catch (error) {
+    return {
+      files: [file],
+      notes: [`${old}, the skill's old name, cannot be removed (${notWritable(error)})`],
+    };
+  }
+}
+
+/** Remove the skill from `skillsDir`, under its name and its old one, where the skill there is
+ * seshi's. A folder seshi cannot change (a read-only mount) keeps the skill, with a note: the
+ * uninstall goes on. */
 export function removeSkill(skillsDir: string): { changed: string[]; notes: string[] } {
   const changed: string[] = [];
   const notes: string[] = [];
@@ -128,16 +228,14 @@ export function removeSkill(skillsDir: string): { changed: string[]; notes: stri
     );
   // Check both names before removing either: an error that is not a read-only folder's (ENOTDIR
   // where a file has the old name) stops the uninstall with both in place.
-  const ours = [skillFile(skillsDir), join(skillsDir, OLD_SKILL_NAME, "SKILL.md")].filter(
-    (path) => {
-      try {
-        return isOurSkill(path);
-      } catch (error) {
-        left(path, error);
-        return false;
-      }
-    },
-  );
+  const ours = [skillFile(skillsDir), oldSkillFile(skillsDir)].filter((path) => {
+    try {
+      return isOurSkill(path);
+    } catch (error) {
+      left(path, error);
+      return false;
+    }
+  });
   for (const path of ours) {
     try {
       const removed = removeOne(path);
@@ -177,21 +275,28 @@ function notWritable(error: unknown): string {
   throw error;
 }
 
-/** Remove the folder of the skill at `path` when the skill there is seshi's. A folder that is a
- * link to another goes as a link: what it points to stays. */
+/** Remove the skill at `path` when it is seshi's, and its folder once nothing else is in it: a
+ * file someone keeps beside it stays. A folder that is a link goes as a link: what it points to
+ * stays. */
 function removeOne(path: string): { changed: string[]; notes: string[] } {
   if (!isOurSkill(path)) return { changed: [], notes: [] };
   const folder = dirname(path);
-  if (lstatSync(folder).isSymbolicLink()) {
-    unlinkSync(folder);
+  if (linkOf(path) === folder) {
+    // On Windows a linked folder (junction or directory symlink) is removed with rmdir, not unlink.
+    if (process.platform === "win32") rmdirSync(folder);
+    else unlinkSync(folder);
     return { changed: [path], notes: [] };
   }
   // The file first: a folder that cannot be changed then fails with why (EROFS, EACCES), where
   // removing the folder whole fails only with ENOTEMPTY.
   unlinkSync(path);
   try {
-    rmSync(folder, { recursive: true, force: true });
+    rmdirSync(folder);
   } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST") {
+      return { changed: [path], notes: [] };
+    }
     return {
       changed: [path],
       notes: [
@@ -202,6 +307,14 @@ function removeOne(path: string): { changed: string[]; notes: string[] } {
   return { changed: [path], notes: [] };
 }
 
+/** Whether the skill at `path` is seshi's: its text, read through any link, has seshi's marker. A
+ * link that loops, or that reaches a file where a folder should be, holds no skill. */
 export function isOurSkill(path: string): boolean {
-  return readTextFile(path)?.includes(SKILL_MARKER) ?? false;
+  try {
+    return readTextFile(path)?.includes(SKILL_MARKER) ?? false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if ((code === "ELOOP" || code === "ENOTDIR") && linkOf(path) !== undefined) return false;
+    throw err;
+  }
 }

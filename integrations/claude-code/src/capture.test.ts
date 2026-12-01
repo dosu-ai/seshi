@@ -7,11 +7,12 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, commandLine, hookHandler } from "@seshi/kit";
+import { type CaptureHost, commandLine, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CLAUDE_CODE_CAPTURE,
@@ -266,6 +267,7 @@ describe("the installer (F9.6)", () => {
     mkdirSync(join(home, ".claude"));
     writeFileSync(settings(), "{ not json");
     await expect(claudeCodeInstaller.install(context())).rejects.toThrow(/not valid JSON/);
+    await expect(claudeCodeInstaller.plan?.(context())).rejects.toThrow(/not valid JSON/);
     expect(readFileSync(settings(), "utf8")).toBe("{ not json");
   });
 
@@ -330,6 +332,41 @@ describe("the installer (F9.6)", () => {
       }
     },
   );
+
+  it("plans what install writes and removes, writing nothing", async () => {
+    const skills = join(home, ".claude", "skills");
+    const old = join(skills, "seshi", "SKILL.md");
+    mkdirSync(join(skills, "seshi"), { recursive: true });
+    writeFileSync(settings(), JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    writeFileSync(old, `${SKILL_MARKER}\n`);
+    writeFileSync(join(skills, "seshi", "notes.md"), "mine\n");
+    const before = everything();
+    const plan = await claudeCodeInstaller.plan?.(context());
+    expect(everything()).toEqual(before);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([
+      [settings(), "modify"],
+      [chainedStatusPath(host), "create"],
+      [join(skills, "session-capture", "SKILL.md"), "create"],
+      [old, "remove"],
+    ]);
+    expect(plan?.notes).toEqual([expect.stringContaining("already had a status line")]);
+
+    await claudeCodeInstaller.install(context());
+    expect(existsSync(old)).toBe(false);
+    expect(readFileSync(join(skills, "seshi", "notes.md"), "utf8")).toBe("mine\n");
+    expect((await claudeCodeInstaller.plan?.(context()))?.files.map((f) => f.action)).toEqual([
+      "unchanged",
+      "unchanged",
+    ]);
+    // What the plan calls unchanged, a second install leaves as it is: same file, same time.
+    const stamp = (p: string) => [statSync(p).ino, statSync(p).mtimeMs];
+    const skill = join(skills, "session-capture", "SKILL.md");
+    const stamps = [settings(), chainedStatusPath(host), skill].map(stamp);
+    expect(await claudeCodeInstaller.install(context())).toEqual({ changed: [], notes: [] });
+    expect([settings(), chainedStatusPath(host), skill].map(stamp)).toEqual(stamps);
+    await claudeCodeInstaller.uninstall(context());
+    expect(readFileSync(join(skills, "seshi", "notes.md"), "utf8")).toBe("mine\n");
+  });
 
   it("ships the same hooks and skill as a plugin", () => {
     const plugin = join(import.meta.dirname, "../plugin");
