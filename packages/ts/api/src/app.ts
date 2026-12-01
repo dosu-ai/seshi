@@ -889,11 +889,14 @@ export function createApp(instance: Instance) {
       throw new HttpError(400, "bad_query", "owner: this feed is every owner's; use /v1/changes");
     }
     return fromSearch((search) =>
-      search.changes({
-        after: url.searchParams.get("after") ?? undefined,
-        since: url.searchParams.get("since") ?? undefined,
-        limit: intParam(url, "limit", FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT),
-      }),
+      search.changes(
+        {
+          after: url.searchParams.get("after") ?? undefined,
+          since: url.searchParams.get("since") ?? undefined,
+          limit: intParam(url, "limit", FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT),
+        },
+        { signal: request.signal },
+      ),
     );
   });
 
@@ -930,7 +933,7 @@ export function createApp(instance: Instance) {
         requireReadOwner(principal, owner, aliases, "search");
         query.owner = owner;
       }
-      return search.search(viewerFor(principal, aliases), query);
+      return search.search(viewerFor(principal, aliases), query, { signal: request.signal });
     });
   });
 
@@ -1031,7 +1034,9 @@ export function createApp(instance: Instance) {
         requireReadOwner(principal, owner, aliases, "search");
         query.owner = owner;
       }
-      return search.listSessions(viewerFor(principal, aliases), query);
+      return search.listSessions(viewerFor(principal, aliases), query, {
+        signal: request.signal,
+      });
     });
   });
 

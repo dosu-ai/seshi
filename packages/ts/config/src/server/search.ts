@@ -20,6 +20,9 @@ export const SEARCH_BACKENDS = ["sqlite", "lance"] as const;
 
 /** The least a role's cap may be: enough for a command's error or a file's head. */
 const MIN_SEARCH_CHARS = 256;
+/** `search.ready_wait` at most (1m): well inside `seshi serve`'s 120-second idle timeout, which
+ * closes a connection that has sent nothing for that long. */
+const MAX_READY_WAIT_MS = 60_000;
 
 const roleCap = (role: (typeof SEARCH_EVENT_ROLES)[number]) =>
   z
@@ -286,6 +289,11 @@ export const searchSection = z
       .refine((ms) => ms > 0, "must be above 0")
       .prefault("15s")
       .describe("How long the indexer waits after catching up before it reads the feed again."),
+    ready_wait: duration({ max: MAX_READY_WAIT_MS })
+      .prefault("30s")
+      .describe(
+        "How long a search, session listing or GET /v1/changes/all waits for an index that has not caught up yet (a new instance building its SQLite file, or a first LanceDB build) before it answers 503 index_building; 0 answers at once. At most 1m.",
+      ),
     events: z
       .array(z.enum(SEARCH_EVENT_ROLES))
       .min(1)

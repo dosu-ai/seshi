@@ -31,6 +31,16 @@ const ok = (tree: Record<string, unknown>): ServerConfig => {
   return result.data;
 };
 
+describe("search.ready_wait", () => {
+  it("waits 30 seconds by default, takes 0 to refuse at once, and refuses more than a minute", () => {
+    const wait = (ready_wait?: string) => parse({ search: { ready_wait } });
+    expect(wait().data?.search.ready_wait).toBe(30_000);
+    expect(wait("0s").data?.search.ready_wait).toBe(0);
+    expect(wait("1m").data?.search.ready_wait).toBe(60_000);
+    expect(wait("90s").success).toBe(false);
+  });
+});
+
 describe("search.sql", () => {
   it("has the limits docs/search.md gives by default", () => {
     expect(ok({}).search.sql).toEqual({

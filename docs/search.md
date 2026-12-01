@@ -481,8 +481,18 @@ taken, so an owner it has not read yet, or one that is new, has no entries behin
 cursor (up to the skew of writers' clocks, which readers' lag window covers). The copy is kept
 only on a server; a laptop's index keeps none.
 
-A new or wiped instance builds its index from the feeds before it answers: until then search
-answers `503 index_building` with `Retry-After`. The file survives restarts, and deleting it
+A new or wiped instance builds its index from the feeds before it answers. A search, a session
+listing or `GET /v1/changes/all` sent meanwhile waits for the build, up to `search.ready_wait`
+(30 s by default, at most 1 minute), and is answered once it is done; one still waiting then,
+or one past the 16 already waiting, is answered `503 index_building` with `Retry-After`. The
+feed route needs only every owner's feed read once, which can come before search is ready.
+Once the build is done, the requests that waited run one at a time, and each yields to the
+event loop before the next starts. Probes and new connections can then make progress between
+them, though no single gap guarantees that one finishes. `/readyz` answers `503` until the
+build is done, so a load balancer that probes it sends such an instance nothing
+([server.md](server.md#deploying)). A build of 5,600 sessions (about 37 indexed records each)
+from a local folder takes about 6 seconds; from a bucket, reading the traces adds the requests'
+round trips. The file survives restarts, and deleting it
 only costs a rebuild; so does `seshi search --rebuild` where the config is. Changing
 `search.events` or `search.max_chars`, a seshi upgrade that changes the index's layout, or
 pointing the instance at another deployment's bucket, rebuilds it too. The
@@ -545,7 +555,7 @@ scrub = "24h"
 - **Serverless laptops** ignore `search.backend` and `[search.lance]` in the shared config:
   each keeps its own SQLite index, limited to its scope (F11.9).
 - **The first build** answers `503 index_building` until the worker has read every feed once,
-  as with SQLite. Later rebuilds do not: `seshi search --rebuild` (with the server's config)
+  after a request has waited up to `search.ready_wait`, as with SQLite. Later rebuilds do not: `seshi search --rebuild` (with the server's config)
   asks the worker to build a new generation **beside** the live one, which keeps answering
   until the new one has caught up and takes its place (F10.11). It only records the request,
   and returns at once: the worker starts the rebuild after its next pass, so it stays the one
