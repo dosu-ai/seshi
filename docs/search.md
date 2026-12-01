@@ -68,15 +68,12 @@ Where it searches:
 
 The output is plain text; `--json` prints the API's `SearchResults`. When the index stopped
 counting at its cap (LanceDB's `search.lance.max_scored_rows`), the total is a lower bound:
-`"capped": true` in the response, "at least N" in the text. When the index left out the
-records it has not indexed yet (LanceDB past `search.lance.scan_rows`, during a large upload),
-the answer is partial: `"partial": true` in the response, and a line in the text saying that
-sessions uploaded in the last minutes may be missing. A `--cursor` records how its answer was
-read, and the next page is read the same way: the pages after a partial answer are partial
-too, and the pages after a whole one look at every record. If the records not indexed yet
-grow past twice `scan_rows` while a whole answer is paged, the server answers its cursor with
-the first page again, read from the index alone, with `"restarted": true`, and the text says
-so. That happens once at most while paging
+`"capped": true` in the response, "at least N" in the text. When a page left out the
+records the index has not indexed yet (LanceDB past `search.lance.scan_rows`), that page is
+partial: `"partial": true` in the response, and a line in the text saying that some recent
+records are not indexed yet. A `--cursor` is an offset into the matches as they are when its
+page is read. A page can repeat or skip a session when the matches change between two pages:
+new uploads, a compaction, or one page partial and the next not
 ([below](#a-shared-index-lancedb)). Exit 0 also when nothing
 matches; 2 for a query with nothing to look for; 3 when nothing is configured or search is
 turned off; 5 when not signed in or not allowed (`--owner` naming someone else, with a credential that
@@ -591,39 +588,25 @@ scrub = "24h"
   most once a minute. A deleted or retracted session leaves the results at its commit either
   way, and so does the old text of a replaced one. A replaced session's new text is in the
   unindexed rows, so such a search finds neither text until a compaction indexes the new one.
-  `scan_rows = 0` never scans, so a session
+  `scan_rows = 0` scans only in the two cases below that ignore the count, so a session
   is found only after a compaction. Keep `scan_rows` above `optimize_rows`. The `rows` trigger
   starts a compaction only once `optimize_rows` rows are unindexed. With `scan_rows` below
   that, a small upload can leave more rows unindexed than a search scans and fewer than the
   trigger needs. Searches then miss those sessions until the hourly compaction
   (`search.lance.optimize`), or until more uploads reach `optimize_rows`.
-  - **A partial answer says so.** An answer read from the index alone, with rows left out, has
+  - **A partial page says so.** A page read from the index alone, with rows left out, has
     `"partial": true`. `total` counts only what the index holds. The CLI and the MCP tool add a
-    line to their text.
-  - **Every page is read as the first was.** A partial answer and a whole one hold different
-    sessions, so the offset a cursor carries would skip a match if it moved from one to the
-    other. An upload that has nothing to do with the query could cause that between two
-    pages, by taking the unindexed rows past `scan_rows`. So a cursor records how its answer
-    was read. A cursor from an answer read from the index alone starts with `p`, and every
-    instance reads each later page from the index alone, with `"partial": true` until every
-    row is indexed. A cursor from an answer that scanned is a bare number, and each later page
-    scans while there are at most twice `scan_rows` unindexed rows. The instance logs
-    `search.lance scan kept generation=<g> reason=cursor unindexed_rows=<n> scan_rows=<s>`
-    when that is past `scan_rows`, at most once a minute, and
-    `search.lance scan skipped generation=<g> reason=cursor unindexed_rows=<n> scan_rows=<s>`
-    for a page it reads from the index alone only because of its cursor. Cursors from a
-    seshi older than this are bare numbers, and they scan.
-    The bound is there because a client writes its own cursor. Without it, a bare number on
-    every request would make each one scan every unindexed row, which is the cost `scan_rows`
-    caps. Twice `scan_rows` lets an unrelated upload pass `scan_rows` between two pages
-    without changing how the next is read, and a later page costs two first pages at most.
-    Past the bound, the page is read as a first page would be, from the index alone. The
-    offset into the whole answer would skip a match there, so the server answers with the
-    first page again and `"restarted": true`: some sessions repeat, and none is skipped. Only
-    a whole answer's cursor can start again, and the cursor it then gets starts with `p`,
-    which every instance continues. So a client that follows every cursor is sent back once
-    at most and reaches the last page, whatever version of the table each instance has loaded
-    and whatever its `scan_rows`.
+    line to their text. Each page says it for itself.
+  - **Every page is decided alone.** A cursor is an offset, as with SQLite, and each page is
+    read as a first page would be on the instance that answers it. Two pages of one search can
+    be read in different ways: an upload takes the unindexed rows past `scan_rows` between
+    them, a compaction brings them back under it, or the two instances have loaded different
+    versions of the table or have a different `scan_rows`. A partial page and a whole one
+    hold different sessions, so the offset can then repeat a session or skip one. An offset
+    already shifts that way when an upload or a compaction changes the matches between two
+    pages. `"partial"` on one page and not on the next says the two were read differently. A
+    client that must see every match exactly once starts again from the first page when it
+    sees that.
   - **Only the indexes a query reads count.** `events` has two full-text indexes: one of whole
     words, and one of word prefixes for `word*`. A query made of prefixes alone reads only
     the second, and a query with no prefix, or only a negated one, reads only the first. The
@@ -634,11 +617,10 @@ scrub = "24h"
   - **When the index alone would hide indexed rows.** LanceDB's index-only search also skips
     every row outside the scalar indexes a filter uses (`owner`, `visibility` and the others).
     After a first build those can hold fewer rows than the full-text index, until the upkeep
-    that follows it has run. While any scalar index is behind, a first page scans whatever
-    `scan_rows` says, `0` included, and the instance logs
+    that follows it has run. While any scalar index is behind, a search scans every unindexed
+    row whatever `scan_rows` says, `0` included, and the instance logs
     `search.lance scan kept generation=<g> reason=index_behind unindexed_rows=<n> scan_rows=<s>`
-    at most once a minute. A page after an answer read from the index alone is still read
-    that way, and says `"partial": true`.
+    at most once a minute. So `scan_rows` does not cap that scan.
     The check compares how many rows are outside each index, not which fragments. LanceDB
     0.41.0's Node API counts an index's rows (`indexStats()`, `listIndices()`) and does not
     name its fragments. The counts are enough for a table only seshi writes. `optimize()` gives
@@ -651,14 +633,14 @@ scrub = "24h"
     filtered search of it that reads the index alone can leave out indexed sessions. Rebuild
     such an index (`seshi search --rebuild`).
   - **When the count cannot be read.** A failed read of the index's row counts does not fail
-    the search. A first page scans, a page after an answer read from the index alone is
-    `partial`, and the instance logs
+    the search. The search scans every unindexed row, however many there are, so `scan_rows`
+    does not cap that scan either, and the instance logs
     `search.lance scan stats_failed generation=<g> error=<e>` at most once a minute. If LanceDB
     no longer lists a full-text index the query reads (it drops one of a format version it
     does not support), every row would be scanned. A search does that for a table of up to
-    `scan_rows` rows. Past that, and for a page after an answer read from the index alone, it
-    answers `503 index_unavailable` and the instance logs
-    `search.lance scan index_unavailable generation=<g> rows=<n> scan_rows=<s>`.
+    `scan_rows` rows. Past that it answers `503 index_unavailable` and the instance logs
+    `search.lance scan index_unavailable generation=<g> rows=<n> scan_rows=<s>`. A missing
+    index decides this even when another index's count could not be read.
     `seshi search --rebuild` makes a new index.
 - **Serverless laptops** ignore `search.backend` and `[search.lance]` in the shared config:
   each keeps its own SQLite index, limited to its scope (F11.9).
