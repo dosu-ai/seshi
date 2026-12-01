@@ -289,8 +289,7 @@ export const searchSection = z
       .refine((ms) => ms > 0, "must be above 0")
       .prefault("15s")
       .describe("How long the indexer waits after catching up before it reads the feed again."),
-    ready_wait: duration()
-      .refine((ms) => ms >= 0 && ms <= MAX_READY_WAIT_MS, "must be at least 0 and at most 1m")
+    ready_wait: duration({ max: MAX_READY_WAIT_MS })
       .prefault("30s")
       .describe(
         "How long a search, session listing or GET /v1/changes/all waits for an index that has not caught up yet (a new instance building its SQLite file, or a first LanceDB build) before it answers 503 index_building; 0 answers at once. At most 1m.",

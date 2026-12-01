@@ -483,8 +483,11 @@ only on a server; a laptop's index keeps none.
 
 A new or wiped instance builds its index from the feeds before it answers. A search, a session
 listing or `GET /v1/changes/all` sent meanwhile waits for the build, up to `search.ready_wait`
-(30 s), and is answered once it is done; one still waiting then, or one past the 16 already
-waiting, is answered `503 index_building` with `Retry-After`. `/readyz` answers `503` until the
+(30 s by default, at most 1 minute), and is answered once it is done; one still waiting then,
+or one past the 16 already waiting, is answered `503 index_building` with `Retry-After`. The
+feed route needs only every owner's feed read once, which can come before search is ready.
+Once the build is done, the requests that waited run one per turn of the event loop, so a
+probe or a new connection is answered between two of them. `/readyz` answers `503` until the
 build is done, so a load balancer that probes it sends such an instance nothing
 ([server.md](server.md#deploying)). A build of 5,600 sessions (about 37 indexed records each)
 from a local folder takes about 6 seconds; from a bucket, reading the traces adds the requests'
@@ -551,7 +554,7 @@ scrub = "24h"
 - **Serverless laptops** ignore `search.backend` and `[search.lance]` in the shared config:
   each keeps its own SQLite index, limited to its scope (F11.9).
 - **The first build** answers `503 index_building` until the worker has read every feed once,
-  as with SQLite. Later rebuilds do not: `seshi search --rebuild` (with the server's config)
+  after a request has waited up to `search.ready_wait`, as with SQLite. Later rebuilds do not: `seshi search --rebuild` (with the server's config)
   asks the worker to build a new generation **beside** the live one, which keeps answering
   until the new one has caught up and takes its place (F10.11). It only records the request,
   and returns at once: the worker starts the rebuild after its next pass, so it stays the one

@@ -9,14 +9,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type IndexOptions, type IndexStore, IndexUnavailable, type OpenIndex } from "./backend";
 import { MEMORY_INDEX } from "./paths";
 import { SearchQueryError } from "./query";
-import {
-  checkRequest,
-  MAX_LIMIT,
-  MAX_WAITING,
-  READY_POLL_MS,
-  SearchService,
-  SearchUnavailable,
-} from "./service";
+import { MAX_WAITING, READY_POLL_MS } from "./ready-wait";
+import { checkRequest, MAX_LIMIT, SearchService, SearchUnavailable } from "./service";
 import { fts5Match, sqliteIndex } from "./sqlite";
 import { LOCAL_VIEWER, type Viewer } from "./viewer";
 
@@ -154,10 +148,12 @@ describe("SearchService", () => {
   });
 });
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 describe("SearchService: waiting for the index to be built", () => {
   /** A service that waits up to `readyWaitMs`, counting how often its index is asked whether
    * it is ready. */
-  function waiting(readyWaitMs: number) {
+  function waiting(readyWaitMs: number, indexer?: { pageSize: number; budget: number }) {
     const asked = { ready: 0 };
     const search = new SearchService({
       store,
@@ -165,6 +161,7 @@ describe("SearchService: waiting for the index to be built", () => {
       settings: { events: ["user", "assistant"] },
       feed: true,
       readyWaitMs,
+      ...(indexer ? { indexer } : {}),
       open: async (options) => {
         const index = await sqliteIndex({ path: MEMORY_INDEX })(options);
         const ready = index.ready?.bind(index) as () => Promise<boolean>;
@@ -189,6 +186,44 @@ describe("SearchService: waiting for the index to be built", () => {
     expect((await found).total).toBe(1);
     expect((await listed).sessions.map((s) => s.session_id)).toEqual(["s1"]);
     expect((await feed).entries).toHaveLength(1);
+    await search.close();
+  });
+
+  it("answers a held feed read once every owner's feed has been read, before search is ready", async () => {
+    await write("alice", "a", "first upgrade");
+    await write("alice", "b", "second upgrade");
+    // A pass that stops at its budget with entries still to read: the feed's copy is read
+    // through what it has, which /v1/changes/all serves, but the index has not caught up.
+    const { search } = waiting(10_000, { pageSize: 1, budget: 1 });
+    const outcome = (p: Promise<unknown>) =>
+      p.then(
+        () => "answered",
+        (err: unknown) => (err instanceof SearchUnavailable ? "refused" : err),
+      );
+    const feed = outcome(search.changes());
+    const found = outcome(search.search(LOCAL_VIEWER, { q: "upgrade" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await search.run();
+    expect(await search.ready()).toBe(false);
+    expect(await search.changes()).toMatchObject({ entries: [{ owner: "alice" }] });
+    // Within a poll: the held one is answered as a new one is, not refused at its deadline.
+    expect(await Promise.race([feed, sleep(2 * READY_POLL_MS).then(() => "still held")])).toBe(
+      "answered",
+    );
+    await search.catchUp();
+    expect(await found).toBe("answered");
+    await search.close();
+  });
+
+  it("answers a search when the index catches up between two polls, inside a short wait", async () => {
+    await write("alice", "s1", "kubernetes upgrade");
+    const { search, asked } = waiting(200);
+    const found = search.search(LOCAL_VIEWER, { q: "kubernetes" });
+    await sleep(30);
+    await search.catchUp();
+    // The next poll would come 250 ms on, past the deadline; one last look comes before it.
+    expect((await found).total).toBe(1);
+    expect(asked.ready).toBe(1);
     await search.close();
   });
 
