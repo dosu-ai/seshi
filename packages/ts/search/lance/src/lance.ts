@@ -719,6 +719,11 @@ export class LanceIndex implements IndexStore {
   /** The `events` table of each generation whose last read after an optimize failed. Until a
    * read succeeds, another failure sets no recheck. */
   private readonly unverified = new Map<string, string>();
+  /** How many hourly compactions in a row, called for by the hourly read alone, have thrown for
+   * each generation. The first failure retries on the next pass; from the second, the hourly read
+   * waits an `optimizeEvery` again, so an optimize that keeps throwing is tried once an interval,
+   * not on every pass. */
+  private readonly recoveryFailed = new Map<string, number>();
   /** Whether `meta` needs to be optimized after a full compaction; kept true on failure or
    * abort so the next idle pass retries it. */
   private metaOptimizePending = false;
@@ -1925,6 +1930,7 @@ export class LanceIndex implements IndexStore {
       };
       const clean = () => {
         this.recheck.delete(gen);
+        this.recoveryFailed.delete(gen);
         if (byTime) this.idleChecked.set(gen, now);
       };
       let unindexed: number | undefined;
@@ -2020,6 +2026,11 @@ export class LanceIndex implements IndexStore {
         result = await this.optimize(meta, gen, signal, targetKinds, prune);
       } catch (err) {
         this.committed.add(gen);
+        if (byHour && !scheduled) {
+          const failures = (this.recoveryFailed.get(gen) ?? 0) + 1;
+          this.recoveryFailed.set(gen, failures);
+          if (failures >= 2) this.idleChecked.set(gen, now);
+        }
         this.logCompactFailed({
           gen,
           trigger,
@@ -2032,6 +2043,7 @@ export class LanceIndex implements IndexStore {
         throw err;
       }
       const elapsed = performance.now() - started;
+      if (result.completed) this.recoveryFailed.delete(gen);
       if (!result.completed) {
         this.committed.add(gen);
         this.logCompact({
@@ -2107,7 +2119,13 @@ export class LanceIndex implements IndexStore {
         this.fullPending.delete(gen);
       }
     }
-    for (const state of [this.recheck, this.idleChecked, this.unavailable, this.unverified]) {
+    for (const state of [
+      this.recheck,
+      this.idleChecked,
+      this.unavailable,
+      this.unverified,
+      this.recoveryFailed,
+    ]) {
       for (const gen of state.keys()) if (!gens.includes(gen)) state.delete(gen);
     }
     if (this.metaOptimizePending && !signal.aborted) {

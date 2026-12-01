@@ -2660,6 +2660,56 @@ describe("LanceIndex", () => {
     },
   );
 
+  it("tries the hourly compaction it called for once an interval while its optimize keeps throwing", async () => {
+    const { worker, gen } = await restartedWithDebt();
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const optimize = proto.optimize;
+    let attempts = 0;
+    let failing = true;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      if (this.name === "events") {
+        attempts += 1;
+        if (failing) throw new Error("persistent optimize failure");
+      }
+      return optimize.call(this, options);
+    });
+    const run = async () => {
+      try {
+        await worker.compact?.(new AbortController().signal);
+      } catch {
+        // The failure is logged and rethrown; the job retries the pass.
+      }
+    };
+    try {
+      clock += 60 * 60_000;
+      const seen: number[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        await run();
+        seen.push(attempts);
+        clock += 15_000;
+      }
+      // One failure retries on the next pass, then the hourly read waits an interval.
+      expect(seen).toEqual([1, 2, 2, 2, 2]);
+      clock += 60 * 60_000;
+      await run();
+      expect(attempts).toBe(3);
+      failing = false;
+      clock += 60 * 60_000;
+      await run();
+      expect(attempts).toBe(4);
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      spy.mockRestore();
+      events.close();
+      db.close();
+    }
+  });
+
   it("reads only the full-text index of events on an hourly pass that finds every row in it", async () => {
     const signal = new AbortController().signal;
     const worker = await open({ optimizeEvery: 60 * 60_000 });
