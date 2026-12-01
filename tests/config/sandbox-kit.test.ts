@@ -809,6 +809,12 @@ exit 0`,
       expect(existsSync(uploader)).toBe(false);
       for (const entry of others) expect(existsSync(entry), entry).toBe(true);
       expect(moved()).toBe(OTHER);
+      // The uploader last sent there, and nothing new has gone to SERVER since: that is the move
+      // flush reports, not a reason to refuse.
+      writeFileSync(
+        join(dir, "home", ".local", "state", "seshi", "state.json"),
+        JSON.stringify({ uploader: { target: OTHER } }, null, 2),
+      );
       // flush names the server the hooks used before, and fails until that is known.
       let flush = runHelper(["flush"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
       expect(flush.status, flush.stdout).toBe(1);
@@ -817,8 +823,17 @@ exit 0`,
       flush = runHelper(["flush", "--moved-ok"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
       expect(flush.status, flush.stdout).toBe(0);
       expect(moved()).toBe("");
+      expect(read(profileFile())).toContain(`moved_known=${OTHER}\n`);
       flush = runHelper(["flush"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
       expect(flush.status, flush.stdout).toBe(0);
+      // A target no repair named still stops it.
+      writeFileSync(
+        join(dir, "home", ".local", "state", "seshi", "state.json"),
+        JSON.stringify({ uploader: { target: "http://third:7400" } }, null, 2),
+      );
+      flush = runHelper(["flush"], { UPLOAD_1: uploaded, UPLOAD_2: uploaded });
+      expect(flush.status, flush.stdout).toBe(1);
+      expect(flush.stdout).toContain("capture state targets http://third:7400");
     });
 
     it("start signs out of the device token at the old default and stops its uploader", () => {

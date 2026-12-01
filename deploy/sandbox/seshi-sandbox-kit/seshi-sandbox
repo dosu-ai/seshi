@@ -281,11 +281,13 @@ field_of() {
 # owner) in `$state_dir/sandbox-profile` (0600), so `flush` can verify it is flushing the same
 # capture state and signed-in profile that hooks and `start` use. `moved` lists, space-separated,
 # the servers the capture hooks may have sent sessions to before `login` or `start` repaired the
-# sign-in (see note_moved); PROFILE_MOVED, when set, replaces it.
+# sign-in (see note_moved), and `moved_known` those `flush --moved-ok` was told about;
+# PROFILE_MOVED and PROFILE_KNOWN, when set, replace them.
 write_profile() {
   prof_server=${1:-}
   prof_owner=${2:-}
   prof_moved=""
+  prof_known=""
   state_dir=$(state_dir_of)
   config_dir=$(config_dir_of)
   profile_file="$state_dir/sandbox-profile"
@@ -299,15 +301,18 @@ write_profile() {
       [ -n "$prof_server" ] || prof_server=$(profile_get server "$profile_file")
       [ -n "$prof_owner" ] || prof_owner=$(profile_get owner "$profile_file")
       prof_moved=$(profile_get moved "$profile_file")
+      prof_known=$(profile_get moved_known "$profile_file")
     fi
   fi
   [ -z "${PROFILE_MOVED+set}" ] || prof_moved=$PROFILE_MOVED
-  unset PROFILE_MOVED
+  [ -z "${PROFILE_KNOWN+set}" ] || prof_known=$PROFILE_KNOWN
+  unset PROFILE_MOVED PROFILE_KNOWN
   tmp="$profile_file.tmp.$$"
   (
     umask 077
-    printf 'home=%s\nstate_dir=%s\nconfig_dir=%s\nserver=%s\nowner=%s\nmoved=%s\n' \
-      "$HOME" "$state_dir" "$config_dir" "$prof_server" "$prof_owner" "$prof_moved" >"$tmp"
+    printf 'home=%s\nstate_dir=%s\nconfig_dir=%s\nserver=%s\nowner=%s\nmoved=%s\nmoved_known=%s\n' \
+      "$HOME" "$state_dir" "$config_dir" "$prof_server" "$prof_owner" "$prof_moved" \
+      "$prof_known" >"$tmp"
   ) && mv "$tmp" "$profile_file"
 }
 
@@ -1458,8 +1463,14 @@ flush() {
     say "do not remove this sandbox yet"
     return 1
   fi
+  # The server the uploader last sent to. One a repair moved away from (listed in `moved`, which
+  # is reported below, or `moved_known`) stays there until something new is sent here.
   state_target=$(state_uploader_target "$state_dir/state.json")
-  if [ -n "$state_target" ] && ! same_server "$state_target" "$prof_server"; then
+  target_known=0
+  for m in $(profile_get moved "$profile_file") $(profile_get moved_known "$profile_file"); do
+    if [ -n "$state_target" ] && same_server "$state_target" "$m"; then target_known=1; fi
+  done
+  if [ -n "$state_target" ] && ! same_server "$state_target" "$prof_server" && [ "$target_known" = 0 ]; then
     say "refusing to flush: capture state targets $state_target, but this sandbox signed in to $prof_server"
     say "do not remove this sandbox yet"
     return 1
@@ -1550,6 +1561,8 @@ flush() {
     return 1
   fi
   if [ -n "$prof_moved" ]; then
+    PROFILE_KNOWN=$(profile_get moved_known "$profile_file")
+    PROFILE_KNOWN="${PROFILE_KNOWN:+$PROFILE_KNOWN }$prof_moved"
     PROFILE_MOVED=""
     write_profile "" "" || say "warning: could not clear the record of servers sessions may have gone to"
   fi
