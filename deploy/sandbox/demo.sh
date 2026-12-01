@@ -22,9 +22,14 @@
 # image it recorded), takes each off the record as it goes, and deletes the record only once
 # nothing on it is left. Without a run record it does nothing at all. A template tag some other
 # build added to sbx while this run's `sbx env run` ran is taken for the run's, and a run that
-# stops inside `sbx env run` records none of its tags: `sbx template ls` lists what is left. It
-# stores no secret in `sbx`: the sandbox signs in with a short-lived device token for a
-# demo-only owner.
+# stops inside `sbx env run` records none of its tags: `sbx template ls` lists what is left.
+# The tags are named after the kit folder and its args, not the sandbox, so another sandbox
+# built from the same folder and args shares them, and reset removes them under it; a recorded
+# tag must be one the run saw added (run-<run id>/templates.added). `run` and `reset` hold
+# $DEMO_STATE/.lock while they run, so two never write one record. After a failed flush in
+# scene 9, a new run or a reset removes the kept sandbox, and the sessions it holds, without
+# flushing again: flush it by hand first (DEMO.md). It stores no secret in `sbx`: the sandbox
+# signs in with a short-lived device token for a demo-only owner.
 set -eu
 
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -66,6 +71,39 @@ for tool in docker sbx seshi jq openssl curl; do
     exit 1
   }
 done
+
+# One demo command at a time changes a DEMO_STATE: `run` and `reset` hold $STATE/.lock (mkdir is
+# atomic) from start to finish, so two of them cannot write one run record; `watch` only reads.
+# A lock whose process is gone is taken over. The state folder is made first, without symlinks,
+# so every demo.sh using it agrees on where the lock is; one left empty goes when the lock does.
+LOCK=""
+take_lock() {
+  (umask 077 && mkdir -p "$STATE") || fail "cannot make $STATE"
+  physical_state
+  set_names
+  tries=0
+  while ! mkdir "$STATE/.lock" 2>/dev/null; do
+    holder=$(cat "$STATE/.lock/pid" 2>/dev/null || true)
+    if [ -z "$holder" ]; then
+      # Just taken, and its pid not written yet, or left by a demo.sh that died at that moment.
+      tries=$((tries + 1))
+      [ "$tries" -lt 5 ] || fail "$STATE/.lock is there with no process named in it; remove it if no demo.sh is running"
+      sleep 1
+      continue
+    fi
+    if kill -0 "$holder" 2>/dev/null; then
+      fail "another demo.sh (pid $holder) is changing $STATE; wait for it to finish, or set DEMO_STATE to another folder"
+    fi
+    # Its process is gone: move its lock aside (only if it is still that one) and try again.
+    [ "$(cat "$STATE/.lock/pid" 2>/dev/null || true)" = "$holder" ] &&
+      mv "$STATE/.lock" "$STATE/.lock.stale.$$" 2>/dev/null &&
+      rm -rf "$STATE/.lock.stale.$$"
+  done
+  LOCK="$STATE/.lock"
+  echo "$$" >"$LOCK/pid"
+  trap 'rm -rf "$LOCK"; rmdir "$STATE" 2>/dev/null || true' EXIT
+  trap 'exit 130' INT TERM HUP
+}
 
 # This run's names. run() makes them; load_run() reads them back from run.env.
 RUN_ID=""
@@ -236,32 +274,69 @@ kit_templates() {
         | "\(.repository):\(.tag)@\(.id)"
     else error("not a list") end'
 }
-# Waits up to $2 seconds for the command after it to succeed, printing a dot every 2 seconds.
+# Runs the command after $1 for at most $1 seconds: past that it is stopped (TERM), and fails.
+# Its output goes nowhere.
+# A command run as a function stops, but what it started may finish on its own; give it a
+# program to stop (sbx exec) where that matters. The shell's own note about the stopped job goes
+# nowhere either.
+within() {
+  (
+    secs=$1
+    shift
+    "$@" >/dev/null 2>&1 &
+    job=$!
+    (
+      nap=""
+      trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
+      sleep "$secs" &
+      nap=$!
+      wait "$nap"
+      kill -TERM "$job" 2>/dev/null
+    ) &
+    dog=$!
+    rc=0
+    wait "$job" || rc=$?
+    kill -TERM "$dog" 2>/dev/null || true
+    wait "$dog" 2>/dev/null || true
+    exit "$rc"
+  ) 2>/dev/null
+}
+# Waits up to $2 seconds, by the clock, for the command after it to succeed, printing a dot every
+# 2 seconds. Each try gets only the time that is left, so a slow probe cannot stretch the wait.
 wait_for() {
-  what=$1 limit=$2
+  what=$1
+  deadline=$(($(date +%s) + $2))
   shift 2
   printf '  waiting for %s ' "$what"
-  waited=0
-  until "$@" >/dev/null 2>&1; do
-    waited=$((waited + 2))
-    [ "$waited" -le "$limit" ] || { echo; return 1; }
+  while :; do
+    left=$((deadline - $(date +%s)))
+    [ "$left" -gt 0 ] || { echo; return 1; }
+    if within "$left" "$@"; then break; fi
+    [ $((deadline - $(date +%s))) -gt 2 ] || { echo; return 1; }
     printf '.'
     sleep 2
   done
   echo
 }
 
-# Whether sbx's credentials.yaml lists $1 as a binding domain (block style, as sbx writes it):
-# 0 when it does, 1 when it does not (or there is no such file), 2 when the file cannot be read.
+# Whether sbx's credentials.yaml lists $1 under bindings.seshi.apiKey.domains (block style, as
+# sbx writes it), the one binding a run adds a domain to: another service's binding listing the
+# same domain does not count. 0 when it does, 1 when it does not (or there is no such file), 2
+# when the file cannot be read.
 binding_listed() {
   [ -e "$SBX_CREDENTIALS" ] || return 1
-  grep -Eq "^[[:space:]]*-[[:space:]]*[\"']?$1[\"']?[[:space:]]*\$" "$SBX_CREDENTIALS"
+  [ -r "$SBX_CREDENTIALS" ] || return 2
+  found=$(seshi_binding list "$1") || return 2
+  [ -n "$found" ]
 }
 # credentials.yaml without the list item $1 under bindings.seshi.apiKey.domains, and without the
 # seshi binding when that item was all it held. Every other line is printed as it was.
 # `sbx env rm --prune-bindings` would remove the whole seshi binding, whoever added its domains.
-without_binding() {
-  awk -v want="$1" '
+without_binding() { seshi_binding remove "$1"; }
+# One reading of credentials.yaml's seshi binding for both: `list` prints the line of the item $2
+# under bindings.seshi.apiKey.domains, if there is one; `remove` prints the file without it.
+seshi_binding() {
+  awk -v mode="$1" -v want="$2" '
     function ind(s) { match(s, /^ */); return RLENGTH }
     function item(s) {
       if (s !~ /^[[:space:]]*-[[:space:]]/) return ""
@@ -286,6 +361,7 @@ without_binding() {
         if (line[i] ~ /^[[:space:]]+apiKey:[[:space:]]*$/) continue
         others++
       }
+      if (mode == "list") { if (hit) print line[hit]; exit }
       n = 0
       for (i = 1; i <= NR; i++) {
         if (hit && others == 0 && i >= s && i <= e) continue
@@ -358,9 +434,14 @@ remove_box() {
 # Remove the template tags this run's `sbx env run` added, once its sandbox is gone, each only
 # while it still names the image it named then. `sbx template rm` takes the tag off; another tag
 # on the same image keeps it. A tag that names another image now was rebuilt by something else,
-# and is left alone and taken off the record.
+# and is left alone and taken off the record. Each tag on the record must be one the run saw
+# `sbx env run` add ($RUN_DIR/templates.added), or reset stops.
 remove_templates() {
   [ -n "$TEMPLATES" ] || return 0
+  for t in $TEMPLATES; do
+    grep -Fqx -- "$t" "$RUN_DIR/templates.added" 2>/dev/null ||
+      bad_record "templates=$TEMPLATES, and $t is not a tag this run saw sbx env run add ($RUN_DIR/templates.added)"
+  done
   if [ -n "$BOX" ]; then
     note "sandbox $BOX is still on the record; left the sbx template tags it was built from"
     return 1
@@ -628,7 +709,10 @@ run() {
     made=$(printf '%s\n' "$after" | awk -v before="$RUN_DIR/templates.before" '
       BEGIN { while ((getline line <before) > 0) seen[substr(line, 1, index(line, "@") - 1)] = 1 }
       $0 != "" && !(substr($0, 1, index($0, "@") - 1) in seen)')
-    [ -z "$made" ] || run_set templates "$(printf '%s\n' "$made" | paste -s -d ' ' -)"
+    if [ -n "$made" ]; then
+      printf '%s\n' "$made" >"$RUN_DIR/templates.added"
+      run_set templates "$(printf '%s\n' "$made" | paste -s -d ' ' -)"
+    fi
   else
     note "sbx could not list its templates, so demo.sh cannot tell which tags this run adds; reset leaves them (sbx template ls)"
   fi
@@ -643,7 +727,7 @@ run() {
   s tokens create device --owner "$OWNER" --expires 1d --json | jq -r .token |
     sbx exec -i "$BOX" -- seshi-sandbox login --server="$SANDBOX_SERVER" 2>&1 | clean | sed 's/^/  /' ||
     true
-  wait_for "seshi to sign in inside the sandbox" 120 in_box seshi-sandbox status ||
+  wait_for "seshi to sign in inside the sandbox" 120 sbx exec "$BOX" -- seshi-sandbox status ||
     fail "seshi did not sign in: sbx exec $BOX -- seshi-sandbox status"
   in_box seshi-sandbox status | clean | sed 's/^/  /'
   in_box seshi capture status | clean | sed -n '1,4p' | sed 's/^/  /'
@@ -735,7 +819,7 @@ handles the token."
     clean <"$RUN_DIR/flush.out" | sed 's/^/  /'
   else
     clean <"$RUN_DIR/flush.out" | sed 's/^/  /'
-    fail "flush failed; kept sandbox $BOX so no sessions are lost"
+    fail "flush failed; kept sandbox $BOX so no sessions are lost. Fix the server, then run sbx exec $BOX -- seshi-sandbox flush until it succeeds, before $0 or $0 reset, which remove the sandbox without flushing"
   fi
   remove_box || fail "kept the run record; demo.sh reset tries again"
   remove_templates || true
@@ -749,8 +833,8 @@ handles the token."
 latest_present() { [ -n "$(latest)" ]; }
 
 case "${1:-run}" in
-  run) run ;;
-  reset) reset ;;
+  run) take_lock; run ;;
+  reset) take_lock; reset ;;
   watch) watch_sessions ;;
   *)
     sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'

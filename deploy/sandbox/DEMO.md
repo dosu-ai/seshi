@@ -82,11 +82,16 @@ the run made:
   someone else left under the same project name; anything there without the label stays, and
   is named on screen. When nothing carries the label, it removes nothing and says so;
 - the template tags, once the sandbox is gone, each only while it still names the image id
-  recorded for it, with `sbx template rm`, which takes the tag off and leaves any other tag on
-  the same image. A tag that names another image now is left alone. `sbx` does not say which
-  build made a tag, so a tag another build added while the run's `sbx env run` ran is taken for
-  the run's, and a run stopped inside `sbx env run` records none: `sbx template ls` lists what
-  is left, and `sbx template rm` removes it.
+  recorded for it, and only if it is one of the tags the run saw `sbx env run` add (kept in
+  the run's folder as `templates.added`; a `run.env` edited to name another makes `reset` stop),
+  with `sbx template rm`, which takes the tag off and leaves any other tag on the same image. A
+  tag that names another image now is left alone. `sbx` does not say which build made a tag,
+  so a tag another build added while the run's `sbx env run` ran is taken for the run's, and a
+  run stopped inside `sbx env run` records none: `sbx template ls` lists what is left, and `sbx
+  template rm` removes it. The tags are not the run's alone either: `sbx` names them after the
+  kit folder and its arguments, so another sandbox built from the same kit folder with the same
+  arguments while the run's sandbox exists uses the same tags, and `reset` removes them under
+  it (that sandbox keeps running; `sbx` builds them again the next time it needs them).
 
 Each item leaves `run.env` once it is gone; something that fails a check is left alone, named on
 screen, and stays in `run.env`, so `reset` can run again once you have looked, and takes up only
@@ -96,7 +101,17 @@ the demo never touches your real seshi server, a Compose project or sandbox it d
 (even one named `seshi-demo`), `deploy/docker/.env`, your `seshi-claude` sandbox, your `sbx`
 sign-in, Claude's sign-in, or your own seshi login, and it stores no `seshi` secret in `sbx`.
 `DEMO_PORT`, `DEMO_PROJECT` and `DEMO_STATE` move the demo to another port, project prefix and
-state folder.
+state folder. One `demo.sh` or `demo.sh reset` at a time changes a state folder: each holds
+`$DEMO_STATE/.lock` while it runs, and a second stops at once and names the first's process
+(`demo.sh watch` only reads, and needs no lock). A lock left by a `demo.sh` that is gone is
+taken over.
+
+**A failed flush keeps the sessions only until the next `demo.sh` or `demo.sh reset`.** When
+scene 9's flush fails, the demo stops and keeps the sandbox, whose disk holds the sessions it
+has not uploaded. Running `demo.sh` again, or `demo.sh reset`, removes that sandbox without
+flushing it again, and those sessions with it. Before either, bring the server back (`docker
+compose -p <project> ps`, with `<project>` from `grep project= ~/.seshi-demo/run.env`), run
+`sbx exec <sandbox> -- seshi-sandbox flush` until it exits 0, and only then clean up.
 
 To rehearse without pressing Enter: `DEMO_AUTO=1 demo.sh`. `DEMO_STOP_AFTER=2` stops it once
 the sandbox is signed in (scene 2), for a quick check before a talk.

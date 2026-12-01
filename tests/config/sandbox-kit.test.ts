@@ -1368,9 +1368,16 @@ exit 0`,
         })),
       );
     const RECORD = `${BASE}templates=${ASSEMBLED}@${id("a")} ${KIT0}@${id("b")} ${SRC}@${id("c")}\n`;
+    // What the run saw `sbx env run` add, as it writes it beside its other files.
+    const observed = (tags: string[]) => {
+      mkdirSync(join(state, `run-${RUN}`), { recursive: true });
+      writeFileSync(join(state, `run-${RUN}`, "templates.added"), `${tags.join("\n")}\n`);
+    };
+    const OBSERVED = [`${ASSEMBLED}@${id("a")}`, `${KIT0}@${id("b")}`, `${SRC}@${id("c")}`];
 
     it("removes the tags its run added once the sandbox is gone, and none that changed", () => {
       record(RECORD);
+      observed(OBSERVED);
       // KIT0 was rebuilt by something else since; SRC is gone already.
       const out = reset({
         SBX_TPL: listed([
@@ -1389,6 +1396,7 @@ exit 0`,
 
     it("keeps them while the sandbox they made is still on the record", () => {
       record(`${RECORD}sandbox=seshi-claude-demo-${RUN}\nsandbox_id=mine\n`);
+      observed(OBSERVED);
       const out = reset({
         SBX_LS: '[{"name":"seshi-claude-demo-0a0b0c0d","id":"theirs"}]',
         SBX_TPL: listed([[ASSEMBLED, id("a")]]),
@@ -1401,8 +1409,20 @@ exit 0`,
 
     it("keeps them on the record when sbx cannot list its templates", () => {
       record(RECORD);
+      observed(OBSERVED);
       const out = reset({ SBX_TPL: '{"error": "down"}' });
       expect(out.status).toBe(1);
+      expect(calls(dir)).not.toContain("sbx template rm");
+      expect(runEnv()).toContain("templates=");
+    });
+
+    it("refuses a recorded tag the run never saw sbx env run add", () => {
+      // The record edited by hand: a kit's tag, in the right shape, but not one this run added.
+      record(RECORD);
+      observed([`${ASSEMBLED}@${id("a")}`]);
+      const out = reset({ SBX_TPL: listed([[KIT0, id("b")]]) });
+      expect(out.status).toBe(1);
+      expect(out.stderr).toContain(`${KIT0}@${id("b")} is not a tag this run saw sbx env run add`);
       expect(calls(dir)).not.toContain("sbx template rm");
       expect(runEnv()).toContain("templates=");
     });
@@ -1419,6 +1439,63 @@ exit 0`,
       expect(demo).toContain('kit_templates >"$RUN_DIR/templates.before"');
       expect(demo).toMatch(/^\s+remove_templates \|\| true$/m);
     });
+  });
+
+  it("takes its domain out of the seshi binding only, when another binding lists it too", () => {
+    writeFileSync(
+      credentials(),
+      [
+        "bindings:",
+        "  other:",
+        "    apiKey:",
+        "      domains:",
+        "        - localhost:17431",
+        "  seshi:",
+        "    apiKey:",
+        "      domains:",
+        "        - localhost:17431",
+        "        - seshi.example.com:443",
+        "",
+      ].join("\n"),
+    );
+    record(`${BASE}binding=localhost:17431\n`);
+    const out = reset();
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(read(credentials())).toBe(
+      [
+        "bindings:",
+        "  other:",
+        "    apiKey:",
+        "      domains:",
+        "        - localhost:17431",
+        "  seshi:",
+        "    apiKey:",
+        "      domains:",
+        "        - seshi.example.com:443",
+        "",
+      ].join("\n"),
+    );
+    expect(existsSync(join(state, "run.env"))).toBe(false);
+  });
+
+  it("waits for no other demo.sh: one holding the lock stops it, a dead one's is taken over", () => {
+    record(BASE);
+    mkdirSync(join(state, ".lock"));
+    // This test's own process holds it.
+    writeFileSync(join(state, ".lock", "pid"), `${process.pid}\n`);
+    let out = reset();
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain(`another demo.sh (pid ${process.pid}) is changing`);
+    expect(existsSync(join(state, "run.env"))).toBe(true);
+    expect(read(join(state, ".lock", "pid"))).toBe(`${process.pid}\n`);
+    // A process that has exited left it.
+    const gone = spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(state, ".lock", "pid"), `${gone}\n`);
+    out = reset();
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(existsSync(join(state, "run.env"))).toBe(false);
+    // The lock goes with the run, and the state folder with it once empty.
+    expect(existsSync(state)).toBe(false);
   });
 
   it("clears a record with nothing left on it", () => {
