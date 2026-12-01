@@ -10,6 +10,9 @@
 #   seshi-sandbox status                                   # check hooks, capture, sign-in; exit 1 if broken
 #   seshi-sandbox flush                                    # send everything; exit 1 if any is left
 #
+# The only credential it keeps is a device token (`seshi tokens create device`). A sign-in with
+# anything else (an admin or static token, say) is signed out again, and `status` fails on one.
+#
 # setup and start always exit 0: a capture kit must never stop a sandbox from starting, so
 # they print what went wrong instead. The sandbox keeps a hook's output in its log.
 set -u
@@ -395,53 +398,133 @@ setup() {
   check_hooks || true
 }
 
-# The server and owner `seshi whoami --json` reports, as "<where> <owner>"; nothing unless both
-# are there. A listener that answers `seshi login` but is not a seshi server names no owner.
-signed_in_as() {
-  whoami_json=$(run_with_timeout "${1:-15}" "$SESHI" whoami --json 2>/dev/null) || return 1
-  signed_server=$(json_string_field where "$whoami_json")
-  signed_owner=$(json_string_field owner "$whoami_json")
-  [ -n "$signed_server" ] && [ -n "$signed_owner" ] || return 1
-  printf '%s %s' "$signed_server" "$signed_owner"
+# Every string in the JSON array under `key`, one per line (`seshi --json` output, any layout).
+json_string_array() {
+  printf '%s' "$2" | tr -d '\n' |
+    sed -n "s/.*\"$1\":[[:space:]]*\\[\\([^]]*\\)].*/\\1/p" |
+    tr ',' '\n' | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//' | sed '/^$/d'
 }
 
-# After `seshi login` exits 0: the server must name an owner, or the sign-in is not recorded and
-# the credential is dropped, so the uploader sends nothing to whatever answered.
-record_sign_in() {
-  server=$1
-  if who=$(signed_in_as "$2"); then
-    write_profile "${who%% *}" "${who#* }" ||
-      say "warning: could not record signed-in sandbox profile"
-    say "signed in to ${who%% *} as ${who#* }"
+# Why the credential `seshi whoami --json` ($1) describes is not one this kit keeps, or nothing
+# when it is. The kit takes a device token (`seshi tokens create device`): it uploads, and reads
+# back only its owner's sessions. Anything that can mint tokens, delete sessions or administer
+# the server (an admin token, a static token, a person's session) does not belong in a sandbox
+# whose agent can read every file seshi keeps there.
+credential_problem() {
+  cred_kind=$(json_string_field kind "$1")
+  if [ "$cred_kind" != device ]; then
+    printf '%s' "the credential is ${cred_kind:-of no kind the server names}, not a device token"
     return 0
   fi
-  "$SESHI" logout --server "$server" >/dev/null 2>&1 || true
-  say "$server accepted the sign-in, but 'seshi whoami' names no owner there; signed out again. Is a seshi server listening at $server?"
-  return 1
+  if [ "$(json_string_field role "$1")" = admin ]; then
+    printf '%s' "the device token has the admin role"
+    return 0
+  fi
+  for scope in $(json_string_array scopes "$1"); do
+    case "$scope" in
+      sessions:write | sessions:read | search) ;;
+      *)
+        printf '%s' "the device token has the $scope scope"
+        return 0
+        ;;
+    esac
+  done
 }
 
-# Why a server refused the credential (exit 2, 3 or 5), and what to do.
-explain_refusal() {
+# Reads `seshi whoami --json` into WHO_SERVER, WHO_OWNER, WHO_CODE, WHO_OUT and WHO_PROBLEM.
+# Returns 0 only for a seshi server (it names an owner) and a credential this kit keeps. Call it
+# directly, not in $(...), so the variables reach the caller.
+read_identity() {
+  WHO_SERVER=""
+  WHO_OWNER=""
+  WHO_PROBLEM=""
+  WHO_OUT=$(run_with_timeout "${1:-15}" "$SESHI" whoami --json 2>&1)
+  WHO_CODE=$?
+  if [ "$WHO_CODE" -ne 0 ]; then
+    WHO_PROBLEM="not signed in"
+    return 1
+  fi
+  WHO_SERVER=$(json_string_field where "$WHO_OUT")
+  WHO_OWNER=$(json_string_field owner "$WHO_OUT")
+  if [ -z "$WHO_SERVER" ] || [ -z "$WHO_OWNER" ]; then
+    WHO_PROBLEM="no owner"
+    return 1
+  fi
+  WHO_PROBLEM=$(credential_problem "$WHO_OUT")
+  [ -z "$WHO_PROBLEM" ]
+}
+
+# Sign out of $1 (and of the server whoami named, when that is written differently), which
+# removes the credential seshi stored for it from credentials.json.
+sign_out() {
+  "$SESHI" logout --server "$1" >/dev/null 2>&1 || true
+  if [ -n "$WHO_SERVER" ] && [ "$WHO_SERVER" != "$1" ]; then
+    "$SESHI" logout --server "$WHO_SERVER" >/dev/null 2>&1 || true
+  fi
+}
+
+# Say why the sign-in read_identity just checked is not kept; the caller signs out.
+explain_identity() {
   server=$1
-  case "$server" in
-    http://*)
-      bound=$(expected_host_for_server "$server" || printf '%s' "<host:port>")
-      say "$server refused the credential. Over plain http://, sbx 0.55 and later never put a token stored with 'sbx secret set seshi' on a request (the server got the sandbox's placeholder), and without a 'seshi' binding for $bound in ~/.config/sbx/credentials.yaml they strip the Authorization header altogether. Add that binding on the host, then sign in inside the sandbox: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server (or use an https:// server)"
+  case "$WHO_PROBLEM" in
+    "no owner")
+      say "$server accepted the sign-in, but 'seshi whoami' names no owner there; signed out again. Is a seshi server listening at $server?"
+      ;;
+    "not signed in")
+      say "$server accepted the sign-in, but 'seshi whoami' then failed (exit $WHO_CODE): ${WHO_OUT:-timed out}; signed out again"
       ;;
     *)
-      say "$server refused the credential. Store a device token (org keys are not supported in sandboxes) with 'sbx secret set seshi', approve it for this server, then run: seshi-sandbox start --server=$server"
+      say "refused to keep the sign-in to $WHO_SERVER as $WHO_OWNER: $WHO_PROBLEM. A sandbox takes only a device token (seshi tokens create device --owner <you> --expires 7d); signed out again and removed the stored credential"
       ;;
   esac
 }
 
-# Sign in with $1 (a device token), trying up to LOGIN_TRIES times. Device tokens only: `seshi
-# login --token -` never sends X-Seshi-User, so an org key is refused by the server with exit 5.
-# LOGIN_TRIES, LOGIN_WAIT, LOGIN_TIMEOUT and LOGIN_DEADLINE are overridable for tests.
+# After `seshi login` exits 0: the server must name an owner and the credential must be a device
+# token, or the sign-in is not recorded and the credential is dropped, so the uploader sends
+# nothing to whatever answered and the sandbox keeps no credential that can do more than upload.
+record_sign_in() {
+  server=$1
+  if read_identity "$2"; then
+    write_profile "$WHO_SERVER" "$WHO_OWNER" ||
+      say "warning: could not record signed-in sandbox profile"
+    say "signed in to $WHO_SERVER as $WHO_OWNER"
+    return 0
+  fi
+  sign_out "$server"
+  explain_identity "$server"
+  return 1
+}
+
+# Why a server refused the credential (exit 2, 3 or 5), and what to do. $2 is where the
+# credential came from: `stdin` (seshi-sandbox login) or `env` (SESHI_TOKEN, which sbx's proxy
+# fills in from `sbx secret set seshi`).
+explain_refusal() {
+  server=$1
+  if [ "$2" = stdin ]; then
+    say "$server refused the device token on stdin: the server does not know it, or it has expired or been revoked. Make a new one on the host and pipe it in: seshi tokens create device --owner <you> --expires 7d --json | jq -r .token | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server"
+    return
+  fi
+  case "$server" in
+    http://*)
+      bound=$(expected_host_for_server "$server" || printf '%s' "<host:port>")
+      say "$server refused the token in SESHI_TOKEN. Over plain http://, sbx 0.55 and later never put a token stored with 'sbx secret set seshi' on a request (the server got the sandbox's placeholder), and without a 'seshi' binding for $bound in ~/.config/sbx/credentials.yaml they strip the Authorization header altogether. Add that binding on the host, then sign in inside the sandbox: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server (or use an https:// server)"
+      ;;
+    *)
+      say "$server refused the token in SESHI_TOKEN. Store a device token (org keys are not supported in sandboxes) with 'sbx secret set seshi', approve it for this server, then run: seshi-sandbox start --server=$server"
+      ;;
+  esac
+}
+
+# Sign in with $2 (a device token from $4: `stdin` or `env`), trying up to $3 or LOGIN_TRIES
+# times. Device tokens only: `seshi login --token -` never sends X-Seshi-User, so an org key is
+# refused by the server with exit 5, and record_sign_in drops any other credential the server
+# takes. LOGIN_TRIES, LOGIN_WAIT, LOGIN_TIMEOUT and LOGIN_DEADLINE are overridable for tests.
 # Returns 0 once signed in with an owner, 1 otherwise.
 login_with() {
   server=$1
   token=$2
   max_tries=${3:-${LOGIN_TRIES:-60}}
+  token_source=${4:-env}
   check_timeout
   wait_secs=${LOGIN_WAIT:-15}
   try_timeout=${LOGIN_TIMEOUT:-15}
@@ -460,7 +543,7 @@ login_with() {
         ;;
       2 | 3 | 5)
         [ -n "$out" ] && printf '%s\n' "$out"
-        explain_refusal "$server"
+        explain_refusal "$server" "$token_source"
         return 1
         ;;
     esac
@@ -492,17 +575,24 @@ login_with() {
 login() {
   server=$1
   check_timeout
-  if who=$(signed_in_as "${LOGIN_TIMEOUT:-15}") && [ "${who%% *}" = "${server%/}" ]; then
-    write_profile "${who%% *}" "${who#* }" ||
-      say "warning: could not record signed-in sandbox profile"
-    say "signed in to ${who%% *} as ${who#* }"
-    return 0
+  if read_identity "${LOGIN_TIMEOUT:-15}"; then
+    if [ "$WHO_SERVER" = "${server%/}" ]; then
+      write_profile "$WHO_SERVER" "$WHO_OWNER" ||
+        say "warning: could not record signed-in sandbox profile"
+      say "signed in to $WHO_SERVER as $WHO_OWNER"
+      return 0
+    fi
+  elif [ "$WHO_PROBLEM" != "not signed in" ] && [ "$WHO_PROBLEM" != "no owner" ] &&
+    [ "$WHO_SERVER" = "${server%/}" ]; then
+    # Signed in here already, by hand, with something that is not a device token.
+    sign_out "$server"
+    explain_identity "$server"
   fi
   if [ -z "${SESHI_TOKEN:-}" ]; then
     say "not signed in, and no SESHI_TOKEN. Sign in inside the sandbox: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server (or, for an https:// server, store the token on the host with 'sbx secret set seshi')"
     return 0
   fi
-  login_with "$server" "$SESHI_TOKEN" || true
+  login_with "$server" "$SESHI_TOKEN" "" env || true
 }
 
 # `seshi-sandbox login --server=<url>`: a device token typed or piped into the sandbox. The token
@@ -526,7 +616,7 @@ login_cmd() {
     return 2
   fi
   keychain_off || say "could not write the seshi CLI config"
-  login_with "$server" "$token" 1 || return 1
+  login_with "$server" "$token" 1 stdin || return 1
   "$SESHI" daemon --once >/dev/null 2>&1 || say "the uploader exited $?; 'seshi capture status' says why"
 }
 
@@ -596,16 +686,18 @@ status() {
   if ! check_capture; then
     bad=1
   fi
-  whoami_out=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami 2>&1)
-  whoami_code=$?
-  if [ "$whoami_code" -eq 0 ]; then
-    first_line=$(printf '%s\n' "$whoami_out" | sed -n '1p')
-    say "sign-in ok: $first_line"
-  else
-    say "sign-in FAILED (exit $whoami_code): ${whoami_out:-timed out}"
-    bad=1
+  # The same check `login` and `start` make: a seshi server that names an owner, and a device
+  # token. A 200 from something else, or an admin token signed in by hand, is not ok.
+  if read_identity "${STATUS_TIMEOUT:-15}"; then
+    say "sign-in ok: $WHO_OWNER on $WHO_SERVER (device token)"
+    return "$bad"
   fi
-  return "$bad"
+  case "$WHO_PROBLEM" in
+    "not signed in") say "sign-in FAILED (exit $WHO_CODE): ${WHO_OUT:-timed out}" ;;
+    "no owner") say "sign-in FAILED: 'seshi whoami' names no owner at ${WHO_SERVER:-the server}; is a seshi server listening there?" ;;
+    *) say "sign-in REFUSED: signed in to $WHO_SERVER as $WHO_OWNER, but $WHO_PROBLEM. Sign out (seshi logout) and sign in with a device token: seshi-sandbox login --server=$WHO_SERVER" ;;
+  esac
+  return 1
 }
 
 # Ask the background uploader a hook started (`seshi daemon`) to stop. It finishes the pass it

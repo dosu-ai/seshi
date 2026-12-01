@@ -14,7 +14,11 @@
 # - the startup hook signs in with a device token, refuses org-key sign-in without failing
 #   sandbox creation, and warns when --server and --host do not match;
 # - `seshi-sandbox login` signs in with a token on stdin, and the next boot keeps that sign-in;
-#   neither takes a listener that is not a seshi server (no owner in `seshi whoami`) for one;
+#   neither takes a listener that is not a seshi server (no owner in `seshi whoami`) for one,
+#   and `status` fails for one signed in by hand;
+# - an admin token, on stdin, in SESHI_TOKEN or signed in by hand, is not kept: login and start
+#   sign it out and remove it, and status fails on it;
+# - a refusal is explained by where the token came from (typed in, or the proxy's SESHI_TOKEN);
 # - a Claude Code session with a planted secret reaches the server already redacted, so the
 #   server finds nothing left to redact;
 # - `seshi-sandbox flush` refuses to run as root, refuses a different signed-in profile for the
@@ -325,9 +329,54 @@ if printf 'not-a-token' | as_agent HOME=/tmp/typed-bad seshi-sandbox login --ser
   >typed-bad.out 2>&1; then
   fail "login accepted a token the server refuses"
 fi
-grep -q 'refused the credential' typed-bad.out || fail "login did not explain the refusal: $(cat typed-bad.out)"
+grep -q 'refused the device token on stdin' typed-bad.out ||
+  fail "login did not explain the refusal of a typed token: $(cat typed-bad.out)"
+if grep -q 'placeholder' typed-bad.out; then
+  fail "login blamed the proxy's placeholder for a token typed in: $(cat typed-bad.out)"
+fi
 if as_agent HOME=/tmp/typed-bad seshi-sandbox login --server="$SERVER" </dev/null >/dev/null 2>&1; then
   fail "login succeeded with nothing on stdin"
+fi
+# The same refusal for a token from SESHI_TOKEN (the proxy's) points at the proxy instead.
+ENV_BAD=$(as_agent HOME=/tmp/env-bad LOGIN_TRIES=1 SESHI_TOKEN=proxy-managed seshi-sandbox start \
+  --server="$SERVER" --host=seshi:7200 2>&1) || fail "start failed on a refused SESHI_TOKEN"
+printf '%s\n' "$ENV_BAD" | grep -q 'refused the token in SESHI_TOKEN' ||
+  fail "start did not say the SESHI_TOKEN token was refused: $ENV_BAD"
+printf '%s\n' "$ENV_BAD" | grep -q 'placeholder' ||
+  fail "start did not explain the proxy's placeholder over http: $ENV_BAD"
+
+echo "== an admin token is refused, signed out and removed"
+if printf '%s' "$ADMIN_TOKEN" | as_agent HOME=/tmp/admin-typed seshi-sandbox login --server="$SERVER" \
+  >admin-typed.out 2>&1; then
+  cat admin-typed.out
+  fail "login kept an admin token"
+fi
+grep -q 'not a device token' admin-typed.out || fail "login did not say why: $(cat admin-typed.out)"
+if as_agent HOME=/tmp/admin-typed seshi whoami >/dev/null 2>&1; then
+  fail "still signed in with the admin token"
+fi
+if as_agent HOME=/tmp/admin-typed sh -c 'cat .config/seshi/credentials.json 2>/dev/null' |
+  grep -qF "$ADMIN_TOKEN"; then
+  fail "the admin token is still in credentials.json"
+fi
+ADMIN_START=$(as_agent HOME=/tmp/admin-env LOGIN_TRIES=1 SESHI_TOKEN="$ADMIN_TOKEN" seshi-sandbox start \
+  --server="$SERVER" --host=seshi:7200 2>&1) || fail "start failed on an admin SESHI_TOKEN"
+printf '%s\n' "$ADMIN_START" | grep -q 'not a device token' ||
+  fail "start kept an admin token from SESHI_TOKEN: $ADMIN_START"
+if as_agent HOME=/tmp/admin-env seshi whoami >/dev/null 2>&1; then
+  fail "start left the admin token signed in"
+fi
+# Signed in by hand, past the kit: status fails, and the next boot signs it out.
+as_agent HOME=/tmp/admin-hand seshi-sandbox setup >/dev/null
+printf '%s' "$ADMIN_TOKEN" | as_agent HOME=/tmp/admin-hand seshi login --server "$SERVER" --token - >/dev/null
+if as_agent HOME=/tmp/admin-hand seshi-sandbox status >admin-status.out 2>&1; then
+  cat admin-status.out
+  fail "status reported ok for an admin token"
+fi
+grep -q 'sign-in REFUSED' admin-status.out || fail "status did not refuse the admin token: $(cat admin-status.out)"
+as_agent HOME=/tmp/admin-hand seshi-sandbox start --server="$SERVER" --host=seshi:7200 >/dev/null 2>&1
+if as_agent HOME=/tmp/admin-hand seshi whoami >/dev/null 2>&1; then
+  fail "a boot kept an admin token signed in by hand"
 fi
 
 echo "== a listener that is not a seshi server is not taken for one"
@@ -357,6 +406,18 @@ printf '%s\n' "$FAKE_START" | grep -q 'names no owner' ||
   fail "start did not refuse a listener that is not a seshi server: $FAKE_START"
 if as_agent HOME=/tmp/fake-start grep -q '^owner=.' /tmp/fake-start/.local/state/seshi/sandbox-profile 2>/dev/null; then
   fail "start recorded a sign-in against a listener that is not a seshi server"
+fi
+# Signed in to it by hand, past the kit: seshi takes the 200, status must not.
+as_agent HOME=/tmp/fake-direct seshi-sandbox setup >/dev/null
+printf '%s' "$DEVICE_TOKEN" | as_agent HOME=/tmp/fake-direct seshi login --server http://fake:7300 \
+  --token - >/dev/null 2>&1 || true
+if as_agent HOME=/tmp/fake-direct seshi-sandbox status >fake-status.out 2>&1; then
+  cat fake-status.out
+  fail "status reported ok for a listener that is not a seshi server"
+fi
+grep -q 'names no owner' fake-status.out || fail "status did not say why: $(cat fake-status.out)"
+if grep -q 'sign-in ok' fake-status.out; then
+  fail "status said sign-in ok for a listener that is not a seshi server: $(cat fake-status.out)"
 fi
 docker rm -f "$BOX-fake" >/dev/null
 
@@ -548,13 +609,14 @@ echo "== flush fails when a session is permanently refused"
 # A read-only service token passes whoami, but POST /v1/sessions returns 403 forbidden
 # (permanent refusal). After daemon --once records the permanent refusal, a second daemon --once
 # reports queued 0, failed 0 — flush must still catch the refused session and exit non-zero.
+# The kit keeps only device tokens, so this one is signed in with seshi itself.
 RO_TOKEN=$(admin tokens create service --service smoke-ro --scope sessions:read --expires 1d --json |
   jq -r .token)
 [ -n "$RO_TOKEN" ] && [ "$RO_TOKEN" != null ] || fail "no read-only service token"
 SESSION3=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
 as_agent sh -c 'mkdir -p /tmp/refused/.claude/projects/-home-agent-work'
-as_agent HOME=/tmp/refused SESHI_TOKEN="$RO_TOKEN" seshi-sandbox start \
-  --server="$SERVER" --host=seshi:7200 >/dev/null 2>&1
+as_agent HOME=/tmp/refused seshi-sandbox setup >/dev/null
+printf '%s' "$RO_TOKEN" | as_agent HOME=/tmp/refused seshi login --server "$SERVER" --token - >/dev/null
 jq -nc --arg s "$SESSION3" --arg text "Refused session. $STEPS" --arg ts "$NOW" '
   {type: "user", uuid: "u-refused", timestamp: $ts, cwd: "/home/agent/work",
    sessionId: $s, message: {role: "user", content: "This upload will be permanently refused."}},

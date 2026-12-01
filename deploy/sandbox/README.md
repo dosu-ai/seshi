@@ -157,24 +157,31 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
   and `host` do not match. If the sandbox is already signed in to `server` (an earlier boot, or
   `seshi-sandbox login`), it keeps that sign-in. Otherwise it signs in with `SESHI_TOKEN`
   (`seshi login --token -`, device tokens only). A sign-in counts only when `seshi whoami`
-  then names an owner on that server; if not, it signs out again, so the uploader never sends
-  sessions to some other listener on the port. It records the signed-in server and owner beside
+  then names an owner on that server and the credential is a device token (`kind` `device`,
+  with no scope beyond `sessions:write`, `sessions:read` and `search`); if not, it signs out
+  again, which removes the stored credential, so the uploader never sends sessions to some
+  other listener on the port and the sandbox keeps nothing that can mint tokens or delete
+  sessions. A sign-in to `server` made by hand with anything else (an admin token, say) is
+  signed out the same way. It records the signed-in server and owner beside
   the capture state, and sends what an earlier run left queued. It runs in the background, so
   an unreachable server never holds up the agent: each attempt is bounded by `timeout` (GNU
   coreutils, verified present in both stock `docker.io/sbx/claude` and `docker.io/sbx/codex`
   images; if `timeout` is absent on another base image, `seshi-sandbox` logs that once and
   still enforces the ~15-minute wall-clock deadline between tries), logging the first and last
   failure while sessions wait in the queue. If the server refuses the credential, it stops at
-  once and says why: over `http://` on `sbx` 0.55 and later that is the placeholder, and the
-  message says how to sign in inside the sandbox. `sbx exec <name> -- seshi-sandbox start
+  once and says why: over `http://` on `sbx` 0.55 and later the token in `SESHI_TOKEN` is the
+  proxy's placeholder, and the message says how to sign in inside the sandbox. `sbx exec <name> -- seshi-sandbox start
   --server=<url>` tries again by hand.
 - **When you sign in by hand**, `seshi-sandbox login --server=<url>` reads a device token on
   stdin, signs in once with the same checks, and sends what is queued. It exits non-zero if
-  the sign-in fails.
+  the sign-in fails; a token the server refuses is one it does not know, or one that has
+  expired or been revoked, and the message says how to make a new one.
 - **On demand**, `seshi-sandbox status` checks `seshi capture status --json` for each detected
   agent's hooks and for capture being on (not turned off with `seshi capture off`, and not
-  paused), and runs `seshi whoami`. It exits 0 only when all detected agents have hooks
-  installed, capture is on, and sign-in succeeds.
+  paused), and makes the same sign-in check as `start`: `seshi whoami` must name an owner, and
+  the credential must be a device token. It exits 0 only when all detected agents have hooks
+  installed, capture is on, and that check passes; it changes nothing, so a credential it
+  refuses stays until you sign out (or the next boot signs it out).
 - **Before the sandbox is removed**, `seshi-sandbox flush` verifies that the current user owns
   the capture state and that the signed-in `seshi whoami` profile (server URL and owner) matches
   it, warns if hooks are missing, runs `seshi upload --since 30d --json` (failing on a non-zero
@@ -239,6 +246,9 @@ localhost:7200`. `sbx policy log` shows what a sandbox reached and what was refu
 
 The kit supports **device tokens only**, either signed in inside the sandbox (`seshi-sandbox
 login`) or kept on the host as the `sbx` credential `seshi` (HTTPS servers, [above](#keeping-the-token-on-the-host)).
+`login` and `start` check what the server says the credential is (`GET /v1/me`, through
+`seshi whoami`) and sign out of anything else, an admin or static token included; `status`
+fails on one.
 
 | Credential | What someone in control of the sandbox can do while the sandbox runs |
 | --- | --- |
@@ -358,7 +368,9 @@ OCI layout and checks every platform manifest's descriptor annotation against
 Docker's agent kits write and the shared skills folders mounted read-only. Then it runs both hooks
 against the server kit, checks `seshi-sandbox status` (including with capture off or paused),
 signs in both ways (`start` with `SESHI_TOKEN`, and `login` with a token on stdin, which a boot
-then keeps), refuses a listener that is not a seshi server, plants a fake GitHub token in a
+then keeps), refuses a listener that is not a seshi server (in `status` too, after a sign-in
+by hand), signs out of and removes an admin token however it was signed in, explains a refusal
+by where the token came from, plants a fake GitHub token in a
 Claude Code session, and checks that the session arrives with the token already redacted in
 the sandbox. It also checks that `flush` refuses root and mismatched same-uid profiles, fails on
 held (`too small yet`) sessions, fails while the server is stopped, fails on permanently refused
