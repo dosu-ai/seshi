@@ -1,3 +1,10 @@
+## [0.34.1](https://github.com/dosu-ai/seshi/compare/v0.34.0...v0.34.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **capture:** keep install and uninstall going when an agent's skills folder is read-only ([#59](https://github.com/dosu-ai/seshi/issues/59)) ([86ec867](https://github.com/dosu-ai/seshi/commit/86ec867198cdf1a8fa73c597d26bc3c69fa1d226))
+
 # [0.34.0](https://github.com/dosu-ai/seshi/compare/v0.33.0...v0.34.0) (2026-11-30)
 
 
