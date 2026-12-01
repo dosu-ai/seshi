@@ -640,6 +640,7 @@ export class SearchService {
       query: checked.q,
       total: found.total,
       ...(found.capped ? { capped: true as const } : {}),
+      ...(found.partial ? { partial: true as const } : {}),
       results: verified.map(resultOf),
       ...(next < found.total && next <= MAX_OFFSET ? { cursor: String(next) } : {}),
       index: {

@@ -66,7 +66,7 @@ export const lanceSection = z
     read_consistency: duration()
       .prefault("5s")
       .describe(
-        "How soon an API instance sees what the worker committed. 0 checks the bucket on every read.",
+        "How long an API instance keeps the table version it last read before it looks for a newer one. 0 checks the bucket on every read. It sets how often an instance refreshes, not how soon a session is found.",
       ),
     optimize: duration()
       .refine((ms) => ms > 0, "must be above 0")
@@ -86,7 +86,14 @@ export const lanceSection = z
       .min(1)
       .default(10_000)
       .describe(
-        "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. It removes no old versions and does not move the next optimize.",
+        "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks at the end of a pass and after each page that more of the pass follows. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. It removes no old versions and does not move the next optimize.",
+      ),
+    scan_rows: z
+      .int()
+      .min(0)
+      .default(20_000)
+      .describe(
+        "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Past it the search reads the full-text index alone, so it stays fast during a large upload, finds the newest sessions once the worker has indexed them, and says partial: true meanwhile. 0 never scans by the count. Keep it above optimize_rows: below it, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, until the hourly optimize. Every page is decided alone, so a cursor can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says.",
       ),
     scrub: duration()
       .refine((ms) => ms > 0, "must be above 0")
@@ -295,7 +302,9 @@ export const searchSection = z
     interval: duration()
       .refine((ms) => ms > 0, "must be above 0")
       .prefault("15s")
-      .describe("How long the indexer waits after catching up before it reads the feed again."),
+      .describe(
+        "How long the indexer waits after catching up before it reads the feed again. It schedules the indexer and promises no time to search.",
+      ),
     ready_wait: duration({ max: MAX_READY_WAIT_MS })
       .prefault("30s")
       .describe(

@@ -287,9 +287,9 @@ describe("seshi mcp's tools", () => {
     });
     expect(textOf(result).split("\n")).toEqual([
       "now 2026-11-25T12:00:00Z · as alice (member: own + org) · window 2026-11-18T12:00:00Z → now · index updated 40 s ago",
+      "1 session match",
       `alice/${A} · claude-code/s1 · github.com/acme/app@main · 2026-11-25T09:00:00Z → 10:02:41Z · claude-opus-5-5 · team=core · score 4.2 · 2 matches`,
       "  #213 tool_result Bash: FAIL src/lance.test.ts > scrub",
-      "1 session match",
     ]);
     expect(calls.search[0]).toEqual({
       q: "scrub",
@@ -363,6 +363,62 @@ describe("seshi mcp's tools", () => {
     expect(await as({ owner: "carol" }, "serverless")).toContain(
       "as carol (this machine's bucket key: own + org)",
     );
+  });
+
+  it("search: says the total, the cursor and partial before the results, so a cut answer keeps them", async () => {
+    // The largest search a client can ask for: 20 results with 5 matches each, long labels
+    // and excerpts. Its text is longer than a result may be, and is cut at its end.
+    const matches = Array.from({ length: 5 }, (_, seq) => ({
+      content_hash: "c".repeat(64),
+      event_index: seq,
+      seq,
+      role: "user" as const,
+      snippet: `search term ${"contextword ".repeat(22)}`,
+      highlights: [[0, 6]] as [number, number][],
+    }));
+    const labels = Object.fromEntries(["tag1", "tag2", "tag3"].map((k) => [k, "x".repeat(512)]));
+    const results = Array.from({ length: 20 }, (_, i) => ({
+      ...(RESULTS.results[0] as SearchResults["results"][number]),
+      archive_id: String(i).padStart(64, "0"),
+      session_id: `s${i}`,
+      hits: 5,
+      matches,
+      labels,
+    }));
+    const { backend } = fake({
+      search: async () => ({
+        ...RESULTS,
+        total: 140,
+        cursor: "20",
+        partial: true,
+        results,
+      }),
+    });
+    const out = textOf(
+      await tools(backend).call("search", { query: "search term", limit: 20, matches: 5 }),
+    );
+    expect(out.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
+    const lines = out.split("\n");
+    expect(lines.at(-1)).toMatch(/^… cut at 30,000 characters/);
+    // Some results are cut, and the line that says how to read on is not.
+    expect(lines.filter((l) => l.includes(" · claude-code/s")).length).toBeLessThan(20);
+    expect(lines[1]).toBe(
+      "140 sessions match · more after cursor 20 · partial: sessions uploaded in the last minutes may be missing",
+    );
+
+    // A cursor past the last match has no results, and the total is still every page's.
+    const empty = fake({ search: async () => ({ ...RESULTS, total: 3, results: [] }) });
+    expect(
+      textOf(await tools(empty.backend).call("search", { query: "x", cursor: "20" }))
+        .split("\n")
+        .slice(1),
+    ).toEqual(["3 sessions match", "no sessions on this page"]);
+    const none = fake({ search: async () => ({ ...RESULTS, total: 0, results: [] }) });
+    expect(
+      textOf(await tools(none.backend).call("search", { query: "x" }))
+        .split("\n")
+        .slice(1),
+    ).toEqual(["0 sessions match"]);
   });
 
   it("stops a result at 30,000 characters on a line boundary, saying so", () => {

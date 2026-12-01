@@ -53,6 +53,7 @@ import {
 import {
   compileMatch,
   filterSql,
+  ftsColumns,
   likeLiteral,
   matchesTree,
   needsCheck,
@@ -134,6 +135,19 @@ describe("the LanceDB query compiler", () => {
     expect(needsCheck(tree("the -dep*"))).toBe(true);
     expect(needsCheck(tree("the -dep"))).toBe(false);
     expect(() => compileMatch(tree("d*"))).toThrow(SearchQueryError);
+  });
+
+  it("names the full-text indexes a query reads, and no other", () => {
+    const columns = (q: string) => ftsColumns(compileMatch(tree(q)));
+    expect(columns("common")).toEqual(["text"]);
+    expect(columns('common "a phrase" OR other')).toEqual(["text"]);
+    // A prefix alone finds its candidates in `text_prefix`, and reads nothing of `text`.
+    expect(columns("com*")).toEqual(["text_prefix"]);
+    expect(columns("com* OR unrel*")).toEqual(["text_prefix"]);
+    // A negated prefix is left to the check, so it reads no index.
+    expect(columns("common -unrel*")).toEqual(["text"]);
+    expect(columns("common com*")).toEqual(["text", "text_prefix"]);
+    expect(columns('"a phra"*')).toEqual(["text", "text_prefix"]);
   });
 
   it("checks a record against the whole tree, word by word after folding", () => {
@@ -1121,6 +1135,597 @@ describe("LanceIndex", () => {
     );
   });
 
+  /** A worker that has caught up and compacted, holding one session, with its upkeep logs. */
+  async function caughtUp(options: Partial<LanceIndexOptions> = {}) {
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const index = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+      ...options,
+    });
+    await commit(index, [replace(1, ["seed common"])]);
+    await pass(index);
+    await index.maintain(new AbortController().signal);
+    logs.info.length = 0;
+    return { index, logs, gen: await index.generation() };
+  }
+
+  /** Makes every `optimize()` of a table take `ms` on the worker's clock, or fail after it
+   * with `fail`'s next error. */
+  async function slowOptimize(gen: string, ms: number, fail: Error[] = []) {
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: unknown,
+      options,
+    ) {
+      clock += ms;
+      const error = fail.shift();
+      if (error) throw error;
+      return original.call(this, options);
+    });
+    return () => {
+      spy.mockRestore();
+      events.close();
+      db.close();
+    };
+  }
+
+  it("compacts within a page of optimizeRows, without waiting for the pass to end", async () => {
+    const signal = new AbortController().signal;
+    const { index, logs, gen } = await caughtUp({ optimizeRows: 5 });
+    // Pages of three rows, each followed by afterCommit() as the indexer calls it. A pass on a
+    // busy feed is ten pages. Checked only at its end, all thirty rows would be unindexed.
+    const unindexed: (number | undefined)[] = [];
+    for (let n = 2; n <= 11; n++) {
+      await commit(index, [replace(n, ["one", "two", "three"])]);
+      await index.afterCommit?.(signal);
+      unindexed.push(await unindexedEvents(gen));
+    }
+    expect(unindexed).toEqual([3, 0, 3, 0, 3, 0, 3, 0, 3, 0]);
+    expect(logs.info).toHaveLength(5);
+    for (const line of logs.info) {
+      expect(line).toMatch(/trigger=rows scope=events versions_advanced=\d+ unindexed_rows=6 /);
+    }
+    expect(logs.warn).toEqual([]);
+    // A generation still being built is left to commit()'s own count, and a reader does nothing.
+    const reader = await open({ readOnly: true });
+    await expect(reader.afterCommit?.(signal)).resolves.toBeUndefined();
+  });
+
+  it("compacts between pages only after three times as long as its last compaction took, and at a pass's end without waiting", async () => {
+    const signal = new AbortController().signal;
+    const { index, logs, gen } = await caughtUp({ optimizeRows: 2 });
+    const restore = await slowOptimize(gen, 10_000);
+    try {
+      await commit(index, [replace(2, ["one", "two"])]);
+      await index.afterCommit?.(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      expect(logs.info).toHaveLength(1);
+
+      // The next pages are due by their rows at once, and wait 30 s. A pass still reading its
+      // feed indexes meanwhile.
+      await commit(index, [replace(3, ["three", "four"])]);
+      await index.afterCommit?.(signal);
+      clock += 29_999;
+      await commit(index, [replace(4, ["five", "six"])]);
+      await index.afterCommit?.(signal);
+      expect(await unindexedEvents(gen)).toBe(4);
+      expect(logs.info).toHaveLength(1);
+      clock += 1;
+      await index.afterCommit?.(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      expect(logs.info).toHaveLength(2);
+      expect(logs.info[1]).toMatch(
+        /trigger=rows scope=events versions_advanced=\d+ unindexed_rows=4 /,
+      );
+
+      // A pass that ends, or stops at its budget, compacts what is due as it always has.
+      await commit(index, [replace(5, ["seven", "eight"])]);
+      await index.afterCommit?.(signal);
+      expect(await unindexedEvents(gen)).toBe(2);
+      await index.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      await commit(index, [replace(6, ["nine", "ten"])]);
+      await index.afterCommit?.(signal);
+      expect(await unindexedEvents(gen)).toBe(2);
+      await index.compact?.(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      expect(logs.info).toHaveLength(4);
+      expect(logs.warn).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("logs a compaction that fails between pages without failing the pass, and leaves it to the pass's upkeep", async () => {
+    const signal = new AbortController().signal;
+    const { index, logs, gen } = await caughtUp({ optimizeRows: 2 });
+    const restore = await slowOptimize(gen, 5_000, [new Error("bucket unreachable")]);
+    try {
+      await commit(index, [replace(2, ["one", "two"])]);
+      await expect(index.afterCommit?.(signal)).resolves.toBeUndefined();
+      expect(logs.error).toHaveLength(1);
+      expect(logs.error[0]).toContain("search.lance compact failed");
+      expect(logs.warn).toEqual([
+        `search.lance compact deferred generation=${gen} error=bucket unreachable`,
+      ]);
+      expect(await unindexedEvents(gen)).toBe(2);
+      expect(await names(index, "two")).toEqual(["s2"]);
+
+      // It took 5 s to fail, so the next try between pages waits 15 s.
+      await commit(index, [replace(3, ["three"])]);
+      clock += 14_999;
+      await index.afterCommit?.(signal);
+      expect(await unindexedEvents(gen)).toBe(3);
+      expect(logs.error).toHaveLength(1);
+      // The pass's own upkeep does not wait, and would throw what it could not do.
+      await index.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      expect(logs.error).toHaveLength(1);
+      expect(logs.warn).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("scans up to scanRows unindexed rows in a search, and reads the index alone past that", async () => {
+    const signal = new AbortController().signal;
+    const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
+    const said: string[] = [];
+    const reader = await open({
+      readOnly: true,
+      scanRows: 3,
+      log: { info: (l) => said.push(l), warn: () => {}, error: () => {} },
+    });
+    const found = async (from: IndexStore, q: string, extra: Partial<BackendQuery> = {}) =>
+      (await names(from, q, extra)).sort();
+
+    // Two rows committed and not indexed yet: a search scans them, and finds the session.
+    await commit(index, [replace(2, ["fresh common", "more"])]);
+    expect(await found(reader, "common")).toEqual(["s1", "s2"]);
+    expect(said).toEqual([]);
+
+    // Five rows is past scanRows, so the search answers from the index, without the two
+    // sessions committed since the worker last compacted.
+    await commit(index, [replace(3, ["newest common", "and", "more"])]);
+    expect(await found(reader, "common")).toEqual(["s1"]);
+    expect(await found(reader, "newest")).toEqual([]);
+    expect(await found(reader, "common", { sort: "recent" })).toEqual(["s1"]);
+    expect(said).toEqual([
+      `search.lance scan skipped generation=${gen} unindexed_rows=5 scan_rows=3`,
+    ]);
+    // It says so at most once a minute.
+    clock += 60_000;
+    await found(reader, "common");
+    expect(said).toHaveLength(2);
+    // An index opened with more scanRows (20,000 by default) still scans them.
+    expect(await found(index, "common")).toEqual(["s1", "s2", "s3"]);
+
+    // A session removed since leaves the results at its commit, read from the index or not.
+    await commit(index, [], [{ archive: H(1), read_at: 2, scrub: false }]);
+    const gone = await reader.query({
+      match: tree("common"),
+      viewer: LOCAL_VIEWER,
+      sort: "relevance",
+      limit: 20,
+      offset: 0,
+      matches: 1,
+    });
+    expect(gone).toEqual({ total: 0, hits: [], partial: true });
+
+    // Once the worker has compacted, the search finds the sessions it left out.
+    clock += 60 * 60_000;
+    await index.maintain(signal);
+    expect(await found(reader, "common")).toEqual(["s2", "s3"]);
+
+    // With scanRows 0 a search never scans, and finds a session only once it is indexed.
+    const never = await open({ readOnly: true, scanRows: 0 });
+    await commit(index, [replace(4, ["late common"])]);
+    expect(await found(never, "common")).toEqual(["s2", "s3"]);
+    expect(await found(reader, "common")).toEqual(["s2", "s3", "s4"]);
+  });
+
+  /** Runs `hook` in place of every `indexStats()` of a table, with the real read to call. */
+  async function statsHook(
+    gen: string,
+    hook: (name: string, read: () => Promise<unknown>) => Promise<unknown>,
+  ) {
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.indexStats;
+    const spy = vi.spyOn(proto, "indexStats").mockImplementation(function (
+      this: unknown,
+      name: unknown,
+    ) {
+      return hook(String(name), () => original.call(this, name));
+    });
+    events.close();
+    db.close();
+    return () => spy.mockRestore();
+  }
+
+  /** Commits `updates` as `owner`'s page. */
+  async function commitAs(index: IndexStore, owner: string, updates: SessionUpdate[]) {
+    return index.commit({
+      generation: await index.generation(),
+      owner,
+      updates,
+      removals: [],
+      feed: [],
+      seen: [],
+      cursor: undefined,
+      forgetBefore: 0,
+    });
+  }
+
+  const sorted = async (from: IndexStore, q: string, extra: Partial<BackendQuery> = {}) =>
+    (await names(from, q, extra)).sort();
+
+  it("says an answer read from the index alone is partial, and one that scanned is not", async () => {
+    const { index } = await caughtUp({ optimizeRows: 1_000 });
+    const reader = await open({ readOnly: true, scanRows: 1 });
+    const answer = (from: IndexStore) =>
+      from.query({
+        match: tree("common"),
+        viewer: LOCAL_VIEWER,
+        sort: "recent",
+        limit: 20,
+        offset: 0,
+        matches: 0,
+      });
+    await commit(index, [replace(2, ["common fresh"])]);
+    // One unindexed row is scanned: the answer is whole.
+    expect(await answer(reader)).toMatchObject({ total: 2 });
+    expect((await answer(reader)).partial).toBeUndefined();
+    // A session with no match in it takes the count past scanRows, and the same search now
+    // leaves s2 out. It says so, since nothing else tells the two answers apart.
+    await commit(index, [replace(3, ["unrelated"])]);
+    expect(await answer(reader)).toMatchObject({ total: 1, partial: true });
+    expect((await answer(index)).partial).toBeUndefined();
+    // With scanRows 0 an answer is partial only when rows were left out.
+    const never = await open({ readOnly: true, scanRows: 0 });
+    expect(await answer(never)).toMatchObject({ total: 1, partial: true });
+    clock += 60 * 60_000;
+    await index.maintain(new AbortController().signal);
+    expect(await answer(never)).toMatchObject({ total: 2 });
+    expect((await answer(never)).partial).toBeUndefined();
+  });
+
+  it("decides every page alone, whatever its offset, and says partial for that page", async () => {
+    const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
+    const said: string[] = [];
+    const reader = await open({
+      readOnly: true,
+      scanRows: 1,
+      log: { info: (l) => said.push(l), warn: () => {}, error: () => {} },
+    });
+    /** The page at `offset` of the matches, newest first, one session to a page. */
+    const page = async (offset: number) => {
+      const found = await reader.query({
+        match: tree("common"),
+        viewer: LOCAL_VIEWER,
+        sort: "recent",
+        limit: 1,
+        offset,
+        matches: 0,
+      });
+      return {
+        ids: found.hits.map((h) => h.session.session_id),
+        total: found.total,
+        partial: found.partial,
+      };
+    };
+    // One unindexed row: every page scans it, and none is partial.
+    await commit(index, [replace(2, ["common fresh"], { updated_at: "2026-11-14T10:00:00.000Z" })]);
+    expect(await page(0)).toEqual({ ids: ["s2"], total: 2 });
+    expect(await page(1)).toEqual({ ids: ["s1"], total: 2 });
+    expect(said).toEqual([]);
+
+    // Two rows are past scanRows. A later page reads the index alone as a first page does: an
+    // offset asks for no scan. Each says partial for itself, and the offset now counts into
+    // the sessions the index alone holds, where s1 is first.
+    await commit(index, [replace(3, ["unrelated"])]);
+    expect(await page(0)).toEqual({ ids: ["s1"], total: 1, partial: true });
+    expect(await page(1)).toEqual({ ids: [], total: 1, partial: true });
+    expect(said).toEqual([
+      `search.lance scan skipped generation=${gen} unindexed_rows=2 scan_rows=1`,
+    ]);
+
+    // Once every row is indexed, the same offsets are pages of the whole answer again.
+    clock += 60 * 60_000;
+    await index.maintain(new AbortController().signal);
+    expect(await page(0)).toEqual({ ids: ["s2"], total: 2 });
+    expect(await page(1)).toEqual({ ids: ["s1"], total: 2 });
+  });
+
+  it("scans for a later page too while a scalar index is behind, so it hides no indexed session", async () => {
+    // A first build: the scalar indexes hold the rows up to its last optimize, and the
+    // full-text index holds every row.
+    const worker = await open({ buildOptimizeRows: 3, optimizeRows: 1_000 });
+    const gen = await worker.generation();
+    await commitAs(worker, "alice", [
+      replace(1, ["common first"], { updated_at: "2026-11-14T10:00:00.000Z" }),
+      replace(9, ["seed unrelated"]),
+    ]);
+    await commitAs(worker, "bob", [replace(2, ["common from the last page"], { owner: "bob" })]);
+    await pass(worker);
+    const warned: string[] = [];
+    // scanRows 0 reads the index alone whenever the counts allow it.
+    const reader = await open({
+      readOnly: true,
+      scanRows: 0,
+      log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
+    });
+    const alice = { ...LOCAL_VIEWER, everything: false, own: ["alice"] };
+    const page = async (offset: number) => {
+      const found = await reader.query({
+        match: tree("common"),
+        viewer: alice,
+        sort: "recent",
+        limit: 1,
+        offset,
+        matches: 0,
+      });
+      return {
+        ids: found.hits.map((h) => h.session.session_id),
+        total: found.total,
+        partial: found.partial,
+      };
+    };
+    // s2 is in the full-text index and outside `owner_idx` and `visibility_idx`, which alice's
+    // filter reads. Read from the index alone, the second page would be empty.
+    expect(await page(0)).toEqual({ ids: ["s1"], total: 2 });
+    expect(await page(1)).toEqual({ ids: ["s2"], total: 2 });
+    expect(warned).toEqual([
+      `search.lance scan kept generation=${gen} reason=index_behind unindexed_rows=0 scan_rows=0`,
+    ]);
+  });
+
+  it("scans, whatever scanRows says, while a scalar index is behind the full-text index", async () => {
+    const signal = new AbortController().signal;
+    // A first build: its scalar indexes hold the rows up to the build's last optimize, and the
+    // full-text index, built when it catches up, holds every row.
+    const worker = await open({ buildOptimizeRows: 3, optimizeRows: 1_000 });
+    const gen = await worker.generation();
+    await commitAs(worker, "alice", [replace(1, ["common first"]), replace(9, ["seed unrelated"])]);
+    await commitAs(worker, "bob", [replace(2, ["common from the last page"], { owner: "bob" })]);
+    await pass(worker);
+    const second = await open();
+    const tail = (n: number) => [
+      replace(n, ["common tail"], { owner: "bob" }),
+      replace(n + 1, ["unrelated"], { owner: "bob" }),
+    ];
+    await commitAs(second, "bob", tail(3));
+    const warned: string[] = [];
+    const reader = await open({
+      readOnly: true,
+      scanRows: 1,
+      log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
+    });
+    // Alice may read her own sessions and the org's. fastSearch() would skip the fragment of
+    // s2, which is public and in the full-text index, because `visibility_idx` and `owner_idx`
+    // do not hold it yet.
+    const alice = { ...LOCAL_VIEWER, everything: false, own: ["alice"] };
+    expect(await sorted(reader, "common", { viewer: alice })).toEqual(["s1", "s2", "s3"]);
+    expect(await sorted(reader, "com*", { viewer: alice })).toEqual(["s1", "s2", "s3"]);
+    expect(warned).toEqual([
+      `search.lance scan kept generation=${gen} reason=index_behind unindexed_rows=2 scan_rows=1`,
+    ]);
+    const never = await open({ readOnly: true, scanRows: 0 });
+    expect(await sorted(never, "common", { viewer: alice })).toEqual(["s1", "s2", "s3"]);
+    expect(warned).toHaveLength(1);
+
+    // A search with no filter has nothing for a scalar index to prefilter: it reads the
+    // full-text index alone, finds s2 there, and says it left the tail out.
+    const all = await reader.query({
+      match: tree("common"),
+      viewer: LOCAL_VIEWER,
+      sort: "relevance",
+      limit: 20,
+      offset: 0,
+      matches: 0,
+    });
+    expect(all.hits.map((h) => h.session.session_id).sort()).toEqual(["s1", "s2"]);
+    expect(all.partial).toBe(true);
+    expect(warned).toHaveLength(1);
+    // By `recent` it filters by `session_updated` at its cap, so it scans as a filter does.
+    expect(await sorted(reader, "common", { sort: "recent" })).toEqual(["s1", "s2", "s3"]);
+
+    // The pass's upkeep brings every index to the same rows. Past scanRows again, the search
+    // reads the index alone, and still finds s2.
+    await worker.maintain(signal);
+    await commitAs(second, "bob", tail(5));
+    expect(await sorted(reader, "common", { viewer: alice })).toEqual(["s1", "s2", "s3"]);
+    expect(await sorted(reader, "com*", { viewer: alice })).toEqual(["s1", "s2", "s3"]);
+    expect(await sorted(never, "common", { viewer: alice })).toEqual(["s1", "s2", "s3"]);
+    expect(warned).toHaveLength(1);
+  });
+
+  it("scans when the count of unindexed rows cannot be read, and says so once a minute", async () => {
+    const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
+    await commit(index, [replace(2, ["fresh common", "more"])]);
+    const warned: string[] = [];
+    const reader = await open({
+      readOnly: true,
+      scanRows: 1,
+      log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
+    });
+    let failing = true;
+    const restore = await statsHook(gen, async (name, read) => {
+      if (failing && name === "text_idx") throw new Error("bucket unreachable");
+      return read();
+    });
+    try {
+      // The read of the count fails, the search does not: it scans the two rows.
+      expect(await sorted(reader, "common")).toEqual(["s1", "s2"]);
+      expect(await sorted(reader, "common")).toEqual(["s1", "s2"]);
+      expect(warned).toEqual([
+        `search.lance scan stats_failed generation=${gen} error=bucket unreachable`,
+      ]);
+      clock += 60_000;
+      expect(await sorted(reader, "common")).toEqual(["s1", "s2"]);
+      expect(warned).toHaveLength(2);
+      // A failed read is not kept. The next one counts two rows, past scanRows.
+      failing = false;
+      expect(await sorted(reader, "common")).toEqual(["s1"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("reads the count and runs the query on one version of events", async () => {
+    const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
+    const never = await open({ readOnly: true, scanRows: 0 });
+    const scanning = await open({ readOnly: true });
+    let next = 2;
+    // The worker commits a session between each search's count and its query.
+    const restore = await statsHook(gen, async (name, read) => {
+      const stats = await read();
+      if (name === "text_idx") await commit(index, [replace(next++, ["common raced"])]);
+      return stats;
+    });
+    try {
+      // scanRows 0 never scans: s2 is committed under the search, and not in its answer.
+      expect(await sorted(never, "common")).toEqual(["s1"]);
+      // A search that scans reads the version it counted, which holds s2 and not s3.
+      expect(await sorted(scanning, "common")).toEqual(["s1", "s2"]);
+      expect(await sorted(scanning, "common", { sort: "recent" })).toEqual(["s1", "s2", "s3"]);
+    } finally {
+      restore();
+    }
+    expect(await sorted(scanning, "common")).toEqual(["s1", "s2", "s3", "s4"]);
+    expect(await sorted(never, "common")).toEqual(["s1"]);
+  });
+
+  it("runs only the rows trigger between pages, and leaves the hour and the commits to the pass's upkeep", async () => {
+    const signal = new AbortController().signal;
+    const { index, logs, gen } = await caughtUp({ optimizeRows: 2, optimizeCommits: 1 });
+    const spy = await optimizes(gen);
+    const root = await connect(uri);
+    const optimizedAt = async () => {
+      const meta = await root.openTable("meta");
+      try {
+        const rows = await meta.query().where(`key = '${gen}.optimized_at'`).toArray();
+        return rows[0]?.value as string | undefined;
+      } finally {
+        meta.close();
+      }
+    };
+    try {
+      const before = await optimizedAt();
+      // The hourly compaction and the one by optimizeCommits are both due, with two rows.
+      clock += 60 * 60_000;
+      await commit(index, [replace(2, ["one", "two"])]);
+      await index.afterCommit?.(signal);
+      expect(logs.info).toHaveLength(1);
+      expect(logs.info[0]).toMatch(
+        /trigger=rows scope=events versions_advanced=\d+ unindexed_rows=2 /,
+      );
+      expect(spy.all()).toEqual(["events"]);
+      expect(await optimizedAt()).toBe(before);
+      // The pass's own upkeep then runs the hourly one, and optimizes `meta`.
+      await index.maintain(signal);
+      expect(logs.info).toHaveLength(3);
+      expect(logs.info[1]).toMatch(/trigger=time scope=all /);
+      expect(logs.info[2]).toMatch(/^search\.lance compact table=meta /);
+      expect(await optimizedAt()).not.toBe(before);
+      expect(logs.warn).toEqual([]);
+    } finally {
+      spy.restore();
+      root.close();
+    }
+  });
+
+  it("starts no compaction between pages once the pass is told to stop", async () => {
+    const { index, logs, gen } = await caughtUp({ optimizeRows: 2 });
+    const spy = await optimizes(gen);
+    try {
+      await commit(index, [replace(2, ["one", "two"])]);
+      const stopped = new AbortController();
+      stopped.abort();
+      await index.afterCommit?.(stopped.signal);
+      expect(spy.all()).toEqual([]);
+      expect(logs.info).toEqual([]);
+      expect(logs.warn).toEqual([]);
+      expect(await unindexedEvents(gen)).toBe(2);
+
+      // Told to stop while it reads the count: it starts none either.
+      const stopping = new AbortController();
+      const restore = await statsHook(gen, async (_name, read) => {
+        stopping.abort();
+        return read();
+      });
+      try {
+        await index.afterCommit?.(stopping.signal);
+      } finally {
+        restore();
+      }
+      expect(spy.all()).toEqual([]);
+      expect(logs.warn).toEqual([]);
+      await index.afterCommit?.(new AbortController().signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("starts no optimize when told to stop while the optimize's own handle reads the index", async () => {
+    const { index, logs, gen } = await caughtUp({ optimizeRows: 3 });
+    const spy = await optimizes(gen);
+    await commit(index, [replace(2, ["one", "two", "three"])]);
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.indexStats;
+    events.close();
+    db.close();
+    const stopping = new AbortController();
+    // The worker counts the unindexed rows on the handle it keeps. `optimize()` opens one of
+    // its own, and reads the version and the index on it before it optimizes: the pass is told
+    // to stop during that read, the last thing before `Table.optimize()`.
+    let counting: unknown;
+    const stats = vi.spyOn(proto, "indexStats").mockImplementation(async function (
+      this: unknown,
+      name: unknown,
+    ) {
+      const read = await original.call(this, name);
+      if (name === "text_idx") {
+        counting ??= this;
+        if (this !== counting) stopping.abort();
+      }
+      return read;
+    });
+    try {
+      try {
+        await index.afterCommit?.(stopping.signal);
+        expect(stopping.signal.aborted).toBe(true);
+      } finally {
+        stats.mockRestore();
+      }
+      // LanceDB cannot cancel an optimize, so none was started.
+      expect(spy.all()).toEqual([]);
+      expect(await unindexedEvents(gen)).toBe(3);
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.warn[0]).toMatch(/trigger=rows scope=events .* aborted=true$/);
+      expect(logs.error).toEqual([]);
+      // The next pass compacts them.
+      await index.afterCommit?.(new AbortController().signal);
+      expect(spy.all()).toEqual(["events"]);
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      spy.restore();
+    }
+  });
+
   it("counts commits against a legacy positional optimized_versions baseline after an upgrade", async () => {
     const signal = new AbortController().signal;
     const index = await open({ optimizeEvery: 60 * 60_000, optimizeCommits: 5 });
@@ -1833,6 +2438,7 @@ describe("LanceIndex", () => {
   async function racedOptimize(
     initial: "once" | "every" | "skip" = "once",
     secondOptions: Partial<LanceIndexOptions> = {},
+    workerOptions: Partial<LanceIndexOptions> = {},
   ) {
     let mode = initial;
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
@@ -1845,6 +2451,7 @@ describe("LanceIndex", () => {
         warn: (l) => logs.warn.push(l),
         error: (l) => logs.error.push(l),
       },
+      ...workerOptions,
     });
     await commit(worker, [replace(1, ["seed"])]);
     await pass(worker);
@@ -2129,6 +2736,446 @@ describe("LanceIndex", () => {
     }
   });
 
+  it("optimizes again within minutes when a raced optimize leaves a replacement outside the index and searches read the index alone", async () => {
+    const signal = new AbortController().signal;
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 2,
+      scanRows: 3,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+    });
+    // One commit, so one fragment: a later optimize has nothing to merge under the race.
+    await commit(worker, [replace(1, ["common original"]), replace(3, ["steady"])]);
+    await pass(worker);
+    await worker.maintain(signal);
+    const gen = await worker.generation();
+    logs.info.length = 0;
+    const second = await open();
+    const reader = await open({ readOnly: true, scanRows: 3 });
+    const scanning = await open({ readOnly: true, scanRows: 100 });
+
+    // While the worker optimizes the page it just committed, a second writer replaces s1, which
+    // is in the index, and commits three more sessions. The optimize ran on the version it
+    // opened: it started with two rows to index and leaves four.
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    let race = true;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      if (this.name === "events" && race) {
+        race = false;
+        await commit(second, [
+          { ...replace(1, ["common replacement"], { traces: [H(500)] }), read_at: 2 },
+          replace(5, ["new"]),
+          replace(6, ["new"]),
+          replace(7, ["new"]),
+        ]);
+      }
+      return original.call(this, options);
+    });
+    try {
+      await commit(worker, [replace(9, ["page"]), replace(10, ["page"])]);
+      await worker.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(4);
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.warn[0]).toContain("compact left_unindexed ");
+      // Four rows is past the reader's scanRows, so its searches read the index alone. The old
+      // text of s1 is gone and the new one is outside the index: s1 cannot be found at all.
+      expect(await names(scanning, "common")).toEqual(["s1"]);
+      expect(await names(reader, "common")).toEqual([]);
+      expect(await names(reader, "original")).toEqual([]);
+
+      // That optimize made no headway, so the next is not for the next pass, as a recheck
+      // would be. It is due a minute later, not at the hourly compaction.
+      const before = logs.info.length;
+      await worker.maintain(signal);
+      clock += 59_999;
+      await worker.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(4);
+      expect(logs.info).toHaveLength(before);
+      clock += 1;
+      await worker.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      expect(logs.info.at(-1)).toMatch(
+        /trigger=rows scope=events versions_advanced=\d+ unindexed_rows=4 /,
+      );
+      expect(await names(reader, "common")).toEqual(["s1"]);
+      expect(logs.error).toEqual([]);
+    } finally {
+      spy.mockRestore();
+      events.close();
+      db.close();
+    }
+  });
+
+  it("retries an optimize that keeps making no headway after a wait that doubles, and once an hour in the end", async () => {
+    const signal = new AbortController().signal;
+    // Two rows stay outside the index whatever the worker does, and a search scans one.
+    const race = await racedOptimize("skip", {}, { scanRows: 1 });
+    try {
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(1);
+      expect(await race.unindexed()).toBe(2);
+      // A pass a minute, for three hours: the minutes at which `events` was optimized again.
+      const at: number[] = [];
+      for (let minute = 1; minute <= 180; minute++) {
+        clock += 60_000;
+        const before = race.optimized();
+        await race.worker.maintain(signal);
+        if (race.optimized() > before) at.push(minute);
+        expect(race.optimized() - before).toBeLessThanOrEqual(1);
+      }
+      // After 1, 2, 4, 8 and 16 minutes. The next would be 32 minutes on, and the hourly
+      // compaction comes first: from then on the two are one compaction an hour.
+      expect(at).toEqual([1, 3, 7, 15, 31, 60, 120, 180]);
+      expect(await race.unindexed()).toBe(2);
+      expect(race.logs.error).toEqual([]);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("retries a minute after an optimize between pages made no headway, not at once at the pass's end", async () => {
+    const signal = new AbortController().signal;
+    // Three rows LanceDB leaves out of `text_idx` on every optimize, and a search scans one.
+    const gen = await indexedWithUnindexed(3);
+    breakTextIndex(gen, "covering");
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 3,
+      scanRows: 1,
+    });
+    const spy = await optimizes(gen);
+    try {
+      // Between two pages the rows are due by their count, and the optimize indexes none.
+      await worker.afterCommit?.(signal);
+      expect(spy.events()).toBe(1);
+      expect(await unindexedEvents(gen)).toBe(3);
+      // The pass's own upkeep follows at once. The same rows are still there by their count,
+      // and it leaves them to the retry: a second optimize here would double the retry's wait.
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(1);
+      clock += 59_999;
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(1);
+      clock += 1;
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(2);
+      // The one after waits two minutes.
+      clock += 119_999;
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(2);
+      clock += 1;
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(3);
+
+      // Rows committed since are another matter: they are due by their count at once.
+      await commit(worker, [replace(9, ["later"])]);
+      await worker.afterCommit?.(signal);
+      expect(spy.events()).toBe(4);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("runs a due retry between pages though scanRows is below optimizeRows and the rows are fewer", async () => {
+    const signal = new AbortController().signal;
+    // Three rows LanceDB leaves out of `text_idx` on every optimize: more than a search scans,
+    // and fewer than start a compaction by their count.
+    const gen = await indexedWithUnindexed(3);
+    breakTextIndex(gen, "covering");
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 10,
+      scanRows: 1,
+    });
+    const spy = await optimizes(gen);
+    try {
+      // The hourly read finds them, and its compaction indexes none.
+      clock += 60 * 60_000;
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(1);
+      expect(await unindexedEvents(gen)).toBe(3);
+      // The retry is due a minute later, and a pass's pages may run it.
+      clock += 59_999;
+      await worker.afterCommit?.(signal);
+      expect(spy.events()).toBe(1);
+      clock += 1;
+      await worker.afterCommit?.(signal);
+      expect(spy.events()).toBe(2);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("keeps a retry's wait when the read after its optimize fails, and still optimizes rows committed since", async () => {
+    const signal = new AbortController().signal;
+    // Three rows LanceDB leaves out of `text_idx` on every optimize, and a search scans one.
+    const gen = await indexedWithUnindexed(3);
+    breakTextIndex(gen, "covering");
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 3,
+      scanRows: 1,
+    });
+    // The read of `text_idx` straight after an optimize of `events` fails while `failing`.
+    let failing = false;
+    let failNext = false;
+    const restore = await statsHook(gen, async (name, read) => {
+      if (name === "text_idx" && failNext) {
+        failNext = false;
+        throw new Error("stats transport failed");
+      }
+      return read();
+    });
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    events.close();
+    db.close();
+    let optimized = 0;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      const done = await original.call(this, options);
+      if (this.name === "events") {
+        optimized++;
+        if (failing) failNext = true;
+      }
+      return done;
+    });
+    try {
+      // Between two pages the rows are due by their count, and the optimize indexes none.
+      await worker.afterCommit?.(signal);
+      expect(optimized).toBe(1);
+      // The retry a minute later runs, and the read after it fails.
+      clock += 60_000;
+      failing = true;
+      await worker.maintain(signal);
+      failing = false;
+      expect(optimized).toBe(2);
+      expect(await unindexedEvents(gen)).toBe(3);
+      // The table has not changed: the recheck that failed read set waits for the next retry,
+      // two minutes on, and does not optimize the same rows on the next pass.
+      await worker.maintain(signal);
+      await worker.afterCommit?.(signal);
+      expect(optimized).toBe(2);
+      clock += 119_999;
+      await worker.maintain(signal);
+      expect(optimized).toBe(2);
+      clock += 1;
+      await worker.maintain(signal);
+      expect(optimized).toBe(3);
+
+      // Rows committed since are due by their count at once.
+      await commit(worker, [replace(9, ["later"])]);
+      await worker.afterCommit?.(signal);
+      expect(optimized).toBe(4);
+    } finally {
+      spy.mockRestore();
+      restore();
+    }
+  });
+
+  it("leaves rows a search still scans to the hourly compaction when an optimize makes no headway", async () => {
+    const signal = new AbortController().signal;
+    // The same two rows, and a search scans up to two: nothing waits on the index.
+    const race = await racedOptimize("skip", {}, { scanRows: 2 });
+    try {
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(1);
+      for (let minute = 1; minute < 60; minute++) {
+        clock += 60_000;
+        await race.worker.maintain(signal);
+      }
+      expect(race.optimized()).toBe(1);
+      clock += 60_000;
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(2);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("scans a table whose full-text index LanceDB no longer lists up to scanRows, and is unavailable past that", async () => {
+    // Three rows, and a full-text index of a format this LanceDB does not support.
+    const gen = await indexedWithUnindexed(2);
+    breakTextIndex(gen, "unsupported");
+    const few = await open({ readOnly: true, scanRows: 3 });
+    expect(await sorted(few, "row")).toEqual(["s2", "s3"]);
+    // A later page is decided the same way.
+    expect(await names(few, "row", { offset: 1, limit: 1 })).toHaveLength(1);
+    const warned: string[] = [];
+    const many = await open({
+      readOnly: true,
+      scanRows: 2,
+      log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
+    });
+    await expect(names(many, "row")).rejects.toThrow(
+      /has no full-text index this seshi can read, and 3 records are more than a search scans \(search\.lance\.scan_rows = 2\)/,
+    );
+    await expect(names(many, "row")).rejects.toBeInstanceOf(IndexUnavailable);
+    expect(warned).toEqual([
+      `search.lance scan index_unavailable generation=${gen} rows=3 scan_rows=2`,
+    ]);
+    await expect(names(many, "row", { offset: 1 })).rejects.toBeInstanceOf(IndexUnavailable);
+    // scanRows 0 never scans, so it has nothing to answer from.
+    const never = await open({ readOnly: true, scanRows: 0 });
+    await expect(names(never, "row")).rejects.toBeInstanceOf(IndexUnavailable);
+  });
+
+  it("is unavailable for a missing full-text index though another index's count cannot be read", async () => {
+    const first = await open();
+    await commit(first, [
+      replace(1, ["zebra one"]),
+      replace(2, ["common two"]),
+      replace(3, ["common three"]),
+    ]);
+    await pass(first);
+    await first.maintain(new AbortController().signal);
+    const gen = await first.generation();
+    for (const index of opened.splice(0)) await index.close();
+    // `common OR zeb*` reads both full-text indexes. LanceDB no longer lists `text_idx`, and
+    // the read of `text_prefix_idx`'s count fails.
+    breakTextIndex(gen, "unsupported", "text_idx");
+    const q = "common OR zeb*";
+    const warned: string[] = [];
+    const log = { info: () => {}, warn: (l: string) => warned.push(l), error: () => {} };
+    const many = await open({ readOnly: true, scanRows: 1, log });
+    const few = await open({ readOnly: true, scanRows: 3 });
+    const restore = await statsHook(gen, async (name, read) => {
+      if (name === "text_prefix_idx") throw new Error("stats transport failed");
+      return read();
+    });
+    try {
+      // The failed count must not hide the missing index. Read from the index alone, this
+      // search would answer with no session and no error. Three records are more than it
+      // scans, so it says the index cannot be read, on every page.
+      await expect(names(many, q)).rejects.toThrow(
+        /has no full-text index this seshi can read, and 3 records are more than a search scans/,
+      );
+      await expect(names(many, q, { offset: 1 })).rejects.toBeInstanceOf(IndexUnavailable);
+      expect(warned).toEqual([
+        `search.lance scan index_unavailable generation=${gen} rows=3 scan_rows=1`,
+      ]);
+      // A table of up to scanRows records is scanned, and every match is found.
+      expect(await sorted(few, q)).toEqual(["s1", "s2", "s3"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    { broken: "text_idx", answered: ["com*"], refused: ["common", "common -unrel*", "common co*"] },
+    { broken: "text_prefix_idx", answered: ["common", "common -unrel*"], refused: ["com*"] },
+  ])(
+    "answers a query that does not read $broken while LanceDB cannot read it",
+    async ({ broken, answered, refused }) => {
+      const first = await open();
+      await commit(first, [
+        replace(1, ["common one"]),
+        replace(2, ["common two"]),
+        replace(3, ["common three"]),
+      ]);
+      await pass(first);
+      await first.maintain(new AbortController().signal);
+      const gen = await first.generation();
+      for (const index of opened.splice(0)) await index.close();
+      breakTextIndex(gen, "unsupported", broken);
+      const warned: string[] = [];
+      // Three rows are more than this search scans, so it cannot fall back on scanning them.
+      const reader = await open({
+        readOnly: true,
+        scanRows: 1,
+        log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
+      });
+      // The index each of these reads is whole: the other one changes nothing in their answers.
+      for (const q of answered) expect(await sorted(reader, q)).toEqual(["s1", "s2", "s3"]);
+      expect(warned).toEqual([]);
+      // Only a query that reads the missing index has nothing to answer from.
+      for (const q of refused) {
+        await expect(names(reader, q)).rejects.toBeInstanceOf(IndexUnavailable);
+      }
+      expect(warned).toEqual([
+        `search.lance scan index_unavailable generation=${gen} rows=3 scan_rows=1`,
+      ]);
+    },
+  );
+
+  it("answers a prefix from its own index while the other full-text index is behind", async () => {
+    const signal = new AbortController().signal;
+    // LanceDB skips `text_idx` on every optimize, and keeps `text_prefix_idx` current.
+    const gen = await indexedWithUnindexed(2);
+    breakTextIndex(gen, "covering");
+    const { worker } = await reopened();
+    await worker.compact?.(signal);
+    expect(await unindexedEvents(gen)).toBe(2);
+    const reader = await open({ readOnly: true, scanRows: 1 });
+    const answer = (q: string) =>
+      reader.query({
+        match: tree(q),
+        viewer: LOCAL_VIEWER,
+        sort: "recent",
+        limit: 20,
+        offset: 0,
+        matches: 0,
+      });
+    // `row` reads `text_idx`, two rows behind and past scanRows: partial, without them.
+    expect(await answer("row")).toMatchObject({ total: 0, partial: true });
+    // `ro*` reads `text_prefix_idx` alone, which holds every row: whole.
+    const prefix = await answer("ro*");
+    expect(prefix.hits.map((h) => h.session.session_id).sort()).toEqual(["s2", "s3"]);
+    expect(prefix.partial).toBeUndefined();
+  });
+
+  it("keeps each index's rows nested when LanceDB skips one, so a filtered index-only search hides no indexed session", async () => {
+    const signal = new AbortController().signal;
+    // `tail()` compares how many rows are outside each index, since LanceDB does not say which
+    // fragments an index holds. That is enough only while the indexes are nested, which this
+    // writer's optimizes keep them. Here `text_idx` is skipped and falls behind every other
+    // index, then more rows arrive outside all of them.
+    const gen = await indexedWithUnindexed(2);
+    breakTextIndex(gen, "covering");
+    const { worker } = await reopened();
+    await worker.compact?.(signal);
+    await commit(worker, [replace(4, ["row 4"]), replace(5, ["row 5"])]);
+    expect(await unindexedEvents(gen)).toBe(4);
+    const said: string[] = [];
+    const reader = await open({
+      readOnly: true,
+      scanRows: 1,
+      log: { info: (l) => said.push(l), warn: (l) => said.push(l), error: () => {} },
+    });
+    const own = { ...LOCAL_VIEWER, everything: false, own: ["alice"], ownOnly: true };
+    // Past scanRows with no scalar index behind, so each of these reads the index alone.
+    const indexed = (q: string, viewer: BackendQuery["viewer"]) => sorted(reader, q, { viewer });
+    // Every session is alice's. Her filter reads `owner_idx`, and an index-only search skips
+    // the fragments outside it: it must hide none that the full-text index holds.
+    expect(await indexed("seed", LOCAL_VIEWER)).toEqual(["s1"]);
+    expect(await indexed("seed", own)).toEqual(["s1"]);
+    expect(await indexed("row", own)).toEqual(await indexed("row", LOCAL_VIEWER));
+    expect(await indexed("ro*", LOCAL_VIEWER)).toEqual(["s2", "s3"]);
+    expect(await indexed("ro*", own)).toEqual(["s2", "s3"]);
+    expect(said).toEqual([
+      `search.lance scan skipped generation=${gen} unindexed_rows=4 scan_rows=1`,
+    ]);
+  });
+
   it("stops rechecking once an optimize leaves as many rows as it started with", async () => {
     const signal = new AbortController().signal;
     const race = await racedOptimize("every");
@@ -2290,7 +3337,7 @@ describe("LanceIndex", () => {
    * Lance then leaves it out of `indexStats` and every search. `covering` declares a covering
    * field no index builder writes yet, and Lance then skips it in `optimize()` while it still
    * updates the other indexes and writes a version. No second writer is involved either way. */
-  function breakTextIndex(gen: string, how: "unsupported" | "covering") {
+  function breakTextIndex(gen: string, how: "unsupported" | "covering", name = "text_idx") {
     const varint = (bytes: Buffer, start: number): [number, number] => {
       let value = 0;
       let shift = 0;
@@ -2348,10 +3395,10 @@ describe("LanceIndex", () => {
     const entries = fields(bytes, index + 4, index + 4 + bytes.readUInt32LE(index));
     const text = entries.find((entry) =>
       fields(bytes, entry.start, entry.end).some(
-        (f) => f.tag === 3 && bytes.toString("utf8", f.start, f.end) === "text_idx",
+        (f) => f.tag === 3 && bytes.toString("utf8", f.start, f.end) === name,
       ),
     );
-    if (text === undefined) throw new Error("no text_idx");
+    if (text === undefined) throw new Error(`no ${name}`);
     if (how === "unsupported") {
       const format = fields(bytes, text.start, text.end).find((f) => f.tag === 7);
       if (format === undefined || format.end - format.start !== 1) {
@@ -2413,6 +3460,8 @@ describe("LanceIndex", () => {
     return {
       events: () =>
         spy.mock.contexts.filter((t) => (t as { name?: string }).name === "events").length,
+      /** The name of each table optimized, in order. */
+      all: () => spy.mock.contexts.map((t) => (t as { name?: string }).name),
       restore: () => spy.mockRestore(),
     };
   }
@@ -2913,20 +3962,28 @@ describe("LanceIndex", () => {
     });
 
     /** A service whose index fails once before `crashAt`, in the `nth` commit after `arm()`
-     * (the first by default), reading `pageSize` entries a page and, while it builds, gathering
-     * pages into commits of `batch` records. It counts its commits. */
+     * (the first by default), reading `pageSize` entries a page, up to `budget` a pass, and,
+     * while it builds, gathering pages into commits of `batch` records. It counts its commits,
+     * and notes the order of its commits and its upkeep (`calls`). */
     function service(
       location: string,
       crashAt?: CommitStep,
-      options: { nth?: number; pageSize?: number; batch?: number } = {},
+      options: {
+        nth?: number;
+        pageSize?: number;
+        budget?: number;
+        batch?: number;
+        lance?: Partial<LanceIndexOptions>;
+      } = {},
     ) {
       let armed = false;
       let commit = 0;
-      const counted = { commits: 0, pages: [] as string[] };
+      const counted = { commits: 0, pages: [] as string[], calls: [] as string[] };
       const open = lanceIndex({
         uri: location,
         readConsistency: 0,
         ...(options.batch !== undefined ? { buildBatchRecords: options.batch } : {}),
+        ...options.lance,
         beforeStep: (step) => {
           if (!armed) return;
           if (step === "events") commit++;
@@ -2941,11 +3998,27 @@ describe("LanceIndex", () => {
         deployment: "d",
         settings: { events: EVENTS },
         feed: true,
-        ...(options.pageSize !== undefined ? { indexer: { pageSize: options.pageSize } } : {}),
+        ...(options.pageSize !== undefined
+          ? {
+              indexer: {
+                pageSize: options.pageSize,
+                ...(options.budget !== undefined ? { budget: options.budget } : {}),
+              },
+            }
+          : {}),
         open: async (o) => {
           const index = await open(o);
+          for (const upkeep of ["afterCommit", "maintain", "compact"] as const) {
+            const run = index[upkeep]?.bind(index);
+            if (run === undefined) continue;
+            index[upkeep] = (signal) => {
+              counted.calls.push(upkeep);
+              return run(signal);
+            };
+          }
           const commitPage = index.commit.bind(index);
           index.commit = (page) => {
+            counted.calls.push("commit");
             counted.commits++;
             const ids = page.updates.map((u) => u.session.session_id);
             counted.pages.push(`${page.owner}:${ids.join(",")}${"-".repeat(page.removals.length)}`);
@@ -3108,6 +4181,275 @@ describe("LanceIndex", () => {
       await gathered.s.catchUp();
       expect(gathered.counted.commits - before).toBeGreaterThanOrEqual(2);
       expect((await gathered.s.search(LOCAL_VIEWER, { q: "theta" })).total).toBe(4);
+    });
+
+    it("compacts between the pages of one pass, once optimizeRows rows are unindexed", async () => {
+      const compacted: number[] = [];
+      const note = (l: string) => {
+        const rows = l.match(/trigger=rows .*unindexed_rows=(\d+)/)?.[1];
+        if (rows !== undefined) compacted.push(Number(rows));
+      };
+      const { s, counted } = service(join(dir, "busy"), undefined, {
+        pageSize: 2,
+        lance: {
+          optimizeRows: 4,
+          optimizeCommits: 1_000,
+          optimizeEvery: 60 * 60_000,
+          // A clock that stands still, so no compaction takes long enough to make the next wait.
+          now: () => clock,
+          log: { info: note, warn: note, error: note },
+        },
+      });
+      await writer().ingest({ format: "trajectory", session_id: "first", transcript: log("iota") });
+      await s.catchUp();
+      const perSession = (await s.status()).events;
+      const perPage = 2 * perSession;
+      expect(perPage).toBeLessThan(8);
+      compacted.length = 0;
+      counted.commits = 0;
+
+      // Ten sessions, two to a page, read in one pass. That is far below its budget of 5,000
+      // entries, and under optimizeCommits. The pass used to end with every one of their rows
+      // unindexed. Now none waits more than a page past optimizeRows.
+      for (let i = 0; i < 10; i++) {
+        await writer().ingest({
+          format: "trajectory",
+          session_id: `busy${i}`,
+          transcript: log(`iota ${i}`),
+        });
+      }
+      const run = await s.run();
+      expect(run).toMatchObject({ more: false, caught_up: true });
+      // Five pages of two, and one more for the listing that found the feed's end.
+      expect(counted.commits).toBeGreaterThanOrEqual(5);
+      expect(compacted.length).toBeGreaterThanOrEqual(2);
+      for (const rows of compacted) {
+        expect(rows).toBeGreaterThanOrEqual(4);
+        expect(rows).toBeLessThan(4 + perPage);
+      }
+      expect((await s.search(LOCAL_VIEWER, { q: "iota" })).total).toBe(11);
+    });
+
+    it("gives the index its turn after each page that more of the pass follows, not before the pass's own upkeep", async () => {
+      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
+      const { s, counted } = service(join(dir, "turns"), undefined, {
+        pageSize: 2,
+        lance: { ...quiet, now: () => clock },
+      });
+      await writer().ingest({ format: "trajectory", session_id: "first", transcript: log("iota") });
+      await s.catchUp();
+      for (let i = 0; i < 5; i++) {
+        await writer().ingest({
+          format: "trajectory",
+          session_id: `turn${i}`,
+          transcript: log(`iota ${i}`),
+        });
+      }
+      counted.calls.length = 0;
+      expect(await s.run()).toMatchObject({ more: false, caught_up: true });
+      /** A pass of `calls`: each commit followed by the index's turn, but the last, which
+       * `upkeep` follows. */
+      const turns = (calls: string[], upkeep: string) => {
+        const commits = calls.filter((c) => c === "commit").length;
+        return [
+          ...Array.from({ length: commits - 1 }, () => ["commit", "afterCommit"]).flat(),
+          "commit",
+          upkeep,
+        ];
+      };
+      // Every commit but the last is followed by the index's turn. The last is followed by
+      // maintain(), which compacts whatever is due, so a turn there would compact twice.
+      expect(counted.calls.filter((c) => c === "commit").length).toBeGreaterThanOrEqual(3);
+      expect(counted.calls).toEqual(turns(counted.calls, "maintain"));
+
+      // A pass that stops at its budget runs compact() next, and gives no turn before it.
+      for (const closing of services.splice(0)) await closing.close();
+      const spent = service(join(dir, "turns"), undefined, {
+        pageSize: 2,
+        budget: 2,
+        lance: { ...quiet, now: () => clock },
+      });
+      for (let i = 5; i < 9; i++) {
+        await writer().ingest({
+          format: "trajectory",
+          session_id: `turn${i}`,
+          transcript: log(`iota ${i}`),
+        });
+      }
+      expect(await spent.s.run()).toMatchObject({ more: true });
+      expect(spent.counted.calls.at(-1)).toBe("compact");
+      expect(spent.counted.calls).toEqual(turns(spent.counted.calls, "compact"));
+    });
+
+    /** A page of `q`'s matches, newest first, one session to a page. */
+    const pageOf = async (from: SearchService, cursor?: string) => {
+      const found = await from.search(LOCAL_VIEWER, {
+        q: "common",
+        sort: "recent",
+        limit: 1,
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      return {
+        ids: found.results.map((r) => r.session_id),
+        total: found.total,
+        cursor: found.cursor,
+        partial: found.partial,
+      };
+    };
+
+    it("pages with plain offsets, reads each page as a first page would be, and says partial for each alone", async () => {
+      const location = join(dir, "paging");
+      const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+      const ingest = async (id: string, text: string) => {
+        // Apart in time, so `sort=recent` orders them as they were written.
+        await pause();
+        await writer().ingest({ format: "trajectory", session_id: id, transcript: log(text) });
+      };
+      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
+      const first = service(location, undefined, { lance: { ...quiet, now: () => clock } });
+      await ingest("one", "common one");
+      await first.s.catchUp();
+      const perSession = (await first.s.status()).events;
+      for (const closing of services.splice(0)) await closing.close();
+
+      // A search scans one session's records, and reads the index alone past that.
+      const { s } = service(location, undefined, {
+        lance: { ...quiet, scanRows: perSession, now: () => clock },
+      });
+      await ingest("two", "common two");
+      await s.run();
+      clock += 60 * 60_000;
+      await s.run();
+      const page = (cursor?: string) => pageOf(s, cursor);
+
+      // "three" is committed and not indexed yet: every page scans it, and it comes first.
+      await ingest("three", "common three");
+      await s.run();
+      const whole = await page();
+      expect(whole).toEqual({ ids: ["three"], total: 3, cursor: "1" });
+      expect(await page("1")).toEqual({ ids: ["two"], total: 3, cursor: "2" });
+      expect(await page("2")).toEqual({ ids: ["one"], total: 3 });
+
+      // An upload with no match in it takes the unindexed records past scanRows. Every page is
+      // now read from the index alone, which holds "two" and "one", and each says so. The
+      // cursor of the whole first page is an offset into these two: "two" is skipped, as a
+      // session is when an upload or a compaction changes the matches between two pages.
+      await ingest("other", "zeta");
+      await s.run();
+      expect(await page()).toEqual({ ids: ["two"], total: 2, cursor: "1", partial: true });
+      expect(await page(whole.cursor)).toEqual({ ids: ["one"], total: 2, partial: true });
+      // A cursor past the last match ends the paging: no page sends the client back.
+      expect(await page("2")).toEqual({ ids: [], total: 2, partial: true });
+
+      // Once the worker has compacted, the same cursors page the whole answer, not partial.
+      clock += 60 * 60_000;
+      await s.run();
+      expect(await page()).toEqual({ ids: ["three"], total: 3, cursor: "1" });
+      expect(await page("1")).toEqual({ ids: ["two"], total: 3, cursor: "2" });
+      expect(await page("2")).toEqual({ ids: ["one"], total: 3 });
+      // A cursor is a number and nothing else, as every released server gives and takes.
+      expect(await page("0")).toEqual(await page());
+      await expect(page("p1")).rejects.toBeInstanceOf(SearchQueryError);
+    });
+
+    it("ends a client's paging across API instances that hold different versions or scan_rows, with no loop and no refused cursor", async () => {
+      const location = join(dir, "replicas");
+      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
+      const worker = await openLanceIndex(
+        { uri: location, readConsistency: 0, now: () => clock, ...quiet },
+        { deployment: "d", events: EVENTS },
+      );
+      opened.push(worker);
+      const at = (seconds: number) => new Date(clock + seconds * 1000).toISOString();
+      await commit(worker, [
+        replace(1, ["common one"], { updated_at: at(1) }),
+        replace(2, ["common two"], { updated_at: at(2) }),
+      ]);
+      await pass(worker);
+      await worker.maintain(new AbortController().signal);
+
+      /** An API instance: it reads the index, and never writes it. */
+      const instance = (lance: Partial<LanceIndexOptions>) => {
+        const reader = new SearchService({
+          store,
+          deployment: "d",
+          settings: { events: EVENTS },
+          verify: false,
+          shared: true,
+          readOnly: true,
+          open: lanceIndex({ uri: location, now: () => clock, ...lance }),
+        });
+        services.push(reader);
+        return reader;
+      };
+      // Instances that keep the version they first read for an hour.
+      const stale = instance({ readConsistency: 3600, scanRows: 1 });
+      const fresh = instance({ readConsistency: 3600, scanRows: 1 });
+      const wider = instance({ readConsistency: 3600, scanRows: 20 });
+
+      /** Follows every cursor from `first`, each page from the next of `instances` in turn,
+       * as a load balancer would send them. The pages, or a throw when an instance refuses a
+       * cursor or the pages do not end. */
+      const follow = async (first: SearchService, instances: SearchService[]) => {
+        const pages = [await pageOf(first)];
+        for (let i = 0; pages.at(-1)?.cursor !== undefined; i++) {
+          if (pages.length > 8) throw new Error(`paging did not end: ${JSON.stringify(pages)}`);
+          const next = instances[i % instances.length] as SearchService;
+          pages.push(await pageOf(next, pages.at(-1)?.cursor));
+        }
+        return pages;
+      };
+
+      // `stale` reads the two indexed sessions, and keeps that version.
+      expect(await pageOf(stale)).toEqual({ ids: ["s2"], total: 2, cursor: "1" });
+      // Two rows committed since: `fresh` and `wider` load a version with them. For `fresh`
+      // they are past scanRows, so it reads the index alone. `wider` scans them.
+      await commit(worker, [
+        replace(3, ["common newest"], { updated_at: at(3) }),
+        replace(4, ["unrelated"], { updated_at: at(4) }),
+      ]);
+
+      // Different versions. `stale` holds s2 and s1, and so does the index alone.
+      const versions = await follow(stale, [fresh, stale]);
+      expect(versions.map((p) => p.cursor)).toEqual(["1", undefined]);
+      expect(versions.map((p) => p.ids)).toEqual([["s2"], ["s1"]]);
+      expect(versions.map((p) => p.partial)).toEqual([undefined, true]);
+
+      // Different scan_rows. `wider` scans, so its matches start with s3: the offset shifts
+      // by one and s2 comes twice. Each page says for itself whether it left rows out.
+      const settings = await follow(fresh, [wider, fresh]);
+      expect(settings.map((p) => p.cursor)).toEqual(["1", "2", undefined]);
+      expect(settings.map((p) => p.ids)).toEqual([["s2"], ["s2"], []]);
+      expect(settings.map((p) => p.partial)).toEqual([true, undefined, true]);
+
+      // The other way round, the index alone has one match fewer, and s2 is skipped.
+      const scanned = await follow(wider, [fresh, wider]);
+      expect(scanned.map((p) => p.cursor)).toEqual(["1", undefined]);
+      expect(scanned.map((p) => p.ids)).toEqual([["s3"], ["s1"]]);
+      expect(scanned.map((p) => p.partial)).toEqual([undefined, true]);
+
+      // Two more rows, and two instances that load them: one reads the index alone and one
+      // never compares the count. Whichever instance gives the first page and whichever two
+      // take turns after it, every cursor is a plain offset that every instance accepts, each
+      // is larger than the one before, and the pages end.
+      await commit(worker, [
+        replace(5, ["common latest"], { updated_at: at(5) }),
+        replace(6, ["unrelated"], { updated_at: at(6) }),
+      ]);
+      const late = instance({ readConsistency: 3600, scanRows: 1 });
+      const never = instance({ readConsistency: 3600, scanRows: 0 });
+      const all = [stale, fresh, wider, late, never];
+      for (const first of all) {
+        for (const a of all) {
+          for (const b of all) {
+            const pages = await follow(first, [a, b]);
+            const cursors = pages.slice(0, -1).map((p) => p.cursor as string);
+            expect(cursors.every((c) => /^\d+$/.test(c))).toBe(true);
+            expect(cursors.map(Number)).toEqual(cursors.map((_, i) => i + 1));
+            expect(pages.length).toBeLessThanOrEqual(4);
+          }
+        }
+      }
     });
 
     it("repairs a gathered build commit by reading its pages again, whichever step it stopped before", async () => {

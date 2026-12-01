@@ -232,6 +232,19 @@ export function compileMatch(tree: MatchTree): FtsQuery {
   return { bool: clauses };
 }
 
+/** The columns whose full-text index `q` reads: `text`, `text_prefix`, or both. A query made
+ * of prefixes alone (`com*`) reads only `text_prefix`, and a negated prefix reads nothing, since
+ * `compileMatch` leaves it to `matchesTree`. */
+export function ftsColumns(q: FtsQuery): ("text" | "text_prefix")[] {
+  const found = new Set<"text" | "text_prefix">();
+  const walk = (node: FtsQuery) => {
+    if ("bool" in node) for (const [, sub] of node.bool) walk(sub);
+    else found.add(node.column);
+  };
+  walk(q);
+  return [...found].sort();
+}
+
 function holds(words: readonly string[], item: MatchItem): boolean {
   const tokens = item.tokens.map(fold);
   if (tokens.length === 0) return false;

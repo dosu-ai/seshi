@@ -142,8 +142,16 @@ export interface SearchResults {
   /** The index stopped counting at its cap (LanceDB's `max_scored_rows`): at least `total`
    * sessions match. Absent when `total` is exact. */
   capped?: true;
+  /** This page left out the records committed since the index last indexed, instead of
+   * scanning them (LanceDB past `scan_rows`): sessions uploaded or replaced in the last minutes
+   * may be missing, and `total` does not count them. It is said for each page alone, so one
+   * page of a search can have it and the next not. Absent when nothing was left out. */
+  partial?: true;
   results: SearchResult[];
-  /** Pass as `cursor` for the next page; absent on the last. */
+  /** Pass as `cursor` for the next page; absent on the last. It is an offset into the matches
+   * as they are when that page is read, so a page can repeat or skip a session when the
+   * matches change in between: new uploads, a compaction, or a page read another way
+   * (`partial` on one and not the other). */
   cursor?: string;
   index: SearchIndexState;
 }

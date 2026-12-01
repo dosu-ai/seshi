@@ -161,6 +161,10 @@ export interface BackendResults {
   hits: BackendHit[];
   /** The backend stopped at its cap of scored records, so `total` is a lower bound (LanceDB). */
   capped?: boolean;
+  /** The backend left out the records committed since it last indexed, instead of scanning
+   * them (LanceDB past `scan_rows`): sessions uploaded or replaced since may be missing. It
+   * describes this page alone: the backend decides again for each page. */
+  partial?: boolean;
 }
 
 /** Where a listing of sessions is: the last session given, by the order listings use
@@ -316,6 +320,11 @@ export interface IndexWriter {
   /** The compaction `maintain` would run when due, alone: for a pass stopped at its budget,
    * which does not call `maintain`. Absent for SQLite. */
   compact?(signal: AbortSignal): Promise<void>;
+  /** Called after a commit that more of the pass follows, for the upkeep that cannot wait for
+   * the pass to end, which on a busy feed is ten pages later. Not called after the commit that
+   * `maintain` or `compact` follows, nor once `signal` has aborted. It never fails the pass. A
+   * failure is the backend's to log and to try again. Absent for SQLite. */
+  afterCommit?(signal: AbortSignal): Promise<void>;
   /** Ask the indexer to scrub on its next pass, so deleted text leaves the storage now rather
    * than at the next scheduled scrub (`seshi search --scrub`). Absent for a backend that
    * deletes text when it commits (SQLite). */

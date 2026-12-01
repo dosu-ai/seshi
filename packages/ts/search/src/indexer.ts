@@ -442,9 +442,11 @@ export class Indexer {
     const start = this.resumeAfter === undefined ? 0 : list.indexOf(this.resumeAfter) + 1;
     this.resumeAfter = undefined;
     try {
-      for (const owner of [...list.slice(start), ...list.slice(0, start)]) {
+      const order = [...list.slice(start), ...list.slice(0, start)];
+      for (const owner of order) {
         if (signal.aborted) return run;
-        const more = await this.drain(owner, run, signal, generation, readTo, gather);
+        const lastOwner = owner === order.at(-1);
+        const more = await this.drain(owner, run, signal, generation, readTo, gather, lastOwner);
         if (more) {
           this.resumeAfter = owner;
           run.more = true;
@@ -497,7 +499,8 @@ export class Indexer {
    * hold `gather` records or the pass's budget of entries. The entry bound matters when pages
    * keep naming a few long sessions: planning one again replaces its records rather than
    * adding to them, so the records may never reach `gather`. True when the pass should stop
-   * here: the budget is spent, or the index was reset. */
+   * here: the budget is spent, or the index was reset. `lastOwner` says no owner follows
+   * this one in the pass. */
   private async drain(
     owner: string,
     run: IndexerRun,
@@ -505,6 +508,7 @@ export class Indexer {
     generation: string,
     readTo: Map<string, number>,
     gather: number,
+    lastOwner: boolean,
   ): Promise<boolean> {
     const prefix = keys.changes(owner);
     const reached = (at: number | null | undefined) => {
@@ -532,11 +536,19 @@ export class Indexer {
       if (end || batch.records >= gather || batch.entries.length >= this.budget) {
         if (await this.flush(owner, generation, run, batch, prefix, next, nextAt)) return true;
         batch = newBatch();
+        const spent = !end && run.entries >= this.budget;
+        // A pass reads up to its budget of entries before its upkeep runs, and one page of
+        // long sessions is already thousands of records. So the index gets its turn after
+        // each page that more of the pass follows. After the pass's last page its own upkeep
+        // is next (`maintain`, or `compact` at the budget), and a pass told to stop starts
+        // none.
+        const upkeepNext = spent || (end && lastOwner);
+        if (!upkeepNext && !signal.aborted) await this.index.afterCommit?.(signal);
         if (end) {
           reached(listedAt);
           return false;
         }
-        if (run.entries >= this.budget) {
+        if (spent) {
           reached(nextAt);
           return true;
         }
