@@ -599,24 +599,34 @@ scrub = "24h"
   `compact stats_failed` and does not fail the pass. The worker reads them again on the next
   pass.
   The worker reads the full-text index of `events` just before and just after each optimize of
-  `events`. If rows are still outside the index after it, the worker logs a warning,
+  `events`. When the read before fails, the worker treats the count as unknown and logs nothing.
+  If rows are still outside the index after the optimize, the worker logs a warning,
   `search.lance compact left_unindexed generation=<g> table=<name> unindexed_rows=<n> version_before=<a> version_after=<b>`.
   The line records what the worker saw, not why. Two causes can leave those rows, and the log
   cannot tell them apart. A second worker, while a rolling deploy runs two, can commit while
   this one optimizes, and LanceDB leaves those rows out of the index. Or LanceDB skips an index
   it cannot update, for example one a newer seshi wrote, and logs only a warning of its own.
   The version can move in both cases.
-  If that optimize indexed rows, or had none to index, the worker reads the index again on its
-  next pass. If any row is still outside it, however few, the worker optimizes `events` alone
-  and removes no versions. If the optimize had rows to index and left at least as many, another
-  would do no better, and the worker leaves them to the hourly compaction. Once an hour, the
-  worker also reads the index of a generation with nothing committed since its last
-  compaction, and runs the hourly compaction if any row is outside it. Rows a second writer
-  left are indexed on the next pass, or within the hour when the worker restarted or another
-  worker's optimize left them. An index LanceDB keeps skipping costs one compaction an hour,
-  even with nothing committed. The `commits` and `rows` triggers still act as usual, so past
-  `optimize_rows` unindexed rows, the `rows` trigger optimizes `events` after each pass that
-  commits.
+  If that optimize indexed rows, had none to index, or started from an unknown count, the
+  worker reads the index again on its next pass. If any row is still outside it, however few,
+  the worker optimizes `events` alone and removes no versions. If the optimize had rows to
+  index and left at least as many, the worker leaves them to the hourly compaction. The counts
+  are totals, so a race can look the same: an optimize that indexed every row it started with,
+  while a second writer committed as many new ones, shows no headway, and those rows also wait
+  for the hourly compaction.
+  If the read after an optimize fails, the worker logs `compact stats_failed` and reads the
+  index again on its next pass. If the read after that next optimize also fails, the worker
+  leaves the rows to the hourly compaction, and sets no recheck after a failed read until a
+  read succeeds.
+  Once an hour, the worker also reads the index of a generation with nothing committed since its
+  last compaction, before it reads any table version. If any row is outside the index, or the
+  read fails, it runs the hourly compaction, and it reads again on each pass until that
+  compaction completes. Rows a second writer left are usually indexed on the next pass. They
+  wait up to an hour when the worker restarted, another worker's optimize left them, or the
+  optimize showed no headway. An index LanceDB keeps skipping, or a read that keeps failing,
+  costs one compaction an hour, even with nothing committed. The `commits` and `rows` triggers
+  still act as usual, so past `optimize_rows` unindexed rows, the `rows` trigger optimizes
+  `events` after each pass that commits.
   If the full-text index is missing from LanceDB's index list after an optimize, the worker
   logs `compact index_unavailable generation=<g> table=<name> index=text_idx` with the same
   versions, once per table while it runs. It does not optimize again for it, since another

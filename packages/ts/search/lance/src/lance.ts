@@ -711,11 +711,14 @@ export class LanceIndex implements IndexStore {
    * optimize of `events` left rows unindexed and made headway, or when reading what it left
    * failed (`checkIndexed`). Lost on a restart: the hourly read below then finds the rows. */
   private readonly recheck = new Map<string, string>();
-  /** When the hourly pass last read the full-text index of a generation that had nothing to
-   * compact, so that read happens once an `optimizeEvery`, not on every pass. */
+  /** When the hourly read last found every row of a generation in its full-text index, so that
+   * read happens once an `optimizeEvery`, not on every pass. */
   private readonly idleChecked = new Map<string, number>();
   /** The `events` table of each generation already reported as `index_unavailable`. */
   private readonly unavailable = new Map<string, string>();
+  /** The `events` table of each generation whose last read after an optimize failed. Until a
+   * read succeeds, another failure sets no recheck. */
+  private readonly unverified = new Map<string, string>();
   /** Whether `meta` needs to be optimized after a full compaction; kept true on failure or
    * abort so the next idle pass retries it. */
   private metaOptimizePending = false;
@@ -1879,7 +1882,8 @@ export class LanceIndex implements IndexStore {
    * neither of the first two is due, on the pass after an optimize of `events` set a `recheck`,
    * and once an `optimizeEvery` for a generation with nothing to compact. Those two optimize
    * `events` when any row is outside the full-text index: alone (as for `optimizeRows`) for a
-   * recheck, and as the hourly pass for the hourly read. */
+   * recheck, and as the hourly pass for the hourly read, which also runs when that read fails.
+   * With nothing else due, those two read the index before any table version. */
   private async optimizeDue(meta: Meta, now: number, signal: AbortSignal): Promise<void> {
     const grace = this.options.grace ?? 15 * MINUTE;
     const every = this.options.optimizeEvery ?? HOUR;
@@ -1903,10 +1907,36 @@ export class LanceIndex implements IndexStore {
       // Rows can be outside the full-text index with every version at its baseline: another
       // writer committed them under an optimize, or LanceDB skipped the index, and no recheck is
       // set for them (a restart lost it, or another worker's optimize left them). The hourly read
-      // finds them.
+      // finds them, and stays due until it finds none or the hourly compaction completes.
       const checked = this.idleChecked.get(gen);
       const hourlyRead = byTime && indexed && (checked === undefined || now - checked >= every);
       if (!recount && !flagged && !(byTime && (needsFull || hourlyRead))) continue;
+
+      /** The unindexed rows of `events`, or `undefined` when the read failed. */
+      const probe = async () => {
+        try {
+          return await this.unindexedEventRows(meta, gen);
+        } catch (err) {
+          this.options.log?.warn(
+            `search.lance compact stats_failed generation=${gen} error=${failureMessage(err)}`,
+          );
+          return undefined;
+        }
+      };
+      const clean = () => {
+        this.recheck.delete(gen);
+        if (byTime) this.idleChecked.set(gen, now);
+      };
+      let unindexed: number | undefined;
+      let probed = false;
+      // Only a recheck or the hourly read brings a generation with nothing to recount and no full
+      // pass due: read its index first, and its table versions only to compact it.
+      if (!recount && !(byTime && needsFull)) {
+        unindexed = await probe();
+        probed = true;
+        if (unindexed === 0) clean();
+        if (unindexed === 0 || (unindexed === undefined && !hourlyRead)) continue;
+      }
 
       const kinds = this.kinds(meta, gen);
       const baselineStr = meta.get(gk(gen, "optimized_versions"));
@@ -1929,26 +1959,25 @@ export class LanceIndex implements IndexStore {
       const scheduled = byTime && pending;
       const advanced = mostAdvanced(baseline, versions);
       const byCommits = advanced >= most;
-      let unindexed: number | undefined;
       let byRows = false;
       let byHour = false;
       // Probe full-text index stats only when time and commit triggers are not already due.
       if (!scheduled && !byCommits && indexed && (hasChanges || flagged || hourlyRead)) {
-        try {
-          unindexed = await this.unindexedEventRows(meta, gen);
-          if (!pending && byTime) this.idleChecked.set(gen, now);
+        if (!probed) unindexed = await probe();
+        if (unindexed === undefined) {
+          // Retryable without failing this indexing pass: keep `gen` in `committed` so the next
+          // pass reads again. A failed hourly read runs the hourly compaction anyway, which moves
+          // `optimized_at`, so a read that keeps failing costs one compaction an `optimizeEvery`.
+          if (!hourlyRead) {
+            this.committed.add(gen);
+            continue;
+          }
+          byHour = true;
+        } else {
           // A recheck stays set until an optimize of `events` reads what it left (`checkIndexed`).
-          if (unindexed === 0) this.recheck.delete(gen);
+          if (unindexed === 0) clean();
           byRows = unindexed >= maxUnindexed || (flagged && unindexed > 0);
           byHour = byTime && unindexed > 0;
-        } catch (err) {
-          // Retryable: keep `gen` in `committed` so the next idle pass retries without failing
-          // this indexing pass.
-          this.committed.add(gen);
-          this.options.log?.warn(
-            `search.lance compact stats_failed generation=${gen} error=${failureMessage(err)}`,
-          );
-          continue;
         }
       }
       this.committed.delete(gen);
@@ -2078,7 +2107,7 @@ export class LanceIndex implements IndexStore {
         this.fullPending.delete(gen);
       }
     }
-    for (const state of [this.recheck, this.idleChecked, this.unavailable]) {
+    for (const state of [this.recheck, this.idleChecked, this.unavailable, this.unverified]) {
       for (const gen of state.keys()) if (!gens.includes(gen)) state.delete(gen);
     }
     if (this.metaOptimizePending && !signal.aborted) {
@@ -2170,7 +2199,9 @@ export class LanceIndex implements IndexStore {
    * optimize, or LanceDB skipping the index, can each leave rows, and the log line cannot tell
    * which did. An index missing from the stats (LanceDB drops one of a format it does not
    * support) is logged as `index_unavailable`, once per table. A failed read is logged as
-   * `stats_failed` and sets the recheck. Never throws, and sets the recheck before it logs. */
+   * `stats_failed` and sets the recheck, unless the last read after an optimize of this table
+   * failed too: reads that keep failing leave the rows to the hourly read, not an optimize on
+   * every pass. Never throws, and sets the recheck before it logs. */
   private async checkIndexed(
     table: Table,
     gen: string,
@@ -2183,12 +2214,15 @@ export class LanceIndex implements IndexStore {
     try {
       stats = await table.indexStats("text_idx");
     } catch (err) {
-      this.recheck.set(gen, name);
+      if (this.unverified.get(gen) === name) this.recheck.delete(gen);
+      else this.recheck.set(gen, name);
+      this.unverified.set(gen, name);
       this.options.log?.warn(
         `search.lance compact stats_failed generation=${gen} error=${failureMessage(err)}`,
       );
       return;
     }
+    this.unverified.delete(gen);
     const versions = `version_before=${before} version_after=${produced}`;
     if (stats === undefined) {
       this.recheck.delete(gen);
