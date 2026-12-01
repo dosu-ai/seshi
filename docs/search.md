@@ -597,31 +597,32 @@ scrub = "24h"
   error (`compact failed`) when it failed. A compaction skipped while a scrub runs logs a
   warning at most every 5 minutes. A failed read of the full-text index's row counts logs
   `compact stats_failed` and does not fail the pass. The worker reads them again on the next
-  pass when it was deciding whether to compact. After a compaction, it skips that one check
-  of what the compaction left, described next.
-  After each optimize of `events`, the worker reads the full-text index again. If rows are
-  still outside it, the worker logs a warning,
-  `search.lance compact left_unindexed generation=<g> table=<name> unindexed_rows=<n> version_before=<a> version_after=<b>`,
-  and optimizes `events` again on its next pass, however few the rows are. Two causes are
-  known, and the worker cannot tell them apart from the table. A second worker, as a rolling
-  deploy runs for a while, can commit while this one optimizes, and LanceDB leaves those rows
-  out of the index. Or LanceDB skips an index it cannot update, for example one a newer seshi
-  wrote, and logs only a warning of its own. It still updates the other indexes then, so the
-  version moves either way. The retry is one of the hourly, `commits` or `rows` passes. The
-  hourly pass comes first when it is due. Otherwise the `commits` pass runs when any table
-  changed, `events` included, is `optimize_commits` versions past its last compaction, and
-  the `rows` pass runs when none is. The worker skips the retry when another worker has
-  optimized `events` since, or a scrub has replaced it. After 3 passes in a row that each
-  leave at least as many rows, it logs `compact left_unindexed_unresolved` and stops retrying
-  at once. The rows then wait for `optimize_rows` and the hourly compaction, which still
-  comes due each hour while they remain. A `left_unindexed` line on every hourly pass means
-  LanceDB keeps skipping the index. Lines that stop after a retry fit a second worker that has
-  since stopped.
+  pass.
+  The worker reads the full-text index of `events` just before and just after each optimize of
+  `events`. If rows are still outside the index after it, the worker logs a warning,
+  `search.lance compact left_unindexed generation=<g> table=<name> unindexed_rows=<n> version_before=<a> version_after=<b>`.
+  The line records what the worker saw, not why. Two causes can leave those rows, and the log
+  cannot tell them apart. A second worker, while a rolling deploy runs two, can commit while
+  this one optimizes, and LanceDB leaves those rows out of the index. Or LanceDB skips an index
+  it cannot update, for example one a newer seshi wrote, and logs only a warning of its own.
+  The version can move in both cases.
+  If that optimize indexed rows, or had none to index, the worker reads the index again on its
+  next pass. If any row is still outside it, however few, the worker optimizes `events` alone
+  and removes no versions. If the optimize had rows to index and left at least as many, another
+  would do no better, and the worker leaves them to the hourly compaction. Once an hour, the
+  worker also reads the index of a generation with nothing committed since its last
+  compaction, and runs the hourly compaction if any row is outside it. Rows a second writer
+  left are indexed on the next pass, or within the hour when the worker restarted or another
+  worker's optimize left them. An index LanceDB keeps skipping costs one compaction an hour,
+  even with nothing committed. The `commits` and `rows` triggers still act as usual, so past
+  `optimize_rows` unindexed rows, the `rows` trigger optimizes `events` after each pass that
+  commits.
   If the full-text index is missing from LanceDB's index list after an optimize, the worker
   logs `compact index_unavailable generation=<g> table=<name> index=text_idx` with the same
-  versions, and does not retry: another optimize would not bring it back. LanceDB drops an
-  index of a format version it does not support from that list and from searches. A rebuild
-  (`seshi search --rebuild`) makes a new one.
+  versions, once per table while it runs. It does not optimize again for it, since another
+  optimize would not bring it back. LanceDB drops an index of a format version it does not
+  support from that list and from searches. A rebuild (`seshi search --rebuild`) makes a new
+  one.
   Only `events` is checked. The scalar indexes of the other tables can miss a second writer's
   rows the same way, and lookups scan those rows until the next compaction of their table.
   Compacting rewrites the indexes, so it takes longer as the index grows: about 2

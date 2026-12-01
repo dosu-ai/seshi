@@ -236,25 +236,6 @@ const DEFAULT_OPTIMIZE_ROWS = 10_000;
 const SKIP_LOG_EVERY = 5 * MINUTE;
 const FULL_OPTIMIZE_PENDING = "full_optimize_pending";
 type CompactTrigger = "time" | "commits" | "rows" | "build";
-/** `events` rows an `optimize()` left out of the full-text index: the table by name (a scrub's
- * copy is another table), the version that optimize wrote, how many rows, and how many
- * optimizes in a row since have each left at least as many. */
-interface Leftover {
-  table: string;
-  version: number;
-  rows: number;
-  retries: number;
-}
-/** How many optimizes of `events` in a row may each leave at least as many rows as the one
- * before left. At this many, the worker stops forcing another, and leaves the rows to
- * `optimizeRows` and the hourly pass. */
-const LEFTOVER_RETRIES = 3;
-/** The result of `LanceIndex.optimize()`, described there. */
-interface Optimized {
-  completed: boolean;
-  versions: Versions;
-  concurrent: boolean;
-}
 type CompactScope = "all" | "changed" | "events";
 /** Rows copied per `add()` in a scrub. */
 const COPY_BATCH = 50_000;
@@ -725,13 +706,16 @@ export class LanceIndex implements IndexStore {
    * nothing more is committed: a `rows` or `commits` compaction ran, or a baseline was replaced,
    * since their last one. Kept in `meta` as `<gen>.full_optimize_pending` across restarts. */
   private readonly fullPending = new Set<string>();
-  /** Rows the last optimize of a generation's `events` left out of its full-text index (see
-   * `optimize`). `optimize` records them as soon as it reads them, so a failure later in the
-   * pass does not lose them. The next pass indexes them, however few they are, while
-   * `leftoverOf` finds them still owed and `LEFTOVER_RETRIES` is not reached. Not kept across
-   * restarts: `events` keeps its old baseline meanwhile, so the rows then count towards
-   * `optimizeRows` and the hourly pass like any others. */
-  private readonly leftover = new Map<string, Leftover>();
+  /** Generations whose `events` (by table name: a scrub's copy is another table) the next pass
+   * reads the full-text index of, and optimizes again if rows are still outside it. Set when an
+   * optimize of `events` left rows unindexed and made headway, or when reading what it left
+   * failed (`checkIndexed`). Lost on a restart: the hourly read below then finds the rows. */
+  private readonly recheck = new Map<string, string>();
+  /** When the hourly pass last read the full-text index of a generation that had nothing to
+   * compact, so that read happens once an `optimizeEvery`, not on every pass. */
+  private readonly idleChecked = new Map<string, number>();
+  /** The `events` table of each generation already reported as `index_unavailable`. */
+  private readonly unavailable = new Map<string, string>();
   /** Whether `meta` needs to be optimized after a full compaction; kept true on failure or
    * abort so the next idle pass retries it. */
   private metaOptimizePending = false;
@@ -1891,12 +1875,11 @@ export class LanceIndex implements IndexStore {
    * `optimizeRows` unindexed rows. Only the first moves `optimized_at`: the others leave the
    * hourly pass due, which compacts the tables they skip and removes old versions. Versions are
    * read only for a generation committed to since they were last read, or one with a full pass
-   * owed whose `optimizeEvery` has come: an idle pass reads none. Index stats are read only when
-   * neither of the first two is due, and once after each `optimize()` of `events`. When that read
-   * finds rows the optimize left unindexed, `events` keeps its baseline and the next pass
-   * optimizes it again: by commits when `events` is still `optimizeCommits` versions past that
-   * baseline, else as for `optimizeRows` but whatever their number. After `LEFTOVER_RETRIES`
-   * such passes that make no headway, the generation stays due for the hourly pass only. */
+   * owed whose `optimizeEvery` has come: an idle pass reads none. Index stats are read when
+   * neither of the first two is due, on the pass after an optimize of `events` set a `recheck`,
+   * and once an `optimizeEvery` for a generation with nothing to compact. Those two optimize
+   * `events` when any row is outside the full-text index: alone (as for `optimizeRows`) for a
+   * recheck, and as the hourly pass for the hourly read. */
   private async optimizeDue(meta: Meta, now: number, signal: AbortSignal): Promise<void> {
     const grace = this.options.grace ?? 15 * MINUTE;
     const every = this.options.optimizeEvery ?? HOUR;
@@ -1913,7 +1896,17 @@ export class LanceIndex implements IndexStore {
       if (meta.get(gk(gen, FULL_OPTIMIZE_PENDING)) === "1") this.fullPending.add(gen);
       const needsFull = this.uncompacted.has(gen) || this.fullPending.has(gen);
       const recount = this.committed.has(gen);
-      if (!recount && !(byTime && needsFull)) continue;
+      // A recheck of a table a scrub has since replaced is moot: the copy was indexed whole.
+      if (this.recheck.get(gen) !== this.tableName(meta, gen, "events")) this.recheck.delete(gen);
+      const flagged = this.recheck.has(gen);
+      const indexed = meta.get(gk(gen, "indexed")) !== undefined;
+      // Rows can be outside the full-text index with every version at its baseline: another
+      // writer committed them under an optimize, or LanceDB skipped the index, and no recheck is
+      // set for them (a restart lost it, or another worker's optimize left them). The hourly read
+      // finds them.
+      const checked = this.idleChecked.get(gen);
+      const hourlyRead = byTime && indexed && (checked === undefined || now - checked >= every);
+      if (!recount && !flagged && !(byTime && (needsFull || hourlyRead))) continue;
 
       const kinds = this.kinds(meta, gen);
       const baselineStr = meta.get(gk(gen, "optimized_versions"));
@@ -1925,29 +1918,29 @@ export class LanceIndex implements IndexStore {
       const missingBaseline = baseline.size < versions.size;
       const hasChanges = !sameVersions(baseline, versions);
 
-      const left = this.leftoverOf(gen, this.tableName(meta, gen, "events"), baseline, versions);
-      if (!hasChanges && !this.fullPending.has(gen)) {
+      const pending = hasChanges || this.fullPending.has(gen);
+      if (!pending) {
         this.committed.delete(gen);
         this.uncompacted.delete(gen);
-        continue;
+        if (!flagged && !hourlyRead) continue;
       }
       if (hasChanges) this.uncompacted.add(gen);
 
+      const scheduled = byTime && pending;
       const advanced = mostAdvanced(baseline, versions);
       const byCommits = advanced >= most;
-      const indexed = meta.get(gk(gen, "indexed")) !== undefined;
       let unindexed: number | undefined;
       let byRows = false;
+      let byHour = false;
       // Probe full-text index stats only when time and commit triggers are not already due.
-      const probe = !byTime && !byCommits && indexed && hasChanges;
-      if (probe && left !== undefined && left.retries < LEFTOVER_RETRIES) {
-        // The last optimize counted these rows left behind it. Index them, however few.
-        unindexed = left.rows;
-        byRows = true;
-      } else if (probe) {
+      if (!scheduled && !byCommits && indexed && (hasChanges || flagged || hourlyRead)) {
         try {
           unindexed = await this.unindexedEventRows(meta, gen);
-          byRows = unindexed >= maxUnindexed;
+          if (!pending && byTime) this.idleChecked.set(gen, now);
+          // A recheck stays set until an optimize of `events` reads what it left (`checkIndexed`).
+          if (unindexed === 0) this.recheck.delete(gen);
+          byRows = unindexed >= maxUnindexed || (flagged && unindexed > 0);
+          byHour = byTime && unindexed > 0;
         } catch (err) {
           // Retryable: keep `gen` in `committed` so the next idle pass retries without failing
           // this indexing pass.
@@ -1960,7 +1953,8 @@ export class LanceIndex implements IndexStore {
       }
       this.committed.delete(gen);
 
-      if (!byTime && !byCommits && !byRows) {
+      const hourly = scheduled || byHour;
+      if (!hourly && !byCommits && !byRows) {
         if (missingBaseline) {
           // A legacy positional entry could not be tied to a current physical table (for example
           // after a 0.36.1 scrub, or with a baseline ahead of the current version): establish a
@@ -1978,8 +1972,8 @@ export class LanceIndex implements IndexStore {
         continue;
       }
 
-      const trigger: CompactTrigger = byTime ? "time" : byCommits ? "commits" : "rows";
-      const scope: CompactScope = byTime ? "all" : byCommits ? "changed" : "events";
+      const trigger: CompactTrigger = hourly ? "time" : byCommits ? "commits" : "rows";
+      const scope: CompactScope = hourly ? "all" : byCommits ? "changed" : "events";
       const prune = trigger !== "rows";
       const targetKinds: readonly Kind[] =
         scope === "events"
@@ -1992,7 +1986,7 @@ export class LanceIndex implements IndexStore {
               });
 
       const started = performance.now();
-      let result: Optimized;
+      let result: { completed: boolean; versions: Versions; concurrent: boolean };
       try {
         result = await this.optimize(meta, gen, signal, targetKinds, prune);
       } catch (err) {
@@ -2023,14 +2017,6 @@ export class LanceIndex implements IndexStore {
         return;
       }
 
-      // Another writer committed after this optimize, or it left rows unindexed (`optimize`
-      // recorded them). Either way the next pass looks at the generation again. Once the retries
-      // stop, only the hourly pass stays due: an index LanceDB keeps skipping would otherwise
-      // have every pass optimize `events` again.
-      const owed = this.leftover.get(gen);
-      const retry = result.concurrent || (owed !== undefined && owed.retries < LEFTOVER_RETRIES);
-      const unsettled = retry || owed !== undefined;
-
       // Record the exact versions this optimize produced rather than a fresh read that could
       // swallow a concurrent writer's unindexed commit.
       const updated = new Map(baseline);
@@ -2041,43 +2027,34 @@ export class LanceIndex implements IndexStore {
         updated.set(name, version);
       }
       const formatted = formatVersions(updated);
-      // Only a full pass moves `optimized_at`. A partial one (`rows` or `commits`) updates the
-      // baselines of the tables it optimized, so the scheduled full pass still cleans up
-      // unchanged tables and old versions when `optimizeEvery` elapses.
-      const values =
-        scope === "all"
-          ? {
-              [gk(gen, "optimized_at")]: new Date(now).toISOString(),
-              [gk(gen, "optimized_versions")]: formatted,
-              [gk(gen, FULL_OPTIMIZE_PENDING)]: "",
-            }
-          : {
-              [gk(gen, "optimized_versions")]: formatted,
-              [gk(gen, FULL_OPTIMIZE_PENDING)]: "1",
-            };
-      try {
-        await this.setMeta(values);
-      } catch (err) {
-        // `meta` still has the old baseline: the next pass, idle or not, looks again.
-        this.committed.add(gen);
-        throw err;
-      }
 
       if (scope === "all") {
+        await this.setMeta({
+          [gk(gen, "optimized_at")]: new Date(now).toISOString(),
+          [gk(gen, "optimized_versions")]: formatted,
+          [gk(gen, FULL_OPTIMIZE_PENDING)]: "",
+        });
         this.fullPending.delete(gen);
-        if (retry) this.committed.add(gen);
-        if (unsettled) {
+        if (result.concurrent) {
+          this.committed.add(gen);
           this.uncompacted.add(gen);
         } else {
           this.uncompacted.delete(gen);
         }
         this.metaOptimizePending = true;
       } else {
+        // Partial compaction (`rows` or `commits`): update optimized tables' baselines without
+        // advancing `optimized_at`, so the scheduled full pass still cleans up unchanged tables
+        // and old versions when `optimizeEvery` elapses.
+        await this.setMeta({
+          [gk(gen, "optimized_versions")]: formatted,
+          [gk(gen, FULL_OPTIMIZE_PENDING)]: "1",
+        });
         this.fullPending.add(gen);
         const after = new Map(versions);
         for (const [name, version] of result.versions) after.set(name, version);
-        if (retry) this.committed.add(gen);
-        if (unsettled) {
+        if (result.concurrent) {
+          this.committed.add(gen);
           this.uncompacted.add(gen);
         } else if (sameVersions(after, updated)) {
           this.uncompacted.delete(gen);
@@ -2094,18 +2071,15 @@ export class LanceIndex implements IndexStore {
         aborted: false,
       });
     }
-    for (const gen of [
-      ...this.committed,
-      ...this.uncompacted,
-      ...this.fullPending,
-      ...this.leftover.keys(),
-    ]) {
+    for (const gen of [...this.committed, ...this.uncompacted, ...this.fullPending]) {
       if (!gens.includes(gen)) {
         this.committed.delete(gen);
         this.uncompacted.delete(gen);
         this.fullPending.delete(gen);
-        this.leftover.delete(gen);
       }
+    }
+    for (const state of [this.recheck, this.idleChecked, this.unavailable]) {
+      for (const gen of state.keys()) if (!gens.includes(gen)) state.delete(gen);
     }
     if (this.metaOptimizePending && !signal.aborted) {
       const started = performance.now();
@@ -2183,34 +2157,57 @@ export class LanceIndex implements IndexStore {
     );
   }
 
-  /** The rows the last optimize of `gen` left over, while still owed to `events` (named `name`
-   * now). Forgotten once `events` is another table (a scrub's copy, indexed when it was made),
-   * or once its baseline has reached the version that optimize wrote, or the current one: only
-   * an optimize that indexed `events` since (another worker's) moves it there. A baseline with
-   * no `events` entry says nothing either way, so the rows stay owed: the next optimize of the
-   * same table reads them again. */
-  private leftoverOf(
-    gen: string,
-    name: string,
-    baseline: Versions,
-    versions: Versions,
-  ): Leftover | undefined {
-    const left = this.leftover.get(gen);
-    if (left === undefined) return undefined;
-    const from = baseline.get(name);
-    if (
-      left.table === name &&
-      (from === undefined || (from < left.version && from !== versions.get(name)))
-    ) {
-      return left;
-    }
-    this.leftover.delete(gen);
-    return undefined;
-  }
-
   private async unindexedEventRows(meta: Meta, gen: string): Promise<number> {
     const events = await this.table(meta, gen, "events");
     return (await events.indexStats("text_idx"))?.numUnindexedRows ?? 0;
+  }
+
+  /** Reads the full-text index of `events` (`name`) at `produced`, the version its `optimize()`
+   * just wrote over `before`, when `rowsBefore` rows were outside the index. Rows still outside
+   * it are logged as `left_unindexed`, and the next pass reads the index again (`recheck`),
+   * unless this optimize had rows to index and left at least as many: another would make no
+   * more headway, and the hourly read tries again. A second writer that committed under the
+   * optimize, or LanceDB skipping the index, can each leave rows, and the log line cannot tell
+   * which did. An index missing from the stats (LanceDB drops one of a format it does not
+   * support) is logged as `index_unavailable`, once per table. A failed read is logged as
+   * `stats_failed` and sets the recheck. Never throws, and sets the recheck before it logs. */
+  private async checkIndexed(
+    table: Table,
+    gen: string,
+    name: string,
+    before: number,
+    produced: number,
+    rowsBefore: number | undefined,
+  ): Promise<void> {
+    let stats: Awaited<ReturnType<Table["indexStats"]>>;
+    try {
+      stats = await table.indexStats("text_idx");
+    } catch (err) {
+      this.recheck.set(gen, name);
+      this.options.log?.warn(
+        `search.lance compact stats_failed generation=${gen} error=${failureMessage(err)}`,
+      );
+      return;
+    }
+    const versions = `version_before=${before} version_after=${produced}`;
+    if (stats === undefined) {
+      this.recheck.delete(gen);
+      if (this.unavailable.get(gen) === name) return;
+      this.unavailable.set(gen, name);
+      this.options.log?.warn(
+        `search.lance compact index_unavailable generation=${gen} table=${name} index=text_idx ${versions}`,
+      );
+      return;
+    }
+    this.unavailable.delete(gen);
+    const rows = stats.numUnindexedRows;
+    const stuck = rowsBefore !== undefined && rowsBefore > 0 && rows >= rowsBefore;
+    if (rows > 0 && !stuck) this.recheck.set(gen, name);
+    else this.recheck.delete(gen);
+    if (rows === 0) return;
+    this.options.log?.warn(
+      `search.lance compact left_unindexed generation=${gen} table=${name} unindexed_rows=${rows} ${versions}`,
+    );
   }
 
   /** The tables a generation has: one written under schema 1, still live while its rebuild
@@ -2224,29 +2221,15 @@ export class LanceIndex implements IndexStore {
    * stopped being current more than `grace` ago (`pruneCutoff`). Without it, it removes none.
    * Each table is opened on a connection of its own that never reloads, so the versions returned
    * are the ones this optimize wrote, not a later commit by another writer; `concurrent` says one
-   * came in. Not `completed` when aborted part-way.
-   *
-   * After each optimize of `events` in an indexed generation, it reads the full-text index at the
-   * version that optimize wrote (`checkIndexed`). Rows outside it are recorded in `leftover`, and
-   * `events` then has no entry in `versions`, so the next pass optimizes it again. Two causes are
-   * known, and the worker cannot tell them apart. LanceDB 0.41.0 indexes the rows of the version
-   * its handle last loaded, and commits that index on top of whatever others have committed
-   * since: a second writer's commit (during a rolling deploy) that lands under the optimize sits
-   * below the version returned, outside the index. And Lance 14.0.2 skips an index it cannot
-   * update, with only a warning of its own, while it still updates the others and so still writes
-   * a version. A version that moved is no proof of a second writer.
-   *
-   * Only `events` is checked: the scalar indexes of the other tables can miss another writer's
-   * rows the same way. A lookup scans those rows until the next optimize of their table. Holding
-   * that table's baseline back would let a scalar index LanceDB skips trip the commits trigger
-   * on every pass, and the check costs a read of index stats per table per optimize. */
+   * came in. Not `completed` when aborted part-way. In an indexed generation, it reads the
+   * full-text index of `events` before and after optimizing it (`checkIndexed`). */
   private async optimize(
     meta: Meta,
     gen: string,
     signal?: AbortSignal,
     kinds?: readonly Kind[],
     prune = true,
-  ): Promise<Optimized> {
+  ): Promise<{ completed: boolean; versions: Versions; concurrent: boolean }> {
     const grace = this.options.grace ?? 15 * MINUTE;
     const targetKinds = kinds ?? this.kinds(meta, gen);
     const versions: Versions = new Map();
@@ -2265,14 +2248,19 @@ export class LanceIndex implements IndexStore {
           const cleanupOlderThan = prune
             ? await pruneCutoff(table, this.now() - grace)
             : KEEP_EVERY_VERSION;
+          const check = kind === "events" && indexed;
           const before = await table.version();
+          // Unknown when the read fails: `checkIndexed` then sets a recheck for any row left.
+          const rowsBefore = check
+            ? await table.indexStats("text_idx").then(
+                (stats) => stats?.numUnindexedRows,
+                () => undefined,
+              )
+            : undefined;
           await table.optimize({ cleanupOlderThan });
           const produced = await table.version();
-          const settled =
-            kind !== "events" ||
-            !indexed ||
-            (await this.checkIndexed(table, gen, name, before, produced));
-          if (settled) versions.set(name, produced);
+          versions.set(name, produced);
+          if (check) await this.checkIndexed(table, gen, name, before, produced, rowsBefore);
           await table.checkoutLatest();
           if ((await table.version()) > produced) concurrent = true;
         } finally {
@@ -2285,58 +2273,6 @@ export class LanceIndex implements IndexStore {
       db.close();
     }
     return { completed: true, versions, concurrent };
-  }
-
-  /** Reads the full-text index of `events` at `produced`, the version its `optimize()` just wrote
-   * over `before`, and says whether `events` counts as compacted there. Rows outside the index
-   * are logged as `left_unindexed` and recorded in `leftover` at once, so a failure later in the
-   * pass does not lose them; they make it false. An index missing from the stats is logged as
-   * `index_unavailable` and counts as compacted: another optimize would not bring it back. A
-   * failed read is logged as `stats_failed` and counts as compacted too, so it never fails the
-   * pass or repeats the optimize. */
-  private async checkIndexed(
-    table: Table,
-    gen: string,
-    name: string,
-    before: number,
-    produced: number,
-  ): Promise<boolean> {
-    let stats: Awaited<ReturnType<Table["indexStats"]>>;
-    try {
-      stats = await table.indexStats("text_idx");
-    } catch (err) {
-      this.options.log?.warn(
-        `search.lance compact stats_failed generation=${gen} error=${failureMessage(err)}`,
-      );
-      this.leftover.delete(gen);
-      return true;
-    }
-    const versions = `version_before=${before} version_after=${produced}`;
-    if (stats === undefined) {
-      this.options.log?.warn(
-        `search.lance compact index_unavailable generation=${gen} table=${name} index=text_idx ${versions}`,
-      );
-      this.leftover.delete(gen);
-      return true;
-    }
-    const rows = stats.numUnindexedRows;
-    if (rows === 0) {
-      this.leftover.delete(gen);
-      return true;
-    }
-    this.options.log?.warn(
-      `search.lance compact left_unindexed generation=${gen} table=${name} unindexed_rows=${rows} ${versions}`,
-    );
-    // An optimize that leaves at least as many rows as the last one left makes no headway.
-    const last = this.leftover.get(gen);
-    const retries = last?.table === name && rows >= last.rows ? last.retries + 1 : 0;
-    this.leftover.set(gen, { table: name, version: produced, rows, retries });
-    if (retries === LEFTOVER_RETRIES) {
-      this.options.log?.warn(
-        `search.lance compact left_unindexed_unresolved generation=${gen} table=${name} unindexed_rows=${rows} retries=${retries}`,
-      );
-    }
-    return false;
   }
 
   /** The tables' versions, by name: what changes when anything was committed. */
@@ -2482,8 +2418,6 @@ export class LanceIndex implements IndexStore {
             [gk(gen, `table.${kind}`)]: name,
             [gk(gen, "optimized_versions")]: formatVersions(baseline),
           });
-          // The copy's full-text index covers every row: nothing an optimize left over remains.
-          if (kind === "events") this.leftover.delete(gen);
           await this.options.beforeScrubStep?.("switched", kind);
           copy = undefined;
         }
