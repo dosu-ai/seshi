@@ -2,17 +2,20 @@
 # The Docker Sandboxes demo (DEMO.md) in one terminal, the same way every time, from any directory.
 #
 #   demo.sh           the whole demo: starts from scratch, then runs each scene and waits for Enter
-#   demo.sh reset     remove the demo's sandbox, server and sessions, and the stored token
+#   demo.sh reset     remove the demo's sandbox, server and sessions
 #   demo.sh watch     a live list of the sessions on the server, for a second terminal (optional)
 #
 # DEMO_AUTO=1 runs it without waiting for Enter, to rehearse. The demo runs its own Compose
 # project ($DEMO_PROJECT, default seshi-demo) on its own port ($DEMO_PORT, default 17200) with
 # its own config in $DEMO_STATE (default ~/.seshi-demo) and a unique per-run sandbox name
 # (`seshi-claude-demo-<run_id>`), so it never touches your real seshi server, its volumes,
-# deploy/docker/.env, your `seshi-claude` sandbox, or your seshi login. Before deleting any
-# sandbox or the `seshi` secret in `sbx`, demo.sh verifies a recorded ownership proof (a per-run
-# nonce inside the sandbox, and a creation/identity marker for the secret); anything it cannot
-# prove this demo created requires confirmation (or DEMO_FORCE=1 in automation).
+# deploy/docker/.env, your `seshi-claude` sandbox, or your seshi login. It stores no secret in
+# `sbx`: the sandbox signs in with a short-lived device token for a demo-only owner. The `seshi`
+# binding the environment file adds for the demo's port (without it, sbx 0.55 strips the token
+# from requests to the server) is removed with the sandbox when this demo created it, and
+# pointed out when it was added to a `seshi` binding you already had. Before
+# deleting a sandbox, demo.sh checks a per-run nonce it put inside it; a sandbox it cannot prove
+# it created needs confirmation (or DEMO_FORCE=1).
 set -eu
 
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -29,6 +32,8 @@ SANDBOX_HOST="localhost:$DEMO_PORT"
 NEXT_PORT=$((DEMO_PORT + 1))
 STATE=${DEMO_STATE:-$HOME/.seshi-demo}
 DEMO_DOCKER_DIR="$STATE/docker"
+DEMO_ENV_FILE="$STATE/claude.sbxenv.yaml"
+SBX_CREDENTIALS="$HOME/.config/sbx/credentials.yaml"
 
 for tool in docker sbx seshi jq openssl; do
   command -v "$tool" >/dev/null 2>&1 || {
@@ -114,45 +119,6 @@ box_owned_by_demo() {
   actual=$(sbx exec "$target" -- cat /home/agent/.seshi-demo-id 2>/dev/null || true)
   [ "$actual" = "$expected" ]
 }
-secret_exists() { sbx secret ls 2>/dev/null | grep -Eq '(^|[[:space:]])seshi([[:space:]]|$)'; }
-# Extract a verifiable creation/identity marker for the `seshi` secret when `sbx secret ls`
-# exposes one (JSON id/timestamp/hash, or a table row carrying digits/timestamp after the name).
-# Returns non-zero if `sbx` reports only a bare name, which cannot distinguish a replacement.
-secret_marker() {
-  if json_out=$(sbx secret ls --json 2>/dev/null) && [ -n "$json_out" ]; then
-    marker=$(printf '%s' "$json_out" | jq -cer '
-      (if type == "array" then . else (.secrets // .items // []) end)
-      | map(select((.service // .name // "") == "seshi"))
-      | .[0] // empty
-      | {
-          id: (.id // .uuid // .fingerprint // .digest // .hash // null),
-          created: (.createdAt // .created_at // .created // null),
-          updated: (.updatedAt // .updated_at // .updated // null)
-        }
-      | select(.id != null or .created != null or .updated != null)
-    ' 2>/dev/null || true)
-    if [ -n "$marker" ]; then
-      printf 'json:%s' "$marker"
-      return 0
-    fi
-  fi
-  line=$(sbx secret ls 2>/dev/null | awk '$1 == "seshi" { print; exit }')
-  rest=$(printf '%s' "$line" | awk '{ $1 = ""; sub(/^[[:space:]]+/, ""); print }')
-  case "$rest" in
-    *[0-9]*)
-      printf 'line:%s' "$line"
-      return 0
-      ;;
-  esac
-  return 1
-}
-secret_owned_by_demo() {
-  [ -r "$STATE/secret-marker" ] || return 1
-  expected=$(cat "$STATE/secret-marker" 2>/dev/null || true)
-  [ -n "$expected" ] || return 1
-  actual=$(secret_marker 2>/dev/null || true)
-  [ -n "$actual" ] && [ "$actual" = "$expected" ]
-}
 # Waits up to $2 seconds for the command after it to succeed, printing a dot every 2 seconds.
 wait_for() {
   what=$1 limit=$2
@@ -168,6 +134,39 @@ wait_for() {
   echo
 }
 
+# Whether sbx's credentials.yaml binds anything to the demo's server, and whether it has a
+# `seshi` binding at all.
+binding_listed() { grep -qsF "$SANDBOX_HOST" "$SBX_CREDENTIALS"; }
+seshi_bound() { grep -qsE '^[[:space:]]+seshi:' "$SBX_CREDENTIALS"; }
+# Removes the demo's sandbox through its environment file. `--prune-bindings` removes the whole
+# `seshi` binding, not just the demo's domain, so it is passed only when this demo created that
+# binding (binding-created).
+remove_box() {
+  target=$1
+  if [ -r "$DEMO_ENV_FILE" ]; then
+    set -- --force --skip-host-commands --name "$target" \
+      --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST"
+    [ ! -e "$STATE/binding-created" ] || set -- "$@" --prune-bindings
+    sbx env rm "$@" "$DEMO_ENV_FILE" >/dev/null 2>&1 || sbx rm --force "$target" >/dev/null 2>&1
+  else
+    sbx rm --force "$target" >/dev/null 2>&1
+  fi
+}
+# After remove_box: say what happened to the binding this demo added.
+report_binding() {
+  if [ -e "$STATE/binding-created" ]; then
+    if binding_listed; then
+      printf '  ! the seshi binding for %s is still in %s; remove it by hand\n' "$SANDBOX_HOST" "$SBX_CREDENTIALS" >&2
+    else
+      ok "removed the seshi binding for $SANDBOX_HOST this demo added"
+    fi
+  elif [ -e "$STATE/binding-added" ] && binding_listed; then
+    printf '  ! %s was added to your seshi binding in %s; remove that one line by hand (the rest is yours)\n' \
+      "$SANDBOX_HOST" "$SBX_CREDENTIALS" >&2
+  fi
+  rm -f "$STATE/binding-created" "$STATE/binding-added"
+}
+
 reset() {
   if [ -r "$STATE/box-name" ]; then
     old_box=$(cat "$STATE/box-name" 2>/dev/null || true)
@@ -175,19 +174,13 @@ reset() {
       if ! box_owned_by_demo "$old_box"; then
         confirm_destroy "sandbox '$old_box'"
       fi
-      sbx rm --force "$old_box" >/dev/null 2>&1 && ok "removed sandbox $old_box"
+      remove_box "$old_box" && ok "removed sandbox $old_box"
     fi
   fi
+  report_binding
   running=$(compose ps -aq 2>/dev/null || true)
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   [ -z "$running" ] || ok "removed the demo seshi server ($DEMO_PROJECT) and its sessions"
-  if secret_exists; then
-    if ! secret_owned_by_demo; then
-      confirm_destroy "sbx secret 'seshi'"
-    fi
-    sbx secret rm seshi --force >/dev/null 2>&1 || sbx secret rm seshi >/dev/null
-    ok "removed the seshi token stored in sbx"
-  fi
   rm -rf "$STATE"
 }
 
@@ -264,13 +257,13 @@ else empty end'
 
 run() {
   scene "0. Starting from scratch"
-  caption "Last demo run's sandbox, server ($DEMO_PROJECT on port $DEMO_PORT), sessions and token go; a fresh server and token take their place."
+  caption "Last demo run's sandbox, server ($DEMO_PROJECT on port $DEMO_PORT) and sessions go; a fresh server takes their place."
   reset
   mkdir -p "$DEMO_DOCKER_DIR" && chmod 700 "$STATE"
   RUN_ID=$(openssl rand -hex 4)
   BOX="${BOX_PREFIX}-${RUN_ID}"
   BOX_NONCE=$(openssl rand -hex 16)
-  DEMO_ENV_FILE="$STATE/claude.sbxenv.yaml"
+  # The example, with this run's sandbox name and the kit's full path.
   awk -v box="$BOX" -v kit="$KIT_DIR/seshi-sandbox-kit" '
     /^name:[[:space:]]/ { print "name: " box; next }
     /source:[[:space:]]*\.\.\/seshi-sandbox-kit/ {
@@ -284,31 +277,34 @@ run() {
   compose exec -T seshi seshi admin init --json | jq -r .admin.token |
     s login --server "$SERVER" --token - >/dev/null
   ok "demo seshi server ($DEMO_PROJECT) running on $SERVER"
-  s tokens create device --owner "$OWNER" --expires 1d --json | jq -r .token |
-    sbx secret set seshi >/dev/null 2>&1
-  if marker=$(secret_marker 2>/dev/null) && [ -n "$marker" ]; then
-    printf '%s\n' "$marker" >"$STATE/secret-marker"
-  else
-    rm -f "$STATE/secret-marker"
-  fi
-  ok "short-lived device token for $OWNER stored in sbx as the secret 'seshi'"
   pause "show the environment file"
 
   scene "1. The definition"
   caption "One file: an agent, the seshi kit, and where the server is."
-  grep -v '^ *#' "$ENV_FILE" | sed '/^$/d; s/^/  /'
+  grep -v '^ *#' "$DEMO_ENV_FILE" | sed "s#$KIT_DIR/#../#g" | sed '/^$/d; s/^/  /'
   pause "ask Docker what this sandbox will get"
   echo
   sbx env plan "$DEMO_ENV_FILE" \
     --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" 2>&1 |
     sed "s#$KIT_DIR/##g" | sed '/^$/d'
   echo
-  caption "Before the sandbox exists: the kit, a credential the proxy adds only for the seshi server, and a flush before removal."
+  caption "Before the sandbox exists: the kit, the one network rule it adds for the seshi server, the binding that lets seshi's own sign-in through, and a flush before removal."
   pause "create the sandbox"
 
   scene "2. Create the sandbox"
-  caption "Creating it installs seshi's capture hooks in Claude Code. Booting it signs seshi in, in the background."
-  sbx env run --detach "$DEMO_ENV_FILE" \
+  caption "Creating it installs seshi's capture hooks in Claude Code. Then seshi in the sandbox signs in with a device token, once: every later boot keeps it."
+  # The environment's binding lets the sandbox's own sign-in reach the server. Remember whether
+  # it was there before, so the demo removes only a binding it created.
+  if binding_listed; then
+    :
+  elif seshi_bound; then
+    : >"$STATE/binding-added"
+  else
+    : >"$STATE/binding-created"
+  fi
+  # Scene 1 showed the plan, so apply it without asking again (sbx asks for --force without a
+  # TTY, and with one its prompt would land in create.log).
+  sbx env run --detach --force "$DEMO_ENV_FILE" \
     --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" >"$STATE/create.log" 2>&1 ||
     { clean <"$STATE/create.log"; fail "sbx could not create the sandbox"; }
   printf '%s\n' "$BOX" >"$STATE/box-name"
@@ -318,6 +314,10 @@ run() {
     fail "could not record demo ownership marker inside sandbox $BOX"
   ok "created sandbox $BOX from docker.io/sbx/claude and the seshi kit"
   ok "seshi's capture hooks added to Claude Code"
+  # The token goes from the host's seshi into the sandbox's, never onto the screen.
+  s tokens create device --owner "$OWNER" --expires 1d --json | jq -r .token |
+    sbx exec -i "$BOX" -- seshi-sandbox login --server="$SANDBOX_SERVER" 2>&1 | clean | sed 's/^/  /' ||
+    true
   wait_for "seshi to sign in inside the sandbox" 120 in_box seshi-sandbox status ||
     fail "seshi did not sign in: sbx exec $BOX -- seshi-sandbox status"
   in_box seshi-sandbox status | clean | sed 's/^/  /'
@@ -385,11 +385,10 @@ handles the token."
   caption "credential is the token itself. sensitive-file is each tool call that read or wrote .env, withheld whole."
   pause "show the token the sandbox holds"
 
-  scene "7. The sandbox never sees the upload token"
-  # shellcheck disable=SC2016 # expanded in the sandbox, not here
-  in_box sh -c 'echo "SESHI_TOKEN=$(printenv SESHI_TOKEN | cut -c1-20)..."' | clean | sed 's/^/  /'
+  scene "7. What the sandbox's upload token can do"
+  in_box seshi whoami | clean | sed -n '1p;/^ *role /p;/^ *scopes /p' | sed 's/^ */  /'
   echo
-  caption "A placeholder. The proxy on the host adds the real token, and only to requests to $SANDBOX_HOST."
+  caption "A device token for a demo-only owner, valid for a day: it uploads, and reads back only that owner's sessions. With an HTTPS server it could stay on the host, where the proxy adds it to each request; sbx 0.55 adds it to HTTPS requests only, and this demo's server is plain HTTP on this machine."
   pause "try to reach other hosts from the sandbox"
 
   scene "8. The sandbox's network is closed by default"
@@ -409,9 +408,10 @@ handles the token."
     clean <"$STATE/flush.out" | sed 's/^/  /'
     fail "flush failed; kept sandbox $BOX so no sessions are lost"
   fi
-  sbx rm --force "$BOX" >/dev/null 2>&1
+  remove_box "$BOX"
   rm -f "$STATE/box-name" "$STATE/box-nonce"
   ok "removed sandbox $BOX"
+  report_binding
   echo
   caption "On the server:"
   s sessions ls --owner "$OWNER" | clean | sed 's/^/  /'

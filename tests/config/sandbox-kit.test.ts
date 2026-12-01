@@ -174,7 +174,14 @@ describe("deploy/sandbox/demo.sh", () => {
     expect(statSync(join(SANDBOX, "demo.sh")).mode & 0o111).not.toBe(0);
     expect(demo).toContain("BOX_PREFIX=seshi-claude-demo");
     expect(demo).toContain("box_owned_by_demo");
-    expect(demo).toContain("secret_owned_by_demo");
+    // It keeps no token on the host, and removes only a binding it added.
+    expect(demo).not.toMatch(/sbx secret (set|rm)/);
+    expect(demo).toContain("--prune-bindings");
+    expect(demo).toContain('[ ! -e "$STATE/binding-created" ] || set -- "$@" --prune-bindings');
+    expect(demo).toContain(': >"$STATE/binding-added"');
+    // Scene 1 showed the plan; without --force a non-TTY run fails and a TTY run hides the prompt.
+    expect(demo).toContain('sbx env run --detach --force "$DEMO_ENV_FILE"');
+    expect(demo).toContain("seshi-sandbox login --server=");
     expect(demo).toContain('ENV_FILE="$KIT_DIR/examples/claude.sbxenv.yaml"');
     // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX shell parameter expansion, meant literally
     expect(demo).toContain("DEMO_PROJECT=${DEMO_PROJECT:-seshi-demo}");

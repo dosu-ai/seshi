@@ -1,11 +1,13 @@
 #!/bin/sh
 # seshi's part of a Docker sandbox's life. The seshi sandbox kit runs `setup` once, when the
-# sandbox is created, and `start` on every boot. `status` checks hooks and sign-in, and `flush`
-# is for you, or an environment file's preRemove, before the sandbox is deleted.
+# sandbox is created, and `start` on every boot. `login` signs in with a token typed into the
+# sandbox, `status` checks hooks, capture and sign-in, and `flush` is for you, or an environment
+# file's preRemove, before the sandbox is deleted.
 #
 #   seshi-sandbox setup                                    # add capture hooks to the agents here
 #   seshi-sandbox start --server=<url> [--host=<host:port>] # sign in with a device token, drain queue
-#   seshi-sandbox status                                   # check hooks and sign-in; exit 1 if broken
+#   seshi-sandbox login --server=<url>                     # sign in with a device token on stdin
+#   seshi-sandbox status                                   # check hooks, capture, sign-in; exit 1 if broken
 #   seshi-sandbox flush                                    # send everything; exit 1 if any is left
 #
 # setup and start always exit 0: a capture kit must never stop a sandbox from starting, so
@@ -393,18 +395,54 @@ setup() {
   check_hooks || true
 }
 
-login() {
+# The server and owner `seshi whoami --json` reports, as "<where> <owner>"; nothing unless both
+# are there. A listener that answers `seshi login` but is not a seshi server names no owner.
+signed_in_as() {
+  whoami_json=$(run_with_timeout "${1:-15}" "$SESHI" whoami --json 2>/dev/null) || return 1
+  signed_server=$(json_string_field where "$whoami_json")
+  signed_owner=$(json_string_field owner "$whoami_json")
+  [ -n "$signed_server" ] && [ -n "$signed_owner" ] || return 1
+  printf '%s %s' "$signed_server" "$signed_owner"
+}
+
+# After `seshi login` exits 0: the server must name an owner, or the sign-in is not recorded and
+# the credential is dropped, so the uploader sends nothing to whatever answered.
+record_sign_in() {
   server=$1
-  if [ -z "${SESHI_TOKEN:-}" ]; then
-    say "no SESHI_TOKEN: run 'sbx secret set seshi' on the host with a device token, or 'seshi login --server $server --token -' in the sandbox"
+  if who=$(signed_in_as "$2"); then
+    write_profile "${who%% *}" "${who#* }" ||
+      say "warning: could not record signed-in sandbox profile"
+    say "signed in to ${who%% *} as ${who#* }"
     return 0
   fi
+  "$SESHI" logout --server "$server" >/dev/null 2>&1 || true
+  say "$server accepted the sign-in, but 'seshi whoami' names no owner there; signed out again. Is a seshi server listening at $server?"
+  return 1
+}
+
+# Why a server refused the credential (exit 2, 3 or 5), and what to do.
+explain_refusal() {
+  server=$1
+  case "$server" in
+    http://*)
+      bound=$(expected_host_for_server "$server" || printf '%s' "<host:port>")
+      say "$server refused the credential. Over plain http://, sbx 0.55 and later never put a token stored with 'sbx secret set seshi' on a request (the server got the sandbox's placeholder), and without a 'seshi' binding for $bound in ~/.config/sbx/credentials.yaml they strip the Authorization header altogether. Add that binding on the host, then sign in inside the sandbox: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server (or use an https:// server)"
+      ;;
+    *)
+      say "$server refused the credential. Store a device token (org keys are not supported in sandboxes) with 'sbx secret set seshi', approve it for this server, then run: seshi-sandbox start --server=$server"
+      ;;
+  esac
+}
+
+# Sign in with $1 (a device token), trying up to LOGIN_TRIES times. Device tokens only: `seshi
+# login --token -` never sends X-Seshi-User, so an org key is refused by the server with exit 5.
+# LOGIN_TRIES, LOGIN_WAIT, LOGIN_TIMEOUT and LOGIN_DEADLINE are overridable for tests.
+# Returns 0 once signed in with an owner, 1 otherwise.
+login_with() {
+  server=$1
+  token=$2
+  max_tries=${3:-${LOGIN_TRIES:-60}}
   check_timeout
-  # Device tokens only: `seshi login --token -` never sends X-Seshi-User, so an org key is
-  # refused by the server with exit 5. Runs in the background so it can wait out a server that
-  # is down or still starting; sessions queue meanwhile and upload once signed in.
-  # LOGIN_TRIES, LOGIN_WAIT, LOGIN_TIMEOUT and LOGIN_DEADLINE are overridable for tests.
-  max_tries=${LOGIN_TRIES:-60}
   wait_secs=${LOGIN_WAIT:-15}
   try_timeout=${LOGIN_TIMEOUT:-15}
   deadline=$(($(date +%s) + ${LOGIN_DEADLINE:-900}))
@@ -412,27 +450,27 @@ login() {
   last_code=0
   last_out=""
   while :; do
-    out=$(printf '%s' "$SESHI_TOKEN" | run_with_timeout "$try_timeout" "$SESHI" login --server "$server" --token - 2>&1)
+    out=$(printf '%s' "$token" | run_with_timeout "$try_timeout" "$SESHI" login --server "$server" --token - 2>&1)
     code=$?
     case "$code" in
       0)
         [ -n "$out" ] && printf '%s\n' "$out"
-        whoami_json=$(run_with_timeout "$try_timeout" "$SESHI" whoami --json 2>/dev/null || true)
-        signed_server=$(json_string_field where "$whoami_json")
-        signed_owner=$(json_string_field owner "$whoami_json")
-        write_profile "${signed_server:-${server%/}}" "$signed_owner" ||
-          say "warning: could not record signed-in sandbox profile"
-        return 0
+        record_sign_in "$server" "$try_timeout"
+        return
         ;;
       2 | 3 | 5)
         [ -n "$out" ] && printf '%s\n' "$out"
-        say "$server refused to sign in (exit $code); store a device token (org keys are not supported in sandboxes) with 'sbx secret set seshi', then run: seshi-sandbox start --server=$server"
-        return 0
+        explain_refusal "$server"
+        return 1
         ;;
     esac
     tries=$((tries + 1))
     last_code=$code
     last_out=$out
+    if [ "$max_tries" -le 1 ]; then
+      say "sign-in to $server failed (exit $code): ${out:-timed out}"
+      return 1
+    fi
     if [ "$tries" -eq 1 ]; then
       say "sign-in to $server failed (attempt 1, exit $code): ${out:-timed out}; retrying for up to 15 minutes"
     fi
@@ -442,10 +480,54 @@ login() {
         say "sign-in to $server failed (attempt $tries, exit $last_code): ${last_out:-timed out}"
       fi
       say "could not reach $server; sessions wait in the queue. The next boot tries again, or run: seshi-sandbox start --server=$server"
-      return 0
+      return 1
     fi
     sleep "$wait_secs"
   done
+}
+
+# The startup hook's sign-in. A sandbox already signed in to this server (by an earlier boot, or
+# by hand with `seshi-sandbox login`) stays as it is. Runs in the background so it can wait out a
+# server that is down or still starting; sessions queue meanwhile and upload once signed in.
+login() {
+  server=$1
+  check_timeout
+  if who=$(signed_in_as "${LOGIN_TIMEOUT:-15}") && [ "${who%% *}" = "${server%/}" ]; then
+    write_profile "${who%% *}" "${who#* }" ||
+      say "warning: could not record signed-in sandbox profile"
+    say "signed in to ${who%% *} as ${who#* }"
+    return 0
+  fi
+  if [ -z "${SESHI_TOKEN:-}" ]; then
+    say "not signed in, and no SESHI_TOKEN. Sign in inside the sandbox: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server (or, for an https:// server, store the token on the host with 'sbx secret set seshi')"
+    return 0
+  fi
+  login_with "$server" "$SESHI_TOKEN" || true
+}
+
+# `seshi-sandbox login --server=<url>`: a device token typed or piped into the sandbox. The token
+# is then stored in the sandbox (credentials.json, 0600), unlike one the proxy adds.
+login_cmd() {
+  server=""
+  for arg in "$@"; do
+    case "$arg" in
+      --server=*) server=${arg#--server=} ;;
+      *) say "unknown argument $arg"; return 2 ;;
+    esac
+  done
+  if [ -z "$server" ]; then
+    say "usage: <device token> | seshi-sandbox login --server=<url>"
+    return 2
+  fi
+  token=$(cat)
+  token=$(printf '%s' "$token" | tr -d ' \r\n\t')
+  if [ -z "$token" ]; then
+    say "no token on stdin: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server"
+    return 2
+  fi
+  keychain_off || say "could not write the seshi CLI config"
+  login_with "$server" "$token" 1 || return 1
+  "$SESHI" daemon --once >/dev/null 2>&1 || say "the uploader exited $?; 'seshi capture status' says why"
 }
 
 start() {
@@ -475,10 +557,43 @@ start() {
   "$SESHI" daemon --once || say "the uploader exited $?; 'seshi-sandbox status' and 'seshi capture status' say why"
 }
 
+# Whether capture is on: `seshi capture status --json` puts its decision for this folder
+# first, under "here", and says when it is paused.
+check_capture() {
+  status_json=$("$SESHI" capture status --json 2>/dev/null)
+  flat=$(printf '%s' "$status_json" | tr -d '\n')
+  # The first "capture" key is the one under "here".
+  here=$(printf '%s\n' "$status_json" |
+    awk '/"capture":[[:space:]]*(true|false)/ { sub(/.*"capture":[[:space:]]*/, ""); sub(/[^a-z].*/, ""); print; exit }')
+  case "$here" in
+    true) on=1 ;;
+    false) on=0 ;;
+    *)
+      say "capture UNKNOWN: could not read 'seshi capture status --json'"
+      return 1
+      ;;
+  esac
+  reason=$(json_string_field reason "$status_json")
+  if [ "$on" = 1 ]; then
+    say "capture ok: ${reason:-on}"
+    return 0
+  fi
+  until=$(printf '%s' "$flat" | sed -n 's/.*"paused": *{[^}]*"until": *"\([^"]*\)".*/\1/p')
+  if [ -n "$until" ]; then
+    say "capture PAUSED until $until: ${reason:-paused} (seshi capture resume)"
+  else
+    say "capture OFF: ${reason:-off} (seshi capture on)"
+  fi
+  return 1
+}
+
 status() {
   check_timeout
   bad=0
   if ! check_hooks; then
+    bad=1
+  fi
+  if ! check_capture; then
     bad=1
   fi
   whoami_out=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami 2>&1)
@@ -647,10 +762,11 @@ flush() {
 case "${1:-}" in
   setup) setup; exit 0 ;;
   start) shift; start "$@"; exit 0 ;;
+  login) shift; login_cmd "$@" ;;
   status) status ;;
   flush) flush ;;
   *)
-    echo "usage: seshi-sandbox setup | start --server=<url> [--host=<host:port>] | status | flush" >&2
+    echo "usage: seshi-sandbox setup | start --server=<url> [--host=<host:port>] | login --server=<url> | status | flush" >&2
     exit 2
     ;;
 esac

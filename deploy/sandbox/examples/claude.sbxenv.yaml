@@ -1,10 +1,14 @@
 # A Claude Code sandbox whose sessions go to a seshi server. With the server kit
-# (deploy/docker/) running on this machine and a device token stored with `sbx secret set
-# seshi`, this is all it takes:
+# (deploy/docker/) running on this machine, create it, sign it in with a device token, and run
+# it (from sbx 0.55 a token stored on the host reaches only an HTTPS server):
 #
+#   sbx env run --detach deploy/sandbox/examples/claude.sbxenv.yaml
+#   seshi tokens create device --owner you+sbx@example.com --expires 7d --json | jq -r .token |
+#     sbx exec -i seshi-claude -- seshi-sandbox login --server=http://host.docker.internal:7200
 #   sbx env run deploy/sandbox/examples/claude.sbxenv.yaml
 #
-# For a server elsewhere (always include the port, e.g. :443 for HTTPS):
+# For a server elsewhere (always include the port, e.g. :443 for HTTPS), with the device token
+# kept on the host by `sbx secret set seshi`:
 #
 #   sbx env run deploy/sandbox/examples/claude.sbxenv.yaml \
 #     --env-arg server=https://seshi.example.com --env-arg host=seshi.example.com:443
@@ -26,7 +30,11 @@ kits:
       server: "${{ env.args.server }}"
       host: "${{ env.args.host }}"
 
-# Lets the proxy put the seshi secret in requests to the server, and nowhere else.
+# Lets the proxy put the seshi secret (`sbx secret set seshi`) in requests to the server, and
+# nowhere else; from sbx 0.55 only HTTPS requests get it. Over plain HTTP the binding is still
+# needed: without it sbx 0.55 strips the Authorization header from requests to the server, and
+# seshi in the sandbox cannot sign in. `sbx env rm` leaves the binding in
+# ~/.config/sbx/credentials.yaml; `--prune-bindings` removes the whole `seshi` binding.
 bindings:
   seshi:
     apiKey:
@@ -34,8 +42,9 @@ bindings:
         - "${{ env.args.host }}"
 
 lifecycle:
-  # A last try at sending what is queued. It runs after the removal is approved, and a failure
-  # only warns, so flush first: sbx exec <name> -- seshi-sandbox flush && sbx env rm <file>
+  # A last try at sending what is queued. Only `sbx env rm` runs it (plain `sbx rm` runs no
+  # step), after the removal is approved, and a failure only warns, so flush first:
+  #   sbx exec <name> -- seshi-sandbox flush && sbx stop <name> && sbx env rm <file>
   preRemove:
     - name: Send the sessions seshi has not uploaded yet
       command: sbx exec "$SBX_SANDBOX_NAME" -- seshi-sandbox flush

@@ -9,10 +9,12 @@
 # - the install hook adds seshi's hooks beside the ones the stock claude and codex kits write,
 #   twice without duplicates, with the shared skills folders mounted read-only, and prints one
 #   verdict line per agent;
-# - `seshi-sandbox status` exits non-zero before sign-in or when hooks are missing, and 0 once
-#   hooks are installed and sign-in succeeds;
+# - `seshi-sandbox status` exits non-zero before sign-in, when hooks are missing, or while
+#   capture is off or paused, and 0 once hooks are installed, capture is on and sign-in succeeds;
 # - the startup hook signs in with a device token, refuses org-key sign-in without failing
 #   sandbox creation, and warns when --server and --host do not match;
+# - `seshi-sandbox login` signs in with a token on stdin, and the next boot keeps that sign-in;
+#   neither takes a listener that is not a seshi server (no owner in `seshi whoami`) for one;
 # - a Claude Code session with a planted secret reaches the server already redacted, so the
 #   server finds nothing left to redact;
 # - `seshi-sandbox flush` refuses to run as root, refuses a different signed-in profile for the
@@ -67,7 +69,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     compose logs --no-color seshi 2>/dev/null | tail -40 || true
   fi
-  docker rm -f "$BOX" >/dev/null 2>&1 || true
+  docker rm -f "$BOX" "$BOX-fake" >/dev/null 2>&1 || true
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   docker image rm -f "$TEST_IMAGE" >/dev/null 2>&1 || true
   if [ -n "$BUILT_KIT" ]; then docker image rm -f "$BUILT_KIT" >/dev/null 2>&1 || true; fi
@@ -290,6 +292,73 @@ as_agent SESHI_TOKEN="$DEVICE_TOKEN" seshi-sandbox start --server="$SERVER" --ho
 as_agent seshi whoami | grep -qF "$OWNER" ||
   fail "not signed in as the token's owner: $(as_agent seshi whoami 2>&1)"
 as_agent seshi-sandbox status || fail "status failed after setup and sign-in"
+
+echo "== status fails while capture is off or paused"
+as_agent seshi capture off >/dev/null
+if as_agent seshi-sandbox status >capture-off.out 2>&1; then
+  cat capture-off.out
+  fail "status reported ok with capture off"
+fi
+grep -q 'capture OFF' capture-off.out || fail "status did not say capture is off: $(cat capture-off.out)"
+as_agent seshi capture on >/dev/null
+as_agent seshi capture pause 10m >/dev/null
+if as_agent seshi-sandbox status >capture-paused.out 2>&1; then
+  cat capture-paused.out
+  fail "status reported ok with capture paused"
+fi
+grep -q 'capture PAUSED until' capture-paused.out ||
+  fail "status did not say capture is paused: $(cat capture-paused.out)"
+as_agent seshi capture resume >/dev/null
+as_agent seshi-sandbox status >/dev/null || fail "status failed once capture resumed"
+
+echo "== login with a token on stdin, kept by the next boot"
+printf '%s' "$DEVICE_TOKEN" | as_agent HOME=/tmp/typed seshi-sandbox login --server="$SERVER" ||
+  fail "login with a token on stdin failed"
+TYPED_OUT=$(as_agent HOME=/tmp/typed seshi-sandbox start --server="$SERVER" --host=seshi:7200 2>&1)
+printf '%s\n' "$TYPED_OUT" | grep -q "signed in to $SERVER as $OWNER" ||
+  fail "the boot did not keep the typed-in sign-in: $TYPED_OUT"
+as_agent HOME=/tmp/typed seshi-sandbox status >/dev/null ||
+  fail "status failed after a typed-in sign-in"
+as_agent HOME=/tmp/typed cat /tmp/typed/.local/state/seshi/sandbox-profile | grep -qx "owner=$OWNER" ||
+  fail "login did not record the owner"
+if printf 'not-a-token' | as_agent HOME=/tmp/typed-bad seshi-sandbox login --server="$SERVER" \
+  >typed-bad.out 2>&1; then
+  fail "login accepted a token the server refuses"
+fi
+grep -q 'refused the credential' typed-bad.out || fail "login did not explain the refusal: $(cat typed-bad.out)"
+if as_agent HOME=/tmp/typed-bad seshi-sandbox login --server="$SERVER" </dev/null >/dev/null 2>&1; then
+  fail "login succeeded with nothing on stdin"
+fi
+
+echo "== a listener that is not a seshi server is not taken for one"
+CADDY_IMAGE=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(caddy:[^[:space:]]*\)$/\1/p' \
+  "$ROOT/deploy/docker/compose.tls.yaml")
+[ -n "$CADDY_IMAGE" ] || fail "no Caddy image in deploy/docker/compose.tls.yaml"
+docker run -d --name "$BOX-fake" --network "${PROJECT}_default" --network-alias fake \
+  "$CADDY_IMAGE" caddy respond --listen :7300 --body '{}' >/dev/null
+i=0
+until docker exec "$BOX-fake" wget -q -O /dev/null http://127.0.0.1:7300/ 2>/dev/null; do
+  i=$((i + 1))
+  [ "$i" -ge 30 ] && fail "the stand-in listener did not start"
+  sleep 1
+done
+if printf '%s' "$DEVICE_TOKEN" | as_agent HOME=/tmp/fake seshi-sandbox login \
+  --server=http://fake:7300 >fake.out 2>&1; then
+  cat fake.out
+  fail "login succeeded against a listener that is not a seshi server"
+fi
+grep -q 'names no owner' fake.out || fail "login did not explain the missing owner: $(cat fake.out)"
+if as_agent HOME=/tmp/fake seshi whoami >/dev/null 2>&1; then
+  fail "still signed in to a listener that is not a seshi server"
+fi
+FAKE_START=$(as_agent HOME=/tmp/fake-start LOGIN_TRIES=1 SESHI_TOKEN="$DEVICE_TOKEN" \
+  seshi-sandbox start --server=http://fake:7300 --host=fake:7300 2>&1)
+printf '%s\n' "$FAKE_START" | grep -q 'names no owner' ||
+  fail "start did not refuse a listener that is not a seshi server: $FAKE_START"
+if as_agent HOME=/tmp/fake-start grep -q '^owner=.' /tmp/fake-start/.local/state/seshi/sandbox-profile 2>/dev/null; then
+  fail "start recorded a sign-in against a listener that is not a seshi server"
+fi
+docker rm -f "$BOX-fake" >/dev/null
 
 echo "== flush refuses to run as root or under a mismatched same-uid profile"
 if docker exec -u 0 "$BOX" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root \

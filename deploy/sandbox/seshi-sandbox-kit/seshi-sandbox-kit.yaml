@@ -1,7 +1,7 @@
 # syntax=docker/sandbox-kit:3@sha256:fcd2684c83ae7b17dd4b757d8ff1ab207908453cd457e013c21cc574fd6e20cd
 # seshi for Docker Sandboxes: a mixin for the stock claude and codex agents. It installs a
-# released seshi, hooks it into the agents when the sandbox is created, and signs in when the
-# sandbox boots, so every session the agent runs is captured, redacted in the sandbox, and
+# released seshi, hooks it into the agents when the sandbox is created, and keeps it signed in
+# on every boot, so every session the agent runs is captured, redacted in the sandbox, and
 # uploaded to a seshi server. deploy/sandbox/README.md explains each part.
 schemaVersion: "3"
 kind: mixin
@@ -21,8 +21,9 @@ args:
     description: seshi release to install
     buildArg: SESHI_VERSION
   server:
-    # Plain HTTP only to a server on this machine: the proxy puts the real token on the
-    # request, so anything that crosses a network must be HTTPS.
+    # Plain HTTP only to a server on this machine; anything that crosses a network must be
+    # HTTPS. From sbx 0.55 the proxy adds the stored token only to HTTPS requests, so a sandbox
+    # using a server on this machine is signed in inside it (`seshi-sandbox login`).
     default: "http://host.docker.internal:7200"
     pattern: '^(http://host\.docker\.internal|https://[A-Za-z0-9.-]+)(:[0-9]{1,5})?$'
     description: The seshi server's URL, as the sandbox reaches it (https, or http://host.docker.internal for this machine)
@@ -50,8 +51,8 @@ capabilities:
 
   # The upload credential, kept on the host: `sbx secret set seshi`. The sandbox sees a
   # placeholder in SESHI_TOKEN, and the proxy puts the real token in the Authorization header
-  # of requests to the server. Optional: without it, the kit still captures, and a person can
-  # run `seshi login` in the sandbox.
+  # of requests to the server (HTTPS only from sbx 0.55). Optional: without it, the kit still
+  # captures, and a person signs in inside the sandbox with `seshi-sandbox login`.
   - type: com.docker.sandbox/credential@1
     optional: true
     description: seshi upload token (a device token from `seshi tokens create device`)
