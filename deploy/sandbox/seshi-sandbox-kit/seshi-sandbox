@@ -983,10 +983,21 @@ flush() {
     say "not everything was sent; do not remove this sandbox yet"
     return 1
   fi
+  # The pass above may have sent a session the first upload reported as waiting, retrying or
+  # resending, so what is held comes from asking again now; refusals from the first upload stand.
+  final_out=$("$SESHI" upload --since 30d --json 2>&1)
+  final_code=$?
+  if [ "$final_code" -ne 0 ]; then
+    printf '%s\n' "$final_out"
+    "$SESHI" capture status || true
+    say "upload failed after the uploader's pass (exit $final_code); do not remove this sandbox yet"
+    return 1
+  fi
+  final_issues=$(upload_unsettled_sessions "$final_out")
   # Inspect every session in state.json (not just the 5 most recent in capture status --json)
   # plus any unsettled outcomes from `seshi upload --since 30d --json`.
   state_issues=$(state_unsettled_sessions "$state_dir/state.json")
-  all_issues=$(printf '%s\n%s\n' "$upload_issues" "$state_issues" | awk -F '\t' 'NF >= 3 && !seen[$1 FS $3]++')
+  all_issues=$(printf '%s\n%s\n%s\n' "$upload_refused" "$final_issues" "$state_issues" | awk -F '\t' 'NF >= 3 && !seen[$1 FS $3]++')
   refused_list=$(printf '%s\n' "$all_issues" | awk -F '\t' '$1 == "refused"')
   held_list=$(printf '%s\n' "$all_issues" | awk -F '\t' '$1 == "held"')
   if [ -n "$refused_list" ]; then

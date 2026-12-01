@@ -192,8 +192,9 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
   the capture state and that the signed-in `seshi whoami` profile (server URL and owner) matches
   it, warns if hooks are missing, runs `seshi upload --since 30d --json` (failing on a non-zero
   exit or any refused upload), stops any running background uploader, and exits 0 only when a full
-  `seshi daemon --once` pass left nothing queued, failed, permanently refused, or held locally
-  (such as a short session `too small yet` for the server's filter). See
+  `seshi daemon --once` pass left nothing queued or failed, and a second `seshi upload` after that
+  pass finds nothing permanently refused or held locally (such as a short session `too small yet`
+  for the server's filter). See
   [Removing a sandbox](#removing-a-sandbox).
 
 `setup` and `start` always exit 0: they print what went wrong, and the sandbox starts anyway.
@@ -309,7 +310,8 @@ sbx exec <name> -- seshi-sandbox flush && sbx stop <name> && sbx rm <name>
 `sbx exec` starts a sandbox that has stopped, and from 0.55 `sbx rm` refuses a running sandbox
 unless given `--force`, hence the `sbx stop`. `flush` verifies capture-state ownership and that
 the signed-in `seshi whoami` profile (server URL and owner) matches the capture state, runs
-`seshi upload --since 30d --json`, and drains the queue with `seshi daemon --once`. It exits 1,
+`seshi upload --since 30d --json`, drains the queue with `seshi daemon --once`, then runs the
+same upload again to see what is still held. It exits 1,
 and the `&&` keeps the sandbox, if any session is still queued, held locally below the server's
 minimum size filter (`too small yet` — `flush` lists held sessions; run
 `seshi capture off --session <id>` if you intentionally want to discard a tiny session before

@@ -301,8 +301,13 @@ case "$1" in
   whoami) [ -n "$server" ] && [ -f "$cred" ] || { echo "not signed in" >&2; exit 4; }; cat "$cred" ;;
   logout) rm -f "$cred" ;;
   capture) printf '{"here": {"capture": true, "reason": "on"}, "agents": []}\\n' ;;
+  upload) n=$(($(cat "${dir}/uploads" 2>/dev/null || echo 0) + 1)); echo "$n" >"${dir}/uploads"
+    if [ "$n" = 1 ]; then printf '%s\\n' "\${UPLOAD_1:-}"; else printf '%s\\n' "\${UPLOAD_2:-}"; exit "\${UPLOAD_2_RC:-0}"; fi ;;
+  daemon) printf '{"started": true, "queued": 0, "failed": 0}\\n' ;;
 esac
 exit 0`,
+      // flush reads owners with GNU stat; the files here are this user's.
+      stat: `[ -e "$3" ] && id -u`,
     });
     const script = join(dir, "seshi-sandbox");
     writeFileSync(
@@ -416,6 +421,50 @@ exit 0`,
     });
     expect(proxied.stdout).toContain("refused the token in SESHI_TOKEN");
     expect(proxied.stdout).toContain("placeholder");
+  });
+
+  describe("flush", () => {
+    // `seshi upload --since 30d --json` as seshi prints it, one session with this result.
+    const uploaded = (result: string) =>
+      JSON.stringify(
+        { sessions: [{ path: "/home/agent/s.jsonl", key: "claude-code/s1", result }] },
+        null,
+        2,
+      );
+    const flush = (first: string, second: string) => {
+      profile(SERVER);
+      writeFileSync(credFile(SERVER), DEVICE);
+      return runHelper(["flush"], { UPLOAD_1: first, UPLOAD_2: second });
+    };
+
+    it("lets a session the uploader's pass sent stop blocking removal", () => {
+      const out = flush(uploaded("waiting"), uploaded("uploaded"));
+      expect(out.status, out.stdout + out.stderr).toBe(0);
+      expect(out.stdout).toContain("every session is on the server");
+      expect(calls(dir).match(/seshi upload --since 30d --json/g)).toHaveLength(2);
+    });
+
+    it.each(["waiting", "retrying", "resending"])(
+      "still blocks removal for a session %s after the pass",
+      (result) => {
+        const out = flush(uploaded(result), uploaded(result));
+        expect(out.status).toBe(1);
+        expect(out.stdout).toContain("sessions held locally and not on the server");
+        expect(out.stdout).toContain(`claude-code/s1  (${result})`);
+      },
+    );
+
+    it("blocks removal when the upload after the pass fails", () => {
+      profile(SERVER);
+      writeFileSync(credFile(SERVER), DEVICE);
+      const out = runHelper(["flush"], {
+        UPLOAD_1: uploaded("waiting"),
+        UPLOAD_2: uploaded("uploaded"),
+        UPLOAD_2_RC: "69",
+      });
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain("upload failed after the uploader's pass (exit 69)");
+    });
   });
 
   describe("with SESHI_SERVER naming another server", () => {
