@@ -2,7 +2,15 @@
  * built beside the live one, the scrub, the caps, read-only readers, and crash repair. The
  * behaviour it shares with SQLite is in conformance.test.ts. */
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, Index, MatchQuery, makeArrowTable, Operator } from "@lancedb/lancedb";
@@ -1393,7 +1401,7 @@ describe("LanceIndex", () => {
     }
   });
 
-  it("proceeds with commit and time triggers without reading indexStats, and retries failed stats probes", async () => {
+  it("decides commit and time triggers without reading indexStats, survives a failed read after them, and retries failed stats probes", async () => {
     const signal = new AbortController().signal;
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
     const log = {
@@ -1419,14 +1427,20 @@ describe("LanceIndex", () => {
     const table = await db.openTable("events");
     const spy = vi.spyOn(Object.getPrototypeOf(table), "indexStats");
     try {
-      // 1. Commit trigger does not touch indexStats even if indexStats would reject.
+      // 1. The commit trigger is decided without indexStats: a read that rejected before the
+      // optimize would have skipped it. The two reads are of `events` just before and after it is
+      // optimized, and a failure of either is no failure of the pass.
+      spy.mockRejectedValueOnce(new Error("stats unavailable"));
       spy.mockRejectedValueOnce(new Error("stats unavailable"));
       await commit(index, [replace(2, ["two"])]);
       await commit(index, [replace(3, ["three"])]);
-      await index.compact?.(signal);
-      expect(spy).not.toHaveBeenCalled();
+      await expect(index.compact?.(signal)).resolves.toBeUndefined();
+      expect(spy).toHaveBeenCalledTimes(2);
       expect(logs.info.at(-1)).toContain("trigger=commits scope=changed");
+      expect(logs.warn).toEqual([expect.stringContaining("search.lance compact stats_failed")]);
+      expect(logs.error).toEqual([]);
       spy.mockReset();
+      logs.warn.length = 0;
 
       // 2. Row-only check fails stats probe: logged as warning, does not reject, and retries on
       // the next idle compact() once stats recovers.
@@ -1436,20 +1450,25 @@ describe("LanceIndex", () => {
       expect(spy).toHaveBeenCalledTimes(1);
       expect(logs.warn.at(-1)).toContain("search.lance compact stats_failed");
       expect(logs.error).toEqual([]);
-      // Idle retry succeeds and compacts events by rows.
+      // Idle retry succeeds and compacts events by rows: the probe, then the reads around it.
       await index.compact?.(signal);
-      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenCalledTimes(4);
       expect(logs.info.at(-1)).toContain("trigger=rows scope=events");
       expect(await unindexedEvents(gen)).toBe(0);
 
-      // 3. Time trigger also proceeds without calling indexStats.
+      // 3. The time trigger is decided the same way, and survives the same failed reads.
       spy.mockClear();
+      logs.warn.length = 0;
+      spy.mockRejectedValueOnce(new Error("stats still unavailable"));
       spy.mockRejectedValueOnce(new Error("stats still unavailable"));
       await commit(index, [replace(5, ["five"])]);
       clock += 300_000;
-      await index.compact?.(signal);
-      expect(spy).not.toHaveBeenCalled();
+      await expect(index.compact?.(signal)).resolves.toBeUndefined();
+      expect(spy).toHaveBeenCalledTimes(2);
       expect(logs.info.some((l) => l.includes("trigger=time scope=all"))).toBe(true);
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.warn[0]).toContain("search.lance compact stats_failed");
+      expect(logs.error).toEqual([]);
     } finally {
       spy.mockRestore();
       table.close();
@@ -1795,6 +1814,1008 @@ describe("LanceIndex", () => {
       spy.mockRestore();
       meta.close();
       root.close();
+      events.close();
+      db.close();
+    }
+  });
+
+  /** A worker with one session indexed and one more committed, and a second writer whose commit
+   * lands under the worker's next `optimize()` of `events`: after the worker opened the table,
+   * before LanceDB indexes it. Compaction has nothing to merge here (one indexed fragment, one
+   * not), so LanceDB indexes the version the worker opened and commits that index above the
+   * second writer's commit, without its row. No version is newer than the one optimize wrote.
+   * `every` leaves one such row behind every optimize of `events`. JS cannot reach the window a
+   * race needs once compaction has fragments to merge, so after the first, the second writer
+   * commits a session of one row just after the optimize, and the optimizing handle then loads
+   * it: the row sits under the version that handle reports, outside the index, as a race leaves
+   * it. `skip` races none, and makes every optimize of `events` do nothing, as Lance 14.0.2 does
+   * when it skips an index whose version it does not support. */
+  async function racedOptimize(
+    initial: "once" | "every" | "skip" = "once",
+    secondOptions: Partial<LanceIndexOptions> = {},
+  ) {
+    let mode = initial;
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 2,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+    });
+    await commit(worker, [replace(1, ["seed"])]);
+    await pass(worker);
+    await worker.maintain(new AbortController().signal);
+    logs.info.length = 0;
+
+    const second = await open(secondOptions);
+    await commit(worker, [replace(2, ["two", "three"])]);
+    const gen = await worker.generation();
+    const db = await connect(join(uri, gen), { readConsistencyInterval: 0 });
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    let races = 0;
+    let racing = false;
+    /** How many times `events` was optimized, by either writer. */
+    let optimized = 0;
+    const race = async (text: string) => {
+      racing = true;
+      try {
+        await commit(second, [replace(3 + races, [text])]);
+      } finally {
+        racing = false;
+      }
+      races++;
+    };
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string; checkoutLatest(): Promise<void> },
+      options,
+    ) {
+      if (this.name !== "events" || racing) return original.call(this, options);
+      optimized++;
+      if (mode === "skip") return undefined;
+      if (races === 0) {
+        await race("four");
+        return original.call(this, options);
+      }
+      const stats = await original.call(this, options);
+      if (mode === "every") {
+        await race(`race ${races}`);
+        await this.checkoutLatest();
+      }
+      return stats;
+    });
+    const meta = async (key: string) => {
+      const root = await connect(uri);
+      const table = await root.openTable("meta");
+      try {
+        const rows = await table.query().where(`key = '${gen}.${key}'`).toArray();
+        return rows[0]?.value as string | undefined;
+      } finally {
+        table.close();
+        root.close();
+      }
+    };
+    return {
+      worker,
+      second,
+      logs,
+      gen,
+      meta,
+      optimized: () => optimized,
+      /** From now on, no more commits under an optimize. */
+      stopRacing: () => {
+        mode = "once";
+      },
+      current: () => events.version(),
+      /** Every version of `events` still on disk. */
+      versions: async () => (await events.listVersions()).map((v) => v.version),
+      unindexed: async () => (await events.indexStats("text_idx"))?.numUnindexedRows,
+      /** The version of `events` that `meta` records as compacted. */
+      recorded: async () =>
+        Number(
+          String(await meta("optimized_versions"))
+            .split(",")
+            .find((p) => p.startsWith("events:"))
+            ?.split(":")[1],
+        ),
+      close: () => {
+        spy.mockRestore();
+        events.close();
+        db.close();
+      },
+    };
+  }
+
+  it("indexes on the next pass the rows another writer committed under an optimize", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    try {
+      await race.worker.compact?.(signal);
+      expect(race.logs.info.at(-1)).toContain("trigger=rows scope=events");
+      // The second writer's row is in no index, under the version the optimize wrote, which
+      // `meta` records as compacted. Search still finds the row by scanning.
+      expect(await race.unindexed()).toBe(1);
+      expect(await race.recorded()).toBe(await race.current());
+      expect(await names(race.worker, "four")).toEqual(["s3"]);
+      expect(race.logs.warn).toHaveLength(1);
+      expect(race.logs.warn[0]).toMatch(
+        new RegExp(
+          `^search\\.lance compact left_unindexed generation=${race.gen} table=events unindexed_rows=1 version_before=\\d+ version_after=\\d+$`,
+        ),
+      );
+
+      // The next pass reads the index again and indexes the row, though it is fewer than
+      // optimizeRows (2), and removes no version doing so.
+      const kept = await race.versions();
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(race.logs.info.at(-1)).toMatch(
+        /trigger=rows scope=events versions_advanced=\d+ unindexed_rows=1 /,
+      );
+      expect(await race.versions()).toEqual(expect.arrayContaining(kept));
+      expect(await race.recorded()).toBe(await race.current());
+
+      // Settled: an idle pass does nothing, and nothing more was reported.
+      const lines = race.logs.info.length;
+      await race.worker.compact?.(signal);
+      expect(race.logs.info).toHaveLength(lines);
+      expect(race.logs.warn).toHaveLength(1);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("indexes them after a scheduled compaction too, which still counts as the hourly one", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    try {
+      const before = await race.meta("optimized_at");
+      clock += 60 * 60_000;
+      await race.worker.maintain(signal);
+      expect(race.logs.info.some((l) => l.includes("trigger=time scope=all"))).toBe(true);
+      const scheduled = await race.meta("optimized_at");
+      expect(scheduled).not.toBe(before);
+      expect(await race.unindexed()).toBe(1);
+      expect(race.logs.warn).toHaveLength(1);
+      expect(race.logs.warn[0]).toContain(
+        `search.lance compact left_unindexed generation=${race.gen} table=events unindexed_rows=1 `,
+      );
+
+      // The next pass optimizes `events` alone, and leaves the hourly compaction where it was.
+      await race.worker.maintain(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(race.logs.info.at(-1)).toMatch(
+        /trigger=rows scope=events versions_advanced=\d+ unindexed_rows=1 /,
+      );
+      expect(await race.meta("optimized_at")).toBe(scheduled);
+      expect(race.logs.warn).toHaveLength(1);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("finds the rows on the hourly pass when a restart lost the recheck", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    try {
+      // A race under the scheduled compaction leaves every table at its baseline: `events`
+      // first, then the tables the second writer also committed to.
+      clock += 60 * 60_000;
+      await race.worker.maintain(signal);
+      expect(await race.unindexed()).toBe(1);
+    } finally {
+      race.close();
+    }
+    for (const index of opened.splice(0)) await index.close();
+
+    // A new worker knows of no recheck, and nothing is past its baseline.
+    const { worker, logs } = await reopened();
+    const compactions = () => logs.info.filter((l) => l.includes(" trigger="));
+    await worker.compact?.(signal);
+    expect(await unindexedEvents(race.gen)).toBe(1);
+    expect(logs.info).toEqual([]);
+    // An hour on, it reads the index though nothing changed, and compacts.
+    clock += 60 * 60_000;
+    await worker.compact?.(signal);
+    expect(await unindexedEvents(race.gen)).toBe(0);
+    expect(compactions()).toEqual([
+      expect.stringMatching(/trigger=time scope=all versions_advanced=0 unindexed_rows=1 /),
+    ]);
+    // Once an hour: idle passes, then the next hour with nothing left, compact nothing.
+    for (let i = 0; i < 3; i++) await worker.compact?.(signal);
+    clock += 60 * 60_000;
+    await worker.compact?.(signal);
+    expect(compactions()).toHaveLength(1);
+    expect(logs.warn).toEqual([]);
+  });
+
+  it("drops the recheck once another worker has indexed the rows, though other tables still changed", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize("once", { optimizeRows: 1 });
+    try {
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(1);
+      // The other worker optimizes `events` alone. `sessions` stays past its baseline, so the
+      // generation still has changes.
+      await race.second.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      const optimized = race.optimized();
+
+      // Nothing is left to index: no optimize, and no `unindexed_rows=1` that is not there.
+      const lines = race.logs.info.length;
+      await race.worker.compact?.(signal);
+      await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(optimized);
+      expect(race.logs.info).toHaveLength(lines);
+      expect(race.logs.warn).toHaveLength(1);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("drops the recheck of a table a scrub replaced", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    try {
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(1);
+      await race.worker.scrub(signal);
+      expect(await unindexedEvents(race.gen)).toBe(0);
+      // One row in the copy, fewer than optimizeRows (2): the next pass leaves it.
+      await commit(race.worker, [replace(9, ["after the scrub"])]);
+      const optimized = race.optimized();
+      const lines = race.logs.info.length;
+      await race.worker.compact?.(signal);
+      expect(race.logs.info).toHaveLength(lines);
+      expect(race.optimized()).toBe(optimized);
+      expect(await unindexedEvents(race.gen)).toBe(1);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("forgets the recheck of a generation that is no longer live or being built", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    const state = race.worker as unknown as { recheck: Map<string, string> };
+    try {
+      await race.worker.compact?.(signal);
+      expect(state.recheck.has(race.gen)).toBe(true);
+      const next = await race.worker.reset();
+      await commit(race.worker, [replace(9, ["new generation"])]);
+      await pass(race.worker);
+      await race.worker.compact?.(signal);
+      expect(await race.worker.generation()).toBe(next);
+      expect(state.recheck.has(race.gen)).toBe(false);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("leaves rows LanceDB skipped to the hourly pass, at most one optimize an hour", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize("skip");
+    try {
+      await race.worker.compact?.(signal);
+      expect(race.logs.info.at(-1)).toContain("trigger=rows scope=events");
+      expect(race.optimized()).toBe(1);
+      // LanceDB indexed none of the 2 rows and wrote no version. No second writer is involved,
+      // and the worker reports what it saw the same way.
+      expect(await race.unindexed()).toBe(2);
+      const version = await race.current();
+      expect(race.logs.warn).toEqual([
+        `search.lance compact left_unindexed generation=${race.gen} table=events unindexed_rows=2 version_before=${version} version_after=${version}`,
+      ]);
+
+      // It made no headway, so another optimize would make none either: idle passes leave it.
+      for (let i = 0; i < 8; i++) await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(1);
+      // Each hour, one optimize: the full pass the rows one left owed, then the hourly read's.
+      for (let hour = 1; hour <= 3; hour++) {
+        clock += 60 * 60_000;
+        for (let i = 0; i < 3; i++) await race.worker.compact?.(signal);
+        expect(race.optimized()).toBe(1 + hour);
+      }
+      expect(race.logs.info.filter((l) => l.includes("trigger=time scope=all"))).toHaveLength(3);
+      expect(race.logs.warn.filter((l) => l.includes("compact left_unindexed "))).toHaveLength(4);
+      expect(race.logs.error).toEqual([]);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("stops rechecking once an optimize leaves as many rows as it started with", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize("every");
+    try {
+      // The first optimize left the race's row. The recheck's optimize indexed it, and a second
+      // writer's commit under it left another: no headway.
+      for (let i = 0; i < 2; i++) await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(2);
+      expect(race.logs.warn.filter((l) => l.includes("compact left_unindexed "))).toHaveLength(2);
+      for (let i = 0; i < 3; i++) await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(2);
+      expect(await race.unindexed()).toBe(1);
+
+      // The hourly pass still comes due. Once the second writer stops, the next one indexes it.
+      clock += 60 * 60_000;
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(3);
+      expect(await race.unindexed()).toBe(1);
+      race.stopRacing();
+      clock += 60 * 60_000;
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(4);
+      expect(await race.unindexed()).toBe(0);
+
+      // Settled: a later hour with nothing committed compacts nothing.
+      clock += 60 * 60_000;
+      await race.worker.maintain(signal);
+      expect(race.optimized()).toBe(4);
+    } finally {
+      race.close();
+    }
+  });
+
+  it("rechecks on the next pass when reading what an optimize left fails", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize("every");
+    const db = await connect(join(uri, race.gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.indexStats;
+    let failed = false;
+    const spy = vi.spyOn(proto, "indexStats").mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      // The read of what the second optimize of `events` left.
+      if (!failed && race.optimized() === 2) {
+        failed = true;
+        throw new Error("transient stats failure");
+      }
+      return original.apply(this, args);
+    });
+    try {
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(1);
+      // The recheck's optimize, raced again, then a failed read of what it left.
+      await expect(race.worker.compact?.(signal)).resolves.toBeUndefined();
+      expect(failed).toBe(true);
+      expect(race.logs.warn.at(-1)).toContain(
+        `search.lance compact stats_failed generation=${race.gen} error=transient stats failure`,
+      );
+      expect(await race.unindexed()).toBe(1);
+      // The next pass reads the index again, and indexes the row.
+      race.stopRacing();
+      await race.worker.compact?.(signal);
+      expect(race.optimized()).toBe(3);
+      expect(await race.unindexed()).toBe(0);
+    } finally {
+      spy.mockRestore();
+      events.close();
+      db.close();
+      race.close();
+    }
+  });
+
+  it("looks again on the next pass when meta fails to record a raced optimize", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    const worker = race.worker as unknown as {
+      setMeta(values: Record<string, string>): Promise<void>;
+    };
+    const setMeta = vi.spyOn(worker, "setMeta").mockRejectedValueOnce(new Error("meta down"));
+    try {
+      await expect(race.worker.compact?.(signal)).rejects.toThrow("meta down");
+      expect(await race.unindexed()).toBe(1);
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(race.logs.info.at(-1)).toMatch(/trigger=rows scope=events .* unindexed_rows=1 /);
+      expect(await race.recorded()).toBe(await race.current());
+    } finally {
+      setMeta.mockRestore();
+      race.close();
+    }
+  });
+
+  it("looks again on the next pass when reloading the table after an optimize fails", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    const db = await connect(join(uri, race.gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.checkoutLatest;
+    let fail = true;
+    const spy = vi.spyOn(proto, "checkoutLatest").mockImplementation(async function (this: {
+      name?: string;
+    }) {
+      // The reload just after the worker counted the rows its optimize left.
+      if (fail && this.name === "events" && race.logs.warn.length > 0) {
+        fail = false;
+        throw new Error("one reload failure");
+      }
+      return original.call(this);
+    });
+    try {
+      await expect(race.worker.compact?.(signal)).rejects.toThrow("one reload failure");
+      expect(await race.unindexed()).toBe(1);
+      // One row, under optimizeRows (2): only the recheck brings it in.
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(race.logs.info.at(-1)).toMatch(/trigger=rows scope=events .* unindexed_rows=1 /);
+      expect(await race.recorded()).toBe(await race.current());
+    } finally {
+      spy.mockRestore();
+      events.close();
+      db.close();
+      race.close();
+    }
+  });
+
+  it("looks again on the next pass when meta fails and its baseline has no events entry", async () => {
+    const signal = new AbortController().signal;
+    const race = await racedOptimize();
+    const worker = race.worker as unknown as {
+      setMeta(values: Record<string, string>): Promise<void>;
+    };
+    const original = (await race.meta("optimized_versions")) as string;
+    const baseline = original
+      .split(",")
+      .filter((v) => !v.startsWith("events:"))
+      .join(",");
+    await worker.setMeta({ [`${race.gen}.optimized_versions`]: baseline });
+    const setMeta = vi.spyOn(worker, "setMeta").mockRejectedValueOnce(new Error("meta down"));
+    try {
+      await expect(race.worker.compact?.(signal)).rejects.toThrow("meta down");
+      expect(await race.unindexed()).toBe(1);
+      await race.worker.compact?.(signal);
+      expect(await race.unindexed()).toBe(0);
+      expect(race.logs.info.at(-1)).toMatch(/trigger=rows scope=events .* unindexed_rows=1 /);
+      expect(await race.recorded()).toBe(await race.current());
+    } finally {
+      setMeta.mockRestore();
+      race.close();
+    }
+  });
+
+  /** Rewrites the newest manifest of `gen`'s `events` so that LanceDB 0.41.0 (Lance 14.0.2) no
+   * longer updates `text_idx`, as a newer seshi's index can leave it during a rolling deploy or
+   * after a rollback. `unsupported` gives the index a format version Lance does not support, and
+   * Lance then leaves it out of `indexStats` and every search. `covering` declares a covering
+   * field no index builder writes yet, and Lance then skips it in `optimize()` while it still
+   * updates the other indexes and writes a version. No second writer is involved either way. */
+  function breakTextIndex(gen: string, how: "unsupported" | "covering") {
+    const varint = (bytes: Buffer, start: number): [number, number] => {
+      let value = 0;
+      let shift = 0;
+      let pos = start;
+      while (bytes[pos] >= 128) {
+        value += (bytes[pos++] - 128) * 2 ** shift;
+        shift += 7;
+      }
+      return [value + bytes[pos++] * 2 ** shift, pos];
+    };
+    /** The protobuf fields between `start` and `end`, with where each value starts and ends. */
+    const fields = (bytes: Buffer, start: number, end: number) => {
+      const out: { tag: number; value: number; start: number; end: number }[] = [];
+      for (let pos = start; pos < end; ) {
+        const [key, at] = varint(bytes, pos);
+        const wire = key % 8;
+        if (wire === 0 || wire === 2) {
+          const [value, next] = varint(bytes, at);
+          pos = wire === 2 ? next + value : next;
+          out.push({ tag: Math.floor(key / 8), value, start: wire === 2 ? next : at, end: pos });
+        } else if (wire === 1 || wire === 5) {
+          pos = at + (wire === 1 ? 8 : 4);
+        } else {
+          throw new Error(`unexpected protobuf wire type ${wire}`);
+        }
+      }
+      return out;
+    };
+    const encode = (value: number): Buffer => {
+      const out: number[] = [];
+      for (; value >= 128; value = Math.floor(value / 128)) out.push((value % 128) + 128);
+      out.push(value);
+      return Buffer.from(out);
+    };
+    const sized = (bytes: Buffer): Buffer => {
+      const length = Buffer.alloc(4);
+      length.writeUInt32LE(bytes.length);
+      return Buffer.concat([length, bytes]);
+    };
+    const dir = join(uri, gen, "events.lance", "_versions");
+    const newest = readdirSync(dir)
+      .filter((f) => f.endsWith(".manifest"))
+      .map((f) => {
+        const path = join(dir, f);
+        const bytes = readFileSync(path);
+        const manifest = Number(bytes.readBigUInt64LE(bytes.length - 16));
+        const top = fields(bytes, manifest + 4, manifest + 4 + bytes.readUInt32LE(manifest));
+        return { path, bytes, manifest, top, version: top.find((f) => f.tag === 3)?.value ?? 0 };
+      })
+      .sort((a, b) => b.version - a.version)[0];
+    if (newest === undefined) throw new Error("no manifest");
+    const { path, bytes, manifest, top } = newest;
+    const index = top.find((f) => f.tag === 6)?.value;
+    if (index === undefined) throw new Error("no index section");
+    const entries = fields(bytes, index + 4, index + 4 + bytes.readUInt32LE(index));
+    const text = entries.find((entry) =>
+      fields(bytes, entry.start, entry.end).some(
+        (f) => f.tag === 3 && bytes.toString("utf8", f.start, f.end) === "text_idx",
+      ),
+    );
+    if (text === undefined) throw new Error("no text_idx");
+    if (how === "unsupported") {
+      const format = fields(bytes, text.start, text.end).find((f) => f.tag === 7);
+      if (format === undefined || format.end - format.start !== 1) {
+        throw new Error("unexpected index version field");
+      }
+      bytes[format.start] = 99;
+      writeFileSync(path, bytes);
+      return;
+    }
+    // Field 0 as one of the index's fields and as a covering field, in a new index section
+    // written after the old one, then the manifest pointing at it.
+    const covered = Buffer.concat([
+      bytes.subarray(text.start, text.end),
+      Buffer.from([0x10, 0, 0x58, 0]),
+    ]);
+    const section = sized(
+      Buffer.concat(
+        entries.map((entry) => {
+          const payload = entry === text ? covered : bytes.subarray(entry.start, entry.end);
+          return Buffer.concat([Buffer.from([0x0a]), encode(payload.length), payload]);
+        }),
+      ),
+    );
+    const pointer = top.find((f) => f.tag === 6);
+    if (pointer === undefined) throw new Error("no index pointer");
+    const at = bytes.length - 16;
+    const body = sized(
+      Buffer.concat([
+        bytes.subarray(manifest + 4, pointer.start),
+        encode(at),
+        bytes.subarray(pointer.end, at),
+      ]),
+    );
+    const footer = Buffer.from(bytes.subarray(at));
+    footer.writeBigUInt64LE(BigInt(at + section.length));
+    writeFileSync(path, Buffer.concat([bytes.subarray(0, at), section, body, footer]));
+  }
+
+  /** A worker with a live, indexed generation, `rows` more sessions committed after its full-text
+   * index was built, and every handle closed, so `breakTextIndex` can rewrite the manifest. */
+  async function indexedWithUnindexed(rows: number) {
+    const first = await open();
+    await commit(first, [replace(1, ["seed"])]);
+    await pass(first);
+    await first.maintain(new AbortController().signal);
+    for (let i = 0; i < rows; i++) await commit(first, [replace(2 + i, [`row ${i}`])]);
+    const gen = await first.generation();
+    for (const index of opened.splice(0)) await index.close();
+    return gen;
+  }
+
+  /** A spy on every table's `optimize()`, which still runs it, and how many were of `events`. */
+  async function optimizes(gen: string) {
+    const db = await connect(join(uri, gen));
+    const table = await db.openTable("events");
+    const spy = vi.spyOn(Object.getPrototypeOf(table), "optimize");
+    table.close();
+    db.close();
+    return {
+      events: () =>
+        spy.mock.contexts.filter((t) => (t as { name?: string }).name === "events").length,
+      restore: () => spy.mockRestore(),
+    };
+  }
+
+  async function reopened() {
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 2,
+      log: {
+        info: (l) => logs.info.push(l),
+        warn: (l) => logs.warn.push(l),
+        error: (l) => logs.error.push(l),
+      },
+    });
+    return { worker, logs };
+  }
+
+  it("reports rows LanceDB left out of the full-text index with no second writer, though the version moved", async () => {
+    const signal = new AbortController().signal;
+    const gen = await indexedWithUnindexed(2);
+    breakTextIndex(gen, "covering");
+    const { worker, logs } = await reopened();
+    const spy = await optimizes(gen);
+    try {
+      await worker.compact?.(signal);
+      expect(logs.info.at(-1)).toContain("trigger=rows scope=events");
+      expect(await unindexedEvents(gen)).toBe(2);
+      // Lance updated the other indexes and wrote a version, with no other writer in sight: no
+      // claim of one.
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.warn[0]).not.toContain("compact raced");
+      const [, before, after] =
+        /^search\.lance compact left_unindexed generation=\S+ table=events unindexed_rows=2 version_before=(\d+) version_after=(\d+)$/.exec(
+          logs.warn[0] as string,
+        ) ?? [];
+      expect(Number(after)).toBeGreaterThan(Number(before));
+
+      // No headway, so no recheck: idle passes leave it, and each hour optimizes it once.
+      for (let i = 0; i < 6; i++) await worker.compact?.(signal);
+      expect(spy.events()).toBe(1);
+      for (let hour = 1; hour <= 2; hour++) {
+        clock += 60 * 60_000;
+        for (let i = 0; i < 3; i++) await worker.compact?.(signal);
+        expect(spy.events()).toBe(1 + hour);
+      }
+      expect(logs.info.filter((l) => l.includes("trigger=time scope=all"))).toHaveLength(2);
+      expect(logs.error).toEqual([]);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("optimizes a skipped index no more on small commits than the commits trigger asks", async () => {
+    const signal = new AbortController().signal;
+    const gen = await indexedWithUnindexed(4);
+    breakTextIndex(gen, "covering");
+    const logs = { info: [] as string[], warn: [] as string[] };
+    const worker = await open({
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 8,
+      optimizeRows: 10_000,
+      log: { info: (l) => logs.info.push(l), warn: (l) => logs.warn.push(l), error: () => {} },
+    });
+    const spy = await optimizes(gen);
+    try {
+      for (let i = 0; i < 4; i++) await worker.compact?.(signal);
+      const settled = spy.events();
+      // `events` is recorded at the version that optimize wrote, so a single-row commit is one
+      // or two versions past it, not a commits trigger.
+      const counts: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        await commit(worker, [replace(20 + i, ["new row"])]);
+        await worker.compact?.(signal);
+        counts.push(spy.events());
+      }
+      expect(counts).toEqual([settled, settled, settled]);
+      // The one optimize: by commits, which left the rows LanceDB skipped, with no recheck.
+      expect(settled).toBe(1);
+      expect(logs.info).toEqual([expect.stringContaining("trigger=commits scope=changed")]);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("tries rows a skipped index left each hour, though meta had no baseline for events", async () => {
+    const signal = new AbortController().signal;
+    const gen = await indexedWithUnindexed(1);
+    breakTextIndex(gen, "covering");
+    // LanceDB, skipping the index, has nothing else to do here and writes no version.
+    const db = await connect(join(uri, gen));
+    const table = await db.openTable("events");
+    try {
+      await table.optimize({ cleanupOlderThan: new Date(0) });
+    } finally {
+      table.close();
+      db.close();
+    }
+    const { worker, logs } = await reopened();
+    const internal = worker as unknown as {
+      meta(fresh: boolean): Promise<Map<string, string>>;
+      setMeta(values: Record<string, string>): Promise<void>;
+    };
+    const key = `${gen}.optimized_versions`;
+    const original = (await internal.meta(true)).get(key) as string;
+    await internal.setMeta({
+      [key]: original
+        .split(",")
+        .filter((v) => !v.startsWith("events:"))
+        .join(","),
+    });
+    const spy = await optimizes(gen);
+    try {
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      expect(spy.events()).toBe(1);
+      expect(logs.warn.at(-1)).toMatch(/unindexed_rows=1 version_before=(\d+) version_after=\1$/);
+      // `meta` now records `events` at that version. The row is still outside the index, so
+      // the hourly read finds it each hour, and nothing in between.
+      await worker.compact?.(signal);
+      expect(spy.events()).toBe(1);
+      for (let hour = 1; hour <= 3; hour++) {
+        clock += 60 * 60_000;
+        await worker.compact?.(signal);
+        await worker.compact?.(signal);
+        expect(spy.events()).toBe(1 + hour);
+      }
+      expect(await unindexedEvents(gen)).toBe(1);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("reports a full-text index LanceDB cannot read once, however many optimizes follow", async () => {
+    const signal = new AbortController().signal;
+    const gen = await indexedWithUnindexed(1);
+    breakTextIndex(gen, "unsupported");
+    const { worker, logs } = await reopened();
+    const spy = await optimizes(gen);
+    try {
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      expect(logs.info.some((l) => l.includes("trigger=time scope=all"))).toBe(true);
+      expect(await unindexedEvents(gen)).toBeUndefined();
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.warn[0]).toMatch(
+        new RegExp(
+          `^search\\.lance compact index_unavailable generation=${gen} table=events index=text_idx version_before=\\d+ version_after=\\d+$`,
+        ),
+      );
+
+      // Not a recheck: idle passes, and the next hour with nothing committed, leave it.
+      const optimized = spy.events();
+      for (let i = 0; i < 3; i++) await worker.compact?.(signal);
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      expect(spy.events()).toBe(optimized);
+      // An hour with a commit optimizes `events` again, and says nothing new.
+      await commit(worker, [replace(3, ["later"])]);
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      expect(spy.events()).toBe(optimized + 1);
+      expect(logs.warn).toHaveLength(1);
+      expect(logs.error).toEqual([]);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  /** A new worker over a generation with one row a race left outside the full-text index, and
+   * every table at its baseline: the recheck that would find it was lost with the old worker. */
+  async function restartedWithDebt() {
+    const race = await racedOptimize();
+    try {
+      clock += 60 * 60_000;
+      await race.worker.maintain(new AbortController().signal);
+      expect(await race.unindexed()).toBe(1);
+    } finally {
+      race.close();
+    }
+    for (const index of opened.splice(0)) await index.close();
+    const fresh = await reopened();
+    await fresh.worker.compact?.(new AbortController().signal);
+    expect(await unindexedEvents(race.gen)).toBe(1);
+    return { ...fresh, gen: race.gen };
+  }
+
+  it.each(["error", "abort"] as const)(
+    "keeps the hourly read due when the compaction it called for stops on an %s",
+    async (mode) => {
+      const { worker, gen, logs } = await restartedWithDebt();
+      const stop = new AbortController();
+      const db = await connect(join(uri, gen));
+      const events = await db.openTable("events");
+      const proto = Object.getPrototypeOf(events);
+      const optimize = proto.optimize;
+      const indexStats = proto.indexStats;
+      let failed = false;
+      const spy =
+        mode === "error"
+          ? vi.spyOn(proto, "optimize").mockImplementation(async function (
+              this: { name?: string },
+              options,
+            ) {
+              if (!failed && this.name === "events") {
+                failed = true;
+                throw new Error("transient optimize failure");
+              }
+              return optimize.call(this, options);
+            })
+          : vi.spyOn(proto, "indexStats").mockImplementation(async function (
+              this: { name?: string },
+              name,
+            ) {
+              // The hourly read finds the row, and the pass is stopped before it compacts.
+              const result = await indexStats.call(this, name);
+              if (!failed && this.name === "events") {
+                failed = true;
+                stop.abort();
+              }
+              return result;
+            });
+      try {
+        clock += 60 * 60_000;
+        if (mode === "error") {
+          await expect(worker.compact?.(stop.signal)).rejects.toThrow("transient optimize failure");
+        } else {
+          await worker.compact?.(stop.signal);
+          expect(logs.warn.some((l) => l.includes("aborted=true"))).toBe(true);
+        }
+        expect(await unindexedEvents(gen)).toBe(1);
+        // The next pass reads the index again and compacts, not an hour later.
+        clock += 1;
+        await worker.compact?.(new AbortController().signal);
+        expect(await unindexedEvents(gen)).toBe(0);
+        expect(logs.info.filter((l) => l.includes("trigger=time scope=all"))).toEqual([
+          expect.stringContaining("versions_advanced=0 unindexed_rows=1 "),
+        ]);
+      } finally {
+        spy.mockRestore();
+        events.close();
+        db.close();
+      }
+    },
+  );
+
+  it("tries the hourly compaction it called for once an interval while its optimize keeps throwing", async () => {
+    const { worker, gen } = await restartedWithDebt();
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const optimize = proto.optimize;
+    let attempts = 0;
+    let failing = true;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      if (this.name === "events") {
+        attempts += 1;
+        if (failing) throw new Error("persistent optimize failure");
+      }
+      return optimize.call(this, options);
+    });
+    const run = async () => {
+      try {
+        await worker.compact?.(new AbortController().signal);
+      } catch {
+        // The failure is logged and rethrown; the job retries the pass.
+      }
+    };
+    try {
+      clock += 60 * 60_000;
+      const seen: number[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        await run();
+        seen.push(attempts);
+        clock += 15_000;
+      }
+      // One failure retries on the next pass, then the hourly read waits an interval.
+      expect(seen).toEqual([1, 2, 2, 2, 2]);
+      clock += 60 * 60_000;
+      await run();
+      expect(attempts).toBe(3);
+      failing = false;
+      clock += 60 * 60_000;
+      await run();
+      expect(attempts).toBe(4);
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      spy.mockRestore();
+      events.close();
+      db.close();
+    }
+  });
+
+  it("reads only the full-text index of events on an hourly pass that finds every row in it", async () => {
+    const signal = new AbortController().signal;
+    const worker = await open({ optimizeEvery: 60 * 60_000 });
+    await commit(worker, [replace(1, ["seed"])]);
+    await pass(worker);
+    await worker.maintain(signal);
+    const gen = await worker.generation();
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const version = vi.spyOn(proto, "version");
+    const stats = vi.spyOn(proto, "indexStats");
+    const names = (spy: typeof version | typeof stats) =>
+      spy.mock.contexts.map((ctx) => (ctx as { name: string }).name);
+    try {
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      expect({ version: names(version), stats: names(stats) }).toEqual({
+        version: [],
+        stats: ["events"],
+      });
+      // Read once an hour: the next pass reads nothing.
+      await worker.compact?.(signal);
+      expect(version).not.toHaveBeenCalled();
+      expect(stats).toHaveBeenCalledTimes(1);
+    } finally {
+      version.mockRestore();
+      stats.mockRestore();
+      events.close();
+      db.close();
+    }
+  });
+
+  it("optimizes at most once more for rows it could not count after an optimize", async () => {
+    const gen = await indexedWithUnindexed(2);
+    breakTextIndex(gen, "covering");
+    const { worker, logs } = await reopened();
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const indexStats = proto.indexStats;
+    const optimize = proto.optimize;
+    const optimized = new WeakSet<object>();
+    const optSpy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      const result = await optimize.call(this, options);
+      if (this.name === "events") optimized.add(this);
+      return result;
+    });
+    // Every read after an optimize fails, on the handle that optimized; the others succeed.
+    const statsSpy = vi.spyOn(proto, "indexStats").mockImplementation(async function (
+      this: object,
+      name,
+    ) {
+      if (optimized.has(this)) throw new Error("post-optimize stats unavailable");
+      return indexStats.call(this, name);
+    });
+    const count = () =>
+      optSpy.mock.contexts.filter((ctx) => (ctx as { name?: string }).name === "events").length;
+    try {
+      const signal = new AbortController().signal;
+      const counts: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        await worker.compact?.(signal);
+        counts.push(count());
+      }
+      // The `rows` trigger, then the one recheck its unknown result allows. The second unknown
+      // result leaves the rows to the hourly pass.
+      expect(counts).toEqual([1, 2, 2, 2, 2]);
+      expect(logs.warn.filter((l) => l.includes("compact stats_failed"))).toHaveLength(2);
+      clock += 60 * 60_000;
+      await worker.compact?.(signal);
+      await worker.compact?.(signal);
+      expect(count()).toBe(3);
+      expect(logs.error).toEqual([]);
+    } finally {
+      optSpy.mockRestore();
+      statsSpy.mockRestore();
+      events.close();
+      db.close();
+    }
+  });
+
+  it("runs the hourly compaction once an hour while the hourly read keeps failing", async () => {
+    const { worker, gen, logs } = await restartedWithDebt();
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const stats = vi
+      .spyOn(Object.getPrototypeOf(events), "indexStats")
+      .mockRejectedValue(new Error("stats unavailable"));
+    const signal = new AbortController().signal;
+    const scheduled = () => logs.info.filter((l) => l.includes("trigger=time scope=all"));
+    try {
+      for (let hour = 1; hour <= 3; hour++) {
+        clock += 60 * 60_000;
+        for (let i = 0; i < 3; i++) await expect(worker.compact?.(signal)).resolves.toBeUndefined();
+        expect(scheduled()).toHaveLength(hour);
+      }
+      expect(logs.warn.filter((l) => l.includes("compact stats_failed")).length).toBeGreaterThan(0);
+      expect(logs.error).toEqual([]);
+      stats.mockRestore();
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      stats.mockRestore();
       events.close();
       db.close();
     }
