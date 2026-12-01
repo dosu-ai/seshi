@@ -104,8 +104,9 @@ seshi login --server https://seshi.acme.com   # the org key, or sign in through 
 seshi capture install
 ```
 
-The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)), and
-the Helm chart [`oci://ghcr.io/dosu-ai/charts/seshi`](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi)
+The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
+[deploy/docker/](deploy/docker/README.md) runs it with Docker Compose, and the Helm chart
+[`oci://ghcr.io/dosu-ai/charts/seshi`](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi)
 runs it on Kubernetes.
 
 **2. Serverless.** Nothing to run: each laptop runs the pipeline and writes its own folder of a
