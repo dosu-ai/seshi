@@ -10,20 +10,24 @@
 # project, and DEMO_STATE (default ~/.seshi-demo) the folder it keeps its run record in.
 #
 # What the demo owns, it names after the run (a random run id) and writes down in
-# $DEMO_STATE/run.env as it makes it: the Compose project `<DEMO_PROJECT>-<run id>`, the sandbox
+# $DEMO_STATE/run.env as it makes it: the Compose project `<DEMO_PROJECT>-<run id>`, whose
+# containers, volumes and network carry the label `dev.seshi.demo.run=<run id>`, the sandbox
 # `seshi-claude-demo-<run id>` and the id sbx gave it, the `seshi` binding domain
 # `localhost:<DEMO_PORT>` (only when no binding listed it before), and a folder of its own,
 # `$DEMO_STATE/run-<run id>`, for its server's config, its seshi login and its logs. `reset`
 # removes exactly those, each only after checking it is still the one the run made (the same
-# sandbox id, a Compose project whose containers were started from the run's folder, the one
-# binding line), and does nothing at all without a run record. It stores no secret in `sbx`:
-# the sandbox signs in with a short-lived device token for a demo-only owner.
+# sandbox id, the run's label, the one binding line), takes each off the record as it goes, and
+# deletes the record only once nothing on it is left. Without a run record it does nothing at
+# all. It stores no secret in `sbx`: the sandbox signs in with a short-lived device token for a
+# demo-only owner.
 set -eu
 
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
 DOCKER_DIR=$(cd "$KIT_DIR/../docker" && pwd)
 ENV_FILE="$KIT_DIR/examples/claude.sbxenv.yaml"
 BOX_PREFIX=seshi-claude-demo
+# The label on everything the run's Compose project makes; its value is the run id.
+LABEL=dev.seshi.demo.run
 OWNER=demo+sbx@example.com
 DEMO_PROJECT=${DEMO_PROJECT:-seshi-demo}
 DEMO_PORT=${DEMO_PORT:-17200}
@@ -85,12 +89,25 @@ run_set() {
     printf '%s=%s\n' "$1" "$2"
   } >"$RUN_FILE.tmp" && mv "$RUN_FILE.tmp" "$RUN_FILE"
 }
+# Takes each key named off the record, in one write.
 run_unset() {
-  { grep -v "^$1=" "$RUN_FILE" || true; } >"$RUN_FILE.tmp" && mv "$RUN_FILE.tmp" "$RUN_FILE"
+  {
+    awk -v keys=" $* " '{ k = $0; sub(/=.*/, "", k); if (index(keys, " " k " ") == 0) print }' "$RUN_FILE"
+  } >"$RUN_FILE.tmp" && mv "$RUN_FILE.tmp" "$RUN_FILE"
+}
+# The things a run makes, as their keys in run.env. Each goes from the record on its own once it
+# is gone, so a record may hold any of them, or none.
+ITEMS="project sandbox sandbox_id binding"
+items_left() {
+  for key in $ITEMS; do
+    [ -z "$(run_get "$key")" ] || printf '%s ' "$key"
+  done
 }
 
-# Read the last run's record. Every value must have the shape run() gives it, so a record
-# that was edited, or written by something else, makes reset stop rather than act on it.
+# Read the last run's record. run_id and port are always there; project, sandbox (with
+# sandbox_id) and binding only until reset removes them. Every value must have the shape run()
+# gives it, so a record that was edited, or written by something else, makes reset stop rather
+# than act on it.
 load_run() {
   [ -r "$RUN_FILE" ] || return 1
   RUN_ID=$(run_get run_id)
@@ -102,11 +119,14 @@ load_run() {
   printf '%s' "$RUN_ID" | grep -Eqx '[0-9a-f]{8}' || bad_record "run_id=$RUN_ID"
   printf '%s' "$PORT" | grep -Eqx '[0-9]{1,5}' || bad_record "port=$PORT"
   case "$PROJECT" in
-    *[!a-z0-9_-]* | "") bad_record "project=$PROJECT" ;;
+    "") ;;
+    *[!a-z0-9_-]*) bad_record "project=$PROJECT" ;;
     *"-$RUN_ID") ;;
     *) bad_record "project=$PROJECT" ;;
   esac
   [ -z "$BOX" ] || [ "$BOX" = "$BOX_PREFIX-$RUN_ID" ] || bad_record "sandbox=$BOX"
+  # demo.sh writes the sandbox's name before its id, and takes both off together.
+  [ -z "$BOX_ID" ] || [ -n "$BOX" ] || bad_record "sandbox_id=$BOX_ID without sandbox="
   [ -z "$BINDING" ] || [ "$BINDING" = "localhost:$PORT" ] || bad_record "binding=$BINDING"
   set_names
 }
@@ -118,10 +138,36 @@ bad_record() {
 s() {
   XDG_CONFIG_HOME="$RUN_DIR/config" XDG_STATE_HOME="$RUN_DIR/state" SESHI_KEYCHAIN=false seshi "$@"
 }
-# This run's server, and nothing else: its own project name and its own copy of the compose file.
+# This run's server, and nothing else: its own project name, its own copy of the compose file,
+# and the override that labels what it makes with the run id.
 compose() {
   KIT_HOST_PORT="$PORT" docker compose -p "$PROJECT" \
-    -f "$DEMO_DOCKER_DIR/compose.yaml" --project-directory "$DEMO_DOCKER_DIR" "$@"
+    -f "$DEMO_DOCKER_DIR/compose.yaml" -f "$DEMO_DOCKER_DIR/compose.demo.yaml" \
+    --project-directory "$DEMO_DOCKER_DIR" "$@"
+}
+# compose.demo.yaml: the label $LABEL=<run id> on each service, each volume and the default
+# network of the compose file, so reset can tell the run's own from anything else in a project
+# of the same name.
+write_labels() {
+  base() {
+    KIT_HOST_PORT="$PORT" docker compose -p "$PROJECT" -f "$DEMO_DOCKER_DIR/compose.yaml" \
+      --project-directory "$DEMO_DOCKER_DIR" config "$@"
+  }
+  services=$(base --services) && volumes=$(base --volumes) || return 1
+  [ -n "$services" ] || return 1
+  {
+    echo "services:"
+    for name in $services; do
+      printf '  %s:\n    labels:\n      %s: "%s"\n' "$name" "$LABEL" "$RUN_ID"
+    done
+    if [ -n "$volumes" ]; then
+      echo "volumes:"
+      for name in $volumes; do
+        printf '  %s:\n    labels:\n      %s: "%s"\n' "$name" "$LABEL" "$RUN_ID"
+      done
+    fi
+    printf 'networks:\n  default:\n    labels:\n      %s: "%s"\n' "$LABEL" "$RUN_ID"
+  } >"$DEMO_DOCKER_DIR/compose.demo.yaml"
 }
 # Anything the sandbox prints is the agent's to control: keep tab, newline and printable ASCII
 # only, so nothing in it can drive the presenter's terminal.
@@ -266,56 +312,81 @@ remove_box() {
     }
     ok "removed sandbox $BOX"
   fi
-  run_unset sandbox_id
-  run_unset sandbox
+  run_unset sandbox sandbox_id
   BOX=""
   BOX_ID=""
 }
-# Remove the run's server, only if every container of its project was started from the run's
-# folder: Compose labels each container with the folder it ran from.
+# What of the Compose project $1 docker lists, as `<kind> <id or name>` lines; $2 narrows it
+# to this run's label. Fails when docker cannot say.
+compose_things() {
+  set -- "label=com.docker.compose.project=$1" ${2:+"label=$LABEL=$RUN_ID"}
+  if [ "$#" = 2 ]; then
+    c=$(docker ps -aq --filter "$1" --filter "$2") &&
+      v=$(docker volume ls -q --filter "$1" --filter "$2") &&
+      n=$(docker network ls -q --filter "$1" --filter "$2") || return 1
+  else
+    c=$(docker ps -aq --filter "$1") &&
+      v=$(docker volume ls -q --filter "$1") &&
+      n=$(docker network ls -q --filter "$1") || return 1
+  fi
+  for x in $c; do echo "container $x"; done
+  for x in $v; do echo "volume $x"; done
+  for x in $n; do echo "network $x"; done
+}
+# Remove the run's server: the containers, volumes and network of its Compose project that carry
+# its label ($LABEL=<run id>), by name, with docker itself. Never `compose down`, which takes
+# the whole project, whoever made what is in it; anything in the project without the label is
+# left as it is, and named.
 remove_server() {
   [ -n "$PROJECT" ] || return 0
-  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
-  volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
-  networks=$(docker network ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
-  if [ -z "$containers$volumes$networks" ]; then
-    ok "the demo server ($PROJECT) is already gone"
+  mine=$(compose_things "$PROJECT" mine) || {
+    note "docker could not list Compose project $PROJECT; left it alone"
+    return 1
+  }
+  if [ -z "$mine" ]; then
+    ok "nothing with this run's label ($LABEL=$RUN_ID) is left of the demo server ($PROJECT); removed nothing"
   else
-    for c in $containers; do
-      dir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$c" 2>/dev/null || true)
-      if [ "$dir" != "$DEMO_DOCKER_DIR" ]; then
-        note "Compose project $PROJECT has a container started from ${dir:-somewhere else}, not $DEMO_DOCKER_DIR; left the project alone"
-        return 1
-      fi
+    for kind in container volume network; do
+      names=$(printf '%s\n' "$mine" | awk -v k="$kind" '$1 == k { print $2 }')
+      [ -n "$names" ] || continue
+      # Its words are split on purpose: one id or name each, as docker printed them.
+      # shellcheck disable=SC2086
+      case "$kind" in
+        container) docker rm -f $names >/dev/null 2>&1 ;;
+        volume) docker volume rm $names >/dev/null 2>&1 ;;
+        network) docker network rm $names >/dev/null 2>&1 ;;
+      esac || true
     done
-    if [ -f "$DEMO_DOCKER_DIR/compose.yaml" ]; then
-      compose down -v --remove-orphans >/dev/null 2>&1
-    else
-      docker compose -p "$PROJECT" down -v --remove-orphans >/dev/null 2>&1
-    fi || {
-      note "docker compose -p $PROJECT down failed"
+    left=$(compose_things "$PROJECT" mine) || left="(docker could not say)"
+    if [ -n "$left" ]; then
+      note "could not remove all of the demo server ($PROJECT): $(printf '%s' "$left" | tr '\n' ' ')"
       return 1
-    }
-    ok "removed the demo seshi server ($PROJECT) and its sessions"
+    fi
+    ok "removed the demo seshi server ($PROJECT) and its sessions: $(printf '%s\n' "$mine" | awk '{ n[$1]++ } END { printf "%d container(s), %d volume(s), %d network(s)", n["container"], n["volume"], n["network"] }')"
+  fi
+  others=$(compose_things "$PROJECT") || others=""
+  if [ -n "$others" ]; then
+    note "Compose project $PROJECT also has $(printf '%s' "$others" | tr '\n' ' ')without this run's label; demo.sh did not make them, so it left them alone"
   fi
   run_unset project
   PROJECT=""
 }
 
-# Remove what the last run's record lists, and nothing else. The record and the run's folder go
-# last, once everything in it is gone, so a reset that stops part way can be run again.
+# Remove what the last run's record lists, and nothing else. Each item leaves the record once it
+# is gone; the record and the run's folder go last, once nothing on it is left, so a reset that
+# stops part way can be run again, and picks up whatever is still listed.
 reset() {
   if [ ! -e "$RUN_FILE" ]; then
     ok "no demo run recorded in $RUN_FILE; nothing to remove (demo.sh removes only what a run records there)"
     return 0
   fi
   load_run || fail "cannot read $RUN_FILE"
-  left=0
-  remove_box || left=1
-  remove_binding || left=1
-  remove_server || left=1
-  if [ "$left" = 1 ]; then
-    fail "kept $RUN_FILE for what is left; run demo.sh reset again once it is sorted out"
+  remove_box || true
+  remove_binding || true
+  remove_server || true
+  left=$(items_left)
+  if [ -n "$left" ]; then
+    fail "kept $RUN_FILE for what is left (${left% }); run demo.sh reset again once it is sorted out"
   fi
   rm -rf "$RUN_DIR"
   rm -f "$RUN_FILE"
@@ -435,6 +506,7 @@ run() {
   ' "$ENV_FILE" >"$DEMO_ENV_FILE"
   cp "$DOCKER_DIR/compose.yaml" "$DEMO_DOCKER_DIR/compose.yaml"
   cp "$DOCKER_DIR/.env.example" "$DEMO_DOCKER_DIR/.env" && chmod 600 "$DEMO_DOCKER_DIR/.env"
+  write_labels || fail "could not read the services and volumes of $DEMO_DOCKER_DIR/compose.yaml"
   compose up -d --wait >"$RUN_DIR/compose.log" 2>&1 || { cat "$RUN_DIR/compose.log"; fail "the seshi server did not start"; }
   compose exec -T seshi seshi admin init --json | jq -r .admin.token |
     s login --server "$SERVER" --token - >/dev/null

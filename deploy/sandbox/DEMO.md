@@ -73,11 +73,16 @@ the run made:
 - the binding domain, as that one line of `credentials.yaml`: other domains in the `seshi`
   binding, added before the demo or after it, stay (`sbx env rm --prune-bindings` would remove
   the whole binding, so the demo never uses it);
-- the server, with `docker compose down -v`, only when every container of its project was
-  started from the run's folder (Compose labels each one with it).
+- the server: the containers, volumes and network of its Compose project that carry the label
+  `dev.seshi.demo.run=<run id>` (the run adds it to everything the project makes), each removed
+  by name with `docker` itself. Never `docker compose down -v`, which would take a volume
+  someone else left under the same project name; anything there without the label stays, and
+  is named on screen. When nothing carries the label, it removes nothing and says so.
 
-Something that fails a check is left alone, named on screen, and kept in `run.env`, so `reset`
-can run again once you have looked. Without a `run.env`, `reset` removes nothing and says so. So
+Each item leaves `run.env` once it is gone; something that fails a check is left alone, named on
+screen, and stays in `run.env`, so `reset` can run again once you have looked, and takes up only
+what is still listed. `run.env` and the run's folder go once nothing on it is left. Without a
+`run.env`, `reset` removes nothing and says so. So
 the demo never touches your real seshi server, a Compose project or sandbox it did not make
 (even one named `seshi-demo`), `deploy/docker/.env`, your `seshi-claude` sandbox, your `sbx`
 sign-in, Claude's sign-in, or your own seshi login, and it stores no `seshi` secret in `sbx`.

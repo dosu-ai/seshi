@@ -89,6 +89,147 @@ profile_get() {
   ' "$2"
 }
 
+# The fields of `seshi whoami --json` ($1) the sign-in check needs, read by their place in the
+# JSON and nowhere else: the top-level "where", and "owner", "kind", "role" and "scopes" of the
+# top-level "identity" object. Prints `where=`, `owner=`, `kind=`, `role=` lines for the strings
+# that are there, then `scopes=list` and one `scope=` line per scope, or `scopes=missing`. Prints
+# only `error=<why>` when the text is not one JSON object, a field is there twice, one of these
+# fields has the wrong type, or one of their strings holds an escape or a control character: a
+# value that cannot be read plainly is not trusted. A tokenizer, not a pattern search, so a key
+# of the same name elsewhere (in "login", or nested inside "identity") is never taken for it.
+whoami_fields() {
+  printf '%s\n' "$1" | awk '
+    function fail(why) { if (err == "") err = why }
+    # Where the value just started sits: path is "" (top), "where", "identity", "identity.<k>"
+    # or "identity.scopes[]"; anything deeper is "-".
+    function path_here(   p) {
+      if (depth == 0) return ""
+      if (depth == 1 && ctype[1] == "o") return ckey[1]
+      if (depth == 2 && ctype[1] == "o" && ckey[1] == "identity" && ctype[2] == "o") return "identity." ckey[2]
+      if (depth == 3 && ckey[1] == "identity" && ckey[2] == "scopes" && ctype[2] == "o" && ctype[3] == "a") return "identity.scopes[]"
+      return "-"
+    }
+    function value(kind, str, plain,   p) {
+      if (depth == 0) {
+        if (want[0] != "value") { fail("more than one JSON value"); return }
+        if (kind != "object") fail("not a JSON object")
+        want[0] = "end"
+        return
+      }
+      if (ctype[depth] == "o" && want[depth] != "value") { fail("a value where a key belongs"); return }
+      if (ctype[depth] == "a" && want[depth] != "value" && want[depth] != "value_or_end") { fail("a value without a comma before it"); return }
+      want[depth] = "comma_or_end"
+      p = path_here()
+      if (p == "where" || p == "identity.owner" || p == "identity.kind" || p == "identity.role") {
+        if (seen[p]++) { fail(p " is there twice"); return }
+        if (kind != "string") { fail(p " is not a string"); return }
+        if (!plain) { fail(p " holds an escape or a control character"); return }
+        val[p] = str
+      } else if (p == "identity") {
+        if (seen[p]++) { fail("identity is there twice"); return }
+        if (kind != "object") fail("identity is not an object")
+      } else if (p == "identity.scopes") {
+        if (seen[p]++) { fail("identity.scopes is there twice"); return }
+        if (kind != "array") fail("identity.scopes is not a list")
+      } else if (p == "identity.scopes[]") {
+        if (kind != "string") { fail("identity.scopes holds something other than a string"); return }
+        if (!plain) { fail("a scope holds an escape or a control character"); return }
+        scopes[++nscopes] = str
+      }
+    }
+    function open_(kind, t) {
+      value(kind, "", 1)
+      depth++
+      ctype[depth] = t
+      ckey[depth] = ""
+      want[depth] = (t == "o" ? "key_or_end" : "value_or_end")
+    }
+    function close_(t) {
+      if (depth == 0 || ctype[depth] != t) { fail("a bracket that does not match"); return }
+      if (t == "o" && want[depth] != "key_or_end" && want[depth] != "comma_or_end") { fail("an object that ends early"); return }
+      if (t == "a" && want[depth] != "value_or_end" && want[depth] != "comma_or_end") { fail("a list that ends after a comma"); return }
+      depth--
+    }
+    { text = text $0 "\n" }
+    END {
+      for (k = 1; k < 32; k++) ctrl = ctrl sprintf("%c", k)
+      ws = " \t\r\n"
+      n = length(text)
+      depth = 0
+      want[0] = "value"
+      i = 1
+      while (i <= n && err == "") {
+        c = substr(text, i, 1)
+        if (index(ws, c)) { i++; continue }
+        if (c == "{") { open_("object", "o"); i++; continue }
+        if (c == "[") { open_("array", "a"); i++; continue }
+        if (c == "}") { close_("o"); i++; continue }
+        if (c == "]") { close_("a"); i++; continue }
+        if (c == ":") {
+          if (depth == 0 || ctype[depth] != "o" || want[depth] != "colon") fail("a colon out of place")
+          else want[depth] = "value"
+          i++
+          continue
+        }
+        if (c == ",") {
+          if (depth == 0 || want[depth] != "comma_or_end") fail("a comma out of place")
+          else want[depth] = (ctype[depth] == "o" ? "key" : "value")
+          i++
+          continue
+        }
+        if (c == "\"") {
+          str = ""
+          plain = 1
+          i++
+          closed = 0
+          while (i <= n) {
+            c = substr(text, i, 1)
+            if (c == "\"") { closed = 1; i++; break }
+            if (c == "\\") { plain = 0; str = str substr(text, i, 2); i += 2; continue }
+            if (index(ctrl, c)) plain = 0
+            str = str c
+            i++
+          }
+          if (!closed) { fail("a string that does not end"); break }
+          if (depth > 0 && ctype[depth] == "o" && (want[depth] == "key" || want[depth] == "key_or_end")) {
+            if (!plain) { fail("a key holds an escape or a control character"); break }
+            ckey[depth] = str
+            want[depth] = "colon"
+          } else {
+            value("string", str, plain)
+          }
+          continue
+        }
+        word = ""
+        while (i <= n) {
+          c = substr(text, i, 1)
+          if (index("{}[]:,\"", c) || index(ws, c)) break
+          word = word c
+          i++
+        }
+        if (word == "true" || word == "false" || word == "null" ||
+          word ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?$/) value("literal", word, 1)
+        else fail("something that is not JSON")
+      }
+      if (err == "" && (depth != 0 || want[0] != "end")) fail("the JSON ends early")
+      if (err != "") { print "error=" err; exit }
+      if ("where" in val) print "where=" val["where"]
+      if ("identity.owner" in val) print "owner=" val["identity.owner"]
+      if ("identity.kind" in val) print "kind=" val["identity.kind"]
+      if ("identity.role" in val) print "role=" val["identity.role"]
+      if (seen["identity.scopes"]) {
+        print "scopes=list"
+        for (k = 1; k <= nscopes; k++) print "scope=" scopes[k]
+      } else print "scopes=missing"
+    }
+  '
+}
+
+# The value of the first `key=` line in $2 (whoami_fields output).
+field_of() {
+  printf '%s\n' "$2" | awk -v p="$1=" 'index($0, p) == 1 { print substr($0, length(p) + 1); exit }'
+}
+
 # Record the capture profile (HOME, state dir, config dir, and once signed in, server URL and
 # owner) in `$state_dir/sandbox-profile` (0600), so `flush` can verify it is flushing the same
 # capture state and signed-in profile that hooks and `start` use.
@@ -398,69 +539,75 @@ setup() {
   check_hooks || true
 }
 
-# Every string in the JSON array under `key`, one per line (`seshi --json` output, any layout).
-json_string_array() {
-  printf '%s' "$2" | tr -d '\n' |
-    sed -n "s/.*\"$1\":[[:space:]]*\\[\\([^]]*\\)].*/\\1/p" |
-    tr ',' '\n' | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//' | sed '/^$/d'
-}
-
-# Why the credential `seshi whoami --json` ($1) describes is not one this kit keeps, or nothing
-# when it is. The kit takes a device token (`seshi tokens create device`): it uploads, and reads
-# back only its owner's sessions. Anything that can mint tokens, delete sessions or administer
-# the server (an admin token, a static token, a person's session) does not belong in a sandbox
-# whose agent can read every file seshi keeps there.
+# Why the credential whoami_fields ($1) describes is not one this kit keeps, or nothing when it
+# is. The kit takes a device token (`seshi tokens create device`): it uploads, and reads back
+# only its owner's sessions. Anything that can mint tokens, delete sessions or administer the
+# server (an admin token, a static token, a person's session) does not belong in a sandbox whose
+# agent can read every file seshi keeps there. A field that is missing counts against it.
 credential_problem() {
-  cred_kind=$(json_string_field kind "$1")
+  cred_kind=$(field_of kind "$1")
   if [ "$cred_kind" != device ]; then
     printf '%s' "the credential is ${cred_kind:-of no kind the server names}, not a device token"
     return 0
   fi
-  if [ "$(json_string_field role "$1")" = admin ]; then
+  cred_role=$(field_of role "$1")
+  if [ -z "$cred_role" ]; then
+    printf '%s' "the server names no role for the device token"
+    return 0
+  fi
+  if [ "$cred_role" = admin ]; then
     printf '%s' "the device token has the admin role"
     return 0
   fi
-  for scope in $(json_string_array scopes "$1"); do
-    case "$scope" in
-      sessions:write | sessions:read | search) ;;
-      *)
-        printf '%s' "the device token has the $scope scope"
-        return 0
-        ;;
-    esac
-  done
+  if [ "$(field_of scopes "$1")" != list ]; then
+    printf '%s' "the server lists no scopes for the device token"
+    return 0
+  fi
+  extra=$(printf '%s\n' "$1" | awk '
+    index($0, "scope=") == 1 {
+      s = substr($0, 7)
+      if (s != "sessions:write" && s != "sessions:read" && s != "search") { print s; exit }
+    }')
+  [ -z "$extra" ] || printf '%s' "the device token has the $extra scope"
 }
 
-# Reads `seshi whoami --json` into WHO_SERVER, WHO_OWNER, WHO_CODE, WHO_OUT and WHO_PROBLEM.
-# Returns 0 only for a seshi server (it names an owner) and a credential this kit keeps. Call it
-# directly, not in $(...), so the variables reach the caller.
+# Reads `seshi whoami --server <url> --json` for the server $2 into WHO_SERVER, WHO_OWNER,
+# WHO_CODE, WHO_OUT and WHO_PROBLEM. Named explicitly, so the profile checked is the one for $2,
+# whatever SESHI_SERVER or the CLI config name. Returns 0 only for a seshi server (it names an
+# owner) and a credential this kit keeps. Call it directly, not in $(...), so the variables
+# reach the caller.
 read_identity() {
   WHO_SERVER=""
   WHO_OWNER=""
   WHO_PROBLEM=""
-  WHO_OUT=$(run_with_timeout "${1:-15}" "$SESHI" whoami --json 2>&1)
+  WHO_OUT=$(run_with_timeout "${1:-15}" "$SESHI" whoami --server "$2" --json 2>&1)
   WHO_CODE=$?
   if [ "$WHO_CODE" -ne 0 ]; then
     WHO_PROBLEM="not signed in"
     return 1
   fi
-  WHO_SERVER=$(json_string_field where "$WHO_OUT")
-  WHO_OWNER=$(json_string_field owner "$WHO_OUT")
+  fields=$(whoami_fields "$WHO_OUT")
+  why=$(field_of error "$fields")
+  if [ -n "$why" ]; then
+    WHO_SERVER=$2
+    WHO_OWNER="an owner it could not read"
+    WHO_PROBLEM="'seshi whoami --json' could not be read ($why)"
+    return 1
+  fi
+  WHO_SERVER=$(field_of where "$fields")
+  WHO_OWNER=$(field_of owner "$fields")
   if [ -z "$WHO_SERVER" ] || [ -z "$WHO_OWNER" ]; then
     WHO_PROBLEM="no owner"
     return 1
   fi
-  WHO_PROBLEM=$(credential_problem "$WHO_OUT")
+  WHO_PROBLEM=$(credential_problem "$fields")
   [ -z "$WHO_PROBLEM" ]
 }
 
-# Sign out of $1 (and of the server whoami named, when that is written differently), which
-# removes the credential seshi stored for it from credentials.json.
+# Sign out of $1, the server read_identity was asked about, which removes the credential seshi
+# stored for it from credentials.json. Only that one: never a server named by what came back.
 sign_out() {
   "$SESHI" logout --server "$1" >/dev/null 2>&1 || true
-  if [ -n "$WHO_SERVER" ] && [ "$WHO_SERVER" != "$1" ]; then
-    "$SESHI" logout --server "$WHO_SERVER" >/dev/null 2>&1 || true
-  fi
 }
 
 # Say why the sign-in read_identity just checked is not kept; the caller signs out.
@@ -484,7 +631,7 @@ explain_identity() {
 # nothing to whatever answered and the sandbox keeps no credential that can do more than upload.
 record_sign_in() {
   server=$1
-  if read_identity "$2"; then
+  if read_identity "$2" "$server"; then
     write_profile "$WHO_SERVER" "$WHO_OWNER" ||
       say "warning: could not record signed-in sandbox profile"
     say "signed in to $WHO_SERVER as $WHO_OWNER"
@@ -575,16 +722,13 @@ login_with() {
 login() {
   server=$1
   check_timeout
-  if read_identity "${LOGIN_TIMEOUT:-15}"; then
-    if [ "$WHO_SERVER" = "${server%/}" ]; then
-      write_profile "$WHO_SERVER" "$WHO_OWNER" ||
-        say "warning: could not record signed-in sandbox profile"
-      say "signed in to $WHO_SERVER as $WHO_OWNER"
-      return 0
-    fi
-  elif [ "$WHO_PROBLEM" != "not signed in" ] && [ "$WHO_PROBLEM" != "no owner" ] &&
-    [ "$WHO_SERVER" = "${server%/}" ]; then
-    # Signed in here already, by hand, with something that is not a device token.
+  if read_identity "${LOGIN_TIMEOUT:-15}" "$server"; then
+    write_profile "$WHO_SERVER" "$WHO_OWNER" ||
+      say "warning: could not record signed-in sandbox profile"
+    say "signed in to $WHO_SERVER as $WHO_OWNER"
+    return 0
+  elif [ "$WHO_PROBLEM" != "not signed in" ] && [ "$WHO_PROBLEM" != "no owner" ]; then
+    # Signed in to this server already, by hand, with something that is not a device token.
     sign_out "$server"
     explain_identity "$server"
   fi
@@ -687,8 +831,14 @@ status() {
     bad=1
   fi
   # The same check `login` and `start` make: a seshi server that names an owner, and a device
-  # token. A 200 from something else, or an admin token signed in by hand, is not ok.
-  if read_identity "${STATUS_TIMEOUT:-15}"; then
+  # token. A 200 from something else, or an admin token signed in by hand, is not ok. It asks
+  # about the server this kit signed in to, as the sandbox profile records it, and no other.
+  server=$(profile_get server "$(state_dir_of)/sandbox-profile")
+  if [ -z "$server" ]; then
+    say "sign-in FAILED: seshi-sandbox has not signed in to a server here yet (seshi-sandbox login --server=<url>, or start --server=<url>)"
+    return 1
+  fi
+  if read_identity "${STATUS_TIMEOUT:-15}" "$server"; then
     say "sign-in ok: $WHO_OWNER on $WHO_SERVER (device token)"
     return "$bad"
   fi
@@ -753,15 +903,20 @@ flush() {
     return 1
   fi
   # Confirm sign-in, server reachability, and that the signed-in profile matches this capture state.
-  whoami_json=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami --json 2>&1)
+  if [ -n "$prof_server" ]; then
+    whoami_json=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami --server "$prof_server" --json 2>&1)
+  else
+    whoami_json=$(run_with_timeout "${STATUS_TIMEOUT:-15}" "$SESHI" whoami --json 2>&1)
+  fi
   whoami_code=$?
   if [ "$whoami_code" -ne 0 ]; then
     say "refusing to flush: not signed in or cannot reach the server (exit $whoami_code): ${whoami_json:-timed out}"
     say "do not remove this sandbox yet"
     return 1
   fi
-  whoami_server=$(json_string_field where "$whoami_json")
-  whoami_owner=$(json_string_field owner "$whoami_json")
+  whoami_fields=$(whoami_fields "$whoami_json")
+  whoami_server=$(field_of where "$whoami_fields")
+  whoami_owner=$(field_of owner "$whoami_fields")
   if [ -z "$whoami_server" ] || [ -z "$whoami_owner" ]; then
     say "refusing to flush: could not determine signed-in server and owner from 'seshi whoami --json'"
     say "do not remove this sandbox yet"

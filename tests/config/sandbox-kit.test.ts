@@ -246,17 +246,18 @@ function stubs(dir: string, programs: Record<string, string>) {
 const calls = (dir: string) => (existsSync(join(dir, "calls")) ? read(join(dir, "calls")) : "");
 
 // `seshi whoami --json` as seshi prints it, for a credential of this kind and these scopes.
-const whoami = (identity: Record<string, unknown>) =>
+const whoamiOn = (where: string, identity: Record<string, unknown>) =>
   JSON.stringify(
     {
       mode: "server",
-      where: "http://seshi:7200",
+      where,
       identity: { storage: { url: "file:///data" }, ...identity },
       login: { mode: "token", stored_in: "file" },
     },
     null,
     2,
   );
+const whoami = (identity: Record<string, unknown>) => whoamiOn("http://seshi:7200", identity);
 const DEVICE = whoami({
   owner: "dev@example.com",
   kind: "device",
@@ -278,16 +279,27 @@ const OWNERLESS = JSON.stringify(
 
 describe.skipIf(process.platform === "win32")("seshi-sandbox against a stand-in seshi", () => {
   let dir: string;
-  // The helper with its seshi swapped for a stand-in: `login` stores a credential file (or
-  // exits LOGIN_RC), `whoami --json` prints WHOAMI while the file is there, `logout` removes it.
+  const SERVER = "http://seshi:7200";
+  const OTHER = "http://other:7300";
+  // The stand-in keeps one credential per server, as seshi does: `login --server S` stores
+  // WHOAMI for S (or exits LOGIN_RC), `whoami [--server S]` prints what is stored for S, and
+  // `logout --server S` removes S's. Without --server, S is SESHI_SERVER, as in seshi's config.
+  const credFile = (server: string) => join(dir, `cred-${server.replace(/[^A-Za-z0-9]/g, "_")}`);
   function runHelper(args: string[], env: Record<string, string>, input = "") {
     const bin = stubs(dir, {
       seshi: `
+server=\${SESHI_SERVER:-}
+prev=""
+for a in "$@"; do
+  [ "$prev" = --server ] && server=$a
+  prev=$a
+done
+cred="${dir}/cred-$(printf '%s' "$server" | tr -c 'A-Za-z0-9' '_')"
 case "$1" in
   login) cat >/dev/null; [ "\${LOGIN_RC:-0}" = 0 ] || { echo "refused" >&2; exit "$LOGIN_RC"; }
-    printf '%s' "$WHOAMI" >"${dir}/credential" ;;
-  whoami) [ -f "${dir}/credential" ] || { echo "not signed in" >&2; exit 4; }; cat "${dir}/credential" ;;
-  logout) rm -f "${dir}/credential" ;;
+    printf '%s' "$WHOAMI" >"$cred" ;;
+  whoami) [ -n "$server" ] && [ -f "$cred" ] || { echo "not signed in" >&2; exit 4; }; cat "$cred" ;;
+  logout) rm -f "$cred" ;;
   capture) printf '{"here": {"capture": true, "reason": "on"}, "agents": []}\\n' ;;
 esac
 exit 0`,
@@ -305,80 +317,268 @@ exit 0`,
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, LOGIN_TRIES: "1", ...env },
     });
   }
+  // What the helper records once it has signed in to `server`.
+  const profile = (server: string) => {
+    const state = join(dir, "home", ".local", "state", "seshi");
+    mkdirSync(state, { recursive: true });
+    writeFileSync(
+      join(state, "sandbox-profile"),
+      `home=${join(dir, "home")}\nstate_dir=${state}\nconfig_dir=${join(dir, "home", ".config", "seshi")}\nserver=${server}\nowner=dev@example.com\n`,
+    );
+  };
+  const login = (who: string, env: Record<string, string> = {}) =>
+    runHelper(["login", `--server=${SERVER}`], { WHOAMI: who, ...env }, "tok");
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "seshi-sandbox-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it("keeps a device token typed in", () => {
-    const out = runHelper(["login", "--server=http://seshi:7200"], { WHOAMI: DEVICE }, "tok");
+    const out = login(DEVICE);
     expect(out.status, out.stdout + out.stderr).toBe(0);
     expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
-    expect(existsSync(join(dir, "credential"))).toBe(true);
+    expect(existsSync(credFile(SERVER))).toBe(true);
     const status = runHelper(["status"], {});
     expect(status.status, status.stdout).toBe(0);
     expect(status.stdout).toContain("sign-in ok: dev@example.com on http://seshi:7200");
   });
 
   it("refuses an admin token on stdin, signs out and removes it", () => {
-    const out = runHelper(["login", "--server=http://seshi:7200"], { WHOAMI: ADMIN }, "tok");
+    const out = login(ADMIN);
     expect(out.status).toBe(1);
     expect(out.stdout).toContain("the credential is admin, not a device token");
     expect(out.stdout).toContain("removed the stored credential");
     expect(calls(dir)).toContain("seshi logout --server http://seshi:7200");
-    expect(existsSync(join(dir, "credential"))).toBe(false);
+    expect(existsSync(credFile(SERVER))).toBe(false);
   });
 
   it("refuses a device token that carries more than upload and read scopes", () => {
-    const wide = whoami({ owner: "d@example.com", kind: "device", scopes: ["sessions:delete"] });
-    const out = runHelper(["login", "--server=http://seshi:7200"], { WHOAMI: wide }, "tok");
+    const wide = whoami({
+      owner: "d@example.com",
+      kind: "device",
+      role: "member",
+      scopes: ["sessions:delete"],
+    });
+    const out = login(wide);
     expect(out.status).toBe(1);
     expect(out.stdout).toContain("the device token has the sessions:delete scope");
-    expect(existsSync(join(dir, "credential"))).toBe(false);
+    expect(existsSync(credFile(SERVER))).toBe(false);
   });
 
   it("refuses an admin token from SESHI_TOKEN at start, without failing the boot", () => {
-    const out = runHelper(["start", "--server=http://seshi:7200", "--host=seshi:7200"], {
+    const out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {
       WHOAMI: ADMIN,
       SESHI_TOKEN: "tok",
     });
     expect(out.status).toBe(0);
     expect(out.stdout).toContain("the credential is admin, not a device token");
-    expect(existsSync(join(dir, "credential"))).toBe(false);
+    expect(existsSync(credFile(SERVER))).toBe(false);
   });
 
   it("signs out of an admin token signed in by hand when the sandbox boots", () => {
-    writeFileSync(join(dir, "credential"), ADMIN);
-    const out = runHelper(["start", "--server=http://seshi:7200", "--host=seshi:7200"], {});
+    writeFileSync(credFile(SERVER), ADMIN);
+    const out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
     expect(out.stdout).toContain("the credential is admin, not a device token");
-    expect(existsSync(join(dir, "credential"))).toBe(false);
+    expect(existsSync(credFile(SERVER))).toBe(false);
   });
 
   it("status fails for an ownerless 200 and for an admin token signed in by hand", () => {
-    writeFileSync(join(dir, "credential"), OWNERLESS);
+    profile(SERVER);
+    writeFileSync(credFile(SERVER), OWNERLESS);
     let out = runHelper(["status"], {});
     expect(out.status).toBe(1);
     expect(out.stdout).toContain("names no owner");
     expect(out.stdout).not.toContain("sign-in ok");
     expect(out.stdout).not.toContain("undefined");
-    writeFileSync(join(dir, "credential"), ADMIN);
+    writeFileSync(credFile(SERVER), ADMIN);
     out = runHelper(["status"], {});
     expect(out.status).toBe(1);
     expect(out.stdout).toContain("sign-in REFUSED");
     expect(out.stdout).not.toContain("sign-in ok");
   });
 
+  it("status fails before the helper has signed in anywhere", () => {
+    writeFileSync(credFile(SERVER), DEVICE);
+    const out = runHelper(["status"], { SESHI_SERVER: SERVER });
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain("has not signed in to a server here yet");
+    expect(calls(dir)).not.toContain("seshi whoami");
+  });
+
   it("explains a refusal by where the token came from", () => {
-    const typed = runHelper(["login", "--server=http://seshi:7200"], { LOGIN_RC: "5" }, "bad");
+    const typed = login("", { LOGIN_RC: "5" });
     expect(typed.status).toBe(1);
     expect(typed.stdout).toContain("refused the device token on stdin");
     expect(typed.stdout).not.toContain("placeholder");
-    const proxied = runHelper(["start", "--server=http://seshi:7200", "--host=seshi:7200"], {
+    const proxied = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {
       LOGIN_RC: "5",
       SESHI_TOKEN: "proxy-managed",
     });
     expect(proxied.stdout).toContain("refused the token in SESHI_TOKEN");
     expect(proxied.stdout).toContain("placeholder");
+  });
+
+  describe("with SESHI_SERVER naming another server", () => {
+    const otherDevice = whoamiOn(OTHER, {
+      owner: "other@example.com",
+      kind: "device",
+      role: "member",
+      scopes: ["sessions:write"],
+    });
+    const otherAdmin = whoamiOn(OTHER, {
+      owner: "root@example.com",
+      kind: "admin",
+      role: "admin",
+      scopes: ["tokens:admin"],
+    });
+
+    it("checks the server it signed in to, not the configured one", () => {
+      writeFileSync(credFile(OTHER), otherAdmin);
+      const out = login(DEVICE, { SESHI_SERVER: OTHER });
+      expect(out.status, out.stdout + out.stderr).toBe(0);
+      expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
+      expect(calls(dir)).toContain(`seshi whoami --server ${SERVER} --json`);
+      // The other server's sign-in is left as it was, whatever it is.
+      expect(calls(dir)).not.toContain("seshi logout");
+      expect(read(credFile(OTHER))).toBe(otherAdmin);
+      const status = runHelper(["status"], { SESHI_SERVER: OTHER });
+      expect(status.status, status.stdout).toBe(0);
+      expect(status.stdout).toContain("sign-in ok: dev@example.com on http://seshi:7200");
+    });
+
+    it("refuses an admin token for its server and signs out of that one only", () => {
+      writeFileSync(credFile(OTHER), otherDevice);
+      const out = login(ADMIN, { SESHI_SERVER: OTHER });
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain("the credential is admin, not a device token");
+      expect(existsSync(credFile(SERVER))).toBe(false);
+      expect(read(credFile(OTHER))).toBe(otherDevice);
+      expect(calls(dir)).not.toContain(`logout --server ${OTHER}`);
+    });
+
+    it("start and status ask about their own server", () => {
+      writeFileSync(credFile(OTHER), otherAdmin);
+      writeFileSync(credFile(SERVER), DEVICE);
+      const out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {
+        SESHI_SERVER: OTHER,
+      });
+      expect(out.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
+      expect(read(credFile(OTHER))).toBe(otherAdmin);
+      const status = runHelper(["status"], { SESHI_SERVER: OTHER });
+      expect(status.status, status.stdout).toBe(0);
+      expect(calls(dir)).not.toMatch(/seshi whoami --json/);
+    });
+  });
+
+  describe("reads whoami by the place of each field", () => {
+    // Each is what a server could put in its answer to /v1/me, which seshi prints as it got it.
+    const crafted: [string, string, string][] = [
+      [
+        "a device kind outside identity",
+        JSON.stringify({
+          where: SERVER,
+          kind: "device",
+          role: "member",
+          scopes: [],
+          identity: { owner: "a@example.com", kind: "admin", role: "admin", scopes: [] },
+        }),
+        "the credential is admin, not a device token",
+      ],
+      [
+        "fields only outside identity",
+        JSON.stringify({
+          where: SERVER,
+          kind: "device",
+          role: "member",
+          scopes: ["search"],
+          identity: { owner: "a@example.com" },
+        }),
+        "the credential is of no kind the server names",
+      ],
+      [
+        "a nested decoy inside identity",
+        JSON.stringify({
+          where: SERVER,
+          identity: {
+            owner: "a@example.com",
+            decoy: { kind: "device", role: "member", scopes: ["search"] },
+            kind: "admin",
+            role: "admin",
+            scopes: ["tokens:admin"],
+          },
+        }),
+        "the credential is admin, not a device token",
+      ],
+      [
+        "missing scopes",
+        whoami({ owner: "a@example.com", kind: "device", role: "member" }),
+        "the server lists no scopes for the device token",
+      ],
+      [
+        "scopes that are not a list",
+        whoami({ owner: "a@example.com", kind: "device", role: "member", scopes: "tokens:admin" }),
+        "could not be read (identity.scopes is not a list)",
+      ],
+      [
+        "a scope that is not a string",
+        whoami({ owner: "a@example.com", kind: "device", role: "member", scopes: [["x"]] }),
+        "identity.scopes holds something other than a string",
+      ],
+      [
+        "a missing role",
+        whoami({ owner: "a@example.com", kind: "device", scopes: [] }),
+        "the server names no role for the device token",
+      ],
+      [
+        "a kind there twice",
+        `{"where": "${SERVER}", "identity": {"owner": "a@example.com", "kind": "admin", "kind": "device", "role": "member", "scopes": []}}`,
+        "identity.kind is there twice",
+      ],
+      [
+        "an escaped kind",
+        `{"where": "${SERVER}", "identity": {"owner": "a@example.com", "kind": "dev\\u0069ce", "role": "member", "scopes": []}}`,
+        "identity.kind holds an escape",
+      ],
+      [
+        "a scope smuggling a line",
+        `{"where": "${SERVER}", "identity": {"owner": "a@example.com", "kind": "device", "role": "member", "scopes": ["search\\nscope=x"]}}`,
+        "a scope holds an escape",
+      ],
+      [
+        "an identity that is a list",
+        `{"where": "${SERVER}", "identity": [{"owner": "a@example.com", "kind": "device"}]}`,
+        "identity is not an object",
+      ],
+      [
+        "JSON cut short",
+        `{"where": "${SERVER}", "identity": {"owner": "a@example.com", "kind": "device", "role": "member", "scopes": []`,
+        "the JSON ends early",
+      ],
+      [
+        "a second JSON value",
+        `${DEVICE}\n{"identity": {"kind": "admin"}}`,
+        "more than one JSON value",
+      ],
+    ];
+    it.each(crafted)("refuses %s, and signs out", (_name, answer, why) => {
+      const out = login(answer);
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain(why);
+      expect(out.stdout).toContain("signed out again");
+      expect(existsSync(credFile(SERVER))).toBe(false);
+      writeFileSync(credFile(SERVER), answer);
+      profile(SERVER);
+      const status = runHelper(["status"], {});
+      expect(status.status).toBe(1);
+      expect(status.stdout).not.toContain("sign-in ok");
+    });
+
+    it("keeps a device token whatever the layout and key order", () => {
+      const compact = `{"login":{"mode":"token","kind":"admin"},"identity":{"scopes":["search","sessions:read"],"role":"member","kind":"device","owner":"c@example.com","expires_at":null,"n":-1.5e3,"ok":true},"where":"${SERVER}"}`;
+      const out = login(compact);
+      expect(out.status, out.stdout).toBe(0);
+      expect(out.stdout).toContain("signed in to http://seshi:7200 as c@example.com");
+    });
   });
 });
 
@@ -386,14 +586,49 @@ describe.skipIf(process.platform === "win32")("demo.sh reset", () => {
   let dir: string;
   let state: string;
   let home: string;
-  // sbx lists SBX_LS; docker lists DOCKER_PS as the project's containers, started from DOCKER_WD.
+  const RUN = "0a0b0c0d";
+  const PROJECT = `seshi-demo-${RUN}`;
+  const MINE = `com.docker.compose.project=${PROJECT},dev.seshi.demo.run=${RUN}`;
+  const THEIRS = `com.docker.compose.project=${PROJECT}`;
+  // sbx lists SBX_LS. docker keeps its containers, volumes and networks in `things`, one
+  // `<kind> <name> <label>,<label>` per line, lists them by --filter label=..., all filters
+  // applying, and removes them by name. DOCKER_FAIL makes every docker call fail.
   function reset(env: Record<string, string> = {}) {
     const bin = stubs(dir, {
       sbx: `[ "$1 $2" = "ls --json" ] && printf '%s' "\${SBX_LS:-[]}"; exit 0`,
       docker: `
+[ -z "\${DOCKER_FAIL:-}" ] || exit 1
+things="${dir}/things"
+touch "$things"
+list() {
+  kind=$1
+  shift
+  want=""
+  while [ $# -gt 0 ]; do
+    [ "$1" = --filter ] && want="$want \${2#label=}" && shift
+    shift
+  done
+  awk -v kind="$kind" -v want="$want" '$1 == kind {
+    n = split(want, w, " "); split($3, l, ","); for (k in l) have[l[k]] = 1
+    ok = 1; for (i = 1; i <= n; i++) if (!(w[i] in have)) ok = 0
+    if (ok) print $2
+    delete have
+  }' "$things"
+}
+drop() {
+  kind=$1
+  shift
+  for name in "$@"; do
+    awk -v kind="$kind" -v name="$name" '!($1 == kind && $2 == name)' "$things" >"$things.tmp"
+    mv "$things.tmp" "$things"
+  done
+}
 case "$1" in
-  ps) printf '%s\\n' "\${DOCKER_PS:-}" | sed '/^$/d' ;;
-  inspect) printf '%s\\n' "\${DOCKER_WD:-}" ;;
+  ps) shift; list container "$@" ;;
+  volume|network)
+    kind=$1; verb=$2; shift 2
+    case "$verb" in ls) list "$kind" "$@" ;; rm) drop "$kind" "$@" ;; esac ;;
+  rm) shift; [ "$1" = -f ] && shift; drop container "$@" ;;
 esac
 exit 0`,
       seshi: "exit 0",
@@ -407,7 +642,11 @@ exit 0`,
     mkdirSync(state, { recursive: true });
     writeFileSync(join(state, "run.env"), lines);
   };
+  const things = (lines: string[]) => writeFileSync(join(dir, "things"), `${lines.join("\n")}\n`);
+  const left = () => read(join(dir, "things"));
+  const runEnv = () => read(join(state, "run.env"));
   const credentials = () => join(home, ".config", "sbx", "credentials.yaml");
+  const BASE = `run_id=${RUN}\nport=17431\n`;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "seshi-demo-"));
@@ -438,20 +677,18 @@ exit 0`,
         "",
       ].join("\n"),
     );
-    record("run_id=0a0b0c0d\nport=17431\nproject=seshi-demo-0a0b0c0d\nbinding=localhost:17431\n");
+    record(`${BASE}project=${PROJECT}\nbinding=localhost:17431\n`);
     const out = reset();
     expect(out.status, out.stdout + out.stderr).toBe(0);
-    const left = read(credentials());
-    expect(left).not.toContain("localhost:17431");
-    expect(left).toContain("- seshi.example.com:443");
+    const remaining = read(credentials());
+    expect(remaining).not.toContain("localhost:17431");
+    expect(remaining).toContain("- seshi.example.com:443");
     expect(existsSync(join(state, "run.env"))).toBe(false);
     expect(calls(dir)).not.toContain("docker compose");
   });
 
   it("leaves a sandbox whose id is not the one it recorded", () => {
-    record(
-      "run_id=0a0b0c0d\nport=17431\nproject=seshi-demo-0a0b0c0d\nsandbox=seshi-claude-demo-0a0b0c0d\nsandbox_id=mine\n",
-    );
+    record(`${BASE}project=${PROJECT}\nsandbox=seshi-claude-demo-${RUN}\nsandbox_id=mine\n`);
     const out = reset({ SBX_LS: '[{"name":"seshi-claude-demo-0a0b0c0d","id":"theirs"}]' });
     expect(out.status).toBe(1);
     expect(out.stderr).toContain("is not the one this run made");
@@ -460,19 +697,102 @@ exit 0`,
     expect(existsSync(join(state, "run.env"))).toBe(true);
   });
 
-  it("leaves a Compose project started from somewhere else", () => {
-    record("run_id=0a0b0c0d\nport=17431\nproject=seshi-demo-0a0b0c0d\n");
-    const out = reset({ DOCKER_PS: "c0ffee", DOCKER_WD: "/somewhere/else" });
+  it("removes the run's labelled containers, volumes and network, by name, and nothing else", () => {
+    things([
+      `container c0ffee ${MINE}`,
+      `volume ${PROJECT}_data ${MINE}`,
+      `network n1 ${MINE}`,
+      `volume ${PROJECT}_other ${THEIRS}`,
+      "volume unrelated com.docker.compose.project=seshi",
+    ]);
+    record(`${BASE}project=${PROJECT}\n`);
+    const out = reset();
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(left()).toBe(
+      `volume ${PROJECT}_other ${THEIRS}\nvolume unrelated com.docker.compose.project=seshi\n`,
+    );
+    expect(out.stdout).toContain("1 container(s), 1 volume(s), 1 network(s)");
+    expect(out.stderr).toContain(`also has volume ${PROJECT}_other`);
+    expect(calls(dir)).not.toContain("docker compose");
+    expect(existsSync(join(state, "run.env"))).toBe(false);
+  });
+
+  it("leaves a volume-only project of the same name that carries no run label", () => {
+    // The decoy: no container, so nothing to check a folder against, and a volume of its own.
+    things([`volume ${PROJECT}_data ${THEIRS}`]);
+    record(`${BASE}project=${PROJECT}\n`);
+    const out = reset();
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(left()).toBe(`volume ${PROJECT}_data ${THEIRS}\n`);
+    expect(out.stdout).toContain("removed nothing");
+    expect(out.stderr).toContain("left them alone");
+    expect(calls(dir)).not.toMatch(/docker (volume |network )?rm|docker compose/);
+  });
+
+  it("leaves a volume with another run's label", () => {
+    things([`volume ${PROJECT}_data ${THEIRS},dev.seshi.demo.run=ffffffff`]);
+    record(`${BASE}project=${PROJECT}\n`);
+    const out = reset();
+    expect(out.status).toBe(0);
+    expect(left()).toContain(`${PROJECT}_data`);
+    expect(calls(dir)).not.toMatch(/docker volume rm/);
+  });
+
+  it("keeps the project on the record when docker cannot list it", () => {
+    record(`${BASE}project=${PROJECT}\n`);
+    const out = reset({ DOCKER_FAIL: "1" });
     expect(out.status).toBe(1);
-    expect(out.stderr).toContain("left the project alone");
-    expect(calls(dir)).not.toContain("down");
+    expect(out.stderr).toContain("docker could not list");
+    expect(runEnv()).toContain(`project=${PROJECT}`);
+  });
+
+  it("after a partial reset, a second takes up what is left, and the last clears the record", () => {
+    things([`container c0ffee ${MINE}`, `volume ${PROJECT}_data ${MINE}`]);
+    record(`${BASE}project=${PROJECT}\nsandbox=seshi-claude-demo-${RUN}\nsandbox_id=mine\n`);
+    const theirs = { SBX_LS: '[{"name":"seshi-claude-demo-0a0b0c0d","id":"theirs"}]' };
+    let out = reset(theirs);
+    // The server went, and left the record; the sandbox stays on it.
+    expect(out.status).toBe(1);
+    expect(left()).toBe("");
+    expect(runEnv()).not.toContain("project=");
+    expect(runEnv()).toContain("sandbox_id=mine");
+    expect(out.stderr).toContain("(sandbox sandbox_id)");
+    // Again, with the sandbox still not the run's: the record without a project is the run's.
+    out = reset(theirs);
+    expect(out.status).toBe(1);
+    expect(out.stderr).not.toContain("did not write");
+    expect(out.stderr).toContain("is not the one this run made");
+    // Once that sandbox is gone, nothing is left on the record, and it goes.
+    out = reset({ SBX_LS: "[]" });
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(out.stdout).toContain("is cleared");
+    expect(existsSync(join(state, "run.env"))).toBe(false);
+  });
+
+  it("clears a record with nothing left on it", () => {
+    record(BASE);
+    const out = reset();
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(existsSync(join(state, "run.env"))).toBe(false);
+    expect(calls(dir)).toBe("");
   });
 
   it("refuses a record it did not write", () => {
-    record("run_id=0a0b0c0d\nport=17431\nproject=seshi-demo\n");
-    const out = reset({ DOCKER_PS: "c0ffee" });
+    record(`${BASE}project=seshi-demo\n`);
+    let out = reset();
     expect(out.status).toBe(1);
     expect(out.stderr).toContain("which demo.sh did not write");
-    expect(calls(dir)).not.toContain("down");
+    record(`${BASE}sandbox_id=mine\n`);
+    out = reset();
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("which demo.sh did not write");
+    expect(calls(dir)).toBe("");
+  });
+
+  it("labels what its Compose project makes and never runs compose down", () => {
+    expect(demo).not.toMatch(/^[^#\n]*compose[^#\n]*\bdown\b/m);
+    expect(demo).toContain('-f "$DEMO_DOCKER_DIR/compose.demo.yaml"');
+    expect(demo).toContain("LABEL=dev.seshi.demo.run");
+    expect(demo).toMatch(/^\s+write_labels \|\| fail/m);
   });
 });

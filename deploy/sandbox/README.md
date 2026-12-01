@@ -156,10 +156,14 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
   setup rewrites its settings when the sandbox is recreated) and warns immediately if `server`
   and `host` do not match. If the sandbox is already signed in to `server` (an earlier boot, or
   `seshi-sandbox login`), it keeps that sign-in. Otherwise it signs in with `SESHI_TOKEN`
-  (`seshi login --token -`, device tokens only). A sign-in counts only when `seshi whoami`
-  then names an owner on that server and the credential is a device token (`kind` `device`,
-  with no scope beyond `sessions:write`, `sessions:read` and `search`); if not, it signs out
-  again, which removes the stored credential, so the uploader never sends sessions to some
+  (`seshi login --token -`, device tokens only). A sign-in counts only when `seshi whoami
+  --server <server>` (that server by name, whatever `SESHI_SERVER` or the CLI config say)
+  then names an owner there and the credential is a device token (`identity.kind` `device`, an
+  `identity.role` other than `admin`, and an `identity.scopes` list with nothing beyond
+  `sessions:write`, `sessions:read` and `search`). The helper reads those fields by their place
+  in the JSON, and a field that is missing, there twice, of the wrong type, or holding an escape
+  counts against the sign-in. If not, it signs out of that server (`seshi logout --server
+  <server>`, and no other), which removes the stored credential, so the uploader never sends sessions to some
   other listener on the port and the sandbox keeps nothing that can mint tokens or delete
   sessions. A sign-in to `server` made by hand with anything else (an admin token, say) is
   signed out the same way. It records the signed-in server and owner beside
@@ -178,8 +182,9 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
   expired or been revoked, and the message says how to make a new one.
 - **On demand**, `seshi-sandbox status` checks `seshi capture status --json` for each detected
   agent's hooks and for capture being on (not turned off with `seshi capture off`, and not
-  paused), and makes the same sign-in check as `start`: `seshi whoami` must name an owner, and
-  the credential must be a device token. It exits 0 only when all detected agents have hooks
+  paused), and makes the same sign-in check as `start`, for the server the helper last signed in
+  to (recorded beside the capture state): `seshi whoami --server <server>` must name an owner,
+  and the credential must be a device token. It exits 0 only when all detected agents have hooks
   installed, capture is on, and that check passes; it changes nothing, so a credential it
   refuses stays until you sign out (or the next boot signs it out).
 - **Before the sandbox is removed**, `seshi-sandbox flush` verifies that the current user owns
