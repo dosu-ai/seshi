@@ -18,7 +18,7 @@ import type { Integration } from "@seshi/kit";
 import { type LayoutMarker, type OwnerBasis, type StorageView, VERSION } from "@seshi/model";
 import { noHealth, type Reviewer } from "@seshi/pipeline";
 import { ProviderError, providerFactory, reviewerFromConfig } from "@seshi/review";
-import { SearchService } from "@seshi/search";
+import { defaultIndexPath, SearchService } from "@seshi/search";
 import {
   FsStore,
   NoLayout,
@@ -501,7 +501,13 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
             deployment: marker.deployment_id,
             scope: scope === "all" ? "all" : `${scope}:${owner}`,
             settings: {
-              ...(config.search.path ? { path: config.search.path } : {}),
+              path:
+                config.search.path ??
+                defaultIndexPath({
+                  deployment: marker.deployment_id,
+                  env: options.env,
+                  home: homeFor(options.env, options.home),
+                }),
               events: config.search.events,
               maxChars: config.search.max_chars,
             },
