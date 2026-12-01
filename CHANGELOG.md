@@ -1,3 +1,10 @@
+# [0.38.0](https://github.com/dosu-ai/seshi/compare/v0.37.0...v0.38.0) (2026-12-01)
+
+
+### Features
+
+* **search:** wait for a building index instead of refusing, and build SQLite twice as fast ([#112](https://github.com/dosu-ai/seshi/issues/112)) ([c013bf9](https://github.com/dosu-ai/seshi/commit/c013bf90d79ba70337c411c20b1db0e95415dc77))
+
 # [0.37.0](https://github.com/dosu-ai/seshi/compare/v0.36.1...v0.37.0) (2026-12-01)
 
 
