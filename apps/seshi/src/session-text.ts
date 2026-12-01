@@ -165,17 +165,20 @@ export function searchResultLines(r: SearchResult): string[] {
   return lines;
 }
 
+/** The answer's summary (the total, the cursor for the next page, `capped`, `partial`,
+ * `restarted`), then its results. The summary comes first because an MCP result is cut at its
+ * end when it is too long (`capped()` in mcp/tools.ts): twenty results with five matches each
+ * are, and the cursor and the flags would go with the last of them. */
 export function searchLines(results: SearchResults): string[] {
+  const summary = `${results.capped ? "at least " : ""}${results.total} session${results.total === 1 ? "" : "s"} match${
+    results.cursor !== undefined ? ` · more after cursor ${results.cursor}` : ""
+  }${results.capped ? " · capped" : ""}${
+    results.partial ? " · partial: sessions uploaded in the last minutes may be missing" : ""
+  }${results.restarted ? " · the cursor could not be continued: this is the first page again" : ""}`;
   const lines = results.results.flatMap(searchResultLines);
-  if (lines.length === 0) lines.push("no sessions match");
-  lines.push(
-    `${results.capped ? "at least " : ""}${results.total} session${results.total === 1 ? "" : "s"} match${
-      results.cursor !== undefined ? ` · more after cursor ${results.cursor}` : ""
-    }${results.capped ? " · capped" : ""}${
-      results.partial ? " · partial: sessions uploaded in the last minutes may be missing" : ""
-    }${results.restarted ? " · the cursor could not be continued: this is the first page again" : ""}`,
-  );
-  return lines;
+  // A cursor past the last match: the total above is of every page.
+  if (lines.length === 0 && results.total > 0) lines.push("no sessions on this page");
+  return [summary, ...lines];
 }
 
 /** A time as a date or an RFC 3339 time: four-digit year first, so a bare number (`7`) is not

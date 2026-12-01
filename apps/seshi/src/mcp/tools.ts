@@ -154,7 +154,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   tool(
     "search",
     "Search sessions",
-    "Full-text search over the sessions you may read: prompts, answers and tool calls. Each result is a session line, then its best matches as `#seq role tool: excerpt` (read around one with read_session's around).",
+    "Full-text search over the sessions you may read: prompts, answers and tool calls. The answer starts with how many sessions match and, when more follow, the cursor for the next page. Each result is a session line, then its best matches as `#seq role tool: excerpt` (read around one with read_session's around).",
     {
       query: str('words; "a phrase", a OR b, -word, prefix*'),
       ...filters,
