@@ -25,7 +25,6 @@ import {
   IndexUnavailable,
   type OpenIndex,
   type ScrubFailure,
-  type SearchRead,
   type SessionListQuery,
   type SessionPosition,
 } from "./backend";
@@ -135,14 +134,6 @@ interface Checked {
   q: string;
 }
 
-/** A search cursor is the offset of the next page, and how the answer it came with was read.
- * One from an answer read from the index alone starts with `p` (`SearchRead`'s `index`), and
- * the next page is read from the index alone too, on every server. A bare number is from an
- * answer that scanned, and the next page scans, up to the bound the backend puts on a scan
- * (`SearchService.answer`). The cursors of servers older than the `p` are bare numbers, and
- * theirs were answers that scanned. Offset 0 is a first page, which no answer came before. */
-const CURSOR = /^(p?)(\d{1,9})$/;
-
 function text(value: unknown, name: string): string | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value !== "string") throw new SearchQueryError(`${name} must be a string`);
@@ -191,14 +182,11 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
     throw new SearchQueryError(`sort must be one of ${SEARCH_SORTS.join(", ")}`);
   }
   let offset = 0;
-  let read: SearchRead | undefined;
   if (request.cursor !== undefined && request.cursor !== "") {
-    const given = CURSOR.exec(request.cursor);
-    if (given === null || Number(given[2]) > MAX_OFFSET) {
+    if (!/^\d{1,9}$/.test(request.cursor) || Number(request.cursor) > MAX_OFFSET) {
       throw new SearchQueryError("cursor is not one this server gave");
     }
-    offset = Number(given[2]);
-    if (offset > 0) read = given[1] === "p" ? "index" : "scan";
+    offset = Number(request.cursor);
   }
   const agent = text(request.agent, "agent");
   const repo = text(request.repo, "repo");
@@ -213,7 +201,6 @@ export function checkRequest(request: SearchRequest, aliases = new OwnerAliases(
     q: request.q,
     query: {
       match,
-      ...(read !== undefined ? { read } : {}),
       ...(owner !== undefined ? { owners: aliases.storedAs(owner) } : {}),
       ...(agent !== undefined ? { agent } : {}),
       ...(repo !== undefined ? { repo } : {}),
@@ -638,20 +625,7 @@ export class SearchService {
         "the search index is being built from the change feed; try again shortly",
       );
     }
-    let query = checked.query;
-    let found = await index.query({ ...query, viewer });
-    // A cursor is the client's to send, so a backend bounds the scan one can ask for
-    // (LanceDB: twice `scan_rows`). Past that bound it reads the index alone, which leaves out
-    // the sessions not indexed yet: the cursor's offset into the answer that had them would
-    // skip a match that never changed. So the search starts again from its first page, read
-    // from the index alone, and says so. Only a cursor of a scan can come to this, and the
-    // cursors after it are of the index alone, which every server continues: a client that
-    // follows every cursor is sent back once at most, and reaches the last page.
-    const restarted = query.read === "scan" && found.read === "index";
-    if (restarted) {
-      query = { ...query, offset: 0, read: "index" };
-      found = await index.query({ ...query, viewer });
-    }
+    const found = await index.query({ ...checked.query, viewer });
     const verified = (
       await Promise.all(
         found.hits.map(async (hit) => {
@@ -660,19 +634,15 @@ export class SearchService {
         }),
       )
     ).filter((h): h is BackendHit => h !== null);
-    const next = query.offset + query.limit;
+    const next = checked.query.offset + checked.query.limit;
     const caughtUpAt = state.caught_up_at;
     return {
       query: checked.q,
       total: found.total,
       ...(found.capped ? { capped: true as const } : {}),
       ...(found.partial ? { partial: true as const } : {}),
-      ...(restarted ? { restarted: true as const } : {}),
       results: verified.map(resultOf),
-      // The cursor says how this answer was read, and the next page is read the same way.
-      ...(next < found.total && next <= MAX_OFFSET
-        ? { cursor: `${found.read === "index" ? "p" : ""}${next}` }
-        : {}),
+      ...(next < found.total && next <= MAX_OFFSET ? { cursor: String(next) } : {}),
       index: {
         ready_at: readyAt,
         ...(caughtUpAt !== undefined ? { caught_up_at: caughtUpAt } : {}),

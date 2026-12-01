@@ -36,7 +36,6 @@ import {
   type PageCommit,
   type ScrubFailure,
   SearchQueryError,
-  type SearchRead,
   type SessionListPage,
   type SessionListQuery,
   type SessionUpdate,
@@ -248,13 +247,6 @@ const MID_PASS_REST = 3;
 const DEFAULT_SCAN_ROWS = 20_000;
 /** A reader says each thing about how its searches read unindexed rows at most this often. */
 const SCAN_LOG_EVERY = MINUTE;
-/** A page after an answer that scanned scans up to this many times `scanRows` unindexed rows.
- * A cursor is the client's to send, and a bare number asks for a scan: with no bound, any
- * client could make every one of its searches scan the whole tail, which is the cost
- * `scanRows` exists to cap. Twice lets an unrelated upload between two pages take the count
- * past `scanRows` without changing how the next page is read, and a later page costs at most
- * two first pages. */
-const CURSOR_SCAN = 2;
 /** The first wait after an optimize of `events` that made no headway while searches read the
  * index alone (`stuck`). It doubles with each such optimize in a row, up to `optimizeEvery`. */
 const STUCK_RETRY = MINUTE;
@@ -1119,7 +1111,7 @@ export class LanceIndex implements IndexStore {
       try {
         const events = await pinned.table;
         const check = needsCheck(q.match);
-        const { indexOnly, partial } = await this.tail(pinned, gen, needed, q.read);
+        const { indexOnly, partial } = await this.tail(pinned, gen, needed);
         const cap =
           q.sort === "recent"
             ? (this.options.maxRecentRows ?? 100_000)
@@ -1168,7 +1160,6 @@ export class LanceIndex implements IndexStore {
           hits,
           ...(found.capped ? { capped: true } : {}),
           ...(partial ? { partial: true } : {}),
-          ...(indexOnly ? { read: "index" as const } : {}),
         };
       } finally {
         this.unpin(pinned);
@@ -1239,22 +1230,18 @@ export class LanceIndex implements IndexStore {
   /** How a search reads the rows of `events` committed since the worker last indexed.
    * LanceDB's normal query finds them by scanning: every search reads their text from storage
    * and tokenizes it again, about as much work per row as indexing it, and keeps nothing for
-   * the next search. So a first page scans at most `scanRows` of them. Past that it reads the
+   * the next search. So a search scans at most `scanRows` of them. Past that it reads the
    * full-text index alone (`indexOnly`, LanceDB's `fastSearch()`), and its answer is `partial`:
    * it leaves those rows out until the worker has indexed them, which `optimizeRows` has made
    * due by then. With `scanRows` 0 it reads the index alone whatever the count. Rows deleted or
    * replaced since are left out either way.
    *
-   * A later page is read as the first was (`read`, from its cursor), whatever this instance's
-   * `scanRows`. The two ways hold different sessions, so an offset into one would skip matches
-   * in the other, and instances that disagreed about the count would send a client back and
-   * forth. After the index alone it always reads the index alone, and is `partial` unless
-   * every index holds every row. After a scan it scans up to `CURSOR_SCAN` times `scanRows`
-   * rows, and logs `reason=cursor` past `scanRows`. Past that bound it is read as a first page
-   * would be, which is from the index alone unless a first page would scan too. The caller
-   * sees the answer was not read as its cursor said, and starts the search again
-   * (`SearchService.answer`). That happens once at most: the cursors after it are of the
-   * index alone, which is always continued.
+   * Every page is decided here alone, as a first page would be: a cursor is an offset and
+   * says nothing of how the page before it was read. So two pages of one search can be read
+   * in different ways, by instances at different versions or with a different `scanRows`, and
+   * the offset then counts into another list of sessions. That is the shift an offset already
+   * has when an upload or a compaction changes the matches between two pages. Each page says
+   * `partial` for itself.
    *
    * `needed` names the full-text indexes the query reads (`ftsColumns`). Only their rows
    * count: `com*` reads `text_prefix_idx` alone, and is answered from it while `text_idx` is
@@ -1265,9 +1252,8 @@ export class LanceIndex implements IndexStore {
    * LanceDB 0.41.0 has no option that skips the full-text tail alone. A scalar index behind the
    * full-text one would hide rows that are in the full-text index: after a first build, the
    * scalar indexes hold the rows up to the build's last optimize and the full-text index holds
-   * every row. A first page reads the index alone only when no scalar index has more rows
-   * outside it than the full-text indexes it reads. Otherwise it scans, whatever `scanRows`
-   * says.
+   * every row. A search reads the index alone only when no scalar index has more rows outside
+   * it than the full-text indexes it reads. Otherwise it scans, whatever `scanRows` says.
    *
    * That compares counts, not fragments, because LanceDB 0.41.0's Node API gives no more:
    * `indexStats()` and `listIndices()` count an index's rows and do not name its fragments. The
@@ -1282,18 +1268,18 @@ export class LanceIndex implements IndexStore {
    * `create_index_uncommitted`). A table changed that way is not checked for here: an
    * index-only search with a filter could then leave out indexed rows.
    *
-   * A count that cannot be read is unknown: the search scans rather than fail, and a page
-   * after the index alone says `partial`. A full-text index the query reads that LanceDB no
-   * longer lists leaves every row to be scanned: the search does that for up to `scanRows`
-   * rows, and past that it is `IndexUnavailable`. So is a page after the index alone, which
-   * has no index to read.
+   * A full-text index the query reads that LanceDB no longer lists leaves every row to be
+   * scanned: the search does that for up to `scanRows` rows, and past that it is
+   * `IndexUnavailable`. That is settled before a count that could not be read is looked at:
+   * an index known to be missing has nothing for `fastSearch()` to read, whatever became of
+   * the other counts. With every index listed, a count that cannot be read is unknown, and the
+   * search scans rather than fail, however many rows that is.
    *
    * The counts come from the pinned version's manifest, read once per version. */
   private async tail(
     pinned: Pinned,
     gen: string,
     needed: readonly string[],
-    read: SearchRead | undefined,
   ): Promise<{ indexOnly: boolean; partial: boolean }> {
     const most = this.options.scanRows ?? DEFAULT_SCAN_ROWS;
     const scan = { indexOnly: false, partial: false };
@@ -1303,42 +1289,34 @@ export class LanceIndex implements IndexStore {
         "warn",
         `search.lance scan stats_failed generation=${gen} error=${failureMessage(err)}`,
       );
-      return read === "index" ? { indexOnly: true, partial: true } : scan;
+      return scan;
     };
-    let texts: Tail[];
-    try {
-      texts = await Promise.all(needed.map((name) => this.unindexed(pinned, name)));
-    } catch (err) {
-      return unknown(err);
+    // Settled, not `all`: one count that fails must not hide another that says its index is
+    // missing.
+    const texts = await Promise.allSettled(needed.map((name) => this.unindexed(pinned, name)));
+    const counted: number[] = [];
+    let missing = false;
+    let failure: PromiseRejectedResult | undefined;
+    for (const read of texts) {
+      if (read.status === "rejected") failure ??= read;
+      else if (read.value === undefined) missing = true;
+      else counted.push(read.value);
     }
-    const counted = texts.filter((rows): rows is number => rows !== undefined);
-    if (counted.length < texts.length) {
+    if (missing) {
       const rows = await (await pinned.table).countRows();
-      if (read !== "index" && most > 0 && rows <= most) return scan;
+      if (most > 0 && rows <= most) return scan;
       this.scanLog(
         "index_unavailable",
         "warn",
         `search.lance scan index_unavailable generation=${gen} rows=${rows} scan_rows=${most}`,
       );
       throw new IndexUnavailable(
-        read === "index"
-          ? `the search index at ${this.location()} has no full-text index this seshi can read, and this cursor continues an answer read from the index alone; seshi search --rebuild makes a new one`
-          : `the search index at ${this.location()} has no full-text index this seshi can read, and ${rows} records are more than a search scans (search.lance.scan_rows = ${most}); seshi search --rebuild makes a new one`,
+        `the search index at ${this.location()} has no full-text index this seshi can read, and ${rows} records are more than a search scans (search.lance.scan_rows = ${most}); seshi search --rebuild makes a new one`,
       );
     }
+    if (failure !== undefined) return unknown(failure.reason);
     const rows = Math.max(...counted);
-    const within = most > 0 && rows <= most;
-    if (read === "scan" && rows <= most * CURSOR_SCAN) {
-      if (!within && rows > 0) {
-        this.scanLog(
-          "cursor",
-          "info",
-          `search.lance scan kept generation=${gen} reason=cursor unindexed_rows=${rows} scan_rows=${most}`,
-        );
-      }
-      return scan;
-    }
-    if (read !== "index" && within) return scan;
+    if (most > 0 && rows <= most) return scan;
     let scalars: Tail[];
     try {
       scalars = await Promise.all(
@@ -1348,8 +1326,7 @@ export class LanceIndex implements IndexStore {
       return unknown(err);
     }
     const covered = Math.min(...counted);
-    const behind = scalars.some((tail) => tail === undefined || tail > covered);
-    if (behind && read !== "index") {
+    if (scalars.some((tail) => tail === undefined || tail > covered)) {
       this.scanLog(
         "index_behind",
         "warn",
@@ -1357,13 +1334,11 @@ export class LanceIndex implements IndexStore {
       );
       return scan;
     }
-    if (rows === 0 && !behind) return { indexOnly: true, partial: false };
-    // Only the cursor makes this page read the index alone: a first page would have scanned.
-    const forced = read === "index" && (within || behind);
+    if (rows === 0) return { indexOnly: true, partial: false };
     this.scanLog(
-      forced ? "skipped_cursor" : "skipped",
+      "skipped",
       "info",
-      `search.lance scan skipped generation=${gen}${forced ? " reason=cursor" : ""} unindexed_rows=${rows} scan_rows=${most}`,
+      `search.lance scan skipped generation=${gen} unindexed_rows=${rows} scan_rows=${most}`,
     );
     return { indexOnly: true, partial: true };
   }

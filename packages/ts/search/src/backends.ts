@@ -27,8 +27,8 @@ export interface LanceSettings {
   optimizeRows?: number;
   /** A search scans the `events` rows not yet in the full-text index only while there are at
    * most this many (20,000). Past it the search reads the index alone, and finds those rows
-   * once the worker has indexed them. 0 never scans. It decides a first page: a later page is
-   * read as its cursor says the one before was (`SearchRead`), and scans up to twice this. */
+   * once the worker has indexed them. 0 never scans by the count. Every page is decided alone,
+   * so the pages of one search can be read in different ways. */
   scanRows?: number;
   /** A due scrub at most this often, in ms (a day). */
   scrubEvery?: number;

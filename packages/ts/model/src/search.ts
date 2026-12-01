@@ -142,21 +142,16 @@ export interface SearchResults {
   /** The index stopped counting at its cap (LanceDB's `max_scored_rows`): at least `total`
    * sessions match. Absent when `total` is exact. */
   capped?: true;
-  /** The index left out the records committed since it last indexed, instead of scanning them
-   * (LanceDB past `scan_rows`, during a large upload): sessions uploaded or replaced in the last
-   * minutes may be missing, and `total` does not count them. Absent when nothing was left out. */
+  /** This page left out the records committed since the index last indexed, instead of
+   * scanning them (LanceDB past `scan_rows`): sessions uploaded or replaced in the last minutes
+   * may be missing, and `total` does not count them. It is said for each page alone, so one
+   * page of a search can have it and the next not. Absent when nothing was left out. */
   partial?: true;
-  /** The `cursor` given came with an answer that looked at every record, and the records not
-   * indexed yet are now too many to scan (LanceDB, past twice `scan_rows`). The index alone
-   * holds other sessions, so this is the first page again, read from the index alone, and not
-   * the page asked for. It happens once at most while paging: the `cursor` of this answer is
-   * always continued. Absent when the cursor was continued. */
-  restarted?: true;
   results: SearchResult[];
-  /** Pass as `cursor` for the next page; absent on the last. It also records how this answer
-   * was read, and the next page is read the same way: the pages after a `partial` answer leave
-   * out the records not indexed yet, and the pages after a whole one look at every record
-   * (or start again, `restarted`). */
+  /** Pass as `cursor` for the next page; absent on the last. It is an offset into the matches
+   * as they are when that page is read, so a page can repeat or skip a session when the
+   * matches change in between: new uploads, a compaction, or a page read another way
+   * (`partial` on one and not the other). */
   cursor?: string;
   index: SearchIndexState;
 }

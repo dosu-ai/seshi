@@ -1319,7 +1319,7 @@ describe("LanceIndex", () => {
       offset: 0,
       matches: 1,
     });
-    expect(gone).toEqual({ total: 0, hits: [], partial: true, read: "index" });
+    expect(gone).toEqual({ total: 0, hits: [], partial: true });
 
     // Once the worker has compacted, the search finds the sessions it left out.
     clock += 60 * 60_000;
@@ -1400,7 +1400,7 @@ describe("LanceIndex", () => {
     expect((await answer(never)).partial).toBeUndefined();
   });
 
-  it("reads a page as its cursor says the one before was read, and scans for a cursor up to twice scanRows", async () => {
+  it("decides every page alone, whatever its offset, and says partial for that page", async () => {
     const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
     const said: string[] = [];
     const reader = await open({
@@ -1408,112 +1408,86 @@ describe("LanceIndex", () => {
       scanRows: 1,
       log: { info: (l) => said.push(l), warn: () => {}, error: () => {} },
     });
-    const answer = async (read?: "scan" | "index") => {
+    /** The page at `offset` of the matches, newest first, one session to a page. */
+    const page = async (offset: number) => {
       const found = await reader.query({
         match: tree("common"),
         viewer: LOCAL_VIEWER,
         sort: "recent",
-        limit: 20,
-        offset: 0,
+        limit: 1,
+        offset,
         matches: 0,
-        ...(read !== undefined ? { read } : {}),
       });
       return {
-        ids: found.hits.map((h) => h.session.session_id).sort(),
+        ids: found.hits.map((h) => h.session.session_id),
+        total: found.total,
         partial: found.partial,
-        read: found.read,
       };
     };
-    // One unindexed row: a first page scans it. A page after an answer read from the index
-    // alone leaves it out, as that answer did, and says so.
-    await commit(index, [replace(2, ["common fresh"])]);
-    expect(await answer()).toEqual({ ids: ["s1", "s2"] });
-    expect(await answer("scan")).toEqual({ ids: ["s1", "s2"] });
-    expect(await answer("index")).toEqual({ ids: ["s1"], partial: true, read: "index" });
-    expect(said).toEqual([
-      `search.lance scan skipped generation=${gen} reason=cursor unindexed_rows=1 scan_rows=1`,
-    ]);
-    said.length = 0;
+    // One unindexed row: every page scans it, and none is partial.
+    await commit(index, [replace(2, ["common fresh"], { updated_at: "2026-11-14T10:00:00.000Z" })]);
+    expect(await page(0)).toEqual({ ids: ["s2"], total: 2 });
+    expect(await page(1)).toEqual({ ids: ["s1"], total: 2 });
+    expect(said).toEqual([]);
 
-    // Two rows are past scanRows: a first page reads the index alone. A page after an answer
-    // that scanned still scans, and the instance logs it.
+    // Two rows are past scanRows. A later page reads the index alone as a first page does: an
+    // offset asks for no scan. Each says partial for itself, and the offset now counts into
+    // the sessions the index alone holds, where s1 is first.
     await commit(index, [replace(3, ["unrelated"])]);
-    expect(await answer()).toEqual({ ids: ["s1"], partial: true, read: "index" });
-    expect(await answer("index")).toEqual({ ids: ["s1"], partial: true, read: "index" });
-    expect(await answer("scan")).toEqual({ ids: ["s1", "s2"] });
+    expect(await page(0)).toEqual({ ids: ["s1"], total: 1, partial: true });
+    expect(await page(1)).toEqual({ ids: [], total: 1, partial: true });
     expect(said).toEqual([
       `search.lance scan skipped generation=${gen} unindexed_rows=2 scan_rows=1`,
-      `search.lance scan kept generation=${gen} reason=cursor unindexed_rows=2 scan_rows=1`,
     ]);
 
-    // Three rows are past twice scanRows. A cursor is the client's to send, so it does not get
-    // a scan of any size: this page is read as a first page would be, and its answer says so.
-    await commit(index, [replace(5, ["unrelated too"])]);
-    expect(await answer("scan")).toEqual({ ids: ["s1"], partial: true, read: "index" });
-
-    // Once every row is indexed, the index alone holds them all: not partial, and still read
-    // the same way.
+    // Once every row is indexed, the same offsets are pages of the whole answer again.
     clock += 60 * 60_000;
     await index.maintain(new AbortController().signal);
-    expect(await answer("index")).toEqual({ ids: ["s1", "s2"], read: "index" });
-    expect(await answer("scan")).toEqual({ ids: ["s1", "s2"] });
-    // scanRows 0 never chooses to scan, for a cursor either.
-    const never = await open({ readOnly: true, scanRows: 0 });
-    await commit(index, [replace(4, ["common late"])]);
-    const from = async (read?: "scan" | "index") =>
-      (await sorted(never, "common", read !== undefined ? { read } : {})).join();
-    expect(await from()).toBe("s1,s2");
-    expect(await from("scan")).toBe("s1,s2");
-    expect(await from("index")).toBe("s1,s2");
+    expect(await page(0)).toEqual({ ids: ["s2"], total: 2 });
+    expect(await page(1)).toEqual({ ids: ["s1"], total: 2 });
   });
 
-  it("reads the index alone after an answer that did, though a scalar index is behind or a count cannot be read", async () => {
+  it("scans for a later page too while a scalar index is behind, so it hides no indexed session", async () => {
+    // A first build: the scalar indexes hold the rows up to its last optimize, and the
+    // full-text index holds every row.
     const worker = await open({ buildOptimizeRows: 3, optimizeRows: 1_000 });
     const gen = await worker.generation();
-    await commitAs(worker, "alice", [replace(1, ["common first"]), replace(9, ["seed unrelated"])]);
+    await commitAs(worker, "alice", [
+      replace(1, ["common first"], { updated_at: "2026-11-14T10:00:00.000Z" }),
+      replace(9, ["seed unrelated"]),
+    ]);
     await commitAs(worker, "bob", [replace(2, ["common from the last page"], { owner: "bob" })]);
     await pass(worker);
     const warned: string[] = [];
+    // scanRows 0 reads the index alone whenever the counts allow it.
     const reader = await open({
       readOnly: true,
-      scanRows: 1,
+      scanRows: 0,
       log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
     });
     const alice = { ...LOCAL_VIEWER, everything: false, own: ["alice"] };
-    const answer = async (read?: "index") => {
+    const page = async (offset: number) => {
       const found = await reader.query({
         match: tree("common"),
         viewer: alice,
         sort: "recent",
-        limit: 20,
-        offset: 0,
+        limit: 1,
+        offset,
         matches: 0,
-        ...(read !== undefined ? { read } : {}),
       });
-      return { ids: found.hits.map((h) => h.session.session_id).sort(), partial: found.partial };
+      return {
+        ids: found.hits.map((h) => h.session.session_id),
+        total: found.total,
+        partial: found.partial,
+      };
     };
-    // The scalar indexes do not hold s2 yet. A first page scans. A page after the index alone
-    // reads it alone, which hides s2, and says the answer is partial.
-    expect(await answer()).toEqual({ ids: ["s1", "s2"] });
-    expect(await answer("index")).toEqual({ ids: ["s1"], partial: true });
-
-    const restore = await statsHook(gen, async (name, read) => {
-      if (name === "text_idx") throw new Error("bucket unreachable");
-      return read();
-    });
-    try {
-      // A new version, whose count cannot be read: the page is still read from the index
-      // alone, and is partial since nothing shows it whole.
-      await commitAs(worker, "bob", [replace(3, ["unrelated"], { owner: "bob" })]);
-      clock += 60_000;
-      warned.length = 0;
-      expect((await answer("index")).partial).toBe(true);
-      expect(warned).toEqual([
-        `search.lance scan stats_failed generation=${gen} error=bucket unreachable`,
-      ]);
-    } finally {
-      restore();
-    }
+    // s2 is in the full-text index and outside `owner_idx` and `visibility_idx`, which alice's
+    // filter reads. Read from the index alone, the second page would be empty.
+    expect(await page(0)).toEqual({ ids: ["s1"], total: 2 });
+    expect(await page(1)).toEqual({ ids: ["s2"], total: 2 });
+    expect(warned).toEqual([
+      `search.lance scan kept generation=${gen} reason=index_behind unindexed_rows=0 scan_rows=0`,
+    ]);
   });
 
   it("scans, whatever scanRows says, while a scalar index is behind the full-text index", async () => {
@@ -2924,11 +2898,8 @@ describe("LanceIndex", () => {
     breakTextIndex(gen, "unsupported");
     const few = await open({ readOnly: true, scanRows: 3 });
     expect(await sorted(few, "row")).toEqual(["s2", "s3"]);
-    expect(await sorted(few, "row", { read: "scan" })).toEqual(["s2", "s3"]);
-    // A page after an answer read from the index alone has no index to read.
-    await expect(names(few, "row", { read: "index" })).rejects.toThrow(
-      /has no full-text index this seshi can read, and this cursor continues an answer read from the index alone/,
-    );
+    // A later page is decided the same way.
+    expect(await names(few, "row", { offset: 1, limit: 1 })).toHaveLength(1);
     const warned: string[] = [];
     const many = await open({
       readOnly: true,
@@ -2942,9 +2913,51 @@ describe("LanceIndex", () => {
     expect(warned).toEqual([
       `search.lance scan index_unavailable generation=${gen} rows=3 scan_rows=2`,
     ]);
+    await expect(names(many, "row", { offset: 1 })).rejects.toBeInstanceOf(IndexUnavailable);
     // scanRows 0 never scans, so it has nothing to answer from.
     const never = await open({ readOnly: true, scanRows: 0 });
     await expect(names(never, "row")).rejects.toBeInstanceOf(IndexUnavailable);
+  });
+
+  it("is unavailable for a missing full-text index though another index's count cannot be read", async () => {
+    const first = await open();
+    await commit(first, [
+      replace(1, ["zebra one"]),
+      replace(2, ["common two"]),
+      replace(3, ["common three"]),
+    ]);
+    await pass(first);
+    await first.maintain(new AbortController().signal);
+    const gen = await first.generation();
+    for (const index of opened.splice(0)) await index.close();
+    // `common OR zeb*` reads both full-text indexes. LanceDB no longer lists `text_idx`, and
+    // the read of `text_prefix_idx`'s count fails.
+    breakTextIndex(gen, "unsupported", "text_idx");
+    const q = "common OR zeb*";
+    const warned: string[] = [];
+    const log = { info: () => {}, warn: (l: string) => warned.push(l), error: () => {} };
+    const many = await open({ readOnly: true, scanRows: 1, log });
+    const few = await open({ readOnly: true, scanRows: 3 });
+    const restore = await statsHook(gen, async (name, read) => {
+      if (name === "text_prefix_idx") throw new Error("stats transport failed");
+      return read();
+    });
+    try {
+      // The failed count must not hide the missing index. Read from the index alone, this
+      // search would answer with no session and no error. Three records are more than it
+      // scans, so it says the index cannot be read, on every page.
+      await expect(names(many, q)).rejects.toThrow(
+        /has no full-text index this seshi can read, and 3 records are more than a search scans/,
+      );
+      await expect(names(many, q, { offset: 1 })).rejects.toBeInstanceOf(IndexUnavailable);
+      expect(warned).toEqual([
+        `search.lance scan index_unavailable generation=${gen} rows=3 scan_rows=1`,
+      ]);
+      // A table of up to scanRows records is scanned, and every match is found.
+      expect(await sorted(few, q)).toEqual(["s1", "s2", "s3"]);
+    } finally {
+      restore();
+    }
   });
 
   it.each([
@@ -3022,10 +3035,15 @@ describe("LanceIndex", () => {
     await worker.compact?.(signal);
     await commit(worker, [replace(4, ["row 4"]), replace(5, ["row 5"])]);
     expect(await unindexedEvents(gen)).toBe(4);
-    const reader = await open({ readOnly: true, scanRows: 1 });
+    const said: string[] = [];
+    const reader = await open({
+      readOnly: true,
+      scanRows: 1,
+      log: { info: (l) => said.push(l), warn: (l) => said.push(l), error: () => {} },
+    });
     const own = { ...LOCAL_VIEWER, everything: false, own: ["alice"], ownOnly: true };
-    const indexed = (q: string, viewer: BackendQuery["viewer"]) =>
-      sorted(reader, q, { viewer, read: "index" });
+    // Past scanRows with no scalar index behind, so each of these reads the index alone.
+    const indexed = (q: string, viewer: BackendQuery["viewer"]) => sorted(reader, q, { viewer });
     // Every session is alice's. Her filter reads `owner_idx`, and an index-only search skips
     // the fragments outside it: it must hide none that the full-text index holds.
     expect(await indexed("seed", LOCAL_VIEWER)).toEqual(["s1"]);
@@ -3033,6 +3051,9 @@ describe("LanceIndex", () => {
     expect(await indexed("row", own)).toEqual(await indexed("row", LOCAL_VIEWER));
     expect(await indexed("ro*", LOCAL_VIEWER)).toEqual(["s2", "s3"]);
     expect(await indexed("ro*", own)).toEqual(["s2", "s3"]);
+    expect(said).toEqual([
+      `search.lance scan skipped generation=${gen} unindexed_rows=4 scan_rows=1`,
+    ]);
   });
 
   it("stops rechecking once an optimize leaves as many rows as it started with", async () => {
@@ -4153,11 +4174,10 @@ describe("LanceIndex", () => {
         total: found.total,
         cursor: found.cursor,
         partial: found.partial,
-        restarted: found.restarted,
       };
     };
 
-    it("reads every page as the first was read, and starts a scanned search again once, from the index alone, past twice scanRows", async () => {
+    it("pages with plain offsets, reads each page as a first page would be, and says partial for each alone", async () => {
       const location = join(dir, "paging");
       const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
       const ingest = async (id: string, text: string) => {
@@ -4182,59 +4202,37 @@ describe("LanceIndex", () => {
       await s.run();
       const page = (cursor?: string) => pageOf(s, cursor);
 
-      // "three" is committed and not indexed yet: the search scans it, and it comes first.
+      // "three" is committed and not indexed yet: every page scans it, and it comes first.
       await ingest("three", "common three");
       await s.run();
       const whole = await page();
       expect(whole).toEqual({ ids: ["three"], total: 3, cursor: "1" });
+      expect(await page("1")).toEqual({ ids: ["two"], total: 3, cursor: "2" });
+      expect(await page("2")).toEqual({ ids: ["one"], total: 3 });
 
-      // An upload with no match in it takes the unindexed records past scanRows. A new search
-      // now reads the index alone, which holds "two" and "one".
+      // An upload with no match in it takes the unindexed records past scanRows. Every page is
+      // now read from the index alone, which holds "two" and "one", and each says so. The
+      // cursor of the whole first page is an offset into these two: "two" is skipped, as a
+      // session is when an upload or a compaction changes the matches between two pages.
       await ingest("other", "zeta");
       await s.run();
-      const partial = await page();
-      expect(partial).toEqual({ ids: ["two"], total: 2, cursor: "p1", partial: true });
+      expect(await page()).toEqual({ ids: ["two"], total: 2, cursor: "1", partial: true });
+      expect(await page(whole.cursor)).toEqual({ ids: ["one"], total: 2, partial: true });
+      // A cursor past the last match ends the paging: no page sends the client back.
+      expect(await page("2")).toEqual({ ids: [], total: 2, partial: true });
 
-      // The whole answer's cursor still scans: its second page is "two", as it was when the
-      // first was read. Read from the index alone, offset 1 would be "one", and "two" would
-      // never be shown.
-      const second = await page(whole.cursor);
-      expect(second).toEqual({ ids: ["two"], total: 3, cursor: "2" });
-      expect(await page(second.cursor)).toEqual({ ids: ["one"], total: 3 });
-      // The partial answer's cursor reads the index alone.
-      expect(await page(partial.cursor)).toEqual({ ids: ["one"], total: 2, partial: true });
-
-      // A second such upload takes them past twice scanRows, which is as much as a cursor can
-      // ask a search to scan. The index alone has no "three", so offset 1 into it would skip
-      // "two": the search starts again from its first page, read from the index alone, and
-      // says so. Its own cursor is continued, so it starts again once.
-      await ingest("another", "eta");
-      await s.run();
-      const again = await page(whole.cursor);
-      expect(again).toEqual({
-        ids: ["two"],
-        total: 2,
-        cursor: "p1",
-        partial: true,
-        restarted: true,
-      });
-      expect(await page(again.cursor)).toEqual({ ids: ["one"], total: 2, partial: true });
-
-      // Once the worker has compacted, the index alone holds every session. The partial
-      // answer's cursor is still read that way, and its answer is whole.
+      // Once the worker has compacted, the same cursors page the whole answer, not partial.
       clock += 60 * 60_000;
       await s.run();
-      expect(await page("p1")).toEqual({ ids: ["two"], total: 3, cursor: "p2" });
-      expect(await page("p2")).toEqual({ ids: ["one"], total: 3 });
-      // A cursor from before cursors said how their answer was read is a bare number: it scans.
+      expect(await page()).toEqual({ ids: ["three"], total: 3, cursor: "1" });
       expect(await page("1")).toEqual({ ids: ["two"], total: 3, cursor: "2" });
-      // Offset 0 is a first page, whatever the cursor says of the page before it.
-      expect(await page("p0")).toEqual(await page());
+      expect(await page("2")).toEqual({ ids: ["one"], total: 3 });
+      // A cursor is a number and nothing else, as every released server gives and takes.
       expect(await page("0")).toEqual(await page());
-      await expect(page("q1")).rejects.toBeInstanceOf(SearchQueryError);
+      await expect(page("p1")).rejects.toBeInstanceOf(SearchQueryError);
     });
 
-    it("ends a client's paging across API instances that hold different versions or scan_rows", async () => {
+    it("ends a client's paging across API instances that hold different versions or scan_rows, with no loop and no refused cursor", async () => {
       const location = join(dir, "replicas");
       const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
       const worker = await openLanceIndex(
@@ -4264,14 +4262,14 @@ describe("LanceIndex", () => {
         services.push(reader);
         return reader;
       };
-      // Two instances that keep the version they first read for an hour, and one that scans
-      // more rows than they do.
+      // Instances that keep the version they first read for an hour.
       const stale = instance({ readConsistency: 3600, scanRows: 1 });
       const fresh = instance({ readConsistency: 3600, scanRows: 1 });
       const wider = instance({ readConsistency: 3600, scanRows: 20 });
 
       /** Follows every cursor from `first`, each page from the next of `instances` in turn,
-       * as a load balancer would send them. The pages, or a throw when they do not end. */
+       * as a load balancer would send them. The pages, or a throw when an instance refuses a
+       * cursor or the pages do not end. */
       const follow = async (first: SearchService, instances: SearchService[]) => {
         const pages = [await pageOf(first)];
         for (let i = 0; pages.at(-1)?.cursor !== undefined; i++) {
@@ -4285,48 +4283,52 @@ describe("LanceIndex", () => {
       // `stale` reads the two indexed sessions, and keeps that version.
       expect(await pageOf(stale)).toEqual({ ids: ["s2"], total: 2, cursor: "1" });
       // Two rows committed since: `fresh` and `wider` load a version with them. For `fresh`
-      // they are past scanRows, and for `wider` they are not.
+      // they are past scanRows, so it reads the index alone. `wider` scans them.
       await commit(worker, [
         replace(3, ["common newest"], { updated_at: at(3) }),
         replace(4, ["unrelated"], { updated_at: at(4) }),
       ]);
 
-      // A whole first page from `stale`, then `fresh` and `stale` in turn. Each used to answer
-      // the other's cursor with its own first page, for as long as the client followed them.
+      // Different versions. `stale` holds s2 and s1, and so does the index alone.
       const versions = await follow(stale, [fresh, stale]);
-      expect(versions.map((p) => p.cursor)).toEqual(["1", "2", undefined]);
-      expect(versions.map((p) => p.ids)).toEqual([["s2"], ["s2"], []]);
-      expect(versions.every((p) => p.partial === undefined)).toBe(true);
-      expect(versions.every((p) => p.restarted === undefined)).toBe(true);
+      expect(versions.map((p) => p.cursor)).toEqual(["1", undefined]);
+      expect(versions.map((p) => p.ids)).toEqual([["s2"], ["s1"]]);
+      expect(versions.map((p) => p.partial)).toEqual([undefined, true]);
 
-      // A partial first page from `fresh`, then `wider` and `fresh` in turn: `wider` would scan
-      // on a first page, and reads this cursor's page from the index alone.
+      // Different scan_rows. `wider` scans, so its matches start with s3: the offset shifts
+      // by one and s2 comes twice. Each page says for itself whether it left rows out.
       const settings = await follow(fresh, [wider, fresh]);
-      expect(settings.map((p) => p.cursor)).toEqual(["p1", undefined]);
-      expect(settings.map((p) => p.ids)).toEqual([["s2"], ["s1"]]);
-      expect(settings.map((p) => p.partial)).toEqual([true, true]);
-      expect(settings.every((p) => p.restarted === undefined)).toBe(true);
+      expect(settings.map((p) => p.cursor)).toEqual(["1", "2", undefined]);
+      expect(settings.map((p) => p.ids)).toEqual([["s2"], ["s2"], []]);
+      expect(settings.map((p) => p.partial)).toEqual([true, undefined, true]);
 
-      // And a whole first page from `wider`, then `fresh` and `wider`: `fresh` scans for it.
+      // The other way round, the index alone has one match fewer, and s2 is skipped.
       const scanned = await follow(wider, [fresh, wider]);
-      expect(scanned.map((p) => p.cursor)).toEqual(["1", "2", undefined]);
-      expect(scanned.map((p) => p.ids)).toEqual([["s3"], ["s2"], ["s1"]]);
-      expect(scanned.every((p) => p.partial === undefined)).toBe(true);
-      expect(scanned.every((p) => p.restarted === undefined)).toBe(true);
+      expect(scanned.map((p) => p.cursor)).toEqual(["1", undefined]);
+      expect(scanned.map((p) => p.ids)).toEqual([["s3"], ["s1"]]);
+      expect(scanned.map((p) => p.partial)).toEqual([undefined, true]);
 
-      // Two more rows, and an instance that loads them: four unindexed rows are past twice its
-      // scanRows, so it does not scan for a cursor. It starts the search again from the index
-      // alone, and every instance continues that answer's cursor: one restart, and an end.
+      // Two more rows, and two instances that load them: one reads the index alone and one
+      // never compares the count. Whichever instance gives the first page and whichever two
+      // take turns after it, every cursor is a plain offset that every instance accepts, each
+      // is larger than the one before, and the pages end.
       await commit(worker, [
-        replace(5, ["unrelated"], { updated_at: at(5) }),
+        replace(5, ["common latest"], { updated_at: at(5) }),
         replace(6, ["unrelated"], { updated_at: at(6) }),
       ]);
       const late = instance({ readConsistency: 3600, scanRows: 1 });
-      for (const first of [stale, wider]) {
-        const bounded = await follow(first, [late, first]);
-        expect(bounded.map((p) => p.cursor)).toEqual(["1", "p1", undefined]);
-        expect(bounded.map((p) => p.restarted)).toEqual([undefined, true, undefined]);
-        expect(bounded.slice(1).map((p) => p.ids)).toEqual([["s2"], ["s1"]]);
+      const never = instance({ readConsistency: 3600, scanRows: 0 });
+      const all = [stale, fresh, wider, late, never];
+      for (const first of all) {
+        for (const a of all) {
+          for (const b of all) {
+            const pages = await follow(first, [a, b]);
+            const cursors = pages.slice(0, -1).map((p) => p.cursor as string);
+            expect(cursors.every((c) => /^\d+$/.test(c))).toBe(true);
+            expect(cursors.map(Number)).toEqual(cursors.map((_, i) => i + 1));
+            expect(pages.length).toBeLessThanOrEqual(4);
+          }
+        }
       }
     });
 

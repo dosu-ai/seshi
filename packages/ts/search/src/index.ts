@@ -20,7 +20,6 @@ export {
   type PageCommit,
   type Removal,
   type ScrubFailure,
-  type SearchRead,
   type SessionListPage,
   type SessionListQuery,
   type SessionPosition,

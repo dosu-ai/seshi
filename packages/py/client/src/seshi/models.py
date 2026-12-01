@@ -1005,16 +1005,14 @@ class SearchResults(Response):
     capped: bool | None = None
     """True when the index stopped counting at its cap: at least `total` sessions match."""
     partial: bool | None = None
-    """True when the index left out the records committed since it last indexed: sessions
-    uploaded or replaced in the last minutes may be missing."""
-    restarted: bool | None = None
-    """True when the `cursor` given came with an answer that looked at every record, and the
-    records not indexed yet are now too many to scan: this is the first page again, read from
-    the index alone, not the page asked for. It happens once at most while paging."""
+    """True when this page left out the records committed since the index last indexed:
+    sessions uploaded or replaced in the last minutes may be missing. It is said for each page
+    alone."""
     results: list[SearchResult]
     cursor: str | None = None
-    """Pass as `cursor` for the next page; absent on the last. It also records how this answer
-    was read, and the next page is read the same way."""
+    """Pass as `cursor` for the next page; absent on the last. It is an offset into the matches
+    as they are when that page is read, so a page can repeat or skip a session when the matches
+    change in between."""
     index: SearchIndexState
 
 

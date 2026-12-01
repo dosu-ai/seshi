@@ -202,18 +202,14 @@ export function resultLines(result: SearchResult, style: Style = Style.plain()):
   return lines;
 }
 
-/** What a `restarted` or a `partial` answer adds to its summary. */
+/** What a `partial` answer adds to its summary. It names no cause: an upload of any size can
+ * leave rows unindexed (`scan_rows = 0`, or one set below `optimize_rows`). */
 function answerNotes(results: SearchResults): string[] {
-  return [
-    ...(results.restarted
-      ? ["The cursor could not be continued, so this is the first page again."]
-      : []),
-    ...(results.partial
-      ? [
-          "The index is behind a large upload: sessions uploaded in the last minutes may be missing.",
-        ]
-      : []),
-  ];
+  return results.partial
+    ? [
+        "Some recent records are not indexed yet, so sessions uploaded in the last minutes may be missing.",
+      ]
+    : [];
 }
 
 export function searchLines(results: SearchResults, style: Style = Style.plain()): string[] {

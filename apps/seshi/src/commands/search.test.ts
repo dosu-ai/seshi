@@ -471,22 +471,21 @@ describe("the command's pieces", () => {
     expect(paged.at(-1)).toBe("1 of at least 40 sessions shown; more with --cursor 1");
     const one = searchLines({ query: "x", total: 1, capped: true, results: [result("a")], index });
     expect(one.at(-1)).toBe("At least 1 sessions match.");
-    // A partial answer says what it may be missing, and one that started again says so.
+    // A partial answer says what it may be missing, and names no cause for it.
     const partial = searchLines({
       query: "x",
       total: 2,
       partial: true,
-      restarted: true,
-      cursor: "p1",
+      cursor: "1",
       results: [result("a")],
       index,
     });
     expect(partial.at(-1)).toBe(
-      "1 of 2 sessions shown; more with --cursor p1 The cursor could not be continued, so this is the first page again. The index is behind a large upload: sessions uploaded in the last minutes may be missing.",
+      "1 of 2 sessions shown; more with --cursor 1 Some recent records are not indexed yet, so sessions uploaded in the last minutes may be missing.",
     );
     expect(searchLines({ query: "x", total: 0, partial: true, results: [], index })).toEqual([
       "Exploring: no sessions match.",
-      "The index is behind a large upload: sessions uploaded in the last minutes may be missing.",
+      "Some recent records are not indexed yet, so sessions uploaded in the last minutes may be missing.",
     ]);
   });
 

@@ -365,7 +365,7 @@ describe("seshi mcp's tools", () => {
     );
   });
 
-  it("search: says the total, the cursor, partial and restarted before the results, so a cut answer keeps them", async () => {
+  it("search: says the total, the cursor and partial before the results, so a cut answer keeps them", async () => {
     // The largest search a client can ask for: 20 results with 5 matches each, long labels
     // and excerpts. Its text is longer than a result may be, and is cut at its end.
     const matches = Array.from({ length: 5 }, (_, seq) => ({
@@ -389,9 +389,8 @@ describe("seshi mcp's tools", () => {
       search: async () => ({
         ...RESULTS,
         total: 140,
-        cursor: "p20",
+        cursor: "20",
         partial: true,
-        restarted: true,
         results,
       }),
     });
@@ -404,7 +403,7 @@ describe("seshi mcp's tools", () => {
     // Some results are cut, and the line that says how to read on is not.
     expect(lines.filter((l) => l.includes(" · claude-code/s")).length).toBeLessThan(20);
     expect(lines[1]).toBe(
-      "140 sessions match · more after cursor p20 · partial: sessions uploaded in the last minutes may be missing · the cursor could not be continued: this is the first page again",
+      "140 sessions match · more after cursor 20 · partial: sessions uploaded in the last minutes may be missing",
     );
 
     // A cursor past the last match has no results, and the total is still every page's.

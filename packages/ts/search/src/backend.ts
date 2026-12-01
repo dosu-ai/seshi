@@ -135,19 +135,7 @@ export interface BackendQuery {
   limit: number;
   offset: number;
   matches: number;
-  /** How the page before this one was read, from the request's cursor. The backend reads this
-   * page the same way: always after `index`, and after `scan` up to its bound on a scan. Past
-   * that bound its answer says `read: "index"`, and the caller starts the search again
-   * (`SearchService.answer`). Absent on a first page, where the backend chooses. A backend with
-   * one way to read (SQLite) ignores it. */
-  read?: SearchRead;
 }
-
-/** How a backend that can leave out the records it has not indexed yet (LanceDB) reads them.
- * `scan` finds them by scanning. `index` reads the index alone, and leaves them out. The two
- * hold different sessions, so an offset into one says nothing about the other: a cursor
- * records which one its answer was read with, and a later page is read the same way. */
-export type SearchRead = "scan" | "index";
 
 export interface BackendMatch {
   content_hash: string;
@@ -174,11 +162,9 @@ export interface BackendResults {
   /** The backend stopped at its cap of scored records, so `total` is a lower bound (LanceDB). */
   capped?: boolean;
   /** The backend left out the records committed since it last indexed, instead of scanning
-   * them (LanceDB past `scan_rows`): sessions uploaded or replaced since may be missing. */
+   * them (LanceDB past `scan_rows`): sessions uploaded or replaced since may be missing. It
+   * describes this page alone: the backend decides again for each page. */
   partial?: boolean;
-  /** How the backend read this answer, which the cursor for its next page records
-   * (`BackendQuery.read`). Absent means `scan`: every committed record was looked at. */
-  read?: SearchRead;
 }
 
 /** Where a listing of sessions is: the last session given, by the order listings use
