@@ -618,13 +618,14 @@ scrub = "24h"
   index again on its next pass. If the read after that next optimize also fails, the worker
   leaves the rows to the hourly compaction, and sets no recheck after a failed read until a
   read succeeds.
-  Once an hour, the worker also reads the index of a generation with nothing committed since its
+  Once every `search.lance.optimize` (an hour by default), the worker also reads the index of a
+  generation with nothing committed since its
   last compaction, before it reads any table version. If any row is outside the index, or the
   read fails, it runs the hourly compaction, and it reads again on each pass until that
   compaction completes. Rows a second writer left are usually indexed on the next pass. They
-  wait up to an hour when the worker restarted, another worker's optimize left them, or the
+  wait up to one `search.lance.optimize` interval when the worker restarted, another worker's optimize left them, or the
   optimize showed no headway. An index LanceDB keeps skipping, or a read that keeps failing,
-  costs one compaction an hour, even with nothing committed. The `commits` and `rows` triggers
+  costs one compaction per `search.lance.optimize` interval, even with nothing committed. The `commits` and `rows` triggers
   still act as usual, so past `optimize_rows` unindexed rows, the `rows` trigger optimizes
   `events` after each pass that commits.
   If the full-text index is missing from LanceDB's index list after an optimize, the worker
