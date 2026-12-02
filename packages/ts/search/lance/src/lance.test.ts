@@ -1347,8 +1347,11 @@ describe("LanceIndex", () => {
     // Defaults: optimizeRows 10,000, and scanRows unset, so a search scans up to 9,999 rows.
     const { index, logs, gen } = await caughtUp({ optimizeCommits: 64 });
     const said: string[] = [];
+    // "common" matches 10,001 rows here, and s3's one row scores the same as each of s2's: past
+    // the default 10,000 scored rows, which tied row is left out follows the fragment layout.
     const reader = await open({
       readOnly: true,
+      maxScoredRows: 20_000,
       log: { info: (l) => said.push(l), warn: () => {}, error: () => {} },
     });
 
@@ -4472,6 +4475,228 @@ describe("LanceIndex", () => {
     expect((await reader.state()).ready_at).toBeUndefined();
   });
 
+  it("omits text_prefix_idx when prefix is false, preserves scrub, and rejects word* queries", async () => {
+    const signal = new AbortController().signal;
+    const index = await open({
+      prefix: false,
+      indexCache: 16 * 1024 ** 2,
+      metadataCache: 4 * 1024 ** 2,
+    });
+    // Even on an empty index, positive prefix queries are refused as 400 bad_query.
+    await expect(names(index, "dep*")).rejects.toBeInstanceOf(SearchQueryError);
+
+    await commit(index, [
+      replace(1, ["deploy pipeline started"]),
+      replace(2, ["deploy finished cleanly"]),
+    ]);
+    await pass(index);
+
+    const gen = await index.generation();
+    const checkIndices = async (tableName: string) => {
+      const db = await connect(join(uri, gen));
+      const tbl = await db.openTable(tableName);
+      try {
+        const names = (await tbl.listIndices()).map((i) => i.name);
+        const rows = await tbl.query().select(["text_prefix"]).toArray();
+        return { names, prefixes: rows.map((r) => r.text_prefix) };
+      } finally {
+        tbl.close();
+        db.close();
+      }
+    };
+    const beforeScrub = await checkIndices("events");
+    expect(beforeScrub.names).toContain("text_idx");
+    expect(beforeScrub.names).not.toContain("text_prefix_idx");
+    expect(beforeScrub.prefixes).toEqual(["", ""]);
+
+    // Ordinary words, phrases, and negated prefixes (which filter `text` in JS) all work.
+    expect((await names(index, "deploy")).sort()).toEqual(["s1", "s2"]);
+    expect(await names(index, '"deploy pipeline"')).toEqual(["s1"]);
+    expect(await names(index, "deploy -pipe*")).toEqual(["s2"]);
+    await expect(names(index, "dep*")).rejects.toBeInstanceOf(SearchQueryError);
+    await expect(names(index, '"deploy pip"*')).rejects.toBeInstanceOf(SearchQueryError);
+
+    // A reader configured with prefix: true still rejects word* with SearchQueryError (not 503)
+    // when the live generation was built with prefix: false.
+    const defaultReader = await open({ readOnly: true, prefix: true });
+    await expect(names(defaultReader, "dep*")).rejects.toBeInstanceOf(SearchQueryError);
+
+    // Scrub preserves the no-prefix index set.
+    await index.scrub(signal);
+    const scrubbedName = readdirSync(join(uri, gen))
+      .map((f) => f.replace(/\.lance$/, ""))
+      .filter((f) => f.startsWith("events_"))
+      .sort()
+      .at(-1) as string;
+    const afterScrub = await checkIndices(scrubbedName);
+    expect(afterScrub.names).toContain("text_idx");
+    expect(afterScrub.names).not.toContain("text_prefix_idx");
+    expect((await names(index, "deploy")).sort()).toEqual(["s1", "s2"]);
+  });
+
+  it("rebuilds side-by-side when prefix toggles, without rebuilding legacy default generations", async () => {
+    const first = await open();
+    await commit(first, [replace(1, ["deployable"])]);
+    await pass(first);
+    const g1 = await first.generation();
+    expect(await names(first, "dep*")).toEqual(["s1"]);
+
+    // Reopening with default prefix: true does not trigger a rebuild.
+    const same = await open({ prefix: true });
+    expect(await same.generation()).toBe(g1);
+    expect((await same.state()).building).toBeUndefined();
+
+    // Toggling prefix: false starts a side-by-side rebuild while keeping g1 live.
+    const toggled = await open({ prefix: false });
+    const g2 = await toggled.generation();
+    expect(g2).not.toBe(g1);
+    expect((await toggled.state()).generation).toBe(g1);
+    expect((await toggled.state()).building?.generation).toBe(g2);
+    // Live generation still serves ordinary queries during rebuild.
+    expect(await names(toggled, "deployable")).toEqual(["s1"]);
+  });
+
+  it("keeps the live generation's prefix index when a prefix-off worker scrubs it mid-rebuild", async () => {
+    const signal = new AbortController().signal;
+    const first = await open();
+    await commit(first, [replace(1, ["deployable"])]);
+    await pass(first);
+    const g1 = await first.generation();
+
+    // A worker opened with prefix: false builds g2 beside g1, and scrubs both before g2 is live.
+    const toggled = await open({ prefix: false });
+    const g2 = await toggled.generation();
+    expect(g2).not.toBe(g1);
+    await toggled.scrub(signal);
+
+    const scrubbed = readdirSync(join(uri, g1))
+      .map((f) => f.replace(/\.lance$/, ""))
+      .filter((f) => f.startsWith("events_"))
+      .sort()
+      .at(-1) as string;
+    const db = await connect(join(uri, g1));
+    const tbl = await db.openTable(scrubbed);
+    try {
+      expect((await tbl.listIndices()).map((i) => i.name)).toContain("text_prefix_idx");
+      const rows = await tbl.query().select(["text_prefix"]).toArray();
+      expect(rows.map((r) => r.text_prefix)).toEqual([prefixesOf("deployable")]);
+    } finally {
+      tbl.close();
+      db.close();
+    }
+    // A reader built for g1 still answers `word*` from its index.
+    const reader = await open({ readOnly: true });
+    expect(await names(reader, "dep*")).toEqual(["s1"]);
+  });
+
+  it("uses incremental compactionOptions for rows/commits triggers and full options for scheduled time triggers", async () => {
+    const signal = new AbortController().signal;
+    const { index, gen } = await caughtUp({
+      optimizeEvery: 60 * 60_000,
+      optimizeRows: 2,
+      optimizeCommits: 5,
+    });
+    const db = await connect(join(uri, gen));
+    const tbl = await db.openTable("events");
+    const spy = vi.spyOn(Object.getPrototypeOf(tbl), "optimize");
+    tbl.close();
+    db.close();
+    const eventsCalls = () =>
+      spy.mock.calls
+        .map((args, i) => ({
+          name: (spy.mock.contexts[i] as { name?: string }).name,
+          opts: args[0] as {
+            compactionOptions?: { maxSourceRows?: number; targetRowsPerFragment?: number };
+          },
+        }))
+        .filter((c) => c.name === "events");
+
+    try {
+      // Rows trigger -> incremental (maxSourceRows: 50_000).
+      await commit(index, [replace(2, ["row trigger one"]), replace(3, ["row trigger two"])]);
+      await index.compact?.(signal);
+      expect(eventsCalls().at(-1)?.opts?.compactionOptions).toMatchObject({
+        maxSourceRows: 50_000,
+        targetRowsPerFragment: 250_000,
+      });
+
+      // Scheduled time trigger -> full compaction (no maxSourceRows cap).
+      await commit(index, [replace(4, ["time trigger"])]);
+      clock += 60 * 60_000;
+      await index.maintain(signal);
+      const timeOpts = eventsCalls().at(-1)?.opts?.compactionOptions;
+      expect(timeOpts?.targetRowsPerFragment).toBe(250_000);
+      expect(timeOpts?.maxSourceRows).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not mark a narrow since recent query capped when totalEvents exceeds maxRecentRows", async () => {
+    const index = await open({ maxRecentRows: 3 });
+    const day = 86_400_000;
+    const ago = (ms: number) => new Date(clock - ms).toISOString();
+    await commit(index, [
+      replace(1, ["recentword"], { updated_at: ago(10 * day) }),
+      replace(2, ["recentword"], { updated_at: ago(5 * day) }),
+      replace(3, ["recentword"], { updated_at: ago(2 * 3600_000) }),
+      replace(4, ["recentword"], { updated_at: ago(3600_000) }),
+    ]);
+    await pass(index);
+    // Narrow `since` (within the last day) returns both recent matches without capping.
+    const narrow = await index.query({
+      match: tree("recentword"),
+      viewer: LOCAL_VIEWER,
+      since: clock - 6 * 3600_000,
+      sort: "recent",
+      limit: 2,
+      offset: 0,
+      matches: 0,
+    });
+    expect(narrow.hits.map((h) => h.session.session_id)).toEqual(["s4", "s3"]);
+    expect(narrow.total).toBe(2);
+    expect(narrow.capped).toBeUndefined();
+  });
+
+  it("counts every recent match below the cap, and pages them in one order, though the index holds more rows than the cap", async () => {
+    const index = await open({ maxRecentRows: 100 });
+    const day = 86_400_000;
+    const ago = (ms: number) => new Date(clock - ms).toISOString();
+    await commit(index, [
+      replace(
+        1,
+        Array.from({ length: 120 }, (_, i) => `filler ${i}`),
+        { updated_at: ago(3600_000) },
+      ),
+      replace(2, ["needle"], { updated_at: ago(2 * 3600_000) }),
+      replace(3, ["needle"], { updated_at: ago(2 * day) }),
+      replace(4, ["needle"], { updated_at: ago(3 * day) }),
+    ]);
+    await pass(index);
+    const page = (offset: number) =>
+      index.query({
+        match: tree("needle"),
+        viewer: LOCAL_VIEWER,
+        since: clock - 4 * day,
+        sort: "recent",
+        limit: 1,
+        offset,
+        matches: 0,
+      });
+    // One match in the last day fills the first page; the older two still count, so a cursor
+    // follows, and the search reached no cap.
+    const pages = [await page(0), await page(1), await page(2)];
+    for (const p of pages) {
+      expect(p.total).toBe(3);
+      expect(p.capped).toBeUndefined();
+    }
+    expect(pages.map((p) => p.hits.map((h) => h.session.session_id))).toEqual([
+      ["s2"],
+      ["s3"],
+      ["s4"],
+    ]);
+  });
+
   describe("meta's versions", () => {
     const signal = new AbortController().signal;
     const IDLE = 15_000;
@@ -4628,7 +4853,8 @@ describe("LanceIndex", () => {
       const reader = await open({ readOnly: true });
       expect(await shown(reader)).toEqual(["alice"]);
       const where = vi.spyOn(Query.prototype, "where");
-      const looks = () => where.mock.calls.filter(([p]) => p.startsWith("stamp >")).length;
+      const looks = () =>
+        where.mock.calls.filter(([p]) => typeof p === "string" && p.startsWith("stamp >")).length;
       try {
         clock += IDLE;
         await replacement.readThrough(gen, at(clock));
