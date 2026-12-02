@@ -1606,6 +1606,139 @@ describe("LanceIndex", () => {
     expect(await sorted(never, "common")).toEqual(["s1"]);
   });
 
+  /** Each match of `q` as `session: event_index text`, one page at a time. */
+  const matched = async (from: IndexStore, q: string, extra: Partial<BackendQuery> = {}) =>
+    (
+      await from.query({
+        match: tree(q),
+        viewer: LOCAL_VIEWER,
+        sort: "relevance",
+        limit: 20,
+        offset: 0,
+        matches: 1,
+        ...extra,
+      })
+    ).hits.flatMap((h) =>
+      h.matches.map(
+        (m) =>
+          `${h.session.session_id}: ${m.event_index} ${m.marked.replaceAll(/[^a-z0-9 ]/g, "")}`,
+      ),
+    );
+
+  it("breaks a tie between equal scores by row, the order one commit wrote them in", async () => {
+    const index = await open();
+    // Twelve records of the same text score the same. By the record's id, "…/10/user" came
+    // before "…/2/user"; by row, the session's records come in the order they were written.
+    await commit(index, [
+      replace(
+        1,
+        Array.from({ length: 12 }, () => "tied words"),
+      ),
+    ]);
+    await pass(index);
+    const tied = Array.from({ length: 12 }, (_, i) => `s1: ${i} tied words`);
+    for (const matches of [1, 2, 3, 5, 12]) {
+      expect(await matched(index, "tied", { matches })).toEqual(tied.slice(0, matches));
+    }
+    // A better-scored record still comes first, and the tie after it by row.
+    await commit(index, [replace(2, ["tied", "tied words", "tied words"])]);
+    await pass(index);
+    const s2 = (await matched(index, "tied", { matches: 3 })).filter((m) => m.startsWith("s2"));
+    expect(s2).toEqual(["s2: 0 tied", "s2: 1 tied words", "s2: 2 tied words"]);
+  });
+
+  it("fetches the rows it picked, from the index and from the rows it scans", async () => {
+    const { index } = await caughtUp({ optimizeRows: 1_000 });
+    const scanning = await open({ readOnly: true });
+    const never = await open({ readOnly: true, scanRows: 0 });
+    // s2's records are outside the full-text index: the scanning search reads them from the
+    // tail, and fetches them by the row ids the scan gave.
+    await commit(index, [replace(2, ["filler", "fresh common", "common common again"])]);
+    expect((await matched(scanning, "common", { matches: 2 })).sort()).toEqual([
+      "s1: 0 seed common",
+      "s2: 1 fresh common",
+      "s2: 2 common common again",
+    ]);
+    expect(await matched(never, "common", { matches: 2 })).toEqual(["s1: 0 seed common"]);
+    // Replaced since: the search fetches the new records, not the old rows at their place.
+    await commit(index, [replace(1, ["reseeded common"])]);
+    expect((await matched(scanning, "common", { matches: 2 })).sort()).toEqual([
+      "s1: 0 reseeded common",
+      "s2: 1 fresh common",
+      "s2: 2 common common again",
+    ]);
+  });
+
+  it("fetches a page's records from the version it searched, though compaction moved them since", async () => {
+    const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
+    await commit(index, [replace(2, ["second common"]), replace(3, ["third common"])]);
+    const reader = await open({ readOnly: true });
+    // Between the search and its fetch, the worker replaces s1 and compacts, so every row
+    // moves: the fetch still reads the rows the search found.
+    const db = await connect(join(uri, gen));
+    const handle = await db.openTable("events");
+    const proto = Object.getPrototypeOf(handle);
+    handle.close();
+    const original = proto.takeRowIds;
+    let raced = false;
+    const spy = vi.spyOn(proto, "takeRowIds").mockImplementation(function (
+      this: unknown,
+      ids: unknown,
+    ) {
+      const take = original.call(this, ids);
+      const read = take.toArray.bind(take);
+      take.toArray = async (...args: unknown[]) => {
+        if (!raced) {
+          raced = true;
+          await commit(index, [replace(1, ["moved common", "and more"])]);
+          const events = await db.openTable("events");
+          await events.optimize({ cleanupOlderThan: new Date(0) });
+          events.close();
+        }
+        return read(...args);
+      };
+      return take;
+    });
+    try {
+      expect((await matched(reader, "common")).sort()).toEqual([
+        "s1: 0 seed common",
+        "s2: 0 second common",
+        "s3: 0 third common",
+      ]);
+      expect(raced).toBe(true);
+    } finally {
+      spy.mockRestore();
+      db.close();
+    }
+    expect((await matched(reader, "common")).sort()).toEqual([
+      "s1: 0 moved common",
+      "s2: 0 second common",
+      "s3: 0 third common",
+    ]);
+  });
+
+  it("pages with offsets, each page's records its own, while commits and compaction move rows between pages", async () => {
+    const { index } = await caughtUp({ optimizeRows: 1_000 });
+    await commit(
+      index,
+      [2, 3, 4].map((n) =>
+        replace(n, [`page${n} common`], { updated_at: `2026-11-14T1${n - 2}:00:00.000Z` }),
+      ),
+    );
+    // Newest first: s4 at 12:00, s3, s2, then s1 at 09:00.
+    const page = (offset: number) => matched(index, "common", { sort: "recent", limit: 1, offset });
+    expect(await page(0)).toEqual(["s4: 0 page4 common"]);
+    // A commit and a compaction between pages: rows move, and the next page still fetches
+    // the records of its own session.
+    await commit(index, [replace(1, ["filler", "seed common"])]);
+    clock += 60 * 60_000;
+    await index.maintain(new AbortController().signal);
+    expect(await page(1)).toEqual(["s3: 0 page3 common"]);
+    expect(await page(2)).toEqual(["s2: 0 page2 common"]);
+    expect(await page(3)).toEqual(["s1: 1 seed common"]);
+    expect(await page(4)).toEqual([]);
+  });
+
   it("runs only the rows trigger between pages, and leaves the hour and the commits to the pass's upkeep", async () => {
     const signal = new AbortController().signal;
     const { index, logs, gen } = await caughtUp({ optimizeRows: 2, optimizeCommits: 1 });
