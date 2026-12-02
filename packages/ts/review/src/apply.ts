@@ -1,4 +1,4 @@
-import type { NormalizedRecord } from "@seshi/model";
+import { type NormalizedRecord, resizedToolResult } from "@seshi/model";
 import type { ReviewFinding } from "@seshi/store";
 import { ProviderError } from "./provider";
 import { type Entry, fieldText } from "./render";
@@ -126,13 +126,15 @@ export function applyFindings(
   for (const [key, plan] of plans) {
     const [index, field] = key.split("\n") as [string, string];
     const record = out[Number(index)] as unknown as Record<string, unknown>;
+    const before = records[Number(index)] as NormalizedRecord;
     if (plan.withhold !== undefined) {
       record.content = marker(plan.withhold);
       record.withheld = "review";
-      continue;
+    } else {
+      const text = fieldText(record as unknown as NormalizedRecord, field) as string;
+      setField(record, field, removeSpans(text, plan.spans));
     }
-    const text = fieldText(record as unknown as NormalizedRecord, field) as string;
-    setField(record, field, removeSpans(text, plan.spans));
+    out[Number(index)] = resizedToolResult(before, record as unknown as NormalizedRecord);
   }
   const findings = [...recorded.values()].sort(
     (a, b) =>

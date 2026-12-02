@@ -159,11 +159,11 @@
       "additionalProperties": false
     },
     "ToolResultSize": {
-      "description": "How big the tool's result was before normalization cut it to fit (`content` keeps about 2,500 characters, its start and end): what the agent's context took in. Absent on traces normalized before seshi recorded it.",
+      "description": "How big the tool's result was before normalization cut it to fit (`content` keeps about 2,500 characters, its start and end): what the agent's context took in. Absent on traces normalized before seshi recorded it, and on a withheld result. Where redaction replaced text in the result, the size counts the replacement, not what it replaced.",
       "type": "object",
       "properties": {
         "chars": {
-          "description": "The result's text length in Unicode code points, before the cut, as normalization read it (a binary part, such as an image, counts as its placeholder, like `[image]`).",
+          "description": "The result's text length in Unicode code points before every cut: normalization's, and a capture hook's before it (Cursor's, at 32,000 characters). A binary part, such as an image, counts as its placeholder, like `[image]`.",
           "type": "integer",
           "minimum": 0
         },

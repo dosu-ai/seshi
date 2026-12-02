@@ -49,7 +49,7 @@
     "content": "export const KEY = \"[redacted:github-token]\";",
     "timestamp": "2026-11-01T09:00:05.000Z",
     "size": {
-      "chars": 58
+      "chars": 45
     },
     "ok": true
   },

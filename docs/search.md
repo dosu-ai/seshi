@@ -461,9 +461,11 @@ and end with `… [truncated, N more chars]` between them (Cursor's hooks cut a 
 characters before that, [capture.md](capture.md); a tool call's arguments are cut at 20,000).
 So a tool result is found by words in those 2,500 characters only. Its size before the cut is
 kept as its record's and event's `size`: `chars`, its length in code points, and `bytes`, the
-decoded size of its images and documents when it had any (Claude Code). Traces normalized
-before seshi recorded `size` have none; their original length is what was kept plus the `N` the
-marker names. Beside its text, the index keeps each event's stored length, its tool call id and
+decoded size of its images and documents when it had any (Claude Code). For Cursor, `chars`
+also counts what the hooks cut. A withheld result has no `size`, and where redaction replaced
+text in a result, its size counts the replacement, so it tells nothing of what was hidden.
+Traces normalized before seshi recorded `size` have none; their original length is what was
+kept plus the `N` the marker names. Beside its text, the index keeps each event's stored length, its tool call id and
 whether a tool reported success, and every model call the session's traces record (model,
 times, token counts, stop reason, error), for questions across sessions.
 

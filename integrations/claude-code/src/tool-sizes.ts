@@ -1,4 +1,4 @@
-import { type BinarySizes, base64Bytes } from "@seshi/formats";
+import { base64Bytes, type SourceToolSize, type SourceToolSizes } from "@seshi/formats";
 
 type Json = Record<string, unknown>;
 
@@ -17,13 +17,15 @@ function blockBytes(blocks: unknown): number {
   return bytes;
 }
 
-/** Each tool result's binary bytes in a Claude Code log, by `tool_use_id`: the images and
- * documents a tool returned, which normalization keeps only as `[image]`. Lines without a
- * base64 tool result are not parsed. */
-export function claudeCodeBinary(transcript: string): BinarySizes {
-  const sizes = new Map<string, number>();
+/** Each tool result in a Claude Code log, by `tool_use_id` in log order, with the bytes of the
+ * images and documents it returned, which normalization keeps only as `[image]`. Every result
+ * has an entry, so a repeated id's n-th result lines up with its n-th call. `undefined` for a
+ * log without base64 tool output, which is most of them. */
+export function claudeCodeToolSizes(transcript: string): SourceToolSizes | undefined {
+  if (!transcript.includes('"base64"')) return undefined;
+  const sizes = new Map<string, SourceToolSize[]>();
   for (const line of transcript.split("\n")) {
-    if (!line.includes('"tool_result"') || !line.includes('"base64"')) continue;
+    if (!line.includes('"tool_result"')) continue;
     let row: unknown;
     try {
       row = JSON.parse(line);
@@ -35,7 +37,9 @@ export function claudeCodeBinary(transcript: string): BinarySizes {
       if (!isObject(block) || block.type !== "tool_result") continue;
       if (typeof block.tool_use_id !== "string") continue;
       const bytes = blockBytes(block.content);
-      if (bytes > 0) sizes.set(block.tool_use_id, (sizes.get(block.tool_use_id) ?? 0) + bytes);
+      const list = sizes.get(block.tool_use_id) ?? [];
+      list.push(bytes > 0 ? { bytes } : {});
+      sizes.set(block.tool_use_id, list);
     }
   }
   return sizes;

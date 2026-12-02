@@ -4,12 +4,12 @@ import type { JsonObject } from "@seshi/model";
 import { CLAUDE_CODE_CAPTURE } from "./capture";
 import { claudeCodeCalls } from "./claude-calls";
 import { markClaudeInputs, markedAsObservations } from "./claude-inputs";
-import { claudeCodeBinary } from "./tool-binary";
+import { claudeCodeToolSizes } from "./tool-sizes";
 
 export { CLAUDE_CODE_CAPTURE } from "./capture";
 export { claudeCodeCalls } from "./claude-calls";
 export { markClaudeInputs, markedAsObservations } from "./claude-inputs";
-export { claudeCodeBinary } from "./tool-binary";
+export { claudeCodeToolSizes } from "./tool-sizes";
 
 const isObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -28,7 +28,7 @@ export const CLAUDE_CODE_FORMAT: FormatAdapter = lettaAdapter({
   prepare: markClaudeInputs,
   finish: (records) => markedAsObservations(records),
   calls: (transcript) => claudeCodeCalls(transcript),
-  binary: (transcript) => claudeCodeBinary(transcript),
+  toolSizes: (transcript) => claudeCodeToolSizes(transcript),
   // Each line Claude Code writes carries the version that wrote it (`"version": "2.1.326"`).
   agentVersion: (transcript) => firstJsonlField(transcript, (row) => row.version),
 });

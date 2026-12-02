@@ -1,37 +1,18 @@
-import { DEFAULT_NORMALIZATION_BOUNDS } from "@letta-ai/trajectory";
 import type { NormalizedRecord, ToolResultSize } from "@seshi/model";
+import { originalChars } from "@seshi/model";
 
-/** The most code points `@letta-ai/trajectory` keeps of a tool result, marker included. */
-const RESULT_LIMIT = DEFAULT_NORMALIZATION_BOUNDS.toolResults.maxCharacters;
-
-/** The marker `@letta-ai/trajectory` puts where it cut a tool result: `N` is the code points it
- * left out. With its default strategy (`head-tail`) the marker sits between the kept head and
- * tail, the head being the larger half; with `head`, at the end. */
-const CUT_MARKER = /\n… \[truncated, (\d+) more chars\]/gu;
-
-/** A tool call's binary parts' decoded size, in bytes, by tool call id. */
-export type BinarySizes = ReadonlyMap<string, number>;
-
-export function codePoints(text: string): number {
-  let n = 0;
-  for (const _ of text) n += 1;
-  return n;
+/** What a source says of one tool result that normalization cannot see: the decoded `bytes` of
+ * its binary parts (images, documents; the library keeps only `[image]`), and the code points a
+ * capture hook `cut` from it before normalization did (Cursor keeps at most 32,000). */
+export interface SourceToolSize {
+  bytes?: number;
+  cut?: number;
 }
 
-/** A tool result's length before normalization cut it, in code points: what was kept plus the
- * `N more chars` its marker names when it was cut, else its own length. A marker counts only
- * where the library puts one (after the larger half of what it kept, or at the end) in a result
- * that fits the limit, so the same words in a tool's own output are not read as a cut. */
-export function originalChars(content: string, limit: number | null = RESULT_LIMIT): number {
-  const length = codePoints(content);
-  if (limit !== null && length > limit) return length;
-  for (const match of content.matchAll(CUT_MARKER)) {
-    const kept = length - codePoints(match[0]);
-    const at = codePoints(content.slice(0, match.index));
-    if (at === Math.ceil(kept / 2) || at === kept) return kept + Number(match[1]);
-  }
-  return length;
-}
+/** Each tool result's `SourceToolSize`, by its source tool call id, one entry per result line in
+ * log order: `@letta-ai/trajectory` gives a repeated call id `<id>__2`, `<id>__3`, … and pairs
+ * the n-th result of an id with its n-th call, so the n-th entry is that call's. */
+export type SourceToolSizes = ReadonlyMap<string, readonly SourceToolSize[]>;
 
 /** The decoded size of base64 `data`, in bytes. */
 export function base64Bytes(data: string): number {
@@ -40,17 +21,30 @@ export function base64Bytes(data: string): number {
   return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
 }
 
-/** `records` with each tool result's `size`: its length before the cut, and the bytes of its
- * binary parts when `binary` names its call. */
+const RENAMED = /^(.*)__\d+$/s;
+
+/** `records` with each tool result's `size`: its length before every cut, and the bytes of its
+ * binary parts, as `source` says for its call. */
 export function withToolSizes(
   records: readonly NormalizedRecord[],
-  binary?: BinarySizes,
+  source?: SourceToolSizes,
 ): NormalizedRecord[] {
+  const taken = new Map<string, number>();
   return records.map((record) => {
     if (record.role !== "tool") return record;
-    const size: ToolResultSize = { chars: originalChars(record.content) };
-    const bytes = binary?.get(record.tool_call_id);
-    if (bytes !== undefined && bytes > 0) size.bytes = bytes;
+    let id: string | undefined = record.tool_call_id;
+    if (!source?.has(id)) {
+      const base = RENAMED.exec(id)?.[1];
+      id = base !== undefined && source?.has(base) ? base : undefined;
+    }
+    let extra: SourceToolSize | undefined;
+    if (id !== undefined) {
+      const n = taken.get(id) ?? 0;
+      taken.set(id, n + 1);
+      extra = source?.get(id)?.[n];
+    }
+    const size: ToolResultSize = { chars: originalChars(record.content) + (extra?.cut ?? 0) };
+    if (extra?.bytes) size.bytes = extra.bytes;
     return { ...record, size } as NormalizedRecord;
   });
 }

@@ -565,7 +565,8 @@ class ToolResultSize(Response):
     2,500 characters, its start and end): what the agent's context took in."""
 
     chars: int
-    """Its length in Unicode code points (a binary part counts as its placeholder, `[image]`)."""
+    """Its length in Unicode code points before normalization's cut and a capture hook's (Cursor
+    keeps 32,000 characters); a binary part counts as its placeholder, `[image]`."""
     bytes: int | None = None
     """The decoded bytes of its binary parts (images, documents), when it had any."""
 
@@ -580,7 +581,8 @@ class ToolResultRecord(Response):
     withheld: Open[Literal["sensitive-file", "secret-output", "review"]] | None = None
     duration_ms: float | None = None
     size: ToolResultSize | None = None
-    """Its size before the cut; absent on traces normalized before seshi recorded it."""
+    """Its size before every cut; absent on a withheld result and on traces normalized before
+    seshi recorded it."""
 
 
 TraceRecord = Annotated[

@@ -180,8 +180,8 @@ Records may carry `id` (the record's id in its source), `llm_call` (the call in 
 that produced it), and on tool results `withheld` (`sensitive-file` or `secret-output` from the
 rules, `review` when model review withheld it), `duration_ms` and `size` (the result's size
 before normalization cut it to 2,500 characters: `chars`, its length in code points, and
-`bytes`, the decoded size of its binary parts when the source says; a tool result event carries
-it too); the meta record may carry
+`bytes`, the decoded size of its binary parts when the source says; absent on a withheld
+result; a tool result event carries it too); the meta record may carry
 `agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
 seshi to leave out there; their text is not stored, so the record's content is empty). Every

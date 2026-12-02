@@ -48,10 +48,9 @@ export {
   toOtlp,
 } from "./render";
 export {
-  type BinarySizes,
   base64Bytes,
-  codePoints,
-  originalChars,
+  type SourceToolSize,
+  type SourceToolSizes,
   withToolSizes,
 } from "./sizes";
 export { assembleSpanParts, newInput } from "./spans/assemble";
