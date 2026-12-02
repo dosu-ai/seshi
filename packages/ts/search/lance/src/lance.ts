@@ -1357,14 +1357,20 @@ export class LanceIndex implements IndexStore {
     // that is further behind (LanceDB skipped it) has rows no compaction is coming for while
     // that count is one a search scans. Unset, `scanRows` follows `optimizeRows` only for a
     // compaction's sake: such a tail is scanned up to the bound a missing index has.
-    if (this.options.scanRows === undefined && rows <= MISSING_INDEX_SCAN_ROWS) {
-      let counts: Tail;
+    // A count of `text_idx` that cannot be read rules nothing out: a compaction may be coming
+    // for these rows, so the search does not scan them on that account.
+    if (this.options.scanRows === undefined && rows > 0 && rows <= MISSING_INDEX_SCAN_ROWS) {
+      let counts: Tail | null = null;
       try {
         counts = await this.unindexed(pinned, "text_idx");
       } catch (err) {
-        return unknown(err);
+        this.scanLog(
+          "stats_failed",
+          "warn",
+          `search.lance scan stats_failed generation=${gen} error=${failureMessage(err)}`,
+        );
       }
-      if ((counts ?? 0) <= most) {
+      if (counts !== null && (counts ?? 0) <= most) {
         this.scanLog(
           "index_lagging",
           "warn",

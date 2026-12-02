@@ -633,8 +633,9 @@ scrub = "24h"
     scans up to 20,000 of them while the whole-word index has few enough rows outside it to
     scan, and logs
     `search.lance scan kept generation=<g> reason=index_lagging unindexed_rows=<n> scan_rows=<s>`
-    at most once a minute. Past that, or with `scan_rows` set and exceeded, it is partial
-    until `seshi search --rebuild`. The worker does not count the prefix index: an optimize
+    at most once a minute. If the whole-word index's count cannot be read, it does not scan
+    on that account, and logs `scan stats_failed`. Past that, or with `scan_rows` set and
+    exceeded, it is partial until `seshi search --rebuild`. The worker does not count the prefix index: an optimize
     cannot update an index LanceDB skips, so compacting for it would repeat without headway.
   - **One version per search.** A search counts the unindexed rows and runs its queries on the
     same version of `events`, so a page committed meanwhile changes neither.
@@ -660,8 +661,8 @@ scrub = "24h"
     `create_index_uncommitted`). seshi does not detect a table changed that way, and a
     filtered search of it that reads the index alone can leave out indexed sessions. Rebuild
     such an index (`seshi search --rebuild`).
-  - **When the count cannot be read.** A failed read of the index's row counts does not fail
-    the search. The search scans every unindexed row, however many there are, so `scan_rows`
+  - **When the count cannot be read.** A failed read of the row counts of an index the query
+    reads does not fail the search. The search scans every unindexed row, however many there are, so `scan_rows`
     does not cap that scan either, and the instance logs
     `search.lance scan stats_failed generation=<g> error=<e>` at most once a minute. If LanceDB
     no longer lists a full-text index the query reads (it drops one of a format version it

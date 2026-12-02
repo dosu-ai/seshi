@@ -1577,6 +1577,43 @@ describe("LanceIndex", () => {
     expect(await answer(strict, "ro*")).toEqual({ ids: [], partial: true });
   });
 
+  it("does not scan a prefix index's tail when the count of text_idx cannot be read", async () => {
+    // Both indexes two rows behind: under heavy ingest a compaction is coming for them.
+    const gen = await indexedWithUnindexed(2);
+    const warned: string[] = [];
+    const reader = await open({
+      readOnly: true,
+      optimizeRows: 2,
+      log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
+    });
+    const restore = await statsHook(gen, async (name, read) => {
+      if (name === "text_idx") throw new Error("bucket unreachable");
+      return read();
+    });
+    try {
+      // The prefix index's own count reads: two rows, past the one a search scans. The count of
+      // text_idx that would show no compaction is coming fails, so nothing is ruled out.
+      expect(await answer(reader, "ro*")).toEqual({ ids: [], partial: true });
+      expect(warned).toEqual([
+        `search.lance scan stats_failed generation=${gen} error=bucket unreachable`,
+      ]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("warns of no lagging index when every row is indexed, at optimizeRows 1", async () => {
+    await caughtUp();
+    const warned: string[] = [];
+    const reader = await open({
+      readOnly: true,
+      optimizeRows: 1,
+      log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
+    });
+    expect(await answer(reader, "seed")).toEqual({ ids: ["s1"], partial: false });
+    expect(warned).toEqual([]);
+  });
+
   it("compares a scanRows that is set with the tail itself, at optimizeRows too", async () => {
     const signal = new AbortController().signal;
     const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
