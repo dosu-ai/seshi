@@ -24,7 +24,10 @@
     "role": "tool",
     "tool_call_id": "toolu_1",
     "content": "launched",
-    "timestamp": "2026-09-01T00:00:12.000Z"
+    "timestamp": "2026-09-01T00:00:12.000Z",
+    "size": {
+      "chars": 8
+    }
   },
   {
     "role": "assistant",
@@ -42,7 +45,10 @@
     "role": "tool",
     "tool_call_id": "toolu_2",
     "content": "slept",
-    "timestamp": "2026-09-01T00:00:14.000Z"
+    "timestamp": "2026-09-01T00:00:14.000Z",
+    "size": {
+      "chars": 5
+    }
   },
   {
     "role": "observation",

@@ -10,7 +10,7 @@ import type {
   ToolResultRecord,
   UserRecord,
 } from "@letta-ai/trajectory";
-import type { TraceRecord } from "../generated/trace";
+import type { ToolResultSize, TraceRecord } from "../generated/trace";
 
 export type {
   AssistantMessageRecord,
@@ -140,7 +140,26 @@ function extensions(
     }
     out.duration_ms = duration;
   }
+  const size = record.size;
+  if (size !== undefined && size !== null) out.size = toolResultSize(index, size);
   return out;
+}
+
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** A tool result's `size`: `chars`, and `bytes` when it had binary parts. */
+function toolResultSize(index: number, value: unknown): ToolResultSize {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail(index, "size must be an object");
+  }
+  const { chars, bytes, ...rest } = value as Record<string, unknown>;
+  const extra = Object.keys(rest)[0];
+  if (extra !== undefined) fail(index, `size has an unknown field ${JSON.stringify(extra)}`);
+  if (!isCount(chars)) fail(index, "size.chars must be an integer ≥ 0");
+  if (bytes === undefined || bytes === null) return { chars };
+  if (!isCount(bytes)) fail(index, "size.bytes must be an integer ≥ 0");
+  return { chars, bytes };
 }
 
 function validateRecord(index: number, value: unknown, extended: boolean): NormalizedRecord {

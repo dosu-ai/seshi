@@ -107,7 +107,10 @@ sees what is as for search, and each session is checked against its current meta
 is listed.
 
 `seshi sessions read <session>` (`GET …/events`) reads a session's events from its stored
-traces, not the index, so tool output comes whole. The session is `<format> <session-id>`,
+traces, not the index, so tool output comes as stored: normalization keeps at most 2,500
+characters of each tool result, its start and end with `… [truncated, N more chars]` between
+them, and records the result's size before the cut as `size` beside it ([How much of each
+record is indexed](#how-much-of-each-record-is-indexed)). The session is `<format> <session-id>`,
 `format/session-id`, or `owner/archive-id` as listings and search results name it. Events are
 numbered by `seq`, their place in the session counting from 0 across its traces (a session
 uploaded in chunks has a trace per chunk); a replace numbers them again, which `--head <h>`
@@ -452,10 +455,19 @@ roles comma-separated (`role=tool_result,observation`); results carry the sessio
 Tool output is most of a session's text, and its first few KiB hold what a search needs: the
 command's error, the file's head. So each role's text is cut before it is indexed:
 `tool_result` and `observation` to 8 KiB, every other role to 32 KiB (`search.max_chars`).
-Words past the cut are not found; the session itself keeps every event whole. Beside its text,
-the index keeps each event's full length, its tool call id and whether a tool reported success,
-and every model call the session's traces record (model, times, token counts, stop reason,
-error), for questions across sessions.
+Words past the cut are not found. The session keeps more than the index, but not tool output
+whole: when a transcript is normalized, each tool result is cut to 2,500 characters, its start
+and end with `… [truncated, N more chars]` between them (Cursor's hooks cut a result at 32,000
+characters before that, [capture.md](capture.md); a tool call's arguments are cut at 20,000).
+So a tool result is found by words in those 2,500 characters only. Its size before the cut is
+kept as its record's and event's `size`: `chars`, its length in code points, and `bytes`, the
+decoded size of its images and documents when it had any (Claude Code). For Cursor, `chars`
+also counts what the hooks cut. A withheld result has no `size`, and where redaction replaced
+text in a result, its size counts the replacement, so it tells nothing of what was hidden.
+Traces normalized before seshi recorded `size` have none; their original length is what was
+kept plus the `N` the marker names. Beside its text, the index keeps each event's stored length, its tool call id and
+whether a tool reported success, and every model call the session's traces record (model,
+times, token counts, stop reason, error), for questions across sessions.
 
 8 KiB is measured: on Dosu's own sessions (5,036 of them, aggregates only), an index of every
 role at these caps is about 2.4 times one of prompts, answers and tool calls alone, the earlier

@@ -152,9 +152,28 @@
           "description": "How long the call ran, when the source says.",
           "type": "number",
           "minimum": 0
-        }
+        },
+        "size": { "$ref": "#/$defs/ToolResultSize" }
       },
       "required": ["role", "tool_call_id", "content", "timestamp"],
+      "additionalProperties": false
+    },
+    "ToolResultSize": {
+      "description": "How big the tool's result was before normalization cut it to fit (`content` keeps about 2,500 characters, its start and end): what the agent's context took in. Absent on traces normalized before seshi recorded it, and on a withheld result. Where redaction replaced text in the result, the size counts the replacement, not what it replaced.",
+      "type": "object",
+      "properties": {
+        "chars": {
+          "description": "The result's text length in Unicode code points before every cut: normalization's, and a capture hook's before it (Cursor's, at 32,000 characters). A binary part, such as an image, counts as its placeholder, like `[image]`.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "description": "The decoded size of the result's binary parts (images, documents), when it had any and the source says.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["chars"],
       "additionalProperties": false
     },
     "RecordId": {
@@ -219,7 +238,11 @@
         },
         "tool_name": { "type": "string" },
         "tool_call_id": { "type": "string" },
-        "ok": { "type": "boolean" }
+        "ok": { "type": "boolean" },
+        "size": {
+          "description": "On a tool result: its record's `size`, the result's size before it was cut.",
+          "$ref": "#/$defs/ToolResultSize"
+        }
       },
       "required": ["index", "role", "text", "timestamp"],
       "additionalProperties": false

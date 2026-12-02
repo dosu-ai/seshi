@@ -34,7 +34,10 @@
     "role": "tool",
     "tool_call_id": "call_1",
     "content": "a.txt",
-    "timestamp": "2026-10-03T10:00:03.000Z"
+    "timestamp": "2026-10-03T10:00:03.000Z",
+    "size": {
+      "chars": 5
+    }
   },
   {
     "role": "assistant",
