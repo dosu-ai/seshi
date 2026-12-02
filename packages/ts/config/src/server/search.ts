@@ -88,6 +88,11 @@ export const lanceSection = z
       .describe(
         "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks at the end of a pass and after each page that more of the pass follows. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. It removes no old versions and does not move the next optimize.",
       ),
+    batch_bytes: bytes()
+      .prefault("32MiB")
+      .describe(
+        "The worker gathers one owner's feed pages into commits of about this many bytes of rows (event text, and an estimate for the other columns), and commits part way through a page once it holds them: a commit is about this much and a quarter more, or one session more when a single session is larger, so the worker's memory follows this setting rather than how long the backlog's sessions are. Smaller commits cost more compactions (optimize_rows). 0 commits each page (up to 500 feed entries) on its own.",
+      ),
     scan_rows: z
       .int()
       .min(0)

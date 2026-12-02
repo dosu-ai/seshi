@@ -32,6 +32,14 @@ import type {
 export const FEED_LAG_MS = 5 * 60 * 1000;
 export const FEED_PAGE = 500;
 export const RUN_BUDGET = 5000;
+/** With `batchBytes`, a page is read into its batch a few entries at a time, and committed part
+ * way once the batch reaches the bytes. The step starts at one entry and is sized so a step's
+ * sessions come to about a quarter of `batchBytes`, at most this many entries: a commit holds
+ * about `batchBytes` and a quarter more, or one session more when one session is larger. */
+export const MAX_BYTES_STEP = 32;
+/** What one event or session row costs a commit besides its text: its other columns, as the
+ * index writes them. An estimate, for `batchBytes`. */
+const ROW_BYTES = 256;
 export const OWNER_REFRESH_MS = 60 * 1000;
 /** How long before the last catch-up an unread entry still counts as new for `behind()`: an
  * entry stamped just before a pass listed its feed, whose write landed after. */
@@ -328,6 +336,24 @@ function weight(plan: Plan): number {
   return 1 + (plan.kind === "apply" ? plan.update.events.length : 0);
 }
 
+/** About how many bytes a plan's rows take in a commit: each event's text and model call, and
+ * `ROW_BYTES` for each row's other columns. */
+function planBytes(plan: Plan): number {
+  if (plan.kind !== "apply") return ROW_BYTES;
+  let bytes = ROW_BYTES;
+  for (const e of plan.update.events) bytes += ROW_BYTES + e.text.length;
+  bytes += (plan.update.llm_calls?.length ?? 0) * ROW_BYTES;
+  return bytes;
+}
+
+/** How much the indexer gathers from one owner's feed into one commit: up to `records` records
+ * and `bytes` bytes (`planBytes`), whichever comes first; 0 for no bound by it. Both 0: one page
+ * per commit. */
+export interface Gather {
+  records: number;
+  bytes: number;
+}
+
 /** Feed pages of one owner gathered for one commit. */
 interface Batch {
   /** The entries read, in feed order (null: unreadable or gone). */
@@ -342,6 +368,7 @@ interface Batch {
    * nothing of it, so each plan is a whole read, not an extension of the last. */
   traces: Map<string, Map<string, ReadTrace>>;
   records: number;
+  bytes: number;
 }
 
 /** The traces `batch` has read of `archive`, by hash. */
@@ -362,6 +389,7 @@ function newBatch(): Batch {
     replaced: new Map(),
     traces: new Map(),
     records: 0,
+    bytes: 0,
   };
 }
 
@@ -514,7 +542,10 @@ export class Indexer {
       this.readTo = { generation, owners: new Map() };
     }
     const readTo = this.readTo.owners;
-    const gather = (await this.index.batchRecords?.(generation)) ?? 0;
+    const gather: Gather = {
+      records: (await this.index.batchRecords?.(generation)) ?? 0,
+      bytes: (await this.index.batchBytes?.(generation)) ?? 0,
+    };
     const start = this.resumeAfter === undefined ? 0 : list.indexOf(this.resumeAfter) + 1;
     this.resumeAfter = undefined;
     try {
@@ -572,7 +603,7 @@ export class Indexer {
   }
 
   /** Reads `owner`'s feed from its cursor, one page per commit, or pages gathered until they
-   * hold `gather` records or the pass's budget of entries. The entry bound matters when pages
+   * hold `gather`'s records or bytes, or the pass's budget of entries. The entry bound matters when pages
    * keep naming a few long sessions: planning one again replaces its records rather than
    * adding to them, so the records may never reach `gather`. True when the pass should stop
    * here: the budget is spent, or the index was reset. `lastOwner` says no owner follows
@@ -583,7 +614,7 @@ export class Indexer {
     signal: AbortSignal,
     generation: string,
     readTo: Map<string, number>,
-    gather: number,
+    gather: Gather,
     lastOwner: boolean,
   ): Promise<boolean> {
     const prefix = keys.changes(owner);
@@ -594,6 +625,7 @@ export class Indexer {
     let held = (await this.index.cursors(generation, [owner])).get(owner);
     let startAfter = held === undefined ? undefined : this.windowStart(prefix, held);
     let batch = newBatch();
+    let step = 1;
     for (;;) {
       // An abort drops the pages gathered and not committed: the cursor has not passed them.
       if (signal.aborted) return false;
@@ -603,13 +635,39 @@ export class Indexer {
       const seen = await this.index.seen(generation, owner, listed);
       const fresh = listed.filter((k) => !seen.has(k));
       const entries = await mapLimit(fresh, SESSIONS_AT_ONCE, this.stop, (key) => this.entry(key));
-      await this.gather(owner, generation, batch, fresh, entries);
+      // With a bound on bytes, the page goes into the batch a few entries at a time, and the
+      // batch is committed as soon as it reaches the bytes, its cursor at the last entry in
+      // it: as if the page had ended there. So no page of long sessions makes a commit
+      // larger than the bound by more than a step's sessions (`MAX_BYTES_STEP`).
+      let from = 0;
+      while (gather.bytes > 0 && fresh.length - from > step) {
+        const to = from + step;
+        const before = batch.bytes;
+        await this.gather(owner, generation, batch, fresh.slice(from, to), entries.slice(from, to));
+        const each = Math.max(1, (batch.bytes - before) / (to - from));
+        step = Math.max(1, Math.min(MAX_BYTES_STEP, Math.floor(gather.bytes / 4 / each)));
+        from = to;
+        if (batch.bytes < gather.bytes) continue;
+        const key = fresh[to - 1] as string;
+        const cut = held === undefined || key > held ? key : held;
+        held = cut;
+        const cutAt = stampTime(cut.slice(prefix.length));
+        if (await this.flush(owner, generation, run, batch, prefix, cut, cutAt)) return true;
+        batch = newBatch();
+        if (signal.aborted) return false;
+        await this.index.afterCommit?.(signal);
+      }
+      await this.gather(owner, generation, batch, fresh.slice(from), entries.slice(from));
       const last = page.keys.at(-1);
       const next = held === undefined || (last !== undefined && last > held) ? last : held;
       const nextAt = next === undefined ? undefined : stampTime(next.slice(prefix.length));
       held = next;
       const end = !page.truncated || last === undefined;
-      if (end || batch.records >= gather || batch.entries.length >= this.budget) {
+      const full =
+        (gather.records === 0 && gather.bytes === 0) ||
+        (gather.records > 0 && batch.records >= gather.records) ||
+        (gather.bytes > 0 && batch.bytes >= gather.bytes);
+      if (end || full || batch.entries.length >= this.budget) {
         if (await this.flush(owner, generation, run, batch, prefix, next, nextAt)) return true;
         batch = newBatch();
         const spent = !end && run.entries >= this.budget;
@@ -665,9 +723,13 @@ export class Indexer {
     archives.forEach((a, i) => {
       const plan = plans[i] as Plan;
       const earlier = batch.plans.get(a);
-      if (earlier) batch.records -= weight(earlier);
+      if (earlier) {
+        batch.records -= weight(earlier);
+        batch.bytes -= planBytes(earlier);
+      }
       batch.plans.set(a, plan);
       batch.records += weight(plan);
+      batch.bytes += planBytes(plan);
     });
     batch.entries.push(...fresh.map((key, i) => ({ key, entry: entries[i] ?? null })));
   }

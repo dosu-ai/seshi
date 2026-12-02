@@ -488,13 +488,15 @@ later commit; the job reports a failure and the next pass reads the page again.
 1. Check, with no write: each continuation's `base` against what `sessions()` read. Refused
    ones are left out of the page and returned.
 2. `events`: `mergeInsert("id")` of the page's records, `whenMatchedUpdateAll` and
-   `whenNotMatchedInsertAll`, in slices of at most 10,000 rows (`MERGE_ROWS`). It finds
+   `whenNotMatchedInsertAll`, in slices of about 16 MiB (`MERGE_BYTES`: each row's strings and
+   8 bytes for each other value) and at most 50,000 rows (`MERGE_ROWS`). It finds
    matches through the btree index on `id`. A merge's hash join holds its whole input in
    LanceDB's memory pool (150 MB a core unless `LANCE_MEM_POOL_SIZE` says otherwise): in one
    merge, a page of a backfill of 48 long sessions (12,000 records each) asked for 628 MB of a
    4-core host's 600 MB, failed with `Resources exhausted`, and was read and failed again on every
    pass, so those sessions were never indexed. Sliced, the same backfill indexed in under three
-   minutes (`scripts/bench/ingest.ts`). `llm_calls` is written the same way.
+   minutes (`scripts/bench/ingest.ts`). Slices were first 10,000 rows; the memory a merge takes
+   follows its bytes, so they are sized by bytes now. `llm_calls` is written the same way.
 3. `events` again: one `delete()` of the rows of sessions the page replaces or removes that the
    page did not write: `archive_id IN (…) AND content_hash NOT IN (…)`, through the btree on
    `archive_id`. Inserting first means a replaced session never disappears from search; for
@@ -529,6 +531,33 @@ build-time `optimize()` below (phase 2), which grows with the table and runs eve
 rows, so its total grows with the square of the build: 31% of the time at 1M, 53% at 10M. By
 that curve a year of a 50-person team (32M records) takes about ten hours to build, eight of
 them in `optimize()`.
+**Commits by bytes.** Outside a build too, `IndexWriter.batchBytes` (`search.lance.batch_bytes`,
+32 MiB) bounds what one commit holds, so a worker's memory follows the setting rather than the
+shape of its backlog. The indexer gathers an owner's pages until their rows come to about that
+many bytes (`planBytes`: each event's text and 256 bytes a row for the rest), and reads a page
+into the batch a few entries at a time: one at first, then as many as come to about a quarter
+of the bytes (at most 32). Once the batch reaches the bytes it is committed with its cursor at
+the last entry in it, as if the page had ended there. So a commit holds about `batch_bytes` and
+a quarter more, or one session more when a single session is larger, which
+`limits.max_upload_bytes` bounds. Before, one page of up to 500 entries was one commit, so a
+backlog of long sessions put all of them in memory at once.
+
+Measured with `scripts/bench/ingest.ts --backlog` (every session uploaded first, then the
+worker started on them, on a 4-core host), the server's peak resident memory:
+
+| Backlog | main (one page a commit) | 32 MiB | 64 MiB |
+|---|---|---|---|
+| 3,000 sessions of 30 events (100 MB uploaded) | 0.94 GB | 1.03 GB | |
+| 300 sessions of 450 events (200 MB) | 1.80 GB | 1.42 GB | |
+| 60 sessions of 4,500 events (420 MB) | 3.35 GB | 1.96 GB | 1.95 GB |
+| 20 sessions of 13,500 events (430 MB) | 3.16 GB | 2.19 GB | 2.40 GB |
+
+What still grows with the backlog is the table itself, which every compaction rewrites the
+full-text index of. Smaller commits cost CPU: each that leaves `optimize_rows` unindexed rows is
+followed by a compaction of `events` (spaced by `MID_PASS_REST`), so the 60-session backlog
+took 96 CPU-seconds in 4 compactions against main's 47 in 1, at the same peak of about two
+cores.
+
 Each session is in a commit once: one named again on a later page is planned again from its
 metadata as read then, and both plans start from what the index held before the batch, which is
 what `commit()` checks them against. The cursor moves to the last page's end, still only after

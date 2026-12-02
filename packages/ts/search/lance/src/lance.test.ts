@@ -874,6 +874,30 @@ describe("LanceIndex", () => {
     events.close();
   });
 
+  it("slices a page's merges by bytes too: long events take more merges than short ones", async () => {
+    const versions = async (texts: string[]) => {
+      const index = await open({ mergeBytes: 2048 });
+      const db = await connect(join(uri, await index.generation()));
+      const events = await db.openTable("events");
+      const before = await events.version();
+      await commit(index, [replace(1, texts)]);
+      await events.checkoutLatest();
+      const merged = (await events.version()) - before;
+      expect(await events.countRows()).toBe(texts.length);
+      events.close();
+      return merged;
+    };
+    const short = await versions(["a", "b", "c", "d"]);
+    // Each about 1,500 bytes: one to a merge of 2,048.
+    const long = await versions(["a", "b", "c", "d"].map((w) => w.repeat(1500)));
+    expect(long - short).toBeGreaterThanOrEqual(3);
+  });
+
+  it("asks the indexer to gather commits by bytes", async () => {
+    expect(await (await open({})).batchBytes?.("g")).toBe(32 * 1024 * 1024);
+    expect(await (await open({ batchBytes: 0 })).batchBytes?.("g")).toBe(0);
+  });
+
   it("indexes a scrub's copy in parts, and leaves no row unindexed", async () => {
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
     const index = await open({
@@ -5097,8 +5121,12 @@ describe("LanceIndex", () => {
       return snapshot(s);
     }
 
-    it("commits a build's pages gathered, and each page on its own once caught up", async () => {
-      const paged = service(join(dir, "paged"), undefined, { pageSize: 2, batch: 0 });
+    it("commits a build's pages gathered, and caught up, gathers them by bytes", async () => {
+      const paged = service(join(dir, "paged"), undefined, {
+        pageSize: 2,
+        batch: 0,
+        lance: { batchBytes: 0 },
+      });
       const clean = await buildScenario(paged, false);
       const pagedCommits = paged.counted.commits;
       for (const s of services.splice(0)) await s.close();
@@ -5108,7 +5136,8 @@ describe("LanceIndex", () => {
       // Alice's ten entries are five pages, and bob's one is one: a commit for each owner.
       expect(pagedCommits).toBe(6);
       expect(gathered.counted.commits).toBe(2);
-      // Caught up, each page is committed on its own, so it is searchable at once.
+      // Caught up, pages are gathered up to batchBytes: four sessions, two to a page, are one
+      // commit; without it, each page is committed on its own.
       for (let i = 0; i < 4; i++) {
         await writer().ingest({
           format: "trajectory",
@@ -5116,10 +5145,27 @@ describe("LanceIndex", () => {
           transcript: log(`theta ${i}`),
         });
       }
-      const before = gathered.counted.commits;
+      const before = gathered.counted.pages.length;
       await gathered.s.catchUp();
-      expect(gathered.counted.commits - before).toBeGreaterThanOrEqual(2);
+      const naming = (pages: string[], from: number) =>
+        pages.slice(from).filter((p) => p.includes("later")).length;
+      expect(naming(gathered.counted.pages, before)).toBe(1);
       expect((await gathered.s.search(LOCAL_VIEWER, { q: "theta" })).total).toBe(4);
+      for (const s of services.splice(0)) await s.close();
+      const each = service(join(dir, "gathered"), undefined, {
+        pageSize: 2,
+        lance: { batchBytes: 0 },
+      });
+      for (let i = 4; i < 8; i++) {
+        await writer().ingest({
+          format: "trajectory",
+          session_id: `later${i}`,
+          transcript: log(`theta ${i}`),
+        });
+      }
+      await each.s.catchUp();
+      expect(naming(each.counted.pages, 0)).toBeGreaterThanOrEqual(2);
+      expect((await each.s.search(LOCAL_VIEWER, { q: "theta" })).total).toBe(8);
     });
 
     it("compacts between the pages of one pass, once optimizeRows rows are unindexed", async () => {
@@ -5131,6 +5177,8 @@ describe("LanceIndex", () => {
       const { s, counted } = service(join(dir, "busy"), undefined, {
         pageSize: 2,
         lance: {
+          // A commit to a page, so the pass has pages to compact between.
+          batchBytes: 0,
           optimizeRows: 4,
           optimizeCommits: 1_000,
           optimizeEvery: 60 * 60_000,
@@ -5170,7 +5218,12 @@ describe("LanceIndex", () => {
     });
 
     it("gives the index its turn after each page that more of the pass follows, not before the pass's own upkeep", async () => {
-      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
+      const quiet = {
+        optimizeRows: 1_000_000,
+        optimizeCommits: 1_000,
+        optimizeEvery: 60 * 60_000,
+        batchBytes: 0,
+      };
       const { s, counted } = service(join(dir, "turns"), undefined, {
         pageSize: 2,
         lance: { ...quiet, now: () => clock },
@@ -5244,7 +5297,12 @@ describe("LanceIndex", () => {
         await pause();
         await writer().ingest({ format: "trajectory", session_id: id, transcript: log(text) });
       };
-      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
+      const quiet = {
+        optimizeRows: 1_000_000,
+        optimizeCommits: 1_000,
+        optimizeEvery: 60 * 60_000,
+        batchBytes: 0,
+      };
       const first = service(location, undefined, { lance: { ...quiet, now: () => clock } });
       await ingest("one", "common one");
       await first.s.catchUp();
@@ -5293,7 +5351,12 @@ describe("LanceIndex", () => {
 
     it("ends a client's paging across API instances that hold different versions or scan_rows, with no loop and no refused cursor", async () => {
       const location = join(dir, "replicas");
-      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
+      const quiet = {
+        optimizeRows: 1_000_000,
+        optimizeCommits: 1_000,
+        optimizeEvery: 60 * 60_000,
+        batchBytes: 0,
+      };
       const worker = await openLanceIndex(
         { uri: location, readConsistency: 0, now: () => clock, ...quiet },
         { deployment: "d", events: EVENTS },
