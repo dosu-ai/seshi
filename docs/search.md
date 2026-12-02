@@ -801,22 +801,24 @@ scrub = "24h"
   `search.lance.scan_rows` of them, searches find them by scanning, and the worker leaves them
   to the hourly compaction. With more, searches read the index alone and miss them: a session
   the second writer replaced is then not found by its old text or its new one. So the worker
-  optimizes `events` alone again a minute later, or three times as long as its last compaction
-  took when that is longer. If that one makes no headway either it waits twice as long, then
+  optimizes `events` alone again a minute later, or three times as long as that optimize of
+  `events` took when that is longer. If that one makes no headway either it waits twice as long, then
   four times, and never longer than `search.lance.optimize`, where the retry and the hourly
   compaction become one. A race is over by the first retry. An index LanceDB keeps skipping
   costs five more compactions in its first hour (after 1, 2, 4, 8 and 16 minutes) and one an
   hour after that. Until `events` changes again, the rows such an optimize left are due only
   by that wait, not by `optimize_rows`: the upkeep at a pass's end does not repeat a
-  compaction that made no headway between its pages. An optimize of `events` alone that
-  throws waits for the same retry, the first one too, whatever is committed meanwhile: a
+  compaction that made no headway between its pages. An optimize of `events` that
+  throws — whether triggered by `optimize_rows`, `optimize_commits`, or the scheduled hourly
+  compaction — waits for the same retry, the first one too, whatever is committed meanwhile: a
   bucket that keeps failing gets a try after 1, 2, 4 minutes and so on, not one on every page
   and pass. The hourly and `optimize_commits` compactions honor that wait too. One that comes
   due meanwhile compacts the other tables without `events`, and its line ends in
   `deferred=events`. `events` keeps its place in the baseline, and its retry runs the
   compaction it was left out of. The hourly removal of its old versions waits for the next
   hourly compaction. A retry that comes due with no compaction owed and no more rows than a
-  search scans ends the wait without an optimize. A restart forgets the retry, and the hourly
+  search scans ends the wait without an optimize, and a due retry runs even if reading
+  `text_idx` stats keeps failing. A restart forgets the retry, and the hourly
   read finds the rows.
   A pass's pages run a retry that is due as well, even with fewer rows than `optimize_rows`.
   If the read after an optimize fails, the worker logs `compact stats_failed` and reads the

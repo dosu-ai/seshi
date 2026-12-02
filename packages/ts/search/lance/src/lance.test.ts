@@ -1551,6 +1551,146 @@ describe("LanceIndex", () => {
     }
   });
 
+  it("runs a due events retry even when text_idx stats reads keep failing", async () => {
+    const signal = new AbortController().signal;
+    const { index, logs, gen } = await caughtUp({ optimizeRows: 2, optimizeEvery: 60 * 60_000 });
+    const fails = await failingEvents(gen);
+    let statsFailing = false;
+    const restoreStats = await statsHook(gen, async (name, read) => {
+      if (statsFailing && name === "text_idx") throw new Error("stats transport failed");
+      return read();
+    });
+    try {
+      await commit(index, [replace(2, ["one", "two"])]);
+      await index.afterCommit?.(signal);
+      expect(fails.tried).toEqual(["events"]);
+
+      // Optimize itself would now succeed, but every text_idx stats read keeps failing.
+      fails.heal();
+      statsFailing = true;
+
+      // Before the retry deadline, nothing runs.
+      clock += 59_999;
+      await index.maintain(signal);
+      expect(fails.tried).toEqual(["events"]);
+
+      // At the 60 s retry deadline, optimize still runs despite the failing stats reads.
+      clock += 1;
+      await index.maintain(signal);
+      expect(fails.tried).toEqual(["events", "events"]);
+      expect(logs.info.at(-1)).toMatch(/trigger=rows scope=events /);
+
+      // Verify the rows were actually indexed.
+      statsFailing = false;
+      expect(await unindexedEvents(gen)).toBe(0);
+      statsFailing = true;
+
+      // Post-optimize verification failed, so it backs off (2 min) rather than looping every 15 s.
+      clock += 15_000;
+      await index.maintain(signal);
+      expect(fails.tried).toEqual(["events", "events"]);
+    } finally {
+      restoreStats();
+      fails.restore();
+    }
+  });
+
+  it("does not extend the events retry wait when a deferred compaction of another table is slow", async () => {
+    const signal = new AbortController().signal;
+    const { index, logs, gen } = await caughtUp({
+      optimizeRows: 2,
+      optimizeCommits: 4,
+      optimizeEvery: 60 * 60_000,
+    });
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    const tried: string[] = [];
+    let eventsFailing = true;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      const name = this.name ?? "";
+      tried.push(name);
+      if (name === "events" && eventsFailing) throw new Error("bucket unreachable");
+      // Deferred sessions compaction takes 40 s (3 * 40 s = 120 s > 60 s STUCK_RETRY).
+      if (name === "sessions") clock += 40_000;
+      return original.call(this, options);
+    });
+    events.close();
+    db.close();
+    try {
+      // events fails fast at t=0 -> first retry due at t=60 s.
+      await commit(index, [replace(2, ["one", "two"])]);
+      await index.afterCommit?.(signal);
+      expect(tried).toEqual(["events"]);
+
+      // Commit triggers a deferred compaction of sessions (40 s), ending at t=41 s.
+      await commit(index, [replace(3, ["three"])]);
+      clock += 1_000;
+      await index.maintain(signal);
+      expect(tried.filter((t) => t === "events")).toHaveLength(1);
+      expect(tried).toContain("sessions");
+      expect(logs.info.at(-1)).toMatch(/trigger=commits scope=changed .* deferred=events$/);
+
+      // Heal events: retry must still fire at t=60 s (19 s later), not moved to t=120 s.
+      eventsFailing = false;
+      clock += 18_999;
+      await index.maintain(signal);
+      expect(tried.filter((t) => t === "events")).toHaveLength(1);
+
+      clock += 1;
+      await index.maintain(signal);
+      expect(tried.filter((t) => t === "events")).toHaveLength(2);
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("starts the events hold on a first failure in a commit-triggered compaction", async () => {
+    const signal = new AbortController().signal;
+    const { index, logs, gen } = await caughtUp({
+      optimizeRows: 100,
+      optimizeCommits: 4,
+      optimizeEvery: 60 * 60_000,
+    });
+    const fails = await failingEvents(gen);
+    try {
+      // Light stream: 2 sessions (2 rows, well below optimizeRows=100) advance events 4 versions.
+      await commit(index, [replace(2, ["one"])]);
+      await commit(index, [replace(3, ["two"])]);
+      await expect(index.maintain(signal)).rejects.toThrow("bucket unreachable");
+      expect(fails.tried).toEqual(["events"]);
+
+      // Next three passes 15 s apart: events is held (not retried every 15 s) and other changed
+      // tables compact cleanly with deferred=events.
+      for (let n = 4; n <= 6; n++) {
+        clock += 15_000;
+        await commit(index, [replace(n, [`light ${n}`])]);
+        await index.maintain(signal);
+      }
+      expect(fails.tried.filter((t) => t === "events")).toHaveLength(1);
+      expect(fails.tried.filter((t) => t !== "events").length).toBeGreaterThan(0);
+      expect(
+        logs.info.some(
+          (l) => l.includes("trigger=commits scope=changed") && l.includes("deferred=events"),
+        ),
+      ).toBe(true);
+
+      // Once healed and 60 s have elapsed since the first failure, events retries and recovers.
+      fails.heal();
+      clock += 15_000;
+      await index.maintain(signal);
+      expect(fails.tried.filter((t) => t === "events")).toHaveLength(2);
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      fails.restore();
+    }
+  });
+
   it("scans a prefix index's tail that no compaction is coming for while text_idx is caught up", async () => {
     const signal = new AbortController().signal;
     // LanceDB skips `text_prefix_idx` on every optimize, and brings `text_idx` up to date.
