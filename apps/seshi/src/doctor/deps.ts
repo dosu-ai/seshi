@@ -1,8 +1,9 @@
 import type { CaptureState, Decision, SessionState, SpoolItem } from "@seshi/capture";
 import type { ReviewDecision } from "@seshi/client";
 import type {
-  ChangeEntry,
+  ChangesPage,
   NormalizedRecord,
+  ReadChangesOptions,
   SearchResults,
   SessionMetadata,
   StoredTrace,
@@ -17,7 +18,7 @@ export interface ServerView {
   pointer?(format: string, sessionId: string): Promise<SessionMetadata | null>;
   getTrace(format: string, sessionId: string, hash: string): Promise<StoredTrace | null>;
   reviews(format: string, sessionId: string): Promise<ReviewDecision[] | null>;
-  changes?(since: string, limit: number): Promise<{ key: string; entry: ChangeEntry }[]>;
+  changes?(options: ReadChangesOptions): Promise<ChangesPage>;
   search(q: string, format: string): Promise<SearchResults>;
 }
 

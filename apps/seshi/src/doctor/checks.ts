@@ -1,4 +1,10 @@
-import { isStub, type NormalizedRecord, prefixSha256, type SessionMetadata } from "@seshi/model";
+import {
+  type ChangeEntry,
+  isStub,
+  type NormalizedRecord,
+  prefixSha256,
+  type SessionMetadata,
+} from "@seshi/model";
 import type { DoctorDeps } from "./deps";
 import {
   type CheckResult,
@@ -1005,6 +1011,15 @@ export function changesCheck(ev: SessionEvidence): CheckResult {
   const summary = `${plural(changes.length, "entry", "entries")}: ${kinds.join(", ") || "none"}`;
   if (m.status === "redacted") {
     if (!changes.some((c) => c.entry.kind === "tombstone")) {
+      if (ev.server.changes_truncated) {
+        return result(
+          id,
+          title,
+          "skip",
+          "the change feed was cut off before its end; no tombstone was in what was read",
+          { detail: [summary] },
+        );
+      }
       return result(id, title, "fail", "deleted, but no tombstone entry is in the feed", {
         detail: [summary],
         hint: "search and feed readers keep showing the session",
@@ -1016,6 +1031,15 @@ export function changesCheck(ev: SessionEvidence): CheckResult {
     m.head &&
     !changes.some((c) => c.entry.kind === "published" && c.entry.content_hash === m.head)
   ) {
+    if (ev.server.changes_truncated) {
+      return result(
+        id,
+        title,
+        "skip",
+        `the change feed was cut off before its end; head ${short(m.head)} was not in what was read`,
+        { detail: [summary] },
+      );
+    }
     return result(id, title, "fail", `no published entry for its head ${short(m.head)}`, {
       detail: [summary],
       hint: "search and feed readers never see the latest trace",
@@ -1024,19 +1048,41 @@ export function changesCheck(ev: SessionEvidence): CheckResult {
   return result(id, title, "ok", summary);
 }
 
-/** When the session last changed in a way the search index reads, in epoch ms: its newest
- * change entry, else its metadata's `updated_at`. That also moves when the uploader records
- * how far it has read a log without storing a trace, which gives the index nothing to read; a
- * LanceDB index then need not write `caught_up_at` again for 5 minutes. When the doctor read
- * only the start of the owner's feed, the newest entry may be past what it read, so it uses
- * `updated_at`, which is never before it. */
-function lastIndexedChange(ev: SessionEvidence): number | undefined {
-  const entries = ev.server.changes ?? [];
-  const m = ev.server.metadata;
-  if (entries.length > 0 && !(ev.server.changes_truncated && m)) {
-    return Math.max(...entries.map((c) => Date.parse(c.entry.at)));
+/** Whether `entry` matches a change that actually landed on `m`, rather than an orphan entry left
+ * behind by a writer that stopped before moving the session's pointer. */
+function landedOn(entry: ChangeEntry, m: SessionMetadata): boolean {
+  if (entry.kind === "published") {
+    return (
+      entry.content_hash === m.head || m.traces.some((t) => t.content_hash === entry.content_hash)
+    );
   }
-  return m ? Date.parse(m.updated_at) : undefined;
+  if (entry.kind === "visibility_changed") {
+    return entry.visibility === m.visibility;
+  }
+  if (entry.kind === "tombstone") {
+    return m.status === "redacted";
+  }
+  return false;
+}
+
+/** When the session last changed in a way the search index reads, in epoch ms: its newest
+ * landed change entry, else (when the feed was not read) its metadata's `updated_at`.
+ * `updated_at` also moves when the uploader records how far it has read a log without storing a
+ * trace, which gives the index nothing to read; a LanceDB index then need not write
+ * `caught_up_at` again for 5 minutes. When the feed was cut off before its end, the newest entry
+ * may be past what was read, so the fallback takes the later of any landed entry read and
+ * `updated_at` (never discarding a newer entry because of a slower writer's clock). */
+function lastIndexedChange(ev: SessionEvidence): number | undefined {
+  const m = ev.server.metadata;
+  const updatedAt = m ? Date.parse(m.updated_at) : undefined;
+  if (ev.server.changes === undefined) return updatedAt;
+  const landed = m ? ev.server.changes.filter((c) => landedOn(c.entry, m)) : ev.server.changes;
+  const latestEntry =
+    landed.length > 0 ? Math.max(...landed.map((c) => Date.parse(c.entry.at))) : undefined;
+  if (ev.server.changes_truncated && updatedAt !== undefined) {
+    return latestEntry !== undefined ? Math.max(latestEntry, updatedAt) : updatedAt;
+  }
+  return latestEntry;
 }
 
 export function searchCheck(ev: SessionEvidence): CheckResult | undefined {

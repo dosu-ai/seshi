@@ -204,7 +204,11 @@ function fakeServer(over: Partial<ServerView> = {}): ServerView {
         ? ({ content_hash: hash, records: traces[hash] } as unknown as StoredTrace)
         : null,
     reviews: async () => [],
-    changes: async () => [change("published", T1), change("published", T2)],
+    changes: async () => ({
+      entries: [change("published", T1), change("published", T2)],
+      cursor: undefined,
+      truncated: false,
+    }),
     search: async (q) => ({
       query: q,
       total: 1,
@@ -1172,22 +1176,160 @@ describe("search", () => {
     expect(before?.hint).toContain("has not caught up");
   });
 
-  it("calls a miss a backlog when the session's newest change entry is past what the doctor read", async () => {
-    // The owner's feed holds more than the doctor reads: the session's first publish is among
-    // the entries read, its latest is not.
+  it("pages past 5,000 owner change entries to find the session's head and newest entry", async () => {
+    // Head published at entry 5,001 after 5,000 entries of other sessions.
     const caughtUp = "2026-11-15T13:00:00.000Z";
     const first = change("published", T1);
     const others = Array.from({ length: 4999 }, (_, n) => {
       const c = change("published", `other-${n}`);
-      return { ...c, entry: { ...c.entry, archive_id: "d".repeat(64) } };
+      return {
+        ...c,
+        key: `k-other-${String(n).padStart(5, "0")}`,
+        entry: { ...c.entry, archive_id: "d".repeat(64) },
+      };
     });
+    const head = change("published", T2);
+    head.key = "k-head-05001";
+    head.entry.at = "2026-11-15T13:30:00.000Z";
+    const feed = [first, ...others, head];
+    const paged: ServerView["changes"] = async ({ after, limit = 1000 }) => {
+      const start = after ? feed.findIndex((c) => c.key === after) + 1 : 0;
+      const slice = feed.slice(start, start + limit);
+      const truncated = start + slice.length < feed.length;
+      return { entries: slice, cursor: slice.at(-1)?.key, truncated };
+    };
     const ev = await gatherEvidence(
       { agent: "claude-code", session_id: SID },
       deps({
         server: fakeServer({
           getSession: async (_format, id) =>
             id === SID ? metadata({ updated_at: "2026-11-15T13:30:00.000Z" }) : null,
-          changes: async (_since, limit) => [first, ...others].slice(0, limit),
+          changes: paged,
+          search: async (q) => ({
+            query: q,
+            total: 0,
+            results: [],
+            index: { ready_at: NOW.toISOString(), caught_up_at: caughtUp, sessions: 1 },
+          }),
+        }),
+      }),
+      { deep: true },
+    );
+    expect(ev.server.changes).toEqual([first, head]);
+    expect(ev.server.changes_truncated).toBeUndefined();
+    expectStatus(changesCheck(ev), "ok");
+    const check = searchCheck(ev);
+    expectStatus(check, "warn");
+    expect(check?.hint).toContain("has not caught up");
+  });
+
+  it("does not flag a complete feed of exactly 5,000 entries as truncated", async () => {
+    // Exactly 5,000 entries total (complete), followed by a progress-only updated_at.
+    const caughtUp = "2026-11-15T13:00:00.000Z";
+    const first = change("published", T1);
+    const head = change("published", T2);
+    head.entry.at = "2026-11-15T12:05:00.000Z";
+    const others = Array.from({ length: 4998 }, (_, n) => {
+      const c = change("published", `other-${n}`);
+      return {
+        ...c,
+        key: `k-other-${String(n).padStart(5, "0")}`,
+        entry: { ...c.entry, archive_id: "d".repeat(64) },
+      };
+    });
+    const feed = [first, ...others, head];
+    expect(feed).toHaveLength(5000);
+    const paged: ServerView["changes"] = async ({ after, limit = 1000 }) => {
+      const start = after ? feed.findIndex((c) => c.key === after) + 1 : 0;
+      const slice = feed.slice(start, start + limit);
+      const truncated = start + slice.length < feed.length;
+      return { entries: slice, cursor: slice.at(-1)?.key, truncated };
+    };
+    const ev = await gatherEvidence(
+      { agent: "claude-code", session_id: SID },
+      deps({
+        server: fakeServer({
+          getSession: async (_format, id) =>
+            id === SID ? metadata({ updated_at: "2026-11-15T14:00:00.000Z" }) : null,
+          changes: paged,
+          search: async (q) => ({
+            query: q,
+            total: 0,
+            results: [],
+            index: { ready_at: NOW.toISOString(), caught_up_at: caughtUp, sessions: 1 },
+          }),
+        }),
+      }),
+      { deep: true },
+    );
+    expect(ev.server.changes).toEqual([first, head]);
+    expect(ev.server.changes_truncated).toBeUndefined();
+    const check = searchCheck(ev);
+    expectStatus(check, "fail");
+    expect(check?.hint).toContain("check the change feed");
+  });
+
+  it("keeps a newer landed change entry when a truncated feed falls back to an earlier updated_at", () => {
+    // A slower writer's clock recorded progress with an earlier updated_at than a newer published
+    // entry; the truncated fallback must not discard the newer entry.
+    const check = searchCheck(
+      evidence((ev) => {
+        ev.server.metadata = metadata({ updated_at: "2026-11-15T12:30:00.000Z" });
+        ev.server.changes = [
+          change("published", T1),
+          {
+            ...change("published", T2),
+            entry: { ...change("published", T2).entry, at: "2026-11-15T13:30:00.000Z" },
+          },
+        ];
+        ev.server.changes_truncated = true;
+        ev.server.search = {
+          upload_id: SID,
+          expect: "found",
+          term: "second",
+          term_from: "stored trace",
+          found: false,
+          index_caught_up_at: "2026-11-15T13:00:00.000Z",
+        };
+      }),
+    );
+    expectStatus(check, "warn");
+    expect(check?.hint).toContain("has not caught up");
+  });
+
+  it("ignores an orphan publish entry whose trace never became part of the session", () => {
+    // A writer appended a change entry and stopped before moving the session's head.
+    const orphan = change("published", "e".repeat(64));
+    orphan.entry.at = "2026-11-15T13:30:00.000Z";
+    const check = searchCheck(
+      evidence((ev) => {
+        ev.server.metadata = metadata({ updated_at: "2026-11-15T12:00:00.000Z" });
+        ev.server.changes = [change("published", T1), change("published", T2), orphan];
+        ev.server.search = {
+          upload_id: SID,
+          expect: "found",
+          term: "second",
+          term_from: "stored trace",
+          found: false,
+          index_caught_up_at: "2026-11-15T13:00:00.000Z",
+        };
+      }),
+    );
+    expectStatus(check, "fail");
+    expect(check?.hint).toContain("check the change feed");
+  });
+
+  it("skips a missing head in changesCheck and falls back to updated_at when the feed was cut off", async () => {
+    // A truncated feed whose cursor does not advance sets changes_truncated: true.
+    const caughtUp = "2026-11-15T13:00:00.000Z";
+    const first = change("published", T1);
+    const ev = await gatherEvidence(
+      { agent: "claude-code", session_id: SID },
+      deps({
+        server: fakeServer({
+          getSession: async (_format, id) =>
+            id === SID ? metadata({ updated_at: "2026-11-15T13:30:00.000Z" }) : null,
+          changes: async () => ({ entries: [first], cursor: undefined, truncated: true }),
           search: async (q) => ({
             query: q,
             total: 0,
@@ -1200,6 +1342,7 @@ describe("search", () => {
     );
     expect(ev.server.changes).toEqual([first]);
     expect(ev.server.changes_truncated).toBe(true);
+    expectStatus(changesCheck(ev), "skip");
     const check = searchCheck(ev);
     expectStatus(check, "warn");
     expect(check?.hint).toContain("has not caught up");

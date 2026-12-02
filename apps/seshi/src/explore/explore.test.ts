@@ -139,7 +139,7 @@ function deps(f: Fake, over: Partial<DoctorDeps> = {}): DoctorDeps {
       return records ? ({ content_hash: hash, records } as unknown as StoredTrace) : null;
     },
     reviews: async () => [],
-    changes: async () => [],
+    changes: async () => ({ entries: [], cursor: undefined, truncated: false }),
     search: async () => ({ results: [], index: {} }) as never,
   };
   const state = (): CaptureState =>

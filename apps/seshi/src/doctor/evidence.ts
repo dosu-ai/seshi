@@ -6,7 +6,13 @@ import {
   sessionKey,
   uploadId,
 } from "@seshi/capture";
-import { isStub, type NormalizedRecord, type SessionMetadata, type Trace } from "@seshi/model";
+import {
+  type ChangeEntry,
+  isStub,
+  type NormalizedRecord,
+  type SessionMetadata,
+  type Trace,
+} from "@seshi/model";
 import { attempt, type DoctorDeps, failureOf } from "./deps";
 import {
   EVIDENCE_SCHEMA,
@@ -27,7 +33,7 @@ export interface GatherOptions {
   deep?: boolean;
 }
 
-const MAX_CHANGES = 5000;
+const CHANGE_PAGE = 1000;
 
 /** The session's state entry as evidence: its retraction secret as a hash, and its labels as the
  * server stores them (`redact`): the state keeps what the hook resolved, which may hold a secret
@@ -275,14 +281,29 @@ export async function gatherEvidence(
   }
   const archive = stored ?? evidence.server.retracted?.metadata ?? undefined;
   if (server.changes && archive) {
+    const readChanges = server.changes;
     const since = new Date(Date.parse(archive.created_at) - 1000).toISOString();
-    const changes = await attempt(() => server.changes?.(since, MAX_CHANGES) ?? []);
+    const changes = await attempt(async () => {
+      const matched: { key: string; entry: ChangeEntry }[] = [];
+      let after: string | undefined;
+      for (;;) {
+        const page = await readChanges(
+          after ? { after, limit: CHANGE_PAGE } : { since, limit: CHANGE_PAGE },
+        );
+        for (const item of page.entries) {
+          if (item.entry.archive_id === archive.archive_id) matched.push(item);
+        }
+        if (!page.truncated) return { entries: matched, truncated: false };
+        if (page.cursor === undefined || page.cursor === after) {
+          return { entries: matched, truncated: true };
+        }
+        after = page.cursor;
+      }
+    });
     if (changes.error) evidence.server.changes_error = changes.error;
     else {
-      const read = changes.value ?? [];
-      evidence.server.changes = read.filter((c) => c.entry.archive_id === archive.archive_id);
-      // The owner's feed went on past what was read: the session may have newer entries.
-      if (read.length >= MAX_CHANGES) evidence.server.changes_truncated = true;
+      evidence.server.changes = changes.value.entries;
+      if (changes.value.truncated) evidence.server.changes_truncated = true;
     }
   }
   if (options.deep) {
