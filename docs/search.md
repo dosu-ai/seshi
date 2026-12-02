@@ -693,11 +693,12 @@ scrub = "24h"
   the 5 minutes. A worker that finds `meta` due for compaction checks first that another worker
   has not just compacted it. So on an
   idle index whose worker runs continuously, `caught_up_at` (in `seshi search --status` and in
-  search answers) and the search-index job's `caught_up_age_ms` can be up to 5 minutes old, and
+  search answers) and the search-index job's `caught_up_age_ms` can be about 5 minutes old, plus
+  up to one `search.interval` until the next pass writes it, and
   `seshi doctor` warns only past 15. A worker runs this check only during a pass, so under
   `seshi sync search` from cron they can be as old as the time between runs, and `seshi doctor`
-  warns when that is longer than 15 minutes (or 20 × `search.interval`, if that is longer). Two triggers act sooner, and neither moves that hourly
-  compaction. Once a table's version has advanced `search.lance.optimize_commits` (64) times
+  warns when that is longer than 15 minutes (or 20 × `search.interval`, if that is longer).
+  Two triggers act sooner, and neither moves that hourly compaction. Once a table's version has advanced `search.lance.optimize_commits` (64) times
   since its last compaction, the worker compacts the tables that changed. Committing a page of
   new or replaced sessions adds 2 versions to `events` (1 for continuations), so one busy pass
   of 10 pages does not reach it. Once the full-text index on `events` has
