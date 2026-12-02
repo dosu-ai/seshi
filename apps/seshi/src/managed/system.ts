@@ -351,8 +351,9 @@ export function unsafeFolder(
   const top = lstat("/");
   const problem = top === undefined ? undefined : rule("/", top);
   if (problem !== undefined) return problem;
+  if (!dir.startsWith("/")) return `${dir} is not an absolute path`;
   // The path as given, not normalized: `/opt/private/../x` enters /opt/private too.
-  return walk("/", (dir.startsWith("/") ? dir : posix.join(process.cwd(), dir)).split("/"), 0);
+  return walk("/", dir.split("/"), 0);
 }
 
 /** A folder's mode and owner, and where it points when it is a link. */

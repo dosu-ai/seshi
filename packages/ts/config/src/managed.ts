@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
+import { isAbsolute, win32 } from "node:path";
 import * as z from "zod";
 import { ConfigError, type ListAddition, type OverrideLayer, parseConfigToml } from "./load";
 import { isPlainObject, type PlainObject } from "./shape";
@@ -23,9 +24,12 @@ export const managedSettingsSchema = z
     org_key_file: z
       .string()
       .min(1)
+      .refine((p) => isAbsolute(p) || win32.isAbsolute(p), {
+        message: "must be an absolute path: every user's seshi reads it, from wherever it runs",
+      })
       .optional()
       .describe(
-        "A file holding the org key, for a server without an IdP: used to upload when the user has not signed in. It must not be writable by anyone but its owner, an administrator.",
+        "A file holding the org key, for a server without an IdP: used to upload when the user has not signed in. An absolute path; it must not be writable by anyone but its owner, an administrator.",
       ),
   })
   .prefault({})

@@ -197,6 +197,7 @@ describe("what only administrators may change", () => {
     // So is `..` in the folder named itself.
     expect(unsafeFolder("/opt/private/../seshi", { lstat })).toMatch(/\/opt\/private cannot/);
     expect(unsafeFolder("/etc/./seshi/../seshi", { lstat })).toBeUndefined();
+    expect(unsafeFolder("private/../seshi", { lstat })).toMatch(/not an absolute path/);
   });
 
   it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {

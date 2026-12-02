@@ -164,6 +164,12 @@ describe("the managed CLI config", () => {
     expect(() => load({ [USER]: "[managed]\nservice = true" })).toThrow(/managed: unknown key/);
   });
 
+  it("needs the org key file by an absolute path", () => {
+    expect(() =>
+      managedLayer("/etc/seshi/managed.toml", '[managed]\norg_key_file = "private/../org-key"'),
+    ).toThrow(/absolute path/);
+  });
+
   it("refuses a bad [managed] or a bad setting, naming the file", () => {
     expect(() => load({ [MANAGED]: "[managed]\nservice = 1" })).toThrow(
       /managed.service.*managed\.toml/,
