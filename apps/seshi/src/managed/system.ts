@@ -324,19 +324,23 @@ export function unsafeFolder(
     }
     return undefined;
   };
-  const walk = (path: string, links: number): string | undefined => {
+  // Walked a name at a time as the kernel does, `.` and `..` included: `private/..` still needs
+  // `private` searchable, so nothing is normalized away before it is checked.
+  const walk = (from: string, names: string[], links: number): string | undefined => {
     if (links > 40) return `${dir} goes through too many links`;
-    const parts = posix.resolve(path).split("/").filter(Boolean);
-    let at = "/";
-    const top = lstat(at);
-    const problem = top === undefined ? undefined : rule(at, top);
-    if (problem !== undefined) return problem;
-    for (const [i, part] of parts.entries()) {
-      const next = posix.join(at, part);
+    let at = from;
+    for (const [i, name] of names.entries()) {
+      if (name === "" || name === ".") continue;
+      if (name === "..") {
+        at = dirname(at);
+        continue;
+      }
+      const next = posix.join(at, name);
       const s = lstat(next);
       if (s === undefined) return undefined;
       if (s.link !== undefined) {
-        return walk(posix.join(posix.resolve(at, s.link), ...parts.slice(i + 1)), links + 1);
+        const target = s.link.startsWith("/") ? "/" : at;
+        return walk(target, [...s.link.split("/"), ...names.slice(i + 1)], links + 1);
       }
       const bad = rule(next, s);
       if (bad !== undefined) return bad;
@@ -344,7 +348,10 @@ export function unsafeFolder(
     }
     return undefined;
   };
-  return walk(dir, 0);
+  const top = lstat("/");
+  const problem = top === undefined ? undefined : rule("/", top);
+  if (problem !== undefined) return problem;
+  return walk("/", posix.resolve(dir).split("/"), 0);
 }
 
 /** A folder's mode and owner, and where it points when it is a link. */

@@ -171,6 +171,10 @@ describe("what only administrators may change", () => {
       "/etc/twice": { mode: 0o120777, uid: 0, link: "/root/seshi/link" },
       "/etc/near": { mode: 0o120777, uid: 0, link: "seshi" },
       "/etc/loop": { mode: 0o120777, uid: 0, link: "/etc/loop" },
+      "/opt": { mode: 0o40755, uid: 0 },
+      "/opt/private": { mode: 0o40700, uid: 0 },
+      "/etc/dotdot": { mode: 0o120777, uid: 0, link: "/opt/private/../../etc/seshi" },
+      "/etc/up": { mode: 0o120777, uid: 0, link: "../etc/./seshi" },
     };
     const lstat = (path: string) => tree[path];
     expect(unsafeFolder("/etc/seshi", { lstat })).toBeUndefined();
@@ -187,6 +191,9 @@ describe("what only administrators may change", () => {
     expect(unsafeFolder("/etc/twice", { lstat })).toMatch(/\/root cannot be searched/);
     expect(unsafeFolder("/etc/near/keys", { lstat })).toBeUndefined();
     expect(unsafeFolder("/etc/loop", { lstat })).toMatch(/too many links/);
+    // `..` in a link is walked, not normalized away: the kernel still enters /opt/private.
+    expect(unsafeFolder("/etc/dotdot", { lstat })).toMatch(/\/opt\/private cannot be searched/);
+    expect(unsafeFolder("/etc/up", { lstat })).toBeUndefined();
   });
 
   it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {
