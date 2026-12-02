@@ -676,11 +676,17 @@ scrub = "24h"
   hour), the worker compacts every table and `meta`, adds new rows to their indexes and removes
   old versions. It keeps each version that was current in the last 15 minutes, so an API
   instance still reading one can finish. Every write to `meta` is a version of it too, so the
-  worker also compacts `meta` on its own once it has written it 100 times since the last
-  compaction of `meta`, under the same 15-minute rule. A pass that commits something records
-  that the index caught up at once. A pass that commits nothing records it only when 5 minutes
-  have passed since the last time. The `through` of `GET /v1/changes/all` moves at once after a
-  pass that commits a change entry stamped past it, and otherwise once every 5 minutes. So on an
+  worker also compacts `meta` on its own once it has been written 100 times since its last
+  compaction, under the same 15-minute rule. `meta` records its version after each compaction,
+  so the count goes on across restarts: a worker that runs one pass and exits (`seshi sync
+  search` under cron) adds its writes to those of the workers before it. A pass that commits
+  something records that the index caught up at once. A pass that commits nothing records it
+  only when 5 minutes have passed since the last time, or when the session or event tables have
+  changed since it last counted them (another worker committed to them in a rolling restart).
+  The `through` of `GET /v1/changes/all` moves at once after a pass that commits a change entry
+  stamped past it, and otherwise once every 5 minutes. A restarted worker first looks for an
+  entry stamped past `through` that the worker before it committed, so that entry does not wait
+  the 5 minutes. So on an
   idle index `caught_up_at` (in `seshi search --status` and in search answers) and the
   search-index job's `caught_up_age_ms` can be up to 5 minutes old, and `seshi doctor` warns only
   past 15. Two triggers act sooner, and neither moves that hourly

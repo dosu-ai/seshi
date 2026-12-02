@@ -379,11 +379,13 @@ after `through` and lands ahead of any cursor issued so far, a new owner's first
 included, and an owner that writes faster than a pass reads holds `through` back without
 stopping it. "Normally" because stamps come from writers' clocks: a writer whose clock runs
 behind can stamp an entry before `through`, behind a cursor, which only the lag-window re-read
-below finds; keep that re-read for every owner, new ones included. `through` trails the bucket
-by up to a minute and a half (the owner list is read again every minute, then a pass every
-`search.interval`). On a LanceDB index, `through` moves at once after a pass that commits an
-entry stamped past it, and otherwise once every 5 minutes, since each move is a write to the
-index's `meta` table.
+below finds; keep that re-read for every owner, new ones included. A new entry shows within
+about a minute and a half (the owner list is read again every minute, then a pass every
+`search.interval`). On a SQLite index `through` trails the bucket by that much at most. A
+LanceDB index writes each move of `through` to its `meta` table, so it moves `through` at once
+only while an entry it has committed is stamped past it, and otherwise once every 5 minutes.
+While no new entry comes in, `through` can stay the same for 5 minutes plus that minute and a
+half, and a reader polling the feed sees the same value that long.
 
 The cursor names a place in that order, not a row of the index, so it works after a restart, a
 rebuild, and on another instance. The contract is otherwise the per-owner feed's: stamps come

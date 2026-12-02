@@ -1145,6 +1145,32 @@ describe("search", () => {
       "fail",
     );
   });
+
+  it("calls a miss a backlog only when the index caught up before the session's last change entry", () => {
+    const missed = (caughtUp: string, entryAt: string) =>
+      searchCheck(
+        evidence((ev) => {
+          // The uploader recorded progress later without storing a trace: no change entry.
+          ev.server.metadata = metadata({ updated_at: "2026-11-15T14:00:00.000Z" });
+          for (const c of ev.server.changes ?? []) c.entry.at = entryAt;
+          ev.server.search = {
+            upload_id: SID,
+            expect: "found",
+            term: "second",
+            term_from: "stored trace",
+            found: false,
+            index_caught_up_at: caughtUp,
+          };
+        }),
+      );
+    const caughtUp = "2026-11-15T13:00:00.000Z";
+    const after = missed(caughtUp, "2026-11-15T12:00:00.000Z");
+    expectStatus(after, "fail");
+    expect(after?.hint).toContain("check the change feed");
+    const before = missed(caughtUp, "2026-11-15T13:30:00.000Z");
+    expectStatus(before, "warn");
+    expect(before?.hint).toContain("has not caught up");
+  });
 });
 
 describe("gatherEvidence", () => {
