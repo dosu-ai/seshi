@@ -1,3 +1,10 @@
+# [0.43.0](https://github.com/dosu-ai/seshi/compare/v0.42.0...v0.43.0) (2026-12-02)
+
+
+### Features
+
+* **search:** bound LanceDB index commits by bytes (search.lance.batch_bytes) ([#131](https://github.com/dosu-ai/seshi/issues/131)) ([51d22d6](https://github.com/dosu-ai/seshi/commit/51d22d68a1cd0bb1ee4d423e64e260e685ae1215))
+
 # [0.42.0](https://github.com/dosu-ai/seshi/compare/v0.41.1...v0.42.0) (2026-12-02)
 
 
