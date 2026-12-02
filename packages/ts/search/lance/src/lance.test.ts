@@ -32,6 +32,7 @@ import {
 import {
   appendChange,
   archiveId,
+  changeStamp,
   FsStore,
   getBytes,
   gunzipJson,
@@ -3894,6 +3895,186 @@ describe("LanceIndex", () => {
     expect((await reader.state()).ready_at).toBeUndefined();
   });
 
+  describe("meta's versions", () => {
+    const signal = new AbortController().signal;
+    const IDLE = 15_000;
+
+    /** `meta` as another process sees it: its current version, and how many it keeps. */
+    async function metaTable() {
+      const root = await connect(uri);
+      const table = await root.openTable("meta");
+      return {
+        table,
+        version: async () => {
+          await table.checkoutLatest();
+          return table.version();
+        },
+        kept: async () => (await table.listVersions()).length,
+        close: () => {
+          table.close();
+          root.close();
+        },
+      };
+    }
+
+    it("writes nothing to meta on a pass that committed nothing, until five minutes have passed", async () => {
+      const index = await open({ optimizeEvery: 24 * 60 * 60_000 });
+      await commit(index, [replace(1, ["seed"])]);
+      expect(await pass(index)).toBe(true);
+      await index.maintain(signal);
+      const meta = await metaTable();
+      const counts = vi.spyOn(Object.getPrototypeOf(meta.table), "countRows");
+      try {
+        const version = await meta.version();
+        const first = await index.state();
+        expect(first.sessions).toBe(1);
+
+        // An idle pass: still caught up, and neither `meta` nor the tables' counts are touched.
+        clock += IDLE;
+        counts.mockClear();
+        expect(await pass(index)).toBe(true);
+        expect(counts).not.toHaveBeenCalled();
+        expect(await meta.version()).toBe(version);
+        expect((await index.state()).caught_up_at).toBe(first.caught_up_at);
+
+        // A pass after a commit writes the new counts and its end at once.
+        await commit(index, [replace(2, ["more"])]);
+        clock += IDLE;
+        expect(await pass(index)).toBe(true);
+        const second = await index.state();
+        expect(second.sessions).toBe(2);
+        expect(second.caught_up_at).toBe(new Date(clock).toISOString());
+        const committed = await meta.version();
+        expect(committed).toBe(version + 1);
+
+        // Idle again: `caught_up_at` moves once five minutes have passed since the last write.
+        clock += 4 * 60_000;
+        await pass(index);
+        expect(await meta.version()).toBe(committed);
+        clock += 60_000;
+        await pass(index);
+        expect(await meta.version()).toBe(committed + 1);
+        expect((await index.state()).caught_up_at).toBe(new Date(clock).toISOString());
+      } finally {
+        counts.mockRestore();
+        meta.close();
+      }
+    });
+
+    it("moves feed_through at once only while a committed entry is past it", async () => {
+      const index = await open({}, { feed: true });
+      const gen = await index.generation();
+      const entry = (at: string) => ({
+        name: `${changeStamp(at)}-x.json`,
+        entry: { kind: "tombstone", at } as never,
+      });
+      const at = (ms: number) => new Date(ms).toISOString();
+      await index.commit({
+        generation: gen,
+        owner: "alice",
+        updates: [],
+        removals: [],
+        feed: [entry(at(clock - 1_000))],
+        seen: [],
+        cursor: undefined,
+        forgetBefore: 0,
+      });
+      await index.readThrough(gen, at(clock));
+      const meta = await metaTable();
+      try {
+        const version = await meta.version();
+        // Nothing committed past `feed_through`: an idle pass leaves it.
+        clock += IDLE;
+        await index.readThrough(gen, at(clock));
+        expect(await meta.version()).toBe(version);
+        // An entry past it: the next pass moves it, so the feed shows the entry.
+        await index.commit({
+          generation: gen,
+          owner: "alice",
+          updates: [],
+          removals: [],
+          feed: [entry(at(clock + 1_000))],
+          seen: [],
+          cursor: undefined,
+          forgetBefore: 0,
+        });
+        clock += IDLE;
+        await index.readThrough(gen, at(clock));
+        expect(await meta.version()).toBe(version + 1);
+        // Idle for five minutes: it moves once.
+        clock += 5 * 60_000;
+        await index.readThrough(gen, at(clock));
+        expect(await meta.version()).toBe(version + 2);
+      } finally {
+        meta.close();
+      }
+    });
+
+    it("keeps meta to a few versions over hours of idle passes", async () => {
+      // Two hours of passes 15 s apart wrote 480 versions of `meta` before.
+      const index = await open({ optimizeEvery: 24 * 60 * 60_000 });
+      await commit(index, [replace(1, ["seed"])]);
+      await pass(index);
+      await index.maintain(signal);
+      const meta = await metaTable();
+      try {
+        const version = await meta.version();
+        for (let n = 0; n < 480; n++) {
+          clock += IDLE;
+          await pass(index);
+          await index.maintain(signal);
+        }
+        expect((await meta.version()) - version).toBeLessThanOrEqual(24);
+      } finally {
+        meta.close();
+      }
+    });
+
+    it("compacts meta on its own after 100 writes, keeping the versions a reader may hold", async () => {
+      // Lance prunes by when a version was committed: keep the clock at or past the real one.
+      clock = Date.now();
+      const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
+      const index = await open({
+        optimizeEvery: 24 * 60 * 60_000,
+        log: {
+          info: (l) => logs.info.push(l),
+          warn: (l) => logs.warn.push(l),
+          error: (l) => logs.error.push(l),
+        },
+      });
+      await commit(index, [replace(1, ["seed"])]);
+      await pass(index);
+      await index.maintain(signal);
+      const internal = index as unknown as { setMeta(v: Record<string, string>): Promise<void> };
+      const write = async (count: number) => {
+        for (let n = 0; n < count; n++) await internal.setMeta({ probe: String(n) });
+      };
+      const compactions = () => logs.info.filter((l) => l.includes("table=meta")).length;
+      const meta = await metaTable();
+      try {
+        logs.info.length = 0;
+        await write(99);
+        await index.maintain(signal);
+        expect(compactions()).toBe(0);
+        await write(1);
+        await index.maintain(signal);
+        expect(compactions()).toBe(1);
+        // Each was committed within the grace (15 minutes): a reader may still hold it.
+        expect(await meta.kept()).toBeGreaterThan(100);
+
+        await write(100);
+        clock += 30 * 60_000;
+        await index.maintain(signal);
+        expect(compactions()).toBe(2);
+        expect(await meta.kept()).toBeLessThanOrEqual(3);
+        await index.maintain(signal);
+        expect(compactions()).toBe(2);
+      } finally {
+        meta.close();
+      }
+    });
+  });
+
   describe("behind the indexer", () => {
     const formats = new FormatRegistry(BUILTIN_FORMATS);
     const line = (r: Record<string, unknown>) => `${JSON.stringify(r)}\n`;
@@ -3912,6 +4093,45 @@ describe("LanceIndex", () => {
       line({ role: "meta", source: "trajectory" }) +
       line({ role: "user", content: `${text}${PAD}`, timestamp: "2026-11-01T10:00:00Z" }) +
       line({ role: "assistant", content: "done", timestamp: "2026-11-01T10:00:00Z" });
+
+    it("writes nothing to meta on an idle pass, and at once on one that indexes an upload", async () => {
+      await writer().ingest({ format: "trajectory", session_id: "s1", transcript: log("first") });
+      const location = join(dir, "idle");
+      const s = new SearchService({
+        store,
+        deployment: "d",
+        settings: { events: EVENTS },
+        open: lanceIndex({ uri: location, readConsistency: 0 }),
+        feed: true,
+      });
+      services.push(s);
+      await s.catchUp();
+      const root = await connect(location);
+      const meta = await root.openTable("meta");
+      const version = async () => {
+        await meta.checkoutLatest();
+        return meta.version();
+      };
+      try {
+        const idle = await version();
+        for (let n = 0; n < 5; n++) {
+          expect(await s.run()).toMatchObject({ caught_up: true, indexed: 0 });
+        }
+        expect(await version()).toBe(idle);
+        await writer().ingest({
+          format: "trajectory",
+          session_id: "s2",
+          transcript: log("second"),
+        });
+        expect(await s.run()).toMatchObject({ caught_up: true, indexed: 1 });
+        expect(await version()).toBeGreaterThan(idle);
+        expect((await s.status()).sessions).toBe(2);
+        expect((await s.search(LOCAL_VIEWER, { q: "second" })).total).toBe(1);
+      } finally {
+        meta.close();
+        root.close();
+      }
+    });
 
     it("scrubs the text a redaction backfill replaced out of its files", async () => {
       await writer().ingest({
