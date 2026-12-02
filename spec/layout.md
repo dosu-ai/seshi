@@ -151,7 +151,7 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
       "llm_call": "call_1",
       "tool_calls": [{ "id": "toolu_…", "name": "Read", "args": "{\"file_path\":…}" }] },
     { "role": "tool", "tool_call_id": "toolu_…", "content": "…", "ok": true, "timestamp": "…",
-      "duration_ms": 31, "withheld": "sensitive-file" }
+      "duration_ms": 31, "withheld": "sensitive-file", "size": { "chars": 41250 } }
   ],
   "events": [
     { "index": 0, "role": "user", "text": "…", "timestamp": "…" },
@@ -178,7 +178,10 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
 
 Records may carry `id` (the record's id in its source), `llm_call` (the call in `llm_calls`
 that produced it), and on tool results `withheld` (`sensitive-file` or `secret-output` from the
-rules, `review` when model review withheld it) and `duration_ms`; the meta record may carry
+rules, `review` when model review withheld it), `duration_ms` and `size` (the result's size
+before normalization cut it to 2,500 characters: `chars`, its length in code points, and
+`bytes`, the decoded size of its binary parts when the source says; a tool result event carries
+it too); the meta record may carry
 `agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
 seshi to leave out there; their text is not stored, so the record's content is empty). Every

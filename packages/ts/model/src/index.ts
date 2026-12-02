@@ -140,6 +140,7 @@ export type {
   EventRole,
   LlmCall,
   TokenUsage,
+  ToolResultSize,
   Trace,
   TraceAssistantRecord,
   TraceEvent,

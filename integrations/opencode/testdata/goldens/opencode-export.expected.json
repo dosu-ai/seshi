@@ -36,7 +36,10 @@
       "timestamp": "2026-10-02T17:58:55.100Z",
       "tool_call_id": "toolu_0156L5aHDegRahdNMdG7zTv9",
       "tool_name": "read",
-      "ok": true
+      "ok": true,
+      "size": {
+        "chars": 21
+      }
     },
     {
       "index": 4,

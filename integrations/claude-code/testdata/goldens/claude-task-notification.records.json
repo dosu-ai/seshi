@@ -24,7 +24,10 @@
     "role": "tool",
     "tool_call_id": "toolu_1",
     "content": "launched",
-    "timestamp": "2026-09-01T00:00:03.000Z"
+    "timestamp": "2026-09-01T00:00:03.000Z",
+    "size": {
+      "chars": 8
+    }
   },
   {
     "role": "observation",

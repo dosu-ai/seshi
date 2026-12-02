@@ -3266,6 +3266,13 @@ components:
         tool_name: { type: string }
         tool_call_id: { type: string }
         ok: { type: boolean }
+        size:
+          description: On a tool result, its size before normalization cut it (`trace.schema.json#/$defs/ToolResultSize`).
+          type: object
+          required: [chars]
+          properties:
+            chars: { type: integer, minimum: 0, description: Its length in Unicode code points. }
+            bytes: { type: integer, minimum: 0, description: The decoded bytes of its binary parts, when it had any. }
 
     Trace:
       description: "`trace.<content_hash>.json.gz`, decoded: the stored canonical trace, immutable and content-addressed, as in `layout.md`."

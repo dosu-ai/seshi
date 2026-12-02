@@ -48,7 +48,10 @@
       "timestamp": "2026-10-02T18:00:03.200Z",
       "tool_call_id": "toolu_01InjectedFixture00000001",
       "tool_name": "grep",
-      "ok": true
+      "ok": true,
+      "size": {
+        "chars": 35
+      }
     },
     {
       "index": 6,

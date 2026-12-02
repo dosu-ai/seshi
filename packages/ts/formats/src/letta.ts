@@ -13,6 +13,7 @@ import type {
 } from "@seshi/model";
 import { attachCalls, type SourceCalls } from "./calls";
 import type { Injected, RecordLabels } from "./injected";
+import { type BinarySizes, withToolSizes } from "./sizes";
 
 export { NORMALIZER_VERSION as TRAJECTORY_VERSION } from "@letta-ai/trajectory";
 
@@ -35,6 +36,10 @@ export interface LettaAdapterOptions {
    * meta record), so the first version the log names, which stays as the log grows. */
   agentVersion?: (transcript: string) => string | undefined;
   calls?: (transcript: string, chunk?: Chunk) => SourceCalls;
+  /** The decoded bytes of each tool result's binary parts (images, documents), by tool call id,
+   * read from the original transcript: the library keeps only a placeholder for them. Every tool
+   * result gets its `size` (its length before the cut) either way; this adds `bytes`. */
+  binary?: (transcript: string, chunk?: Chunk) => BinarySizes;
 }
 
 interface Canonical {
@@ -140,7 +145,7 @@ export function firstJsonlField(
 }
 
 export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
-  const { source, prepare, inject, finish, calls } = options;
+  const { source, prepare, inject, finish, calls, binary } = options;
   return {
     source,
     chunkable: options.chunkable ?? true,
@@ -163,6 +168,7 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
       } else {
         records = letta({ source, transcript: prepared }).records;
       }
+      records = withToolSizes(records, binary?.(transcript, chunk));
       const finished = withAgentVersion(
         finish ? finish(records, transcript) : records,
         chunk ? undefined : options.agentVersion?.(transcript),
