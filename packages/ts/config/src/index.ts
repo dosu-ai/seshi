@@ -40,6 +40,7 @@ export {
   shapeOf,
 } from "./load";
 export {
+  changeableByOthers,
   MANAGED_CONFIG_NAME,
   type ManagedFs,
   type ManagedLayer,

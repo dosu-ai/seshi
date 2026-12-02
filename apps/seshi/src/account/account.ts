@@ -119,21 +119,17 @@ export function accountCredential(
   server: string,
   purpose: Purpose,
 ): Promise<Credential> {
+  const orgKey = managedOrgKey(account);
   return credentialFor(
     {
       logins: account.logins,
       env: account.env,
       ...(account.user ? { configuredUser: account.user } : {}),
-      ...(managedOrgKeyOf(account) ?? {}),
+      ...(orgKey ? { managedOrgKey: orgKey } : {}),
     },
     server,
     purpose,
   );
-}
-
-function managedOrgKeyOf(account: Account): { managedOrgKey: ManagedOrgKey } | undefined {
-  const managed = managedOrgKey(account);
-  return managed ? { managedOrgKey: managed } : undefined;
 }
 
 export function fallbackWarning(account: Account): string | undefined {

@@ -18,17 +18,17 @@ import { EXIT } from "./cli/exit";
 import { INTEGRATIONS } from "./integrations";
 import { main } from "./main";
 import {
-  type FolderEntry,
   installSystemEntry,
   managedLaunchdPlist,
   managedSystemdService,
   managedSystemdTimer,
   managedWindowsScript,
+  type PathEntry,
   systemEntries,
   systemEntryInstalled,
   uninstallSystemEntry,
   unsafeBinary,
-  unsafeFolder,
+  unsafePath,
   windowsLockdown,
 } from "./managed/system";
 
@@ -112,7 +112,7 @@ describe("the system entry", () => {
 
 describe("what only administrators may change", () => {
   it("is a binary every folder above which root owns and no one else writes", () => {
-    const tree: Record<string, { mode: number; uid: number }> = {
+    const tree: Record<string, PathEntry> = {
       "/": { mode: 0o40755, uid: 0 },
       "/usr": { mode: 0o40755, uid: 0 },
       "/usr/local": { mode: 0o40755, uid: 0 },
@@ -124,28 +124,39 @@ describe("what only administrators may change", () => {
       "/opt/seshi/bin/seshi": { mode: 0o100755, uid: 0 },
       "/tmp": { mode: 0o41777, uid: 0 },
       "/tmp/seshi": { mode: 0o100777, uid: 0 },
+      "/opt/seshi/bin/private": { mode: 0o100750, uid: 0 },
+      "/opt/seshi/bin/linked": { mode: 0o120777, uid: 0, link: "/usr/local/bin/seshi" },
     };
     const stat = (path: string) => tree[path];
-    expect(unsafeBinary("/opt/seshi/bin/seshi", "darwin", { stat })).toBeUndefined();
-    expect(unsafeBinary("/usr/local/bin/seshi", "darwin", { stat })).toMatch(/not owned by root/);
-    expect(unsafeBinary("/tmp/seshi", "linux", { stat })).toMatch(/group or others/);
-    expect(unsafeBinary("/nope/seshi", "linux", { stat })).toMatch(/does not exist/);
+    expect(unsafeBinary("/opt/seshi/bin/seshi", "darwin", { lstat: stat })).toBeUndefined();
+    expect(unsafeBinary("/usr/local/bin/seshi", "darwin", { lstat: stat })).toMatch(
+      /uid 501, not root/,
+    );
+    expect(unsafeBinary("/tmp/seshi", "linux", { lstat: stat })).toMatch(/group or others/);
+    expect(unsafeBinary("/nope/seshi", "linux", { lstat: stat })).toMatch(/does not exist/);
+    expect(unsafeBinary("/opt/seshi/bin/private", "linux", { lstat: stat })).toMatch(
+      /cannot be run by other users/,
+    );
+    // A link is checked where it leads.
+    expect(unsafeBinary("/opt/seshi/bin/linked", "linux", { lstat: stat })).toMatch(
+      /uid 501, not root/,
+    );
     const env = { ProgramFiles: "C:\\Program Files" };
     const there = () => ({ mode: 0o100755, uid: 0 });
     const gone = () => undefined;
     expect(
-      unsafeBinary("C:\\Program Files\\seshi\\seshi.exe", "win32", { env, stat: there }),
+      unsafeBinary("C:\\Program Files\\seshi\\seshi.exe", "win32", { env, lstat: there }),
     ).toBeUndefined();
     expect(
-      unsafeBinary("c:/program files/seshi/seshi.exe", "win32", { env, stat: there }),
+      unsafeBinary("c:/program files/seshi/seshi.exe", "win32", { env, lstat: there }),
     ).toBeUndefined();
     expect(
-      unsafeBinary("C:\\Program Files\\seshi\\seshi.exe", "win32", { env, stat: gone }),
+      unsafeBinary("C:\\Program Files\\seshi\\seshi.exe", "win32", { env, lstat: gone }),
     ).toMatch(/does not exist/);
     expect(
       unsafeBinary("C:\\Program Files\\..\\Users\\alice\\seshi.exe", "win32", {
         env,
-        stat: gone,
+        lstat: gone,
       }),
     ).toMatch(/Program Files/);
     expect(unsafeBinary("C:\\Users\\alice\\seshi.exe", "win32", { env })).toMatch(/Program Files/);
@@ -155,7 +166,7 @@ describe("what only administrators may change", () => {
   });
 
   it("is a config folder root owns and every user can search, checked before install writes", () => {
-    const tree: Record<string, FolderEntry> = {
+    const tree: Record<string, PathEntry> = {
       "/": { mode: 0o40755, uid: 0 },
       "/etc": { mode: 0o40755, uid: 0 },
       "/etc/seshi": { mode: 0o40755, uid: 0 },
@@ -177,27 +188,27 @@ describe("what only administrators may change", () => {
       "/etc/up": { mode: 0o120777, uid: 0, link: "../etc/./seshi" },
     };
     const lstat = (path: string) => tree[path];
-    expect(unsafeFolder("/etc/seshi", { lstat })).toBeUndefined();
+    expect(unsafePath("/etc/seshi", { lstat })).toBeUndefined();
     // Folders install will make are skipped; their existing ancestors are checked.
-    expect(unsafeFolder("/etc/seshi/keys/new", { lstat })).toBeUndefined();
-    expect(unsafeFolder("/root/seshi", { lstat })).toMatch(/\/root cannot be searched/);
-    expect(unsafeFolder("/home/alice/seshi", { lstat })).toMatch(
-      /\/home\/alice is not owned by root/,
+    expect(unsafePath("/etc/seshi/keys/new", { lstat })).toBeUndefined();
+    expect(unsafePath("/root/seshi", { lstat })).toMatch(/\/root cannot be searched/);
+    expect(unsafePath("/home/alice/seshi", { lstat })).toMatch(
+      /\/home\/alice is owned by uid 501, not root/,
     );
-    expect(unsafeFolder("/srv/seshi", { lstat })).toMatch(/\/srv can be written by its group/);
-    expect(unsafeFolder("/tmp/seshi", { lstat })).toBeUndefined();
+    expect(unsafePath("/srv/seshi", { lstat })).toMatch(/\/srv can be written by its group/);
+    expect(unsafePath("/tmp/seshi", { lstat })).toBeUndefined();
     // Each folder a link leads through is checked, not just where it ends up.
-    expect(unsafeFolder("/etc/linked", { lstat })).toMatch(/\/root cannot be searched/);
-    expect(unsafeFolder("/etc/twice", { lstat })).toMatch(/\/root cannot be searched/);
-    expect(unsafeFolder("/etc/near/keys", { lstat })).toBeUndefined();
-    expect(unsafeFolder("/etc/loop", { lstat })).toMatch(/too many links/);
+    expect(unsafePath("/etc/linked", { lstat })).toMatch(/\/root cannot be searched/);
+    expect(unsafePath("/etc/twice", { lstat })).toMatch(/\/root cannot be searched/);
+    expect(unsafePath("/etc/near/keys", { lstat })).toBeUndefined();
+    expect(unsafePath("/etc/loop", { lstat })).toMatch(/too many links/);
     // `..` in a link is walked, not normalized away: the kernel still enters /opt/private.
-    expect(unsafeFolder("/etc/dotdot", { lstat })).toMatch(/\/opt\/private cannot be searched/);
-    expect(unsafeFolder("/etc/up", { lstat })).toBeUndefined();
+    expect(unsafePath("/etc/dotdot", { lstat })).toMatch(/\/opt\/private cannot be searched/);
+    expect(unsafePath("/etc/up", { lstat })).toBeUndefined();
     // So is `..` in the folder named itself.
-    expect(unsafeFolder("/opt/private/../seshi", { lstat })).toMatch(/\/opt\/private cannot/);
-    expect(unsafeFolder("/etc/./seshi/../seshi", { lstat })).toBeUndefined();
-    expect(unsafeFolder("private/../seshi", { lstat })).toMatch(/not an absolute path/);
+    expect(unsafePath("/opt/private/../seshi", { lstat })).toMatch(/\/opt\/private cannot/);
+    expect(unsafePath("/etc/./seshi/../seshi", { lstat })).toBeUndefined();
+    expect(unsafePath("private/../seshi", { lstat })).toMatch(/not an absolute path/);
   });
 
   it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {

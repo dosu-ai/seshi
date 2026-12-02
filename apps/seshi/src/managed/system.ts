@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readlinkSync, rmSync, statSync } from "node:fs";
 import { dirname, posix, win32 } from "node:path";
+import { changeableByOthers } from "@seshi/config";
 import { writeFileAtomic } from "@seshi/kit";
 import type { Exec } from "../capture-service";
 
@@ -252,82 +253,40 @@ export async function systemEntryInstalled(context: SystemContext): Promise<bool
   return true;
 }
 
-/** Why `bin` (links already resolved) cannot be run as every user, or undefined when it can: on
- * macOS and Linux it, and every folder above it, must be owned by root and writable by no one
- * else. Otherwise whoever can write one could replace the binary, and it would run as every other
- * user at their login and in their agents' hooks (`/usr/local/bin` is the Homebrew user's on
- * Intel Macs). On Windows it must be under Program Files. */
-export function unsafeBinary(
-  bin: string,
-  platform: NodeJS.Platform,
-  options: {
-    env?: Record<string, string | undefined>;
-    stat?: (path: string) => { mode: number; uid: number } | undefined;
-  } = {},
-): string | undefined {
-  const stat =
-    options.stat ??
-    ((path: string) => {
-      try {
-        const s = statSync(path);
-        return { mode: s.mode, uid: s.uid };
-      } catch {
-        return undefined;
-      }
-    });
-  if (platform === "win32") {
-    // Whether a Windows folder lets users replace a file takes its ACL to tell; Program Files
-    // is administrators' only, so the binary must be there.
-    const env = options.env ?? {};
-    const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432]
-      .filter((r): r is string => typeof r === "string" && r !== "")
-      .map((r) => `${r.replace(/[\\/]+$/, "").toLowerCase()}\\`);
-    // `..` resolved first, so `C:\Program Files\..\Users\...` is not taken for Program Files;
-    // and the file must be there now, so no one can put one there after the task is registered.
-    const path = win32.normalize(bin).toLowerCase();
-    if (roots.length > 0 && roots.some((r) => path.startsWith(r))) {
-      return stat(bin) === undefined ? `${bin} does not exist` : undefined;
-    }
-    return `${bin} is not under Program Files, where only administrators can change it`;
-  }
-  let path = bin;
-  for (;;) {
-    const s = stat(path);
-    if (s === undefined) return `${path} does not exist`;
-    const sticky = (s.mode & 0o1000) !== 0 && path !== bin;
-    if (s.uid !== 0) return `${path} is not owned by root`;
-    if ((s.mode & 0o022) !== 0 && !sticky) return `${path} can be written by its group or others`;
-    const parent = dirname(path);
-    if (parent === path) return undefined;
-    path = parent;
+/** A path's mode and owner, and where it points when it is a link. */
+export type PathEntry = { mode: number; uid: number; link?: string };
+type Lstat = (path: string) => PathEntry | undefined;
+
+function realLstat(path: string): PathEntry | undefined {
+  try {
+    const s = lstatSync(path);
+    return s.isSymbolicLink()
+      ? { mode: s.mode, uid: s.uid, link: readlinkSync(path) }
+      : { mode: s.mode, uid: s.uid };
+  } catch {
+    return undefined;
   }
 }
 
-/** Why a folder that `managed install` writes into would be unsafe or unreadable for other users,
- * or undefined when it is fine (POSIX only; Windows folders get their ACL set instead). Every
- * folder on the way, from `/` down, must be owned by root, not writable by group or others
- * (sticky folders such as /tmp aside), and searchable by everyone. A link on the way is followed
- * where it points, so each folder the kernel walks through is checked, links to links included.
- * Folders that do not exist yet are skipped: install makes them `0755`. Install refuses rather
- * than changing the mode of a folder it did not make. */
-export function unsafeFolder(
-  dir: string,
-  options: { lstat?: (path: string) => FolderEntry | undefined } = {},
+/** Why a path that every user's seshi reads or runs would be unsafe or out of their reach, or
+ * undefined when it is fine (macOS and Linux). Each folder on the way from `/`, and the path
+ * itself, must be one only root can change (`changeableByOthers`) and that others may search or
+ * run. A link on the way is followed where it points, so each folder the kernel walks through is
+ * checked, links to links included; `.` and `..` are walked too, not normalized away, since
+ * `private/..` still needs `private` searchable. A path that does not exist yet passes unless
+ * `mustExist`: install makes its missing folders `0755`. */
+export function unsafePath(
+  path: string,
+  options: { lstat?: Lstat; mustExist?: boolean } = {},
 ): string | undefined {
   const lstat = options.lstat ?? realLstat;
-  const rule = (path: string, s: FolderEntry): string | undefined => {
-    const sticky = (s.mode & 0o1000) !== 0;
-    if (s.uid !== 0) return `${path} is not owned by root`;
-    if ((s.mode & 0o022) !== 0 && !sticky) return `${path} can be written by its group or others`;
-    if ((s.mode & 0o001) === 0) {
-      return `${path} cannot be searched by other users (mode ${(s.mode & 0o7777).toString(8)})`;
-    }
-    return undefined;
-  };
-  // Walked a name at a time as the kernel does, `.` and `..` included: `private/..` still needs
-  // `private` searchable, so nothing is normalized away before it is checked.
+  const rule = (at: string, s: PathEntry): string | undefined =>
+    changeableByOthers(at, s, [0]) ??
+    ((s.mode & 0o001) === 0
+      ? `${at} cannot be ${(s.mode & 0o170000) === 0o040000 ? "searched" : "run"} by other users (mode ${(s.mode & 0o7777).toString(8)})`
+      : undefined);
   const walk = (from: string, names: string[], links: number): string | undefined => {
-    if (links > 40) return `${dir} goes through too many links`;
+    if (links > 40) return `${path} goes through too many links`;
     let at = from;
     for (const [i, name] of names.entries()) {
       if (name === "" || name === ".") continue;
@@ -337,7 +296,7 @@ export function unsafeFolder(
       }
       const next = posix.join(at, name);
       const s = lstat(next);
-      if (s === undefined) return undefined;
+      if (s === undefined) return options.mustExist ? `${next} does not exist` : undefined;
       if (s.link !== undefined) {
         const target = s.link.startsWith("/") ? "/" : at;
         return walk(target, [...s.link.split("/"), ...names.slice(i + 1)], links + 1);
@@ -348,26 +307,36 @@ export function unsafeFolder(
     }
     return undefined;
   };
+  if (!path.startsWith("/")) return `${path} is not an absolute path`;
   const top = lstat("/");
-  const problem = top === undefined ? undefined : rule("/", top);
-  if (problem !== undefined) return problem;
-  if (!dir.startsWith("/")) return `${dir} is not an absolute path`;
-  // The path as given, not normalized: `/opt/private/../x` enters /opt/private too.
-  return walk("/", dir.split("/"), 0);
+  return (top === undefined ? undefined : rule("/", top)) ?? walk("/", path.split("/"), 0);
 }
 
-/** A folder's mode and owner, and where it points when it is a link. */
-export type FolderEntry = { mode: number; uid: number; link?: string };
-
-function realLstat(path: string): FolderEntry | undefined {
-  try {
-    const s = lstatSync(path);
-    return s.isSymbolicLink()
-      ? { mode: s.mode, uid: s.uid, link: readlinkSync(path) }
-      : { mode: s.mode, uid: s.uid };
-  } catch {
-    return undefined;
+/** Why `bin` cannot be run as every user, or undefined when it can. On macOS and Linux it must
+ * pass `unsafePath` and exist: otherwise whoever can change it, or a folder above it, could
+ * replace it, and it would run as every other user at their login and in their agents' hooks
+ * (`/usr/local/bin` is the Homebrew user's on Intel Macs). On Windows it must exist under Program
+ * Files. */
+export function unsafeBinary(
+  bin: string,
+  platform: NodeJS.Platform,
+  options: { env?: Record<string, string | undefined>; lstat?: Lstat } = {},
+): string | undefined {
+  const lstat = options.lstat ?? realLstat;
+  if (platform !== "win32") return unsafePath(bin, { lstat, mustExist: true });
+  // Whether a Windows folder lets users replace a file takes its ACL to tell; Program Files is
+  // administrators' only, so the binary must be there.
+  const env = options.env ?? {};
+  const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432]
+    .filter((r): r is string => typeof r === "string" && r !== "")
+    .map((r) => `${r.replace(/[\\/]+$/, "").toLowerCase()}\\`);
+  // `..` resolved first, so `C:\Program Files\..\Users\...` is not taken for Program Files;
+  // and the file must be there now, so no one can put one there after the task is registered.
+  const path = win32.normalize(bin).toLowerCase();
+  if (roots.length === 0 || !roots.some((r) => path.startsWith(r))) {
+    return `${bin} is not under Program Files, where only administrators can change it`;
   }
+  return lstat(bin) === undefined ? `${bin} does not exist` : undefined;
 }
 
 /** BUILTIN\Administrators, NT AUTHORITY\SYSTEM and BUILTIN\Users, by SID. */

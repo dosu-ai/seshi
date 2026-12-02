@@ -9,7 +9,12 @@ import {
   parseConfigToml,
   shapeOf,
 } from "./load";
-import { type ManagedFs, type ManagedSettings, readManagedConfig } from "./managed";
+import {
+  type ManagedFs,
+  type ManagedLayer,
+  type ManagedSettings,
+  readManagedConfig,
+} from "./managed";
 import {
   cliConfigPath,
   findServerConfig,
@@ -73,9 +78,10 @@ export interface CliLoadOptions
   extends Omit<LoadOptions, "file" | "foreign" | "ignoreEnv" | "base" | "override" | "additions"> {
   file?: string;
   home?: string;
-  /** The managed config (fleet rollout): a path, or false for none. By default the platform's
-   * (`managedConfigPath`) when `home` is given, as the user's own file is looked for; else none. */
-  managed?: string | false;
+  /** The managed config (fleet rollout): a path, or false for none, or one already read (to
+   * check one before it is put in place). By default the platform's (`managedConfigPath`) when
+   * `home` is given, as the user's own file is looked for; else none. */
+  managed?: string | false | ManagedLayer;
   managedFs?: ManagedFs;
 }
 
@@ -94,17 +100,19 @@ export function loadCliConfig(
   const env = options.env ?? {};
   const platform = options.platform ?? process.platform;
   const managedFile =
-    options.managed === false
+    options.managed === false || typeof options.managed === "object"
       ? undefined
       : (options.managed ??
         (options.home !== undefined ? managedConfigPath({ env, platform }) : undefined));
   const managed =
-    managedFile === undefined
-      ? undefined
-      : readManagedConfig(managedFile, {
-          platform,
-          ...(options.managedFs ? { fs: options.managedFs } : {}),
-        });
+    typeof options.managed === "object"
+      ? options.managed
+      : managedFile === undefined
+        ? undefined
+        : readManagedConfig(managedFile, {
+            platform,
+            ...(options.managedFs ? { fs: options.managedFs } : {}),
+          });
   let file = options.file;
   if (file === undefined && options.home !== undefined) {
     const path = cliConfigPath({

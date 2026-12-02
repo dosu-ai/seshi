@@ -1,8 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
-import { readState, StateUnreadable, writePrivateFile } from "@seshi/capture";
-import { ConfigError, loadCliConfig, type ManagedInfo, managedConfigPath } from "@seshi/config";
+import { readState, StateUnreadable } from "@seshi/capture";
+import {
+  ConfigError,
+  loadCliConfig,
+  type ManagedInfo,
+  managedConfigPath,
+  managedLayer,
+} from "@seshi/config";
 import { writeFileAtomic } from "@seshi/kit";
 import { type Account, managedOrgKey, openAccount } from "../account/account";
 import { normalizeServer } from "../account/logins";
@@ -19,7 +25,7 @@ import {
   systemEntryInstalled,
   uninstallSystemEntry,
   unsafeBinary,
-  unsafeFolder,
+  unsafePath,
   windowsLockdown,
 } from "../managed/system";
 import { isServerless } from "../serverless/settings";
@@ -33,9 +39,6 @@ const USAGE = [
   "       seshi managed install --config <managed.toml> [--org-key <file>] [--bin <path>] [--dry-run] [--json]",
   "       seshi managed uninstall [--json]",
 ].join("\n");
-
-/** Where `reconcile` leaves its last outcome, in the user's capture folder, for `status`. */
-const LAST_RECONCILE = "managed.json";
 
 const isRoot = () => process.platform !== "win32" && process.getuid?.() === 0;
 /** Whether this process may write system folders: root, or Windows (where the OS refuses). */
@@ -267,15 +270,12 @@ async function reconcile(
     : undefined;
   const ok = failed.length === 0 && (service?.problems.length ?? 0) === 0;
   const record = {
-    at: new Date().toISOString(),
     ok,
     installed: outcome.results.map((r) => r.agent),
     failed,
     ...(service ? { service: { entry: service.entry, problems: service.problems } } : {}),
     sign_in: view.sign_in,
   };
-  const { paths } = pathsOf(ctx);
-  writePrivateFile(join(paths.dir, LAST_RECONCILE), JSON.stringify(record));
   if (options.quiet && ok && !json) return EXIT.ok;
   emit(ctx, json, record, () => [
     ...(outcome.results.length > 0
@@ -332,13 +332,6 @@ async function status(ctx: CommandContext, json: boolean): Promise<number> {
     account?.managed && !isRoot()
       ? (await userView(ctx, account, account.managed)).view
       : undefined;
-  const { paths } = pathsOf(ctx);
-  let last: { at: string; ok: boolean } | undefined;
-  try {
-    last = JSON.parse(readFileSync(join(paths.dir, LAST_RECONCILE), "utf8"));
-  } catch {
-    last = undefined;
-  }
   const problems: string[] = [];
   if (!system.present) problems.push(`no managed config at ${file}`);
   if (error !== undefined) problems.push(error);
@@ -368,7 +361,6 @@ async function status(ctx: CommandContext, json: boolean): Promise<number> {
       system,
       ...(account?.managed ? { managed: account.managed } : {}),
       ...(user ? { user } : {}),
-      ...(last !== undefined ? { last_reconcile: last } : {}),
     },
     () => [
       `managed config: ${system.present ? file : `none (${file})`}`,
@@ -386,7 +378,6 @@ async function status(ctx: CommandContext, json: boolean): Promise<number> {
             signInLine(user),
           ]
         : []),
-      ...(last?.at ? [`last reconcile: ${last.at}${last.ok ? "" : " (failed)"}`] : []),
       compliant ? "compliant" : `needs attention:\n${problems.map((p) => `  ${p}`).join("\n")}`,
     ],
   );
@@ -396,15 +387,11 @@ async function status(ctx: CommandContext, json: boolean): Promise<number> {
 
 // --- the administrator's side: install and uninstall ----------------------------------------
 
-/** Check a managed config as every user's seshi would read it, before it is put in place. */
+/** Check a managed config as every user's seshi would read it, before it is put in place (who
+ * may write it is checked where it goes). */
 function checkManaged(source: string): ManagedInfo {
   const loaded = loadCliConfig({
-    managed: source,
-    managedFs: {
-      readFile: (path) => readFileSync(path, "utf8"),
-      // Not in place yet: who may write it is checked where it goes.
-      stat: (path) => (existsSync(path) ? { mode: 0o100644, uid: 0 } : undefined),
-    },
+    managed: managedLayer(source, readFileSync(source, "utf8")),
     env: {},
     resolveSecrets: false,
   });
@@ -429,10 +416,7 @@ async function install(
       "--org-key needs [managed] org_key_file in the managed config: where every user's seshi reads it",
     );
   }
-  const named = options.bin ?? (isCompiled() ? (hookCommand()[0] as string) : undefined);
-  // The file itself, links resolved: the entry runs it, so no link along the way can be swapped.
-  const bin =
-    named !== undefined && isAbsolute(named) && existsSync(named) ? realpathSync(named) : named;
+  const bin = options.bin ?? (isCompiled() ? (hookCommand()[0] as string) : undefined);
   if (bin === undefined || !isAbsolute(bin)) {
     return fail(
       ctx,
@@ -491,29 +475,13 @@ async function install(
   const config = readFileSync(options.config, "utf8");
   const key = plan.org_key ? readFileSync(plan.org_key.from, "utf8") : undefined;
   const folders = [dirname(target), ...(plan.org_key ? [dirname(plan.org_key.to)] : [])];
-  if (process.platform !== "win32") {
-    for (const dir of folders) {
-      const problem = unsafeFolder(dir);
-      if (problem !== undefined) {
-        return fail(
-          ctx,
-          json,
-          EXIT.config,
-          "folder",
-          `${problem}: every user's seshi reads ${dir}, so it must be root's and readable by all`,
-        );
-      }
-    }
+  const folderProblems = await prepareFolders(ctx, folders);
+  if (folderProblems.length > 0) {
+    return fail(ctx, json, EXIT.config, "folder", folderProblems.join("\n"));
   }
-  readableFolder(dirname(target));
   writeFileAtomic(target, config, 0o644);
-  if (plan.org_key && key !== undefined) {
-    readableFolder(dirname(plan.org_key.to));
-    writeFileAtomic(plan.org_key.to, key, 0o644);
-  }
-  const lockdown = process.platform === "win32" ? await lockDownWindows(ctx, target, plan) : [];
+  if (plan.org_key && key !== undefined) writeFileAtomic(plan.org_key.to, key, 0o644);
   const report = await installSystemEntry(systemContext(ctx, bin));
-  report.problems.push(...lockdown);
   emit(ctx, json, { ...plan, entry: report, notes }, () => [
     `wrote ${target}`,
     ...(plan.org_key ? [`wrote ${plan.org_key.to}`] : []),
@@ -524,36 +492,40 @@ async function install(
   return report.problems.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
-/** Make a folder every user's seshi can read through: the folders it creates are `0755`
- * whatever the umask (an MDM script may run with `077`). Folders that already exist are left as
- * they are; `unsafeFolder` has checked them. */
-function readableFolder(dir: string): void {
+/** Make the folders the managed config and the org key go in, before either is written: ones
+ * every user's seshi can read through and only administrators can change. On macOS and Linux each
+ * is checked first (`unsafePath`), and refused rather than changed when it is not; the folders
+ * made are `0755` whatever the umask (an MDM script may run with `077`). On Windows each is made
+ * and its ACL set (`windowsLockdown`), since ProgramData lets any user make files. Returns what
+ * went wrong. */
+async function prepareFolders(ctx: CommandContext, dirs: string[]): Promise<string[]> {
+  const unique = [...new Set(dirs)];
   if (process.platform === "win32") {
-    mkdirSync(dir, { recursive: true });
-    return;
-  }
-  const missing: string[] = [];
-  for (let at = dir; !existsSync(at); at = dirname(at)) missing.unshift(at);
-  mkdirSync(dir, { recursive: true });
-  for (const made of missing) chmodSync(made, 0o755);
-}
-
-/** Make the folders the managed config and the org key are in administrators' only (Windows). */
-async function lockDownWindows(
-  ctx: CommandContext,
-  target: string,
-  plan: { org_key?: { to: string } },
-): Promise<string[]> {
-  const exec = ctx.exec ?? realExec;
-  const dirs = [...new Set([dirname(target), ...(plan.org_key ? [dirname(plan.org_key.to)] : [])])];
-  const problems: string[] = [];
-  for (const dir of dirs) {
-    for (const words of windowsLockdown(dir)) {
-      const { code, output } = await exec(words);
-      if (code !== 0) problems.push(`${words.join(" ")} exited ${code}: ${output.trim()}`);
+    const exec = ctx.exec ?? realExec;
+    const problems: string[] = [];
+    for (const dir of unique) {
+      mkdirSync(dir, { recursive: true });
+      for (const words of windowsLockdown(dir)) {
+        const { code, output } = await exec(words);
+        if (code !== 0) problems.push(`${words.join(" ")} exited ${code}: ${output.trim()}`);
+      }
     }
+    return problems;
   }
-  return problems;
+  const problems = unique.flatMap((dir) => {
+    const problem = unsafePath(dir);
+    return problem === undefined
+      ? []
+      : [`${problem}: every user's seshi reads ${dir}, so it must be root's and readable by all`];
+  });
+  if (problems.length > 0) return problems;
+  for (const dir of unique) {
+    const missing: string[] = [];
+    for (let at = dir; !existsSync(at); at = dirname(at)) missing.unshift(at);
+    mkdirSync(dir, { recursive: true });
+    for (const made of missing) chmodSync(made, 0o755);
+  }
+  return [];
 }
 
 async function uninstall(ctx: CommandContext, json: boolean): Promise<number> {

@@ -83,9 +83,25 @@ export const nodeManagedFs: ManagedFs = {
   },
 };
 
+/** Why someone other than `owners` could change this file or folder, or undefined when no one
+ * can: it must be owned by one of them and not writable by its group or others (a sticky folder,
+ * such as /tmp, aside: in one only a file's owner may replace it). macOS and Linux. */
+export function changeableByOthers(
+  path: string,
+  stat: { mode: number; uid: number },
+  owners: readonly number[],
+): string | undefined {
+  if (!owners.includes(stat.uid)) return `${path} is owned by uid ${stat.uid}, not root`;
+  const stickyFolder = (stat.mode & 0o170000) === 0o040000 && (stat.mode & 0o1000) !== 0;
+  if ((stat.mode & 0o022) !== 0 && !stickyFolder) {
+    return `${path} can be written by its group or others`;
+  }
+  return undefined;
+}
+
 /** Why a file an administrator should own cannot be trusted, or undefined when it can: on macOS
- * and Linux it must be owned by root (or by the user reading it, a machine of their own) and
- * not writable by its group or others. Windows: ProgramData's ACLs decide. */
+ * and Linux, `changeableByOthers` with root (or the user reading it, a machine of their own) as
+ * owner. Windows: ProgramData's ACLs decide. */
 export function untrustedFile(
   file: string,
   stat: { mode: number; uid: number },
@@ -93,13 +109,7 @@ export function untrustedFile(
   uid: number | undefined = process.getuid?.(),
 ): string | undefined {
   if (platform === "win32") return undefined;
-  if (stat.uid !== 0 && stat.uid !== uid) {
-    return `${file} is owned by uid ${stat.uid}, not root: another user could have written it`;
-  }
-  if ((stat.mode & 0o022) !== 0) {
-    return `${file} can be written by its group or others: chmod go-w ${file}`;
-  }
-  return undefined;
+  return changeableByOthers(file, stat, uid === undefined ? [0] : [0, uid]);
 }
 
 export interface ManagedLayer {
@@ -163,7 +173,6 @@ export function managedLayer(file: string, text: string): ManagedLayer {
       throw new ConfigError([`${path.join(".")}: must be a list (in ${file})`]);
     additions.push({ origin: file, list: path, items: value });
   }
-  // The managed config names where sessions go: the user's own choice of the other is left out.
   // The managed config names where sessions go: the user's own choice is left out whole, not
   // merged, so no key of theirs (a bucket url beside a managed [serverless] config) can choose.
   const modes = ["server", "serverless", "local"];

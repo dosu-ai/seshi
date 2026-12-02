@@ -218,7 +218,7 @@ seshi managed status [--json]     # as the user
 
 It names the managed config, whether the login entry is installed, each agent the config names
 (`wired up`, `not wired up yet`, `not found here`, or why it cannot be), the uploader service,
-the sign-in (`signed in`, the org key, or `not signed in`), and the last reconcile. It exits 0
+and the sign-in (`signed in`, the org key, or `not signed in`). It exits 0
 when everything is in place, 8 (`attention`) when something is not, and 3 when the managed
 config cannot be used: a compliance check needs nothing more than the exit status. Run as root,
 it reports only the machine's side.
