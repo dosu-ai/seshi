@@ -1,0 +1,99 @@
+{
+  "rejected": false,
+  "content_hash": "5579f7b71e2281de043a222b998b0b17dad8701353fa1e347e1c743296ddf460",
+  "source": "gemini-cli",
+  "started_at": "2026-11-20T10:00:05.000Z",
+  "ended_at": "2026-11-20T10:03:05.000Z",
+  "metadata": {
+    "model": "gemini-2.5-pro"
+  },
+  "events": [
+    {
+      "index": 0,
+      "role": "user",
+      "text": "Why does the checkout test time out?",
+      "timestamp": "2026-11-20T10:00:05.000Z"
+    },
+    {
+      "index": 1,
+      "role": "reasoning",
+      "text": "Reading the test — Check which timeout the checkout test uses.",
+      "timestamp": "2026-11-20T10:00:09.000Z"
+    },
+    {
+      "index": 2,
+      "role": "tool_call",
+      "text": "read_file {\"absolute_path\":\"/work/app/tests/checkout.test.ts\"}",
+      "timestamp": "2026-11-20T10:00:10.000Z",
+      "tool_name": "read_file",
+      "tool_call_id": "read_file-1"
+    },
+    {
+      "index": 3,
+      "role": "tool_result",
+      "text": "test('checkout', async () => { await pay(cart) }, 5_000)",
+      "timestamp": "2026-11-20T10:00:10.000Z",
+      "tool_call_id": "read_file-1",
+      "tool_name": "read_file",
+      "ok": true
+    },
+    {
+      "index": 4,
+      "role": "assistant",
+      "text": "The test allows 5 seconds, and paying for the cart waits on the pool, which can take longer under load.",
+      "timestamp": "2026-11-20T10:00:14.000Z"
+    },
+    {
+      "index": 5,
+      "role": "user",
+      "text": "Bump it to 10 seconds and run it.",
+      "timestamp": "2026-11-20T10:01:00.000Z"
+    },
+    {
+      "index": 6,
+      "role": "tool_call",
+      "text": "replace {\"file_path\":\"/work/app/tests/checkout.test.ts\",\"old_string\":\"5_000)\",\"new_string\":\"10_000)\"}",
+      "timestamp": "2026-11-20T10:01:06.000Z",
+      "tool_name": "replace",
+      "tool_call_id": "replace-1"
+    },
+    {
+      "index": 7,
+      "role": "tool_result",
+      "text": "Successfully modified file: /work/app/tests/checkout.test.ts (1 replacements).",
+      "timestamp": "2026-11-20T10:01:06.000Z",
+      "tool_call_id": "replace-1",
+      "tool_name": "replace",
+      "ok": true
+    },
+    {
+      "index": 8,
+      "role": "tool_call",
+      "text": "run_shell_command {\"command\":\"bun test tests/checkout.test.ts\"}",
+      "timestamp": "2026-11-20T10:01:07.000Z",
+      "tool_name": "run_shell_command",
+      "tool_call_id": "run_shell_command-1"
+    },
+    {
+      "index": 9,
+      "role": "tool_result",
+      "text": "1 pass, 0 fail",
+      "timestamp": "2026-11-20T10:01:07.000Z",
+      "tool_call_id": "run_shell_command-1",
+      "tool_name": "run_shell_command",
+      "ok": true
+    },
+    {
+      "index": 10,
+      "role": "user",
+      "text": "Keep it at 10. What changed?",
+      "timestamp": "2026-11-20T10:03:00.000Z"
+    },
+    {
+      "index": 11,
+      "role": "assistant",
+      "text": "The checkout test now allows 10 seconds, and it passes.",
+      "timestamp": "2026-11-20T10:03:05.000Z"
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+[
+  {
+    "role": "meta",
+    "source": "gemini-cli",
+    "model": "gemini-2.5-pro"
+  },
+  {
+    "role": "user",
+    "content": "Why does the checkout test time out?",
+    "timestamp": "2026-11-20T10:00:05.000Z"
+  },
+  {
+    "role": "reasoning",
+    "content": "Reading the test — Check which timeout the checkout test uses.",
+    "timestamp": "2026-11-20T10:00:09.000Z"
+  },
+  {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+      {
+        "id": "read_file-1",
+        "name": "read_file",
+        "args": "{\"absolute_path\":\"/work/app/tests/checkout.test.ts\"}"
+      }
+    ],
+    "timestamp": "2026-11-20T10:00:10.000Z"
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "read_file-1",
+    "content": "test('checkout', async () => { await pay(cart) }, 5_000)",
+    "ok": true,
+    "timestamp": "2026-11-20T10:00:10.000Z"
+  },
+  {
+    "role": "assistant",
+    "content": "The test allows 5 seconds, and paying for the cart waits on the pool, which can take longer under load.",
+    "timestamp": "2026-11-20T10:00:14.000Z"
+  },
+  {
+    "role": "user",
+    "content": "Bump it to 10 seconds and run it.",
+    "timestamp": "2026-11-20T10:01:00.000Z"
+  },
+  {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+      {
+        "id": "replace-1",
+        "name": "replace",
+        "args": "{\"file_path\":\"/work/app/tests/checkout.test.ts\",\"old_string\":\"5_000)\",\"new_string\":\"10_000)\"}"
+      }
+    ],
+    "timestamp": "2026-11-20T10:01:06.000Z"
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "replace-1",
+    "content": "Successfully modified file: /work/app/tests/checkout.test.ts (1 replacements).",
+    "ok": true,
+    "timestamp": "2026-11-20T10:01:06.000Z"
+  },
+  {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+      {
+        "id": "run_shell_command-1",
+        "name": "run_shell_command",
+        "args": "{\"command\":\"bun test tests/checkout.test.ts\"}"
+      }
+    ],
+    "timestamp": "2026-11-20T10:01:07.000Z"
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "run_shell_command-1",
+    "content": "1 pass, 0 fail",
+    "ok": true,
+    "timestamp": "2026-11-20T10:01:07.000Z"
+  },
+  {
+    "role": "user",
+    "content": "Keep it at 10. What changed?",
+    "timestamp": "2026-11-20T10:03:00.000Z"
+  },
+  {
+    "role": "assistant",
+    "content": "The checkout test now allows 10 seconds, and it passes.",
+    "timestamp": "2026-11-20T10:03:05.000Z"
+  }
+]
