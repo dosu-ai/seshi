@@ -868,16 +868,21 @@ scrub = "24h"
   ([design](seshi/lancedb-search.md#risks)).
   A compaction's time follows the size of the index far more than the number of new rows.
   Behind 30 ms of added latency, 13,600 new rows took 26 s at 225,000 records, and 145,000 new
-  rows took 34 s at 347,000. In the first, 86% of the time went to rewriting the eleven indexes
-  of `events`: once to follow the rows that file compaction moved, and once to add the new
-  rows. LanceDB 0.41.0 runs both with the file compaction in one call that takes no options, so
-  the worker cannot run the second alone.
+  rows took 34 s at 347,000 when every compaction rewrote whole data fragments. On LanceDB 0.42.1,
+  incremental compactions (`rows` and `commits` triggers) cap `maxSourceRows` at 50,000 and full
+  (`time`) compactions target 250,000-row fragments, so incremental upkeep indexes new rows
+  without rewriting large existing fragments.
+- **Caches.** Each `LanceIndex` shares one bounded LanceDB `Session` (`search.lance.index_cache`,
+  default `512MiB`, and `search.lance.metadata_cache`, default `128MiB`) instead of LanceDB's
+  unbounded 6 GiB / 1 GiB defaults.
 - **Counts.** A relevance search scores at most `search.lance.max_scored_rows` records (10,000);
   past it the total is a lower bound (`capped`, "at least N"). Results are the best-scored ones
   either way.
 - **Prefixes** (`word*`) need at least 2 letters with LanceDB; SQLite takes one. They are slow
   on a large index: about 1 s at 1M records and 6 s at 10M, longer beside other words or
-  sorted by recent.
+  sorted by recent. Teams that do not need `word*` wildcards can set `search.lance.prefix = false`
+  to drop the `text_prefix` column and its full-text index (cutting compaction time, scrub memory
+  and bucket storage); `word*` queries then answer `400 bad_query`.
 
 `seshi search --status --config <seshi.toml>` shows the backend, the location (never its
 keys), the live generation, when it was ready and last caught up, a rebuild in progress, and

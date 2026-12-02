@@ -113,6 +113,24 @@ export const lanceSection = z
       .min(100)
       .default(100_000)
       .describe("Records a search sorted by recency reads at most."),
+    prefix: z
+      .boolean()
+      .default(true)
+      .describe(
+        "Build the word-prefix column and full-text index for word* queries. Disabling cuts optimize/scrub time and storage significantly; word* queries then answer 400.",
+      ),
+    index_cache: bytes()
+      .refine((n) => n >= 16 * 1024 ** 2, "must be at least 16MiB")
+      .prefault("512MiB")
+      .describe(
+        "LanceDB Session index cache capacity in bytes (default 512MiB instead of LanceDB's 6GiB default).",
+      ),
+    metadata_cache: bytes()
+      .refine((n) => n >= 4 * 1024 ** 2, "must be at least 4MiB")
+      .prefault("128MiB")
+      .describe(
+        "LanceDB Session metadata cache capacity in bytes (default 128MiB instead of LanceDB's 1GiB default).",
+      ),
   })
   .superRefine((section, ctx) => {
     if (section.uri === undefined) {

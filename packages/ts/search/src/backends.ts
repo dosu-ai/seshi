@@ -38,6 +38,12 @@ export interface LanceSettings {
   maxScoredRows?: number;
   /** Rows a recent search reads at most (100,000). */
   maxRecentRows?: number;
+  /** Whether to populate and index `text_prefix` for `word*` queries (true). */
+  prefix?: boolean;
+  /** LanceDB Session index cache capacity in bytes (512 MiB). */
+  indexCache?: number;
+  /** LanceDB Session metadata cache capacity in bytes (128 MiB). */
+  metadataCache?: number;
   /** An API instance: it reads and never writes, not even `meta`. */
   readOnly?: boolean;
   /** Structured upkeep logs (compactions, skips, failures). */

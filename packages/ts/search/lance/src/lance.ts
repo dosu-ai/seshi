@@ -12,6 +12,7 @@ import {
   Occur,
   Operator,
   PhraseQuery,
+  Session,
   type Table,
 } from "@lancedb/lancedb";
 import type { ChangeEntry, EventRole, Labels, Visibility } from "@seshi/model";
@@ -479,15 +480,18 @@ interface GenConfig {
   max_chars?: string;
   scope?: string;
   feed?: boolean;
+  /** Absent when prefix indexing is enabled (the default); false when disabled. */
+  prefix?: boolean;
 }
 
-function configOf(options: IndexOptions): GenConfig {
+function configOf(options: IndexOptions, prefix: boolean): GenConfig {
   return {
     schema: LANCE_SCHEMA,
     events: JSON.stringify([...options.events].sort()),
     max_chars: JSON.stringify(maxCharsOf(options)),
     ...(options.scope !== undefined ? { scope: options.scope } : {}),
     ...(options.feed ? { feed: true } : {}),
+    ...(!prefix ? { prefix: false } : {}),
   };
 }
 
@@ -868,12 +872,21 @@ export class LanceIndex implements IndexStore {
   private pinned: Pinned | undefined;
   /** When a reader last logged each kind of `search.lance scan` line. */
   private readonly scanLogs = new Map<string, number>();
+  /** Shared bounded LanceDB Session for index + metadata caches across all connections. */
+  private readonly session: Session;
 
   constructor(options: LanceIndexOptions, index: IndexOptions) {
     this.options = options;
-    this.expected = configOf(index);
+    this.expected = configOf(index, options.prefix !== false);
     this.deployment = index.deployment;
     this.now = options.now ?? Date.now;
+    const indexCache = options.indexCache ?? 512 * 1024 * 1024;
+    const metadataCache = options.metadataCache ?? 128 * 1024 * 1024;
+    this.session = new Session(BigInt(indexCache), BigInt(metadataCache));
+  }
+
+  private get prefixEnabled(): boolean {
+    return this.options.prefix !== false;
   }
 
   private get consistency(): number {
@@ -887,6 +900,7 @@ export class LanceIndex implements IndexStore {
   private connect(uri: string): Promise<Connection> {
     return connect(uri, {
       readConsistencyInterval: this.consistency,
+      session: this.session,
       ...(this.options.storageOptions ? { storageOptions: this.options.storageOptions } : {}),
     });
   }
@@ -1079,6 +1093,7 @@ export class LanceIndex implements IndexStore {
 
   private async textIndexes(table: Table, kind: Kind): Promise<void> {
     for (const [column, config] of TEXT_INDEXES[kind] ?? []) {
+      if (column === "text_prefix" && !this.prefixEnabled) continue;
       await table.createIndex(column, { config: config(), replace: true });
     }
   }
@@ -1200,6 +1215,10 @@ export class LanceIndex implements IndexStore {
     // The full-text indexes this query reads. One it does not read can be behind, or missing,
     // and change nothing in its answer.
     const needed = ftsColumns(compiled).map((column) => `${column}_idx`);
+    const usesPrefix = needed.includes("text_prefix_idx");
+    if (usesPrefix && !this.prefixEnabled) {
+      throw new SearchQueryError("prefix queries are disabled (search.lance.prefix = false)");
+    }
     const where = filterSql(q);
     if (where === null) return { total: 0, hits: [] };
     return this.reading(async () => {
@@ -1207,6 +1226,12 @@ export class LanceIndex implements IndexStore {
       const gen = this.live(meta);
       if (gen === undefined || meta.get(gk(gen, "indexed")) === undefined) {
         return { total: 0, hits: [] };
+      }
+      if (usesPrefix) {
+        const cfg = meta.get(gk(gen, "config"));
+        if (cfg !== undefined && (JSON.parse(cfg) as GenConfig).prefix === false) {
+          throw new SearchQueryError("prefix queries are disabled (search.lance.prefix = false)");
+        }
       }
       const pinned = await this.pin(meta, gen);
       try {
@@ -1247,9 +1272,29 @@ export class LanceIndex implements IndexStore {
           const table = await query.toArrow();
           return { groups: this.group(table, q, check), capped: table.numRows >= cap };
         };
-        let found = await search();
-        if (q.sort === "recent" && found.capped) {
-          found = { ...(await this.recent(search, want)), capped: true };
+        let found: { groups: Map<string, Group>; capped: boolean };
+        const totalEvents = Number(meta.get(gk(gen, "events")) ?? 0);
+        const dayFrom = this.now() - DAY;
+        if (
+          q.sort === "recent" &&
+          q.until === undefined &&
+          (q.since === undefined || q.since < dayFrom) &&
+          totalEvents > cap
+        ) {
+          const day = await search({ from: dayFrom });
+          if (day.capped || day.groups.size >= want) {
+            found = { groups: day.groups, capped: true };
+          } else {
+            found = await search();
+            if (found.capped) {
+              found = { ...(await this.recent(search, want)), capped: true };
+            }
+          }
+        } else {
+          found = await search();
+          if (q.sort === "recent" && found.capped) {
+            found = { ...(await this.recent(search, want)), capped: true };
+          }
         }
         const sorted = [...found.groups.values()].sort(
           q.sort === "recent"
@@ -1813,7 +1858,7 @@ export class LanceIndex implements IndexStore {
         ts: event.timestamp === undefined ? null : new Date(event.timestamp),
         chars: event.chars,
         text,
-        text_prefix: prefixesOf(text),
+        text_prefix: this.prefixEnabled ? prefixesOf(text) : "",
         ...fields,
       });
     }
@@ -2637,7 +2682,7 @@ export class LanceIndex implements IndexStore {
       const started = performance.now();
       let result: { completed: boolean; versions: Versions; concurrent: boolean };
       try {
-        result = await this.optimize(meta, gen, signal, targetKinds, prune);
+        result = await this.optimize(meta, gen, signal, targetKinds, prune, trigger !== "time");
       } catch (err) {
         this.committed.add(gen);
         // An optimize of `events` alone that throws waits for its retry as one that made no
@@ -2992,6 +3037,7 @@ export class LanceIndex implements IndexStore {
     signal?: AbortSignal,
     kinds?: readonly Kind[],
     prune = true,
+    incremental = false,
   ): Promise<{ completed: boolean; versions: Versions; concurrent: boolean }> {
     const grace = this.options.grace ?? 15 * MINUTE;
     const targetKinds = kinds ?? this.kinds(meta, gen);
@@ -3000,6 +3046,7 @@ export class LanceIndex implements IndexStore {
     const indexed = meta.get(gk(gen, "indexed")) !== undefined;
     let concurrent = false;
     const db = await connect(under(this.options.uri, gen), {
+      session: this.session,
       ...(this.options.storageOptions ? { storageOptions: this.options.storageOptions } : {}),
     });
     try {
@@ -3023,7 +3070,25 @@ export class LanceIndex implements IndexStore {
           // The reads above take time, on object storage most of all, and LanceDB cannot
           // cancel an optimize. One told to stop meanwhile starts none.
           if (signal?.aborted) return { completed: false, versions, concurrent };
-          await table.optimize({ cleanupOlderThan });
+          const compactionOptions =
+            kind === "events"
+              ? incremental
+                ? {
+                    maxSourceRows: 50_000,
+                    targetRowsPerFragment: 250_000,
+                    ioBufferSize: 32 * 1024 * 1024,
+                    batchSize: 1024,
+                  }
+                : {
+                    targetRowsPerFragment: 250_000,
+                    ioBufferSize: 32 * 1024 * 1024,
+                    batchSize: 1024,
+                  }
+              : undefined;
+          await table.optimize({
+            cleanupOlderThan,
+            ...(compactionOptions ? { compactionOptions } : {}),
+          });
           const produced = await table.version();
           versions.set(name, produced);
           if (check) await this.checkIndexed(table, gen, name, before, produced, rowsBefore);
