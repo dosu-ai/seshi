@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { cliConfigPath, managedConfigPath, NOT_SETTINGS_ENV } from "@seshi/config/paths";
 import type { CaptureHost } from "@seshi/kit";
 import { expandTilde } from "@seshi/kit";
@@ -51,14 +52,21 @@ function keyOf(host: CaptureHost): CacheKey {
     }
   }
   const managedFile = managedConfigPath({ env: host.env, platform: host.platform });
-  const managed = tryStat(managedFile);
-  return {
-    file,
-    size,
-    mtime,
-    env,
-    ...(managed ? { managed: [managedFile, managed.size, managed.mtimeMs, managed.ctimeMs] } : {}),
-  };
+  return { file, size, mtime, env, ...managedKey(managedFile) };
+}
+
+/** The managed config's part of the key. Only a file that is not there leaves it out: one that
+ * cannot be looked at (`EACCES`, say) gets a key no cached entry has, so the rules are loaded and
+ * the error is reported instead of an old snapshot taken while the file was absent. */
+function managedKey(path: string): Pick<CacheKey, "managed"> {
+  try {
+    const s = statSync(path);
+    return { managed: [path, s.size, s.mtimeMs, s.ctimeMs] };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return {};
+    return { managed: [path, -1, Date.now(), Math.random()] };
+  }
 }
 
 const sameKey = (a: CacheKey, b: CacheKey) => JSON.stringify(a) === JSON.stringify(b);

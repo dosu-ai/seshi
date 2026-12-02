@@ -176,6 +176,8 @@ describe("what only administrators may change", () => {
       "/home/alice": { mode: 0o40755, uid: 501 },
       "/srv": { mode: 0o40775, uid: 0 },
       "/tmp": { mode: 0o41777, uid: 0 },
+      "/tmp/rooted": { mode: 0o40755, uid: 0 },
+      "/tmp/alices": { mode: 0o120777, uid: 501, link: "/etc/seshi" },
       // Links: one hop into /root, two hops through /root back to /etc, and a relative one.
       "/etc/linked": { mode: 0o120777, uid: 0, link: "/root/seshi" },
       "/root/seshi/link": { mode: 0o120777, uid: 0, link: "/etc/seshi" },
@@ -196,7 +198,11 @@ describe("what only administrators may change", () => {
       /\/home\/alice is owned by uid 501, not root/,
     );
     expect(unsafePath("/srv/seshi", { lstat })).toMatch(/\/srv can be written by its group/);
-    expect(unsafePath("/tmp/seshi", { lstat })).toBeUndefined();
+    // A root-owned folder in sticky /tmp is fine; a missing one there could be raced by a link.
+    expect(unsafePath("/tmp/rooted", { lstat })).toBeUndefined();
+    expect(unsafePath("/tmp/seshi", { lstat })).toMatch(/make \/tmp\/seshi first/);
+    // A link someone else owns can be swapped after the check, so it is refused before following.
+    expect(unsafePath("/tmp/alices", { lstat })).toMatch(/link owned by uid 501/);
     // Each folder a link leads through is checked, not just where it ends up.
     expect(unsafePath("/etc/linked", { lstat })).toMatch(/\/root cannot be searched/);
     expect(unsafePath("/etc/twice", { lstat })).toMatch(/\/root cannot be searched/);

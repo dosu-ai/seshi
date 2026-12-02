@@ -273,8 +273,11 @@ function realLstat(path: string): PathEntry | undefined {
  * itself, must be one only root can change (`changeableByOthers`) and that others may search or
  * run. A link on the way is followed where it points, so each folder the kernel walks through is
  * checked, links to links included; `.` and `..` are walked too, not normalized away, since
- * `private/..` still needs `private` searchable. A path that does not exist yet passes unless
- * `mustExist`: install makes its missing folders `0755`. */
+ * `private/..` still needs `private` searchable. A link must be root's itself, since whoever owns
+ * a link in a sticky folder such as `/tmp` can swap it later. A path that does not exist yet passes
+ * unless `mustExist`, as long as the folder it would go in is root's alone: install makes its
+ * missing folders `0755`, and in a folder others can write (even a sticky one) someone could put a
+ * link there first. */
 export function unsafePath(
   path: string,
   options: { lstat?: Lstat; mustExist?: boolean } = {},
@@ -296,8 +299,15 @@ export function unsafePath(
       }
       const next = posix.join(at, name);
       const s = lstat(next);
-      if (s === undefined) return options.mustExist ? `${next} does not exist` : undefined;
+      if (s === undefined) {
+        if (options.mustExist) return `${next} does not exist`;
+        const parent = lstat(at);
+        return parent !== undefined && (parent.mode & 0o022) !== 0
+          ? `${next} does not exist and ${at} can be written by others: make ${next} first, owned by root`
+          : undefined;
+      }
       if (s.link !== undefined) {
+        if (s.uid !== 0) return `${next} is a link owned by uid ${s.uid}, not root`;
         const target = s.link.startsWith("/") ? "/" : at;
         return walk(target, [...s.link.split("/"), ...names.slice(i + 1)], links + 1);
       }
