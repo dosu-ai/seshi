@@ -1,3 +1,10 @@
+## [0.41.1](https://github.com/dosu-ai/seshi/compare/v0.41.0...v0.41.1) (2026-12-02)
+
+
+### Performance Improvements
+
+* **search:** index 32 sessions at once under a shared 32-read cap ([#121](https://github.com/dosu-ai/seshi/issues/121)) ([500255a](https://github.com/dosu-ai/seshi/commit/500255a6a036af174e4481de5356d36a10c15bd5))
+
 # [0.41.0](https://github.com/dosu-ai/seshi/compare/v0.40.1...v0.41.0) (2026-12-02)
 
 
