@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
@@ -22,6 +32,29 @@ export interface BuildOptions {
 function entryOf(options: BuildOptions): string {
   if (options.sql) return "main-server-sql.ts";
   return options.server ? "main-server.ts" : "main.ts";
+}
+
+/** Runs `bun build --compile` (`buildCommand`'s argv) in a working directory of its own,
+ * removed after, not the repository: a Bun whose executable is read-only, as Homebrew installs
+ * it, leaves a copy of each build for the machine's own platform there
+ * (`.<hash>-00000000.bun-build`, about 60 MB; Bun 1.3.13 and 1.4.2 alike). Every path in the argv
+ * is absolute. */
+export async function runBuild(
+  argv: readonly string[],
+  output: "pipe" | "inherit",
+): Promise<{ code: number; out: string; err: string }> {
+  const cwd = mkdtempSync(join(tmpdir(), "seshi-build-"));
+  try {
+    const proc = Bun.spawn([...argv], { cwd, stdout: output, stderr: output });
+    const [code, out, err] = await Promise.all([
+      proc.exited,
+      output === "pipe" ? new Response(proc.stdout).text() : "",
+      output === "pipe" ? new Response(proc.stderr).text() : "",
+    ]);
+    return { code, out, err };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
 export function buildCommand(options: BuildOptions): { argv: string[]; outfile: string } {
@@ -468,8 +501,7 @@ if (import.meta.main) {
     ...(values.sql ? { sql: true, duckdbBindings: duckdbBindings(root) } : {}),
   });
   mkdirSync(dirname(outfile), { recursive: true });
-  const proc = Bun.spawn(argv, { cwd: root, stdout: "inherit", stderr: "inherit" });
-  const code = await proc.exited;
+  const { code } = await runBuild(argv, "inherit");
   if (code !== 0) process.exit(code);
   for (const file of beside) {
     const to = join(dirname(outfile), file.name);
