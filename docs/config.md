@@ -432,7 +432,7 @@ and a reply, so `require_user = false` and `require_reply = false` have no effec
 | `max_otlp_bytes` | `"64MiB"` | Bytes of one `POST /otlp/v1/traces` body as sent, gzipped or not (F4.1). A larger `Content-Length` is refused before the body is read; a chunked body is refused at the first chunk past it |
 | `max_otlp_inflated_bytes` | `"256MiB"` | Bytes of a gzipped OTLP body once inflated. Inflating stops at the cap, so a small body that would inflate to far more is refused at this size |
 | `max_concurrent_ingest` | `8` | Uploads (`POST /v1/sessions`) and OTLP requests one instance takes in at once. Past it a request is answered `429 ingest_busy` with `Retry-After`, before its body is read, and seshi's uploader tries again then. `0` for no bound |
-| `max_ingest_bytes` | `"512MiB"` | Bytes of those requests' bodies, by their `Content-Length` (the size cap without one), one instance takes in at once; past it, `429 ingest_busy`. A request is always let in when none is in flight, whatever its size. `0` for no bound |
+| `max_ingest_bytes` | `"512MiB"` | Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, `429 ingest_busy`, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. `0` for no bound |
 
 Past a limit the session is refused with 422 `too_large`. Past an OTLP cap the request is
 answered `413` with a message naming the key, and nothing of it is stored; exporters should send
@@ -442,7 +442,7 @@ small batches (see [otlp.md](otlp.md#batch-size)).
 once: each upload is read into memory, normalized and redacted whole, so many machines running
 `seshi upload --since 30d` together, or one long session each, would otherwise all be in
 memory at the same time. A refused request costs the server nothing, and the client waits
-`Retry-After` (2 s); the uploader also stops its pass there, so the rest of its sessions wait
+`Retry-After` (1 to 4 s, picked per refusal so clients refused together spread out); the uploader also stops its pass there, so the rest of its sessions wait
 rather than each be sent and refused, and `seshi upload` keeps waiting and going on for up to 30
 minutes rather than give up.
 

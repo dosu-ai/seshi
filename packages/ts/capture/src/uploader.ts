@@ -683,13 +683,14 @@ export class Uploader {
       if (outcome.signIn) summary.signIn = outcome.signIn;
       else if (outcome.failed) {
         summary.failed++;
-        if (outcome.transient) transientFailure = outcome.transient;
         // The server is taking in all it can: the other sessions wait for the next pass rather
-        // than each be sent and refused.
+        // than each be sent and refused. Being told to wait is not a failure, so it neither
+        // counts toward the uploader's failures nor shows as an upload problem.
         if (outcome.busyMs !== undefined) {
           summary.busyMs = outcome.busyMs;
           break;
         }
+        if (outcome.transient) transientFailure = outcome.transient;
       }
     }
     return { succeeded, snapshot, ...(transientFailure !== undefined ? { transientFailure } : {}) };

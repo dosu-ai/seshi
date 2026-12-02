@@ -4,6 +4,10 @@ import type { HeldUploaderLock, PassSummary, Uploader } from "@seshi/capture";
  * the background uploader: the uploader's own retry window. */
 export const BUSY_WINDOW_MS = 30 * 60_000;
 
+/** The longest `passUntilSettled` sleeps between beats of the uploader lock, well inside the
+ * time after which another uploader may take a silent lock over (`STALE_MS`). */
+export const BEAT_EVERY_MS = 30_000;
+
 export interface SettleOptions {
   maxPasses?: number;
   /** Give up waiting on a busy server after this long (`BUSY_WINDOW_MS`). */
@@ -12,6 +16,7 @@ export interface SettleOptions {
   onPass?: (summary: PassSummary) => void;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  random?: () => number;
 }
 
 /** Run uploader passes over `only` while they get somewhere: until a pass sends and retracts
@@ -29,6 +34,7 @@ export async function passUntilSettled(
   const maxPasses = options.maxPasses ?? 50;
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const now = options.now ?? Date.now;
+  const random = options.random ?? Math.random;
   const giveUpAt = now() + (options.busyWindowMs ?? BUSY_WINDOW_MS);
   for (let passes = 0; passes < maxPasses; ) {
     if (!lock.beat()) return undefined;
@@ -36,8 +42,15 @@ export async function passUntilSettled(
     options.onPass?.(summary);
     if (summary.signIn) return summary.signIn;
     if (summary.busyMs !== undefined) {
-      if (now() >= giveUpAt) return undefined;
-      await sleep(Math.max(summary.busyMs, 250));
+      // As long as the server asked, plus up to a quarter more so the machines it refused
+      // together do not all come back at once; never past the window.
+      const wait = Math.max(summary.busyMs, 250) * (1 + random() / 4);
+      const until = Math.min(now() + wait, giveUpAt);
+      if (until <= now()) return undefined;
+      while (now() < until) {
+        await sleep(Math.min(until - now(), BEAT_EVERY_MS));
+        if (!lock.beat()) return undefined;
+      }
       continue;
     }
     passes++;

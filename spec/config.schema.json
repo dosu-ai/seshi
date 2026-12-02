@@ -674,7 +674,7 @@
           "maximum": 9007199254740991
         },
         "max_ingest_bytes": {
-          "description": "Bytes of those requests' bodies, as their Content-Length says (the size cap without one), one instance takes in at once; past it, 429 with Retry-After. A request is always let in when none is in flight, whatever its size. 0 for no bound.",
+          "description": "Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, 429 with Retry-After, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. 0 for no bound.",
           "default": "512MiB",
           "x-seshi-format": "bytes",
           "anyOf": [

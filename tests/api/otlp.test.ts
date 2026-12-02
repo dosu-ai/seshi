@@ -281,7 +281,7 @@ describe("POST /otlp/v1/traces", () => {
         ),
       );
       expect(refused.status).toBe(429);
-      expect(refused.headers.get("retry-after")).toBe("2");
+      expect(refused.headers.get("retry-after")).toMatch(/^[1-4]$/);
       expect(await refused.json()).toMatchObject({ code: 14 });
       expect(pulled).toBe(0);
       release();

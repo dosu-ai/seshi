@@ -1367,7 +1367,7 @@ type = "otlp"
     ]);
     const refused = burst.filter((r) => r.status === 429);
     expect(refused.length).toBeGreaterThan(0);
-    for (const r of refused) expect(r.headers.get("retry-after")).toBe("2");
+    for (const r of refused) expect(r.headers.get("retry-after")).toMatch(/^[1-4]$/);
 
     const broken: Store = {
       url: store.url,

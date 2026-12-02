@@ -633,7 +633,7 @@ body that, decoded (gunzipped), is larger than any upload can need: twice
 `limits.max_upload_bytes` plus 1 MiB. `502 storage_error` is the bucket failing and is
 retryable. `429 ingest_busy`, with `Retry-After`, is the server taking in as many uploads as
 `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow: send again after that long
-(the body was not read).
+(the body was refused before it was read, or while it was read).
 
 #### Labels
 

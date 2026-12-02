@@ -595,8 +595,8 @@ paths:
         "429":
           description: |
             `ingest_busy`: the server is taking in as many uploads and OTLP requests as
-            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow. The body was not
-            read; send it again after `Retry-After`.
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow, refused before
+            its body is read or while it is read; send it again after `Retry-After` (1 to 4 s).
           headers:
             Retry-After:
               description: Seconds to wait.
@@ -1453,7 +1453,8 @@ paths:
           description: |
             The server is taking in as many uploads and OTLP requests as
             `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow (`code` 14,
-            unavailable). The body was not read; exporters retry after `Retry-After`.
+            unavailable), refused before the body is read or while it is read; exporters retry
+            after `Retry-After` (1 to 4 s).
           headers:
             Retry-After:
               description: Seconds to wait.

@@ -100,7 +100,7 @@ import {
   sourcesWithRecords,
   type TokenKind,
 } from "@seshi/store";
-import { INGEST_RETRY_AFTER_S, IngestGate } from "./admission";
+import { IngestBusy, IngestGate, type IngestTicket, ingestRetryAfter } from "./admission";
 import { inflateCapped, readCapped } from "./otlp/body";
 import { otlpTraces } from "./otlp/receiver";
 import { eventsRequestOf, searchRequestOf, sessionListRequestOf } from "./search";
@@ -180,7 +180,13 @@ function tooLarge(max: number): HttpError {
   return new HttpError(413, "too_large", `request body exceeds ${max} bytes`);
 }
 
-async function readBody(request: Request, max: number): Promise<Uint8Array> {
+/** A request's body, at most `max` bytes (inflated, for a gzipped one). `onBytes` hears the bytes
+ * taken into memory so far after each chunk; a throw from it stops the read and is rethrown. */
+async function readBody(
+  request: Request,
+  max: number,
+  onBytes?: (total: number) => void,
+): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > max) throw tooLarge(max);
   const encoding = request.headers.get("content-encoding")?.toLowerCase();
@@ -189,7 +195,9 @@ async function readBody(request: Request, max: number): Promise<Uint8Array> {
   }
   const stream = request.body;
   if (!stream) return new Uint8Array();
-  if (!encoding || encoding === "identity") return readCapped(stream, max, () => tooLarge(max));
+  if (!encoding || encoding === "identity") {
+    return readCapped(stream, max, () => tooLarge(max), onBytes);
+  }
   return inflateCapped(
     stream,
     { wire: max, inflated: max },
@@ -198,11 +206,16 @@ async function readBody(request: Request, max: number): Promise<Uint8Array> {
       inflated: () => tooLarge(max),
       invalid: () => new HttpError(400, "bad_encoding", "body is not valid gzip"),
     },
+    onBytes,
   );
 }
 
-async function readJson(request: Request, max: number): Promise<Record<string, unknown>> {
-  const bytes = await readBody(request, max);
+async function readJson(
+  request: Request,
+  max: number,
+  onBytes?: (total: number) => void,
+): Promise<Record<string, unknown>> {
+  const bytes = await readBody(request, max, onBytes);
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes));
@@ -306,36 +319,43 @@ export function createApp(instance: Instance) {
     instance.limits.max_ingest_bytes ?? (DEFAULT_LIMITS.max_ingest_bytes as number),
   );
 
-  /** A request body's size for the ingest gate: its `Content-Length`, or `max` without one. */
-  function declaredBytes(request: Request, max: number): number {
+  /** What a request's body is known to need before it is read, for the ingest gate: its
+   * `Content-Length`, 0 when it has none. A gzipped body grows to its inflated size as it is
+   * read (`IngestTicket.reach`). */
+  function declaredBytes(request: Request): number {
     const declared = Number(request.headers.get("content-length") ?? Number.NaN);
-    return Number.isFinite(declared) && declared >= 0 ? declared : max;
+    return Number.isFinite(declared) && declared >= 0 ? declared : 0;
   }
 
-  /** Run `handler` with a slot in the ingest gate, counting the body as its declared length
-   * (`max` without one), or answer 429 `ingest_busy` when the gate is full. */
+  function ingestBusy(): Response {
+    const after = ingestRetryAfter();
+    return json(
+      {
+        error: {
+          code: "ingest_busy",
+          message: `the server is taking in as many uploads as [limits] allows; retry in ${after}s`,
+        },
+      },
+      429,
+      { "retry-after": String(after) },
+    );
+  }
+
+  /** Run `handler` with a hold on the ingest gate, or answer 429 `ingest_busy` when the gate is
+   * full, or fills while the handler reads its body. */
   async function admitted(
     request: Request,
-    max: number,
-    handler: () => Promise<Response>,
+    handler: (ticket: IngestTicket) => Promise<Response>,
   ): Promise<Response> {
-    const leave = ingest.enter(declaredBytes(request, max));
-    if (!leave) {
-      return json(
-        {
-          error: {
-            code: "ingest_busy",
-            message: `the server is taking in as many uploads as [limits] allows; retry in ${INGEST_RETRY_AFTER_S}s`,
-          },
-        },
-        429,
-        { "retry-after": String(INGEST_RETRY_AFTER_S) },
-      );
-    }
+    const ticket = ingest.enter(declaredBytes(request));
+    if (!ticket) return ingestBusy();
     try {
-      return await handler();
+      return await handler(ticket);
+    } catch (err) {
+      if (err instanceof IngestBusy) return ingestBusy();
+      throw err;
     } finally {
-      leave();
+      ticket.leave();
     }
   }
 
@@ -513,11 +533,15 @@ export function createApp(instance: Instance) {
 
   route("POST", "/v1/sessions", async ({ request }) => {
     const principal = await caller(request, "sessions:write");
-    return admitted(request, bodyLimit, () => storeUpload(request, principal));
+    return admitted(request, (ticket) => storeUpload(request, principal, ticket));
   });
 
-  async function storeUpload(request: Request, principal: Principal): Promise<Response> {
-    const body = await readJson(request, bodyLimit);
+  async function storeUpload(
+    request: Request,
+    principal: Principal,
+    ticket: IngestTicket,
+  ): Promise<Response> {
+    const body = await readJson(request, bodyLimit, ticket.reach);
     // Before seshi 0.16 the format was sent as `agent` and the encoding as `format`: a body
     // with `agent` is read that way, so uploaders installed before keep working.
     const legacy = body.agent !== undefined;
@@ -1214,11 +1238,10 @@ export function createApp(instance: Instance) {
     return json(document, 200, { etag, "cache-control": "private, no-cache" });
   });
 
-  const otlpWire = instance.limits.max_otlp_bytes ?? (DEFAULT_LIMITS.max_otlp_bytes as number);
   const traces = otlpTraces(instance, {
     bearer,
-    admit: (request) => ingest.enter(declaredBytes(request, otlpWire)),
-    retryAfterS: INGEST_RETRY_AFTER_S,
+    admit: (request) => ingest.enter(declaredBytes(request)),
+    retryAfterS: ingestRetryAfter,
     caps: {
       wire: instance.limits.max_otlp_bytes ?? (DEFAULT_LIMITS.max_otlp_bytes as number),
       inflated:

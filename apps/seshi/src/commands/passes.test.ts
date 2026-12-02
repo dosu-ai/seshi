@@ -32,11 +32,17 @@ describe("passUntilSettled", () => {
       { uploaded: 1 },
       { uploaded: 0 },
     ]);
+    let clock = 0;
     const slept: number[] = [];
     const seen: PassSummary[] = [];
     await passUntilSettled(u.uploader, lock, new Set(["a"]), {
       maxPasses: 2,
-      sleep: async (ms) => void slept.push(ms),
+      now: () => clock,
+      random: () => 0,
+      sleep: async (ms) => {
+        slept.push(ms);
+        clock += ms;
+      },
       onPass: (s) => void seen.push(s),
     });
     expect(slept).toEqual([2000, 2000]);
@@ -50,10 +56,45 @@ describe("passUntilSettled", () => {
     await passUntilSettled(u.uploader, lock, new Set(["a"]), {
       busyWindowMs: 150_000,
       now: () => clock,
+      random: () => 0,
       sleep: async (ms) => {
         clock += ms;
       },
     });
     expect(u.calls()).toBe(4);
+  });
+
+  it("adds up to a quarter more to the wait the server asked for", async () => {
+    let clock = 0;
+    const slept: number[] = [];
+    const u = uploader([{ uploaded: 0, busyMs: 2000 }, { uploaded: 0 }]);
+    await passUntilSettled(u.uploader, lock, new Set(["a"]), {
+      now: () => clock,
+      random: () => 0.5,
+      sleep: async (ms) => {
+        slept.push(ms);
+        clock += ms;
+      },
+    });
+    expect(slept).toEqual([2250]);
+  });
+
+  it("beats the lock through a long wait, and stops when another uploader took it over", async () => {
+    let clock = 0;
+    let beats = 0;
+    const slept: number[] = [];
+    const held = { beat: () => ++beats < 4 } as unknown as HeldUploaderLock;
+    const u = uploader([{ uploaded: 0, busyMs: 10 * 60_000 }]);
+    await passUntilSettled(u.uploader, held, new Set(["a"]), {
+      now: () => clock,
+      random: () => 0,
+      sleep: async (ms) => {
+        slept.push(ms);
+        clock += ms;
+      },
+    });
+    // One beat before the pass, then one per 30 s of the wait until a beat fails.
+    expect(slept).toEqual([30_000, 30_000, 30_000]);
+    expect(u.calls()).toBe(1);
   });
 });
