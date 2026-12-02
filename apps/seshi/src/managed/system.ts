@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, rmSync, statSync } from "node:fs";
 import { dirname, posix, win32 } from "node:path";
 import { writeFileAtomic } from "@seshi/kit";
 import type { Exec } from "../capture-service";
@@ -304,64 +304,61 @@ export function unsafeBinary(
 }
 
 /** Why a folder that `managed install` writes into would be unsafe or unreadable for other users,
- * or undefined when it is fine (POSIX only; Windows folders get their ACL set instead). The
- * folder and each existing ancestor must be owned by root, not writable by group or others
- * (sticky folders such as /tmp aside), and searchable by everyone. Folders that do not exist
- * yet are skipped: install makes them `0755`. Install refuses rather than changing the mode of a
- * folder it did not make. */
+ * or undefined when it is fine (POSIX only; Windows folders get their ACL set instead). Every
+ * folder on the way, from `/` down, must be owned by root, not writable by group or others
+ * (sticky folders such as /tmp aside), and searchable by everyone. A link on the way is followed
+ * where it points, so each folder the kernel walks through is checked, links to links included.
+ * Folders that do not exist yet are skipped: install makes them `0755`. Install refuses rather
+ * than changing the mode of a folder it did not make. */
 export function unsafeFolder(
   dir: string,
-  options: {
-    stat?: (path: string) => { mode: number; uid: number } | undefined;
-    realpath?: (path: string) => string;
-  } = {},
+  options: { lstat?: (path: string) => FolderEntry | undefined } = {},
 ): string | undefined {
-  const stat =
-    options.stat ??
-    ((path: string) => {
-      try {
-        const s = statSync(path);
-        return { mode: s.mode, uid: s.uid };
-      } catch {
-        return undefined;
-      }
-    });
-  const realpath =
-    options.realpath ??
-    ((path: string) => {
-      try {
-        return realpathSync(path);
-      } catch {
-        return path;
-      }
-    });
-  const chain = (from: string): string | undefined => {
-    let path = from;
-    for (;;) {
-      const s = stat(path);
-      if (s !== undefined) {
-        const sticky = (s.mode & 0o1000) !== 0;
-        if (s.uid !== 0) return `${path} is not owned by root`;
-        if ((s.mode & 0o022) !== 0 && !sticky)
-          return `${path} can be written by its group or others`;
-        if ((s.mode & 0o001) === 0) {
-          return `${path} cannot be searched by other users (mode ${(s.mode & 0o7777).toString(8)})`;
-        }
-      }
-      const parent = dirname(path);
-      if (parent === path) return undefined;
-      path = parent;
+  const lstat = options.lstat ?? realLstat;
+  const rule = (path: string, s: FolderEntry): string | undefined => {
+    const sticky = (s.mode & 0o1000) !== 0;
+    if (s.uid !== 0) return `${path} is not owned by root`;
+    if ((s.mode & 0o022) !== 0 && !sticky) return `${path} can be written by its group or others`;
+    if ((s.mode & 0o001) === 0) {
+      return `${path} cannot be searched by other users (mode ${(s.mode & 0o7777).toString(8)})`;
     }
+    return undefined;
   };
-  const lexical = chain(dir);
-  if (lexical !== undefined) return lexical;
-  // stat follows links, so a linked folder's own ancestors are checked too: /etc/seshi linked to
-  // /root/seshi must fail on /root.
-  let existing = dir;
-  while (stat(existing) === undefined && dirname(existing) !== existing)
-    existing = dirname(existing);
-  const resolved = realpath(existing);
-  return resolved === existing ? undefined : chain(resolved);
+  const walk = (path: string, links: number): string | undefined => {
+    if (links > 40) return `${dir} goes through too many links`;
+    const parts = posix.resolve(path).split("/").filter(Boolean);
+    let at = "/";
+    const top = lstat(at);
+    const problem = top === undefined ? undefined : rule(at, top);
+    if (problem !== undefined) return problem;
+    for (const [i, part] of parts.entries()) {
+      const next = posix.join(at, part);
+      const s = lstat(next);
+      if (s === undefined) return undefined;
+      if (s.link !== undefined) {
+        return walk(posix.join(posix.resolve(at, s.link), ...parts.slice(i + 1)), links + 1);
+      }
+      const bad = rule(next, s);
+      if (bad !== undefined) return bad;
+      at = next;
+    }
+    return undefined;
+  };
+  return walk(dir, 0);
+}
+
+/** A folder's mode and owner, and where it points when it is a link. */
+export type FolderEntry = { mode: number; uid: number; link?: string };
+
+function realLstat(path: string): FolderEntry | undefined {
+  try {
+    const s = lstatSync(path);
+    return s.isSymbolicLink()
+      ? { mode: s.mode, uid: s.uid, link: readlinkSync(path) }
+      : { mode: s.mode, uid: s.uid };
+  } catch {
+    return undefined;
+  }
 }
 
 /** BUILTIN\Administrators, NT AUTHORITY\SYSTEM and BUILTIN\Users, by SID. */

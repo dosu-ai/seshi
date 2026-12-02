@@ -18,6 +18,7 @@ import { EXIT } from "./cli/exit";
 import { INTEGRATIONS } from "./integrations";
 import { main } from "./main";
 import {
+  type FolderEntry,
   installSystemEntry,
   managedLaunchdPlist,
   managedSystemdService,
@@ -154,37 +155,38 @@ describe("what only administrators may change", () => {
   });
 
   it("is a config folder root owns and every user can search, checked before install writes", () => {
-    const tree: Record<string, { mode: number; uid: number }> = {
+    const tree: Record<string, FolderEntry> = {
       "/": { mode: 0o40755, uid: 0 },
       "/etc": { mode: 0o40755, uid: 0 },
       "/etc/seshi": { mode: 0o40755, uid: 0 },
       "/root": { mode: 0o40700, uid: 0 },
+      "/root/seshi": { mode: 0o40755, uid: 0 },
       "/home": { mode: 0o40755, uid: 0 },
       "/home/alice": { mode: 0o40755, uid: 501 },
       "/srv": { mode: 0o40775, uid: 0 },
       "/tmp": { mode: 0o41777, uid: 0 },
+      // Links: one hop into /root, two hops through /root back to /etc, and a relative one.
+      "/etc/linked": { mode: 0o120777, uid: 0, link: "/root/seshi" },
+      "/root/seshi/link": { mode: 0o120777, uid: 0, link: "/etc/seshi" },
+      "/etc/twice": { mode: 0o120777, uid: 0, link: "/root/seshi/link" },
+      "/etc/near": { mode: 0o120777, uid: 0, link: "seshi" },
+      "/etc/loop": { mode: 0o120777, uid: 0, link: "/etc/loop" },
     };
-    const stat = (path: string) => tree[path];
-    expect(unsafeFolder("/etc/seshi", { stat })).toBeUndefined();
+    const lstat = (path: string) => tree[path];
+    expect(unsafeFolder("/etc/seshi", { lstat })).toBeUndefined();
     // Folders install will make are skipped; their existing ancestors are checked.
-    expect(unsafeFolder("/etc/seshi/keys/new", { stat })).toBeUndefined();
-    expect(unsafeFolder("/root/seshi", { stat })).toMatch(/\/root cannot be searched/);
-    expect(unsafeFolder("/home/alice/seshi", { stat })).toMatch(
+    expect(unsafeFolder("/etc/seshi/keys/new", { lstat })).toBeUndefined();
+    expect(unsafeFolder("/root/seshi", { lstat })).toMatch(/\/root cannot be searched/);
+    expect(unsafeFolder("/home/alice/seshi", { lstat })).toMatch(
       /\/home\/alice is not owned by root/,
     );
-    expect(unsafeFolder("/srv/seshi", { stat })).toMatch(/\/srv can be written by its group/);
-    expect(unsafeFolder("/tmp/seshi", { stat })).toBeUndefined();
-    // A link is followed: its target's own ancestors must pass too.
-    const linked: Record<string, { mode: number; uid: number }> = {
-      ...tree,
-      "/etc/linked": { mode: 0o40755, uid: 0 },
-      "/root/seshi": { mode: 0o40755, uid: 0 },
-    };
-    const realpath = (path: string) => (path === "/etc/linked" ? "/root/seshi" : path);
-    expect(unsafeFolder("/etc/linked", { stat: (p) => linked[p], realpath })).toMatch(
-      /\/root cannot be searched/,
-    );
-    expect(unsafeFolder("/etc/seshi", { stat: (p) => linked[p], realpath })).toBeUndefined();
+    expect(unsafeFolder("/srv/seshi", { lstat })).toMatch(/\/srv can be written by its group/);
+    expect(unsafeFolder("/tmp/seshi", { lstat })).toBeUndefined();
+    // Each folder a link leads through is checked, not just where it ends up.
+    expect(unsafeFolder("/etc/linked", { lstat })).toMatch(/\/root cannot be searched/);
+    expect(unsafeFolder("/etc/twice", { lstat })).toMatch(/\/root cannot be searched/);
+    expect(unsafeFolder("/etc/near/keys", { lstat })).toBeUndefined();
+    expect(unsafeFolder("/etc/loop", { lstat })).toMatch(/too many links/);
   });
 
   it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {
