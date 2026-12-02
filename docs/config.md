@@ -443,7 +443,8 @@ once: each upload is read into memory, normalized and redacted whole, so many ma
 `seshi upload --since 30d` together, or one long session each, would otherwise all be in
 memory at the same time. A refused request costs the server nothing, and the client waits
 `Retry-After` (2 s); the uploader also stops its pass there, so the rest of its sessions wait
-rather than each be sent and refused.
+rather than each be sent and refused, and `seshi upload` keeps waiting and going on for up to 30
+minutes rather than give up.
 
 ### `[records]`
 

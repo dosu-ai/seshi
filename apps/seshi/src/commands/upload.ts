@@ -285,7 +285,21 @@ async function upload(
     const lock = acquireUploaderLock(paths);
     if (lock) {
       try {
-        signIn = await passUntilSettled(runtime.uploader, lock, only);
+        // Progress on stderr: a backfill of many sessions takes minutes, more when the server
+        // is busy, and the list of outcomes only comes at the end.
+        let sent = 0;
+        let lastLine = 0;
+        if (!json && only.size > 1) ctx.stderr(`seshi: uploading ${only.size} sessions…`);
+        signIn = await passUntilSettled(runtime.uploader, lock, only, {
+          onPass: (pass) => {
+            sent += pass.uploaded;
+            if (json || pass.busyMs === undefined || Date.now() - lastLine < 10_000) return;
+            lastLine = Date.now();
+            ctx.stderr(
+              `seshi: the server is busy; ${sent} sent so far, trying again in ${Math.ceil(pass.busyMs / 1000)}s`,
+            );
+          },
+        });
       } finally {
         lock.release();
       }

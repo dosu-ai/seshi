@@ -695,11 +695,13 @@ describe("the upload protocol", () => {
       hooked(id);
     }
     server.failNext = [new ServerError(429, "ingest_busy", "busy", undefined, 30_000)];
-    await uploader().pass();
+    expect((await uploader().pass()).busyMs).toBe(30_000);
     // One upload was sent and refused; the other two wait for the next pass.
     expect(server.uploads).toHaveLength(1);
     const refused = server.uploads[0]?.session_id as string;
-    expect(session(refused)).toMatchObject({ failures: 1, error: { permanent: false } });
+    expect(session(refused)).toMatchObject({ error: { code: "busy", permanent: false } });
+    // Busy is not a failure: the backoff does not grow.
+    expect(session(refused).failures).toBeUndefined();
     // 30 s, not the 1 s backoff.
     expect(session(refused).next_attempt_at).toBe(new Date(clock.getTime() + 30_000).toISOString());
     await uploader().pass();

@@ -179,6 +179,9 @@ export interface PassSummary {
   retrying?: number;
   /** Set when a sign-in is needed; nothing was sent after it. */
   signIn?: string;
+  /** Set when the server said it was busy (429 or 503 with `Retry-After`): nothing was sent
+   * after it, and this is how long it asked to wait, in ms. */
+  busyMs?: number;
 }
 
 interface PassProgress {
@@ -285,8 +288,9 @@ interface SyncOutcome {
   uploaded: number;
   failed?: boolean;
   transient?: string;
-  /** The server asked for a pause (429 or 503 with `Retry-After`): the pass sends no more. */
-  busy?: boolean;
+  /** The server asked for a pause of this many ms (429 or 503 with `Retry-After`): the pass
+   * sends no more. */
+  busyMs?: number;
   signIn?: string;
 }
 
@@ -682,7 +686,10 @@ export class Uploader {
         if (outcome.transient) transientFailure = outcome.transient;
         // The server is taking in all it can: the other sessions wait for the next pass rather
         // than each be sent and refused.
-        if (outcome.busy) break;
+        if (outcome.busyMs !== undefined) {
+          summary.busyMs = outcome.busyMs;
+          break;
+        }
       }
     }
     return { succeeded, snapshot, ...(transientFailure !== undefined ? { transientFailure } : {}) };
@@ -1137,17 +1144,23 @@ export class Uploader {
     return saved;
   }
 
-  /** One more failure in a row, and the next attempt after the backoff, or after `atLeastMs`
-   * when the server asked for longer (`Retry-After`; never past `retryMaxMs`). */
-  private backoffStep(code: string, text: string, atLeastMs = 0): SessionStep {
+  /** One more failure in a row, and the next attempt after the backoff. */
+  private backoffStep(code: string, text: string): SessionStep {
     return (s) => {
       s.failures = (s.failures ?? 0) + 1;
-      const delay = Math.min(
-        this.retryMaxMs,
-        Math.max(atLeastMs, this.retryBaseMs * 2 ** (s.failures - 1)),
-      );
+      const delay = Math.min(this.retryMaxMs, this.retryBaseMs * 2 ** (s.failures - 1));
       s.next_attempt_at = new Date(this.now().getTime() + delay).toISOString();
       s.error = { code, message: text, permanent: false, at: this.now().toISOString() };
+    };
+  }
+
+  /** The server was busy and asked to wait `ms` (`Retry-After`): the next attempt then, never
+   * past `retryMaxMs`. Not a failure, so it does not grow the backoff. */
+  private busyStep(text: string, ms: number): SessionStep {
+    return (s) => {
+      const delay = Math.min(this.retryMaxMs, ms);
+      s.next_attempt_at = new Date(this.now().getTime() + delay).toISOString();
+      s.error = { code: "busy", message: text, permanent: false, at: this.now().toISOString() };
     };
   }
 
@@ -1515,12 +1528,16 @@ export class Uploader {
     this.log(`${key}: will retry: ${message(err)}`);
     const busy = busyFor(err);
     return {
-      saves: [this.backoffStep("unavailable", message(err), busy)],
+      saves: [
+        busy !== undefined
+          ? this.busyStep(message(err), busy)
+          : this.backoffStep("unavailable", message(err)),
+      ],
       next: {
         stop: {
           failed: true,
           transient: message(err),
-          ...(busy !== undefined ? { busy: true } : {}),
+          ...(busy !== undefined ? { busyMs: busy } : {}),
         },
       },
     };
