@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadCliConfig } from "./configs";
 import { ConfigError } from "./load";
-import { managedLayer, nodeManagedFs, readManagedConfig, untrustedFile } from "./managed";
+import {
+  fullyQualified,
+  managedLayer,
+  nodeManagedFs,
+  readManagedConfig,
+  untrustedFile,
+} from "./managed";
 import { managedConfigPath } from "./paths";
 
 const MANAGED = "/etc/seshi/managed.toml";
@@ -168,6 +174,18 @@ describe("the managed CLI config", () => {
     expect(() =>
       managedLayer("/etc/seshi/managed.toml", '[managed]\norg_key_file = "private/../org-key"'),
     ).toThrow(/absolute path/);
+  });
+
+  it("takes as absolute only what names one file on the platform reading it", () => {
+    expect(fullyQualified("/etc/seshi/org-key", "linux")).toBe(true);
+    expect(fullyQualified("C:\\keys\\org-key", "linux")).toBe(false);
+    expect(fullyQualified("private/../org-key", "darwin")).toBe(false);
+    expect(fullyQualified("C:\\ProgramData\\seshi\\org-key", "win32")).toBe(true);
+    expect(fullyQualified("c:/ProgramData/seshi/org-key", "win32")).toBe(true);
+    expect(fullyQualified("\\\\fs\\it\\org-key", "win32")).toBe(true);
+    expect(fullyQualified("\\keys\\org-key", "win32")).toBe(false);
+    expect(fullyQualified("C:keys\\org-key", "win32")).toBe(false);
+    expect(fullyQualified("/etc/seshi/org-key", "win32")).toBe(false);
   });
 
   it("refuses a bad [managed] or a bad setting, naming the file", () => {

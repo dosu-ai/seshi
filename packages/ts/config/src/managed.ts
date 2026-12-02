@@ -1,10 +1,17 @@
 import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, win32 } from "node:path";
 import * as z from "zod";
 import { ConfigError, type ListAddition, type OverrideLayer, parseConfigToml } from "./load";
 import { isPlainObject, type PlainObject } from "./shape";
 
 export { MANAGED_CONFIG_NAME, managedConfigPath } from "./paths";
+
+/** Whether a path names one file whoever reads it, from wherever: rooted at `/` on macOS and
+ * Linux; on Windows, a drive and its root (`C:\\...`) or a share (`\\\\server\\share\\...`), not
+ * `\\keys`, which takes the reader's current drive. */
+export function fullyQualified(path: string, platform: NodeJS.Platform): boolean {
+  if (platform !== "win32") return path.startsWith("/");
+  return /^[A-Za-z]:[\\/]/.test(path) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(path);
+}
 
 /** `[managed]`: what only a managed config says, about the rollout itself. */
 export const managedSettingsSchema = z
@@ -24,7 +31,7 @@ export const managedSettingsSchema = z
     org_key_file: z
       .string()
       .min(1)
-      .refine((p) => isAbsolute(p) || win32.isAbsolute(p), {
+      .refine((p) => fullyQualified(p, process.platform), {
         message: "must be an absolute path: every user's seshi reads it, from wherever it runs",
       })
       .optional()
