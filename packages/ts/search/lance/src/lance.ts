@@ -183,6 +183,13 @@ function sameVersions(a: Versions, b: Versions): boolean {
   return true;
 }
 
+/** `table`'s latest version, with whatever another process committed within
+ * `readConsistency`: the handle shows it from now on too. */
+async function latestVersion(table: Table): Promise<number> {
+  await table.checkoutLatest();
+  return table.version();
+}
+
 /** Keep only baseline entries that match a current physical table and are not ahead of its
  * current version: a legacy positional entry from before a 0.36.1 scrub (or any impossible
  * version ahead of `current`) cannot be tied to the current table and is dropped so a fresh
@@ -251,6 +258,20 @@ const SCAN_LOG_EVERY = MINUTE;
  * index alone (`stuck`). It doubles with each such optimize in a row, up to `optimizeEvery`. */
 const STUCK_RETRY = MINUTE;
 const SKIP_LOG_EVERY = 5 * MINUTE;
+/** How often a pass that committed nothing still writes `caught_up_at`, the counts and
+ * `feed_through` to `meta`. Each write is a version of `meta`, and an idle worker passes every
+ * `search.interval` (15 s): writing on every pass made 5,760 versions a day. Readers in other
+ * processes see `caught_up_at` this much older at most while nothing changes; `seshi doctor`
+ * warns only once it is 15 minutes old. */
+const IDLE_META_EVERY = 5 * MINUTE;
+/** `meta` is compacted, and the versions no reader can hold removed, once it has been written
+ * this many times since it last was, whatever the other tables do. Removing a version costs
+ * about 22 ms and 3 requests, so a backlog of 900 stalled the worker for 34 s on S3. */
+const META_OPTIMIZE_WRITES = 100;
+/** `meta`'s version after its last compaction. A worker that opens the index counts the writes
+ * since from it, so one that runs a pass and exits (`seshi sync search` under cron), or restarts
+ * often, still compacts `meta` once it is due. */
+const META_OPTIMIZED_VERSION = "meta_optimized_version";
 const FULL_OPTIMIZE_PENDING = "full_optimize_pending";
 type CompactTrigger = "time" | "commits" | "rows" | "build";
 type CompactScope = "all" | "changed" | "events";
@@ -740,6 +761,9 @@ export class LanceIndex implements IndexStore {
   private metaRead: Promise<Meta> | undefined;
   /** Counts writes to `meta`, so a read that started before one is not kept. */
   private metaWrites = 0;
+  /** `metaWrites` when `meta`'s writes since its last compaction were last read from its
+   * version: `maintain()` reads them again only once this worker has written since. */
+  private metaCountedAt = -1;
   /** The last check that the live generation's tables can be read (`ready()`), kept like `meta`. */
   private probe: { tables: string; at: number; done: Promise<void> } | undefined;
   /** Rows committed to a generation being built since its tables were last optimized. */
@@ -775,6 +799,33 @@ export class LanceIndex implements IndexStore {
   /** Whether `meta` needs to be optimized after a full compaction; kept true on failure or
    * abort so the next idle pass retries it. */
   private metaOptimizePending = false;
+  /** `metaWrites` when `meta` was last optimized: it is again once `META_OPTIMIZE_WRITES` more
+   * have been made. `open` sets it below zero by the versions `meta` gained since its last
+   * compaction (`META_OPTIMIZED_VERSION`), so the count goes on across restarts. */
+  private metaOptimizedAt = 0;
+  /** Commits that wrote something, by generation. `passDone` writes `meta` again only after one,
+   * or once `IDLE_META_EVERY` has passed. */
+  private readonly writes = new Map<string, number>();
+  /** What `passDone` last wrote to `meta`, by generation: the generation's `writes` then, when,
+   * and the versions of the `events` and `sessions` tables it counted, by name. Another worker
+   * may commit to them (a rolling restart), so a pass writes again once they differ. A
+   * compaction moves them too, and counts as a change: another worker's commit can land between
+   * the version read before an optimize and the optimize, and the version it produces then holds
+   * that commit. Lost on a restart, so the first pass after one writes. */
+  private readonly caughtUpWritten = new Map<
+    string,
+    { writes: number; at: number; tables: Map<string, number> }
+  >();
+  /** The newest stamp committed to each generation's copy of the feed. `readThrough` moves
+   * `feed_through` at once while one is past it, since moving it shows that entry. */
+  private readonly feedStamp = new Map<string, string>();
+  /** The version of each generation's copy of the feed when `readThrough` last read it for
+   * entries past `feed_through`. Another worker (the outgoing one in a rolling restart) may
+   * commit an entry and mark it seen, then stop before moving `feed_through`: no pass of this
+   * one reads that entry, so it reads the copy again whenever its version has moved. */
+  private readonly feedChecked = new Map<string, number>();
+  /** When `readThrough` last wrote `feed_through`, by generation. */
+  private readonly feedWritten = new Map<string, number>();
   /** Last scrub-skip warning emitted, to rate-limit expected skips during a long scrub. */
   private lastSkipLog: { key: string; at: number } | undefined;
   /** When this worker's last compaction ended and how long it took, in ms. A compaction
@@ -832,6 +883,7 @@ export class LanceIndex implements IndexStore {
       );
     }
     if (this.options.readOnly) return;
+    await this.metaWritesSinceOptimized(meta);
     if (deployment === undefined) await this.setMeta({ deployment: this.deployment });
     const active = this.live(meta);
     const building = this.building(meta);
@@ -892,6 +944,18 @@ export class LanceIndex implements IndexStore {
     }
     if (writes === this.metaWrites) this.cached = { meta, at: now };
     return meta;
+  }
+
+  /** How many times `meta` has been written since its last compaction, by any worker, read
+   * from its version and `META_OPTIMIZED_VERSION` in `meta` as given (read fresh). Sets
+   * `metaOptimizedAt` to match, so the count goes on from there. */
+  private async metaWritesSinceOptimized(meta: Meta): Promise<number> {
+    const version = await (this.metaTable as Table).version();
+    const optimized = Number(meta.get(META_OPTIMIZED_VERSION) ?? 0);
+    const since = Math.max(0, version - optimized);
+    this.metaOptimizedAt = this.metaWrites - since;
+    this.metaCountedAt = this.metaWrites;
+    return since;
   }
 
   /** Forget what was read of `meta`, after writing it. */
@@ -1860,6 +1924,11 @@ export class LanceIndex implements IndexStore {
         again(row, sessions.get(String(row.archive_id)) as IndexedSession);
       }
     }
+    // A page that writes nothing (an idle pass's) leaves `caught_up_at` and the counts as they
+    // were: `passDone` need not write them again.
+    if (sessionRows.length > 0 || page.feed.length > 0 || page.seen.length > 0) {
+      this.writes.set(gen, (this.writes.get(gen) ?? 0) + 1);
+    }
     // 2. events: insert and update, through the btree on id.
     await step("events");
     if (eventRows.length > 0) {
@@ -1933,6 +2002,12 @@ export class LanceIndex implements IndexStore {
         name,
         entry: JSON.stringify(entry),
       }));
+      const newest =
+        rows
+          .map((r) => r.stamp)
+          .sort()
+          .at(-1) ?? "";
+      if (newest > (this.feedStamp.get(gen) ?? "")) this.feedStamp.set(gen, newest);
       await (await this.table(meta, gen, "changes"))
         .mergeInsert(["stamp", "owner", "name"])
         .whenNotMatchedInsertAll()
@@ -2102,9 +2177,40 @@ export class LanceIndex implements IndexStore {
     const meta = await this.meta(true);
     if (this.writing(meta) !== gen) return;
     const held = meta.get(gk(gen, "feed_through"));
-    if (held === undefined || Date.parse(through) > Date.parse(held)) {
-      await this.setMeta({ [gk(gen, "feed_through")]: through });
+    if (held !== undefined && Date.parse(through) <= Date.parse(held)) return;
+    if (held !== undefined) {
+      // The newest entry past `held`, once the copy has changed since the last look: another
+      // worker may have committed it and marked it seen, so no pass of this one reads it. The
+      // `stamp` index makes this a few milliseconds.
+      const changes = await this.table(meta, gen, "changes");
+      const version = await latestVersion(changes);
+      if (this.feedChecked.get(gen) !== version) {
+        const rows = await changes
+          .query()
+          .where(`stamp > ${sqlString(changeStamp(held))}`)
+          .select(["stamp"])
+          .orderBy({ columnName: "stamp", ascending: false })
+          .limit(1)
+          .toArray();
+        const newest = rows[0] === undefined ? "" : String(rows[0].stamp);
+        if (newest > (this.feedStamp.get(gen) ?? "")) this.feedStamp.set(gen, newest);
+        this.feedChecked.set(gen, version);
+      }
     }
+    // With every entry committed to the copy already at or before `held`, moving it shows no
+    // reader anything new: it moves once an `IDLE_META_EVERY`, not on every pass.
+    const written = this.feedWritten.get(gen);
+    const unseen = (this.feedStamp.get(gen) ?? "") > (held === undefined ? "" : changeStamp(held));
+    if (
+      held !== undefined &&
+      written !== undefined &&
+      !unseen &&
+      this.now() - written < IDLE_META_EVERY
+    ) {
+      return;
+    }
+    await this.setMeta({ [gk(gen, "feed_through")]: through });
+    this.feedWritten.set(gen, this.now());
   }
 
   async passDone(gen: string, at: string): Promise<boolean> {
@@ -2112,6 +2218,23 @@ export class LanceIndex implements IndexStore {
     if (this.writing(meta) !== gen) return false;
     // Never make live (or keep building) a generation already on its way out.
     if (trashed(meta).some((t) => t.gen === gen && t.table === undefined)) return false;
+    // Nothing committed since this process last wrote the pass's end, by it or by another
+    // worker: the counts are as they were, and `caught_up_at` moves once an `IDLE_META_EVERY`
+    // (one version of `meta`, not one per pass). A generation still to be indexed, or to go
+    // live, always writes.
+    const writes = this.writes.get(gen) ?? 0;
+    const last = this.caughtUpWritten.get(gen);
+    if (
+      last !== undefined &&
+      last.writes === writes &&
+      this.now() - last.at < IDLE_META_EVERY &&
+      meta.get(gk(gen, "indexed")) !== undefined &&
+      meta.get(gk(gen, "ready_at")) !== undefined &&
+      this.building(meta) !== gen &&
+      sameVersions(last.tables, await this.countedVersions(meta, gen))
+    ) {
+      return true;
+    }
     const values: Record<string, string> = { [gk(gen, "caught_up_at")]: at };
     if (meta.get(gk(gen, "ready_at")) === undefined) values[gk(gen, "ready_at")] = at;
     if (meta.get(gk(gen, "indexed")) === undefined) {
@@ -2122,6 +2245,8 @@ export class LanceIndex implements IndexStore {
     }
     const events = await this.table(meta, gen, "events");
     const sessions = await this.table(meta, gen, "sessions");
+    // Read before the counts: a commit between the two makes the next pass count again.
+    const tables = await this.countedVersions(meta, gen);
     values[gk(gen, "events")] = String(await events.countRows());
     values[gk(gen, "sessions")] = String(await sessions.countRows("removed = false"));
     // Building the full-text indexes can take minutes: decide on `meta` as it is now.
@@ -2143,7 +2268,19 @@ export class LanceIndex implements IndexStore {
       }
     }
     await this.setMeta(values);
+    this.caughtUpWritten.set(gen, { writes, at: this.now(), tables });
     return true;
+  }
+
+  /** The latest versions of the tables `passDone` counts, by name. Another worker may have
+   * committed to them within `readConsistency`, which the handles would not show yet. */
+  private async countedVersions(meta: Meta, gen: string): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    for (const kind of ["events", "sessions"] as const) {
+      const table = await this.table(meta, gen, kind);
+      out.set(this.tableName(meta, gen, kind), await latestVersion(table));
+    }
+    return out;
   }
 
   /** A new generation beside the live one, which keeps answering until this one catches up
@@ -2515,13 +2652,36 @@ export class LanceIndex implements IndexStore {
     ]) {
       for (const gen of state.keys()) if (!gens.includes(gen)) state.delete(gen);
     }
-    if (this.metaOptimizePending && !signal.aborted && !rowsOnly) {
+    // After a full compaction, and on its own once `meta` has been written
+    // `META_OPTIMIZE_WRITES` times since, so its versions stay few however long the other tables
+    // go without one. The count is `meta`'s version less the one its last compaction recorded,
+    // so it holds the writes of every worker, not only this one's. It is read only after this
+    // worker has written `meta` since it last read it, so an idle pass reads no version.
+    // Read as cached first, then fresh before compacting: another worker (the outgoing one in
+    // a rolling restart) may have just compacted it.
+    let metaDue = this.metaOptimizePending;
+    if (
+      !metaDue &&
+      !signal.aborted &&
+      !rowsOnly &&
+      this.metaWrites !== this.metaCountedAt &&
+      (this.metaWrites - this.metaOptimizedAt >= META_OPTIMIZE_WRITES ||
+        (await this.metaWritesSinceOptimized(await this.meta())) >= META_OPTIMIZE_WRITES)
+    ) {
+      metaDue =
+        (await this.metaWritesSinceOptimized(await this.meta(true))) >= META_OPTIMIZE_WRITES;
+    }
+    if (metaDue && !signal.aborted && !rowsOnly) {
       const started = performance.now();
       try {
         const metaTable = this.metaTable as Table;
         const cutoff = await pruneCutoff(metaTable, now - grace);
         await metaTable.optimize({ cleanupOlderThan: cutoff });
         this.metaOptimizePending = false;
+        // The version this write makes, so it is not counted as one since.
+        await this.setMeta({ [META_OPTIMIZED_VERSION]: String((await metaTable.version()) + 1) });
+        this.metaOptimizedAt = this.metaWrites;
+        this.metaCountedAt = this.metaWrites;
         this.options.log?.info(
           `search.lance compact table=meta duration_ms=${Math.round(performance.now() - started)}`,
         );

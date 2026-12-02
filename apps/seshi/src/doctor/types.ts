@@ -67,6 +67,9 @@ export interface ServerEvidence {
   reviews?: ReviewDecision[] | null;
   reviews_error?: Failure;
   changes?: { key: string; entry: ChangeEntry }[];
+  /** The owner's feed held more entries than the doctor reads, so `changes` may leave out the
+   * session's newest. */
+  changes_truncated?: boolean;
   changes_error?: Failure;
   search?: SearchEvidence;
 }
