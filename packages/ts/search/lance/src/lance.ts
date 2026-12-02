@@ -749,6 +749,9 @@ export class LanceIndex implements IndexStore {
   private metaRead: Promise<Meta> | undefined;
   /** Counts writes to `meta`, so a read that started before one is not kept. */
   private metaWrites = 0;
+  /** `metaWrites` when `meta`'s writes since its last compaction were last read from its
+   * version: `maintain()` reads them again only once this worker has written since. */
+  private metaCountedAt = -1;
   /** The last check that the live generation's tables can be read (`ready()`), kept like `meta`. */
   private probe: { tables: string; at: number; done: Promise<void> } | undefined;
   /** Rows committed to a generation being built since its tables were last optimized. */
@@ -939,6 +942,7 @@ export class LanceIndex implements IndexStore {
     const optimized = Number(meta.get(META_OPTIMIZED_VERSION) ?? 0);
     const since = Math.max(0, version - optimized);
     this.metaOptimizedAt = this.metaWrites - since;
+    this.metaCountedAt = this.metaWrites;
     return since;
   }
 
@@ -2638,15 +2642,19 @@ export class LanceIndex implements IndexStore {
     }
     // After a full compaction, and on its own once `meta` has been written
     // `META_OPTIMIZE_WRITES` times since, so its versions stay few however long the other tables
-    // go without one. The count this process keeps may predate a compaction another worker
-    // made (the outgoing one in a rolling restart): it is checked against `meta` before
-    // compacting again.
+    // go without one. The count is `meta`'s version less the one its last compaction recorded,
+    // so it holds the writes of every worker, not only this one's. It is read only after this
+    // worker has written `meta` since it last read it, so an idle pass reads no version.
+    // Read as cached first, then fresh before compacting: another worker (the outgoing one in
+    // a rolling restart) may have just compacted it.
     let metaDue = this.metaOptimizePending;
     if (
       !metaDue &&
       !signal.aborted &&
       !rowsOnly &&
-      this.metaWrites - this.metaOptimizedAt >= META_OPTIMIZE_WRITES
+      this.metaWrites !== this.metaCountedAt &&
+      (this.metaWrites - this.metaOptimizedAt >= META_OPTIMIZE_WRITES ||
+        (await this.metaWritesSinceOptimized(await this.meta())) >= META_OPTIMIZE_WRITES)
     ) {
       metaDue =
         (await this.metaWritesSinceOptimized(await this.meta(true))) >= META_OPTIMIZE_WRITES;
@@ -2661,6 +2669,7 @@ export class LanceIndex implements IndexStore {
         // The version this write makes, so it is not counted as one since.
         await this.setMeta({ [META_OPTIMIZED_VERSION]: String((await metaTable.version()) + 1) });
         this.metaOptimizedAt = this.metaWrites;
+        this.metaCountedAt = this.metaWrites;
         this.options.log?.info(
           `search.lance compact table=meta duration_ms=${Math.round(performance.now() - started)}`,
         );

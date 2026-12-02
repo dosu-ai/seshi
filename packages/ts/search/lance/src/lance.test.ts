@@ -4158,6 +4158,25 @@ describe("LanceIndex", () => {
       expect(compactions(logs)).toBe(1);
     });
 
+    it("counts the meta writes of two workers running at once", async () => {
+      clock = Date.now();
+      const logs: string[] = [];
+      const first = await open({ optimizeEvery: 24 * 60 * 60_000, log: collect(logs) });
+      await commit(first, [replace(1, ["seed"])]);
+      await pass(first);
+      await first.maintain(signal);
+      await writeMeta(first, 100);
+      await first.maintain(signal);
+      // Both open after that compaction, as in a rolling restart, and each writes 50 times:
+      // neither's own count reaches 100, but `meta` has been written 100 times.
+      const second = await open({ optimizeEvery: 24 * 60 * 60_000, log: collect(logs) });
+      logs.length = 0;
+      await writeMeta(first, 50);
+      await writeMeta(second, 50);
+      await second.maintain(signal);
+      expect(compactions(logs)).toBe(1);
+    });
+
     it("does not compact meta again right after another worker did", async () => {
       clock = Date.now();
       const out: string[] = [];
