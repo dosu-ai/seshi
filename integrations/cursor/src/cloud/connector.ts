@@ -15,8 +15,13 @@
  * the next run is appended), the last run stored, and the runs the server kept nothing of yet
  * (a session filtered as too short), which are sent again ahead of the agent's next run while
  * Cursor still has them. An error reading one agent is logged and that agent read again next
- * poll; the others go on. */
+ * poll; the others go on.
+ *
+ * Stream opens are paced, per key and across polls, to Cursor's limits per caller (20 a minute,
+ * 600 an hour, `StreamPacer`). When Cursor's limits leave no open within a minute, the poll stops
+ * opening streams and the rest wait for the next poll at the interval, failing no agent. */
 
+import { createHash } from "node:crypto";
 import {
   abortableSleep,
   apiUrlOverride,
@@ -28,13 +33,16 @@ import {
   secretValue,
   serviceEnvelopeIdentity,
 } from "@seshi/kit";
-import { ENVELOPE_SCHEMA, type Envelope } from "@seshi/model";
+import { type Claims, ENVELOPE_SCHEMA, type Envelope } from "@seshi/model";
 import {
   type CursorAgent,
   CursorApi,
   CursorApiError,
+  type CursorKeyOwner,
   type CursorRun,
   StreamExpired,
+  StreamPacer,
+  StreamsLimited,
   TERMINAL_STATUSES,
 } from "./api";
 import {
@@ -104,6 +112,8 @@ export interface CursorCloudConnectorOptions {
   streamAttempts?: number;
   /** How long a stream may send nothing before it counts as stalled (default 60 s). */
   readTimeoutMs?: number;
+  /** Cursor's limits on run-stream opens per caller (default `STREAM_LIMITS`). */
+  streamLimits?: readonly { opens: number; ms: number }[];
 }
 
 /** The source's config, checked: what the connector needs, the key revealed. */
@@ -114,7 +124,7 @@ export function readCursorCloudConfig(
   if (typeof lookback !== "number" || !Number.isFinite(lookback) || lookback <= 0) {
     throw new Error("the cursor-cloud source's lookback is not a duration");
   }
-  const streams = raw.max_streams ?? 25;
+  const streams = raw.max_streams ?? 20;
   if (typeof streams !== "number" || !Number.isInteger(streams) || streams < 1 || streams > 60) {
     throw new Error("the cursor-cloud source's max_streams must be 1 to 60");
   }
@@ -262,8 +272,38 @@ interface Tally {
   errors: number;
 }
 
+/** What a session's envelopes claim of the person behind it: the key's owner, as `GET /v1/me`
+ * names them. A member's key lists only that member's agents; a service account's key names
+ * no one. A claim, never the owner (X5.4): the session still belongs to `svc:<id>`. */
+export function ownerClaims(owner: CursorKeyOwner): Claims | undefined {
+  const claims: Claims = {};
+  const email = typeof owner.userEmail === "string" ? owner.userEmail.trim() : "";
+  if (email !== "" && email.length <= 320) claims.email = email;
+  const name = [owner.userFirstName, owner.userLastName]
+    .filter((p): p is string => typeof p === "string" && p.trim() !== "")
+    .map((p) => p.trim())
+    .join(" ");
+  if (name !== "" && name.length <= 256) claims.name = name;
+  if (typeof owner.userId === "string" && owner.userId !== "" && owner.userId.length <= 256) {
+    claims.account_ids = { cursor: owner.userId };
+  }
+  return Object.keys(claims).length > 0 ? claims : undefined;
+}
+
 export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}): Connector {
   const attempts = options.streamAttempts ?? 3;
+  /** Each caller's stream opens, by key, across polls: Cursor's limits are the caller's, and
+   * two sources with one key share them. */
+  const pacers = new Map<string, StreamPacer>();
+  const pacerFor = (key: string) => {
+    const id = createHash("sha256").update(key).digest("hex");
+    let pacer = pacers.get(id);
+    if (!pacer) {
+      pacer = new StreamPacer(options.streamLimits);
+      pacers.set(id, pacer);
+    }
+    return pacer;
+  };
 
   return {
     kind: CURSOR_CLOUD_SOURCE,
@@ -279,10 +319,35 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
         sleep: options.sleep ?? abortableSleep,
         ...(options.backoffMs !== undefined ? { backoffMs: options.backoffMs } : {}),
         ...(options.readTimeoutMs !== undefined ? { readTimeoutMs: options.readTimeoutMs } : {}),
+        pacer: pacerFor(config.api_key),
+        now: () => ctx.now().getTime(),
       });
       const id = ctx.source.id;
       const now = ctx.now().getTime();
-      const budget = { streams: config.max_streams, more: false };
+      /** `limited`: why no more streams open this poll (Cursor's limits), so the rest wait for
+       * the next poll at the interval rather than one at once. */
+      const budget: { streams: number; more: boolean; limited?: string } = {
+        streams: config.max_streams,
+        more: false,
+      };
+      /** No stream left this poll: more next poll, unless it is Cursor's limits that ran out. */
+      const spent = () => {
+        if (budget.limited === undefined) budget.more = true;
+      };
+      /** Who the key names, read once a poll, when it first has a run to store. An extra: a
+       * refused key fails the poll (the listing already would have), anything else leaves the
+       * claims out and the runs are stored all the same. */
+      let owner: Promise<Claims | undefined> | undefined;
+      const claimsOf = () => {
+        owner ??= api.me().then(ownerClaims, (err: unknown) => {
+          if (err instanceof CursorApiError && (err.status === 401 || err.status === 403)) {
+            throw err;
+          }
+          ctx.log.warn(`could not read who the key belongs to: ${(err as Error).message}`);
+          return undefined;
+        });
+        return owner;
+      };
       const tally: Tally = {
         agents: 0,
         excluded: 0,
@@ -391,16 +456,25 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
         runId: string,
       ): Promise<CursorStreamEvent[] | undefined | "wait"> {
         if (budget.streams <= 0) {
-          budget.more = true;
+          spent();
           return "wait";
         }
-        const events = await replay(agentId, runId);
+        let events: CursorStreamEvent[] | undefined;
+        try {
+          events = await replay(agentId, runId);
+        } catch (err) {
+          // Cursor's limits, not this agent's: no stream opens for the rest of the poll.
+          if (!(err instanceof StreamsLimited)) throw err;
+          budget.limited = err.message;
+          budget.streams = 0;
+          return "wait";
+        }
         if (events === undefined) return undefined;
         if (!replayComplete(events)) {
           ctx.log.warn(
             `run ${runId} of agent ${agentId}: Cursor's replay ended before the run's result; asked again next poll`,
           );
-          if (budget.streams <= 0) budget.more = true;
+          if (budget.streams <= 0) spent();
           return "wait";
         }
         return events;
@@ -439,6 +513,7 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
           // The Cloud Agents API names no commit for a run (Nov 2026), so none is sent.
           const repo = repoOf(agent, run);
           const project = projectOf(repo);
+          const claims = await claimsOf();
           const envelope: Envelope = {
             schema: ENVELOPE_SCHEMA,
             source: CURSOR_CLOUD_SOURCE,
@@ -452,6 +527,7 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
               offset: entry.bytes,
             },
             ...serviceEnvelopeIdentity(id),
+            ...(claims ? { claims } : {}),
             idempotency_key: `cursor-cloud:${where}`,
             provenance: { cursor: where },
             received_at: ctx.now().toISOString(),
@@ -547,7 +623,7 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
           continue;
         }
         if (budget.streams <= 0) {
-          budget.more = true;
+          spent();
           break;
         }
         tally.agents++;
@@ -599,9 +675,11 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
         parts.push(`${tally.excluded} agent(s) not read: the org excludes their repository`);
       }
       if (tally.errors) parts.push(`${tally.errors} agent(s) failed, read again next poll`);
-      if (budget.more) parts.push("more next poll");
+      if (budget.limited !== undefined) {
+        parts.push(`no more run streams this poll: ${budget.limited}; the rest wait for the next`);
+      } else if (budget.more) parts.push("more next poll");
       ctx.log.info(parts.join("; "));
-      return budget.more ? { more: true } : {};
+      return budget.more && budget.limited === undefined ? { more: true } : {};
     },
 
     rewind: (cursor) => rewindCursorCloud(cursor),

@@ -7,10 +7,12 @@ import { join } from "node:path";
 import type { ConnectorContext, ConnectorFailure, Cursor, SubmitOutcome } from "@seshi/kit";
 import { type Envelope, excludingEntry, repoExcludes } from "@seshi/model";
 import { describe, expect, it } from "vitest";
+import { StreamPacer } from "./api";
 import {
   cursorCloudConnector,
   expectedOffset,
   keptEvents,
+  ownerClaims,
   projectOf,
   readCursorCloudConfig,
   readCursorCloudCursor,
@@ -80,6 +82,14 @@ class FakeCursor {
   calls: string[] = [];
   queued: Response[] = [];
   keys: string[] = [];
+  /** What `GET /v1/me` answers: a member's key by default; a number answers that status. */
+  me: Record<string, unknown> | number = {
+    apiKeyName: "seshi",
+    userId: "user_1",
+    userEmail: "dev@example.com",
+    userFirstName: "Dev",
+    userLastName: "Example",
+  };
 
   agent(
     id: string,
@@ -97,6 +107,10 @@ class FakeCursor {
     this.keys.push(new Headers(init.headers).get("authorization") ?? "");
     const queued = this.queued.shift();
     if (queued) return queued;
+    if (url.pathname === "/v1/me") {
+      if (typeof this.me === "number") return Response.json({}, { status: this.me });
+      return Response.json(this.me);
+    }
     const parts = url.pathname.split("/").filter(Boolean); // v1 agents {id} runs {run} stream
     if (parts.length === 2) return Response.json({ items: this.agents });
     const runs = this.runs.get(parts[2] as string) ?? [];
@@ -588,6 +602,184 @@ describe("the cursor-cloud poller", () => {
   });
 });
 
+/** A poller of its own (its own stream pacing) whose sleeps move the clock it polls on. */
+function clocked(streamLimits?: readonly { opens: number; ms: number }[]) {
+  const clock = { now: NOW.getTime(), sleeps: [] as number[] };
+  const own = cursorCloudConnector({
+    sleep: async (ms) => {
+      clock.sleeps.push(ms);
+      clock.now += ms;
+    },
+    backoffMs: 1,
+    readTimeoutMs: 50,
+    ...(streamLimits ? { streamLimits } : {}),
+  });
+  const run = (ctx: FakeContext) => own.run({ ...ctx.context(), now: () => new Date(clock.now) });
+  return { clock, run };
+}
+
+const streamsOpened = (api: FakeCursor) => api.calls.filter((p) => p.endsWith("/stream")).length;
+
+describe("Cursor's limits on run streams", () => {
+  it("counts opens in each window, and waits out a block", () => {
+    const pacer = new StreamPacer([
+      { opens: 2, ms: 60_000 },
+      { opens: 3, ms: HOUR },
+    ]);
+    expect(pacer.describe()).toBe("2 a minute and 3 an hour");
+    expect(pacer.wait(0)).toBe(0);
+    pacer.opened(0);
+    pacer.opened(10_000);
+    expect(pacer.wait(20_000)).toBe(40_000);
+    expect(pacer.wait(60_000)).toBe(0);
+    pacer.opened(60_000);
+    expect(pacer.wait(70_000)).toBe(HOUR - 70_000);
+    pacer.block(HOUR + 5_000);
+    expect(pacer.wait(HOUR)).toBe(5_000);
+  });
+
+  it("paces opens across polls, and leaves the rest for a later poll once a wait would be long", async () => {
+    const { clock, run } = clocked([
+      { opens: 2, ms: 60_000 },
+      { opens: 3, ms: HOUR },
+    ]);
+    const api = new FakeCursor();
+    for (const id of ["bc-d", "bc-c", "bc-b", "bc-a"]) {
+      api.agent(id, iso(NOW.getTime() - HOUR), [finished(`${id}-run`, 2)]);
+    }
+    const ctx = new FakeContext(api);
+    // The third open waits for the minute; the fourth would wait most of the hour.
+    expect(await run(ctx)).toEqual({});
+    expect(clock.sleeps).toEqual([60_000]);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["bc-a", "bc-b", "bc-c"]);
+    expect(streamsOpened(api)).toBe(3);
+    expect(ctx.failures).toEqual([]);
+    expect(ctx.logs.at(-1)).toMatch(
+      /stored 3 run\(s\); no more run streams this poll: Cursor allows 2 a minute and 3 an hour run streams per caller; the next opens in 3540 s; the rest wait for the next$/,
+    );
+    expect(ctx.logs.join("\n")).not.toMatch(/failed/);
+
+    clock.now += HOUR;
+    expect(await run(ctx)).toEqual({});
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["bc-a", "bc-b", "bc-c", "bc-d"]);
+  });
+
+  it("paces every source that polls with one key together", async () => {
+    const { run } = clocked([{ opens: 1, ms: HOUR }]);
+    const poll = async (key: string) => {
+      const api = new FakeCursor();
+      api.agent("bc-a", iso(NOW.getTime() - HOUR), [finished("run-1", 2)]);
+      const ctx = new FakeContext(api, { api_key: key });
+      await run(ctx);
+      return ctx.submitted.length;
+    };
+    expect(await poll("key-a")).toBe(1);
+    expect(await poll("key-a")).toBe(0);
+    expect(await poll("key-b")).toBe(1);
+  });
+
+  it("waits as long as a 429 to a stream open asks, else a minute, then opens it again", async () => {
+    const { clock, run } = clocked();
+    const api = new FakeCursor();
+    const refusedOnce = (id: string, headers: Record<string, string>) => {
+      let tries = 0;
+      return finished(id, 2, () =>
+        tries++ === 0
+          ? new Response("", { status: 429, headers })
+          : runStream(id, `prompt of ${id}`, `reply of ${id}`),
+      );
+    };
+    api.agent("bc-b", iso(NOW.getTime() - HOUR), [refusedOnce("run-b", {})]);
+    api.agent("bc-a", iso(NOW.getTime() - HOUR), [refusedOnce("run-a", { "retry-after": "7" })]);
+    const ctx = new FakeContext(api);
+    expect(await run(ctx)).toEqual({});
+    expect(clock.sleeps).toEqual([7_000, 60_000]);
+    expect(ctx.submitted).toHaveLength(2);
+    expect(streamsOpened(api)).toBe(4);
+  });
+
+  it("stops opening streams for the poll when Cursor answers 429 three times in a row, failing no agent", async () => {
+    const { clock, run } = clocked();
+    const api = new FakeCursor();
+    let refusals = 3;
+    api.agent("bc-b", iso(NOW.getTime() - HOUR), [finished("run-b", 2)]);
+    api.agent("bc-a", iso(NOW.getTime() - HOUR), [
+      finished("run-a", 2, () =>
+        refusals-- > 0
+          ? new Response("", { status: 429, headers: { "x-ratelimit-limit": "20" } })
+          : runStream("run-a", "prompt", "reply"),
+      ),
+    ]);
+    const ctx = new FakeContext(api);
+    expect(await run(ctx)).toEqual({});
+    expect(streamsOpened(api)).toBe(3);
+    expect(ctx.submitted).toEqual([]);
+    expect(ctx.failures).toEqual([]);
+    expect(ctx.logs.at(-1)).toMatch(
+      /no more run streams this poll: Cursor answered 429 to 3 run stream opens in a row/,
+    );
+
+    clock.now += 5 * 60_000;
+    expect(await run(ctx)).toEqual({});
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["bc-a", "bc-b"]);
+  });
+});
+
+describe("the key's owner", () => {
+  it("claims the member the key belongs to on every run, never as the owner", async () => {
+    const api = new FakeCursor();
+    api.agent("bc-a", iso(NOW.getTime() - HOUR), [finished("run-1", 3), finished("run-2", 2)]);
+    const ctx = new FakeContext(api);
+    await poller.run(ctx.context());
+    expect(ctx.submitted).toHaveLength(2);
+    for (const envelope of ctx.submitted) {
+      expect(envelope).toMatchObject({
+        owner: "svc:cursor-team",
+        claims: {
+          email: "dev@example.com",
+          name: "Dev Example",
+          account_ids: { cursor: "user_1" },
+        },
+      });
+    }
+    expect(api.calls.filter((p) => p === "/v1/me")).toHaveLength(1);
+  });
+
+  it("claims no one for a service account's key", async () => {
+    const api = new FakeCursor();
+    api.me = { apiKeyName: "seshi-svc" };
+    api.agent("bc-a", iso(NOW.getTime() - HOUR), [finished("run-1", 2)]);
+    const ctx = new FakeContext(api);
+    await poller.run(ctx.context());
+    expect(ctx.submitted).toHaveLength(1);
+    expect(ctx.submitted[0]).not.toHaveProperty("claims");
+  });
+
+  it("stores the runs without claims when Cursor cannot say, and fails the poll when it refuses the key", async () => {
+    const api = new FakeCursor();
+    api.me = 404;
+    api.agent("bc-a", iso(NOW.getTime() - HOUR), [finished("run-1", 2)]);
+    const ctx = new FakeContext(api);
+    await poller.run(ctx.context());
+    expect(ctx.submitted).toHaveLength(1);
+    expect(ctx.submitted[0]).not.toHaveProperty("claims");
+    expect(ctx.logs.join("\n")).toMatch(/could not read who the key belongs to/);
+
+    const refused = new FakeCursor();
+    refused.me = 401;
+    refused.agent("bc-a", iso(NOW.getTime() - HOUR), [finished("run-1", 2)]);
+    await expect(poller.run(new FakeContext(refused).context())).rejects.toThrow(/401/);
+  });
+
+  it("keeps only what fits a claim", () => {
+    expect(
+      ownerClaims({ userEmail: " dev@example.com ", userFirstName: "Dev", userLastName: " " }),
+    ).toEqual({ email: "dev@example.com", name: "Dev" });
+    expect(ownerClaims({ userEmail: `${"a".repeat(320)}@x`, userId: "" })).toBeUndefined();
+    expect(ownerClaims({})).toBeUndefined();
+  });
+});
+
 describe("the org's tool-call redaction list", () => {
   it("submits a listed agent's runs to be stored with tool calls redacted, any repository counting", async () => {
     const api = new FakeCursor();
@@ -787,7 +979,7 @@ describe("its config and checkpoint", () => {
       api_key: "k",
       api_url: "http://127.0.0.1:9",
       lookback: 25 * HOUR,
-      max_streams: 25,
+      max_streams: 20,
       usage: true,
     });
   });

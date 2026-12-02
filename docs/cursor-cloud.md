@@ -22,7 +22,7 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
    api_key = { env = "CURSOR_API_KEY" }
    # interval = "5m"       # how often it polls
    # lookback = "25h"      # how far back Cursor still has a run's events
-   # max_streams = 25      # run streams one poll opens at most (Cursor allows 60 a minute)
+   # max_streams = 20      # run streams one poll opens at most, paced to Cursor's limits
    # usage = true          # also read each run's token usage
    # visibility = "owner"  # default: default_visibility (org)
    ```
@@ -36,8 +36,12 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
 3. Restart `seshi serve` (with the worker role). `seshi sync status cursor-cloud` says the source
    is polled; `seshi sync run cursor-cloud` polls it once.
 
-Sessions belong to the source's service account, `svc:<id>` (X5.4). Cursor's API names no
-person behind an agent, so none is recorded.
+Sessions belong to the source's service account, `svc:<id>` (X5.4). Cursor's agents and runs
+name no person, but a member's key lists only that member's agents, and `GET /v1/me` names the
+key's owner: each poll reads it, and every session the source stores carries that person's
+email, name and Cursor user id as claims (data, never ownership). A teammate's follow-up to the
+member's agent is claimed for the member too. A service account's key names no one, so its
+sessions carry no claims.
 
 ## The 24-hour window
 
@@ -88,9 +92,26 @@ be held.
 
 An error reading one agent (a 404, a stream that broke off) is logged and that agent is read
 again next poll; the other agents go on. Cursor's 429 and 5xx answers are tried again twice,
-waiting as long as `Retry-After` asks (up to a minute). A stream that sends nothing, not even a
-heartbeat, for 60 seconds counts as stalled. A refused key (401, 403) fails the poll. A listing
-of more than 20,000 agents, or runs of one agent, fails rather than leave the rest out.
+waiting as long as `Retry-After` asks (up to a minute).
+
+## Cursor's limits on run streams
+
+Cursor allows each caller 20 run-stream opens a minute and 600 an hour, and every key of one
+member (or one service account) shares them: a script or another tool on the member's keys uses
+the same minute. The poller paces its opens to both limits, across polls: once 20 opened in the
+last minute, the next waits until it can. A backlog (the first poll, or a worker back after a
+while) is read at 20 runs a minute, and past 600 in an hour, at what the hour frees.
+
+A stream open Cursor still answers with `429` (something else on the same keys used the minute)
+waits as long as `Retry-After` asks, else the minute, and is tried again twice. If Cursor still
+refuses, or the next open would wait more than a minute, the poll stops opening streams, logs
+why, and the rest wait for the next poll at the interval; no agent counts as failed.
+`max_streams` caps how many streams one poll opens, so a larger value makes a poll longer, not
+faster.
+
+A stream that sends nothing, not even a heartbeat, for 60 seconds counts as stalled. A refused
+key (401, 403) fails the poll. A listing of more than 20,000 agents, or runs of one agent, fails
+rather than leave the rest out.
 
 ## The org's exclude list
 
