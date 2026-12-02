@@ -26,6 +26,8 @@ import {
   systemEntries,
   systemEntryInstalled,
   uninstallSystemEntry,
+  unsafeBinary,
+  windowsLockdown,
 } from "./managed/system";
 
 const asRoot = process.platform !== "win32" && process.getuid?.() === 0;
@@ -93,6 +95,53 @@ describe("the system entry", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("what only administrators may change", () => {
+  it("is a binary every folder above which root owns and no one else writes", () => {
+    const tree: Record<string, { mode: number; uid: number }> = {
+      "/": { mode: 0o40755, uid: 0 },
+      "/usr": { mode: 0o40755, uid: 0 },
+      "/usr/local": { mode: 0o40755, uid: 0 },
+      "/usr/local/bin": { mode: 0o40775, uid: 501 },
+      "/usr/local/bin/seshi": { mode: 0o100755, uid: 501 },
+      "/opt": { mode: 0o40755, uid: 0 },
+      "/opt/seshi": { mode: 0o40755, uid: 0 },
+      "/opt/seshi/bin": { mode: 0o40755, uid: 0 },
+      "/opt/seshi/bin/seshi": { mode: 0o100755, uid: 0 },
+      "/tmp": { mode: 0o41777, uid: 0 },
+      "/tmp/seshi": { mode: 0o100777, uid: 0 },
+    };
+    const stat = (path: string) => tree[path];
+    expect(unsafeBinary("/opt/seshi/bin/seshi", "darwin", stat)).toBeUndefined();
+    expect(unsafeBinary("/usr/local/bin/seshi", "darwin", stat)).toMatch(/not owned by root/);
+    expect(unsafeBinary("/tmp/seshi", "linux", stat)).toMatch(/group or others/);
+    expect(unsafeBinary("/nope/seshi", "linux", stat)).toMatch(/does not exist/);
+    expect(unsafeBinary("C:\\x\\seshi.exe", "win32", stat)).toBeUndefined();
+  });
+
+  it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {
+    const commands = windowsLockdown("C:\\ProgramData\\seshi");
+    expect(commands[0]).toEqual([
+      "icacls",
+      "C:\\ProgramData\\seshi",
+      "/setowner",
+      "*S-1-5-32-544",
+      "/T",
+      "/C",
+      "/Q",
+    ]);
+    expect(commands[1]).toContain("/inheritance:r");
+    expect(commands[1]).toContain("*S-1-5-32-545:(OI)(CI)RX");
+    expect(commands[2]).toEqual([
+      "icacls",
+      "C:\\ProgramData\\seshi\\*",
+      "/reset",
+      "/T",
+      "/C",
+      "/Q",
+    ]);
   });
 });
 

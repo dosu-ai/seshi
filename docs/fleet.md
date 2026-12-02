@@ -7,7 +7,7 @@ the MDM installs it once per machine, and each developer's agents are wired up w
 ```
 MDM (as root)                                each user, at login and hourly
 ──────────────                               ──────────────────────────────
-install.sh --dir /usr/local/bin              seshi managed reconcile
+install.sh --dir /opt/seshi/bin              seshi managed reconcile
 seshi managed install --config managed.toml    ├─ reads /…/seshi/managed.toml under their own config
   ├─ /…/seshi/managed.toml   (0644, root)      ├─ wires up the agents it names (capture install)
   ├─ /…/seshi/org-key        (optional)        ├─ adds the uploader service, if asked
@@ -16,7 +16,7 @@ seshi managed install --config managed.toml    ├─ reads /…/seshi/managed.t
 
 | Piece | macOS | Linux | Windows |
 |---|---|---|---|
-| Binary | `/usr/local/bin/seshi` | `/usr/local/bin/seshi` | `C:\Program Files\seshi\seshi.exe` |
+| Binary | `/opt/seshi/bin/seshi` (linked from `/usr/local/bin`) | `/opt/seshi/bin/seshi` (linked from `/usr/local/bin`) | `C:\Program Files\seshi\seshi.exe` |
 | Managed config | `/Library/Application Support/seshi/managed.toml` | `/etc/seshi/managed.toml` | `%ProgramData%\seshi\managed.toml` |
 | Login entry | LaunchAgent `/Library/LaunchAgents/dev.seshi.managed.plist` | systemd user timer `/etc/systemd/user/seshi-managed.timer`, enabled `--global` | Task Scheduler task `seshi-managed` for the Users group |
 
@@ -108,7 +108,7 @@ The binary and the managed config are installed as root; `seshi managed install`
 config before writing anything and refuses one that would not load.
 
 ```sh
-seshi managed install --config managed.toml [--org-key org-key] [--bin /usr/local/bin/seshi] [--dry-run] [--json]
+seshi managed install --config managed.toml [--org-key org-key] [--bin /opt/seshi/bin/seshi] [--dry-run] [--json]
 ```
 
 It writes the managed config (and the org key, to where `org_key_file` says), adds the login
@@ -116,14 +116,25 @@ entry and, on macOS, loads it for the user at the console at once. Anyone else g
 next login. Run it again to change the config: it replaces the file and the entry. `--bin` is
 the binary the entry runs (the running seshi by default).
 
+Every user runs that binary, at login and in their agents' hooks, so `install` refuses one that
+anyone but root could replace: the file and every folder above it must be root's and writable by
+no one else. `/usr/local/bin` is not, on an Intel Mac with Homebrew (it belongs to whoever
+installed Homebrew), which is why the scripts install to `/opt/seshi/bin` and only link
+`/usr/local/bin/seshi` to it. On Windows, `install` makes the managed config's folder (and the
+org key's) Administrators' own with `icacls`, users reading only: ProgramData otherwise lets any
+user create a file there, and so plant a managed config before it is installed.
+
 The scripts in [`deploy/mdm/`](../deploy/mdm/) do all of it in one go: install the binary with
 the [install script](install.md), write the managed config, and run `seshi managed install`.
 
 ### Jamf Pro (macOS)
 
 1. **Settings → Scripts → New**: paste [`deploy/mdm/macos.sh`](../deploy/mdm/macos.sh). Edit
-   the managed config in it, or pass it in parameters: Parameter 4 is the seshi version
-   (`latest` by default), Parameter 5 the org key, if you use one.
+   the managed config in it. Parameter 4 is the seshi version (the latest by default; pin it, so
+   every Mac runs the release you tested), Parameter 5 the org key, if you use one. Jamf passes
+   parameters on the script's command line, where any user signed in to the Mac can see them
+   while it runs; to keep the org key off it, put the key file on Macs another way (a package
+   that installs it root-owned, `0644`) and leave Parameter 5 empty.
 2. **Computers → Policies → New**: add the script, trigger *Recurring Check-in* (or *Enrollment
    Complete*), execution frequency *Once per computer*, and scope it to your developers' Macs.
    To change the config later, edit the script and flush the policy's logs.
@@ -133,7 +144,7 @@ the [install script](install.md), write the managed config, and run `seshi manag
    ```sh
    #!/bin/sh
    user=$(stat -f %Su /dev/console)
-   sudo -H -u "$user" /usr/local/bin/seshi managed status --json >/dev/null 2>&1
+   sudo -H -u "$user" /opt/seshi/bin/seshi managed status --json >/dev/null 2>&1
    case $? in 0) echo "<result>compliant</result>" ;; 8) echo "<result>attention</result>" ;; *) echo "<result>error</result>" ;; esac
    ```
 

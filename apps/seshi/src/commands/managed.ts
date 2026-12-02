@@ -18,6 +18,8 @@ import {
   systemEntries,
   systemEntryInstalled,
   uninstallSystemEntry,
+  unsafeBinary,
+  windowsLockdown,
 } from "../managed/system";
 import { isServerless } from "../serverless/settings";
 import { applyInstallPlan, planCaptureInstall, serviceCommand, serviceContext } from "./capture";
@@ -432,7 +434,12 @@ async function install(
       "name the installed seshi binary by its absolute path with --bin <path>: the system entry runs it with no PATH to search",
     );
   }
-  const notes: string[] = [];
+  const unsafe = unsafeBinary(bin, process.platform);
+  const binProblem =
+    unsafe === undefined
+      ? undefined
+      : `${bin} would run as every user, so only root may be able to change it, but ${unsafe}: install seshi in a folder only root writes (the scripts in deploy/mdm use /opt/seshi/bin)`;
+  const notes: string[] = binProblem && options.dryRun ? [binProblem] : [];
   if (keyTarget !== undefined && options.orgKey === undefined && !existsSync(keyTarget)) {
     notes.push(
       `[managed] org_key_file names ${keyTarget}, which is not there yet: put the org key there, or pass --org-key`,
@@ -462,6 +469,7 @@ async function install(
     ]);
     return EXIT.ok;
   }
+  if (binProblem !== undefined) return fail(ctx, json, EXIT.config, "bin", binProblem);
   if (!mayWriteSystem()) {
     return fail(
       ctx,
@@ -476,7 +484,9 @@ async function install(
   const key = plan.org_key ? readFileSync(plan.org_key.from, "utf8") : undefined;
   writeFileAtomic(target, config, 0o644);
   if (plan.org_key && key !== undefined) writeFileAtomic(plan.org_key.to, key, 0o644);
+  const lockdown = process.platform === "win32" ? await lockDownWindows(ctx, target, plan) : [];
   const report = await installSystemEntry(systemContext(ctx, bin));
+  report.problems.push(...lockdown);
   emit(ctx, json, { ...plan, entry: report, notes }, () => [
     `wrote ${target}`,
     ...(plan.org_key ? [`wrote ${plan.org_key.to}`] : []),
@@ -485,6 +495,24 @@ async function install(
     ...[...report.notes, ...notes].map((n) => `note: ${n}`),
   ]);
   return report.problems.length > 0 ? EXIT.failure : EXIT.ok;
+}
+
+/** Make the folders the managed config and the org key are in administrators' only (Windows). */
+async function lockDownWindows(
+  ctx: CommandContext,
+  target: string,
+  plan: { org_key?: { to: string } },
+): Promise<string[]> {
+  const exec = ctx.exec ?? realExec;
+  const dirs = [...new Set([dirname(target), ...(plan.org_key ? [dirname(plan.org_key.to)] : [])])];
+  const problems: string[] = [];
+  for (const dir of dirs) {
+    for (const words of windowsLockdown(dir)) {
+      const { code, output } = await exec(words);
+      if (code !== 0) problems.push(`${words.join(" ")} exited ${code}: ${output.trim()}`);
+    }
+  }
+  return problems;
 }
 
 async function uninstall(ctx: CommandContext, json: boolean): Promise<number> {

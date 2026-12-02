@@ -6,7 +6,7 @@ set -eu
 
 SESHI_VERSION="${SESHI_VERSION:-}"   # e.g. 0.43.0; the latest release when empty
 ORG_KEY="${ORG_KEY:-}"               # only with [managed] org_key_file below
-BIN_DIR="/usr/local/bin"
+BIN_DIR="/opt/seshi/bin"   # only root may write it, or any user could replace what every user runs
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -26,8 +26,12 @@ TOML
 # 1. The binary (glibc), checked against the release's SHA256SUMS.
 set --
 [ -n "$SESHI_VERSION" ] && set -- --version "$SESHI_VERSION"
+install -d -m 0755 -o root "$BIN_DIR"
 curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh |
   sh -s -- --dir "$BIN_DIR" --no-modify-path "$@"
+# On PATH for people's terminals; hooks and the login entry name $BIN_DIR/seshi itself.
+mkdir -p /usr/local/bin
+ln -sf "$BIN_DIR/seshi" /usr/local/bin/seshi
 
 # 2. The managed config, the org key and the login entry for every user.
 if [ -n "$ORG_KEY" ]; then

@@ -1,5 +1,5 @@
 import { existsSync, rmSync, statSync } from "node:fs";
-import { posix } from "node:path";
+import { dirname, posix } from "node:path";
 import { writeFileAtomic } from "@seshi/kit";
 import type { Exec } from "../capture-service";
 
@@ -243,4 +243,60 @@ export async function systemEntryInstalled(context: SystemContext): Promise<bool
     return (await run(context, ["schtasks", "/Query", "/TN", MANAGED_WINDOWS_TASK])) === undefined;
   }
   return systemEntries(context).every((e) => existsSync(e));
+}
+
+/** Why `bin` cannot be run as every user, or undefined when it can: on macOS and Linux it, and
+ * every folder above it, must be owned by root and writable by no one else. Otherwise whoever
+ * can write one could replace the binary, and it would run as every other user at their login
+ * and in their agents' hooks (`/usr/local/bin` is the Homebrew user's on Intel Macs). Windows:
+ * Program Files is administrators' only. */
+export function unsafeBinary(
+  bin: string,
+  platform: NodeJS.Platform,
+  stat: (path: string) => { mode: number; uid: number } | undefined = (path) => {
+    try {
+      const s = statSync(path);
+      return { mode: s.mode, uid: s.uid };
+    } catch {
+      return undefined;
+    }
+  },
+): string | undefined {
+  if (platform === "win32") return undefined;
+  let path = bin;
+  for (;;) {
+    const s = stat(path);
+    if (s === undefined) return `${path} does not exist`;
+    const sticky = (s.mode & 0o1000) !== 0 && path !== bin;
+    if (s.uid !== 0) return `${path} is not owned by root`;
+    if ((s.mode & 0o022) !== 0 && !sticky) return `${path} can be written by its group or others`;
+    const parent = dirname(path);
+    if (parent === path) return undefined;
+    path = parent;
+  }
+}
+
+/** BUILTIN\Administrators, NT AUTHORITY\SYSTEM and BUILTIN\Users, by SID. */
+const ADMINS_SID = "*S-1-5-32-544";
+const SYSTEM_SID = "*S-1-5-18";
+
+/** The icacls commands that make a Windows folder administrators' only: ProgramData lets any user
+ * create files in a folder there, so one could plant a managed config before it is installed, or
+ * own a file in it and keep changing it. Its owner becomes Administrators, inheritance from
+ * ProgramData is cut, users may only read, and what is in it is reset to that. */
+export function windowsLockdown(dir: string): string[][] {
+  return [
+    ["icacls", dir, "/setowner", ADMINS_SID, "/T", "/C", "/Q"],
+    [
+      "icacls",
+      dir,
+      "/inheritance:r",
+      "/grant:r",
+      `${ADMINS_SID}:(OI)(CI)F`,
+      `${SYSTEM_SID}:(OI)(CI)F`,
+      `*${USERS_SID}:(OI)(CI)RX`,
+      "/Q",
+    ],
+    ["icacls", `${dir}\\*`, "/reset", "/T", "/C", "/Q"],
+  ];
 }
