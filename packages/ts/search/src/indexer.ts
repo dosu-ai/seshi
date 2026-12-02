@@ -45,10 +45,11 @@ const SESSIONS_AT_ONCE = 32;
 const TRACES_AT_ONCE = 4;
 /** How many GETs the indexer has in flight at once, across change entries, metadata and traces:
  * 32 sessions asking for 4 traces each wait their turn here. Before sessions shared it, the most
- * a pass could have in flight was 8 sessions of 4 traces, 32, and this keeps that bound, and with
- * it the compressed bodies held and the requests a bucket sees at once. Bun's fetch sends 256
- * requests at once per process, so on a pod that also answers searches 224 stay free for them.
- * Listings are not counted: a pass makes one at a time. */
+ * a pass could have in flight was 8 sessions of 4 traces, 32, and this keeps that bound on the
+ * requests a bucket sees at once. It bounds requests, not bytes: 32 large single traces can be
+ * held at once where 8 were. It is per indexer, and Bun's fetch sends 256 requests at once per
+ * process by default, shared with every other fetch. Listings are not counted: a pass makes one
+ * at a time. */
 export const READS_AT_ONCE = 32;
 
 const HEX64 = /^[0-9a-f]{64}$/;

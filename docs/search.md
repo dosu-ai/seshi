@@ -484,9 +484,12 @@ they are never indexed.
 A pass reads 32 change entries at once and works on 32 sessions at once. Each session reads its
 metadata, then up to 4 of its traces at once. All of those GETs share 32 places, so a pass never
 has more than 32 requests to the bucket in flight. That is the most a pass could have when it
-worked on 8 sessions at once, each reading 4 traces. Bun sends 256 requests at once per process,
-so on an instance that also answers searches, 224 stay free for them. Listings take no place,
-since a pass makes one at a time. Against a local S3-compatible store (RustFS) with 25 ms added
+worked on 8 sessions at once, each reading 4 traces. The bound is on requests, not bytes: on a
+page of one large trace per session, 32 traces can be held at once where 8 were before. The
+places belong to one indexer, so two indexers in one process can have 64 in flight between
+them. Bun sends 256 fetch requests at once per process
+by default, shared with everything else that process fetches. Listings take no place, since a
+pass makes one at a time. Against a local S3-compatible store (RustFS) with 25 ms added
 to each request, a pass over 500 new sessions of one owner took, as the median of 5 runs (3 for
 the 4 MB set):
 
@@ -500,7 +503,9 @@ The 4 MB set is bound by decoding the traces on one core. With no added latency 
 before and 16.3 s after, and its heap peaked at about 2.3 GB either way, because a pass holds
 every event of a page's sessions until it commits them. When a read fails, the pass starts no
 other read. Reads waiting for a place give up, the reads already sent finish, and the pass
-fails with the first read's error. The next pass reads the page again from the cursor.
+fails with the first read's error. A read already sent cannot be cancelled, so one whose answer
+stops arriving holds the failed pass until Bun gives it up (about 5 minutes without a byte).
+The next pass reads the page again from the cursor.
 
 The index also keeps a copy of every change entry it reads, which is what `GET
 /v1/changes/all` serves: every owner's feed as one, to service tokens and admins
