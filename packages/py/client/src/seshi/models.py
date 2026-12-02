@@ -664,8 +664,11 @@ class Trace(Response):
     def call_usage(self) -> list[CallUsage]:
         """Token usage per model call that recorded any, in `llm_calls` order, each with the
         tool calls its answer made: what to bill and what to tie to the trace's events. `id` is
-        the provider's request id when the source names one (the same in every trace of the
-        session that repeats the call, so a session sums over distinct ids), else the call's id.
+        the provider's request id when the source names one (Claude Code's: the same in every
+        trace of the session that repeats the call, so a session can sum over distinct ids), else
+        the call's id in this trace, which another trace of the session need not share (Codex's
+        is a byte offset in the rollout). To sum a session whose calls have no request id, sum
+        its traces that do not overlap, such as one whole upload and the continuations after it.
         """
         tools: dict[str, list[str]] = {}
         first_seen: dict[str, str] = {}
@@ -689,7 +692,7 @@ class Trace(Response):
 
     def usage_totals(self) -> TokenUsage | None:
         """Token counts summed over this trace's model calls; None when none recorded usage.
-        Overlapping traces of one session repeat calls: sum a session over `call_usage` ids."""
+        Overlapping traces of one session repeat calls: see `call_usage` before summing them."""
         usages = [entry.usage for entry in self.call_usage()]
         if not usages:
             return None
@@ -707,7 +710,8 @@ class CallUsage(BaseModel):
     """One model call's token usage, as `Trace.call_usage` gives it."""
 
     id: str
-    """The provider's request id when the source names one, else the call's id in the trace."""
+    """The provider's request id when the source names one, else the call's id in this trace
+    (not stable across traces of the session)."""
     model: str | None = None
     timestamp: str | None = None
     """When the call started, else the timestamp of the first record it produced."""

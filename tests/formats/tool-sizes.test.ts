@@ -33,9 +33,9 @@ const assistant = (s: number, content: unknown[]) =>
   });
 const toolUse = (id: string, name: string) => ({ type: "tool_use", id, name, input: { q: id } });
 
-// 3 bytes per 4 base64 characters: 300 bytes, and 200 more with one padding character less.
+// 3 bytes per 4 base64 characters: 300 bytes, and 200 more (268 characters, one padding).
 const PNG = "A".repeat(400);
-const PDF = `${"B".repeat(268)}==`;
+const PDF = `${"B".repeat(267)}=`;
 const BIG = `${"x".repeat(30_000)}é😀\n${"tail ".repeat(2_000)}`;
 
 const LOG =

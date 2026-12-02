@@ -13,9 +13,9 @@ const SESHI_CUT = /\n\[… (\d+) characters cut by seshi …\]\n/gu;
 const HALF = Math.floor(RESULT_MAX_CHARS / 2);
 
 /** What to add to a kept result's length to get the result's before the hooks cut it: what its
- * marker says was cut, less the marker itself, where `capText` puts one; else 0. The cut is in
- * UTF-16 code units, as the hooks count, so a result with characters outside the BMP in its
- * middle is counted a little high. */
+ * marker says was cut, less the marker itself, where `capText` puts one; else 0. Negative when
+ * the hooks cut less than their marker added. In code points (results kept before the hooks
+ * counted them so count UTF-16 code units, a little high where their middle left the BMP). */
 export function hookCut(text: string): number {
   for (const match of text.matchAll(SESHI_CUT)) {
     if (match.index === HALF || match.index === HALF - 1) {
@@ -46,7 +46,7 @@ export function cursorToolSizes(transcript: string): SourceToolSizes | undefined
       if (typeof block.tool_use_id !== "string") continue;
       const cut = typeof block.content === "string" ? hookCut(block.content) : 0;
       const list = sizes.get(block.tool_use_id) ?? [];
-      list.push(cut > 0 ? { cut } : {});
+      list.push(cut !== 0 ? { cut } : {});
       sizes.set(block.tool_use_id, list);
     }
   }

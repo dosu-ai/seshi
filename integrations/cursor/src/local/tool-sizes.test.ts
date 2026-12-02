@@ -22,6 +22,15 @@ describe("hookCut", () => {
     expect(text.length + hookCut(text)).toBe(200_000);
   });
 
+  it("counts code points, and a cut smaller than its marker", () => {
+    const emoji = `${"a".repeat(16_000)}${"😀".repeat(10_000)}${"b".repeat(16_000)}`;
+    const kept = capText(emoji);
+    expect(codePoints(kept.text) + hookCut(kept.text)).toBe(codePoints(emoji));
+    const barely = capText("c".repeat(RESULT_MAX_CHARS + 1));
+    expect(hookCut(barely.text)).toBeLessThan(0);
+    expect(barely.text.length + hookCut(barely.text)).toBe(RESULT_MAX_CHARS + 1);
+  });
+
   it("reads no marker where capText would not put one", () => {
     expect(hookCut("before\n[… 999 characters cut by seshi …]\nafter")).toBe(0);
     expect(hookCut("short")).toBe(0);
