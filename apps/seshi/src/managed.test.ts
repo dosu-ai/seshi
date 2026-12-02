@@ -130,8 +130,23 @@ describe("what only administrators may change", () => {
     expect(unsafeBinary("/tmp/seshi", "linux", { stat })).toMatch(/group or others/);
     expect(unsafeBinary("/nope/seshi", "linux", { stat })).toMatch(/does not exist/);
     const env = { ProgramFiles: "C:\\Program Files" };
-    expect(unsafeBinary("C:\\Program Files\\seshi\\seshi.exe", "win32", { env })).toBeUndefined();
-    expect(unsafeBinary("c:/program files/seshi/seshi.exe", "win32", { env })).toBeUndefined();
+    const there = () => ({ mode: 0o100755, uid: 0 });
+    const gone = () => undefined;
+    expect(
+      unsafeBinary("C:\\Program Files\\seshi\\seshi.exe", "win32", { env, stat: there }),
+    ).toBeUndefined();
+    expect(
+      unsafeBinary("c:/program files/seshi/seshi.exe", "win32", { env, stat: there }),
+    ).toBeUndefined();
+    expect(
+      unsafeBinary("C:\\Program Files\\seshi\\seshi.exe", "win32", { env, stat: gone }),
+    ).toMatch(/does not exist/);
+    expect(
+      unsafeBinary("C:\\Program Files\\..\\Users\\alice\\seshi.exe", "win32", {
+        env,
+        stat: gone,
+      }),
+    ).toMatch(/Program Files/);
     expect(unsafeBinary("C:\\Users\\alice\\seshi.exe", "win32", { env })).toMatch(/Program Files/);
     expect(unsafeBinary("C:\\Program Files Evil\\seshi.exe", "win32", { env })).toMatch(
       /Program Files/,

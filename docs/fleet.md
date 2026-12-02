@@ -161,6 +161,11 @@ managed config goes out by running it once more. Kandji has no script parameters
    [`deploy/mdm/windows.ps1`](../deploy/mdm/windows.ps1) with *Run this script using the logged on
    credentials* **No** (it runs as SYSTEM) and *Run script in 64 bit PowerShell Host* **Yes**.
 2. Assign it to your developers' device group.
+
+   `seshi managed install` only registers a binary that already exists under Program Files,
+   because the login task runs it as every user. It relies on the folder keeping Program Files'
+   default permissions, where only administrators can write. Don't loosen them for
+   `C:\Program Files\seshi`.
 3. For compliance, a **Remediation** whose scripts run as the logged-on user. Intune remediates
    when detection exits 1, so detection maps every answer but compliant to 1:
 
@@ -182,12 +187,21 @@ user, `seshi managed status --json` is the compliance check for both (Workspace 
 
 Any configuration management tool (Ansible, Puppet, Chef, Salt, a Fleet script) runs
 [`deploy/mdm/linux.sh`](../deploy/mdm/linux.sh) as root. The login entry is a systemd user
-timer, enabled for every user with `systemctl --global`. Without systemd, `seshi managed install`
-writes the managed config and reports that it could not enable the timer; set
-`service = false` in `[managed]` (the uploader service is a systemd user unit too; hooks start
-the uploader as they need it), and run `/opt/seshi/bin/seshi managed reconcile --quiet` from
-each user's login profile (`/etc/profile.d/seshi.sh`, say) instead. `seshi managed status`
-then reports the login entry as not installed: read that problem as expected there.
+timer, enabled for every user with `systemctl --global`.
+
+Without systemd, don't run `seshi managed install` or the script, since both need `systemctl`.
+Deliver the files yourself instead:
+
+1. Install the binary in a folder only root writes, such as `/opt/seshi/bin/seshi`.
+2. Write the managed config to `/etc/seshi/managed.toml`, owned by root and mode `0644`, with
+   `service = false` in `[managed]`. The uploader service is a systemd user unit too, and the
+   hooks start the uploader when they need it.
+3. If you use an org key, write it to the `org_key_file` the config names, owned by root and
+   mode `0644`.
+4. Run `/opt/seshi/bin/seshi managed reconcile --quiet` from each user's login profile, for
+   example from `/etc/profile.d/seshi.sh`.
+
+`seshi managed status` then reports the login entry as not installed: read that problem as expected there.
 
 ### Claude Code only
 

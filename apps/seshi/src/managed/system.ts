@@ -1,5 +1,5 @@
 import { existsSync, rmSync, statSync } from "node:fs";
-import { dirname, posix } from "node:path";
+import { dirname, posix, win32 } from "node:path";
 import { writeFileAtomic } from "@seshi/kit";
 import type { Exec } from "../capture-service";
 
@@ -282,8 +282,12 @@ export function unsafeBinary(
     const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432]
       .filter((r): r is string => typeof r === "string" && r !== "")
       .map((r) => `${r.replace(/[\\/]+$/, "").toLowerCase()}\\`);
-    const path = bin.replace(/\//g, "\\").toLowerCase();
-    if (roots.length > 0 && roots.some((r) => path.startsWith(r))) return undefined;
+    // `..` resolved first, so `C:\Program Files\..\Users\...` is not taken for Program Files;
+    // and the file must be there now, so no one can put one there after the task is registered.
+    const path = win32.normalize(bin).toLowerCase();
+    if (roots.length > 0 && roots.some((r) => path.startsWith(r))) {
+      return stat(bin) === undefined ? `${bin} does not exist` : undefined;
+    }
     return `${bin} is not under Program Files, where only administrators can change it`;
   }
   let path = bin;
