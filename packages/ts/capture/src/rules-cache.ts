@@ -1,4 +1,4 @@
-import { cliConfigPath, NOT_SETTINGS_ENV } from "@seshi/config/paths";
+import { cliConfigPath, managedConfigPath, NOT_SETTINGS_ENV } from "@seshi/config/paths";
 import type { CaptureHost } from "@seshi/kit";
 import { expandTilde } from "@seshi/kit";
 import { readExcludeEntry } from "@seshi/model/exclude";
@@ -28,6 +28,9 @@ interface CacheKey {
   size: number | null;
   mtime: number | null;
   env: Record<string, string>;
+  /** The managed config's size, mtime and ctime (fleet rollout), when there is one: its ctime
+   * too, since a change of its mode decides whether it is used. */
+  managed?: [number, number, number];
 }
 
 interface CacheFile {
@@ -47,7 +50,14 @@ function keyOf(host: CaptureHost): CacheKey {
       env[name] = value;
     }
   }
-  return { file, size, mtime, env };
+  const managed = tryStat(managedConfigPath({ env: host.env, platform: host.platform }));
+  return {
+    file,
+    size,
+    mtime,
+    env,
+    ...(managed ? { managed: [managed.size, managed.mtimeMs, managed.ctimeMs] } : {}),
+  };
 }
 
 const sameKey = (a: CacheKey, b: CacheKey) => JSON.stringify(a) === JSON.stringify(b);

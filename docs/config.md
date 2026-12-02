@@ -832,10 +832,24 @@ resolved once, when the session is first seen, and kept: see
 ```
 
 `SESHI_SESSION_ID`, `SESHI_AGENT` and `SESHI_NO_UPLOADER` are capture's own variables, not
-settings; both loaders pass over them (with `SESHI_CONFIG`). Claude Code sets the first two for
+settings; both loaders pass over them (with `SESHI_CONFIG` and `SESHI_MANAGED_CONFIG`). Claude Code sets the first two for
 every command it runs in a captured session, so the `/session-capture` skill can name the session.
 They also pass over `SESHI_TOKEN`, a name scripts use for the token they pipe to
 `seshi login --token -`: seshi never reads a token from the environment itself.
+
+### The managed config (fleet rollout)
+
+An IT admin can give every user on a machine the same settings with a managed config, a second
+file in this format that an MDM puts in a folder only administrators write:
+`/Library/Application Support/seshi/managed.toml` (macOS), `/etc/seshi/managed.toml` (Linux),
+`%ProgramData%\seshi\managed.toml` (Windows); `SESHI_MANAGED_CONFIG` names another, to try one.
+It is read with the user's own file: its `server`, `[serverless]` and `capture.remotes` win over
+the user's; its `capture.exclude`, `capture.redact_tool_calls`, `[[capture.paths]]` and
+`[[labels.paths]]` are added to the user's; everything else is a default the user's file may
+change. `SESHI_*` and `--set` still go over both. A `[managed]` table, which only it may hold,
+says which agents each user gets, whether the uploader runs as a service, and an org key file
+for a server without an IdP. seshi uses it only when root (or the user reading it) owns it and
+no one else can write it. See [fleet.md](fleet.md).
 
 `seshi login --server <url>` writes `server` here, and `--user` writes `user`; everything else
 in the file is left as written. The credentials themselves are never in this file: they go in

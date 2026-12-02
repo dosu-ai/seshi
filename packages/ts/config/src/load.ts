@@ -84,9 +84,20 @@ export interface ListAddition {
   skipKnownIds?: boolean;
 }
 
+/** A config document above the file, that the file cannot change: a managed CLI config's
+ * enforced settings. Its tables are merged over the file's, value by value; a list in it
+ * replaces the file's. Env and flags still go over it. */
+export interface OverrideLayer extends BaseLayer {
+  /** Top-level keys of the file left out because this layer decides them (a managed `server`
+   * leaves out the file's `serverless`), each with a warning. */
+  drop?: readonly string[];
+}
+
 export interface LoadOptions {
   /** Lowest layer above the built-in defaults. */
   base?: BaseLayer;
+  /** Over the file and its drop-ins, under the additions, env and flags. */
+  override?: OverrideLayer;
   /** Added to lists after the drop-ins, before env and flags. */
   additions?: readonly ListAddition[];
   file?: string;
@@ -380,10 +391,30 @@ function load<S extends z.ZodType>(schema: S, options: LoadOptions): Loaded<z.ou
     }
     const own = parseToml(options.file, text);
     for (const key of options.omit ?? []) delete own[key];
+    const over = options.override;
+    if (over !== undefined) {
+      for (const key of over.drop ?? []) {
+        if (!(key in own)) continue;
+        delete own[key];
+        warnings.push(`${options.file}: ${key} is not used: ${over.path} decides it`);
+      }
+      for (const path of leafPaths(over.tree)) {
+        const segments = path.split(".");
+        const mine = valueAt(own, segments);
+        if (mine === undefined) continue;
+        if (JSON.stringify(mine) === JSON.stringify(valueAt(over.tree, segments))) continue;
+        warnings.push(`${options.file}: ${path} is not used: ${over.path} sets it`);
+      }
+    }
     recordFile(shape, own, { source: "file", path: options.file }, origins);
     tree = mergeTables(tree, own);
   }
   const dropIns = options.dropIns ? readDropIns(fs, options.dropIns, shape, tree, origins) : [];
+  if (options.override !== undefined) {
+    const over = structuredClone(options.override.tree) as PlainObject;
+    recordFile(shape, over, { source: "file", path: options.override.path }, origins);
+    tree = mergeTables(tree, over);
+  }
   for (const addition of options.additions ?? []) {
     const before = valueAt(tree, addition.list);
     const existing = Array.isArray(before) ? before : [];

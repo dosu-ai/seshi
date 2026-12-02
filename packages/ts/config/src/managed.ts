@@ -1,0 +1,191 @@
+import { readFileSync, statSync } from "node:fs";
+import * as z from "zod";
+import { ConfigError, type ListAddition, type OverrideLayer, parseConfigToml } from "./load";
+import { isPlainObject, type PlainObject } from "./shape";
+
+export { MANAGED_CONFIG_NAME, managedConfigPath } from "./paths";
+
+/** `[managed]`: what only a managed config says, about the rollout itself. */
+export const managedSettingsSchema = z
+  .strictObject({
+    agents: z
+      .array(z.string().min(1))
+      .optional()
+      .describe(
+        "The agents seshi managed reconcile wires up for each user, when found on the machine (claude-code, codex, cursor, pi, opencode); every agent found when unset.",
+      ),
+    service: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Also keep each user's uploader running between sessions (seshi capture install --service).",
+      ),
+    org_key_file: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "A file holding the org key, for a server without an IdP: used to upload when the user has not signed in. It must not be writable by anyone but its owner, an administrator.",
+      ),
+  })
+  .prefault({})
+  .describe("The rollout: which agents each user gets, the uploader service, the org key.");
+
+export type ManagedSettings = z.output<typeof managedSettingsSchema>;
+
+/** Settings the managed config decides: a user's own config cannot change them. */
+const ENFORCED: readonly (readonly string[])[] = [
+  ["server"],
+  ["serverless"],
+  ["local"],
+  ["capture", "remotes"],
+];
+
+/** Lists the managed config adds to: a user's entries are added after its own. */
+const ADDED: readonly (readonly string[])[] = [
+  ["capture", "exclude"],
+  ["capture", "redact_tool_calls"],
+  ["capture", "paths"],
+  ["labels", "paths"],
+];
+
+/** How a managed config file is checked before it is read: by whom it may be written. */
+export interface ManagedFs {
+  readFile(path: string): string;
+  /** Its mode and owner; undefined when it does not exist. */
+  stat(path: string): { mode: number; uid: number } | undefined;
+}
+
+export const nodeManagedFs: ManagedFs = {
+  readFile: (path) => readFileSync(path, "utf8"),
+  stat(path) {
+    try {
+      const s = statSync(path);
+      return { mode: s.mode, uid: s.uid };
+    } catch {
+      return undefined;
+    }
+  },
+};
+
+/** Why a file an administrator should own cannot be trusted, or undefined when it can: on macOS
+ * and Linux it must be owned by root (or by the user reading it, a machine of their own) and
+ * not writable by its group or others. Windows: ProgramData's ACLs decide. */
+export function untrustedFile(
+  file: string,
+  stat: { mode: number; uid: number },
+  platform: NodeJS.Platform,
+  uid: number | undefined = process.getuid?.(),
+): string | undefined {
+  if (platform === "win32") return undefined;
+  if (stat.uid !== 0 && stat.uid !== uid) {
+    return `${file} is owned by uid ${stat.uid}, not root: another user could have written it`;
+  }
+  if ((stat.mode & 0o022) !== 0) {
+    return `${file} can be written by its group or others: chmod go-w ${file}`;
+  }
+  return undefined;
+}
+
+export interface ManagedLayer {
+  file: string;
+  settings: ManagedSettings;
+  /** Under the user's file: settings the user may change. */
+  base: { path: string; tree: PlainObject };
+  /** Over the user's file. */
+  override: OverrideLayer;
+  /** Lists added to the user's. */
+  additions: ListAddition[];
+}
+
+function take(tree: PlainObject, path: readonly string[]): unknown {
+  let at: unknown = tree;
+  for (const key of path.slice(0, -1)) {
+    if (!isPlainObject(at)) return undefined;
+    at = at[key];
+  }
+  if (!isPlainObject(at)) return undefined;
+  const last = path.at(-1) as string;
+  if (!(last in at)) return undefined;
+  const value = at[last];
+  delete at[last];
+  return value;
+}
+
+function put(tree: PlainObject, path: readonly string[], value: unknown): void {
+  let at = tree;
+  for (const key of path.slice(0, -1)) {
+    if (!isPlainObject(at[key])) at[key] = {};
+    at = at[key] as PlainObject;
+  }
+  at[path.at(-1) as string] = value;
+}
+
+/** Split a managed config's text into what goes under, over and beside the user's own config.
+ * Its CLI settings are checked with the user's (so an error names this file); `[managed]` here. */
+export function managedLayer(file: string, text: string): ManagedLayer {
+  const tree = parseConfigToml(file, text);
+  const rawSettings = take(tree, ["managed"]);
+  const parsed = managedSettingsSchema.safeParse(rawSettings ?? {});
+  if (!parsed.success) {
+    throw new ConfigError(
+      parsed.error.issues.map(
+        (issue) =>
+          `managed${issue.path.length > 0 ? `.${issue.path.join(".")}` : ""}: ${issue.message} (in ${file})`,
+      ),
+    );
+  }
+  const over: PlainObject = {};
+  for (const path of ENFORCED) {
+    const value = take(tree, path);
+    if (value !== undefined) put(over, path, value);
+  }
+  const additions: ListAddition[] = [];
+  for (const path of ADDED) {
+    const value = take(tree, path);
+    if (value === undefined) continue;
+    if (!Array.isArray(value))
+      throw new ConfigError([`${path.join(".")}: must be a list (in ${file})`]);
+    additions.push({ origin: file, list: path, items: value });
+  }
+  // The managed config names where sessions go: the user's own choice of the other is left out.
+  const drop =
+    "server" in over
+      ? ["serverless", "local"]
+      : "serverless" in over || "local" in over
+        ? ["server"]
+        : [];
+  return {
+    file,
+    settings: parsed.data,
+    base: { path: file, tree },
+    override: { path: file, tree: over, drop },
+    additions,
+  };
+}
+
+/** The managed config at `file`, or undefined when there is none. Throws `ConfigError` for one
+ * that cannot be read or trusted: every command then says why, and hooks capture nothing, as for
+ * a user config that cannot be read. */
+export function readManagedConfig(
+  file: string,
+  options: { fs?: ManagedFs; platform?: NodeJS.Platform; uid?: number } = {},
+): ManagedLayer | undefined {
+  const fs = options.fs ?? nodeManagedFs;
+  const stat = fs.stat(file);
+  if (stat === undefined) return undefined;
+  const why = untrustedFile(
+    file,
+    stat,
+    options.platform ?? process.platform,
+    options.uid ?? process.getuid?.(),
+  );
+  if (why !== undefined) throw new ConfigError([`managed config not used: ${why}`]);
+  let text: string;
+  try {
+    text = fs.readFile(file);
+  } catch (err) {
+    throw new ConfigError([`cannot read ${file}: ${err instanceof Error ? err.message : err}`]);
+  }
+  return managedLayer(file, text);
+}
