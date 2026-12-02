@@ -31,6 +31,12 @@ type Encoding = "protobuf" | "json";
 export interface ReceiverDeps {
   bearer(request: Request): string | undefined;
   caps: OtlpBodyCaps;
+  /** A slot in the ingest gate for an authorized request, with the function that gives it
+   * back, or undefined when the gate is full (`429` with `Retry-After`). Always let in when
+   * absent. */
+  admit?(request: Request): (() => void) | undefined;
+  /** The `Retry-After` of a request the gate refused, in seconds. */
+  retryAfterS?: number;
 }
 
 /** The encoding a `Content-Type` names, or null for one OTLP/HTTP does not define. */
@@ -41,24 +47,36 @@ export function encodingOf(contentType: string | null): Encoding | null {
   return null;
 }
 
-function respond(encoding: Encoding, status: number, body: Uint8Array | object): Response {
+function respond(
+  encoding: Encoding,
+  status: number,
+  body: Uint8Array | object,
+  headers: Record<string, string> = {},
+): Response {
   if (encoding === "protobuf") {
     return new Response(body as Uint8Array<ArrayBuffer>, {
       status,
-      headers: { "content-type": "application/x-protobuf" },
+      headers: { "content-type": "application/x-protobuf", ...headers },
     });
   }
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 
-function failure(encoding: Encoding, status: number, code: number, message: string): Response {
+function failure(
+  encoding: Encoding,
+  status: number,
+  code: number,
+  message: string,
+  headers: Record<string, string> = {},
+): Response {
   return respond(
     encoding,
     status,
     encoding === "protobuf" ? encodeStatus(code, message) : { code, message },
+    headers,
   );
 }
 
@@ -148,7 +166,31 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
         "Content-Type must be application/x-protobuf or application/json",
       );
     }
+    // Before the body is read: a refused exporter retries after Retry-After (OTLP/HTTP's 429).
+    const leave = deps.admit ? deps.admit(request) : () => {};
+    if (!leave) {
+      const after = deps.retryAfterS ?? 1;
+      return failure(
+        encoding,
+        429,
+        GRPC.UNAVAILABLE,
+        `the server is taking in as many requests as [limits] allows; retry in ${after}s`,
+        { "retry-after": String(after) },
+      );
+    }
+    try {
+      return await receive(request, encoding, principal, sourceId);
+    } finally {
+      leave();
+    }
+  };
 
+  async function receive(
+    request: Request,
+    encoding: Encoding,
+    principal: Principal,
+    sourceId: string,
+  ): Promise<Response> {
     let groups: SpanGroup[];
     let rejected: number;
     let reason: string | undefined;
@@ -258,5 +300,5 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
       return failure(encoding, 500, GRPC.INTERNAL, "internal error");
     }
     return success(encoding, rejected, rejected > 0 ? message : undefined);
-  };
+  }
 }

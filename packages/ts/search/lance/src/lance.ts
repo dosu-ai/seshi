@@ -107,6 +107,10 @@ export interface LanceIndexOptions extends LanceSettings {
   /** A scrub builds its copy's scalar indexes over this many rows, then extends them by this
    * many at a time (1,000,000), so no index build sorts the whole table. */
   scrubPartRows?: number;
+  /** A commit writes events and model calls by `mergeInsert`s of at most this many rows
+   * (`MERGE_ROWS`), so one page of long sessions never needs more of LanceDB's memory pool
+   * than it has. */
+  mergeRows?: number;
   now?: () => number;
   /** Tests only: called before each step of `commit()`; a throw is a crash there. */
   beforeStep?: (step: CommitStep) => void | Promise<void>;
@@ -284,6 +288,18 @@ const COPY_BATCH = 50_000;
 /** A scrub indexes its copy of a table in parts of this many rows (1,000,000): see
  * `copyTable()`. */
 const SCRUB_PART_ROWS = 1_000_000;
+/** Rows one `mergeInsert` of a commit writes at most. Its hash join holds its whole input in
+ * LanceDB's memory pool (150 MB a core unless LANCE_MEM_POOL_SIZE says otherwise): a backfill
+ * page of 48 sessions of 12,000 events each asked for 628 MB in a 600 MB pool, failed
+ * (`Resources exhausted`), and was read and failed again on every pass. */
+const MERGE_ROWS = 10_000;
+
+/** `rows` in slices of at most `size`, in order. */
+function slices<T>(rows: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let at = 0; at < rows.length; at += size) out.push(rows.slice(at, at + size));
+  return out;
+}
 /** A failed scrub is tried again an hour later, then two, four, and so on, at most a day apart:
  * meanwhile each pass indexes and runs `optimize()` as usual. */
 const SCRUB_RETRY = HOUR;
@@ -1974,31 +1990,30 @@ export class LanceIndex implements IndexStore {
     }
     // 2. events: insert and update, through the btree on id.
     await step("events");
-    if (eventRows.length > 0) {
+    // In slices, so a page of long sessions fits LanceDB's memory pool (`MERGE_ROWS`). Each
+    // slice is its own version; a crash between them is replayed like one between steps.
+    const mergeRows = this.options.mergeRows ?? MERGE_ROWS;
+    for (const rows of slices(
+      latest(eventRows, (r) => String(r.id)),
+      mergeRows,
+    )) {
       await tables.events
         .mergeInsert("id")
         .whenMatchedUpdateAll()
         .whenNotMatchedInsertAll()
-        .execute(
-          makeArrowTable(
-            latest(eventRows, (r) => String(r.id)),
-            { schema: SCHEMAS.events },
-          ),
-        );
+        .execute(makeArrowTable(rows, { schema: SCHEMAS.events }));
     }
     // The sessions' model calls, in the same commit as their events.
     await step("llm_calls");
-    if (callRows.length > 0) {
+    for (const rows of slices(
+      latest(callRows, (r) => String(r.id)),
+      mergeRows,
+    )) {
       await tables.llm_calls
         .mergeInsert("id")
         .whenMatchedUpdateAll()
         .whenNotMatchedInsertAll()
-        .execute(
-          makeArrowTable(
-            latest(callRows, (r) => String(r.id)),
-            { schema: SCHEMAS.llm_calls },
-          ),
-        );
+        .execute(makeArrowTable(rows, { schema: SCHEMAS.llm_calls }));
     }
     // 3. events and llm_calls again: the replaced and removed sessions' rows the page did not
     // write.

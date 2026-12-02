@@ -592,6 +592,18 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: |
+            `ingest_busy`: the server is taking in as many uploads and OTLP requests as
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow. The body was not
+            read; send it again after `Retry-After`.
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "502": { $ref: "#/components/responses/StorageError" }
 
     get:
@@ -1434,6 +1446,18 @@ paths:
               schema: { $ref: "#/components/schemas/OtlpStatus" }
         "415":
           description: A `Content-Type` other than `application/x-protobuf` or `application/json`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "429":
+          description: |
+            The server is taking in as many uploads and OTLP requests as
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow (`code` 14,
+            unavailable). The body was not read; exporters retry after `Retry-After`.
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OtlpStatus" }

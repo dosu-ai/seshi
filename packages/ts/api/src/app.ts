@@ -100,6 +100,7 @@ import {
   sourcesWithRecords,
   type TokenKind,
 } from "@seshi/store";
+import { INGEST_RETRY_AFTER_S, IngestGate } from "./admission";
 import { inflateCapped, readCapped } from "./otlp/body";
 import { otlpTraces } from "./otlp/receiver";
 import { eventsRequestOf, searchRequestOf, sessionListRequestOf } from "./search";
@@ -300,6 +301,43 @@ export function createApp(instance: Instance) {
   const aliases = auth.aliases;
   const routes: Route[] = [];
   const bodyLimit = maxBodyBytes(instance.limits.max_upload_bytes);
+  const ingest = new IngestGate(
+    instance.limits.max_concurrent_ingest ?? (DEFAULT_LIMITS.max_concurrent_ingest as number),
+    instance.limits.max_ingest_bytes ?? (DEFAULT_LIMITS.max_ingest_bytes as number),
+  );
+
+  /** A request body's size for the ingest gate: its `Content-Length`, or `max` without one. */
+  function declaredBytes(request: Request, max: number): number {
+    const declared = Number(request.headers.get("content-length") ?? Number.NaN);
+    return Number.isFinite(declared) && declared >= 0 ? declared : max;
+  }
+
+  /** Run `handler` with a slot in the ingest gate, counting the body as its declared length
+   * (`max` without one), or answer 429 `ingest_busy` when the gate is full. */
+  async function admitted(
+    request: Request,
+    max: number,
+    handler: () => Promise<Response>,
+  ): Promise<Response> {
+    const leave = ingest.enter(declaredBytes(request, max));
+    if (!leave) {
+      return json(
+        {
+          error: {
+            code: "ingest_busy",
+            message: `the server is taking in as many uploads as [limits] allows; retry in ${INGEST_RETRY_AFTER_S}s`,
+          },
+        },
+        429,
+        { "retry-after": String(INGEST_RETRY_AFTER_S) },
+      );
+    }
+    try {
+      return await handler();
+    } finally {
+      leave();
+    }
+  }
 
   function route(method: string, path: string, handler: Handler): void {
     const names: string[] = [];
@@ -475,6 +513,10 @@ export function createApp(instance: Instance) {
 
   route("POST", "/v1/sessions", async ({ request }) => {
     const principal = await caller(request, "sessions:write");
+    return admitted(request, bodyLimit, () => storeUpload(request, principal));
+  });
+
+  async function storeUpload(request: Request, principal: Principal): Promise<Response> {
     const body = await readJson(request, bodyLimit);
     // Before seshi 0.16 the format was sent as `agent` and the encoding as `format`: a body
     // with `agent` is read that way, so uploaders installed before keep working.
@@ -560,7 +602,7 @@ export function createApp(instance: Instance) {
         : {}),
     };
     return stored(writerClient(principal), upload, retractSecret ? { retractSecret } : {});
-  });
+  }
 
   route("GET", "/v1/sessions", async ({ request, url }) => {
     // Its own sessions any credential lists (X5.10); another owner's need sessions:read.
@@ -1172,8 +1214,11 @@ export function createApp(instance: Instance) {
     return json(document, 200, { etag, "cache-control": "private, no-cache" });
   });
 
+  const otlpWire = instance.limits.max_otlp_bytes ?? (DEFAULT_LIMITS.max_otlp_bytes as number);
   const traces = otlpTraces(instance, {
     bearer,
+    admit: (request) => ingest.enter(declaredBytes(request, otlpWire)),
+    retryAfterS: INGEST_RETRY_AFTER_S,
     caps: {
       wire: instance.limits.max_otlp_bytes ?? (DEFAULT_LIMITS.max_otlp_bytes as number),
       inflated:

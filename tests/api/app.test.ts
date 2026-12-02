@@ -157,6 +157,65 @@ describe("request bodies", () => {
     expect(declared.pulled.bytes).toBe(0);
   });
 
+  it("answers 429 ingest_busy with Retry-After past [limits] max_concurrent_ingest, before reading the body", async () => {
+    const gated = createApp({
+      store,
+      storage: { url: store.url },
+      tokens: [{ token: TOKEN, owner: "acme" }],
+      limits: {
+        max_records: 50_000,
+        max_records_bytes: 32 << 20,
+        max_upload_bytes: 64 << 20,
+        max_concurrent_ingest: 1,
+      },
+    });
+    const upload = (body: ReadableStream<Uint8Array>, length: number) =>
+      gated.fetch(
+        new Request("http://seshi.test/v1/sessions", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            "content-type": "application/json",
+            "content-length": String(length),
+          },
+          body,
+          duplex: "half",
+        } as RequestInit),
+      );
+    const bytes = (session: string) =>
+      new TextEncoder().encode(
+        JSON.stringify({ format: "claude-code", session_id: session, transcript: CLAUDE }),
+      );
+    // The first upload holds the one slot while its body is read; it has not arrived yet.
+    const first = bytes("first");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(first.slice(0, 10));
+        await held;
+        controller.enqueue(first.slice(10));
+        controller.close();
+      },
+    });
+    const pending = upload(slow, first.length);
+    await Bun.sleep(20);
+    const second = bytes("second");
+    const waiting = streamed(second);
+    const busy = await upload(waiting.stream, second.length);
+    expect(busy.status).toBe(429);
+    expect(busy.headers.get("retry-after")).toBe("2");
+    expect((await busy.json()).error.code).toBe("ingest_busy");
+    expect(waiting.pulled.bytes).toBe(0);
+    release();
+    expect((await pending).status).toBe(201);
+    // The slot is free again.
+    const again = streamed(second);
+    expect((await upload(again.stream, second.length)).status).toBe(201);
+  });
+
   it("inflates a gzipped upload as it arrives: a gzip bomb stops at the cap (413)", async () => {
     // An ordinary gzipped upload, sent chunked, is stored.
     const payload = JSON.stringify({ format: "claude-code", session_id: "gz", transcript: CLAUDE });

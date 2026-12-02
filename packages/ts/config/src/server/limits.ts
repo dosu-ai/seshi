@@ -14,8 +14,22 @@ export const limitsSection = z
     max_otlp_inflated_bytes: bytes()
       .prefault("256MiB")
       .describe("Bytes of one gzipped OTLP request body once inflated; past it, 413."),
+    max_concurrent_ingest: z
+      .int()
+      .min(0)
+      .default(8)
+      .describe(
+        "Uploads (POST /v1/sessions) and OTLP requests one instance takes in at once; past it a request is answered 429 with Retry-After, before its body is read, and seshi's uploader tries again later. It bounds the memory and CPU a backfill from many machines takes. 0 for no bound.",
+      ),
+    max_ingest_bytes: bytes()
+      .prefault("512MiB")
+      .describe(
+        "Bytes of those requests' bodies, as their Content-Length says (the size cap without one), one instance takes in at once; past it, 429 with Retry-After. A request is always let in when none is in flight, whatever its size. 0 for no bound.",
+      ),
   })
   .prefault({})
-  .describe("Size caps; past them a session is refused (422), or an OTLP request (413).");
+  .describe(
+    "Size caps, past which a session is refused (422) or an OTLP request (413), and how much ingest one instance takes in at once (429).",
+  );
 
 export type LimitsSection = z.output<typeof limitsSection>;

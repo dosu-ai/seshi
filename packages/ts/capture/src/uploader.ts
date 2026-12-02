@@ -285,7 +285,16 @@ interface SyncOutcome {
   uploaded: number;
   failed?: boolean;
   transient?: string;
+  /** The server asked for a pause (429 or 503 with `Retry-After`): the pass sends no more. */
+  busy?: boolean;
   signIn?: string;
+}
+
+/** The pause a server asked for, in ms, when it refused for load (429 or 503 with
+ * `Retry-After`, such as `ingest_busy`); undefined otherwise. */
+function busyFor(err: unknown): number | undefined {
+  if (!(err instanceof ServerError) || (err.status !== 429 && err.status !== 503)) return undefined;
+  return err.retryAfterMs;
 }
 
 /** How the next send of one sync differs from a plain one. */
@@ -671,6 +680,9 @@ export class Uploader {
       else if (outcome.failed) {
         summary.failed++;
         if (outcome.transient) transientFailure = outcome.transient;
+        // The server is taking in all it can: the other sessions wait for the next pass rather
+        // than each be sent and refused.
+        if (outcome.busy) break;
       }
     }
     return { succeeded, snapshot, ...(transientFailure !== undefined ? { transientFailure } : {}) };
@@ -1125,10 +1137,15 @@ export class Uploader {
     return saved;
   }
 
-  private backoffStep(code: string, text: string): SessionStep {
+  /** One more failure in a row, and the next attempt after the backoff, or after `atLeastMs`
+   * when the server asked for longer (`Retry-After`; never past `retryMaxMs`). */
+  private backoffStep(code: string, text: string, atLeastMs = 0): SessionStep {
     return (s) => {
       s.failures = (s.failures ?? 0) + 1;
-      const delay = Math.min(this.retryMaxMs, this.retryBaseMs * 2 ** (s.failures - 1));
+      const delay = Math.min(
+        this.retryMaxMs,
+        Math.max(atLeastMs, this.retryBaseMs * 2 ** (s.failures - 1)),
+      );
       s.next_attempt_at = new Date(this.now().getTime() + delay).toISOString();
       s.error = { code, message: text, permanent: false, at: this.now().toISOString() };
     };
@@ -1496,9 +1513,16 @@ export class Uploader {
 
   private onTransient(key: string, err: unknown): Handled {
     this.log(`${key}: will retry: ${message(err)}`);
+    const busy = busyFor(err);
     return {
-      saves: [this.backoffStep("unavailable", message(err))],
-      next: { stop: { failed: true, transient: message(err) } },
+      saves: [this.backoffStep("unavailable", message(err), busy)],
+      next: {
+        stop: {
+          failed: true,
+          transient: message(err),
+          ...(busy !== undefined ? { busy: true } : {}),
+        },
+      },
     };
   }
 
