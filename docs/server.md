@@ -383,7 +383,9 @@ below finds; keep that re-read for every owner, new ones included. A new entry s
 about a minute and a half (the owner list is read again every minute, then a pass every
 `search.interval`). On a SQLite index `through` trails the bucket by that much at most. A
 LanceDB index writes each move of `through` to its `meta` table, so it moves `through` at once
-only while an entry it has committed is stamped past it, and otherwise once every 5 minutes.
+only while an entry committed to the index is stamped past it, and otherwise once every 5
+minutes. That holds in a rolling restart too: an entry the outgoing worker committed but
+stopped before showing is shown by the replacement's next pass.
 While no new entry comes in, `through` can stay the same for 5 minutes plus that minute and a
 half, and a reader polling the feed sees the same value that long.
 

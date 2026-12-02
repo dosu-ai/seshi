@@ -166,7 +166,9 @@ the index builds.
   grew and for a stub's first trace); a fork's first trace was not exercised.
 - Cost: the doctor reads each transcript up to the server's offset, fetches every trace, and
   reads up to 5000 change entries since the session's creation. Fine for a day's sessions;
-  `--since 30d` over many large sessions is slow.
+  `--since 30d` over many large sessions is slow. When the owner's feed holds more than that,
+  `search` compares the index's `caught_up_at` with the session's `updated_at`, since its newest
+  entry may not have been read.
 - Not checked yet: visibility against a repo's `.seshi/config.toml`, review decisions against
   `applied`, subagents against their parent's toggle beyond what `decide` says, and the
   status line's words against the doctor's.

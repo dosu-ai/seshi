@@ -684,9 +684,11 @@ scrub = "24h"
   only when 5 minutes have passed since the last time, or when the session or event tables have
   changed since it last counted them (another worker committed to them in a rolling restart).
   The `through` of `GET /v1/changes/all` moves at once after a pass that commits a change entry
-  stamped past it, and otherwise once every 5 minutes. A restarted worker first looks for an
-  entry stamped past `through` that the worker before it committed, so that entry does not wait
-  the 5 minutes. So on an
+  stamped past it, and otherwise once every 5 minutes. Whenever the index's copy of the feed has
+  changed since the worker last looked, it looks for an entry stamped past `through` that
+  another worker committed (the outgoing one in a rolling restart), so that entry does not wait
+  the 5 minutes. A worker that finds `meta` due for compaction checks first that another worker
+  has not just compacted it. So on an
   idle index `caught_up_at` (in `seshi search --status` and in search answers) and the
   search-index job's `caught_up_age_ms` can be up to 5 minutes old, and `seshi doctor` warns only
   past 15. Two triggers act sooner, and neither moves that hourly

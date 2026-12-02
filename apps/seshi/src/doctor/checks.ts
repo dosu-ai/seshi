@@ -1027,11 +1027,15 @@ export function changesCheck(ev: SessionEvidence): CheckResult {
 /** When the session last changed in a way the search index reads, in epoch ms: its newest
  * change entry, else its metadata's `updated_at`. That also moves when the uploader records
  * how far it has read a log without storing a trace, which gives the index nothing to read; a
- * LanceDB index then need not write `caught_up_at` again for 5 minutes. */
+ * LanceDB index then need not write `caught_up_at` again for 5 minutes. When the doctor read
+ * only the start of the owner's feed, the newest entry may be past what it read, so it uses
+ * `updated_at`, which is never before it. */
 function lastIndexedChange(ev: SessionEvidence): number | undefined {
   const entries = ev.server.changes ?? [];
-  if (entries.length > 0) return Math.max(...entries.map((c) => Date.parse(c.entry.at)));
   const m = ev.server.metadata;
+  if (entries.length > 0 && !(ev.server.changes_truncated && m)) {
+    return Math.max(...entries.map((c) => Date.parse(c.entry.at)));
+  }
   return m ? Date.parse(m.updated_at) : undefined;
 }
 
