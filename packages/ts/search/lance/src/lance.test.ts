@@ -1423,6 +1423,182 @@ describe("LanceIndex", () => {
     }
   });
 
+  /** Makes every `optimize()` of `events` throw until `heal()`, and records each table's
+   * `optimize()` by name, the ones that threw too. */
+  async function failingEvents(gen: string) {
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const original = proto.optimize;
+    const tried: string[] = [];
+    let failing = true;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      tried.push(this.name ?? "");
+      if (failing && this.name === "events") throw new Error("bucket unreachable");
+      return original.call(this, options);
+    });
+    events.close();
+    db.close();
+    return {
+      tried,
+      heal: () => {
+        failing = false;
+      },
+      restore: () => spy.mockRestore(),
+    };
+  }
+
+  it.each([
+    // The commit count is still due at the retry, which runs that compaction with events.
+    { trigger: "commits", scope: "changed", retried: /trigger=commits scope=changed / },
+    { trigger: "time", scope: "all", retried: /trigger=rows scope=events .* unindexed_rows=3 / },
+  ])(
+    "leaves events out of a $trigger compaction while its retry waits, and runs it at the retry",
+    async ({ trigger, scope, retried }) => {
+      const signal = new AbortController().signal;
+      const { index, logs, gen } = await caughtUp({
+        optimizeRows: 2,
+        optimizeCommits: trigger === "commits" ? 4 : 100,
+      });
+      // The hourly compaction comes due a second after the failure, well within its retry wait.
+      if (trigger === "time") clock += 60 * 60_000 - 1_000;
+      const fails = await failingEvents(gen);
+      try {
+        // Between pages, an optimize of events alone throws: its retry waits a minute.
+        await commit(index, [replace(2, ["one", "two"])]);
+        await index.afterCommit?.(signal);
+        expect(fails.tried).toEqual(["events"]);
+        expect(logs.warn).toEqual([expect.stringContaining("search.lance compact deferred")]);
+
+        // A second and two seconds later, the pass's upkeep finds the hourly or commit-count
+        // compaction due. It compacts the other tables, and does not try events again.
+        await commit(index, [replace(3, ["three"])]);
+        clock += 1_000;
+        await index.maintain(signal);
+        clock += 1_000;
+        await index.maintain(signal);
+        expect(fails.tried.filter((t) => t === "events")).toHaveLength(1);
+        expect(fails.tried.filter((t) => t !== "events").length).toBeGreaterThan(0);
+        // Only the first failure, between pages.
+        expect(logs.error).toEqual([
+          expect.stringMatching(/^search\.lance compact failed .* trigger=rows scope=events /),
+        ]);
+        expect(logs.info.filter((l) => l.includes("generation="))).toEqual([
+          expect.stringMatching(
+            new RegExp(`trigger=${trigger} scope=${scope} .* aborted=false deferred=events$`),
+          ),
+        ]);
+        expect(await unindexedEvents(gen)).toBe(3);
+
+        // Once the wait is over, the retry runs the compaction events was left out of.
+        fails.heal();
+        clock += 60_000;
+        await index.maintain(signal);
+        expect(fails.tried.filter((t) => t === "events")).toHaveLength(2);
+        expect(await unindexedEvents(gen)).toBe(0);
+        expect(logs.info.at(-1)).toMatch(retried);
+        // Its baseline caught up with it: nothing more is due.
+        const before = fails.tried.length;
+        clock += 1_000;
+        await index.maintain(signal);
+        expect(fails.tried).toHaveLength(before);
+        expect(await names(index, "three")).toEqual(["s3"]);
+      } finally {
+        fails.restore();
+      }
+    },
+  );
+
+  it("stops reading the index for a failed optimize once its retry finds the rows few enough to scan", async () => {
+    const signal = new AbortController().signal;
+    const { index, gen } = await caughtUp({ optimizeRows: 2 });
+    const fails = await failingEvents(gen);
+    const reads: string[] = [];
+    const restoreStats = await statsHook(gen, async (name, read) => {
+      reads.push(name);
+      return read();
+    });
+    try {
+      await commit(index, [replace(2, ["two"]), replace(3, ["three"])]);
+      await index.afterCommit?.(signal);
+      expect(fails.tried).toEqual(["events"]);
+      // One of the two rows goes: one is left, which a search scans (scanRows 1 by default).
+      await commit(index, [], [{ archive: H(3), read_at: 9, scrub: false }]);
+      await index.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(1);
+      fails.heal();
+
+      // The retry comes due, finds one row, and needs no optimize: it ends the wait.
+      clock += 60_000;
+      await index.maintain(signal);
+      expect(fails.tried).toEqual(["events"]);
+      // Idle passes after it read no index stats.
+      reads.length = 0;
+      for (let i = 0; i < 3; i++) {
+        clock += 15_000;
+        await index.maintain(signal);
+      }
+      expect(reads).toEqual([]);
+      expect(fails.tried).toEqual(["events"]);
+      expect(await names(index, "two")).toEqual(["s2"]);
+    } finally {
+      restoreStats();
+      fails.restore();
+    }
+  });
+
+  it("scans a prefix index's tail that no compaction is coming for while text_idx is caught up", async () => {
+    const signal = new AbortController().signal;
+    // LanceDB skips `text_prefix_idx` on every optimize, and brings `text_idx` up to date.
+    const gen = await indexedWithUnindexed(2);
+    breakTextIndex(gen, "covering", "text_prefix_idx");
+    const { worker } = await reopened();
+    await worker.compact?.(signal);
+    expect(await unindexedEvents(gen)).toBe(0);
+    const warned: string[] = [];
+    // optimizeRows 2 and scanRows unset: a search scans a tail of one row.
+    const reader = await open({
+      readOnly: true,
+      optimizeRows: 2,
+      log: { info: () => {}, warn: (l) => warned.push(l), error: () => {} },
+    });
+    expect(await answer(reader, "row")).toEqual({ ids: ["s2", "s3"], partial: false });
+    // `ro*` reads the prefix index, two rows behind. No compaction will index them, since the
+    // worker counts `text_idx`: the search scans them, as with the old 20,000-row bound.
+    expect(await answer(reader, "ro*")).toEqual({ ids: ["s2", "s3"], partial: false });
+    expect(warned).toEqual([
+      `search.lance scan kept generation=${gen} reason=index_lagging unindexed_rows=2 scan_rows=1`,
+    ]);
+    // A scanRows that is set applies as written.
+    const strict = await open({ readOnly: true, optimizeRows: 2, scanRows: 1 });
+    expect(await answer(strict, "ro*")).toEqual({ ids: [], partial: true });
+  });
+
+  it("compares a scanRows that is set with the tail itself, at optimizeRows too", async () => {
+    const signal = new AbortController().signal;
+    const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
+    // 13 rows, as one 13,000-row page is to a scan_rows of 10,000.
+    await commit(index, [
+      replace(
+        2,
+        Array.from({ length: 13 }, (_, i) => `page common ${i}`),
+      ),
+    ]);
+    await index.maintain(signal);
+    expect(await unindexedEvents(gen)).toBe(13);
+    // scanRows and optimizeRows both 10: the tail is past scanRows, so the index alone answers.
+    const capped = await open({ readOnly: true, optimizeRows: 10, scanRows: 10 });
+    expect(await answer(capped, "common")).toEqual({ ids: ["s1"], partial: true });
+    // Unset, with optimizeRows 50, it scans up to 49 rows: past a fixed bound of 12.
+    const unset = await open({ readOnly: true, optimizeRows: 50 });
+    expect(await answer(unset, "common")).toEqual({ ids: ["s1", "s2"], partial: false });
+    const fixed = await open({ readOnly: true, optimizeRows: 50, scanRows: 12 });
+    expect(await answer(fixed, "common")).toEqual({ ids: ["s1"], partial: true });
+  });
+
   it("scans up to scanRows unindexed rows in a search, and reads the index alone past that", async () => {
     const signal = new AbortController().signal;
     const { index, gen } = await caughtUp({ optimizeRows: 1_000 });
