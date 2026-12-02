@@ -45,12 +45,15 @@ export const STREAM_LIMITS: readonly { opens: number; ms: number }[] = [
 export const MAX_STREAM_WAIT_MS = 60_000;
 
 /** One caller's run-stream opens, kept across polls, so that no minute and no hour holds more
- * than `STREAM_LIMITS` allow, wherever Cursor's own windows start. Cursor also counts what the
- * caller opens elsewhere (a script or another tool with a key of the same member): a `429`
- * that leaves blocks the pacer until Cursor's window has passed. */
+ * than `STREAM_LIMITS` allow, wherever Cursor's own windows start. Each open takes its slot when
+ * it asks, so callers waiting at once (two sources on one key) wait for different slots. Cursor
+ * also counts what the caller opens elsewhere (a script or another tool with a key of the same
+ * member): a `429` that leaves blocks the pacer for as long as Cursor asks. */
 export class StreamPacer {
-  private opens: number[] = [];
-  private blockedUntil = 0;
+  /** The slots taken, oldest first; one can lie ahead of now while its caller waits for it. */
+  private slots: number[] = [];
+  /** Cursor asked for no open before this (a `429`). */
+  blockedUntil = 0;
 
   constructor(readonly limits: readonly { opens: number; ms: number }[] = STREAM_LIMITS) {}
 
@@ -61,22 +64,24 @@ export class StreamPacer {
     return this.limits.map((l) => `${l.opens} ${per(l.ms)}`).join(" and ");
   }
 
-  /** How long the next open waits, from `now`. */
-  wait(now: number): number {
-    let until = this.blockedUntil;
+  /** When the next open can be, from `now`: after every slot taken, after any block, and where
+   * each window ending there holds no more opens than its limit. */
+  next(now: number): number {
+    const longest = Math.max(...this.limits.map((l) => l.ms));
+    this.slots = this.slots.filter((t) => t > now - longest);
+    let at = Math.max(now, this.blockedUntil, this.slots.at(-1) ?? now);
     for (const { opens, ms } of this.limits) {
-      const recent = this.opens.filter((t) => t > now - ms);
-      if (recent.length >= opens) {
-        until = Math.max(until, (recent[recent.length - opens] as number) + ms);
-      }
+      const nth = this.slots[this.slots.length - opens];
+      if (nth !== undefined) at = Math.max(at, nth + ms);
     }
-    return Math.max(0, until - now);
+    return at;
   }
 
-  opened(now: number): void {
-    const longest = Math.max(...this.limits.map((l) => l.ms));
-    this.opens = this.opens.filter((t) => t > now - longest);
-    this.opens.push(now);
+  /** Takes the next slot: how long from `now` until it. */
+  take(now: number): number {
+    const at = this.next(now);
+    this.slots.push(at);
+    return at - now;
   }
 
   /** Cursor refused an open (`429`): none before `until`. */
@@ -89,7 +94,8 @@ export class StreamPacer {
  * account's names none. */
 export interface CursorKeyOwner {
   apiKeyName?: string;
-  userId?: string;
+  /** A number, as Cursor documents it; a string is taken too. */
+  userId?: number | string;
   userEmail?: string;
   userFirstName?: string;
   userLastName?: string;
@@ -150,6 +156,22 @@ const PAGE = 100;
 const MAX_PAGES = 200;
 const MAX_WAIT_MS = 60_000;
 
+/** How long a `429` to a stream open asks to wait, uncapped: `Retry-After` (seconds until
+ * Cursor's window resets, or a date), else until `X-RateLimit-Reset` (Unix seconds), else
+ * `fallback`. */
+function limitedFor(response: Response, now: number, fallback: number): number {
+  const header = response.headers.get("retry-after")?.trim();
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+    const date = Date.parse(header);
+    if (!Number.isNaN(date)) return Math.max(0, date - now);
+  }
+  const reset = Number(response.headers.get("x-ratelimit-reset") ?? Number.NaN);
+  if (Number.isFinite(reset) && reset > 0) return Math.max(0, reset * 1000 - now);
+  return fallback;
+}
+
 function retryAfter(response: Response, fallback: number): number {
   const header = response.headers.get("retry-after");
   const seconds = header !== null ? Number(header) : Number.NaN;
@@ -166,22 +188,25 @@ export class CursorApi {
     this.base = (options.baseUrl ?? CURSOR_API_URL).replace(/\/+$/, "");
   }
 
-  /** Waits until `pacer` has room for one more open, and counts it; throws `StreamsLimited`
-   * when that is longer than a poll waits. */
+  /** Takes `pacer`'s next slot and waits for it; throws `StreamsLimited`, taking none, when it
+   * is further off than a poll waits. */
   private async pace(pacer: StreamPacer): Promise<void> {
-    const now = this.options.now ?? Date.now;
-    const wait = pacer.wait(now());
-    if (wait > MAX_STREAM_WAIT_MS) {
+    const now = (this.options.now ?? Date.now)();
+    const at = pacer.next(now);
+    if (at - now > MAX_STREAM_WAIT_MS) {
+      const s = Math.ceil((at - now) / 1000);
       throw new StreamsLimited(
-        `Cursor allows ${pacer.describe()} run streams per caller; the next opens in ${Math.ceil(wait / 1000)} s`,
+        at === pacer.blockedUntil
+          ? `Cursor asked for no run stream before ${new Date(at).toISOString()} (in ${s} s)`
+          : `Cursor allows ${pacer.describe()} run streams per caller; the next opens in ${s} s`,
       );
     }
+    const wait = pacer.take(now);
     if (wait > 0) await this.options.sleep(wait, this.options.signal);
-    pacer.opened(now());
   }
 
   /** `pacer`, for a run's stream: each try is paced, and a `429` blocks the pacer for as long as
-   * Cursor says (`Retry-After`), else for its whole window, a minute, before the next try. */
+   * Cursor asks (`Retry-After`, however long), else for its shorter window, a minute. */
   private async request(path: string, accept: string, pacer?: StreamPacer): Promise<Response> {
     const retries = this.options.retries ?? 2;
     let wait = this.options.backoffMs ?? 2000;
@@ -200,7 +225,7 @@ export class CursorApi {
       if (pacer && response.status === 429) {
         await response.body?.cancel();
         const now = (this.options.now ?? Date.now)();
-        pacer.block(now + retryAfter(response, MAX_WAIT_MS));
+        pacer.block(now + limitedFor(response, now, MAX_WAIT_MS));
         if (attempt < retries) continue;
         throw new StreamsLimited(
           `Cursor answered 429 to ${attempt + 1} run stream opens in a row (it allows ${pacer.describe()} per caller, the caller's other keys included)`,

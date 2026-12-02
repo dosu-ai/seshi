@@ -98,16 +98,20 @@ waiting as long as `Retry-After` asks (up to a minute).
 
 Cursor allows each caller 20 run-stream opens a minute and 600 an hour, and every key of one
 member (or one service account) shares them: a script or another tool on the member's keys uses
-the same minute. The poller paces its opens to both limits, across polls: once 20 opened in the
-last minute, the next waits until it can. A backlog (the first poll, or a worker back after a
-while) is read at 20 runs a minute, and past 600 in an hour, at what the hour frees.
+the same minute. The poller paces its opens to both limits, across polls and across the sources
+that use one key: once 20 opened in the last minute, the next waits until it can. A backlog (the
+first poll, or a worker back after a while) is read at 20 runs a minute, and past 600 in an
+hour, at what the hour frees.
 
 A stream open Cursor still answers with `429` (something else on the same keys used the minute)
-waits as long as `Retry-After` asks, else the minute, and is tried again twice. If Cursor still
-refuses, or the next open would wait more than a minute, the poll stops opening streams, logs
-why, and the rest wait for the next poll at the interval; no agent counts as failed.
-`max_streams` caps how many streams one poll opens, so a larger value makes a poll longer, not
-faster.
+opens nothing more until `Retry-After` has passed, however long Cursor asks, or a minute without
+it, and is tried again twice. If Cursor still refuses, or the next open would wait more than a
+minute, the poll stops opening streams, logs why, and the rest wait for a later poll; no agent
+counts as failed.
+
+`max_streams` is where a poll stops starting runs, so a larger value makes a poll longer, not
+faster. A run is read together with the runs carried ahead of it (up to 20), so the poll that
+starts it can open that many more.
 
 A stream that sends nothing, not even a heartbeat, for 60 seconds counts as stalled. A refused
 key (401, 403) fails the poll. A listing of more than 20,000 agents, or runs of one agent, fails

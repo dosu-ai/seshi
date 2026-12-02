@@ -284,9 +284,14 @@ export function ownerClaims(owner: CursorKeyOwner): Claims | undefined {
     .map((p) => p.trim())
     .join(" ");
   if (name !== "" && name.length <= 256) claims.name = name;
-  if (typeof owner.userId === "string" && owner.userId !== "" && owner.userId.length <= 256) {
-    claims.account_ids = { cursor: owner.userId };
-  }
+  // Cursor documents a number; a string is taken as well.
+  const userId =
+    typeof owner.userId === "number" && Number.isSafeInteger(owner.userId)
+      ? String(owner.userId)
+      : typeof owner.userId === "string"
+        ? owner.userId.trim()
+        : "";
+  if (userId !== "" && userId.length <= 256) claims.account_ids = { cursor: userId };
   return Object.keys(claims).length > 0 ? claims : undefined;
 }
 
@@ -367,7 +372,7 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
         runId: string,
       ): Promise<CursorStreamEvent[] | undefined> {
         let events: CursorStreamEvent[] = [];
-        for (let attempt = 0; attempt < attempts && budget.streams > 0; attempt++) {
+        for (let attempt = 0; attempt < attempts; attempt++) {
           budget.streams--;
           try {
             events = await api.stream(agentId, runId);
@@ -455,10 +460,6 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
         agentId: string,
         runId: string,
       ): Promise<CursorStreamEvent[] | undefined | "wait"> {
-        if (budget.streams <= 0) {
-          spent();
-          return "wait";
-        }
         let events: CursorStreamEvent[] | undefined;
         try {
           events = await replay(agentId, runId);
@@ -490,6 +491,13 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
           ctx.signal.throwIfAborted();
           if (!TERMINAL_STATUSES.has(listed.status ?? "")) {
             tally.waiting++;
+            return false;
+          }
+          // A run and the runs carried ahead of it are read as one, past the poll's last
+          // stream if need be: a poll that stopped between them could never reach the run once
+          // the carried runs alone take every stream it has (Cursor's limits still pace them).
+          if (budget.streams <= 0) {
+            spent();
             return false;
           }
           // The carried runs first: a poll that cannot read them whole leaves this run for the

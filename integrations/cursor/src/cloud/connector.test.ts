@@ -85,7 +85,7 @@ class FakeCursor {
   /** What `GET /v1/me` answers: a member's key by default; a number answers that status. */
   me: Record<string, unknown> | number = {
     apiKeyName: "seshi",
-    userId: "user_1",
+    userId: 42,
     userEmail: "dev@example.com",
     userFirstName: "Dev",
     userLastName: "Example",
@@ -231,7 +231,14 @@ class FakeContext {
   }
 }
 
-const poller = cursorCloudConnector({ sleep: async () => {}, backoffMs: 1, readTimeoutMs: 50 });
+// Cursor's stream limits are paced on a clock that moves; this poller's clock stands still, so
+// its limits are out of reach (the pacing tests below use their own).
+const poller = cursorCloudConnector({
+  sleep: async () => {},
+  backoffMs: 1,
+  readTimeoutMs: 50,
+  streamLimits: [{ opens: 1_000_000, ms: 60_000 }],
+});
 const finished = (id: string, hoursAgo: number, stream?: FakeRun["stream"]): FakeRun => ({
   id,
   status: "FINISHED",
@@ -445,9 +452,45 @@ describe("the cursor-cloud poller", () => {
     expect(ctx.logs.some((l) => l.includes("bc-quiet") && l.includes("sent nothing"))).toBe(true);
   });
 
+  it("reads a run with the runs carried ahead of it, past the poll's last stream if need be", async () => {
+    const api = new FakeCursor();
+    const at = (hours: number) => iso(NOW.getTime() - hours * HOUR);
+    const ctx = new FakeContext(api, { api_key: "k", max_streams: 3 });
+    ctx.cursor = {
+      v: 1,
+      agents: {
+        "bc-a": {
+          bytes: 0,
+          carry: [
+            { at: at(5), id: "run-1" },
+            { at: at(4), id: "run-2" },
+            { at: at(3), id: "run-3" },
+          ],
+          through: { at: at(3), id: "run-3" },
+        },
+      },
+    };
+    api.agent("bc-a", at(1), [
+      finished("run-1", 5),
+      finished("run-2", 4),
+      finished("run-3", 3),
+      finished("run-4", 2),
+    ]);
+    // The carried runs alone take the poll's three streams; run-4 is read with them all the same.
+    expect(await poller.run(ctx.context())).toEqual({});
+    const text = ((ctx.submitted[0] as Envelope).payload as { text: string }).text;
+    expect(
+      text
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l).run_id),
+    ).toEqual(["run-1", "run-2", "run-3", "run-4"]);
+    expect(readCursorCloudCursor(ctx.cursor).agents["bc-a"]?.carry).toBeUndefined();
+  });
+
   it("waits with the next run while a carried run cannot be read whole", async () => {
     const api = new FakeCursor();
-    const ctx = new FakeContext(api, { api_key: "k", max_streams: 1 });
+    const ctx = new FakeContext(api);
     ctx.cursor = {
       v: 1,
       agents: {
@@ -458,16 +501,19 @@ describe("the cursor-cloud poller", () => {
         },
       },
     };
-    api.agent("bc-a", iso(NOW.getTime() - HOUR), [finished("run-1", 3), finished("run-2", 1)]);
-    // The one stream this poll has goes to the carried run; run-2 waits, carry and all.
-    expect(await poller.run(ctx.context())).toEqual({ more: true });
+    let whole = false;
+    api.agent("bc-a", iso(NOW.getTime() - HOUR), [
+      finished("run-1", 3, () => runStream("run-1", "prompt of run-1", "reply of run-1", whole)),
+      finished("run-2", 1),
+    ]);
+    // Cursor's replay of the carried run stops before its result: run-2 waits, carry and all.
+    expect(await poller.run(ctx.context())).toEqual({});
     expect(ctx.submitted).toHaveLength(0);
     expect(readCursorCloudCursor(ctx.cursor).agents["bc-a"]?.carry).toHaveLength(1);
 
-    const roomy = new FakeContext(api);
-    roomy.cursor = ctx.cursor;
-    await poller.run(roomy.context());
-    const text = ((roomy.submitted[0] as Envelope).payload as { text: string }).text;
+    whole = true;
+    await poller.run(ctx.context());
+    const text = ((ctx.submitted[0] as Envelope).payload as { text: string }).text;
     expect(
       text
         .trim()
@@ -627,15 +673,23 @@ describe("Cursor's limits on run streams", () => {
       { opens: 3, ms: HOUR },
     ]);
     expect(pacer.describe()).toBe("2 a minute and 3 an hour");
-    expect(pacer.wait(0)).toBe(0);
-    pacer.opened(0);
-    pacer.opened(10_000);
-    expect(pacer.wait(20_000)).toBe(40_000);
-    expect(pacer.wait(60_000)).toBe(0);
-    pacer.opened(60_000);
-    expect(pacer.wait(70_000)).toBe(HOUR - 70_000);
+    expect(pacer.take(0)).toBe(0);
+    expect(pacer.take(10_000)).toBe(0);
+    expect(pacer.next(20_000)).toBe(60_000);
+    expect(pacer.take(60_000)).toBe(0);
+    expect(pacer.next(70_000)).toBe(HOUR);
     pacer.block(HOUR + 5_000);
-    expect(pacer.wait(HOUR)).toBe(5_000);
+    expect(pacer.next(HOUR)).toBe(HOUR + 5_000);
+  });
+
+  it("gives callers that wait at once different slots", () => {
+    const pacer = new StreamPacer([{ opens: 2, ms: 60_000 }]);
+    pacer.take(0);
+    pacer.take(0);
+    // Two sources on one key, both out of room at once: one waits a minute, the other two.
+    expect(pacer.take(1_000)).toBe(59_000);
+    expect(pacer.take(1_000)).toBe(59_000);
+    expect(pacer.take(1_000)).toBe(119_000);
   });
 
   it("paces opens across polls, and leaves the rest for a later poll once a wait would be long", async () => {
@@ -698,6 +752,35 @@ describe("Cursor's limits on run streams", () => {
     expect(streamsOpened(api)).toBe(4);
   });
 
+  it("opens nothing before a long Retry-After has passed, polls in between included", async () => {
+    const { clock, run } = clocked();
+    const api = new FakeCursor();
+    let refusals = 1;
+    api.agent("bc-a", iso(NOW.getTime() - HOUR), [
+      finished("run-a", 2, () =>
+        refusals-- > 0
+          ? new Response("", { status: 429, headers: { "retry-after": "1800" } })
+          : runStream("run-a", "prompt", "reply"),
+      ),
+    ]);
+    const ctx = new FakeContext(api);
+    expect(await run(ctx)).toEqual({});
+    expect(streamsOpened(api)).toBe(1);
+    expect(ctx.logs.at(-1)).toMatch(
+      /no more run streams this poll: Cursor asked for no run stream before \S+ \(in 1800 s\)/,
+    );
+
+    clock.now += 5 * 60_000;
+    await run(ctx);
+    expect(streamsOpened(api)).toBe(1);
+    expect(ctx.submitted).toEqual([]);
+
+    clock.now += 25 * 60_000;
+    await run(ctx);
+    expect(streamsOpened(api)).toBe(2);
+    expect(ctx.submitted).toHaveLength(1);
+  });
+
   it("stops opening streams for the poll when Cursor answers 429 three times in a row, failing no agent", async () => {
     const { clock, run } = clocked();
     const api = new FakeCursor();
@@ -738,7 +821,7 @@ describe("the key's owner", () => {
         claims: {
           email: "dev@example.com",
           name: "Dev Example",
-          account_ids: { cursor: "user_1" },
+          account_ids: { cursor: "42" },
         },
       });
     }
@@ -776,6 +859,9 @@ describe("the key's owner", () => {
       ownerClaims({ userEmail: " dev@example.com ", userFirstName: "Dev", userLastName: " " }),
     ).toEqual({ email: "dev@example.com", name: "Dev" });
     expect(ownerClaims({ userEmail: `${"a".repeat(320)}@x`, userId: "" })).toBeUndefined();
+    expect(ownerClaims({ userId: 42 })).toEqual({ account_ids: { cursor: "42" } });
+    expect(ownerClaims({ userId: " user_1 " })).toEqual({ account_ids: { cursor: "user_1" } });
+    expect(ownerClaims({ userId: 1.5 })).toBeUndefined();
     expect(ownerClaims({})).toBeUndefined();
   });
 });
