@@ -857,6 +857,23 @@ describe("LanceIndex", () => {
     events.close();
   });
 
+  it("writes a page's events in merges of at most mergeRows, all of them kept", async () => {
+    const index = await open({ mergeRows: 2 });
+    const db = await connect(join(uri, await index.generation()));
+    const events = await db.openTable("events");
+    const before = await events.version();
+    await commit(index, [replace(1, ["one a", "one b", "one c"]), replace(2, ["two a", "two b"])]);
+    await events.checkoutLatest();
+    // 5 events in slices of 2: three merges, three versions.
+    expect((await events.version()) - before).toBeGreaterThanOrEqual(3);
+    expect(await events.countRows()).toBe(5);
+    // Written again, nothing is doubled.
+    await commit(index, [replace(1, ["one a", "one b", "one c"])]);
+    await events.checkoutLatest();
+    expect(await events.countRows()).toBe(5);
+    events.close();
+  });
+
   it("indexes a scrub's copy in parts, and leaves no row unindexed", async () => {
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
     const index = await open({

@@ -487,8 +487,14 @@ later commit; the job reports a failure and the next pass reads the page again.
 
 1. Check, with no write: each continuation's `base` against what `sessions()` read. Refused
    ones are left out of the page and returned.
-2. `events`: one `mergeInsert("id")` with the page's records, `whenMatchedUpdateAll` and
-   `whenNotMatchedInsertAll`. It finds matches through the btree index on `id`.
+2. `events`: `mergeInsert("id")` of the page's records, `whenMatchedUpdateAll` and
+   `whenNotMatchedInsertAll`, in slices of at most 10,000 rows (`MERGE_ROWS`). It finds
+   matches through the btree index on `id`. A merge's hash join holds its whole input in
+   LanceDB's memory pool (150 MB a core unless `LANCE_MEM_POOL_SIZE` says otherwise): in one
+   merge, a page of a backfill of 48 long sessions (12,000 records each) asked for 628 MB of a
+   4-core host's 600 MB, failed with `Resources exhausted`, and was read and failed again on every
+   pass, so those sessions were never indexed. Sliced, the same backfill indexed in under three
+   minutes (`scripts/bench/ingest.ts`). `llm_calls` is written the same way.
 3. `events` again: one `delete()` of the rows of sessions the page replaces or removes that the
    page did not write: `archive_id IN (…) AND content_hash NOT IN (…)`, through the btree on
    `archive_id`. Inserting first means a replaced session never disappears from search; for

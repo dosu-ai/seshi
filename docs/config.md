@@ -431,10 +431,20 @@ and a reply, so `require_user = false` and `require_reply = false` have no effec
 | `max_upload_bytes` | `"256MiB"` | Bytes of one upload's transcript as sent (before any gzip of the request); nothing of it is stored. A request body, decoded, is refused (`413`) past twice this plus 1 MiB |
 | `max_otlp_bytes` | `"64MiB"` | Bytes of one `POST /otlp/v1/traces` body as sent, gzipped or not (F4.1). A larger `Content-Length` is refused before the body is read; a chunked body is refused at the first chunk past it |
 | `max_otlp_inflated_bytes` | `"256MiB"` | Bytes of a gzipped OTLP body once inflated. Inflating stops at the cap, so a small body that would inflate to far more is refused at this size |
+| `max_concurrent_ingest` | `8` | Uploads (`POST /v1/sessions`) and OTLP requests one instance takes in at once. Past it a request is answered `429 ingest_busy` with `Retry-After`, before its body is read, and seshi's uploader tries again then. `0` for no bound |
+| `max_ingest_bytes` | `"512MiB"` | Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, `429 ingest_busy`, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. `0` for no bound |
 
 Past a limit the session is refused with 422 `too_large`. Past an OTLP cap the request is
 answered `413` with a message naming the key, and nothing of it is stored; exporters should send
 small batches (see [otlp.md](otlp.md#batch-size)).
+
+`max_concurrent_ingest` and `max_ingest_bytes` bound what a backfill takes from the server at
+once: each upload is read into memory, normalized and redacted whole, so many machines running
+`seshi upload --since 30d` together, or one long session each, would otherwise all be in
+memory at the same time. A refused request costs the server nothing, and the client waits
+`Retry-After` (1 to 4 s, picked per refusal so clients refused together spread out); the uploader also stops its pass there, so the rest of its sessions wait
+rather than each be sent and refused, and `seshi upload` keeps waiting and going on for up to 30
+minutes rather than give up.
 
 ### `[records]`
 
@@ -594,6 +604,7 @@ skipped. An object's `x-amz-meta-seshi-<field>` metadata (`-` for `_`) wins over
 | `search.sql.members` | `false` | Give members' sign-in sessions the `sql` scope, over their own sessions and the org's ([search.md](search.md#members-sql-on-lancedb)). Only with `backend = "lance"`, the index in a bucket (not a folder) and `search.sql.storage` set: the config is refused otherwise, and an api instance of the `-sql` build refuses to start unless that credential is refused a write where the index lives. **SQLite `sql` is not for production use with members** (its only wall is the statement check), and a SQLite server refuses to start with it. The org key's members never get `sql`; admins and service tokens given `--scope sql` have it either way, and `seshi mcp` lists its `sql` tool to whoever has the scope. Read on each request, not signed into the session token. Serverless laptops ignore it in the shared config |
 | `worker.heartbeat_interval` | `"1m"` | How often the worker writes `worker/heartbeat.json` (X7.5); status calls a heartbeat older than three intervals stopped |
 | `worker.assembly_interval` | `"30s"` | How often the span assembler looks for sessions whose spans have gone quiet (F4.4, X7.4) |
+| `worker.more_delay` | `"1s"` | How long a job waits before its next run when its last one stopped with more to do: a source's backfill, the search indexer catching up, the span assembler. It paces a long backfill so the worker gets a pause between runs; `0` runs again at once, as before. Never past the job's own interval |
 | `capture.allow_retract` | `true` | Let the machine that uploaded a session retract it with its per-session secret (F9.7). With `false`, a retraction is refused (`403 retract_disabled`) and only an admin or the owner's fresh sign-in can delete |
 | `capture.exclude` | `[]` | The org's exclude list: repositories and folders whose sessions are never stored, from any source ([below](#the-orgs-exclude-list-capture-exclude)) |
 | `capture.redact_tool_calls` | `[]` | The org's tool-call redaction list: repositories and folders whose sessions are stored with every tool call's input and output replaced by `[redacted:tool-call]` ([below](#the-orgs-tool-call-redaction-list-capture-redact_tool_calls)) |

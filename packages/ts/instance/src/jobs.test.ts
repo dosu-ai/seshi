@@ -83,9 +83,9 @@ describe("JobRunner", () => {
     expect(() => runner.runNow("nope")).toThrow(/no job/);
   });
 
-  it("runs again at once when a run says more is waiting", async () => {
+  it("runs again after the more delay when a run says more is waiting", async () => {
     let runs = 0;
-    const runner = new JobRunner({ worker: true });
+    const runner = new JobRunner({ worker: true, moreDelayMs: 1 });
     runner.register(job("pager", async () => ({ more: ++runs < 4 }), { intervalMs: 60_000 }));
     runner.start();
     await until(() => runs >= 4);
@@ -93,6 +93,20 @@ describe("JobRunner", () => {
     await runner.stop();
     // Three pages said more; the fourth did not, so the next run waits a minute.
     expect(runs).toBe(4);
+  });
+
+  it("waits the more delay, a job's own or the runner's, never past the interval", async () => {
+    const runner = new JobRunner({ worker: true });
+    const paged = job("paged", async () => ({ more: true }), { intervalMs: 60_000 });
+    const own = job("own", async () => ({ more: true }), { intervalMs: 60_000, moreDelayMs: 250 });
+    const short = job("short", async () => ({ more: true }), { intervalMs: 300 });
+    for (const j of [paged, own, short]) runner.register(j);
+    expect(runner.delayAfter(paged, await runner.runNow("paged"))).toBe(1_000);
+    expect(runner.delayAfter(own, await runner.runNow("own"))).toBe(250);
+    expect(runner.delayAfter(short, await runner.runNow("short"))).toBe(300);
+    const zero = new JobRunner({ worker: true, moreDelayMs: 0 });
+    zero.register(paged);
+    expect(zero.delayAfter(paged, await zero.runNow("paged"))).toBe(0);
   });
 
   it("retries a failed run with backoff, never past the interval (X4.8)", async () => {
