@@ -703,8 +703,30 @@ scrub = "24h"
 - **Upkeep.** After a pass that committed something, at most every `search.lance.optimize` (an
   hour), the worker compacts every table and `meta`, adds new rows to their indexes and removes
   old versions. It keeps each version that was current in the last 15 minutes, so an API
-  instance still reading one can finish. Two triggers act sooner, and neither moves that hourly
-  compaction. Once a table's version has advanced `search.lance.optimize_commits` (64) times
+  instance still reading one can finish. Every write to `meta` is a version of it too, so the
+  worker also compacts `meta` on its own once it has been written 100 times since its last
+  compaction, under the same 15-minute rule. `meta` records its version after each compaction,
+  so the count goes on across restarts: a worker that runs one pass and exits (`seshi sync
+  search` under cron) adds its writes to those of the workers before it. A pass that commits
+  something records that the index caught up at once. A pass that commits nothing records it
+  only when 5 minutes have passed since the last time, or when the session or event tables have
+  changed since it last counted them (another worker committed to them in a rolling restart,
+  or a compaction rewrote them). A worker keeps the time of its last write in memory, so its
+  first pass after it starts always writes, and so does its first move of `through` below: a
+  worker started by cron every minute writes `meta` about once a minute.
+  The `through` of `GET /v1/changes/all` moves at once after a pass that commits a change entry
+  stamped past it, and otherwise once every 5 minutes. Whenever the index's copy of the feed has
+  changed since the worker last looked, it looks for an entry stamped past `through` that
+  another worker committed (the outgoing one in a rolling restart), so that entry does not wait
+  the 5 minutes. A worker that finds `meta` due for compaction checks first that another worker
+  has not just compacted it. So on an
+  idle index whose worker runs continuously, `caught_up_at` (in `seshi search --status` and in
+  search answers) and the search-index job's `caught_up_age_ms` can be about 5 minutes old, plus
+  up to one `search.interval` until the next pass writes it, and
+  `seshi doctor` warns only past 15. A worker runs this check only during a pass, so under
+  `seshi sync search` from cron they can be as old as the time between runs, and `seshi doctor`
+  warns when that is longer than 15 minutes (or 20 × `search.interval`, if that is longer).
+  Two triggers act sooner, and neither moves that hourly compaction. Once a table's version has advanced `search.lance.optimize_commits` (64) times
   since its last compaction, the worker compacts the tables that changed. Committing a page of
   new or replaced sessions adds 2 versions to `events` (1 for continuations), so one busy pass
   of 10 pages does not reach it. Once the full-text index on `events` has
