@@ -204,6 +204,7 @@ export {
   writeDropped,
   writeFailed,
 } from "./records";
+export { type RetryOptions, retryingFetch, transientStatus } from "./retry";
 export {
   parseS3Url,
   type S3Credentials,

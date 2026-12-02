@@ -36,12 +36,19 @@ export const OWNER_REFRESH_MS = 60 * 1000;
 /** How long before the last catch-up an unread entry still counts as new for `behind()`: an
  * entry stamped just before a pass listed its feed, whose write landed after. */
 export const BEHIND_SKEW_MS = 2_000;
-/** How many change entries, or sessions (each its metadata, then its traces, four at once), a
- * pass reads at once. A page of 500 new sessions is about 1,500 GETs: with 25 ms a request, 8 at
- * once took 5.8 s and 32 took 1.6 s. More than 32 gained little, and a page of large traces is
- * bound by decoding them. A session's reads are 4 at once, so this keeps a pass under 128
- * requests in flight, half of what Bun's fetch sends at once (256). */
-const CONCURRENCY = 32;
+/** How many change entries a pass reads at once, and how many sessions it plans at once (each
+ * reads its metadata, then its traces). A page of 500 new sessions is about 1,500 GETs, and on a
+ * bucket each one's round trip is most of its time: with 25 ms a request, 8 sessions at once
+ * read such a page in 5.5 s and 32 in 1.6 s. */
+const SESSIONS_AT_ONCE = 32;
+/** How many of one session's traces it asks for at once. */
+const TRACES_AT_ONCE = 4;
+/** How many GETs the indexer has in flight at once, across change entries, metadata and traces:
+ * 32 sessions asking for 4 traces each wait their turn here. Bun's fetch sends 256 requests at
+ * once per process, and search's own reads (a query rechecks up to 100 hits) share them on a pod
+ * that runs both, so this leaves them 192. It also bounds the compressed bodies held in flight:
+ * at 2 MiB a trace, 128 MiB. */
+export const READS_AT_ONCE = 64;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -84,6 +91,9 @@ export interface IndexerRun {
   removed: number;
 }
 
+/** `fn` over `items`, at most `limit` at once, in order. After the first failure it starts no
+ * more, waits for those running to settle, then throws that failure: a failed pass leaves no
+ * reads behind it to crowd the next one. */
 async function mapLimit<T, R>(
   items: readonly T[],
   limit: number,
@@ -91,14 +101,43 @@ async function mapLimit<T, R>(
 ): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
+  let failed: { error: unknown } | undefined;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
+    while (failed === undefined && next < items.length) {
       const i = next++;
-      out[i] = await fn(items[i] as T);
+      try {
+        out[i] = await fn(items[i] as T);
+      } catch (error) {
+        failed ??= { error };
+      }
     }
   });
   await Promise.all(workers);
+  if (failed) throw failed.error;
   return out;
+}
+
+/** At most `limit` of the calls given to `run` at once; the rest wait, first come first
+ * served. */
+class Slots {
+  private free: number;
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(limit: number) {
+    this.free = limit;
+  }
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free--;
+    else await new Promise<void>((resume) => this.waiting.push(resume));
+    try {
+      return await fn();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free++;
+    }
+  }
 }
 
 function epoch(value: string | null | undefined): number | undefined {
@@ -315,6 +354,8 @@ export class Indexer {
   private readonly fixedOwners: readonly string[] | undefined;
   private readonly admit: IndexerOptions["admit"];
   private readonly keepFeed: boolean;
+  /** Every GET a pass makes takes one of these (`READS_AT_ONCE`). */
+  private readonly reads = new Slots(READS_AT_ONCE);
   private owners: { list: string[]; at: number } | undefined;
   private running: Promise<IndexerRun> | undefined;
   /** For the cross-owner feed: how far each owner's feed has been read (epoch ms), under the
@@ -531,7 +572,7 @@ export class Indexer {
       const listed = page.keys.filter((k) => parseChangeKey(k.slice(prefix.length)) !== null);
       const seen = await this.index.seen(generation, owner, listed);
       const fresh = listed.filter((k) => !seen.has(k));
-      const entries = await mapLimit(fresh, CONCURRENCY, (key) => this.entry(key));
+      const entries = await mapLimit(fresh, SESSIONS_AT_ONCE, (key) => this.entry(key));
       await this.gather(owner, generation, batch, fresh, entries);
       const last = page.keys.at(-1);
       const next = held === undefined || (last !== undefined && last > held) ? last : held;
@@ -588,7 +629,7 @@ export class Indexer {
     for (const [a, session] of await this.index.sessions(generation, owner, unread)) {
       batch.holds.set(a, session);
     }
-    const plans = await mapLimit(archives, CONCURRENCY, (a) =>
+    const plans = await mapLimit(archives, SESSIONS_AT_ONCE, (a) =>
       this.plan(owner, a, batch.holds.get(a) ?? null, batch.replaced.get(a), tracesOf(batch, a)),
     );
     archives.forEach((a, i) => {
@@ -641,7 +682,7 @@ export class Indexer {
     if (committed.refused.length > 0) {
       // Another process got to these sessions first: plan them again from what it wrote.
       const again = await this.index.sessions(generation, owner, committed.refused);
-      const retries = await mapLimit(committed.refused, CONCURRENCY, (a) =>
+      const retries = await mapLimit(committed.refused, SESSIONS_AT_ONCE, (a) =>
         this.plan(owner, a, again.get(a) ?? null, batch.replaced.get(a), tracesOf(batch, a)),
       );
       const retried = await this.index.commit({
@@ -700,8 +741,13 @@ export class Indexer {
     return format ? entryWithFormat(entry, format) : null;
   }
 
+  /** An object's bytes, read in its turn among the pass's other reads. */
+  private read(key: string): Promise<Uint8Array | null> {
+    return this.reads.run(() => getBytes(this.store, key));
+  }
+
   private async entry(key: string): Promise<ChangeEntry | null> {
-    const bytes = await getBytes(this.store, key);
+    const bytes = await this.read(key);
     if (bytes === null) return null;
     try {
       return decodeJson<ChangeEntry>(bytes);
@@ -732,7 +778,7 @@ export class Indexer {
     const wanted = replaced ? tracesFrom(metadata, replaced.content_hash) : currentTraces(metadata);
     const extends_ = !replaced && held !== null && startsWith(wanted, held.traces);
     const toRead = extends_ ? wanted.slice((held as IndexedSession).traces.length) : wanted;
-    const traces = await mapLimit(toRead, 4, async (hash) => {
+    const traces = await mapLimit(toRead, TRACES_AT_ONCE, async (hash) => {
       const known = cache.get(hash);
       if (known) return known;
       // A trace that could not be read is not remembered: the second attempt reads it again.
@@ -783,7 +829,7 @@ export class Indexer {
     archive: string,
   ): Promise<{ readAt: number; metadata: SessionMetadata | null }> {
     const readAt = this.now().getTime();
-    const bytes = await getBytes(this.store, keys.metadata(owner, archive));
+    const bytes = await this.read(keys.metadata(owner, archive));
     if (bytes === null) return { readAt, metadata: null };
     try {
       const metadata = decodeMetadata(bytes);
@@ -804,7 +850,7 @@ export class Indexer {
   }
 
   private async traceOf(owner: string, archive: string, hash: string): Promise<ReadTrace | null> {
-    const bytes = await getBytes(this.store, keys.trace(owner, archive, hash));
+    const bytes = await this.read(keys.trace(owner, archive, hash));
     if (bytes === null) return null;
     try {
       const trace = decodeTrace(bytes);

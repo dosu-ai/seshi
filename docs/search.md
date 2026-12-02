@@ -478,10 +478,26 @@ span records under `spans/` are never read. The indexer reads the feeds again `s
 after it has caught up, so with an indexer that is caught up a new session is searchable about
 that long after it is stored, and a new owner's first session within a minute (the list of
 owners is read again every minute). The setting schedules the indexer. It promises no time: a
-pass behind a large upload takes longer. A pass reads up to 32 change entries, or 32 sessions'
-metadata and traces, from the store at once. A page of 500 new sessions is about 1,500 reads, so
-with 25 ms a request it takes about 1.6 s to read. Sessions model review dropped never reach the
-feed, so they are never indexed.
+pass behind a large upload takes longer. Sessions model review dropped never reach the feed, so
+they are never indexed.
+
+A pass reads 32 change entries at once and works on 32 sessions at once, each reading its
+metadata, then up to 4 of its traces at once. All of those GETs share 64 places: a read waits
+for one, so a pass never has more than 64 requests to the bucket in flight. Bun sends 256 at once
+per process, so on an instance that also answers searches, 192 stay free for them. Against a
+local S3-compatible store with 25 ms added to each request, a page of 500 new sessions read in:
+
+| Each session | GETs | 8 sessions at once (before) | 32 sessions, 64 reads at once |
+| --- | --- | --- | --- |
+| 1 trace, an 8 KB transcript (5 KB gzipped) | 1,500 | 5.5 s | 1.6 s |
+| 1 trace, a 4 MB transcript (3.4 MB gzipped) | 1,500 | 18.1 s | 13.9 s |
+| 4 traces, 8 KB in all | 4,600 | 11.3 s | 3.7 s |
+
+The 4 MB page is bound by decoding the traces on one core: with no added latency it took
+12.7 s. Its heap peaked at about 2.2 GB either way, because a page holds every event of its 500
+sessions until it is committed. A read the bucket answers as busy or failing is sent again
+([config.md](config.md#store)). When one still fails, the pass starts no new sessions, lets those
+in progress finish, and stops; the next pass reads the page again from the cursor.
 
 The index also keeps a copy of every change entry it reads, which is what `GET
 /v1/changes/all` serves: every owner's feed as one, to service tokens and admins

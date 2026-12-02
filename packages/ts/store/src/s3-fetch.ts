@@ -1,6 +1,7 @@
 import type { Fetch } from "@seshi/model";
 import type { AwsCredentialSource } from "./aws-credentials";
 import { BucketHttpError } from "./http-error";
+import { type RetryOptions, retryingFetch } from "./retry";
 import { encodeKeyPath, type SigningCredentials, sha256Hex, signRequest, uriEncode } from "./sigv4";
 import { quote, unquote, xmlValues } from "./wire";
 
@@ -12,6 +13,9 @@ export interface FetchS3Options {
   /** Keys, or where to get them before each request (a role's, which are renewed). */
   credentials: SigningCredentials | AwsCredentialSource;
   fetch?: Fetch;
+  /** Send a GET or HEAD again after a transient answer (`retryingFetch`); off when absent.
+   * The stores turn it on. */
+  retry?: RetryOptions;
 }
 
 export class S3HttpError extends BucketHttpError {
@@ -26,7 +30,8 @@ export class FetchS3Client {
   private readonly credentials: AwsCredentialSource;
 
   constructor(private readonly options: FetchS3Options) {
-    this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.fetchImpl = options.retry ? retryingFetch(send, options.retry) : send;
     const { credentials } = options;
     this.credentials =
       typeof credentials === "function" ? credentials : () => Promise.resolve(credentials);

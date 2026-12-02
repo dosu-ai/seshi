@@ -1,5 +1,6 @@
 import type { Fetch } from "@seshi/model";
 import { BucketHttpError } from "./http-error";
+import { type RetryOptions, retryingFetch } from "./retry";
 import type { FetchedObject, ListedObject } from "./s3-fetch";
 import { encodeKeyPath, uriEncode } from "./sigv4";
 import { quote, unquote, xmlValues } from "./wire";
@@ -31,6 +32,9 @@ export interface FetchAzureBlobOptions {
   endpoint?: string;
   credentials: AzureCredentials;
   fetch?: Fetch;
+  /** Send a GET or HEAD again after a transient answer (`retryingFetch`); off when absent.
+   * The stores turn it on. */
+  retry?: RetryOptions;
   /** The request time Shared Key signs; now by default. */
   now?: () => Date;
 }
@@ -119,7 +123,8 @@ export class FetchAzureBlobClient {
   private readonly endpoint: string;
 
   constructor(private readonly options: FetchAzureBlobOptions) {
-    this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.fetchImpl = options.retry ? retryingFetch(send, options.retry) : send;
     this.endpoint = (
       options.endpoint ?? `https://${options.account}.blob.core.windows.net`
     ).replace(/\/+$/, "");

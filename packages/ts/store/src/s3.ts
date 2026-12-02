@@ -1,5 +1,6 @@
 import type { Fetch } from "@seshi/model";
 import { type AwsCredentialSource, isAwsEndpoint, roleCredentials } from "./aws-credentials";
+import type { RetryOptions } from "./retry";
 import { FetchS3Client, S3HttpError } from "./s3-fetch";
 import {
   AccessDenied,
@@ -37,6 +38,9 @@ export interface S3StoreOptions {
   credentials?: S3Credentials;
   scheme?: "s3" | "r2";
   fetch?: Fetch;
+  /** How a read the bucket answered as busy or failing (429, 5xx) or a network error is sent
+   * again (`retryingFetch`'s defaults when absent); `false` sends each once. */
+  retry?: RetryOptions | false;
   /** Where the standard S3 variables are read from when not given; `process.env` by default. */
   env?: Record<string, string | undefined>;
 }
@@ -120,6 +124,7 @@ export class S3Store implements Store {
       endpoint,
       credentials: signWith,
       fetch: options.fetch,
+      ...(options.retry === false ? {} : { retry: options.retry ?? {} }),
     });
   }
 

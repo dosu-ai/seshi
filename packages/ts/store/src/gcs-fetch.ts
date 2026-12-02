@@ -1,6 +1,7 @@
 import type { Fetch } from "@seshi/model";
 import type { GcsTokenSource } from "./gcs-auth";
 import { BucketHttpError } from "./http-error";
+import { type RetryOptions, retryingFetch } from "./retry";
 import type { FetchedObject, ListedObject } from "./s3-fetch";
 import { uriEncode } from "./sigv4";
 
@@ -14,6 +15,9 @@ export interface FetchGcsOptions {
   /** The bearer token for each request; none for an emulator. */
   token: GcsTokenSource;
   fetch?: Fetch;
+  /** Send a GET or HEAD again after a transient answer (`retryingFetch`); off when absent.
+   * The stores turn it on. */
+  retry?: RetryOptions;
 }
 
 /** A GCS JSON API answer that was not a success. `code` is the first error's `reason`
@@ -83,7 +87,8 @@ export class FetchGcsClient {
   private readonly endpoint: string;
 
   constructor(private readonly options: FetchGcsOptions) {
-    this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.fetchImpl = options.retry ? retryingFetch(send, options.retry) : send;
     this.endpoint = (options.endpoint ?? GCS_ENDPOINT).replace(/\/+$/, "");
   }
 

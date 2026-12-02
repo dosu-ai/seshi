@@ -106,6 +106,7 @@ describe("AzureStore", () => {
       endpoint: "http://azure.test/acct",
       credentials: { accountKey: KEY },
       env: {},
+      retry: { sleep: async () => {} },
       fetch: async (input: string, init?: RequestInit) => {
         const url = new URL(input);
         seen.push(`${init?.method ?? "GET"} ${url.pathname}`);
@@ -175,6 +176,7 @@ describe("AzureStore", () => {
       account: "acct",
       credentials: { accountKey: KEY },
       env: {},
+      retry: { sleep: async () => {} },
       fetch: async () => {
         throw new Error("Unable to connect. Is the computer able to access the url?");
       },

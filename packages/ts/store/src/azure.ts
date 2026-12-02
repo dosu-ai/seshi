@@ -1,6 +1,7 @@
 import type { Fetch } from "@seshi/model";
 import { type AzureCredentials, AzureHttpError, FetchAzureBlobClient } from "./azure-fetch";
 import { workloadIdentityFromEnv } from "./azure-identity";
+import type { RetryOptions } from "./retry";
 import {
   AccessDenied,
   type DeleteOptions,
@@ -134,6 +135,9 @@ export function resolveAzureAccess(label: string, options: AzureAccessOptions = 
 export interface AzureStoreOptions extends AzureAccessOptions {
   container: string;
   prefix?: string;
+  /** How a read the bucket answered as busy or failing (429, 5xx) or a network error is sent
+   * again (`retryingFetch`'s defaults when absent); `false` sends each once. */
+  retry?: RetryOptions | false;
 }
 
 function denied(err: unknown): boolean {
@@ -172,6 +176,7 @@ export class AzureStore implements Store {
       ...(access.endpoint ? { endpoint: access.endpoint } : {}),
       credentials: access.credentials,
       ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.retry === false ? {} : { retry: options.retry ?? {} }),
     });
   }
 

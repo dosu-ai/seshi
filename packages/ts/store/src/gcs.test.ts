@@ -98,6 +98,7 @@ describe("GcsStore", () => {
       endpoint: "http://gcs",
       fetch,
       env: { STORAGE_EMULATOR_HOST: "x" },
+      retry: { sleep: async () => {} },
     });
 
   it("passes the storage test on a bucket that honours generation preconditions", async () => {
@@ -162,6 +163,7 @@ describe("GcsStore messages", () => {
       endpoint: "http://gcs",
       fetch,
       env: { STORAGE_EMULATOR_HOST: "x" },
+      retry: { sleep: async () => {} },
     });
   const answer = (status: number, reason: string, message: string) => async () =>
     new Response(JSON.stringify({ error: { code: status, message, errors: [{ reason }] } }), {
