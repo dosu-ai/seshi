@@ -2528,7 +2528,7 @@
             },
             "prefix": {
               "default": true,
-              "description": "Build the word-prefix column and full-text index for word* queries. Disabling cuts optimize/scrub time and storage significantly; word* queries then answer 400.",
+              "description": "Fill the text_prefix column and build its full-text index, which word* queries read. false leaves the column empty and unindexed, which cuts compaction time, scrub memory and storage; word* then answers 400, while a negated prefix (-word*) still works. Changing it rebuilds the index beside the live one. Set it only once every server runs a release that has it: an older API server answers word* with 503 on an index built without prefixes, and an older worker still running fills them in.",
               "type": "boolean"
             },
             "index_cache": {
@@ -2542,7 +2542,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 16777216,
                   "maximum": 9007199254740991
                 }
               ]
@@ -2558,7 +2558,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 4194304,
                   "maximum": 9007199254740991
                 }
               ]
@@ -2604,7 +2604,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 16777216,
                   "maximum": 9007199254740991
                 }
               ]
@@ -2627,7 +2627,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 67108864,
                   "maximum": 9007199254740991
                 }
               ]

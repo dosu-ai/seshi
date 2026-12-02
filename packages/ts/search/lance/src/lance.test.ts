@@ -4655,6 +4655,45 @@ describe("LanceIndex", () => {
     expect(narrow.capped).toBeUndefined();
   });
 
+  it("counts every recent match below the cap, and pages them in one order, though the index holds more rows than the cap", async () => {
+    const index = await open({ maxRecentRows: 100 });
+    const day = 86_400_000;
+    const ago = (ms: number) => new Date(clock - ms).toISOString();
+    await commit(index, [
+      replace(
+        1,
+        Array.from({ length: 120 }, (_, i) => `filler ${i}`),
+        { updated_at: ago(3600_000) },
+      ),
+      replace(2, ["needle"], { updated_at: ago(2 * 3600_000) }),
+      replace(3, ["needle"], { updated_at: ago(2 * day) }),
+      replace(4, ["needle"], { updated_at: ago(3 * day) }),
+    ]);
+    await pass(index);
+    const page = (offset: number) =>
+      index.query({
+        match: tree("needle"),
+        viewer: LOCAL_VIEWER,
+        since: clock - 4 * day,
+        sort: "recent",
+        limit: 1,
+        offset,
+        matches: 0,
+      });
+    // One match in the last day fills the first page; the older two still count, so a cursor
+    // follows, and the search reached no cap.
+    const pages = [await page(0), await page(1), await page(2)];
+    for (const p of pages) {
+      expect(p.total).toBe(3);
+      expect(p.capped).toBeUndefined();
+    }
+    expect(pages.map((p) => p.hits.map((h) => h.session.session_id))).toEqual([
+      ["s2"],
+      ["s3"],
+      ["s4"],
+    ]);
+  });
+
   describe("meta's versions", () => {
     const signal = new AbortController().signal;
     const IDLE = 15_000;

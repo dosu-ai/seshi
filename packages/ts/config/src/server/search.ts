@@ -122,16 +122,14 @@ export const lanceSection = z
       .boolean()
       .default(true)
       .describe(
-        "Build the word-prefix column and full-text index for word* queries. Disabling cuts optimize/scrub time and storage significantly; word* queries then answer 400.",
+        "Fill the text_prefix column and build its full-text index, which word* queries read. false leaves the column empty and unindexed, which cuts compaction time, scrub memory and storage; word* then answers 400, while a negated prefix (-word*) still works. Changing it rebuilds the index beside the live one. Set it only once every server runs a release that has it: an older API server answers word* with 503 on an index built without prefixes, and an older worker still running fills them in.",
       ),
-    index_cache: bytes()
-      .refine((n) => n >= 16 * 1024 ** 2, "must be at least 16MiB")
+    index_cache: bytes({ min: 16 * 1024 ** 2 })
       .prefault("512MiB")
       .describe(
         "LanceDB Session index cache capacity in bytes (default 512MiB instead of LanceDB's 6GiB default).",
       ),
-    metadata_cache: bytes()
-      .refine((n) => n >= 4 * 1024 ** 2, "must be at least 4MiB")
+    metadata_cache: bytes({ min: 4 * 1024 ** 2 })
       .prefault("128MiB")
       .describe(
         "LanceDB Session metadata cache capacity in bytes (default 128MiB instead of LanceDB's 1GiB default).",
@@ -249,8 +247,7 @@ export const sqlSection = z
       .describe(
         "How long a statement may run. On SQLite the worker is killed at this time (SQLite has no interrupt) and a new one started.",
       ),
-    memory: bytes()
-      .refine((n) => n >= 16 * 1024 ** 2, "must be at least 16MiB")
+    memory: bytes({ min: 16 * 1024 ** 2 })
       .prefault("1GiB")
       .describe(
         "Memory a statement may use inside the engine: on SQLite its hard_heap_limit, which Bun's own SQLite on Linux holds and macOS's system SQLite ignores; on LanceDB DuckDB's memory_limit, with nothing spilled to disk.",
@@ -261,8 +258,7 @@ export const sqlSection = z
       .max(64)
       .default(2)
       .describe("Threads DuckDB runs a statement on, per worker (LanceDB only; SQLite uses one)."),
-    worker_memory: bytes()
-      .refine((n) => n >= 64 * 1024 ** 2, "must be at least 64MiB")
+    worker_memory: bytes({ min: 64 * 1024 ** 2 })
       .prefault("2GiB")
       .describe(
         "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another.",

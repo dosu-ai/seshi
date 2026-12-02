@@ -881,9 +881,14 @@ scrub = "24h"
   either way.
 - **Prefixes** (`word*`) need at least 2 letters with LanceDB; SQLite takes one. They are slow
   on a large index: about 1 s at 1M records and 6 s at 10M, longer beside other words or
-  sorted by recent. Teams that do not need `word*` wildcards can set `search.lance.prefix = false`
-  to drop the `text_prefix` column and its full-text index (cutting compaction time, scrub memory
-  and bucket storage); `word*` queries then answer `400 bad_query`.
+  sorted by recent. Teams that do not need `word*` wildcards can set `search.lance.prefix = false`.
+  The `text_prefix` column then stays empty and has no full-text index, which cuts compaction
+  time, scrub memory and bucket storage. `word*` answers `400 bad_query`; a negated prefix
+  (`deploy -pipe*`) still works, since it is checked against `text`. Changing the setting
+  rebuilds the index beside the live one. Change it only once every API server and the worker
+  run a release that has the setting: an older API server answers `word*` with `503` on an
+  index built without prefixes, and an older worker still running during a rollout writes them
+  in.
 
 `seshi search --status --config <seshi.toml>` shows the backend, the location (never its
 keys), the live generation, when it was ready and last caught up, a rebuild in progress, and

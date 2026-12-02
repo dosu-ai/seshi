@@ -1320,29 +1320,11 @@ export class LanceIndex implements IndexStore {
           const table = await query.toArrow();
           return { groups: this.group(table, q, check), capped: table.numRows >= cap };
         };
-        let found: { groups: Map<string, Group>; capped: boolean };
-        const totalEvents = Number(meta.get(gk(gen, "events")) ?? 0);
-        const dayFrom = this.now() - DAY;
-        if (
-          q.sort === "recent" &&
-          q.until === undefined &&
-          (q.since === undefined || q.since < dayFrom) &&
-          totalEvents > cap
-        ) {
-          const day = await search({ from: dayFrom });
-          if (day.capped || day.groups.size >= want) {
-            found = { groups: day.groups, capped: true };
-          } else {
-            found = await search();
-            if (found.capped) {
-              found = { ...(await this.recent(search, want)), capped: true };
-            }
-          }
-        } else {
-          found = await search();
-          if (q.sort === "recent" && found.capped) {
-            found = { ...(await this.recent(search, want)), capped: true };
-          }
+        // A recent search narrows to the last day, week or month only once the whole search
+        // reaches its cap: below it, `total` counts every match and pages follow one order.
+        let found = await search();
+        if (q.sort === "recent" && found.capped) {
+          found = { ...(await this.recent(search, want)), capped: true };
         }
         const sorted = [...found.groups.values()].sort(
           q.sort === "recent"
