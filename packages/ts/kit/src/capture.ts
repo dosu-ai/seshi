@@ -47,6 +47,9 @@ export interface HookResult {
    * never its result). Kept beside the session, only while the session is captured, and added to
    * what is uploaded by the agent's `compose`. Nothing is spooled and no uploader starts. */
   toolResult?: HookToolResult;
+  /** Why the hook does nothing: the call came from another agent that runs this agent's hooks
+   * (Devin and Cursor run Claude Code's). Logged; nothing is spooled, written or announced. */
+  ignored?: string;
 }
 
 export interface HookToolResult {

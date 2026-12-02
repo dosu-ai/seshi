@@ -37,6 +37,19 @@ seshi capture install --service  # also keep the uploader running between sessio
 | pi | the extension `~/.pi/agent/extensions/seshi.ts` (`PI_CODING_AGENT_DIR` moves it) | agent_end (Stop), session_shutdown (SessionEnd, not on `/reload`); `/session-capture` (off, on, status, share, unshare), a command of its own; plus the sweep of `~/.pi/agent/sessions`, or of the folder `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi's settings names |
 | OpenCode (1.x and 2.x) | the plugin `~/.config/opencode/plugins/seshi.js`, the TUI plugin `~/.config/opencode/seshi/tui.js` with its entry in `tui.json`'s `plugin` list (1.x) and the folder's in `cli.json`'s `plugins` list (2.x), and the `/session-capture` command `~/.config/opencode/command/session-capture.md` (`XDG_CONFIG_HOME` moves them) | 1.x: session.idle (Stop), with the whole session. 2.x: the `experimental.idle` hook, or the end of a run that failed or was interrupted (Stop), naming the session. session.created (SessionStart) for the notice; `/session-capture` (off, on, status, share, unshare) |
 
+Other agents run Claude Code's hooks too: Devin reads `~/.claude/settings.json` by default,
+Cursor and Grok Build read it and a project's `.claude/settings.json`, and Copilot reads a
+project's. Each would run `seshi hook claude-code` for a session of its own, filed as Claude
+Code's. seshi ignores such a call and says why in `capture.log` (`claude-code Stop: ignored a
+call from Devin (DEVIN_PROJECT_DIR is set)`). A transcript where Claude Code keeps its own
+(`projects/<project>/<id>.jsonl` in its config folder) makes the call Claude Code's, wherever the
+session was started from; otherwise `DEVIN_PROJECT_DIR`, Grok Build's `GROK_` variables, Cursor's
+`cursor_version`, a payload naming its session `sessionId` with no `session_id`, or a transcript
+in another agent's folders (Copilot's `session-state/<id>/events.jsonl`, Cursor's
+`agent-transcripts`, `.gemini`, `.factory`, `.grok`) marks it as another agent's. A transcript
+anywhere else stays Claude Code's, since the sweep looks for Claude Code's sessions in its
+projects folder only.
+
 pi and OpenCode run no shell hooks: they load code at start-up, so seshi installs a file each
 loads, written whole (and rewritten by the next `install`, so edits do not last) and removed by
 `uninstall`. It runs `seshi hook pi|opencode <event>` with a JSON payload on stdin, as the other
