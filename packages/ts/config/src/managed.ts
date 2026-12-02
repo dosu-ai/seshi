@@ -149,12 +149,10 @@ export function managedLayer(file: string, text: string): ManagedLayer {
     additions.push({ origin: file, list: path, items: value });
   }
   // The managed config names where sessions go: the user's own choice of the other is left out.
-  const drop =
-    "server" in over
-      ? ["serverless", "local"]
-      : "serverless" in over || "local" in over
-        ? ["server"]
-        : [];
+  // The managed config names where sessions go: the user's own choice of another way is left out.
+  const modes = ["server", "serverless", "local"];
+  const named = modes.filter((m) => m in over);
+  const drop = named.length > 0 ? modes.filter((m) => !named.includes(m)) : [];
   return {
     file,
     settings: parsed.data,

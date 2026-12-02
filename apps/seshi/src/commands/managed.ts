@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { readState, StateUnreadable, writePrivateFile } from "@seshi/capture";
 import { ConfigError, loadCliConfig, type ManagedInfo, managedConfigPath } from "@seshi/config";
@@ -423,13 +423,13 @@ async function install(
     );
   }
   const bin = options.bin ?? (isCompiled() ? (hookCommand()[0] as string) : undefined);
-  if (bin === undefined) {
+  if (bin === undefined || !isAbsolute(bin)) {
     return fail(
       ctx,
       json,
       EXIT.usage,
       "bin",
-      "name the installed seshi binary with --bin <path>: the system entry runs it by its absolute path",
+      "name the installed seshi binary by its absolute path with --bin <path>: the system entry runs it with no PATH to search",
     );
   }
   const notes: string[] = [];
@@ -471,10 +471,11 @@ async function install(
       "seshi managed install writes system folders: run it as root (sudo), as an MDM's scripts run",
     );
   }
-  writeFileAtomic(target, readFileSync(options.config, "utf8"), 0o644);
-  if (plan.org_key) {
-    writeFileAtomic(plan.org_key.to, readFileSync(plan.org_key.from, "utf8"), 0o644);
-  }
+  // Both read before either is written, so a key that cannot be read changes nothing.
+  const config = readFileSync(options.config, "utf8");
+  const key = plan.org_key ? readFileSync(plan.org_key.from, "utf8") : undefined;
+  writeFileAtomic(target, config, 0o644);
+  if (plan.org_key && key !== undefined) writeFileAtomic(plan.org_key.to, key, 0o644);
   const report = await installSystemEntry(systemContext(ctx, bin));
   emit(ctx, json, { ...plan, entry: report, notes }, () => [
     `wrote ${target}`,

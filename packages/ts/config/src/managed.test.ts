@@ -79,6 +79,17 @@ describe("the managed CLI config", () => {
     expect(loaded.warnings.join("\n")).toContain("serverless is not used");
   });
 
+  it("leaves out the user's server when it names a bucket, by either name", () => {
+    for (const table of ["serverless", "local"]) {
+      const loaded = load({
+        [MANAGED]: `[${table}]\n${table === "local" ? 'config = "/etc/seshi/bucket.toml"' : 'url = "s3://acme/seshi"'}`,
+        [USER]: 'server = "https://mine.example"\n[serverless]\nurl = "s3://mine/x"',
+      });
+      expect(loaded.config.server).toBeUndefined();
+      expect(loaded.config[table === "local" ? "serverless" : "local"]).toBeUndefined();
+    }
+  });
+
   it("sets defaults the user may change: capture.enabled, labels, theme", () => {
     const managed = '[capture]\nenabled = true\n[labels]\nteam = "platform"\ncost = "rnd"';
     const mine = load({

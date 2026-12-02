@@ -189,6 +189,10 @@ when everything is in place, 8 (`attention`) when something is not, and 3 when t
 config cannot be used: a compliance check needs nothing more than the exit status. Run as root,
 it reports only the machine's side.
 
+The login entry runs with the OS's default environment, so it wires up each agent in its default
+folder (`~/.claude`, `~/.codex`, …). A user who moves one with `CLAUDE_CONFIG_DIR` or
+`CODEX_HOME` runs `seshi capture install` from their own shell for that agent.
+
 `seshi managed reconcile [--dry-run] [--json]` does by hand what the login entry does. It refuses
 to run as root: it writes into one user's agent configs, which must stay theirs.
 

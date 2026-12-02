@@ -204,6 +204,16 @@ describe("seshi managed, as a user", () => {
     writeFileSync(at("good.toml"), 'server = "https://s.example"');
     const noBin = await seshi(["managed", "install", "--config", at("good.toml"), "--dry-run"]);
     expect(noBin.err).toMatch(/--bin/);
+    const relative = await seshi([
+      "managed",
+      "install",
+      "--config",
+      at("good.toml"),
+      "--bin",
+      "seshi",
+      "--dry-run",
+    ]);
+    expect(relative.code).toBe(EXIT.usage);
     const dry = await seshi([
       "managed",
       "install",
