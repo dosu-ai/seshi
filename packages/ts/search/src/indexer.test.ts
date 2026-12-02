@@ -30,6 +30,7 @@ import {
   currentTraces,
   Indexer,
   indexedCalls,
+  READS_AT_ONCE,
   searchableEvents,
   tracesFrom,
 } from "./indexer";
@@ -186,6 +187,71 @@ async function continued(n: number): Promise<string> {
     ).bytes_total;
   }
   return archiveId("alice", "trajectory", "s0");
+}
+
+/** `n` sessions of alice's, `s0`..., each of `traces` traces: one entry each. */
+async function sessions(n: number, traces: number): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    let at = (
+      await db().ingest({ format: "trajectory", session_id: `s${i}`, transcript: log(`w${i}`) })
+    ).bytes_total;
+    for (let t = 1; t < traces; t++) {
+      at = (
+        await db().ingest({
+          format: "trajectory",
+          session_id: `s${i}`,
+          transcript: line({ role: "user", content: `w${i} part${t}`, timestamp: ts }),
+          offset: at,
+        })
+      ).bytes_total;
+    }
+  }
+}
+
+type ReadKind = "entry" | "metadata" | "trace";
+
+/** `store`, each `get` taking 5 ms and then running `before` (which may throw, or wait),
+ * counting the reads in flight of each kind and in all, and the most there were at once. */
+function metered(before: (key: string) => void | Promise<void> = () => {}) {
+  const kind = (key: string): ReadKind =>
+    key.includes("/changes/") ? "entry" : key.endsWith("/metadata.json") ? "metadata" : "trace";
+  const zero = () => ({ entry: 0, metadata: 0, trace: 0, all: 0 });
+  const now = zero();
+  const state = {
+    peak: zero(),
+    count: { entry: 0, metadata: 0, trace: 0 },
+    started: 0,
+    get inFlight() {
+      return now.all;
+    },
+    reset() {
+      state.peak = zero();
+      state.count = { entry: 0, metadata: 0, trace: 0 };
+    },
+    store: new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop !== "get") return Reflect.get(target, prop, receiver);
+        return async (key: string) => {
+          const k = kind(key);
+          state.started++;
+          state.count[k]++;
+          now[k]++;
+          now.all++;
+          state.peak[k] = Math.max(state.peak[k], now[k]);
+          state.peak.all = Math.max(state.peak.all, now.all);
+          try {
+            await new Promise((done) => setTimeout(done, 5));
+            await before(key);
+            return await target.get(key);
+          } finally {
+            now[k]--;
+            now.all--;
+          }
+        };
+      },
+    }) as Store,
+  };
+  return state;
 }
 
 /** When `index` last caught up, as `behind()` takes it. */
@@ -1004,6 +1070,96 @@ describe("the indexer (F10.2)", () => {
     expect(run.caught_up).toBe(true);
     expect(await find("alpha")).toEqual(["alice/s1"]);
     expect(warnings.some((w) => w.includes("unreadable change entry"))).toBe(true);
+  });
+
+  it("reads 32 change entries and plans 32 sessions at once, with at most 32 reads in flight", async () => {
+    await sessions(40, 4);
+    const reads = metered();
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
+    // 160 entries, then 40 sessions: 32 metadata reads, then their 128 trace reads, 32 at once.
+    expect(reads.peak).toEqual({ entry: 32, metadata: 32, trace: 32, all: READS_AT_ONCE });
+    expect(reads.count.trace).toBe(160);
+  });
+
+  it("plans the sessions a commit refused 32 at once, within the same 32 reads", async () => {
+    await sessions(40, 4);
+    const reads = metered();
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    let refuse = true;
+    const writer = new Proxy(index, {
+      get(target, prop) {
+        if (prop === "commit") {
+          return async (page: PageCommit) => {
+            const result = await target.commit(page);
+            if (!refuse || page.updates.length === 0) return result;
+            refuse = false;
+            reads.reset();
+            return { ...result, refused: page.updates.map((u) => u.session.archive_id) };
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const indexer = new Indexer({
+      store: reads.store,
+      index: writer,
+      events: EVENTS,
+      now: () => clock,
+    });
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
+    expect(refuse).toBe(false);
+    // The refused sessions' traces were read for the first plan, so only metadata is read again.
+    expect(reads.peak).toEqual({ entry: 0, metadata: 32, trace: 0, all: 32 });
+    expect(reads.count.metadata).toBe(40);
+  });
+
+  it("lets every read in flight settle before a failed pass rejects, and starts none after", async () => {
+    await sessions(40, 4);
+    let fail = true;
+    const reads = metered((key) => {
+      if (fail && key.includes("/trace.")) {
+        fail = false;
+        throw new StoreError("read: 503 SlowDown");
+      }
+    });
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
+    await expect(indexer.run()).rejects.toThrow("503 SlowDown");
+    expect(reads.inFlight).toBe(0);
+    const started = reads.started;
+    await new Promise((done) => setTimeout(done, 30));
+    expect(reads.started).toBe(started);
+    // The next pass starts from a quiet store, and indexes everything within the same cap.
+    reads.reset();
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
+    expect(reads.peak.all).toBe(READS_AT_ONCE);
+  });
+
+  it("starts no read anywhere in the pass once one fails, and rejects with that first failure", async () => {
+    await sessions(40, 8);
+    let failedAt: number | undefined;
+    let later = 0;
+    const reads = metered(async (key) => {
+      if (!key.includes("/trace.")) return;
+      if (failedAt === undefined) {
+        failedAt = reads.started;
+        throw new StoreError("read: 503 SlowDown");
+      }
+      // A sibling in flight answers after the failure, and fails differently: it is let finish,
+      // and its failure is not the one reported.
+      await new Promise((done) => setTimeout(done, 50));
+      later++;
+      throw new StoreError("a later failure");
+    });
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
+    await expect(indexer.run()).rejects.toThrow("503 SlowDown");
+    expect(later).toBeGreaterThan(0);
+    expect(reads.started).toBe(failedAt);
+    expect(reads.inFlight).toBe(0);
   });
 
   it("stops at once when aborted, without marking the index ready", async () => {
