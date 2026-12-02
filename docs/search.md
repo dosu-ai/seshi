@@ -495,9 +495,14 @@ local S3-compatible store with 25 ms added to each request, a page of 500 new se
 
 The 4 MB page is bound by decoding the traces on one core: with no added latency it took
 12.7 s. Its heap peaked at about 2.2 GB either way, because a page holds every event of its 500
-sessions until it is committed. A read the bucket answers as busy or failing is sent again
-([config.md](config.md#store)). When one still fails, the pass starts no new sessions, lets those
-in progress finish, and stops; the next pass reads the page again from the cursor.
+sessions until it is committed. The indexer's reads and listings are the only ones sent again
+when the bucket answers them as busy or failing ([config.md](config.md#store)); a search's own
+reads are sent once. Each of the indexer's reads has 5 minutes, its retries included, so a
+response that trickles in cannot hold a pass open. That is generous for a big transcript: 64
+reads sharing a 100 Mbit/s link get about 200 KB/s each, about 58 MB in 5 minutes. When a read
+still fails, the pass stops at once: it starts no other read, the reads waiting for a place
+start none, those in flight are cancelled, and the pass fails with that first read's error. The
+next pass reads the page again from the cursor.
 
 The index also keeps a copy of every change entry it reads, which is what `GET
 /v1/changes/all` serves: every owner's feed as one, to service tokens and admins

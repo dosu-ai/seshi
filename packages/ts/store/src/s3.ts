@@ -1,6 +1,6 @@
 import type { Fetch } from "@seshi/model";
 import { type AwsCredentialSource, isAwsEndpoint, roleCredentials } from "./aws-credentials";
-import type { RetryOptions } from "./retry";
+import type { ReadOptions, RetryOptions } from "./retry";
 import { FetchS3Client, S3HttpError } from "./s3-fetch";
 import {
   AccessDenied,
@@ -38,8 +38,9 @@ export interface S3StoreOptions {
   credentials?: S3Credentials;
   scheme?: "s3" | "r2";
   fetch?: Fetch;
-  /** How a read the bucket answered as busy or failing (429, 5xx) or a network error is sent
-   * again (`retryingFetch`'s defaults when absent); `false` sends each once. */
+  /** How a read that asks for retries (`ReadOptions.retry`) is sent again after the bucket
+   * answered it as busy or failing (429, 5xx) or a network error (`retryingFetch`'s defaults
+   * when absent); `false` sends every read once, even one that asks. */
   retry?: RetryOptions | false;
   /** Where the standard S3 variables are read from when not given; `process.env` by default. */
   env?: Record<string, string | undefined>;
@@ -155,9 +156,9 @@ export class S3Store implements Store {
     }
   }
 
-  async get(key: string): Promise<StoredObject | null> {
+  async get(key: string, options: ReadOptions = {}): Promise<StoredObject | null> {
     try {
-      return await this.client.get(this.keyOf(key));
+      return await this.client.get(this.keyOf(key), options);
     } catch (err) {
       if (denied(err)) {
         if (await this.missing(key)) return null;
@@ -219,11 +220,14 @@ export class S3Store implements Store {
   async list(prefix: string, options: ListOptions = {}): Promise<ListResult> {
     if (options.details) return this.listDetailed(prefix, options);
     try {
-      const response = await this.client.list({
-        prefix: this.keyOf(prefix),
-        maxKeys: options.limit ?? 1000,
-        startAfter: options.startAfter === undefined ? undefined : this.keyOf(options.startAfter),
-      });
+      const response = await this.client.list(
+        {
+          prefix: this.keyOf(prefix),
+          maxKeys: options.limit ?? 1000,
+          startAfter: options.startAfter === undefined ? undefined : this.keyOf(options.startAfter),
+        },
+        options,
+      );
       const strip = this.prefix ? this.prefix.length + 1 : 0;
       return { keys: response.keys.map((k) => k.slice(strip)), truncated: response.truncated };
     } catch (err) {
@@ -234,11 +238,14 @@ export class S3Store implements Store {
 
   private async listDetailed(prefix: string, options: ListOptions): Promise<ListResult> {
     try {
-      const response = await this.client.listObjects({
-        prefix: this.keyOf(prefix),
-        maxKeys: options.limit ?? 1000,
-        startAfter: options.startAfter === undefined ? undefined : this.keyOf(options.startAfter),
-      });
+      const response = await this.client.listObjects(
+        {
+          prefix: this.keyOf(prefix),
+          maxKeys: options.limit ?? 1000,
+          startAfter: options.startAfter === undefined ? undefined : this.keyOf(options.startAfter),
+        },
+        options,
+      );
       const strip = this.prefix ? this.prefix.length + 1 : 0;
       const objects = response.objects.map((o): ListedKey => {
         const at = o.last_modified === undefined ? Number.NaN : Date.parse(o.last_modified);

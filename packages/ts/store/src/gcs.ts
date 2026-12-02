@@ -6,7 +6,7 @@ import {
   parseCredentialsFile,
 } from "./gcs-auth";
 import { FetchGcsClient, GcsHttpError } from "./gcs-fetch";
-import type { RetryOptions } from "./retry";
+import type { ReadOptions, RetryOptions } from "./retry";
 import {
   AccessDenied,
   type DeleteOptions,
@@ -88,8 +88,9 @@ export function resolveGcsAccess(label: string, options: GcsAccessOptions = {}):
 export interface GcsStoreOptions extends GcsAccessOptions {
   bucket: string;
   prefix?: string;
-  /** How a read the bucket answered as busy or failing (429, 5xx) or a network error is sent
-   * again (`retryingFetch`'s defaults when absent); `false` sends each once. */
+  /** How a read that asks for retries (`ReadOptions.retry`) is sent again after the bucket
+   * answered it as busy or failing (429, 5xx) or a network error (`retryingFetch`'s defaults
+   * when absent); `false` sends every read once, even one that asks. */
   retry?: RetryOptions | false;
 }
 
@@ -135,9 +136,9 @@ export class GcsStore implements Store {
     return this.prefix ? `${this.prefix}/${key}` : key;
   }
 
-  async get(key: string): Promise<StoredObject | null> {
+  async get(key: string, options: ReadOptions = {}): Promise<StoredObject | null> {
     try {
-      return await this.client.get(this.keyOf(key));
+      return await this.client.get(this.keyOf(key), options);
     } catch (err) {
       if (denied(err)) throw new AccessDenied("read", key, err);
       throw storeFailure(`read ${key}`, err);
@@ -187,11 +188,16 @@ export class GcsStore implements Store {
 
   async list(prefix: string, options: ListOptions = {}): Promise<ListResult> {
     try {
-      const response = await this.client.listObjects({
-        prefix: this.keyOf(prefix),
-        maxKeys: options.limit ?? 1000,
-        ...(options.startAfter === undefined ? {} : { startAfter: this.keyOf(options.startAfter) }),
-      });
+      const response = await this.client.listObjects(
+        {
+          prefix: this.keyOf(prefix),
+          maxKeys: options.limit ?? 1000,
+          ...(options.startAfter === undefined
+            ? {}
+            : { startAfter: this.keyOf(options.startAfter) }),
+        },
+        options,
+      );
       const strip = this.prefix ? this.prefix.length + 1 : 0;
       const objects = response.objects.map(
         (o): ListedKey => ({

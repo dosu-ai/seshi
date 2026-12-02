@@ -1,7 +1,7 @@
 import type { Fetch } from "@seshi/model";
 import type { AwsCredentialSource } from "./aws-credentials";
 import { BucketHttpError } from "./http-error";
-import { type RetryOptions, retryingFetch } from "./retry";
+import { type ReadOptions, type RetryOptions, retryingFetch } from "./retry";
 import { encodeKeyPath, type SigningCredentials, sha256Hex, signRequest, uriEncode } from "./sigv4";
 import { quote, unquote, xmlValues } from "./wire";
 
@@ -13,8 +13,8 @@ export interface FetchS3Options {
   /** Keys, or where to get them before each request (a role's, which are renewed). */
   credentials: SigningCredentials | AwsCredentialSource;
   fetch?: Fetch;
-  /** Send a GET or HEAD again after a transient answer (`retryingFetch`); off when absent.
-   * The stores turn it on. */
+  /** How a read that asks for retries (`ReadOptions.retry`) is sent again (`retryingFetch`).
+   * Without it every request is sent once. The stores set it. */
   retry?: RetryOptions;
 }
 
@@ -26,12 +26,15 @@ export class S3HttpError extends BucketHttpError {
 }
 
 export class FetchS3Client {
-  private readonly fetchImpl: Fetch;
+  private readonly once: Fetch;
+  /** `once`, retrying a read; `once` itself when the client has no retry policy. */
+  private readonly retrying: Fetch;
   private readonly credentials: AwsCredentialSource;
 
   constructor(private readonly options: FetchS3Options) {
     const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
-    this.fetchImpl = options.retry ? retryingFetch(send, options.retry) : send;
+    this.once = send;
+    this.retrying = options.retry ? retryingFetch(send, options.retry) : send;
     const { credentials } = options;
     this.credentials =
       typeof credentials === "function" ? credentials : () => Promise.resolve(credentials);
@@ -54,6 +57,7 @@ export class FetchS3Client {
     body?: Uint8Array,
     headers: Record<string, string> = {},
     extra: { decompress?: false } = {},
+    read: ReadOptions = {},
   ): Promise<Response> {
     const signed = await signRequest({
       method,
@@ -63,8 +67,9 @@ export class FetchS3Client {
       region: this.options.region,
       credentials: await this.credentials(),
     });
-    return this.fetchImpl(url.toString(), {
+    return (read.retry ? this.retrying : this.once)(url.toString(), {
       method,
+      ...(read.signal ? { signal: read.signal } : {}),
       headers: signed,
       ...(body ? { body: body as BodyInit } : {}),
       // Bun's fetch option: hand over a `Content-Encoding` body as stored, not decoded.
@@ -83,8 +88,11 @@ export class FetchS3Client {
     );
   }
 
-  async get(key: string): Promise<{ body: Uint8Array; etag: string } | null> {
-    const response = await this.send("GET", this.url(key));
+  async get(
+    key: string,
+    read: ReadOptions = {},
+  ): Promise<{ body: Uint8Array; etag: string } | null> {
+    const response = await this.send("GET", this.url(key), undefined, {}, {}, read);
     if (response.status === 404) {
       await response.body?.cancel();
       return null;
@@ -136,30 +144,36 @@ export class FetchS3Client {
     await response.body?.cancel();
   }
 
-  async list(options: {
-    prefix: string;
-    maxKeys: number;
-    startAfter?: string;
-  }): Promise<{ keys: string[]; truncated: boolean }> {
+  async list(
+    options: {
+      prefix: string;
+      maxKeys: number;
+      startAfter?: string;
+    },
+    read: ReadOptions = {},
+  ): Promise<{ keys: string[]; truncated: boolean }> {
     const url = this.url("", {
       "list-type": "2",
       prefix: options.prefix,
       "max-keys": String(options.maxKeys),
       "start-after": options.startAfter,
     });
-    const response = await this.send("GET", url);
+    const response = await this.send("GET", url, undefined, {}, {}, read);
     if (!response.ok) return FetchS3Client.fail("LIST", options.prefix, response);
     const xml = await response.text();
     const keys = xmlValues(xml, "Contents").flatMap((c) => xmlValues(c, "Key"));
     return { keys, truncated: xmlValues(xml, "IsTruncated")[0] === "true" };
   }
 
-  async listObjects(options: {
-    prefix: string;
-    maxKeys: number;
-    startAfter?: string;
-    continuationToken?: string;
-  }): Promise<ObjectListing> {
+  async listObjects(
+    options: {
+      prefix: string;
+      maxKeys: number;
+      startAfter?: string;
+      continuationToken?: string;
+    },
+    read: ReadOptions = {},
+  ): Promise<ObjectListing> {
     const url = this.url("", {
       "list-type": "2",
       prefix: options.prefix,
@@ -167,7 +181,7 @@ export class FetchS3Client {
       "start-after": options.startAfter,
       "continuation-token": options.continuationToken,
     });
-    const response = await this.send("GET", url);
+    const response = await this.send("GET", url, undefined, {}, {}, read);
     if (!response.ok) return FetchS3Client.fail("LIST", options.prefix, response);
     const xml = await response.text();
     const objects: ListedObject[] = [];

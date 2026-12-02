@@ -258,13 +258,17 @@ milliseconds. Sizes are `<n><unit>` with `B`, `KB`, `MB`, `GB`, `KiB`, `MiB` or 
 | `deployment_id` | generated | This deployment's id, recorded in the layout marker `seshi.json` the first time a server uses the bucket. A server whose `deployment_id` differs from the marker's refuses to start (X1.4). Without it, the first server generates one and later servers accept whatever the marker says |
 | `org` | | The organization the deployment serves (X1.1). Recorded in the marker the first time a config names it; a server naming another org refuses to start (X1.4) |
 
-A bucket's reads are sent again when they fail for a while. A GET, HEAD or LIST answered with
-408, 429 or a 5xx (S3's `503 SlowDown`, GCS's `429 rateLimitExceeded`, Azure's `503 ServerBusy`),
-or one that fails on the network, is sent up to 3 more times. The first wait is 200 ms and each
-one after doubles, jittered by up to half either way, or is as long as the answer's `Retry-After`
-asks when that is longer. A wait that would take the retries past 10 s in all is not made, and
-the last answer stands. Writes and deletes are sent once: one the bucket answered with a 5xx may
-have landed.
+The search indexer's reads are sent again when the bucket fails them for a while: its bursts of
+reads are what a bucket throttles, and it can wait. Every other request, a search's or a session
+read's among them, is sent once and fails at once, so a bucket that is down does not slow the
+answers people wait for. An indexer GET or LIST answered with 408, 429 or a 5xx other than 501
+and 505 (S3's `503 SlowDown`, GCS's `429 rateLimitExceeded`, Azure's `503 ServerBusy`), or one
+that fails on the network, the connection dropping partway through the body included, is sent up
+to 3 more times. 501 and 505 say the request itself will never work, so they are not repeated. The
+first wait is 200 ms and each one after doubles, jittered by up to half either way, or is as long
+as the answer's `Retry-After` asks when that is longer. A wait that would take the retries past
+10 s in all is not made, and the last answer stands. Writes and deletes are sent once: one the
+bucket answered with a 5xx may have landed.
 
 #### Amazon S3 (`s3://`)
 

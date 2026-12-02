@@ -13,10 +13,10 @@ import {
   decodeMetadata,
   decodeTrace,
   entryWithFormat,
-  getBytes,
   keys,
   listOwners,
   parseChangeKey,
+  type ReadOptions,
   type Store,
   stampTime,
 } from "@seshi/store";
@@ -49,6 +49,13 @@ const TRACES_AT_ONCE = 4;
  * that runs both, so this leaves them 192. It also bounds the compressed bodies held in flight:
  * at 2 MiB a trace, 128 MiB. */
 export const READS_AT_ONCE = 64;
+/** How long one of the indexer's reads may take, its retries included, before the pass gives
+ * it up and fails. A response that keeps its socket open and sends a byte now and then never
+ * trips Bun's idle timeout, so without this it would hold the pass, and every pass after it,
+ * open. It is generous for a big transcript: 64 reads sharing a 100 Mbit/s link get about
+ * 200 KB/s each, which in 5 minutes moves about 58 MB, more than the largest upload the server
+ * takes by default (`max_upload_bytes`, 256 MiB of transcript) once compressed. */
+export const READ_TIMEOUT_MS = 5 * 60_000;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -78,6 +85,8 @@ export interface IndexerOptions {
    * cross-owner feed (`PageCommit.feed`, `IndexWriter.readThrough`). Only an index of every owner's
    * whole feed can serve it. */
   feed?: boolean;
+  /** `READ_TIMEOUT_MS` unless given (tests). */
+  readTimeoutMs?: number;
 }
 
 export interface IndexerRun {
@@ -91,34 +100,37 @@ export interface IndexerRun {
   removed: number;
 }
 
-/** `fn` over `items`, at most `limit` at once, in order. After the first failure it starts no
- * more, waits for those running to settle, then throws that failure: a failed pass leaves no
- * reads behind it to crowd the next one. */
+/** `fn` over `items`, at most `limit` at once, in order, within a pass that `stop` ends. The
+ * first failure anywhere in the pass aborts `stop` with that failure as its reason: every pool
+ * sharing it (the sessions, and each session's traces) starts no more, the reads in flight are
+ * aborted, and each pool throws that first failure once its running calls settle. A failed
+ * pass leaves no reads behind it to crowd the next one. */
 async function mapLimit<T, R>(
   items: readonly T[],
   limit: number,
+  stop: AbortController,
   fn: (item: T) => Promise<R>,
 ): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
-  let failed: { error: unknown } | undefined;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (failed === undefined && next < items.length) {
+    while (!stop.signal.aborted && next < items.length) {
       const i = next++;
       try {
         out[i] = await fn(items[i] as T);
       } catch (error) {
-        failed ??= { error };
+        if (!stop.signal.aborted) stop.abort(error);
       }
     }
   });
   await Promise.all(workers);
-  if (failed) throw failed.error;
+  if (stop.signal.aborted) throw stop.signal.reason;
   return out;
 }
 
 /** At most `limit` of the calls given to `run` at once; the rest wait, first come first
- * served. */
+ * served. A call still waiting when its signal aborts rejects with the signal's reason, and
+ * never runs. */
 class Slots {
   private free: number;
   private readonly waiting: (() => void)[] = [];
@@ -127,16 +139,36 @@ class Slots {
     this.free = limit;
   }
 
-  async run<T>(fn: () => Promise<T>): Promise<T> {
+  async run<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    signal.throwIfAborted();
     if (this.free > 0) this.free--;
-    else await new Promise<void>((resume) => this.waiting.push(resume));
+    else await this.wait(signal);
     try {
+      signal.throwIfAborted();
       return await fn();
     } finally {
       const next = this.waiting.shift();
       if (next) next();
       else this.free++;
     }
+  }
+
+  /** Resolves holding a slot handed over by a call that finished, or rejects, holding none,
+   * when `signal` aborts first. */
+  private wait(signal: AbortSignal): Promise<void> {
+    return new Promise<void>((resume, fail) => {
+      const handed = () => {
+        signal.removeEventListener("abort", gone);
+        resume();
+      };
+      const gone = () => {
+        const at = this.waiting.indexOf(handed);
+        if (at >= 0) this.waiting.splice(at, 1);
+        fail(signal.reason);
+      };
+      this.waiting.push(handed);
+      signal.addEventListener("abort", gone, { once: true });
+    });
   }
 }
 
@@ -356,6 +388,10 @@ export class Indexer {
   private readonly keepFeed: boolean;
   /** Every GET a pass makes takes one of these (`READS_AT_ONCE`). */
   private readonly reads = new Slots(READS_AT_ONCE);
+  private readonly readTimeoutMs: number;
+  /** The running pass's: its first failed read aborts it (`mapLimit`). One pass runs at a
+   * time (`run`), and each starts with a new one. */
+  private stop = new AbortController();
   private owners: { list: string[]; at: number } | undefined;
   private running: Promise<IndexerRun> | undefined;
   /** For the cross-owner feed: how far each owner's feed has been read (epoch ms), under the
@@ -381,6 +417,7 @@ export class Indexer {
     this.fixedOwners = options.owners;
     this.admit = options.admit;
     this.keepFeed = options.feed ?? false;
+    this.readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS;
   }
 
   /** One pass over every owner's feed, up to the run's budget. A second call while one runs
@@ -459,7 +496,11 @@ export class Indexer {
     const list: string[] = [];
     let after: string | undefined;
     for (;;) {
-      const page = await listOwners(this.store, { after, limit: 1000 });
+      const page = await listOwners(this.store, {
+        after,
+        limit: 1000,
+        read: { retry: true, signal: this.stop.signal },
+      });
       list.push(...page.owners);
       if (!page.truncated || page.cursor === undefined) break;
       after = page.cursor;
@@ -469,6 +510,7 @@ export class Indexer {
   }
 
   private async pass(signal: AbortSignal): Promise<IndexerRun> {
+    this.stop = new AbortController();
     const run: IndexerRun = {
       more: false,
       caught_up: false,
@@ -568,11 +610,15 @@ export class Indexer {
       // An abort drops the pages gathered and not committed: the cursor has not passed them.
       if (signal.aborted) return false;
       const listedAt = this.now().getTime();
-      const page = await this.store.list(prefix, { startAfter, limit: this.pageSize });
+      const page = await this.store.list(prefix, {
+        ...this.background(),
+        startAfter,
+        limit: this.pageSize,
+      });
       const listed = page.keys.filter((k) => parseChangeKey(k.slice(prefix.length)) !== null);
       const seen = await this.index.seen(generation, owner, listed);
       const fresh = listed.filter((k) => !seen.has(k));
-      const entries = await mapLimit(fresh, SESSIONS_AT_ONCE, (key) => this.entry(key));
+      const entries = await mapLimit(fresh, SESSIONS_AT_ONCE, this.stop, (key) => this.entry(key));
       await this.gather(owner, generation, batch, fresh, entries);
       const last = page.keys.at(-1);
       const next = held === undefined || (last !== undefined && last > held) ? last : held;
@@ -629,7 +675,7 @@ export class Indexer {
     for (const [a, session] of await this.index.sessions(generation, owner, unread)) {
       batch.holds.set(a, session);
     }
-    const plans = await mapLimit(archives, SESSIONS_AT_ONCE, (a) =>
+    const plans = await mapLimit(archives, SESSIONS_AT_ONCE, this.stop, (a) =>
       this.plan(owner, a, batch.holds.get(a) ?? null, batch.replaced.get(a), tracesOf(batch, a)),
     );
     archives.forEach((a, i) => {
@@ -682,7 +728,7 @@ export class Indexer {
     if (committed.refused.length > 0) {
       // Another process got to these sessions first: plan them again from what it wrote.
       const again = await this.index.sessions(generation, owner, committed.refused);
-      const retries = await mapLimit(committed.refused, SESSIONS_AT_ONCE, (a) =>
+      const retries = await mapLimit(committed.refused, SESSIONS_AT_ONCE, this.stop, (a) =>
         this.plan(owner, a, again.get(a) ?? null, batch.replaced.get(a), tracesOf(batch, a)),
       );
       const retried = await this.index.commit({
@@ -741,9 +787,29 @@ export class Indexer {
     return format ? entryWithFormat(entry, format) : null;
   }
 
-  /** An object's bytes, read in its turn among the pass's other reads. */
+  /** How the pass reads from the bucket: with retries, which only the indexer asks for (it
+   * can wait, and its bursts are what a bucket throttles), until the pass stops or
+   * `readTimeoutMs` passes. */
+  private background(): ReadOptions {
+    return {
+      retry: true,
+      signal: AbortSignal.any([this.stop.signal, AbortSignal.timeout(this.readTimeoutMs)]),
+    };
+  }
+
+  /** An object's bytes, read in its turn among the pass's other reads. The deadline starts
+   * when the read does, not while it waits for its turn. A failed read fails the pass, so it
+   * stops the pass before it gives up its turn: the read waiting for that turn starts nothing. */
   private read(key: string): Promise<Uint8Array | null> {
-    return this.reads.run(() => getBytes(this.store, key));
+    const stop = this.stop;
+    return this.reads.run(async () => {
+      try {
+        return (await this.store.get(key, this.background()))?.body ?? null;
+      } catch (err) {
+        if (!stop.signal.aborted) stop.abort(err);
+        throw err;
+      }
+    }, stop.signal);
   }
 
   private async entry(key: string): Promise<ChangeEntry | null> {
@@ -778,7 +844,7 @@ export class Indexer {
     const wanted = replaced ? tracesFrom(metadata, replaced.content_hash) : currentTraces(metadata);
     const extends_ = !replaced && held !== null && startsWith(wanted, held.traces);
     const toRead = extends_ ? wanted.slice((held as IndexedSession).traces.length) : wanted;
-    const traces = await mapLimit(toRead, TRACES_AT_ONCE, async (hash) => {
+    const traces = await mapLimit(toRead, TRACES_AT_ONCE, this.stop, async (hash) => {
       const known = cache.get(hash);
       if (known) return known;
       // A trace that could not be read is not remembered: the second attempt reads it again.

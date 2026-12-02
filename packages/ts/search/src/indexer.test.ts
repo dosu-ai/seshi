@@ -18,6 +18,7 @@ import {
   gunzipJson,
   gzipJsonDeterministic,
   keys,
+  type ReadOptions,
   readChanges,
   readMetadata,
   type Store,
@@ -210,9 +211,23 @@ async function sessions(n: number, traces: number): Promise<void> {
 
 type ReadKind = "entry" | "metadata" | "trace";
 
-/** `store`, each `get` taking 5 ms (after `before`, which may throw), counting the reads in
- * flight of each kind and in all, and the most there were at once. */
-function metered(before: (key: string) => void = () => {}) {
+/** `ms`, or until `signal` aborts, rejecting then with its reason, as a fetch does. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((done, fail) => {
+    if (signal?.aborted) return fail(signal.reason);
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      fail(signal.reason);
+    });
+  });
+}
+
+/** `store`, each `get` taking 5 ms and then running `before` (which may throw, or wait),
+ * counting the reads in flight of each kind and in all, and the most there were at once. A
+ * read whose signal has aborted starts nothing and is not counted, as a fetch sends nothing;
+ * one in flight when its signal aborts rejects then. */
+function metered(before: (key: string, signal?: AbortSignal) => void | Promise<void> = () => {}) {
   const kind = (key: string): ReadKind =>
     key.includes("/changes/") ? "entry" : key.endsWith("/metadata.json") ? "metadata" : "trace";
   const zero = () => ({ entry: 0, metadata: 0, trace: 0, all: 0 });
@@ -231,7 +246,8 @@ function metered(before: (key: string) => void = () => {}) {
     store: new Proxy(store, {
       get(target, prop, receiver) {
         if (prop !== "get") return Reflect.get(target, prop, receiver);
-        return async (key: string) => {
+        return async (key: string, options?: ReadOptions) => {
+          options?.signal?.throwIfAborted();
           const k = kind(key);
           state.started++;
           state.count[k]++;
@@ -240,9 +256,9 @@ function metered(before: (key: string) => void = () => {}) {
           state.peak[k] = Math.max(state.peak[k], now[k]);
           state.peak.all = Math.max(state.peak.all, now.all);
           try {
-            await new Promise((done) => setTimeout(done, 5));
-            before(key);
-            return await target.get(key);
+            await pause(5, options?.signal);
+            await before(key, options?.signal);
+            return await target.get(key, options);
           } finally {
             now[k]--;
             now.all--;
@@ -1136,6 +1152,77 @@ describe("the indexer (F10.2)", () => {
     reads.reset();
     expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
     expect(reads.peak.all).toBe(READS_AT_ONCE);
+  });
+
+  it("starts no read anywhere in the pass once one fails, and rejects with that first failure", async () => {
+    await sessions(40, 8);
+    let failedAt: number | undefined;
+    const reads = metered(async (key, signal) => {
+      if (!key.includes("/trace.")) return;
+      if (failedAt === undefined) {
+        failedAt = reads.started;
+        throw new StoreError("read: 503 SlowDown");
+      }
+      // A sibling that would answer later, and fail differently, unless the pass stops it.
+      await pause(200, signal);
+      throw new StoreError("a later failure");
+    });
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
+    const began = Date.now();
+    await expect(indexer.run()).rejects.toThrow("503 SlowDown");
+    expect(Date.now() - began).toBeLessThan(150);
+    expect(reads.started).toBe(failedAt);
+    expect(reads.inFlight).toBe(0);
+  });
+
+  it("gives up a read that trickles past its deadline, and fails the pass with it", async () => {
+    await sessions(3, 1);
+    const reads = metered(async (key, signal) => {
+      // Holds its socket open and never finishes, as a response trickling in would.
+      if (key.includes("/trace.")) await pause(2_000, signal);
+    });
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({
+      store: reads.store,
+      index,
+      events: EVENTS,
+      now: () => clock,
+      readTimeoutMs: 50,
+    });
+    const began = Date.now();
+    await expect(indexer.run()).rejects.toThrow(/timed out|timeout/i);
+    expect(Date.now() - began).toBeLessThan(1_000);
+    expect(reads.inFlight).toBe(0);
+  });
+
+  it("asks the store to retry its reads and lists, and stops them with the pass", async () => {
+    await sessions(2, 2);
+    const asked: { op: string; retry?: boolean; signal: boolean }[] = [];
+    const watched = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === "get" || prop === "list") {
+          return (key: string, options?: ReadOptions) => {
+            asked.push({ op: prop, retry: options?.retry, signal: options?.signal !== undefined });
+            return (target[prop] as (k: string, o?: ReadOptions) => unknown).call(
+              target,
+              key,
+              options,
+            );
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as Store;
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: watched, index, events: EVENTS, now: () => clock });
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 2 });
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((a) => a.retry === true && a.signal)).toBe(true);
+    // `behind()` answers a search someone is waiting on: its listing fails fast.
+    asked.length = 0;
+    await indexer.behind("alice", await caughtUp(index));
+    expect(asked.map((a) => [a.op, a.retry])).toEqual([["list", undefined]]);
   });
 
   it("stops at once when aborted, without marking the index ready", async () => {

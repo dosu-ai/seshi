@@ -1,7 +1,7 @@
 import type { Fetch } from "@seshi/model";
 import type { GcsTokenSource } from "./gcs-auth";
 import { BucketHttpError } from "./http-error";
-import { type RetryOptions, retryingFetch } from "./retry";
+import { type ReadOptions, type RetryOptions, retryingFetch } from "./retry";
 import type { FetchedObject, ListedObject } from "./s3-fetch";
 import { uriEncode } from "./sigv4";
 
@@ -15,8 +15,8 @@ export interface FetchGcsOptions {
   /** The bearer token for each request; none for an emulator. */
   token: GcsTokenSource;
   fetch?: Fetch;
-  /** Send a GET or HEAD again after a transient answer (`retryingFetch`); off when absent.
-   * The stores turn it on. */
+  /** How a read that asks for retries (`ReadOptions.retry`) is sent again (`retryingFetch`).
+   * Without it every request is sent once. The stores set it. */
   retry?: RetryOptions;
 }
 
@@ -83,12 +83,15 @@ const LIST_FIELDS = "items(name,size,generation,updated),nextPageToken";
  * `ifNoneMatch: "*"` is `ifGenerationMatch=0`. A failed one is GCS's 412 `conditionNotMet`,
  * thrown as `GcsHttpError`. */
 export class FetchGcsClient {
-  private readonly fetchImpl: Fetch;
+  private readonly once: Fetch;
+  /** `once`, retrying a read; `once` itself when the client has no retry policy. */
+  private readonly retrying: Fetch;
   private readonly endpoint: string;
 
   constructor(private readonly options: FetchGcsOptions) {
     const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
-    this.fetchImpl = options.retry ? retryingFetch(send, options.retry) : send;
+    this.once = send;
+    this.retrying = options.retry ? retryingFetch(send, options.retry) : send;
     this.endpoint = (options.endpoint ?? GCS_ENDPOINT).replace(/\/+$/, "");
   }
 
@@ -110,12 +113,14 @@ export class FetchGcsClient {
     body?: Uint8Array,
     extraHeaders: Record<string, string> = {},
     extra: { decompress?: false } = {},
+    read: ReadOptions = {},
   ): Promise<Response> {
     const headers: Record<string, string> = { ...extraHeaders };
     const { token } = this.options;
     if (token) headers.authorization = `Bearer ${await token()}`;
-    return this.fetchImpl(url, {
+    return (read.retry ? this.retrying : this.once)(url, {
       method,
+      ...(read.signal ? { signal: read.signal } : {}),
       headers,
       ...(body ? { body: body as BodyInit } : {}),
       // Bun's fetch option: hand over a `Content-Encoding` body as stored, not decoded.
@@ -176,8 +181,18 @@ export class FetchGcsClient {
     await response.body?.cancel();
   }
 
-  async get(key: string): Promise<{ body: Uint8Array; etag: string } | null> {
-    const response = await this.send("GET", this.url(this.objectPath(key), { alt: "media" }));
+  async get(
+    key: string,
+    read: ReadOptions = {},
+  ): Promise<{ body: Uint8Array; etag: string } | null> {
+    const response = await this.send(
+      "GET",
+      this.url(this.objectPath(key), { alt: "media" }),
+      undefined,
+      {},
+      {},
+      read,
+    );
     if (await this.objectMissing(response, key, true)) {
       await response.body?.cancel();
       return null;
@@ -248,12 +263,15 @@ export class FetchGcsClient {
     await response.body?.cancel();
   }
 
-  async list(options: {
-    prefix: string;
-    maxKeys: number;
-    startAfter?: string;
-  }): Promise<{ keys: string[]; truncated: boolean }> {
-    const listing = await this.listObjects(options);
+  async list(
+    options: {
+      prefix: string;
+      maxKeys: number;
+      startAfter?: string;
+    },
+    read: ReadOptions = {},
+  ): Promise<{ keys: string[]; truncated: boolean }> {
+    const listing = await this.listObjects(options, read);
     return { keys: listing.objects.map((o) => o.key), truncated: listing.truncated };
   }
 
@@ -261,11 +279,14 @@ export class FetchGcsClient {
    * `maxKeys`. `startOffset` is inclusive, so a page asks for one more and drops the key
    * itself; pages are followed by their token until `maxKeys` are found or the listing ends.
    * Names come back in lexicographic byte order. */
-  async listObjects(options: {
-    prefix: string;
-    maxKeys: number;
-    startAfter?: string;
-  }): Promise<{ objects: ListedObject[]; truncated: boolean }> {
+  async listObjects(
+    options: {
+      prefix: string;
+      maxKeys: number;
+      startAfter?: string;
+    },
+    read: ReadOptions = {},
+  ): Promise<{ objects: ListedObject[]; truncated: boolean }> {
     const { prefix, maxKeys, startAfter } = options;
     const objects: ListedObject[] = [];
     let pageToken: string | undefined;
@@ -278,7 +299,7 @@ export class FetchGcsClient {
         startOffset: startAfter,
         fields: LIST_FIELDS,
       });
-      const response = await this.send("GET", url);
+      const response = await this.send("GET", url, undefined, {}, {}, read);
       if (!response.ok) return this.fail("LIST", prefix, response);
       const page = (await response.json()) as { items?: ObjectResource[]; nextPageToken?: string };
       for (const item of page.items ?? []) {

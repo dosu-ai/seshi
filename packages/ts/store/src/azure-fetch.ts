@@ -1,6 +1,6 @@
 import type { Fetch } from "@seshi/model";
 import { BucketHttpError } from "./http-error";
-import { type RetryOptions, retryingFetch } from "./retry";
+import { type ReadOptions, type RetryOptions, retryingFetch } from "./retry";
 import type { FetchedObject, ListedObject } from "./s3-fetch";
 import { encodeKeyPath, uriEncode } from "./sigv4";
 import { quote, unquote, xmlValues } from "./wire";
@@ -32,8 +32,8 @@ export interface FetchAzureBlobOptions {
   endpoint?: string;
   credentials: AzureCredentials;
   fetch?: Fetch;
-  /** Send a GET or HEAD again after a transient answer (`retryingFetch`); off when absent.
-   * The stores turn it on. */
+  /** How a read that asks for retries (`ReadOptions.retry`) is sent again (`retryingFetch`).
+   * Without it every request is sent once. The stores set it. */
   retry?: RetryOptions;
   /** The request time Shared Key signs; now by default. */
   now?: () => Date;
@@ -119,12 +119,15 @@ export async function sharedKeyAuthorization(input: {
  * 412 `ConditionNotMet`, or 409 `BlobAlreadyExists` for a create over an existing blob, thrown
  * as `AzureHttpError`. */
 export class FetchAzureBlobClient {
-  private readonly fetchImpl: Fetch;
+  private readonly once: Fetch;
+  /** `once`, retrying a read; `once` itself when the client has no retry policy. */
+  private readonly retrying: Fetch;
   private readonly endpoint: string;
 
   constructor(private readonly options: FetchAzureBlobOptions) {
     const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
-    this.fetchImpl = options.retry ? retryingFetch(send, options.retry) : send;
+    this.once = send;
+    this.retrying = options.retry ? retryingFetch(send, options.retry) : send;
     this.endpoint = (
       options.endpoint ?? `https://${options.account}.blob.core.windows.net`
     ).replace(/\/+$/, "");
@@ -150,6 +153,7 @@ export class FetchAzureBlobClient {
     body?: Uint8Array,
     extraHeaders: Record<string, string> = {},
     extra: { decompress?: false } = {},
+    read: ReadOptions = {},
   ): Promise<Response> {
     const { credentials } = this.options;
     const headers: Record<string, string> = {
@@ -174,8 +178,9 @@ export class FetchAzureBlobClient {
       });
     }
     try {
-      return await this.fetchImpl(url.toString(), {
+      return await (read.retry ? this.retrying : this.once)(url.toString(), {
         method,
+        ...(read.signal ? { signal: read.signal } : {}),
         headers,
         ...(body ? { body: body as BodyInit } : {}),
         // Bun's fetch option: hand over a `Content-Encoding` body as stored, not decoded.
@@ -222,8 +227,11 @@ export class FetchAzureBlobClient {
     await response.body?.cancel();
   }
 
-  async get(key: string): Promise<{ body: Uint8Array; etag: string } | null> {
-    const response = await this.send("GET", this.url(key));
+  async get(
+    key: string,
+    read: ReadOptions = {},
+  ): Promise<{ body: Uint8Array; etag: string } | null> {
+    const response = await this.send("GET", this.url(key), undefined, {}, {}, read);
     if (FetchAzureBlobClient.blobMissing(response)) {
       await response.body?.cancel();
       return null;
@@ -283,11 +291,14 @@ export class FetchAzureBlobClient {
    * key itself; pages are followed by their marker until `maxKeys` are found or the listing
    * ends, so a service that ignores `startFrom` gives the same answer, more slowly. Names come
    * back in UTF-16 code-unit order, which is JavaScript's string order. */
-  async listObjects(options: {
-    prefix: string;
-    maxKeys: number;
-    startAfter?: string;
-  }): Promise<{ objects: ListedObject[]; truncated: boolean }> {
+  async listObjects(
+    options: {
+      prefix: string;
+      maxKeys: number;
+      startAfter?: string;
+    },
+    read: ReadOptions = {},
+  ): Promise<{ objects: ListedObject[]; truncated: boolean }> {
     const { prefix, maxKeys, startAfter } = options;
     const objects: ListedObject[] = [];
     let marker: string | undefined;
@@ -301,7 +312,7 @@ export class FetchAzureBlobClient {
         marker,
         startFrom: startAfter !== undefined && marker === undefined ? startAfter : undefined,
       });
-      const response = await this.send("GET", url);
+      const response = await this.send("GET", url, undefined, {}, {}, read);
       if (!response.ok) return this.fail("LIST", prefix, response);
       const xml = await response.text();
       for (const blob of xmlValues(xml, "Blob")) {

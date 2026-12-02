@@ -1,5 +1,8 @@
 import { StoreError } from "@seshi/model";
 import { BucketHttpError } from "./http-error";
+import type { ReadOptions } from "./retry";
+
+export type { ReadOptions };
 
 export interface ObjectStat {
   size: number;
@@ -40,7 +43,7 @@ export interface DeleteOptions {
   ifMatch?: string;
 }
 
-export interface ListOptions {
+export interface ListOptions extends ReadOptions {
   /** Keys lexicographically after this one (exclusive), as S3's `StartAfter`. */
   startAfter?: string;
   limit?: number;
@@ -69,12 +72,13 @@ export interface ListResult {
 
 export interface Store {
   readonly url: string;
-  /** The object and its ETag, or null when there is none. */
-  get(key: string): Promise<StoredObject | null>;
+  /** The object and its ETag, or null when there is none. A bucket sends the GET once unless
+   * `options.retry` asks for its retry policy. */
+  get(key: string, options?: ReadOptions): Promise<StoredObject | null>;
   put(key: string, body: Uint8Array, options?: PutOptions): Promise<PutResult>;
   stat(key: string): Promise<ObjectStat | null>;
   delete(key: string, options?: DeleteOptions): Promise<void>;
-  /** Keys under `prefix`, in lexicographic order. */
+  /** Keys under `prefix`, in lexicographic order. As `get`, sent once unless `options.retry`. */
   list(prefix: string, options?: ListOptions): Promise<ListResult>;
 }
 

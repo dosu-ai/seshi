@@ -22,6 +22,7 @@ import {
   PreconditionFailed,
   type PutOptions,
   type PutResult,
+  type ReadOptions,
   type Store,
   type StoredObject,
   StoreError,
@@ -79,7 +80,8 @@ export class FsStore implements Store {
     }
   }
 
-  async get(key: string): Promise<StoredObject | null> {
+  async get(key: string, options: ReadOptions = {}): Promise<StoredObject | null> {
+    options.signal?.throwIfAborted();
     const path = this.pathOf(key);
     try {
       const body = await this.read(path);

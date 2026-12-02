@@ -1,3 +1,4 @@
+import type { Fetch } from "@seshi/model";
 import { describe, expect, it } from "vitest";
 import { AzureStore } from "./azure";
 import { GcsStore } from "./gcs";
@@ -9,7 +10,7 @@ import {
   retryingFetch,
 } from "./retry";
 import { S3Store } from "./s3";
-import { StoreError } from "./store";
+import { type Store, StoreError } from "./store";
 
 /** A fetch that answers each request with the next of `answers` (the last one repeats), and
  * the waits a retry made, with no time passing. */
@@ -22,7 +23,8 @@ function scripted(answers: (() => Response | Promise<Response>)[]) {
     return (next as () => Response | Promise<Response>)();
   };
   const retry: RetryOptions = {
-    sleep: async (ms) => {
+    sleep: async (ms, signal) => {
+      signal?.throwIfAborted();
       waits.push(ms);
     },
     random: () => 0.5,
@@ -109,6 +111,57 @@ describe("retryingFetch", () => {
     await expect(retryingFetch(down, retry)("http://b/k")).rejects.toThrow("Unable to connect");
   });
 
+  it("stops at once when aborted during a wait, and sends nothing after", async () => {
+    let calls = 0;
+    const busy = async () => {
+      calls++;
+      return new Response("", { status: 503, headers: { "retry-after": "1" } });
+    };
+    const controller = new AbortController();
+    const started = Date.now();
+    setTimeout(() => controller.abort(new Error("pass stopped")), 20);
+    // The default sleep: a real one-second timer the abort must cut short.
+    await expect(
+      retryingFetch(busy, { random: () => 0.5 })("http://b/k", { signal: controller.signal }),
+    ).rejects.toThrow("pass stopped");
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(calls).toBe(1);
+  });
+
+  it("sends nothing when the signal aborted before the first attempt", async () => {
+    let calls = 0;
+    const fetch = async () => {
+      calls++;
+      return new Response("ok");
+    };
+    const controller = new AbortController();
+    controller.abort(new Error("gone"));
+    await expect(retryingFetch(fetch)("http://b/k", { signal: controller.signal })).rejects.toThrow(
+      "gone",
+    );
+    expect(calls).toBe(0);
+  });
+
+  it("sends a GET again when its body fails partway, and hands back the whole body", async () => {
+    let calls = 0;
+    const fetch = async () => {
+      calls++;
+      if (calls > 1) return new Response("whole body");
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("whole"));
+          controller.error(new TypeError("socket closed"));
+        },
+      });
+      return new Response(body);
+    };
+    const { retry, waits } = scripted([]);
+    const answer = await retryingFetch(fetch, retry)("http://b/k");
+    expect(await answer.text()).toBe("whole body");
+    expect(calls).toBe(2);
+    expect(waits).toHaveLength(1);
+  });
+
   it("does not send an aborted request again", async () => {
     const { retry, waits } = scripted([]);
     let calls = 0;
@@ -147,7 +200,10 @@ describe("the stores retry reads", () => {
       fetch,
       retry,
     });
-    expect(await store.get("k")).toEqual({ body: new TextEncoder().encode("body"), etag: "e1" });
+    expect(await store.get("k", { retry: true })).toEqual({
+      body: new TextEncoder().encode("body"),
+      etag: "e1",
+    });
     expect(requests).toEqual(["GET /b/p/k", "GET /b/p/k"]);
     expect(waits).toEqual([1000]);
   });
@@ -165,7 +221,7 @@ describe("the stores retry reads", () => {
       fetch,
       retry,
     });
-    const err = await store.list("owners/").catch((e: unknown) => e);
+    const err = await store.list("owners/", { retry: true }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(StoreError);
     expect(String((err as Error).message)).toContain("503 SlowDown");
     expect(requests).toHaveLength(RETRY_ATTEMPTS);
@@ -198,7 +254,10 @@ describe("the stores retry reads", () => {
       fetch,
       retry,
     });
-    expect(await store.get("k")).toEqual({ body: new TextEncoder().encode("body"), etag: "7" });
+    expect(await store.get("k", { retry: true })).toEqual({
+      body: new TextEncoder().encode("body"),
+      etag: "7",
+    });
     expect(requests).toHaveLength(2);
     expect(waits).toEqual([3000]);
   });
@@ -219,12 +278,15 @@ describe("the stores retry reads", () => {
       fetch,
       retry,
     });
-    expect(await store.get("k")).toEqual({ body: new TextEncoder().encode("body"), etag: "0x1" });
+    expect(await store.get("k", { retry: true })).toEqual({
+      body: new TextEncoder().encode("body"),
+      etag: "0x1",
+    });
     expect(requests).toHaveLength(2);
     expect(waits).toEqual([1000]);
   });
 
-  it("sends each read once when retry is off", async () => {
+  it("sends each read once when retry is off, even one that asks", async () => {
     const { fetch, requests } = scripted([status(503)]);
     const store = S3Store.fromUrl("s3://b", {
       endpoint: "http://s3.test",
@@ -232,7 +294,89 @@ describe("the stores retry reads", () => {
       fetch,
       retry: false,
     });
-    await expect(store.get("k")).rejects.toBeInstanceOf(StoreError);
+    await expect(store.get("k", { retry: true })).rejects.toBeInstanceOf(StoreError);
     expect(requests).toHaveLength(1);
   });
+
+  it("sends a read that does not ask for retries once: a GET or LIST against a persistent 503", async () => {
+    for (const [name, open] of stores) {
+      const { fetch, requests } = scripted([status(503, "", { "retry-after": "1" })]);
+      const store = open(fetch);
+      await expect(store.get("k"), name).rejects.toBeInstanceOf(StoreError);
+      expect(requests, name).toHaveLength(1);
+      await expect(store.list("owners/"), name).rejects.toBeInstanceOf(StoreError);
+      expect(requests, name).toHaveLength(2);
+    }
+  });
+
+  it("recovers from a transient answer under the policy a store has by default", async () => {
+    // No `retry` option: the policy the indexer's reads get in production, real waits and all.
+    for (const [name, open] of stores) {
+      const { fetch, requests } = scripted([status(503), status(200, "body", OK_HEADERS)]);
+      const got = await open(fetch).get("k", { retry: true });
+      expect(new TextDecoder().decode(got?.body), name).toBe("body");
+      expect(requests, name).toHaveLength(2);
+    }
+  });
+
+  it("S3: sends a GET again when the connection drops partway through the body", async () => {
+    let calls = 0;
+    const fetch = async () => {
+      calls++;
+      if (calls > 1) return new Response("whole body", { headers: { etag: '"e1"' } });
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("whole"));
+          controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+        },
+      });
+      return new Response(body, { headers: { etag: '"e1"' } });
+    };
+    const { retry } = scripted([]);
+    const store = S3Store.fromUrl("s3://b", {
+      endpoint: "http://s3.test",
+      credentials: { accessKeyId: "AKID", secretAccessKey: "secret" },
+      fetch,
+      retry,
+    });
+    const got = await store.get("k", { retry: true });
+    expect(new TextDecoder().decode(got?.body)).toBe("whole body");
+    expect(calls).toBe(2);
+  });
 });
+
+/** A store's default answer headers for an object, enough for each to read it. */
+const OK_HEADERS = { etag: '"e1"', "x-goog-generation": "7" };
+
+/** Each bucket store over `fetch`, with no `retry` option: the policy it has by default. */
+const stores: [string, (fetch: Fetch) => Store][] = [
+  [
+    "S3",
+    (fetch) =>
+      S3Store.fromUrl("s3://b", {
+        endpoint: "http://s3.test",
+        credentials: { accessKeyId: "AKID", secretAccessKey: "secret" },
+        fetch,
+      }),
+  ],
+  [
+    "GCS",
+    (fetch) =>
+      GcsStore.fromUrl("gs://b", {
+        endpoint: "http://gcs.test",
+        env: { STORAGE_EMULATOR_HOST: "x" },
+        fetch,
+      }),
+  ],
+  [
+    "Azure",
+    (fetch) =>
+      AzureStore.fromUrl("az://c", {
+        account: "acct",
+        endpoint: "http://azure.test/acct",
+        credentials: { accountKey: Buffer.from("k").toString("base64") },
+        env: {},
+        fetch,
+      }),
+  ],
+];

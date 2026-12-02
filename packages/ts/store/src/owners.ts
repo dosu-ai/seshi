@@ -1,5 +1,5 @@
 import { assertOwner, isOwner, keys, PAST_FOLDER } from "./layout";
-import type { Store } from "./store";
+import type { ReadOptions, Store } from "./store";
 
 export interface OwnersPage {
   owners: string[];
@@ -11,7 +11,7 @@ export interface OwnersPage {
  * whose name is not a valid owner id (written by hand) is skipped. */
 export async function listOwners(
   store: Store,
-  options: { after?: string; limit?: number } = {},
+  options: { after?: string; limit?: number; read?: ReadOptions } = {},
 ): Promise<OwnersPage> {
   const limit = options.limit ?? 100;
   const prefix = keys.owners();
@@ -21,13 +21,13 @@ export async function listOwners(
       ? undefined
       : `${keys.owner(assertOwner(options.after))}/${PAST_FOLDER}`;
   while (owners.length < limit) {
-    const page = await store.list(prefix, { startAfter, limit: 1 });
+    const page = await store.list(prefix, { ...options.read, startAfter, limit: 1 });
     const key = page.keys[0];
     if (key === undefined) return { owners, cursor: owners.at(-1), truncated: false };
     const name = key.slice(prefix.length).split("/", 1)[0] as string;
     if (isOwner(name)) owners.push(name);
     startAfter = `${prefix}${name}/${PAST_FOLDER}`;
   }
-  const more = await store.list(prefix, { startAfter, limit: 1 });
+  const more = await store.list(prefix, { ...options.read, startAfter, limit: 1 });
   return { owners, cursor: owners.at(-1), truncated: more.keys.length > 0 };
 }
