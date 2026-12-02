@@ -1,3 +1,10 @@
+## [0.40.1](https://github.com/dosu-ai/seshi/compare/v0.40.0...v0.40.1) (2026-12-02)
+
+
+### Performance Improvements
+
+* **search:** read LanceDB search candidates by row id instead of the id column ([#119](https://github.com/dosu-ai/seshi/issues/119)) ([eb13984](https://github.com/dosu-ai/seshi/commit/eb13984ed3fa40b236ca5e722f05588ee791a864))
+
 # [0.40.0](https://github.com/dosu-ai/seshi/compare/v0.39.0...v0.40.0) (2026-12-01)
 
 
