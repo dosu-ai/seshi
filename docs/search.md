@@ -536,7 +536,7 @@ read_consistency = "5s"
 optimize = "1h"
 optimize_commits = 64
 optimize_rows = 10000
-scan_rows = 20000
+# scan_rows = 9999                  # unset: one fewer than optimize_rows
 scrub = "24h"
 ```
 
@@ -573,13 +573,21 @@ scrub = "24h"
   until the worker next compacts, and LanceDB finds such rows by scanning them. Every search
   reads their text from the bucket and tokenizes it again, and keeps nothing for the next
   search. That costs about 35 µs of CPU and 1 KB read for each 4,000-character row, on a
-  laptop core. So a search scans them only while there are at most `search.lance.scan_rows`
-  (20,000), and then finds a session as soon as an instance has read its commit. Past that
-  number, which
-  takes a bulk upload, the search reads the index alone. It then takes as long as on an idle
-  index, and it leaves out the sessions committed since the last compaction until the next
-  one finishes: from there on, how soon a session is found depends on when a compaction
-  indexes its rows, not on the two settings above. In a local run
+  laptop core. So a search scans them only while there are too few to start a compaction:
+  at most `search.lance.scan_rows`, which is one fewer than `search.lance.optimize_rows` when
+  unset (9,999). Below that, a search finds a session as soon as an instance has read its
+  commit. From `optimize_rows` on, the worker is compacting `events` or about to (see Upkeep),
+  and on a bucket that takes a minute or more. The search reads the index alone meanwhile. It
+  then takes as long as on an idle index, says `partial: true`, and leaves out the sessions
+  committed since the last compaction until that compaction finishes: how soon such a session
+  is found depends on when a compaction indexes its rows, not on the two settings above.
+  Scanning those rows instead slows every search for as long as the compaction runs: one
+  500-session page is about 13,000 rows, and on S3, searches that scanned one took 2.6 to
+  12.5 s at the median. The cost is freshness under heavy ingest. With `optimize_rows` or more
+  rows committed for each compaction, most searches during a compaction are partial: in a local
+  run of 10 passes whose compactions each started at 10,400 or 15,600 rows, two thirds of the
+  searches were. A light trickle that stays below `optimize_rows` between compactions is
+  scanned and found as before. In a local run
   that indexed 10,000 sessions back to back into an index that grew to 350,000 records, behind
   30 ms of added latency a request, the oldest session a search left out had been committed
   27 s earlier at the median and 108 s at most. That time grows with the index, as a
@@ -589,11 +597,18 @@ scrub = "24h"
   way, and so does the old text of a replaced one. A replaced session's new text is in the
   unindexed rows, so such a search finds neither text until a compaction indexes the new one.
   `scan_rows = 0` scans only in the two cases below that ignore the count, so a session
-  is found only after a compaction. Keep `scan_rows` above `optimize_rows`. The `rows` trigger
-  starts a compaction only once `optimize_rows` rows are unindexed. With `scan_rows` below
-  that, a small upload can leave more rows unindexed than a search scans and fewer than the
-  trigger needs. Searches then miss those sessions until the hourly compaction
-  (`search.lance.optimize`), or until more uploads reach `optimize_rows`.
+  is found only after a compaction. A `scan_rows` that is set is compared with the tail
+  itself, whatever `optimize_rows` is. At or above `optimize_rows`, a search scans a tail of up
+  to `scan_rows` rows while a compaction indexes it, and is slow while the compaction runs. A
+  bigger tail is still read from the index alone: with both at 10,000, a 13,000-row page is.
+  Below `optimize_rows - 1`, a small upload can leave more rows unindexed than a search scans
+  and fewer than the `rows` trigger needs. Searches then miss those sessions until the hourly
+  compaction (`search.lance.optimize`), or until more uploads reach `optimize_rows`.
+  Before `scan_rows` followed `optimize_rows`, it defaulted to 20,000. Unset now, it scans up
+  to 9,999 rows with the default `optimize_rows`, so a tail of 10,000 to 20,000 rows is read
+  from the index alone while it is compacted. With `optimize_rows = 50000`, it scans up to
+  49,999 rows, which 20,000 left to the index. `scan_rows = 20000` restores the old cutoff and
+  the old bound for a missing full-text index (below).
   - **A partial page says so.** A page read from the index alone, with rows left out, has
     `"partial": true`. `total` counts only what the index holds. The CLI and the MCP tool add a
     line to their text. Each page says it for itself.
@@ -611,7 +626,17 @@ scrub = "24h"
     words, and one of word prefixes for `word*`. A query made of prefixes alone reads only
     the second, and a query with no prefix, or only a negated one, reads only the first. The
     unindexed rows of an index the query does not read are not counted, and a query still
-    answers while LanceDB cannot read that index.
+    answers while LanceDB cannot read that index. The worker counts only the whole-word index
+    when it decides to compact. A compaction adds the new rows to both indexes, so their counts
+    stay equal, unless LanceDB skips the prefix index (one of a format it cannot update). No
+    compaction then indexes the rows outside it. With `scan_rows` unset, a `word*` search
+    scans up to 20,000 of them while the whole-word index has few enough rows outside it to
+    scan, and logs
+    `search.lance scan kept generation=<g> reason=index_lagging unindexed_rows=<n> scan_rows=<s>`
+    at most once a minute. If the whole-word index's count cannot be read, it does not scan
+    on that account, and logs `scan stats_failed`. Past that, or with `scan_rows` set and
+    exceeded, it is partial until `seshi search --rebuild`. The worker does not count the prefix index: an optimize
+    cannot update an index LanceDB skips, so compacting for it would repeat without headway.
   - **One version per search.** A search counts the unindexed rows and runs its queries on the
     same version of `events`, so a page committed meanwhile changes neither.
   - **When the index alone would hide indexed rows.** LanceDB's index-only search also skips
@@ -636,13 +661,16 @@ scrub = "24h"
     `create_index_uncommitted`). seshi does not detect a table changed that way, and a
     filtered search of it that reads the index alone can leave out indexed sessions. Rebuild
     such an index (`seshi search --rebuild`).
-  - **When the count cannot be read.** A failed read of the index's row counts does not fail
-    the search. The search scans every unindexed row, however many there are, so `scan_rows`
+  - **When the count cannot be read.** A failed read of the row counts of an index the query
+    reads does not fail the search. The search scans every unindexed row, however many there are, so `scan_rows`
     does not cap that scan either, and the instance logs
     `search.lance scan stats_failed generation=<g> error=<e>` at most once a minute. If LanceDB
     no longer lists a full-text index the query reads (it drops one of a format version it
     does not support), every row would be scanned. A search does that for a table of up to
-    `scan_rows` rows. Past that it answers `503 index_unavailable` and the instance logs
+    `scan_rows` rows, or 20,000 while `scan_rows` is unset: the whole table is not a tail a
+    compaction is about to index, and a rolling deploy or a rollback can leave an index of a
+    format this seshi cannot read for a while. Past that it answers `503 index_unavailable` and
+    the instance logs
     `search.lance scan index_unavailable generation=<g> rows=<n> scan_rows=<s>`. A missing
     index decides this even when another index's count could not be read.
     `seshi search --rebuild` makes a new index.
@@ -715,8 +743,9 @@ scrub = "24h"
   their share of a pass: the first one of a pass does not wait, and neither does the upkeep at
   the pass's end, so a short pass can spend most of its time compacting. One that fails
   between pages logs
-  `search.lance compact deferred generation=<g> error=<e>` and does not fail the pass, whose own
-  upkeep runs it again. A worker told to stop starts no compaction between pages, and it
+  `search.lance compact deferred generation=<g> error=<e>` and does not fail the pass. If the
+  optimize itself threw, the next try waits for its retry (below), at the pass's end too. A
+  worker told to stop starts no compaction between pages, and it
   checks again after the reads that precede each table's optimize. One already
   running runs to its end, since LanceDB cannot cancel it.
   Each compaction logs one `search.lance compact` line: `generation=<g> trigger=<t>` for a
@@ -753,8 +782,16 @@ scrub = "24h"
   costs five more compactions in its first hour (after 1, 2, 4, 8 and 16 minutes) and one an
   hour after that. Until `events` changes again, the rows such an optimize left are due only
   by that wait, not by `optimize_rows`: the upkeep at a pass's end does not repeat a
-  compaction that made no headway between its pages. A restart forgets the retry, and the
-  hourly read finds the rows.
+  compaction that made no headway between its pages. An optimize of `events` alone that
+  throws waits for the same retry, the first one too, whatever is committed meanwhile: a
+  bucket that keeps failing gets a try after 1, 2, 4 minutes and so on, not one on every page
+  and pass. The hourly and `optimize_commits` compactions honor that wait too. One that comes
+  due meanwhile compacts the other tables without `events`, and its line ends in
+  `deferred=events`. `events` keeps its place in the baseline, and its retry runs the
+  compaction it was left out of. The hourly removal of its old versions waits for the next
+  hourly compaction. A retry that comes due with no compaction owed and no more rows than a
+  search scans ends the wait without an optimize. A restart forgets the retry, and the hourly
+  read finds the rows.
   A pass's pages run a retry that is due as well, even with fewer rows than `optimize_rows`.
   If the read after an optimize fails, the worker logs `compact stats_failed` and reads the
   index again on its next pass. When that optimize was a retry, the worker optimizes again
