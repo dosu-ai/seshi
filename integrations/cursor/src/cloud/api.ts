@@ -40,8 +40,8 @@ export const STREAM_LIMITS: readonly { opens: number; ms: number }[] = [
   { opens: 600, ms: 3_600_000 },
 ];
 
-/** The longest one stream open waits for room: the shorter window. A longer wait (the hour's
- * opens are spent, or Cursor asks for more) ends the poll's stream opens instead. */
+/** The longest one stream open waits for room, in all: the shorter window. A longer wait (the
+ * hour's opens are spent, or Cursor asks for more) ends the poll's stream opens instead. */
 export const MAX_STREAM_WAIT_MS = 60_000;
 
 /** One caller's run-stream opens, kept across polls, so that no minute and no hour holds more
@@ -82,6 +82,12 @@ export class StreamPacer {
     const at = this.next(now);
     this.slots.push(at);
     return at - now;
+  }
+
+  /** Gives back a slot taken and not used (a block came while its caller waited for it). */
+  release(at: number): void {
+    const i = this.slots.lastIndexOf(at);
+    if (i >= 0) this.slots.splice(i, 1);
   }
 
   /** Cursor refused an open (`429`): none before `until`. */
@@ -188,21 +194,32 @@ export class CursorApi {
     this.base = (options.baseUrl ?? CURSOR_API_URL).replace(/\/+$/, "");
   }
 
-  /** Takes `pacer`'s next slot and waits for it; throws `StreamsLimited`, taking none, when it
-   * is further off than a poll waits. */
+  /** Takes `pacer`'s next slot and waits for it; throws `StreamsLimited`, holding no slot, once
+   * the wait comes to more than a poll waits (`MAX_STREAM_WAIT_MS`, in all). A block set while
+   * it waited (another caller's `429`) is honoured: the slot goes back and a later one is
+   * taken. */
   private async pace(pacer: StreamPacer): Promise<void> {
-    const now = (this.options.now ?? Date.now)();
-    const at = pacer.next(now);
-    if (at - now > MAX_STREAM_WAIT_MS) {
-      const s = Math.ceil((at - now) / 1000);
-      throw new StreamsLimited(
-        at === pacer.blockedUntil
-          ? `Cursor asked for no run stream before ${new Date(at).toISOString()} (in ${s} s)`
-          : `Cursor allows ${pacer.describe()} run streams per caller; the next opens in ${s} s`,
-      );
+    const clock = this.options.now ?? Date.now;
+    let waited = 0;
+    for (;;) {
+      const now = clock();
+      const at = pacer.next(now);
+      if (waited + (at - now) > MAX_STREAM_WAIT_MS) {
+        const s = Math.ceil((at - now) / 1000);
+        throw new StreamsLimited(
+          at === pacer.blockedUntil
+            ? `Cursor asked for no run stream before ${new Date(at).toISOString()} (in ${s} s)`
+            : `Cursor allows ${pacer.describe()} run streams per caller; the next opens in ${s} s`,
+        );
+      }
+      const wait = pacer.take(now);
+      if (wait <= 0) return;
+      await this.options.sleep(wait, this.options.signal);
+      waited += wait;
+      // A block that ends by this slot was counted when it was taken.
+      if (pacer.blockedUntil <= at) return;
+      pacer.release(at);
     }
-    const wait = pacer.take(now);
-    if (wait > 0) await this.options.sleep(wait, this.options.signal);
   }
 
   /** `pacer`, for a run's stream: each try is paced, and a `429` blocks the pacer for as long as

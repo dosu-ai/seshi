@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { ConnectorContext, ConnectorFailure, Cursor, SubmitOutcome } from "@seshi/kit";
 import { type Envelope, excludingEntry, repoExcludes } from "@seshi/model";
 import { describe, expect, it } from "vitest";
-import { StreamPacer } from "./api";
+import { CursorApi, StreamPacer, StreamsLimited } from "./api";
 import {
   cursorCloudConnector,
   expectedOffset,
@@ -690,6 +690,48 @@ describe("Cursor's limits on run streams", () => {
     expect(pacer.take(1_000)).toBe(59_000);
     expect(pacer.take(1_000)).toBe(59_000);
     expect(pacer.take(1_000)).toBe(119_000);
+  });
+
+  it("honours a block another caller's 429 set while it waited for its slot", async () => {
+    const pacer = new StreamPacer([{ opens: 1, ms: 60_000 }]);
+    let clock = 0;
+    const fetched: string[] = [];
+    let answerB: (response: Response) => void = () => {};
+    let wakeA: () => void = () => {};
+    const api = (fetch: () => Promise<Response>) =>
+      new CursorApi({
+        apiKey: "k",
+        fetch: (url) => {
+          fetched.push(`${new URL(url).pathname} at ${clock}`);
+          return fetch();
+        },
+        signal: new AbortController().signal,
+        sleep: (ms) =>
+          new Promise<void>((resolve) => {
+            wakeA = () => {
+              clock += ms;
+              resolve();
+            };
+          }),
+        retries: 0,
+        pacer,
+        now: () => clock,
+      });
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    // B opens at 0 and waits for Cursor's answer; A takes the next slot, a minute on, and sleeps.
+    const b = api(() => new Promise<Response>((resolve) => (answerB = resolve))).stream(
+      "bc-b",
+      "run-b",
+    );
+    await flush();
+    const a = api(async () => new Response(runStream("run-a", "p", "r"))).stream("bc-a", "run-a");
+    await flush();
+    answerB(new Response("", { status: 429, headers: { "retry-after": "1800" } }));
+    await expect(b).rejects.toBeInstanceOf(StreamsLimited);
+    wakeA();
+    await expect(a).rejects.toThrow(/Cursor asked for no run stream before \S+ \(in 1740 s\)/);
+    expect(fetched).toEqual(["/v1/agents/bc-b/runs/run-b/stream at 0"]);
   });
 
   it("paces opens across polls, and leaves the rest for a later poll once a wait would be long", async () => {
