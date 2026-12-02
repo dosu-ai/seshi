@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { Dirent } from "node:fs";
 import {
   link,
   mkdir,
@@ -71,9 +72,9 @@ export class FsStore implements Store {
     return join(this.root, ...key.split("/"));
   }
 
-  private async read(path: string): Promise<Uint8Array | null> {
+  private async read(path: string, signal?: AbortSignal): Promise<Uint8Array | null> {
     try {
-      return new Uint8Array(await readFile(path));
+      return new Uint8Array(await readFile(path, signal ? { signal } : {}));
     } catch (err) {
       if (isCode(err, "ENOENT") || isCode(err, "EISDIR")) return null;
       throw err;
@@ -84,9 +85,10 @@ export class FsStore implements Store {
     options.signal?.throwIfAborted();
     const path = this.pathOf(key);
     try {
-      const body = await this.read(path);
+      const body = await this.read(path, options.signal);
       return body === null ? null : { body, etag: md5(body) };
     } catch (err) {
+      if (options.signal?.aborted) throw options.signal.reason;
       throw storeFailure(`read ${key}`, err);
     }
   }
@@ -222,21 +224,44 @@ export class FsStore implements Store {
     }
   }
 
+  /** The keys of the files under `dir`, a directory at a time, stopping between them when
+   * `signal` aborts (a listing of a big store reads thousands). A directory gone since its
+   * parent was read holds none; `dir` itself gone throws ENOENT. */
+  private async files(dir: string, signal: AbortSignal | undefined): Promise<string[]> {
+    const keys: string[] = [];
+    const pending = [dir];
+    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+      signal?.throwIfAborted();
+      let entries: Dirent[];
+      try {
+        entries = await readdir(at, { withFileTypes: true });
+      } catch (err) {
+        if (at !== dir && isCode(err, "ENOENT")) continue;
+        throw err;
+      }
+      for (const e of entries) {
+        const path = join(at, e.name);
+        if (e.isDirectory()) pending.push(path);
+        else if (e.isFile() && !e.name.endsWith(TMP_SUFFIX) && !e.name.endsWith(LOCK_SUFFIX)) {
+          keys.push(relative(this.root, path).split(sep).join("/"));
+        }
+      }
+    }
+    return keys;
+  }
+
   async list(prefix: string, options: ListOptions = {}): Promise<ListResult> {
     const limit = options.limit ?? 1000;
     const cut = prefix.lastIndexOf("/");
     const dir = cut < 0 ? this.root : join(this.root, ...prefix.slice(0, cut).split("/"));
     if (prefix.split("/").includes("..")) throw new StoreError(`invalid prefix: ${prefix}`);
+    const { signal } = options;
     let keys: string[];
     try {
-      const entries = await readdir(dir, { recursive: true, withFileTypes: true });
-      keys = entries
-        .filter((e) => e.isFile() && !e.name.endsWith(TMP_SUFFIX) && !e.name.endsWith(LOCK_SUFFIX))
-        .map((e) => relative(this.root, join(e.parentPath, e.name)).split(sep).join("/"))
-        .filter((k) => k.startsWith(prefix))
-        .sort();
+      keys = (await this.files(dir, signal)).filter((k) => k.startsWith(prefix)).sort();
     } catch (err) {
       if (isCode(err, "ENOENT")) return { keys: [], truncated: false };
+      if (signal?.aborted) throw signal.reason;
       throw storeFailure(`list ${prefix}`, err);
     }
     if (options.startAfter !== undefined) {
@@ -246,6 +271,7 @@ export class FsStore implements Store {
     const page = keys.slice(0, limit);
     const truncated = keys.length > limit;
     if (!options.details) return { keys: page, truncated };
+    signal?.throwIfAborted();
     const objects = await Promise.all(
       page.map(async (key): Promise<ListedKey> => {
         const info = await stat(join(this.root, ...key.split("/"))).catch(() => null);

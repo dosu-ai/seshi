@@ -49,13 +49,24 @@ const TRACES_AT_ONCE = 4;
  * that runs both, so this leaves them 192. It also bounds the compressed bodies held in flight:
  * at 2 MiB a trace, 128 MiB. */
 export const READS_AT_ONCE = 64;
-/** How long one of the indexer's reads may take, its retries included, before the pass gives
- * it up and fails. A response that keeps its socket open and sends a byte now and then never
- * trips Bun's idle timeout, so without this it would hold the pass, and every pass after it,
- * open. It is generous for a big transcript: 64 reads sharing a 100 Mbit/s link get about
- * 200 KB/s each, which in 5 minutes moves about 58 MB, more than the largest upload the server
- * takes by default (`max_upload_bytes`, 256 MiB of transcript) once compressed. */
-export const READ_TIMEOUT_MS = 5 * 60_000;
+/** How long one of the indexer's requests may hear nothing, neither its headers nor the next
+ * part of its body, before the pass gives it up and fails. Each part that arrives starts it
+ * again, so a slow read that keeps coming is read to its end, however long it takes, and a
+ * stalled connection is let go in a minute. */
+export const READ_IDLE_MS = 60_000;
+/** The largest object the indexer reads: a trace, which is its upload's records, gzipped. The
+ * server takes a transcript of up to 256 MiB by default (`[limits] max_upload_bytes`), and its
+ * trace can be bigger than the transcript (a 29.3 MiB transcript of incompressible text was
+ * stored as a 44.2 MiB trace), so allow twice that. */
+const LARGEST_READ_BYTES = 2 * 256 * 1024 * 1024;
+/** The slowest a read may be and still count as healthy: 64 reads sharing a 50 Mbit/s link get
+ * about 100 KiB/s each. */
+const SLOWEST_READ_BYTES_PER_S = 100 * 1024;
+/** How long one of the indexer's reads may take in all, its retries included, however steadily
+ * its bytes come: the largest object at the slowest healthy rate, about 87 minutes. A response
+ * that keeps its socket open and sends a byte every so often never trips `READ_IDLE_MS` or
+ * Bun's own idle timeout, and this ends it. */
+export const READ_CEILING_MS = Math.ceil(LARGEST_READ_BYTES / SLOWEST_READ_BYTES_PER_S) * 1000;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -85,8 +96,10 @@ export interface IndexerOptions {
    * cross-owner feed (`PageCommit.feed`, `IndexWriter.readThrough`). Only an index of every owner's
    * whole feed can serve it. */
   feed?: boolean;
-  /** `READ_TIMEOUT_MS` unless given (tests). */
-  readTimeoutMs?: number;
+  /** `READ_IDLE_MS` unless given (tests). */
+  readIdleMs?: number;
+  /** `READ_CEILING_MS` unless given (tests). */
+  readCeilingMs?: number;
 }
 
 export interface IndexerRun {
@@ -388,7 +401,8 @@ export class Indexer {
   private readonly keepFeed: boolean;
   /** Every GET a pass makes takes one of these (`READS_AT_ONCE`). */
   private readonly reads = new Slots(READS_AT_ONCE);
-  private readonly readTimeoutMs: number;
+  private readonly readIdleMs: number;
+  private readonly readCeilingMs: number;
   /** The running pass's: its first failed read aborts it (`mapLimit`). One pass runs at a
    * time (`run`), and each starts with a new one. */
   private stop = new AbortController();
@@ -417,7 +431,8 @@ export class Indexer {
     this.fixedOwners = options.owners;
     this.admit = options.admit;
     this.keepFeed = options.feed ?? false;
-    this.readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS;
+    this.readIdleMs = options.readIdleMs ?? READ_IDLE_MS;
+    this.readCeilingMs = options.readCeilingMs ?? READ_CEILING_MS;
   }
 
   /** One pass over every owner's feed, up to the run's budget. A second call while one runs
@@ -499,7 +514,7 @@ export class Indexer {
       const page = await listOwners(this.store, {
         after,
         limit: 1000,
-        read: { retry: true, signal: this.stop.signal },
+        read: () => this.background(),
       });
       list.push(...page.owners);
       if (!page.truncated || page.cursor === undefined) break;
@@ -787,13 +802,15 @@ export class Indexer {
     return format ? entryWithFormat(entry, format) : null;
   }
 
-  /** How the pass reads from the bucket: with retries, which only the indexer asks for (it
-   * can wait, and its bursts are what a bucket throttles), until the pass stops or
-   * `readTimeoutMs` passes. */
+  /** How the pass makes each read and listing: with retries, which only the indexer asks for
+   * (it can wait, and its bursts are what a bucket throttles), until the pass stops, a request
+   * hears nothing for `readIdleMs`, or `readCeilingMs` passes. Each call starts its own
+   * ceiling. */
   private background(): ReadOptions {
     return {
       retry: true,
-      signal: AbortSignal.any([this.stop.signal, AbortSignal.timeout(this.readTimeoutMs)]),
+      signal: AbortSignal.any([this.stop.signal, AbortSignal.timeout(this.readCeilingMs)]),
+      idleMs: this.readIdleMs,
     };
   }
 

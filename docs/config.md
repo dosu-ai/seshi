@@ -267,8 +267,10 @@ that fails on the network, the connection dropping partway through the body incl
 to 3 more times. 501 and 505 say the request itself will never work, so they are not repeated. The
 first wait is 200 ms and each one after doubles, jittered by up to half either way, or is as long
 as the answer's `Retry-After` asks when that is longer. A wait that would take the retries past
-10 s in all is not made, and the last answer stands. Writes and deletes are sent once: one the
-bucket answered with a 5xx may have landed.
+10 s in all is not made, and the last answer stands. A request that hears nothing for a minute,
+neither its headers nor the next part of its body, is given up and not sent again
+([search.md](search.md#how-the-index-works) gives the indexer's limits). Writes and deletes are
+sent once: one the bucket answered with a 5xx may have landed.
 
 #### Amazon S3 (`s3://`)
 

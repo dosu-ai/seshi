@@ -39,7 +39,7 @@ export interface S3StoreOptions {
   scheme?: "s3" | "r2";
   fetch?: Fetch;
   /** How a read that asks for retries (`ReadOptions.retry`) is sent again after the bucket
-   * answered it as busy or failing (429, 5xx) or a network error (`retryingFetch`'s defaults
+   * answered it as busy or failing (429, 5xx) or a network error (`retryingRead`'s defaults
    * when absent); `false` sends every read once, even one that asks. */
   retry?: RetryOptions | false;
   /** Where the standard S3 variables are read from when not given; `process.env` by default. */
@@ -145,11 +145,12 @@ export class S3Store implements Store {
    * `s3:ListBucket` does not cover the read: no grant at all, or one limited by an `s3:prefix`
    * condition, which a GET or HEAD does not carry (F11). A listing of exactly that key does
    * carry it: when the listing is allowed and finds nothing, the object is missing; otherwise
-   * the 403 stands. */
-  private async missing(key: string): Promise<boolean> {
+   * the 403 stands. The listing is made as the read was asked to be: retried, stopped and
+   * given up as it would be. */
+  private async missing(key: string, read: ReadOptions): Promise<boolean> {
     const full = this.keyOf(key);
     try {
-      const listed = await this.client.list({ prefix: full, maxKeys: 1 });
+      const listed = await this.client.list({ prefix: full, maxKeys: 1 }, read);
       return !listed.keys.includes(full);
     } catch {
       return false;
@@ -161,7 +162,7 @@ export class S3Store implements Store {
       return await this.client.get(this.keyOf(key), options);
     } catch (err) {
       if (denied(err)) {
-        if (await this.missing(key)) return null;
+        if (await this.missing(key, options)) return null;
         throw new AccessDenied("read", key, err);
       }
       throw storeFailure(`read ${key}`, err);
@@ -198,7 +199,7 @@ export class S3Store implements Store {
       return await this.client.head(this.keyOf(key));
     } catch (err) {
       if (denied(err)) {
-        if (await this.missing(key)) return null;
+        if (await this.missing(key, {})) return null;
         throw new AccessDenied("stat", key, err);
       }
       throw storeFailure(`stat ${key}`, err);

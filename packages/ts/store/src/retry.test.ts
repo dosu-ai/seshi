@@ -7,7 +7,7 @@ import {
   RETRY_MAX_WAIT_MS,
   type RetryOptions,
   retryAfterMs,
-  retryingFetch,
+  retryingRead,
 } from "./retry";
 import { S3Store } from "./s3";
 import { type Store, StoreError } from "./store";
@@ -38,13 +38,13 @@ const status =
   () =>
     new Response(body, { status: code, headers });
 
-describe("retryingFetch", () => {
+describe("retryingRead", () => {
   it("asks again after a 503, waiting as long as its Retry-After says", async () => {
     const { fetch, retry, requests, waits } = scripted([
       status(503, "", { "retry-after": "2" }),
       status(200, "ok"),
     ]);
-    const answer = await retryingFetch(fetch, retry)("http://b/k");
+    const answer = await retryingRead(fetch, retry)("http://b/k");
     expect(await answer.text()).toBe("ok");
     expect(requests).toHaveLength(2);
     expect(waits).toEqual([2000]);
@@ -60,23 +60,23 @@ describe("retryingFetch", () => {
 
   it("backs off exponentially when the answer names no wait", async () => {
     const { fetch, retry, waits } = scripted([status(500), status(502), status(504), status(200)]);
-    expect((await retryingFetch(fetch, retry)("http://b/k")).status).toBe(200);
+    expect((await retryingRead(fetch, retry)("http://b/k")).status).toBe(200);
     // random() 0.5 is no jitter: 200, 400, 800.
     expect(waits).toEqual([200, 400, 800]);
   });
 
   it("jitters each wait to between half and one and a half times its step", async () => {
     const low = scripted([status(503), status(200)]);
-    await retryingFetch(low.fetch, { ...low.retry, random: () => 0 })("http://b/k");
+    await retryingRead(low.fetch, { ...low.retry, random: () => 0 })("http://b/k");
     const high = scripted([status(503), status(200)]);
-    await retryingFetch(high.fetch, { ...high.retry, random: () => 0.999 })("http://b/k");
+    await retryingRead(high.fetch, { ...high.retry, random: () => 0.999 })("http://b/k");
     expect(low.waits[0]).toBe(100);
     expect(high.waits[0]).toBeCloseTo(299.8);
   });
 
   it("gives up on a persistent 503 after its attempts, and hands back the last answer", async () => {
     const { fetch, retry, requests, waits } = scripted([status(503, "SlowDown")]);
-    const answer = await retryingFetch(fetch, retry)("http://b/k");
+    const answer = await retryingRead(fetch, retry)("http://b/k");
     expect(answer.status).toBe(503);
     expect(await answer.text()).toBe("SlowDown");
     expect(requests).toHaveLength(RETRY_ATTEMPTS);
@@ -89,7 +89,7 @@ describe("retryingFetch", () => {
       status(429, "", { "retry-after": "30" }),
       status(200),
     ]);
-    const answer = await retryingFetch(fetch, { ...retry, maxWaitMs: 5000 })("http://b/k");
+    const answer = await retryingRead(fetch, { ...retry, maxWaitMs: 5000 })("http://b/k");
     expect(answer.status).toBe(429);
     expect(requests).toHaveLength(2);
     expect(waits).toEqual([4000]);
@@ -102,13 +102,13 @@ describe("retryingFetch", () => {
       return new Response("ok");
     };
     const { retry, waits } = scripted([]);
-    expect(await (await retryingFetch(flaky, retry)("http://b/k")).text()).toBe("ok");
+    expect(await (await retryingRead(flaky, retry)("http://b/k")).text()).toBe("ok");
     expect(waits).toHaveLength(2);
 
     const down = async () => {
       throw new TypeError("Unable to connect");
     };
-    await expect(retryingFetch(down, retry)("http://b/k")).rejects.toThrow("Unable to connect");
+    await expect(retryingRead(down, retry)("http://b/k")).rejects.toThrow("Unable to connect");
   });
 
   it("stops at once when aborted during a wait, and sends nothing after", async () => {
@@ -122,7 +122,7 @@ describe("retryingFetch", () => {
     setTimeout(() => controller.abort(new Error("pass stopped")), 20);
     // The default sleep: a real one-second timer the abort must cut short.
     await expect(
-      retryingFetch(busy, { random: () => 0.5 })("http://b/k", { signal: controller.signal }),
+      retryingRead(busy, { random: () => 0.5 })("http://b/k", { signal: controller.signal }),
     ).rejects.toThrow("pass stopped");
     expect(Date.now() - started).toBeLessThan(500);
     expect(calls).toBe(1);
@@ -136,7 +136,7 @@ describe("retryingFetch", () => {
     };
     const controller = new AbortController();
     controller.abort(new Error("gone"));
-    await expect(retryingFetch(fetch)("http://b/k", { signal: controller.signal })).rejects.toThrow(
+    await expect(retryingRead(fetch)("http://b/k", { signal: controller.signal })).rejects.toThrow(
       "gone",
     );
     expect(calls).toBe(0);
@@ -156,7 +156,7 @@ describe("retryingFetch", () => {
       return new Response(body);
     };
     const { retry, waits } = scripted([]);
-    const answer = await retryingFetch(fetch, retry)("http://b/k");
+    const answer = await retryingRead(fetch, retry)("http://b/k");
     expect(await answer.text()).toBe("whole body");
     expect(calls).toBe(2);
     expect(waits).toHaveLength(1);
@@ -169,7 +169,7 @@ describe("retryingFetch", () => {
       calls++;
       throw Object.assign(new Error("aborted"), { name: "AbortError" });
     };
-    await expect(retryingFetch(aborted, retry)("http://b/k")).rejects.toThrow("aborted");
+    await expect(retryingRead(aborted, retry)("http://b/k")).rejects.toThrow("aborted");
     expect(calls).toBe(1);
     expect(waits).toEqual([]);
   });
@@ -177,12 +177,12 @@ describe("retryingFetch", () => {
   it("sends a write once, and does not repeat answers that will not change", async () => {
     for (const method of ["PUT", "POST", "DELETE"]) {
       const { fetch, retry, requests } = scripted([status(503)]);
-      expect((await retryingFetch(fetch, retry)("http://b/k", { method })).status).toBe(503);
+      expect((await retryingRead(fetch, retry)("http://b/k", { method })).status).toBe(503);
       expect(requests).toHaveLength(1);
     }
     for (const code of [400, 403, 404, 412, 501]) {
       const { fetch, retry, requests } = scripted([status(code)]);
-      expect((await retryingFetch(fetch, retry)("http://b/k")).status).toBe(code);
+      expect((await retryingRead(fetch, retry)("http://b/k")).status).toBe(code);
       expect(requests).toHaveLength(1);
     }
   });
@@ -380,3 +380,176 @@ const stores: [string, (fetch: Fetch) => Store][] = [
       }),
   ],
 ];
+
+/** A body of `parts` parts of one byte (`x`), one every `everyMs`, that stops coming after
+ * `stallAfter` parts when given: the connection stays open and sends nothing more. */
+function trickle(parts: number, everyMs: number, stallAfter?: number): ReadableStream<Uint8Array> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let sent = 0;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      const next = () => {
+        if (sent === parts) return controller.close();
+        if (sent === stallAfter) return;
+        sent++;
+        controller.enqueue(new TextEncoder().encode("x"));
+        timer = setTimeout(next, everyMs);
+      };
+      timer = setTimeout(next, everyMs);
+    },
+    cancel() {
+      clearTimeout(timer);
+    },
+  });
+}
+
+/** A server that answers every request with `body()`, and its root URL. */
+function serving(body: () => ReadableStream<Uint8Array>) {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => new Response(body(), { headers: OK_HEADERS }),
+  });
+  return { url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
+}
+
+/** An S3 store at `url`, over the real fetch. */
+const s3At = (url: string) =>
+  S3Store.fromUrl("s3://b", {
+    endpoint: url,
+    credentials: { accessKeyId: "AKID", secretAccessKey: "secret" },
+  });
+
+describe("a read's idle time", () => {
+  it("reads a body that keeps coming for longer than its idle time", async () => {
+    // 6 parts 300 ms apart: 1.8 s in all, against 1 s of idle time.
+    const server = serving(() => trickle(6, 300));
+    try {
+      const began = Date.now();
+      const got = await s3At(server.url).get("k", { retry: true, idleMs: 1_000 });
+      expect(new TextDecoder().decode(got?.body)).toBe("xxxxxx");
+      expect(Date.now() - began).toBeGreaterThanOrEqual(1_500);
+    } finally {
+      server.stop();
+    }
+  });
+
+  it("gives up a body that stops coming, a few seconds after its idle time", async () => {
+    const server = serving(() => trickle(6, 100, 2));
+    try {
+      const began = Date.now();
+      await expect(s3At(server.url).get("k", { retry: true, idleMs: 1_000 })).rejects.toThrow(
+        "no answer for 1000 ms",
+      );
+      // Bun checks its sockets' idle timers every few seconds.
+      expect(Date.now() - began).toBeGreaterThanOrEqual(1_000);
+      expect(Date.now() - began).toBeLessThan(15_000);
+    } finally {
+      server.stop();
+    }
+  }, 20_000);
+
+  it.each(stores)(
+    "%s: hands its idle time to the fetch, which watches the body",
+    async (_, open) => {
+      const timeouts: unknown[] = [];
+      const store = open(async (_input, init) => {
+        timeouts.push((init as { timeout?: unknown } | undefined)?.timeout);
+        // An object's body, and an empty listing to every store's parser.
+        return new Response("{}", { headers: OK_HEADERS });
+      });
+      await store.get("k", { retry: true, idleMs: 60_000 });
+      await store.get("k", { idleMs: 60_000 });
+      await store.list("p/", { idleMs: 60_000 });
+      await store.get("k");
+      expect(timeouts).toEqual([60_000, 60_000, 60_000, undefined]);
+    },
+  );
+
+  it("gives up a request whose headers never come, after its idle time", async () => {
+    const store = stores[0]?.[1](
+      (_input, init) =>
+        new Promise<Response>((_, fail) => {
+          init?.signal?.addEventListener("abort", () => fail(init.signal?.reason));
+        }),
+    ) as Store;
+    const began = Date.now();
+    await expect(store.list("p/", { idleMs: 50 })).rejects.toThrow("no answer for 50 ms");
+    expect(Date.now() - began).toBeLessThan(1_000);
+  });
+
+  it("hands back a retried read's bytes as read, without copying them into a new Response", async () => {
+    const answer = () =>
+      new Response(new Uint8Array(1024).fill(7), {
+        headers: { ...OK_HEADERS, "content-length": "1024" },
+      });
+    const prepared = [answer(), answer()];
+    const store = stores[0]?.[1](async () => prepared.shift() as Response) as Store;
+    const real = globalThis.Response;
+    let made = 0;
+    globalThis.Response = new Proxy(real, {
+      construct(target, args, newTarget) {
+        made++;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      const retried = await store.get("k", { retry: true });
+      const once = await store.get("k");
+      expect(retried?.body).toEqual(new Uint8Array(1024).fill(7));
+      expect(once?.body).toEqual(new Uint8Array(1024).fill(7));
+    } finally {
+      globalThis.Response = real;
+    }
+    expect(made).toBe(0);
+  });
+});
+
+describe("a store's second look at a missing object is made as the read was asked to be", () => {
+  it("S3: the listing after a 403 is retried, and carries the read's signal", async () => {
+    const { fetch, retry, requests } = scripted([
+      status(403, "<Error><Code>AccessDenied</Code></Error>"),
+      status(503, "<Error><Code>SlowDown</Code></Error>"),
+      status(200, "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"),
+    ]);
+    const signals: boolean[] = [];
+    const store = S3Store.fromUrl("s3://b", {
+      endpoint: "http://s3.test",
+      credentials: { accessKeyId: "AKID", secretAccessKey: "secret" },
+      fetch: (input, init) => {
+        signals.push(init?.signal !== undefined);
+        return fetch(input as string, init);
+      },
+      retry,
+    });
+    const signal = new AbortController().signal;
+    expect(await store.get("k", { retry: true, signal })).toBeNull();
+    expect(requests).toEqual(["GET /b/k", "GET /b/", "GET /b/"]);
+    expect(signals).toEqual([true, true, true]);
+  });
+
+  it("GCS: the metadata look after an unclear 404 is retried, and carries the read's signal", async () => {
+    const { fetch, retry, requests } = scripted([
+      status(404, "Not Found"),
+      status(503, "{}"),
+      status(404, JSON.stringify({ error: { errors: [{ reason: "notFound" }] } })),
+    ]);
+    const signals: boolean[] = [];
+    const store = GcsStore.fromUrl("gs://b", {
+      endpoint: "http://gcs.test",
+      env: { STORAGE_EMULATOR_HOST: "x" },
+      fetch: (input, init) => {
+        signals.push(init?.signal !== undefined);
+        return fetch(input as string, init);
+      },
+      retry,
+    });
+    const signal = new AbortController().signal;
+    expect(await store.get("k", { retry: true, signal })).toBeNull();
+    expect(requests).toEqual([
+      "GET /storage/v1/b/b/o/k",
+      "GET /storage/v1/b/b/o/k",
+      "GET /storage/v1/b/b/o/k",
+    ]);
+    expect(signals).toEqual([true, true, true]);
+  });
+});

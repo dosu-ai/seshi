@@ -1,6 +1,13 @@
 import type { Fetch } from "@seshi/model";
 import { BucketHttpError } from "./http-error";
-import { type ReadOptions, type RetryOptions, retryingFetch } from "./retry";
+import {
+  type Answer,
+  type Read,
+  type ReadOptions,
+  type RetryOptions,
+  readOnce,
+  retryingRead,
+} from "./retry";
 import type { FetchedObject, ListedObject } from "./s3-fetch";
 import { encodeKeyPath, uriEncode } from "./sigv4";
 import { quote, unquote, xmlValues } from "./wire";
@@ -32,7 +39,7 @@ export interface FetchAzureBlobOptions {
   endpoint?: string;
   credentials: AzureCredentials;
   fetch?: Fetch;
-  /** How a read that asks for retries (`ReadOptions.retry`) is sent again (`retryingFetch`).
+  /** How a read that asks for retries (`ReadOptions.retry`) is sent again (`retryingRead`).
    * Without it every request is sent once. The stores set it. */
   retry?: RetryOptions;
   /** The request time Shared Key signs; now by default. */
@@ -119,15 +126,18 @@ export async function sharedKeyAuthorization(input: {
  * 412 `ConditionNotMet`, or 409 `BlobAlreadyExists` for a create over an existing blob, thrown
  * as `AzureHttpError`. */
 export class FetchAzureBlobClient {
-  private readonly once: Fetch;
-  /** `once`, retrying a read; `once` itself when the client has no retry policy. */
-  private readonly retrying: Fetch;
+  private readonly fetch: Fetch;
+  /** A read sent once, its body read whole. */
+  private readonly once: Read;
+  /** `once`, retrying; `once` itself when the client has no retry policy. */
+  private readonly retrying: Read;
   private readonly endpoint: string;
 
   constructor(private readonly options: FetchAzureBlobOptions) {
     const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
-    this.once = send;
-    this.retrying = options.retry ? retryingFetch(send, options.retry) : send;
+    this.fetch = send;
+    this.once = readOnce(send);
+    this.retrying = options.retry ? retryingRead(send, options.retry) : this.once;
     this.endpoint = (
       options.endpoint ?? `https://${options.account}.blob.core.windows.net`
     ).replace(/\/+$/, "");
@@ -147,14 +157,38 @@ export class FetchAzureBlobClient {
     return url;
   }
 
-  private async send(
+  private send(
     method: string,
     url: URL,
     body?: Uint8Array,
     extraHeaders: Record<string, string> = {},
     extra: { decompress?: false } = {},
-    read: ReadOptions = {},
   ): Promise<Response> {
+    return this.signed(method, url, body, extraHeaders, (init) =>
+      this.fetch(url.toString(), { ...init, ...extra } as RequestInit),
+    );
+  }
+
+  /** A GET, its body read whole, as `read` asks: retried or sent once, stopped by its signal,
+   * given up when it stalls. */
+  private read(url: URL, read: ReadOptions): Promise<Answer> {
+    return this.signed("GET", url, undefined, {}, (init) =>
+      (read.retry ? this.retrying : this.once)(
+        url.toString(),
+        { ...init, ...(read.signal ? { signal: read.signal } : {}) },
+        read.idleMs,
+      ),
+    );
+  }
+
+  /** `method` on `url`, signed, sent by `go`. */
+  private async signed<T>(
+    method: string,
+    url: URL,
+    body: Uint8Array | undefined,
+    extraHeaders: Record<string, string>,
+    go: (init: RequestInit) => Promise<T>,
+  ): Promise<T> {
     const { credentials } = this.options;
     const headers: Record<string, string> = {
       ...extraHeaders,
@@ -178,14 +212,9 @@ export class FetchAzureBlobClient {
       });
     }
     try {
-      return await (read.retry ? this.retrying : this.once)(url.toString(), {
-        method,
-        ...(read.signal ? { signal: read.signal } : {}),
-        headers,
-        ...(body ? { body: body as BodyInit } : {}),
-        // Bun's fetch option: hand over a `Content-Encoding` body as stored, not decoded.
-        ...extra,
-      } as RequestInit);
+      // `send` adds Bun's `decompress: false` when asked: hand over a `Content-Encoding` body as
+      // stored, not decoded.
+      return await go({ method, headers, ...(body ? { body: body as BodyInit } : {}) });
     } catch (err) {
       if (!("sasToken" in credentials)) throw err;
       // A network error may carry the URL, and with it the SAS signature: say what failed
@@ -198,7 +227,7 @@ export class FetchAzureBlobClient {
     }
   }
 
-  private async fail(method: string, key: string, response: Response): Promise<never> {
+  private async fail(method: string, key: string, response: Response | Answer): Promise<never> {
     const text = await response.text().catch(() => "");
     const code = response.headers.get("x-ms-error-code") ?? xmlValues(text, "Code")[0];
     const message = xmlValues(text, "Message")[0]?.split("\n")[0];
@@ -211,7 +240,7 @@ export class FetchAzureBlobClient {
 
   /** A 404 for the blob, as opposed to the container: a missing container is an error, not an
    * empty store. */
-  private static blobMissing(response: Response): boolean {
+  private static blobMissing(response: Response | Answer): boolean {
     return (
       response.status === 404 && response.headers.get("x-ms-error-code") !== "ContainerNotFound"
     );
@@ -231,14 +260,11 @@ export class FetchAzureBlobClient {
     key: string,
     read: ReadOptions = {},
   ): Promise<{ body: Uint8Array; etag: string } | null> {
-    const response = await this.send("GET", this.url(key), undefined, {}, {}, read);
-    if (FetchAzureBlobClient.blobMissing(response)) {
-      await response.body?.cancel();
-      return null;
-    }
-    if (!response.ok) return this.fail("GET", key, response);
-    const etag = unquote(response.headers.get("etag")) ?? "";
-    return { body: new Uint8Array(await response.arrayBuffer()), etag };
+    const answer = await this.read(this.url(key), read);
+    if (FetchAzureBlobClient.blobMissing(answer)) return null;
+    if (!answer.ok) return this.fail("GET", key, answer);
+    const etag = unquote(answer.headers.get("etag")) ?? "";
+    return { body: answer.bytes, etag };
   }
 
   /** Put Blob (a block blob, in one request), with `If-Match` / `If-None-Match` when given. */
@@ -312,9 +338,9 @@ export class FetchAzureBlobClient {
         marker,
         startFrom: startAfter !== undefined && marker === undefined ? startAfter : undefined,
       });
-      const response = await this.send("GET", url, undefined, {}, {}, read);
-      if (!response.ok) return this.fail("LIST", prefix, response);
-      const xml = await response.text();
+      const answer = await this.read(url, read);
+      if (!answer.ok) return this.fail("LIST", prefix, answer);
+      const xml = await answer.text();
       for (const blob of xmlValues(xml, "Blob")) {
         const key = xmlValues(blob, "Name")[0];
         if (key === undefined || (startAfter !== undefined && key <= startAfter)) continue;

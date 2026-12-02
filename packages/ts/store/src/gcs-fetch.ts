@@ -1,7 +1,14 @@
 import type { Fetch } from "@seshi/model";
 import type { GcsTokenSource } from "./gcs-auth";
 import { BucketHttpError } from "./http-error";
-import { type ReadOptions, type RetryOptions, retryingFetch } from "./retry";
+import {
+  type Answer,
+  type Read,
+  type ReadOptions,
+  type RetryOptions,
+  readOnce,
+  retryingRead,
+} from "./retry";
 import type { FetchedObject, ListedObject } from "./s3-fetch";
 import { uriEncode } from "./sigv4";
 
@@ -15,7 +22,7 @@ export interface FetchGcsOptions {
   /** The bearer token for each request; none for an emulator. */
   token: GcsTokenSource;
   fetch?: Fetch;
-  /** How a read that asks for retries (`ReadOptions.retry`) is sent again (`retryingFetch`).
+  /** How a read that asks for retries (`ReadOptions.retry`) is sent again (`retryingRead`).
    * Without it every request is sent once. The stores set it. */
   retry?: RetryOptions;
 }
@@ -83,15 +90,18 @@ const LIST_FIELDS = "items(name,size,generation,updated),nextPageToken";
  * `ifNoneMatch: "*"` is `ifGenerationMatch=0`. A failed one is GCS's 412 `conditionNotMet`,
  * thrown as `GcsHttpError`. */
 export class FetchGcsClient {
-  private readonly once: Fetch;
-  /** `once`, retrying a read; `once` itself when the client has no retry policy. */
-  private readonly retrying: Fetch;
+  private readonly fetch: Fetch;
+  /** A read sent once, its body read whole. */
+  private readonly once: Read;
+  /** `once`, retrying; `once` itself when the client has no retry policy. */
+  private readonly retrying: Read;
   private readonly endpoint: string;
 
   constructor(private readonly options: FetchGcsOptions) {
     const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
-    this.once = send;
-    this.retrying = options.retry ? retryingFetch(send, options.retry) : send;
+    this.fetch = send;
+    this.once = readOnce(send);
+    this.retrying = options.retry ? retryingRead(send, options.retry) : this.once;
     this.endpoint = (options.endpoint ?? GCS_ENDPOINT).replace(/\/+$/, "");
   }
 
@@ -107,28 +117,46 @@ export class FetchGcsClient {
     return `/storage/v1/b/${uriEncode(this.options.bucket)}/o/${uriEncode(key)}`;
   }
 
+  private async init(
+    method: string,
+    body?: Uint8Array,
+    extraHeaders: Record<string, string> = {},
+    extra: { decompress?: false } = {},
+  ): Promise<RequestInit> {
+    const headers: Record<string, string> = { ...extraHeaders };
+    const { token } = this.options;
+    if (token) headers.authorization = `Bearer ${await token()}`;
+    return {
+      method,
+      headers,
+      ...(body ? { body: body as BodyInit } : {}),
+      // Bun's fetch option: hand over a `Content-Encoding` body as stored, not decoded.
+      ...extra,
+    } as RequestInit;
+  }
+
   private async send(
     method: string,
     url: string,
     body?: Uint8Array,
     extraHeaders: Record<string, string> = {},
     extra: { decompress?: false } = {},
-    read: ReadOptions = {},
   ): Promise<Response> {
-    const headers: Record<string, string> = { ...extraHeaders };
-    const { token } = this.options;
-    if (token) headers.authorization = `Bearer ${await token()}`;
-    return (read.retry ? this.retrying : this.once)(url, {
-      method,
-      ...(read.signal ? { signal: read.signal } : {}),
-      headers,
-      ...(body ? { body: body as BodyInit } : {}),
-      // Bun's fetch option: hand over a `Content-Encoding` body as stored, not decoded.
-      ...extra,
-    } as RequestInit);
+    return this.fetch(url, await this.init(method, body, extraHeaders, extra));
   }
 
-  private async fail(method: string, key: string, response: Response): Promise<never> {
+  /** A GET, its body read whole, as `read` asks: retried or sent once, stopped by its signal,
+   * given up when it stalls. */
+  private async read(url: string, read: ReadOptions): Promise<Answer> {
+    const init = await this.init("GET");
+    return (read.retry ? this.retrying : this.once)(
+      url,
+      { ...init, ...(read.signal ? { signal: read.signal } : {}) },
+      read.idleMs,
+    );
+  }
+
+  private async fail(method: string, key: string, response: Response | Answer): Promise<never> {
     const text = await response.text().catch(() => "");
     let code: string | undefined;
     let message: string | undefined;
@@ -151,11 +179,16 @@ export class FetchGcsClient {
   /** A 404 for the object, as opposed to the bucket or a wrong endpoint: those are errors, not
    * an empty store. A media download's 404 is plain text, which an emulator (fake-gcs-server
    * says "Not Found") and a path no API serves can share, so an unclear one asks for the
-   * object's metadata, whose 404 is JSON from the API alone. */
-  private async objectMissing(response: Response, key: string, media = false): Promise<boolean> {
+   * object's metadata, whose 404 is JSON from the API alone. That look is made as the read was
+   * asked to be (`read`): retried, stopped and given up as it would be. */
+  private async objectMissing(
+    response: Response | Answer,
+    key: string,
+    media = false,
+    read: ReadOptions = {},
+  ): Promise<boolean> {
     if (response.status !== 404) return false;
-    const text = await response
-      .clone()
+    const text = await (response instanceof Response ? response.clone() : response)
       .text()
       .catch(() => "");
     const missing = notFound(text);
@@ -163,8 +196,8 @@ export class FetchGcsClient {
     // The metadata answering at all shows the path is the API's, so the download's 404 was
     // the object's: it may exist by now (another writer), but it did not when read, as a
     // conditional write after this read will find.
-    const check = await this.send("GET", this.url(this.objectPath(key), { fields: "name" }));
-    const checkText = await check.text().catch(() => "");
+    const check = await this.read(this.url(this.objectPath(key), { fields: "name" }), read);
+    const checkText = await check.text();
     return check.ok || (check.status === 404 && notFound(checkText) === "object");
   }
 
@@ -185,21 +218,11 @@ export class FetchGcsClient {
     key: string,
     read: ReadOptions = {},
   ): Promise<{ body: Uint8Array; etag: string } | null> {
-    const response = await this.send(
-      "GET",
-      this.url(this.objectPath(key), { alt: "media" }),
-      undefined,
-      {},
-      {},
-      read,
-    );
-    if (await this.objectMissing(response, key, true)) {
-      await response.body?.cancel();
-      return null;
-    }
-    if (!response.ok) return this.fail("GET", key, response);
-    const etag = response.headers.get("x-goog-generation") ?? "";
-    return { body: new Uint8Array(await response.arrayBuffer()), etag };
+    const answer = await this.read(this.url(this.objectPath(key), { alt: "media" }), read);
+    if (await this.objectMissing(answer, key, true, read)) return null;
+    if (!answer.ok) return this.fail("GET", key, answer);
+    const etag = answer.headers.get("x-goog-generation") ?? "";
+    return { body: answer.bytes, etag };
   }
 
   /** A simple (media) upload, with `ifGenerationMatch` for the conditions. */
@@ -299,9 +322,9 @@ export class FetchGcsClient {
         startOffset: startAfter,
         fields: LIST_FIELDS,
       });
-      const response = await this.send("GET", url, undefined, {}, {}, read);
-      if (!response.ok) return this.fail("LIST", prefix, response);
-      const page = (await response.json()) as { items?: ObjectResource[]; nextPageToken?: string };
+      const answer = await this.read(url, read);
+      if (!answer.ok) return this.fail("LIST", prefix, answer);
+      const page = (await answer.json()) as { items?: ObjectResource[]; nextPageToken?: string };
       for (const item of page.items ?? []) {
         const key = item.name;
         if (key === undefined) continue;

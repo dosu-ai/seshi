@@ -136,7 +136,7 @@ export interface AzureStoreOptions extends AzureAccessOptions {
   container: string;
   prefix?: string;
   /** How a read that asks for retries (`ReadOptions.retry`) is sent again after the bucket
-   * answered it as busy or failing (429, 5xx) or a network error (`retryingFetch`'s defaults
+   * answered it as busy or failing (429, 5xx) or a network error (`retryingRead`'s defaults
    * when absent); `false` sends every read once, even one that asks. */
   retry?: RetryOptions | false;
 }

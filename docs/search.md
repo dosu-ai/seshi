@@ -493,16 +493,23 @@ local S3-compatible store with 25 ms added to each request, a page of 500 new se
 | 1 trace, a 4 MB transcript (3.4 MB gzipped) | 1,500 | 18.1 s | 13.9 s |
 | 4 traces, 8 KB in all | 4,600 | 11.3 s | 3.7 s |
 
-The 4 MB page is bound by decoding the traces on one core: with no added latency it took
-12.7 s. Its heap peaked at about 2.2 GB either way, because a page holds every event of its 500
-sessions until it is committed. The indexer's reads and listings are the only ones sent again
-when the bucket answers them as busy or failing ([config.md](config.md#store)); a search's own
-reads are sent once. Each of the indexer's reads has 5 minutes, its retries included, so a
-response that trickles in cannot hold a pass open. That is generous for a big transcript: 64
-reads sharing a 100 Mbit/s link get about 200 KB/s each, about 58 MB in 5 minutes. When a read
-still fails, the pass stops at once: it starts no other read, the reads waiting for a place
-start none, those in flight are cancelled, and the pass fails with that first read's error. The
-next pass reads the page again from the cursor.
+The 4 MB page is bound by decoding the traces on one core: with no added latency it took 12.7 s.
+Its heap peaked at about 2.2 GB either way, because a page holds every event of its 500 sessions
+until it is committed. The indexer's reads and listings are the only ones sent again when the
+bucket answers them as busy or failing ([config.md](config.md#store)); a search's own reads are
+sent once. Each of the indexer's requests and listings, the listing of owners included, is given
+up when nothing of its answer arrives for a minute: neither its headers nor the next byte of its
+body (Bun checks a socket's idle time every few seconds, so a stalled body goes a few seconds
+after the minute). Every byte that arrives starts the minute again, so a big trace read slowly
+is read to its end, and a stalled connection does not hold the pass. A read also has a ceiling
+of about 87 minutes in all, its retries included, so a response that sends a byte every so often
+still ends. The ceiling is the largest trace the indexer allows for at the slowest rate it
+counts as healthy: twice the largest transcript the server takes by default (`[limits]
+max_upload_bytes`, 256 MiB), since a trace of incompressible text can be bigger than its
+transcript (29.3 MiB was stored as 44.2 MiB), at 100 KiB/s, which is what 64 reads sharing a 50
+Mbit/s link get each. When a read still fails, the pass stops at once: it starts no other read,
+the reads waiting for a place start none, those in flight are cancelled, and the pass fails with
+that first read's error. The next pass reads the page again from the cursor.
 
 The index also keeps a copy of every change entry it reads, which is what `GET
 /v1/changes/all` serves: every owner's feed as one, to service tokens and admins

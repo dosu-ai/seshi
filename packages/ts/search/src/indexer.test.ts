@@ -21,6 +21,7 @@ import {
   type ReadOptions,
   readChanges,
   readMetadata,
+  S3Store,
   type Store,
   StoreError,
 } from "@seshi/store";
@@ -31,6 +32,8 @@ import {
   currentTraces,
   Indexer,
   indexedCalls,
+  READ_CEILING_MS,
+  READ_IDLE_MS,
   READS_AT_ONCE,
   searchableEvents,
   tracesFrom,
@@ -268,6 +271,62 @@ function metered(before: (key: string, signal?: AbortSignal) => void | Promise<v
     }) as Store,
   };
   return state;
+}
+
+/** `store` served as an S3 bucket on a local port, so a read goes through the store's own
+ * fetch and the socket's idle timer. A trace's bytes come in `parts` parts, `everyMs` apart, and
+ * stop coming after `stallAfter` parts when given; everything else comes at once. */
+function s3Over(trace: { parts: number; everyMs: number; stallAfter?: number }): {
+  store: Store;
+  stop: () => void;
+} {
+  const xml = (text: string) =>
+    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const fetch = async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.searchParams.has("list-type")) {
+      const page = await store.list(url.searchParams.get("prefix") ?? "", {
+        startAfter: url.searchParams.get("start-after") ?? undefined,
+        limit: Number(url.searchParams.get("max-keys") ?? 1000),
+      });
+      const contents = page.keys.map((k) => `<Contents><Key>${xml(k)}</Key></Contents>`);
+      return new Response(
+        `<ListBucketResult>${contents.join("")}<IsTruncated>${page.truncated}</IsTruncated></ListBucketResult>`,
+      );
+    }
+    const key = decodeURIComponent(url.pathname.replace(/^\/b\//, ""));
+    const got = await store.get(key);
+    if (got === null) return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+    const headers = { etag: `"${got.etag}"`, "content-length": String(got.body.length) };
+    if (!key.includes("/trace.")) return new Response(got.body as BodyInit, { headers });
+    const size = Math.ceil(got.body.length / trace.parts);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const next = () => {
+          if (sent === trace.parts) return controller.close();
+          if (sent === trace.stallAfter) return;
+          controller.enqueue(got.body.slice(sent * size, (sent + 1) * size));
+          sent++;
+          timer = setTimeout(next, trace.everyMs);
+        };
+        timer = setTimeout(next, trace.everyMs);
+      },
+      cancel() {
+        clearTimeout(timer);
+      },
+    });
+    return new Response(body, { headers });
+  };
+  const server = Bun.serve({ port: 0, fetch: (request) => fetch(request.url) });
+  return {
+    store: S3Store.fromUrl("s3://b", {
+      endpoint: `http://127.0.0.1:${server.port}`,
+      credentials: { accessKeyId: "AKID", secretAccessKey: "secret" },
+    }),
+    stop: () => server.stop(true),
+  };
 }
 
 /** When `index` last caught up, as `behind()` takes it. */
@@ -1164,19 +1223,62 @@ describe("the indexer (F10.2)", () => {
         throw new StoreError("read: 503 SlowDown");
       }
       // A sibling that would answer later, and fail differently, unless the pass stops it.
-      await pause(200, signal);
+      await pause(2_000, signal);
       throw new StoreError("a later failure");
     });
     const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
     const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
     const began = Date.now();
     await expect(indexer.run()).rejects.toThrow("503 SlowDown");
-    expect(Date.now() - began).toBeLessThan(150);
+    // Well before the sibling would have answered, with room for a loaded machine.
+    expect(Date.now() - began).toBeLessThan(1_000);
     expect(reads.started).toBe(failedAt);
     expect(reads.inFlight).toBe(0);
   });
 
-  it("gives up a read that trickles past its deadline, and fails the pass with it", async () => {
+  it("reads a trace that keeps coming for longer than its idle time, however long it takes", async () => {
+    await sessions(3, 1);
+    // Each trace in 6 parts 300 ms apart: 1.8 s, against 1 s of idle time.
+    const bucket = s3Over({ parts: 6, everyMs: 300 });
+    try {
+      const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+      const indexer = new Indexer({
+        store: bucket.store,
+        index,
+        events: EVENTS,
+        now: () => clock,
+        readIdleMs: 1_000,
+      });
+      const began = Date.now();
+      expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 3 });
+      expect(Date.now() - began).toBeGreaterThanOrEqual(1_500);
+    } finally {
+      bucket.stop();
+    }
+  });
+
+  it("gives up a trace that stops coming after its idle time, and fails the pass with it", async () => {
+    await sessions(3, 1);
+    const bucket = s3Over({ parts: 6, everyMs: 100, stallAfter: 2 });
+    try {
+      const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+      const indexer = new Indexer({
+        store: bucket.store,
+        index,
+        events: EVENTS,
+        now: () => clock,
+        readIdleMs: 1_000,
+      });
+      const began = Date.now();
+      await expect(indexer.run()).rejects.toThrow("no answer for 1000 ms");
+      // Bun checks its sockets' idle timers every few seconds.
+      expect(Date.now() - began).toBeLessThan(15_000);
+    } finally {
+      bucket.stop();
+    }
+  }, 20_000);
+
+  it("gives up a read that trickles past its ceiling, and fails the pass with it", async () => {
     await sessions(3, 1);
     const reads = metered(async (key, signal) => {
       // Holds its socket open and never finishes, as a response trickling in would.
@@ -1188,7 +1290,7 @@ describe("the indexer (F10.2)", () => {
       index,
       events: EVENTS,
       now: () => clock,
-      readTimeoutMs: 50,
+      readCeilingMs: 50,
     });
     const began = Date.now();
     await expect(indexer.run()).rejects.toThrow(/timed out|timeout/i);
@@ -1196,14 +1298,53 @@ describe("the indexer (F10.2)", () => {
     expect(reads.inFlight).toBe(0);
   });
 
+  it("gives up an owner listing that trickles past its ceiling", async () => {
+    await sessions(1, 1);
+    const stuck = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop !== "list") return Reflect.get(target, prop, receiver);
+        return async (prefix: string, options?: ReadOptions) => {
+          if (prefix === keys.owners()) await pause(2_000, options?.signal);
+          return target.list(prefix, options);
+        };
+      },
+    }) as Store;
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({
+      store: stuck,
+      index,
+      events: EVENTS,
+      now: () => clock,
+      readCeilingMs: 50,
+    });
+    const began = Date.now();
+    await expect(indexer.run()).rejects.toThrow(/timed out|timeout/i);
+    expect(Date.now() - began).toBeLessThan(1_000);
+  });
+
+  it("gives the largest trace time at a slow rate, and lets a stalled one go in a minute", () => {
+    // The audit's case: a 29.3 MiB transcript stored as a 44.2 MiB trace, read at 120 KiB/s
+    // (6 min 17 s), past the 5 minutes a read had in all before.
+    const audited = ((44.2 * 1024 * 1024) / (120 * 1024)) * 1000;
+    expect(READ_CEILING_MS).toBeGreaterThan(audited * 5);
+    // The largest trace allowed for, twice the largest default upload, at 100 KiB/s.
+    expect(READ_CEILING_MS).toBeGreaterThanOrEqual(((512 * 1024 * 1024) / (100 * 1024)) * 1000);
+    expect(READ_IDLE_MS).toBe(60_000);
+  });
+
   it("asks the store to retry its reads and lists, and stops them with the pass", async () => {
     await sessions(2, 2);
-    const asked: { op: string; retry?: boolean; signal: boolean }[] = [];
+    const asked: { op: string; retry?: boolean; signal: boolean; idleMs?: number }[] = [];
     const watched = new Proxy(store, {
       get(target, prop, receiver) {
         if (prop === "get" || prop === "list") {
           return (key: string, options?: ReadOptions) => {
-            asked.push({ op: prop, retry: options?.retry, signal: options?.signal !== undefined });
+            asked.push({
+              op: prop,
+              retry: options?.retry,
+              signal: options?.signal !== undefined,
+              idleMs: options?.idleMs,
+            });
             return (target[prop] as (k: string, o?: ReadOptions) => unknown).call(
               target,
               key,
@@ -1218,7 +1359,9 @@ describe("the indexer (F10.2)", () => {
     const indexer = new Indexer({ store: watched, index, events: EVENTS, now: () => clock });
     expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 2 });
     expect(asked.length).toBeGreaterThan(0);
-    expect(asked.every((a) => a.retry === true && a.signal)).toBe(true);
+    expect(asked.every((a) => a.retry === true && a.signal && a.idleMs === 60_000)).toBe(true);
+    // The owners are listed too, each listing with the same deadlines.
+    expect(asked.filter((a) => a.op === "list").length).toBeGreaterThan(1);
     // `behind()` answers a search someone is waiting on: its listing fails fast.
     asked.length = 0;
     await indexer.behind("alice", await caughtUp(index));

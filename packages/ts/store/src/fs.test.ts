@@ -80,6 +80,27 @@ describe("FsStore", () => {
   });
 });
 
+describe("FsStore reads stop with their signal", () => {
+  it("rejects a get aborted while its file is read, with the signal's reason", async () => {
+    await store.put("a/big.bin", new Uint8Array(32 * 1024 * 1024));
+    const controller = new AbortController();
+    // Settles to a word, so a read that is not stopped fails without printing 32 MiB.
+    const reading = store.get("a/big.bin", { signal: controller.signal }).then(() => "read");
+    controller.abort(new Error("stopped"));
+    await expect(reading).rejects.toThrow("stopped");
+  });
+
+  it("rejects a listing aborted between its directories, with the signal's reason", async () => {
+    for (let i = 0; i < 20; i++) await store.put(`p/d${i}/e${i}/k.txt`, enc("x"));
+    const controller = new AbortController();
+    const listing = store.list("p/", { signal: controller.signal }).then(() => "listed");
+    controller.abort(new Error("stopped"));
+    await expect(listing).rejects.toThrow("stopped");
+    // The same listing, not stopped, finds every file.
+    expect((await store.list("p/")).keys).toHaveLength(20);
+  });
+});
+
 describe("conditional writes", () => {
   it("If-None-Match creates once and refuses an existing object", async () => {
     expect(await store.put("k", enc("one"), { ifNoneMatch: "*" })).toEqual({ etag: md5("one") });
