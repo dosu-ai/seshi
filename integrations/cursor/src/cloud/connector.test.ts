@@ -734,6 +734,85 @@ describe("Cursor's limits on run streams", () => {
     expect(fetched).toEqual(["/v1/agents/bc-b/runs/run-b/stream at 0"]);
   });
 
+  /** A paced API on `pacer` whose clock is `clock.now`; it records each fetch, with the time. */
+  const pacedApi = (
+    pacer: StreamPacer,
+    clock: { now: number },
+    fetched: string[],
+    sleep: (ms: number) => Promise<void>,
+  ) =>
+    new CursorApi({
+      apiKey: "k",
+      fetch: async (url) => {
+        fetched.push(`${new URL(url).pathname} at ${clock.now}`);
+        return new Response(runStream("run", "p", "r"));
+      },
+      signal: new AbortController().signal,
+      sleep,
+      retries: 0,
+      pacer,
+      now: () => clock.now,
+    });
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("gives back the slot of a wait the poll stopped", async () => {
+    const pacer = new StreamPacer([{ opens: 1, ms: 60_000 }]);
+    pacer.take(0);
+    const fetched: string[] = [];
+    const api = pacedApi(pacer, { now: 0 }, fetched, async () => {
+      throw new DOMException("stopped", "AbortError");
+    });
+    await expect(api.stream("bc-a", "run-a")).rejects.toThrow(/stopped/);
+    expect(fetched).toEqual([]);
+    // Only the open that happened counts: the next is a minute after it, not two.
+    expect(pacer.next(0)).toBe(60_000);
+  });
+
+  it("counts an open whose wait woke late when it happens", async () => {
+    const pacer = new StreamPacer([{ opens: 2, ms: 60_000 }]);
+    pacer.take(0);
+    pacer.take(10_000);
+    const clock = { now: 10_000 };
+    const fetched: string[] = [];
+    // Its slot is at 60 s; the wait wakes 5 s late.
+    const api = pacedApi(pacer, clock, fetched, async (ms) => {
+      clock.now += ms + 5_000;
+    });
+    await api.stream("bc-a", "run-a");
+    expect(fetched).toEqual(["/v1/agents/bc-a/runs/run-a/stream at 65000"]);
+    expect(pacer.take(65_000)).toBe(5_000);
+    // A minute after the late open, not after its slot (120 s).
+    expect(pacer.next(70_000)).toBe(125_000);
+  });
+
+  it("gives up a slot it woke late for when a later one counted on it", async () => {
+    const pacer = new StreamPacer([{ opens: 1, ms: 60_000 }]);
+    pacer.take(0);
+    const clock = { now: 0 };
+    const fetched: string[] = [];
+    const wake: Record<string, (at: number) => void> = {};
+    const sleeper = (name: string) => () =>
+      new Promise<void>((resolve) => {
+        wake[name] = (at) => {
+          clock.now = at;
+          resolve();
+        };
+      });
+    // A takes the slot at 60 s; at 62 s, B takes the one after it, at 120 s.
+    const a = pacedApi(pacer, clock, fetched, sleeper("a")).stream("bc-a", "run-a");
+    await flush();
+    clock.now = 62_000;
+    const b = pacedApi(pacer, clock, fetched, sleeper("b")).stream("bc-b", "run-b");
+    await flush();
+    // A wakes at 65 s: opening then would put two opens in B's minute, so it waits for one after B's,
+    // past what a poll waits.
+    wake.a?.(65_000);
+    await expect(a).rejects.toBeInstanceOf(StreamsLimited);
+    wake.b?.(120_000);
+    await b;
+    expect(fetched).toEqual(["/v1/agents/bc-b/runs/run-b/stream at 120000"]);
+  });
+
   it("paces opens across polls, and leaves the rest for a later poll once a wait would be long", async () => {
     const { clock, run } = clocked([
       { opens: 2, ms: 60_000 },

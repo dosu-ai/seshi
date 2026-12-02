@@ -22,7 +22,7 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
    api_key = { env = "CURSOR_API_KEY" }
    # interval = "5m"       # how often it polls
    # lookback = "25h"      # how far back Cursor still has a run's events
-   # max_streams = 20      # run streams one poll opens at most, paced to Cursor's limits
+   # max_streams = 20      # run streams after which a poll starts no more runs
    # usage = true          # also read each run's token usage
    # visibility = "owner"  # default: default_visibility (org)
    ```

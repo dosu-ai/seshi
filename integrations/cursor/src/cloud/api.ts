@@ -84,10 +84,30 @@ export class StreamPacer {
     return at - now;
   }
 
-  /** Gives back a slot taken and not used (a block came while its caller waited for it). */
+  /** Gives back a slot taken and not used (a block came while its caller waited for it, or the
+   * wait was stopped). */
   release(at: number): void {
     const i = this.slots.lastIndexOf(at);
     if (i >= 0) this.slots.splice(i, 1);
+  }
+
+  /** The open taken for `at` happens at `actual`, later (its wait woke late): counts it then.
+   * False, and nothing changed, when a window would then hold more than its limit (a later slot
+   * was taken counting on `at`). */
+  shift(at: number, actual: number): boolean {
+    const i = this.slots.lastIndexOf(at);
+    if (i < 0) return false;
+    const moved = this.slots.filter((_, j) => j !== i);
+    let k = moved.length;
+    while (k > 0 && (moved[k - 1] as number) > actual) k--;
+    moved.splice(k, 0, actual);
+    for (const { opens, ms } of this.limits) {
+      for (let j = 0; j + opens < moved.length; j++) {
+        if ((moved[j + opens] as number) - (moved[j] as number) < ms) return false;
+      }
+    }
+    this.slots = moved;
+    return true;
   }
 
   /** Cursor refused an open (`429`): none before `until`. */
@@ -214,10 +234,17 @@ export class CursorApi {
       }
       const wait = pacer.take(now);
       if (wait <= 0) return;
-      await this.options.sleep(wait, this.options.signal);
+      try {
+        await this.options.sleep(wait, this.options.signal);
+      } catch (err) {
+        pacer.release(at); // the poll was stopped: this open will not happen
+        throw err;
+      }
       waited += wait;
-      // A block that ends by this slot was counted when it was taken.
-      if (pacer.blockedUntil <= at) return;
+      const woke = clock();
+      // A block that ends by this slot was counted when it was taken. A wake past the slot counts
+      // the open when it happens, unless a later slot was taken counting on this one.
+      if (pacer.blockedUntil <= at && (woke <= at || pacer.shift(at, woke))) return;
       pacer.release(at);
     }
   }
