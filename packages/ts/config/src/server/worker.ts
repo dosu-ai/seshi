@@ -11,6 +11,11 @@ export const workerSection = z
       .describe(
         "How often the span assembler looks for sessions whose spans have gone quiet (F4.4, X7.4).",
       ),
+    more_delay: duration()
+      .prefault("1s")
+      .describe(
+        "How long a job waits before its next run when its last one stopped with more to do: a source's backfill, the search indexer catching up, the span assembler. It paces a long backfill so the worker gets a pause between runs; 0 runs again at once. Never past the job's own interval.",
+      ),
   })
   .prefault({})
   .describe("Background jobs (X7).");

@@ -472,6 +472,8 @@ describe("serveSettings", () => {
         max_upload_bytes: 1024 * 1024,
         max_otlp_bytes: 64 * 1024 * 1024,
         max_otlp_inflated_bytes: 256 * 1024 * 1024,
+        max_concurrent_ingest: 8,
+        max_ingest_bytes: 512 * 1024 * 1024,
       },
     });
   });

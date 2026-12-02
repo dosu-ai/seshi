@@ -560,6 +560,17 @@ class AssistantRecord(Response):
     llm_call: str | None = None
 
 
+class ToolResultSize(Response):
+    """How big a tool's result was before normalization cut it to fit (`content` keeps about
+    2,500 characters, its start and end): what the agent's context took in."""
+
+    chars: int
+    """Its length in Unicode code points before normalization's cut and a capture hook's (Cursor
+    keeps 32,000 characters); a binary part counts as its placeholder, `[image]`."""
+    bytes: int | None = None
+    """The decoded bytes of its binary parts (images, documents), when it had any."""
+
+
 class ToolResultRecord(Response):
     role: Literal["tool"]
     tool_call_id: str
@@ -569,6 +580,9 @@ class ToolResultRecord(Response):
     id: str | None = None
     withheld: Open[Literal["sensitive-file", "secret-output", "review"]] | None = None
     duration_ms: float | None = None
+    size: ToolResultSize | None = None
+    """Its size before every cut; absent on a withheld result and on traces normalized before
+    seshi recorded it."""
 
 
 TraceRecord = Annotated[
@@ -586,6 +600,8 @@ class TraceEvent(Response):
     tool_name: str | None = None
     tool_call_id: str | None = None
     ok: bool | None = None
+    size: ToolResultSize | None = None
+    """On a tool result: its size before the cut."""
 
 
 class TokenUsage(Response):
@@ -644,6 +660,64 @@ class Trace(Response):
     metadata: TraceMetadata
     llm_calls: list[LlmCall] | None = None
     provenance: Provenance | None = None
+
+    def call_usage(self) -> list[CallUsage]:
+        """Token usage per model call that recorded any, in `llm_calls` order, each with the
+        tool calls its answer made: what to bill and what to tie to the trace's events. `id` is
+        the provider's request id when the source names one (Claude Code's: the same in every
+        trace of the session that repeats the call, so a session can sum over distinct ids), else
+        the call's id in this trace, which another trace of the session need not share (Codex's
+        is a byte offset in the rollout). To sum a session whose calls have no request id, sum
+        its traces that do not overlap, such as one whole upload and the continuations after it.
+        """
+        tools: dict[str, list[str]] = {}
+        first_seen: dict[str, str] = {}
+        for record in self.records:
+            if not isinstance(record, AssistantRecord | TextRecord) or record.llm_call is None:
+                continue
+            first_seen.setdefault(record.llm_call, record.timestamp)
+            if isinstance(record, AssistantRecord) and record.tool_calls:
+                tools.setdefault(record.llm_call, []).extend(c.id for c in record.tool_calls)
+        return [
+            CallUsage(
+                id=call.request_id or call.id,
+                model=call.model,
+                timestamp=call.started_at or first_seen.get(call.id),
+                usage=call.usage,
+                tool_call_ids=tools.get(call.id, []),
+            )
+            for call in self.llm_calls or []
+            if call.usage is not None
+        ]
+
+    def usage_totals(self) -> TokenUsage | None:
+        """Token counts summed over this trace's model calls; None when none recorded usage.
+        Overlapping traces of one session repeat calls: see `call_usage` before summing them."""
+        usages = [entry.usage for entry in self.call_usage()]
+        if not usages:
+            return None
+        fields = TokenUsage.model_fields
+        return TokenUsage(
+            **{
+                name: sum(getattr(u, name) or 0 for u in usages)
+                for name in fields
+                if any(getattr(u, name) is not None for u in usages)
+            }
+        )
+
+
+class CallUsage(BaseModel):
+    """One model call's token usage, as `Trace.call_usage` gives it."""
+
+    id: str
+    """The provider's request id when the source names one, else the call's id in this trace
+    (not stable across traces of the session)."""
+    model: str | None = None
+    timestamp: str | None = None
+    """When the call started, else the timestamp of the first record it produced."""
+    usage: TokenUsage
+    tool_call_ids: list[str] = []
+    """The tool calls the call's answer made."""
 
 
 class LettaTrace(Response):

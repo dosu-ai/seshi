@@ -25,10 +25,16 @@ export interface LanceSettings {
   /** Optimize `events` sooner once its full-text index has this many unindexed rows (10,000),
    * keeping search latency bounded between full compactions. */
   optimizeRows?: number;
+  /** A commit of the indexer's holds about this many bytes of rows (32 MiB): it ends part way
+   * through a page once it holds them, so a worker's memory follows this rather than its
+   * backlog. 0 for no bound: a page (or a build's gathered pages) is one commit. */
+  batchBytes?: number;
   /** A search scans the `events` rows not yet in the full-text index only while there are at
-   * most this many (20,000). Past it the search reads the index alone, and finds those rows
-   * once the worker has indexed them. 0 never scans by the count. Every page is decided alone,
-   * so the pages of one search can be read in different ways. */
+   * most this many (by default one fewer than `optimizeRows`). From there a compaction is running
+   * or due: the search reads the index alone, and finds those rows once it has indexed them. 0
+   * never scans by the count. A missing full-text index scans the whole table up to this many
+   * rows (20,000 when unset). Every page is decided alone, so the pages of one search can be
+   * read in different ways. */
   scanRows?: number;
   /** A due scrub at most this often, in ms (a day). */
   scrubEvery?: number;
@@ -36,6 +42,12 @@ export interface LanceSettings {
   maxScoredRows?: number;
   /** Rows a recent search reads at most (100,000). */
   maxRecentRows?: number;
+  /** Whether to populate and index `text_prefix` for `word*` queries (true). */
+  prefix?: boolean;
+  /** LanceDB Session index cache capacity in bytes (512 MiB). */
+  indexCache?: number;
+  /** LanceDB Session metadata cache capacity in bytes (128 MiB). */
+  metadataCache?: number;
   /** An API instance: it reads and never writes, not even `meta`. */
   readOnly?: boolean;
   /** Structured upkeep logs (compactions, skips, failures). */

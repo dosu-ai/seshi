@@ -1348,6 +1348,27 @@ type = "otlp"
     expect((await send(console, "{not json")).status).toBe(400);
     expect((await send(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
 
+    // Past [limits] max_concurrent_ingest, uploads and OTLP requests are refused with 429.
+    const gated = createApp({
+      store,
+      auth: otlpAuth,
+      config: `${sources}[limits]\nmax_concurrent_ingest = 1\n`,
+    });
+    const burst = await Promise.all([
+      ...[1, 2, 3, 4].map(() =>
+        call("POST", "/otlp/v1/traces", { app: gated, token: console, raw: content }),
+      ),
+      ...[1, 2, 3, 4].map((n) =>
+        call("POST", "/v1/sessions", {
+          app: gated,
+          body: { format: "claude-code", session_id: `gated${n}`, transcript: CLAUDE },
+        }),
+      ),
+    ]);
+    const refused = burst.filter((r) => r.status === 429);
+    expect(refused.length).toBeGreaterThan(0);
+    for (const r of refused) expect(r.headers.get("retry-after")).toMatch(/^[1-4]$/);
+
     const broken: Store = {
       url: store.url,
       get: () => Promise.resolve(null),

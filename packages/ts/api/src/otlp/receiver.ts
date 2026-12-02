@@ -12,6 +12,7 @@ import {
   StoreError,
   Unauthorized,
 } from "@seshi/model";
+import { IngestBusy, type IngestTicket } from "../admission";
 import { type OtlpBodyCaps, readOtlpBody } from "./body";
 import { decodeExportRequest, encodeExportResponse, encodeStatus } from "./protobuf";
 
@@ -31,6 +32,11 @@ type Encoding = "protobuf" | "json";
 export interface ReceiverDeps {
   bearer(request: Request): string | undefined;
   caps: OtlpBodyCaps;
+  /** A hold on the ingest gate for an authorized request, or undefined when the gate is full
+   * (`429` with `Retry-After`). Always let in when absent. */
+  admit?(request: Request): IngestTicket | undefined;
+  /** The `Retry-After` of a request the gate refused, in seconds; picked per refusal. */
+  retryAfterS?: () => number;
 }
 
 /** The encoding a `Content-Type` names, or null for one OTLP/HTTP does not define. */
@@ -41,24 +47,36 @@ export function encodingOf(contentType: string | null): Encoding | null {
   return null;
 }
 
-function respond(encoding: Encoding, status: number, body: Uint8Array | object): Response {
+function respond(
+  encoding: Encoding,
+  status: number,
+  body: Uint8Array | object,
+  headers: Record<string, string> = {},
+): Response {
   if (encoding === "protobuf") {
     return new Response(body as Uint8Array<ArrayBuffer>, {
       status,
-      headers: { "content-type": "application/x-protobuf" },
+      headers: { "content-type": "application/x-protobuf", ...headers },
     });
   }
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 
-function failure(encoding: Encoding, status: number, code: number, message: string): Response {
+function failure(
+  encoding: Encoding,
+  status: number,
+  code: number,
+  message: string,
+  headers: Record<string, string> = {},
+): Response {
   return respond(
     encoding,
     status,
     encoding === "protobuf" ? encodeStatus(code, message) : { code, message },
+    headers,
   );
 }
 
@@ -148,18 +166,46 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
         "Content-Type must be application/x-protobuf or application/json",
       );
     }
+    // Before the body is read: a refused exporter retries after Retry-After (OTLP/HTTP's 429).
+    const ticket = deps.admit ? deps.admit(request) : undefined;
+    if (deps.admit && !ticket) return busy(encoding);
+    try {
+      return await receive(request, encoding, principal, sourceId, ticket);
+    } finally {
+      ticket?.leave();
+    }
+  };
 
+  function busy(encoding: Encoding): Response {
+    const after = deps.retryAfterS?.() ?? 1;
+    return failure(
+      encoding,
+      429,
+      GRPC.UNAVAILABLE,
+      `the server is taking in as many requests as [limits] allows; retry in ${after}s`,
+      { "retry-after": String(after) },
+    );
+  }
+
+  async function receive(
+    request: Request,
+    encoding: Encoding,
+    principal: Principal,
+    sourceId: string,
+    ticket: IngestTicket | undefined,
+  ): Promise<Response> {
     let groups: SpanGroup[];
     let rejected: number;
     let reason: string | undefined;
     try {
-      const body = await readOtlpBody(request, deps.caps);
+      const body = await readOtlpBody(request, deps.caps, ticket?.reach);
       const value =
         encoding === "protobuf"
           ? decodeExportRequest(body)
           : JSON.parse(new TextDecoder().decode(body));
       ({ groups, rejected, reason } = readExportRequest(value));
     } catch (err) {
+      if (err instanceof IngestBusy) return busy(encoding);
       const http = err as { status?: unknown; code?: unknown; message?: string };
       if (typeof http.status === "number" && typeof http.code === "string") {
         return failure(encoding, http.status, GRPC.INVALID_ARGUMENT, http.message ?? http.code);
@@ -258,5 +304,5 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
       return failure(encoding, 500, GRPC.INTERNAL, "internal error");
     }
     return success(encoding, rejected, rejected > 0 ? message : undefined);
-  };
+  }
 }

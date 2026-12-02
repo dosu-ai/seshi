@@ -76,6 +76,27 @@ S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run it l
 `SESHI_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
 service. Without them it skips.
 
+## Benchmarks
+
+`scripts/bench/ingest.ts` measures a backfill against a real `seshi serve` (the server build,
+LanceDB search by default): it uploads many sessions at once, waits for the search index to
+hold them, samples the server's CPU and resident memory from `/proc` the whole time (Linux), and
+prints a JSON summary. Run it before and after a change to ingest, the worker or the index, and
+again with `--toml` to compare settings:
+
+```sh
+bun scripts/bench/ingest.ts --sessions 1000 --turns 40 --concurrency 32
+bun scripts/bench/ingest.ts --sessions 48 --turns 4000 --concurrency 16 \
+  --toml $'[limits]\nmax_concurrent_ingest = 0'
+# Long sessions with large tool results, the worker started on all of them at once
+bun scripts/bench/ingest.ts --backlog --sessions 60 --turns 1500 --result-chars 1000 \
+  --toml $'[search.lance]\nbatch_bytes = "64MiB"'
+```
+
+`--backlog` uploads every session to an API-only server first, then starts the worker on them,
+so the samples are the worker catching up alone. `--result-chars` adds that many characters to
+each tool result. The summary counts the LanceDB compactions the server logged, by trigger.
+
 ## Scenarios
 
 Where capture paths meet (a pause and a rebuild, a review stub and a replace, a resend after a
