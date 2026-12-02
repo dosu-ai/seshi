@@ -194,6 +194,9 @@ describe("what only administrators may change", () => {
     // `..` in a link is walked, not normalized away: the kernel still enters /opt/private.
     expect(unsafeFolder("/etc/dotdot", { lstat })).toMatch(/\/opt\/private cannot be searched/);
     expect(unsafeFolder("/etc/up", { lstat })).toBeUndefined();
+    // So is `..` in the folder named itself.
+    expect(unsafeFolder("/opt/private/../seshi", { lstat })).toMatch(/\/opt\/private cannot/);
+    expect(unsafeFolder("/etc/./seshi/../seshi", { lstat })).toBeUndefined();
   });
 
   it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {
