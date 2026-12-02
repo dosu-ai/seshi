@@ -42,7 +42,6 @@ team = { env = "ACME_TEAM" }
 [managed]
 agents = ["claude-code", "codex", "cursor"]   # every agent seshi captures, when left out
 service = true                                 # keep the uploader running between sessions
-# org_key_file = "/Library/Application Support/seshi/org-key"   # see "Signing in" below
 ```
 
 Try it on your own machine before rolling it out, without installing anything:
@@ -91,8 +90,8 @@ browser). Until then capture runs and sessions wait on the machine; they upload 
 `not signed in`, so you can find who has not signed in yet. No secret goes through the MDM, and
 every session's owner is verified.
 
-**With the org key (no IdP).** Put the server's org key in a file and name it in
-`[managed] org_key_file`. A user who has not signed in uploads with it, stating their username
+**With the org key (no IdP).** Put the server's org key in a file named `org-key` beside
+`managed.toml` (`seshi managed install --org-key <file>` copies it there). A user who has not signed in uploads with it, stating their username
 as `seshi login --key` does (`user` in the config, else `git config user.email`, else the OS user),
 and only to the server the managed config names. Nobody signs in; sessions are recorded as
 `owner_basis: claimed`. The org key can write as any username and read every org session, so
@@ -111,7 +110,7 @@ config before writing anything and refuses one that would not load.
 seshi managed install --config managed.toml [--org-key org-key] [--bin /opt/seshi/bin/seshi] [--dry-run] [--json]
 ```
 
-It writes the managed config (and the org key, to where `org_key_file` says), adds the login
+It writes the managed config (and the org key, as `org-key` in the same folder), adds the login
 entry and, on macOS, loads it for the user at the console at once. Anyone else gets it at their
 next login. Run it again to change the config: it replaces the file and the entry. `--bin` is
 the binary the entry runs (the running seshi by default).
@@ -196,8 +195,7 @@ Deliver the files yourself instead:
 2. Write the managed config to `/etc/seshi/managed.toml`, owned by root and mode `0644`, with
    `service = false` in `[managed]`. The uploader service is a systemd user unit too, and the
    hooks start the uploader when they need it.
-3. If you use an org key, write it to the `org_key_file` the config names, owned by root and
-   mode `0644`.
+3. If you use an org key, write it to `/etc/seshi/org-key`, owned by root and mode `0644`.
 4. Run `/opt/seshi/bin/seshi managed reconcile --quiet` from each user's login profile, for
    example from `/etc/profile.d/seshi.sh`.
 

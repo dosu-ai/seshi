@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   type Loaded,
   loadCliConfig,
   type ManagedInfo,
+  managedOrgKeyPath,
   untrustedFile,
 } from "@seshi/config";
 import type { CommandContext } from "../commands/index";
@@ -67,11 +68,13 @@ export function openAccount(ctx: CommandContext): Account {
   };
 }
 
-/** The org key the managed config names, for the server it names, read only when used. */
+/** The org key beside the managed config (`managedOrgKeyPath`), for the server the managed
+ * config names, when the file is there; read only when used. */
 export function managedOrgKey(account: Pick<Account, "managed">): ManagedOrgKey | undefined {
   const managed = account.managed;
-  const file = managed?.settings.org_key_file;
-  if (!managed?.server || file === undefined) return undefined;
+  if (!managed?.server) return undefined;
+  const file = managedOrgKeyPath(managed.file);
+  if (!existsSync(file)) return undefined;
   return {
     server: normalizeServer(managed.server),
     file,

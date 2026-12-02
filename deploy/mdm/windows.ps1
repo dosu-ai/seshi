@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 
 $SeshiVersion = ''   # e.g. '0.43.0'; the latest release when empty
-$OrgKey = ''         # only with [managed] org_key_file below
+$OrgKey = ''         # only without an IdP: written to org-key beside the managed config
 $InstallDir = Join-Path $env:ProgramFiles 'seshi'
 $Work = Join-Path $env:TEMP ("seshi-mdm-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $Work | Out-Null
@@ -19,7 +19,6 @@ remotes = ["github.com/acme"]
 [managed]
 agents = ["claude-code", "codex", "cursor"]
 service = true
-# org_key_file = 'C:\ProgramData\seshi\org-key'
 '@ | Set-Content -Path (Join-Path $Work 'managed.toml') -Encoding ascii
 
   # 1. The binary, checked against the release's SHA256SUMS, in Program Files.

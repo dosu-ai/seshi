@@ -1,16 +1,15 @@
 import { readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import * as z from "zod";
 import { ConfigError, type ListAddition, type OverrideLayer, parseConfigToml } from "./load";
 import { isPlainObject, type PlainObject } from "./shape";
 
 export { MANAGED_CONFIG_NAME, managedConfigPath } from "./paths";
 
-/** Whether a path names one file whoever reads it, from wherever: rooted at `/` on macOS and
- * Linux; on Windows, a drive and its root (`C:\\...`) or a share (`\\\\server\\share\\...`), not
- * `\\keys`, which takes the reader's current drive. */
-export function fullyQualified(path: string, platform: NodeJS.Platform): boolean {
-  if (platform !== "win32") return path.startsWith("/");
-  return /^[A-Za-z]:[\\/]/.test(path) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(path);
+/** Where the org key goes: `org-key` beside the managed config, so it has the same owner and
+ * the same folder checks. Not configurable until someone needs it elsewhere. */
+export function managedOrgKeyPath(managedFile: string): string {
+  return join(dirname(managedFile), "org-key");
 }
 
 /** `[managed]`: what only a managed config says, about the rollout itself. */
@@ -28,19 +27,9 @@ export const managedSettingsSchema = z
       .describe(
         "Also keep each user's uploader running between sessions (seshi capture install --service).",
       ),
-    org_key_file: z
-      .string()
-      .min(1)
-      .refine((p) => fullyQualified(p, process.platform), {
-        message: "must be an absolute path: every user's seshi reads it, from wherever it runs",
-      })
-      .optional()
-      .describe(
-        "A file holding the org key, for a server without an IdP: used to upload when the user has not signed in. An absolute path; it must not be writable by anyone but its owner, an administrator.",
-      ),
   })
   .prefault({})
-  .describe("The rollout: which agents each user gets, the uploader service, the org key.");
+  .describe("The rollout: which agents each user gets and the uploader service.");
 
 export type ManagedSettings = z.output<typeof managedSettingsSchema>;
 

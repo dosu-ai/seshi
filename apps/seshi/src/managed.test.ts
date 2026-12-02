@@ -311,9 +311,8 @@ describe("seshi managed, as a user", () => {
   );
 
   it.skipIf(asRoot)("installs, then has nothing left to do", async () => {
-    managed(
-      `server = "https://seshi.acme.internal"\n[managed]\nagents = ["claude-code"]\norg_key_file = ${JSON.stringify(at("org-key"))}`,
-    );
+    managed(`server = "https://seshi.acme.internal"\n[managed]\nagents = ["claude-code"]`);
+    // The org key's place is fixed: beside the managed config.
     writeFileSync(at("org-key"), "seshi_org_key\n");
     chmodSync(at("org-key"), 0o600);
     const first = await seshi(["managed", "reconcile", "--json"]);

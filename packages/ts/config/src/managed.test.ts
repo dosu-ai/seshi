@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { loadCliConfig } from "./configs";
 import { ConfigError } from "./load";
 import {
-  fullyQualified,
   managedLayer,
+  managedOrgKeyPath,
   nodeManagedFs,
   readManagedConfig,
   untrustedFile,
@@ -160,32 +160,20 @@ describe("the managed CLI config", () => {
   it("reads [managed], which a user's config may not hold", () => {
     const loaded = load({
       [MANAGED]:
-        'server = "https://s.example"\n[managed]\nagents = ["claude-code"]\nservice = true\norg_key_file = "/etc/seshi/org-key"',
+        'server = "https://s.example"\n[managed]\nagents = ["claude-code"]\nservice = true',
     });
     expect(loaded.managed?.settings).toEqual({
       agents: ["claude-code"],
       service: true,
-      org_key_file: "/etc/seshi/org-key",
     });
     expect(() => load({ [USER]: "[managed]\nservice = true" })).toThrow(/managed: unknown key/);
   });
 
-  it("needs the org key file by an absolute path", () => {
+  it("keeps the org key beside the managed config, and has no setting to move it", () => {
+    expect(managedOrgKeyPath("/etc/seshi/managed.toml")).toBe(join("/etc/seshi", "org-key"));
     expect(() =>
-      managedLayer("/etc/seshi/managed.toml", '[managed]\norg_key_file = "private/../org-key"'),
-    ).toThrow(/absolute path/);
-  });
-
-  it("takes as absolute only what names one file on the platform reading it", () => {
-    expect(fullyQualified("/etc/seshi/org-key", "linux")).toBe(true);
-    expect(fullyQualified("C:\\keys\\org-key", "linux")).toBe(false);
-    expect(fullyQualified("private/../org-key", "darwin")).toBe(false);
-    expect(fullyQualified("C:\\ProgramData\\seshi\\org-key", "win32")).toBe(true);
-    expect(fullyQualified("c:/ProgramData/seshi/org-key", "win32")).toBe(true);
-    expect(fullyQualified("\\\\fs\\it\\org-key", "win32")).toBe(true);
-    expect(fullyQualified("\\keys\\org-key", "win32")).toBe(false);
-    expect(fullyQualified("C:keys\\org-key", "win32")).toBe(false);
-    expect(fullyQualified("/etc/seshi/org-key", "win32")).toBe(false);
+      managedLayer("/etc/seshi/managed.toml", '[managed]\norg_key_file = "/etc/seshi/org-key"'),
+    ).toThrow(/org_key_file/);
   });
 
   it("refuses a bad [managed] or a bad setting, naming the file", () => {

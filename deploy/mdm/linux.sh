@@ -5,7 +5,7 @@
 set -eu
 
 SESHI_VERSION="${SESHI_VERSION:-}"   # e.g. 0.43.0; the latest release when empty
-ORG_KEY="${ORG_KEY:-}"               # only with [managed] org_key_file below
+ORG_KEY="${ORG_KEY:-}"               # only without an IdP: written to /etc/seshi/org-key
 BIN_DIR="/opt/seshi/bin"   # only root may write it, or any user could replace what every user runs
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -20,7 +20,6 @@ remotes = ["github.com/acme"]
 [managed]
 agents = ["claude-code", "codex", "cursor"]
 service = true
-# org_key_file = "/etc/seshi/org-key"
 TOML
 
 # 1. The binary (glibc), checked against the release's SHA256SUMS.

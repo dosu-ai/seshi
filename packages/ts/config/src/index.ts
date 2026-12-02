@@ -47,6 +47,7 @@ export {
   type ManagedSettings,
   managedConfigPath,
   managedLayer,
+  managedOrgKeyPath,
   managedSettingsSchema,
   readManagedConfig,
   untrustedFile,

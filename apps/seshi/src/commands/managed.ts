@@ -8,6 +8,7 @@ import {
   type ManagedInfo,
   managedConfigPath,
   managedLayer,
+  managedOrgKeyPath,
 } from "@seshi/config";
 import { writeFileAtomic } from "@seshi/kit";
 import { type Account, managedOrgKey, openAccount } from "../account/account";
@@ -406,16 +407,7 @@ async function install(
 ): Promise<number> {
   const target = managedConfigPath({ env: ctx.env, platform: process.platform });
   const managed = checkManaged(options.config);
-  const keyTarget = managed.settings.org_key_file;
-  if (options.orgKey !== undefined && keyTarget === undefined) {
-    return fail(
-      ctx,
-      json,
-      EXIT.usage,
-      "org_key_file",
-      "--org-key needs [managed] org_key_file in the managed config: where every user's seshi reads it",
-    );
-  }
+  const keyTarget = managedOrgKeyPath(target);
   const bin = options.bin ?? (isCompiled() ? (hookCommand()[0] as string) : undefined);
   if (bin === undefined || !isAbsolute(bin)) {
     return fail(
@@ -432,21 +424,14 @@ async function install(
       ? undefined
       : `${bin} would run as every user, so only root may be able to change it, but ${unsafe}: install seshi in a folder only root writes (the scripts in deploy/mdm use /opt/seshi/bin)`;
   const notes: string[] = binProblem && options.dryRun ? [binProblem] : [];
-  if (keyTarget !== undefined && options.orgKey === undefined && !existsSync(keyTarget)) {
+  if (managed.server === undefined) {
     notes.push(
-      `[managed] org_key_file names ${keyTarget}, which is not there yet: put the org key there, or pass --org-key`,
-    );
-  }
-  if (managed.server === undefined && managed.settings.org_key_file === undefined) {
-    notes.push(
-      "the managed config names no server: sessions stay on each machine until one is set",
+      `the managed config names no server: sessions stay on each machine until one is set${options.orgKey !== undefined ? ", and the org key goes unused" : ""}`,
     );
   }
   const plan = {
     config: { from: options.config, to: target },
-    ...(options.orgKey !== undefined && keyTarget !== undefined
-      ? { org_key: { from: options.orgKey, to: keyTarget } }
-      : {}),
+    ...(options.orgKey !== undefined ? { org_key: { from: options.orgKey, to: keyTarget } } : {}),
     entry: systemEntries({ platform: process.platform }),
     bin,
   };
@@ -474,8 +459,7 @@ async function install(
   // Both read before either is written, so a key that cannot be read changes nothing.
   const config = readFileSync(options.config, "utf8");
   const key = plan.org_key ? readFileSync(plan.org_key.from, "utf8") : undefined;
-  const folders = [dirname(target), ...(plan.org_key ? [dirname(plan.org_key.to)] : [])];
-  const folderProblems = await prepareFolders(ctx, folders);
+  const folderProblems = await prepareFolders(ctx, [dirname(target)]);
   if (folderProblems.length > 0) {
     return fail(ctx, json, EXIT.config, "folder", folderProblems.join("\n"));
   }
@@ -545,18 +529,10 @@ async function uninstall(ctx: CommandContext, json: boolean): Promise<number> {
   }
   const target = managedConfigPath({ env: ctx.env, platform: process.platform });
   const removed: string[] = [];
-  let keyFile: string | undefined;
-  if (existsSync(target)) {
-    try {
-      keyFile = checkManaged(target).settings.org_key_file;
-    } catch {
-      keyFile = undefined;
-    }
-  }
+  const keyFile = managedOrgKeyPath(target);
   const report = await uninstallSystemEntry(systemContext(ctx, hookCommand()[0] as string));
   if (report.changed) removed.push(...report.entries);
-  // The org key goes with the config only when it is in the config's own folder.
-  if (keyFile !== undefined && dirname(keyFile) === dirname(target) && existsSync(keyFile)) {
+  if (existsSync(keyFile)) {
     rmSync(keyFile, { force: true });
     removed.push(keyFile);
   }

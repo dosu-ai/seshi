@@ -4,11 +4,11 @@
 #
 # Jamf parameters: $4 the seshi version (latest when empty), $5 the org key (only without an IdP).
 # Jamf passes parameters on the command line, where any local user can see them while the script
-# runs: pin the version, and prefer putting the org key file on machines some other way.
+# runs: pin the version, and prefer putting the org-key file beside managed.toml some other way.
 set -eu
 
 SESHI_VERSION="${4:-${SESHI_VERSION:-}}"   # e.g. 0.43.0; the latest release when empty
-ORG_KEY="${5:-${ORG_KEY:-}}"               # only with [managed] org_key_file below
+ORG_KEY="${5:-${ORG_KEY:-}}"               # only without an IdP: written beside managed.toml
 BIN_DIR="/opt/seshi/bin"   # only root may write it, or any user could replace what every user runs
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -23,7 +23,6 @@ remotes = ["github.com/acme"]
 [managed]
 agents = ["claude-code", "codex", "cursor"]
 service = true
-# org_key_file = "/Library/Application Support/seshi/org-key"
 TOML
 
 # 1. The binary, checked against the release's SHA256SUMS.
