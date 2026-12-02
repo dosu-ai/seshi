@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
 import { readState, StateUnreadable } from "@seshi/capture";
@@ -513,7 +513,12 @@ async function prepareFolders(ctx: CommandContext, dirs: string[]): Promise<stri
     return problems;
   }
   const problems = unique.flatMap((dir) => {
-    const problem = unsafePath(dir);
+    // The folder written into must be root's alone, not just sticky like `/tmp`: there anyone
+    // could make the temporary file the write goes through before root does.
+    const mode = existsSync(dir) ? statSync(dir).mode : 0;
+    const problem =
+      unsafePath(dir) ??
+      ((mode & 0o022) !== 0 ? `${dir} can be written by its group or others` : undefined);
     return problem === undefined
       ? []
       : [`${problem}: every user's seshi reads ${dir}, so it must be root's and readable by all`];
