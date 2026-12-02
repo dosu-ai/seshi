@@ -418,8 +418,8 @@ it (F10.4), so the filter only needs to be fast, not authoritative.
 **Grouping and paging** happen in TypeScript, over the Arrow result. The spike compared
 DuckDB for the same steps and kept TypeScript ([below](#duckdb-compared-in-the-spike)).
 
-1. One search selects `owner`, `archive_id`, `id`, `session_updated` and `_score` for every
-   matching record, up to `search.lance.max_scored_rows` (10,000 by default) for relevance and
+1. One search selects `owner`, `archive_id`, `session_updated`, `_score` and the row id
+   (`_rowid`) for every matching record, up to `search.lance.max_scored_rows` (10,000 by default) for relevance and
    `max_recent_rows` (100,000) for recent. LanceDB returns 10 rows unless a limit is set, so
    the limit is always set. At 10M records the smaller cap brought broad queries from 1.3 s
    to 0.5 s; the recent page needs the larger one because its windows (step 3) fill from it.
@@ -439,10 +439,11 @@ DuckDB for the same steps and kept TypeScript ([below](#duckdb-compared-in-the-s
    too much), so it is placed by its newest matching row. Rows with no time of their own are
    the exception: `since` and `until` read their session's time, as SQLite does, so a
    continuation writes those again with the new one.
-4. One read of `sessions` for the page, and one read of `events` by `id` (which has a btree
-   index; without it this read took 200 ms) for the best
+4. One read of `sessions` for the page, and one `takeRowIds()` read of `events` for the best
    `matches` records of each session, with their text, role, tool name and time. `excerpt()`
-   marks them.
+   marks them. Row ids are valid only for the table version they came from, so steps 1 and 4
+   run on the same pinned `events` handle. Reading the ~150-byte `id` column for every
+   candidate instead touched nearly every page of that column on object storage.
 
 ### DuckDB, compared in the spike
 
