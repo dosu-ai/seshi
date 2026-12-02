@@ -1,4 +1,4 @@
-import { existsSync, rmSync, statSync } from "node:fs";
+import { existsSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, posix, win32 } from "node:path";
 import { writeFileAtomic } from "@seshi/kit";
 import type { Exec } from "../capture-service";
@@ -311,7 +311,10 @@ export function unsafeBinary(
  * folder it did not make. */
 export function unsafeFolder(
   dir: string,
-  options: { stat?: (path: string) => { mode: number; uid: number } | undefined } = {},
+  options: {
+    stat?: (path: string) => { mode: number; uid: number } | undefined;
+    realpath?: (path: string) => string;
+  } = {},
 ): string | undefined {
   const stat =
     options.stat ??
@@ -323,20 +326,42 @@ export function unsafeFolder(
         return undefined;
       }
     });
-  let path = dir;
-  for (;;) {
-    const s = stat(path);
-    if (s !== undefined) {
-      const sticky = (s.mode & 0o1000) !== 0;
-      if (s.uid !== 0) return `${path} is not owned by root`;
-      if ((s.mode & 0o022) !== 0 && !sticky) return `${path} can be written by its group or others`;
-      if ((s.mode & 0o001) === 0)
-        return `${path} cannot be searched by other users (mode ${(s.mode & 0o7777).toString(8)})`;
+  const realpath =
+    options.realpath ??
+    ((path: string) => {
+      try {
+        return realpathSync(path);
+      } catch {
+        return path;
+      }
+    });
+  const chain = (from: string): string | undefined => {
+    let path = from;
+    for (;;) {
+      const s = stat(path);
+      if (s !== undefined) {
+        const sticky = (s.mode & 0o1000) !== 0;
+        if (s.uid !== 0) return `${path} is not owned by root`;
+        if ((s.mode & 0o022) !== 0 && !sticky)
+          return `${path} can be written by its group or others`;
+        if ((s.mode & 0o001) === 0) {
+          return `${path} cannot be searched by other users (mode ${(s.mode & 0o7777).toString(8)})`;
+        }
+      }
+      const parent = dirname(path);
+      if (parent === path) return undefined;
+      path = parent;
     }
-    const parent = dirname(path);
-    if (parent === path) return undefined;
-    path = parent;
-  }
+  };
+  const lexical = chain(dir);
+  if (lexical !== undefined) return lexical;
+  // stat follows links, so a linked folder's own ancestors are checked too: /etc/seshi linked to
+  // /root/seshi must fail on /root.
+  let existing = dir;
+  while (stat(existing) === undefined && dirname(existing) !== existing)
+    existing = dirname(existing);
+  const resolved = realpath(existing);
+  return resolved === existing ? undefined : chain(resolved);
 }
 
 /** BUILTIN\Administrators, NT AUTHORITY\SYSTEM and BUILTIN\Users, by SID. */

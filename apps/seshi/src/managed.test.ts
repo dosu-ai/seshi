@@ -174,6 +174,17 @@ describe("what only administrators may change", () => {
     );
     expect(unsafeFolder("/srv/seshi", { stat })).toMatch(/\/srv can be written by its group/);
     expect(unsafeFolder("/tmp/seshi", { stat })).toBeUndefined();
+    // A link is followed: its target's own ancestors must pass too.
+    const linked: Record<string, { mode: number; uid: number }> = {
+      ...tree,
+      "/etc/linked": { mode: 0o40755, uid: 0 },
+      "/root/seshi": { mode: 0o40755, uid: 0 },
+    };
+    const realpath = (path: string) => (path === "/etc/linked" ? "/root/seshi" : path);
+    expect(unsafeFolder("/etc/linked", { stat: (p) => linked[p], realpath })).toMatch(
+      /\/root cannot be searched/,
+    );
+    expect(unsafeFolder("/etc/seshi", { stat: (p) => linked[p], realpath })).toBeUndefined();
   });
 
   it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {
