@@ -30,6 +30,7 @@ import {
   currentTraces,
   Indexer,
   indexedCalls,
+  MAX_BYTES_STEP,
   READS_AT_ONCE,
   searchableEvents,
   tracesFrom,
@@ -1261,8 +1262,8 @@ describe("the indexer (F10.2)", () => {
     ]);
   });
 
-  it("gathers pages by bytes, and commits part of a page of long sessions once it holds them", async () => {
-    // Small sessions: three pages of two, gathered into one commit of far less than 1 MB.
+  it("with a bound on bytes, commits part of a page of long sessions once it holds them", async () => {
+    // Small sessions: each page is still its own commit, searchable at once.
     for (let i = 0; i < 6; i++) {
       await db().ingest({
         format: "trajectory",
@@ -1272,10 +1273,10 @@ describe("the indexer (F10.2)", () => {
     }
     const small = gathering(0, store, undefined, 1 << 20);
     await small.indexer.catchUp();
-    expect(small.commits).toEqual(["alice:6"]);
+    expect(small.commits).toEqual(["alice:2", "alice:2", "alice:2"]);
     expect(await small.find("s5")).toEqual(["alice/small5"]);
 
-    // Long sessions, a few of them past the bytes: one page of 64 entries is read one entry at
+    // Long sessions, past the bytes two at a time: one page of 64 entries is read one entry at
     // a time (each is more than a quarter of the bytes) and committed once the batch reaches
     // the bytes, so no commit holds more than one session past them, and all are found.
     for (let i = 0; i < 40; i++) {
@@ -1285,16 +1286,64 @@ describe("the indexer (F10.2)", () => {
         transcript: log(`long${i} ${"word ".repeat(1000)}`),
       });
     }
-    const long = gathering(0, store, undefined, 20_000, 64);
+    const long = gathering(0, store, undefined, 40_000, 64);
     await long.indexer.catchUp();
     const bob = long.commits.filter((c) => c.startsWith("bob:")).map((c) => Number(c.slice(4)));
-    // Each session is about 7 KB: three reach the 20,000 bytes.
-    expect(bob).toEqual([...Array.from({ length: 13 }, () => 3), 1]);
+    expect(bob).toEqual(Array.from({ length: 20 }, () => 2));
     for (const i of [0, 17, 39]) expect(await long.find(`long${i}`)).toEqual([`bob/long${i}`]);
     // Read again, nothing is planned twice: every entry was marked read with its commit.
     const before = long.commits.length;
     await long.indexer.catchUp();
     expect(long.commits.slice(before).filter((c) => c !== "bob:0" && c !== "alice:0")).toEqual([]);
+  });
+
+  it("with a bound on bytes, stops a pass at its budget part way through a page", async () => {
+    // One page of 10 long sessions, committed two at a time: a budget of 4 entries ends the
+    // pass after two commits, mid-page, and the next pass reads on from there.
+    for (let i = 0; i < 10; i++) {
+      await db("bob").ingest({
+        format: "trajectory",
+        session_id: `long${i}`,
+        transcript: log(`long${i} ${"word ".repeat(1000)}`),
+      });
+    }
+    const { indexer, commits, find } = gathering(0, store, 4, 40_000, 64);
+    expect(await indexer.run()).toMatchObject({ more: true, caught_up: false });
+    expect(commits).toEqual(["bob:2", "bob:2"]);
+    expect((await indexer.catchUp()).caught_up).toBe(true);
+    for (let i = 0; i < 10; i++) expect(await find(`long${i}`)).toEqual([`bob/long${i}`]);
+  });
+
+  it("with a bound on bytes, reads long sessions that follow short ones a few at a time", async () => {
+    // Twenty short sessions grow the step to its most (MAX_BYTES_STEP), then long ones follow
+    // on the same page: no commit holds more than that many of them.
+    for (let i = 0; i < 20; i++) {
+      await db("carol").ingest({
+        format: "trajectory",
+        session_id: `tiny${i}`,
+        transcript: log(`t${i}`),
+      });
+    }
+    for (let i = 0; i < 24; i++) {
+      await db("carol").ingest({
+        format: "trajectory",
+        session_id: `big${i}`,
+        transcript: log(`big${i} ${"word ".repeat(20_000)}`),
+      });
+    }
+    const mixed = gathering(0, store, undefined, 400_000, 64);
+    await mixed.indexer.catchUp();
+    const carol = mixed.commits
+      .filter((c) => c.startsWith("carol:"))
+      .map((c) => Number(c.slice(6)));
+    expect(carol.reduce((n, c) => n + c, 0)).toBe(44);
+    // Each long session is about a fifth of the bytes (its text cut at 32 KB, counted three
+    // times). The commit they start in holds the short sessions and at most MAX_BYTES_STEP
+    // long ones; the step then shrinks to one, and each later commit holds about five.
+    expect(carol[0]).toBeLessThanOrEqual(20 + MAX_BYTES_STEP);
+    expect(carol[0]).toBeGreaterThan(20);
+    expect(carol.slice(1).every((c) => c <= 5)).toBe(true);
+    expect(await mixed.find("big23")).toEqual(["carol/big23"]);
   });
 
   it("plans a session named again on a later page of a gathered commit from its metadata then", async () => {

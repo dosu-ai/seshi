@@ -293,24 +293,24 @@ const SCRUB_PART_ROWS = 1_000_000;
  * LanceDB's memory pool (150 MB a core unless LANCE_MEM_POOL_SIZE says otherwise): a backfill
  * page of 48 sessions of 12,000 events each asked for 628 MB in a 600 MB pool, failed
  * (`Resources exhausted`), and was read and failed again on every pass. */
-const MERGE_ROWS = 50_000;
-/** About how many bytes one `mergeInsert` of a commit writes at most (`rowBytes`): the memory
- * its hash join takes follows the bytes, not the rows. 16 MiB is about 15,000 events of the
- * 1.1 KB average that asked for 628 MB, and a tenth of one core's pool. */
+const MERGE_ROWS = 10_000;
+/** About how many bytes one `mergeInsert` of a commit writes at most (`rowBytes`), as well as
+ * `MERGE_ROWS`: the memory its hash join takes follows the bytes, so large events take more,
+ * smaller merges. 16 MiB is a tenth of one core's pool. */
 const MERGE_BYTES = 16 * 1024 * 1024;
 /** The bytes of rows the indexer gathers into one commit (`LanceIndexOptions.batchBytes`). */
 const BATCH_BYTES = 32 * 1024 * 1024;
 /** What a row costs besides its strings, as `rowBytes` counts it. */
 const ROW_OVERHEAD = 64;
 
-/** About how many bytes `row` takes in a merge: its strings' lengths, 8 for each other value,
+/** About how many bytes `row` takes in a merge: its strings in UTF-8, 8 for each other value,
  * and `ROW_OVERHEAD`. */
 function rowBytes(row: Record<string, unknown>): number {
   let bytes = ROW_OVERHEAD;
   for (const value of Object.values(row)) {
-    if (typeof value === "string") bytes += value.length;
+    if (typeof value === "string") bytes += Buffer.byteLength(value);
     else if (Array.isArray(value)) {
-      for (const v of value) bytes += typeof v === "string" ? v.length : 8;
+      for (const v of value) bytes += typeof v === "string" ? Buffer.byteLength(v) : 8;
     } else bytes += 8;
   }
   return bytes;

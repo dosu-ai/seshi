@@ -33,13 +33,19 @@ export const FEED_LAG_MS = 5 * 60 * 1000;
 export const FEED_PAGE = 500;
 export const RUN_BUDGET = 5000;
 /** With `batchBytes`, a page is read into its batch a few entries at a time, and committed part
- * way once the batch reaches the bytes. The step starts at one entry and is sized so a step's
- * sessions come to about a quarter of `batchBytes`, at most this many entries: a commit holds
- * about `batchBytes` and a quarter more, or one session more when one session is larger. */
-export const MAX_BYTES_STEP = 32;
+ * way once the batch reaches the bytes. The step starts at one entry, at most doubles after a
+ * step that added rows, and shrinks so a step's sessions come to about a quarter of
+ * `batchBytes`, by the last step's average, never past this many entries. A commit holds about
+ * `batchBytes` and a quarter more; past that, one step's sessions: one session when sessions
+ * are large, and at most this many when long sessions follow short ones. */
+export const MAX_BYTES_STEP = 8;
 /** What one event or session row costs a commit besides its text: its other columns, as the
  * index writes them. An estimate, for `batchBytes`. */
 const ROW_BYTES = 256;
+/** How many times an event's text counts toward `batchBytes`: the text, and the word prefixes
+ * a LanceDB index stores beside it (`text_prefix`: each word's first 2 to 8 letters), which
+ * come to about as much again for prose and more for long distinct words. */
+const TEXT_COPIES = 3;
 export const OWNER_REFRESH_MS = 60 * 1000;
 /** How long before the last catch-up an unread entry still counts as new for `behind()`: an
  * entry stamped just before a pass listed its feed, whose write landed after. */
@@ -336,19 +342,25 @@ function weight(plan: Plan): number {
   return 1 + (plan.kind === "apply" ? plan.update.events.length : 0);
 }
 
-/** About how many bytes a plan's rows take in a commit: each event's text and model call, and
- * `ROW_BYTES` for each row's other columns. */
+/** About how many bytes a plan's rows take in a commit: each event's text in UTF-8, counted
+ * `TEXT_COPIES` times, each model call's error text, and `ROW_BYTES` for each row's other
+ * columns. Not counted: a session's earlier rows that the commit rewrites when a field its
+ * events copy changes, which the writer reads and merges in slices of its own. */
 function planBytes(plan: Plan): number {
   if (plan.kind !== "apply") return ROW_BYTES;
   let bytes = ROW_BYTES;
-  for (const e of plan.update.events) bytes += ROW_BYTES + e.text.length;
-  bytes += (plan.update.llm_calls?.length ?? 0) * ROW_BYTES;
+  for (const e of plan.update.events) {
+    bytes += ROW_BYTES + TEXT_COPIES * Buffer.byteLength(e.text);
+  }
+  for (const c of plan.update.llm_calls ?? []) {
+    bytes += ROW_BYTES + (c.error ? Buffer.byteLength(c.error) : 0);
+  }
   return bytes;
 }
 
-/** How much the indexer gathers from one owner's feed into one commit: up to `records` records
- * and `bytes` bytes (`planBytes`), whichever comes first; 0 for no bound by it. Both 0: one page
- * per commit. */
+/** How much one commit of one owner's feed holds. `records` > 0 (a build): pages are gathered
+ * until they hold that many records. `bytes` > 0: a commit ends once it holds that many bytes
+ * (`planBytes`), part way through a page if need be. Otherwise each page is one commit. */
 export interface Gather {
   records: number;
   bytes: number;
@@ -603,7 +615,8 @@ export class Indexer {
   }
 
   /** Reads `owner`'s feed from its cursor, one page per commit, or pages gathered until they
-   * hold `gather`'s records or bytes, or the pass's budget of entries. The entry bound matters when pages
+   * hold `gather`'s records, or the pass's budget of entries; with `gather.bytes`, a commit also
+   * ends part way through a page once it holds those bytes. The entry bound matters when pages
    * keep naming a few long sessions: planning one again replaces its records rather than
    * adding to them, so the records may never reach `gather`. True when the pass should stop
    * here: the budget is spent, or the index was reset. `lastOwner` says no owner follows
@@ -638,34 +651,48 @@ export class Indexer {
       // With a bound on bytes, the page goes into the batch a few entries at a time, and the
       // batch is committed as soon as it reaches the bytes, its cursor at the last entry in
       // it: as if the page had ended there. So no page of long sessions makes a commit
-      // larger than the bound by more than a step's sessions (`MAX_BYTES_STEP`).
+      // larger than the bound by more than a step's sessions (`MAX_BYTES_STEP`). The page's
+      // last step is left to the check below, which commits at its end.
       let from = 0;
-      while (gather.bytes > 0 && fresh.length - from > step) {
-        const to = from + step;
+      while (gather.bytes > 0 && from < fresh.length) {
+        const to = Math.min(fresh.length, from + step);
         const before = batch.bytes;
         await this.gather(owner, generation, batch, fresh.slice(from, to), entries.slice(from, to));
-        const each = Math.max(1, (batch.bytes - before) / (to - from));
-        step = Math.max(1, Math.min(MAX_BYTES_STEP, Math.floor(gather.bytes / 4 / each)));
+        const added = batch.bytes - before;
+        // A step that added nothing (entries gone, or sessions planned again) says nothing of
+        // the next sessions' size, so it leaves the step as it is.
+        if (added > 0) {
+          const fits = Math.floor(gather.bytes / 4 / (added / (to - from)));
+          step = Math.max(1, Math.min(MAX_BYTES_STEP, step * 2, fits));
+        }
         from = to;
-        if (batch.bytes < gather.bytes) continue;
+        if (batch.bytes < gather.bytes || to === fresh.length) continue;
         const key = fresh[to - 1] as string;
         const cut = held === undefined || key > held ? key : held;
         held = cut;
         const cutAt = stampTime(cut.slice(prefix.length));
         if (await this.flush(owner, generation, run, batch, prefix, cut, cutAt)) return true;
         batch = newBatch();
+        // The pass's budget counts these commits too, so a feed of long sessions cannot hold
+        // the pass past it; its upkeep is next, as at the end of a page.
+        if (run.entries >= this.budget) {
+          reached(cutAt);
+          return true;
+        }
         if (signal.aborted) return false;
         await this.index.afterCommit?.(signal);
       }
-      await this.gather(owner, generation, batch, fresh.slice(from), entries.slice(from));
+      if (gather.bytes === 0) await this.gather(owner, generation, batch, fresh, entries);
       const last = page.keys.at(-1);
       const next = held === undefined || (last !== undefined && last > held) ? last : held;
       const nextAt = next === undefined ? undefined : stampTime(next.slice(prefix.length));
       held = next;
       const end = !page.truncated || last === undefined;
+      // Pages are gathered while a build asks for records; otherwise each page is committed at
+      // its end, so its sessions are searchable at once.
       const full =
-        (gather.records === 0 && gather.bytes === 0) ||
-        (gather.records > 0 && batch.records >= gather.records) ||
+        gather.records === 0 ||
+        batch.records >= gather.records ||
         (gather.bytes > 0 && batch.bytes >= gather.bytes);
       if (end || full || batch.entries.length >= this.budget) {
         if (await this.flush(owner, generation, run, batch, prefix, next, nextAt)) return true;

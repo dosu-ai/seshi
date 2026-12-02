@@ -306,9 +306,9 @@ export interface IndexWriter {
    * build one page per commit takes hours. */
   batchRecords?(generation: string): Promise<number>;
   /** About how many bytes of rows (text, and an estimate for the other columns) one commit to
-   * `generation` may hold; 0, or absent, for no bound by bytes. With it the indexer gathers
-   * pages until they come to it, even when `batchRecords` is 0, and commits part way through a
-   * page once they do, so a page of long sessions is not one commit holding all of them. */
+   * `generation` may hold; 0, or absent, for no bound by bytes. With it the indexer commits
+   * part way through a page once it holds them, so a page of long sessions is not one commit
+   * holding all of them. */
   batchBytes?(generation: string): Promise<number>;
   /** Every owner's feed has been read after `through`, and an owner not listed then had
    * written nothing: the cross-owner feed may serve entries up to it. Never moves back. */

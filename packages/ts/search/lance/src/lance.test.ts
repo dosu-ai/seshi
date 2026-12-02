@@ -5121,12 +5121,8 @@ describe("LanceIndex", () => {
       return snapshot(s);
     }
 
-    it("commits a build's pages gathered, and caught up, gathers them by bytes", async () => {
-      const paged = service(join(dir, "paged"), undefined, {
-        pageSize: 2,
-        batch: 0,
-        lance: { batchBytes: 0 },
-      });
+    it("commits a build's pages gathered, and each page on its own once caught up", async () => {
+      const paged = service(join(dir, "paged"), undefined, { pageSize: 2, batch: 0 });
       const clean = await buildScenario(paged, false);
       const pagedCommits = paged.counted.commits;
       for (const s of services.splice(0)) await s.close();
@@ -5136,8 +5132,7 @@ describe("LanceIndex", () => {
       // Alice's ten entries are five pages, and bob's one is one: a commit for each owner.
       expect(pagedCommits).toBe(6);
       expect(gathered.counted.commits).toBe(2);
-      // Caught up, pages are gathered up to batchBytes: four sessions, two to a page, are one
-      // commit; without it, each page is committed on its own.
+      // Caught up, each page is committed on its own, so it is searchable at once.
       for (let i = 0; i < 4; i++) {
         await writer().ingest({
           format: "trajectory",
@@ -5145,27 +5140,10 @@ describe("LanceIndex", () => {
           transcript: log(`theta ${i}`),
         });
       }
-      const before = gathered.counted.pages.length;
+      const before = gathered.counted.commits;
       await gathered.s.catchUp();
-      const naming = (pages: string[], from: number) =>
-        pages.slice(from).filter((p) => p.includes("later")).length;
-      expect(naming(gathered.counted.pages, before)).toBe(1);
+      expect(gathered.counted.commits - before).toBeGreaterThanOrEqual(2);
       expect((await gathered.s.search(LOCAL_VIEWER, { q: "theta" })).total).toBe(4);
-      for (const s of services.splice(0)) await s.close();
-      const each = service(join(dir, "gathered"), undefined, {
-        pageSize: 2,
-        lance: { batchBytes: 0 },
-      });
-      for (let i = 4; i < 8; i++) {
-        await writer().ingest({
-          format: "trajectory",
-          session_id: `later${i}`,
-          transcript: log(`theta ${i}`),
-        });
-      }
-      await each.s.catchUp();
-      expect(naming(each.counted.pages, 0)).toBeGreaterThanOrEqual(2);
-      expect((await each.s.search(LOCAL_VIEWER, { q: "theta" })).total).toBe(8);
     });
 
     it("compacts between the pages of one pass, once optimizeRows rows are unindexed", async () => {
@@ -5177,8 +5155,6 @@ describe("LanceIndex", () => {
       const { s, counted } = service(join(dir, "busy"), undefined, {
         pageSize: 2,
         lance: {
-          // A commit to a page, so the pass has pages to compact between.
-          batchBytes: 0,
           optimizeRows: 4,
           optimizeCommits: 1_000,
           optimizeEvery: 60 * 60_000,
@@ -5218,12 +5194,7 @@ describe("LanceIndex", () => {
     });
 
     it("gives the index its turn after each page that more of the pass follows, not before the pass's own upkeep", async () => {
-      const quiet = {
-        optimizeRows: 1_000_000,
-        optimizeCommits: 1_000,
-        optimizeEvery: 60 * 60_000,
-        batchBytes: 0,
-      };
+      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
       const { s, counted } = service(join(dir, "turns"), undefined, {
         pageSize: 2,
         lance: { ...quiet, now: () => clock },
@@ -5297,12 +5268,7 @@ describe("LanceIndex", () => {
         await pause();
         await writer().ingest({ format: "trajectory", session_id: id, transcript: log(text) });
       };
-      const quiet = {
-        optimizeRows: 1_000_000,
-        optimizeCommits: 1_000,
-        optimizeEvery: 60 * 60_000,
-        batchBytes: 0,
-      };
+      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
       const first = service(location, undefined, { lance: { ...quiet, now: () => clock } });
       await ingest("one", "common one");
       await first.s.catchUp();
@@ -5351,12 +5317,7 @@ describe("LanceIndex", () => {
 
     it("ends a client's paging across API instances that hold different versions or scan_rows, with no loop and no refused cursor", async () => {
       const location = join(dir, "replicas");
-      const quiet = {
-        optimizeRows: 1_000_000,
-        optimizeCommits: 1_000,
-        optimizeEvery: 60 * 60_000,
-        batchBytes: 0,
-      };
+      const quiet = { optimizeRows: 1_000_000, optimizeCommits: 1_000, optimizeEvery: 60 * 60_000 };
       const worker = await openLanceIndex(
         { uri: location, readConsistency: 0, now: () => clock, ...quiet },
         { deployment: "d", events: EVENTS },

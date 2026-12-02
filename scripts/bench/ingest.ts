@@ -16,7 +16,7 @@
  * Linux only: it reads /proc for the server's CPU time and resident memory.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -42,6 +42,11 @@ const SESSIONS = Number(values.sessions);
 const TURNS = Number(values.turns);
 /** Characters added to each tool result, for sessions whose events are large (0: none). */
 const RESULT_CHARS = Number(values["result-chars"]);
+if (!Number.isSafeInteger(RESULT_CHARS) || RESULT_CHARS < 0) {
+  throw new Error(
+    `--result-chars must be a whole number of 0 or more, not ${values["result-chars"]}`,
+  );
+}
 const CONCURRENCY = Number(values.concurrency);
 const TIMEOUT_MS = Number(values.timeout) * 1000;
 const REPO = resolve(import.meta.dir, "../..");
@@ -231,7 +236,7 @@ ${values.toml}
   };
 
   const log = join(dir, "serve.log");
-  let serve!: ReturnType<typeof spawn>;
+  let serve: ReturnType<typeof spawn> | undefined;
   let pid = 0;
   const waitFor = async (path: string) => {
     for (let i = 0; ; i++) {
@@ -254,11 +259,14 @@ ${values.toml}
     await waitFor("/healthz");
   };
   const stop = async () => {
-    serve.kill("SIGTERM");
-    await new Promise((r) => serve.once("exit", r));
+    const child = serve;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    await exited;
   };
-  await start();
   try {
+    await start();
     const sessions = Array.from(
       { length: SESSIONS },
       (_, i) => `${(i + 1).toString(16).padStart(8, "0")}-bench-0000-0000-000000000000`,
@@ -311,6 +319,7 @@ ${values.toml}
     // A backlog: the index caught up on nothing, then every session uploaded with no worker
     // running, then the worker started on them.
     let backlogUpload: number | undefined;
+    let logFrom = 0;
     if (values.backlog) {
       await waitFor("/readyz");
       await stop();
@@ -321,7 +330,9 @@ ${values.toml}
       backlogUpload = performance.now() - began;
       await stop();
       writeConfig(["api", "worker"]);
-      // Sampled from its start: the worker may read the backlog before it answers.
+      // Sampled from its start: the worker may read the backlog before it answers. Its
+      // compactions are those it logs from here.
+      logFrom = statSync(log).size;
       launch();
     }
 
@@ -403,7 +414,7 @@ ${values.toml}
         p95: Math.round(percentile(cpus, 95)),
         max: Math.round(cpus.at(-1) ?? 0),
       },
-      compactions: compactions(readFileSync(log, "utf8")),
+      compactions: compactions(readFileSync(log).subarray(logFrom).toString("utf8")),
       rss_mb: {
         peak: Math.round(Math.max(...rss) / 1048576),
         end: Math.round((rss.at(-1) ?? 0) / 1048576),

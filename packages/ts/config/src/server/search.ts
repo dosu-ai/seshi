@@ -91,7 +91,7 @@ export const lanceSection = z
     batch_bytes: bytes()
       .prefault("32MiB")
       .describe(
-        "The worker gathers one owner's feed pages into commits of about this many bytes of rows (event text, and an estimate for the other columns), and commits part way through a page once it holds them: a commit is about this much and a quarter more, or one session more when a single session is larger, so the worker's memory follows this setting rather than how long the backlog's sessions are. Smaller commits cost more compactions (optimize_rows). 0 commits each page (up to 500 feed entries) on its own.",
+        "About how many bytes of rows one commit of the worker's holds (event text, counted three times for the prefixes indexed with it, and an estimate for the other columns). It ends a commit part way through a feed page once it holds them, so the worker's memory follows this setting rather than how long the backlog's sessions are: a commit is about this much and a quarter more, or one session more when a single session is larger. Smaller commits cost more compactions (optimize_rows). 0 for no bound: each page (up to 500 feed entries) is one commit.",
       ),
     scan_rows: z
       .int()

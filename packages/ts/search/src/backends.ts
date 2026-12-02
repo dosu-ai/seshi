@@ -25,9 +25,9 @@ export interface LanceSettings {
   /** Optimize `events` sooner once its full-text index has this many unindexed rows (10,000),
    * keeping search latency bounded between full compactions. */
   optimizeRows?: number;
-  /** The indexer gathers one owner's feed pages into commits of about this many bytes of rows
-   * (32 MiB), and commits part way through a page once it holds them, so a worker's memory
-   * follows this rather than its backlog. 0 commits each page on its own (outside a build). */
+  /** A commit of the indexer's holds about this many bytes of rows (32 MiB): it ends part way
+   * through a page once it holds them, so a worker's memory follows this rather than its
+   * backlog. 0 for no bound: a page (or a build's gathered pages) is one commit. */
   batchBytes?: number;
   /** A search scans the `events` rows not yet in the full-text index only while there are at
    * most this many (by default one fewer than `optimizeRows`). From there a compaction is running
