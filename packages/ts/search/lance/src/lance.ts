@@ -700,8 +700,20 @@ interface Group {
   best: number;
   hits: number;
   updated: number;
-  /** The best records, by score. */
-  top: { id: string; score: number }[];
+  /** The best records, by score. A `_rowid` addresses a row of the one version of `events` the
+   * search pinned, and of no other: compaction moves rows. */
+  top: Top[];
+}
+
+interface Top {
+  rowId: bigint;
+  score: number;
+}
+
+/** Best score first; equal scores by row id, so one version of `events` always picks and shows
+ * the same records. */
+function byScore(a: Top, b: Top): number {
+  return b.score - a.score || (a.rowId < b.rowId ? -1 : a.rowId > b.rowId ? 1 : 0);
 }
 
 /** The rows outside an index (`numUnindexedRows`), or `undefined` when LanceDB does not list the
@@ -1197,13 +1209,13 @@ export class LanceIndex implements IndexStore {
             .query()
             .fullTextSearch(fts)
             .select([
-              "id",
               "owner",
               "archive_id",
               "session_updated",
               "_score",
               ...(check ? ["text"] : []),
             ])
+            .withRowId()
             .limit(cap);
           if (indexOnly) query = query.fastSearch();
           if (clauses.length > 0) query = query.where(clauses.join(" AND "));
@@ -1485,7 +1497,7 @@ export class LanceIndex implements IndexStore {
   /** Group matching records by session: the best score, the count, and the best few. */
   private group(table: ArrowTable, q: BackendQuery, check: boolean): Map<string, Group> {
     const groups = new Map<string, Group>();
-    const ids = table.getChild("id");
+    const rowIds = table.getChild("_rowid");
     const owners = table.getChild("owner");
     const archives = table.getChild("archive_id");
     const scores = table.getChild("_score");
@@ -1495,7 +1507,7 @@ export class LanceIndex implements IndexStore {
       if (texts && !matchesTree(String(texts.get(i)), q.match)) continue;
       const key = `${owners?.get(i)}/${archives?.get(i)}`;
       const score = Number(scores?.get(i));
-      const id = String(ids?.get(i));
+      const rowId = BigInt(rowIds?.get(i) as bigint | number);
       let group = groups.get(key);
       if (!group) {
         group = { key, best: score, hits: 0, updated: num(updated?.get(i)), top: [] };
@@ -1505,9 +1517,9 @@ export class LanceIndex implements IndexStore {
       group.best = Math.max(group.best, score);
       group.updated = Math.max(group.updated, num(updated?.get(i)));
       if (q.matches > 0) {
-        group.top.push({ id, score });
+        group.top.push({ rowId, score });
         if (group.top.length > q.matches * 2) {
-          group.top.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
+          group.top.sort(byScore);
           group.top.length = q.matches;
         }
       }
@@ -1515,7 +1527,8 @@ export class LanceIndex implements IndexStore {
     return groups;
   }
 
-  /** The page's sessions, and its best records with their excerpts. */
+  /** The page's sessions, and its best records with their excerpts. `events` is the pinned
+   * handle the page's groups were read from: their row ids mean nothing on another version. */
   private async hitsOf(
     meta: Meta,
     gen: string,
@@ -1527,9 +1540,9 @@ export class LanceIndex implements IndexStore {
     const sessions = await this.table(meta, gen, "sessions");
     const picked = page.flatMap((g) =>
       g.top
-        .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1))
+        .sort(byScore)
         .slice(0, q.matches)
-        .map((t) => t.id),
+        .map((t) => t.rowId),
     );
     const [rows, records] = await Promise.all([
       sessions
@@ -1540,10 +1553,9 @@ export class LanceIndex implements IndexStore {
       picked.length === 0
         ? Promise.resolve([])
         : events
-            .query()
-            .where(`id IN (${sqlList(picked)})`)
-            .select(["id", "content_hash", "event_index", "seq", "role", "tool_name", "ts", "text"])
-            .limit(picked.length)
+            .takeRowIds(picked)
+            .select(["content_hash", "event_index", "seq", "role", "tool_name", "ts", "text"])
+            .withRowId()
             .toArray(),
     ]);
     const held = new Map(
@@ -1552,14 +1564,14 @@ export class LanceIndex implements IndexStore {
         return [h.row.id, h] as const;
       }),
     );
-    const byId = new Map(records.map((r) => [String(r.id), r]));
+    const byRowId = new Map(records.map((r) => [BigInt(r._rowid as bigint | number), r]));
     const hits: BackendHit[] = [];
     for (const group of page) {
       const session = held.get(group.key);
       if (!session || session.removed) continue;
       const matches: BackendMatch[] = [];
-      for (const { id } of group.top.slice(0, q.matches)) {
-        const r = byId.get(id);
+      for (const { rowId } of group.top.slice(0, q.matches)) {
+        const r = byRowId.get(rowId);
         if (!r) continue;
         matches.push({
           content_hash: String(r.content_hash),
