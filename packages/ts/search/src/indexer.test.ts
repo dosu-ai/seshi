@@ -1006,6 +1006,34 @@ describe("the indexer (F10.2)", () => {
     expect(warnings.some((w) => w.includes("unreadable change entry"))).toBe(true);
   });
 
+  it("reads up to 32 objects from the store at once", async () => {
+    for (let n = 0; n < 40; n++) {
+      await db().ingest({ format: "trajectory", session_id: `s${n}`, transcript: log(`w${n}`) });
+    }
+    let reading = 0;
+    let most = 0;
+    const slow = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === "get") {
+          return async (key: string) => {
+            most = Math.max(most, ++reading);
+            try {
+              await new Promise((done) => setTimeout(done, 5));
+              return await target.get(key);
+            } finally {
+              reading--;
+            }
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as Store;
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: slow, index, events: EVENTS, now: () => clock });
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
+    expect(most).toBe(32);
+  });
+
   it("stops at once when aborted, without marking the index ready", async () => {
     await db().ingest({ format: "trajectory", session_id: "s1", transcript: log("alpha") });
     const { index, indexer } = setup();

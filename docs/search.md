@@ -478,8 +478,10 @@ span records under `spans/` are never read. The indexer reads the feeds again `s
 after it has caught up, so with an indexer that is caught up a new session is searchable about
 that long after it is stored, and a new owner's first session within a minute (the list of
 owners is read again every minute). The setting schedules the indexer. It promises no time: a
-pass behind a large upload takes longer. Sessions model review dropped never reach the feed, so they are never
-indexed.
+pass behind a large upload takes longer. A pass reads up to 32 change entries, or 32 sessions'
+metadata and traces, from the store at once. A page of 500 new sessions is about 1,500 reads, so
+with 25 ms a request it takes about 1.6 s to read. Sessions model review dropped never reach the
+feed, so they are never indexed.
 
 The index also keeps a copy of every change entry it reads, which is what `GET
 /v1/changes/all` serves: every owner's feed as one, to service tokens and admins

@@ -36,7 +36,12 @@ export const OWNER_REFRESH_MS = 60 * 1000;
 /** How long before the last catch-up an unread entry still counts as new for `behind()`: an
  * entry stamped just before a pass listed its feed, whose write landed after. */
 export const BEHIND_SKEW_MS = 2_000;
-const CONCURRENCY = 8;
+/** How many change entries, or sessions (each its metadata, then its traces, four at once), a
+ * pass reads at once. A page of 500 new sessions is about 1,500 GETs: with 25 ms a request, 8 at
+ * once took 5.8 s and 32 took 1.6 s. More than 32 gained little, and a page of large traces is
+ * bound by decoding them. A session's reads are 4 at once, so this keeps a pass under 128
+ * requests in flight, half of what Bun's fetch sends at once (256). */
+const CONCURRENCY = 32;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
