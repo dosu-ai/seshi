@@ -86,14 +86,14 @@ export const lanceSection = z
       .min(1)
       .default(10_000)
       .describe(
-        "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks at the end of a pass and after each page that more of the pass follows. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. It removes no old versions and does not move the next optimize.",
+        "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks after each page that more of the pass follows, at the end of a pass, and at a pass's budget. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. At the end of a pass (and at its budget), it also optimizes events whenever more than scan_rows rows are unindexed. It removes no old versions and does not move the next optimize.",
       ),
     scan_rows: z
       .int()
       .min(0)
-      .default(20_000)
+      .default(2_000)
       .describe(
-        "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Past it the search reads the full-text index alone, so it stays fast during a large upload, finds the newest sessions once the worker has indexed them, and says partial: true meanwhile. 0 never scans by the count. Keep it above optimize_rows: below it, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, until the hourly optimize. Every page is decided alone, so a cursor can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says.",
+        "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Past it the search reads the full-text index alone, so it stays fast while a compaction runs and during a large upload, finds the newest sessions once the worker has indexed them, and says partial: true meanwhile. 0 never scans by the count. Keep it below optimize_rows so searches stay on the index-only path while a compaction runs; at the end of a pass (and at its budget), the worker compacts events whenever more than this many rows are unindexed, so smaller bursts do not wait for the hourly optimize. Every page is decided alone, so a cursor can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says.",
       ),
     scrub: duration()
       .refine((ms) => ms > 0, "must be above 0")

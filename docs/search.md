@@ -536,7 +536,7 @@ read_consistency = "5s"
 optimize = "1h"
 optimize_commits = 64
 optimize_rows = 10000
-scan_rows = 20000
+scan_rows = 2000
 scrub = "24h"
 ```
 
@@ -574,9 +574,8 @@ scrub = "24h"
   reads their text from the bucket and tokenizes it again, and keeps nothing for the next
   search. That costs about 35 µs of CPU and 1 KB read for each 4,000-character row, on a
   laptop core. So a search scans them only while there are at most `search.lance.scan_rows`
-  (20,000), and then finds a session as soon as an instance has read its commit. Past that
-  number, which
-  takes a bulk upload, the search reads the index alone. It then takes as long as on an idle
+  (2,000), and then finds a session as soon as an instance has read its commit. Past that
+  number, the search reads the index alone. It then takes as long as on an idle
   index, and it leaves out the sessions committed since the last compaction until the next
   one finishes: from there on, how soon a session is found depends on when a compaction
   indexes its rows, not on the two settings above. In a local run
@@ -589,11 +588,13 @@ scrub = "24h"
   way, and so does the old text of a replaced one. A replaced session's new text is in the
   unindexed rows, so such a search finds neither text until a compaction indexes the new one.
   `scan_rows = 0` scans only in the two cases below that ignore the count, so a session
-  is found only after a compaction. Keep `scan_rows` above `optimize_rows`. The `rows` trigger
-  starts a compaction only once `optimize_rows` rows are unindexed. With `scan_rows` below
-  that, a small upload can leave more rows unindexed than a search scans and fewer than the
-  trigger needs. Searches then miss those sessions until the hourly compaction
-  (`search.lance.optimize`), or until more uploads reach `optimize_rows`.
+  is found only after a compaction. Keeping `scan_rows` below `optimize_rows` keeps searches on
+  the fast index-only path while a compaction triggered at `optimize_rows` runs and on the first
+  large page after it. At the end of a pass (and at its 5,000-entry budget), the worker compacts
+  `events` whenever more than `scan_rows` rows are unindexed, even if there are fewer than
+  `optimize_rows`, so a smaller burst never waits for the hourly compaction
+  (`search.lance.optimize`). With `scan_rows = 0`, any pass that committed event rows compacts
+  `events` at its end.
   - **A partial page says so.** A page read from the index alone, with rows left out, has
     `"partial": true`. `total` counts only what the index holds. The CLI and the MCP tool add a
     line to their text. Each page says it for itself.
@@ -681,11 +682,16 @@ scrub = "24h"
   new or replaced sessions adds 2 versions to `events` (1 for continuations), so one busy pass
   of 10 pages does not reach it. Once the full-text index on `events` has
   `search.lance.optimize_rows` (10,000) unindexed rows, the worker optimizes `events` alone and
-  removes no versions, so new sessions reach the index sooner during large uploads. The worker
+  removes no versions, so new sessions reach the index sooner during large uploads. At the end of
+  a pass (and at its 5,000-entry budget), the worker also optimizes `events` alone whenever more
+  than `search.lance.scan_rows` (2,000) rows are unindexed, so rows that searches stopped scanning
+  never wait for the hourly compaction. The worker
   checks at the end of each pass, when a pass stops at its budget of 5,000 entries, and after
   each page that more of the pass follows. The check after a page reads the count from the
-  table's manifest, in one request. It runs only this `rows` compaction of `events`. The hourly
-  compaction, the one by `optimize_commits` and the one of `meta` wait for the end of the pass
+  table's manifest, in one request. It runs only the `optimize_rows` compaction of `events` (and
+  a due retry). The hourly
+  compaction, the one by `optimize_commits`, the end-of-pass `scan_rows` compaction and the one
+  of `meta` wait for the end of the pass
   or its budget, and the page just before those gets no check of its own. After a compaction,
   the check between pages waits three times as long as that compaction took before it starts
   another. A pass that is still reading is behind its feed, and a compaction on a bucket costs
@@ -730,7 +736,7 @@ scrub = "24h"
   compaction become one. A race is over by the first retry. An index LanceDB keeps skipping
   costs five more compactions in its first hour (after 1, 2, 4, 8 and 16 minutes) and one an
   hour after that. Until `events` changes again, the rows such an optimize left are due only
-  by that wait, not by `optimize_rows`: the upkeep at a pass's end does not repeat a
+  by that wait, not by `optimize_rows` or `scan_rows`: the upkeep at a pass's end does not repeat a
   compaction that made no headway between its pages. A restart forgets the retry, and the
   hourly read finds the rows.
   A pass's pages run a retry that is due as well, even with fewer rows than `optimize_rows`.

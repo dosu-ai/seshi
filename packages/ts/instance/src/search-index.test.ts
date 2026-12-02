@@ -462,7 +462,7 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
       readConsistency: 2,
       optimizeCommits: 64,
       optimizeRows: 10_000,
-      scanRows: 20_000,
+      scanRows: 2_000,
       maxScoredRows: 500,
     });
     // The API instance logs too: it says when its searches stop scanning unindexed rows.

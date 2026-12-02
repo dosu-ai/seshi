@@ -242,9 +242,11 @@ const DEFAULT_OPTIMIZE_ROWS = 10_000;
  * a limit on their share of a pass: the first one of a pass does not wait, and neither do the
  * ones at a pass's end and at its budget. */
 const MID_PASS_REST = 3;
-/** Twice `DEFAULT_OPTIMIZE_ROWS`, so a search still scans the rows the worker is busy
- * indexing. It stops only once as many again have been committed meanwhile. */
-const DEFAULT_SCAN_ROWS = 20_000;
+/** Well below `DEFAULT_OPTIMIZE_ROWS`, so searches stay on the index-only fast path while a
+ * compaction triggered at `optimizeRows` runs and on the first large page after it. End-of-pass
+ * upkeep compacts `events` whenever more rows than this are waiting, so smaller bursts never wait
+ * for the hourly optimize. */
+const DEFAULT_SCAN_ROWS = 2_000;
 /** A reader says each thing about how its searches read unindexed rows at most this often. */
 const SCAN_LOG_EVERY = MINUTE;
 /** The first wait after an optimize of `events` that made no headway while searches read the
@@ -1234,8 +1236,9 @@ export class LanceIndex implements IndexStore {
    * and tokenizes it again, about as much work per row as indexing it, and keeps nothing for
    * the next search. So a search scans at most `scanRows` of them. Past that it reads the
    * full-text index alone (`indexOnly`, LanceDB's `fastSearch()`), and its answer is `partial`:
-   * it leaves those rows out until the worker has indexed them, which `optimizeRows` has made
-   * due by then. With `scanRows` 0 it reads the index alone whatever the count. Rows deleted or
+   * it leaves those rows out until the worker has indexed them, which `optimizeRows` does between
+   * pages and the pass's own upkeep does at the end of a pass whenever more than `scanRows` rows
+   * are waiting. With `scanRows` 0 it reads the index alone whatever the count. Rows deleted or
    * replaced since are left out either way.
    *
    * Every page is decided here alone, as a first page would be: a cursor is an offset and
@@ -2218,23 +2221,25 @@ export class LanceIndex implements IndexStore {
    * no reader can still hold, when something was committed and `optimizeEvery` has elapsed. The
    * tables that changed, the same way, once one has advanced `optimizeCommits` versions since
    * its last `optimize()`. `events` alone, removing no version, once its full-text index has
-   * `optimizeRows` unindexed rows. Only the first moves `optimized_at`: the others leave the
-   * hourly pass due, which compacts the tables they skip and removes old versions. Versions are
-   * read only for a generation committed to since they were last read, or one with a full pass
-   * owed whose `optimizeEvery` has come: an idle pass reads none. Index stats are read when
-   * neither of the first two is due, on the pass after an optimize of `events` set a `recheck`,
-   * and once an `optimizeEvery` for a generation with nothing to compact. Those two optimize
-   * `events` when any row is outside the full-text index: alone (as for `optimizeRows`) for a
-   * recheck, and as the hourly pass for the hourly read, which also runs when that read fails.
-   * With nothing else due, those two read the index before any table version.
+   * `optimizeRows` unindexed rows, or at the end of a pass (`!rowsOnly`) whenever more rows than
+   * a search scans (`scanRows`) are outside it. Only the first moves `optimized_at`: the others
+   * leave the hourly pass due, which compacts the tables they skip and removes old versions.
+   * Versions are read only for a generation committed to since they were last read, or one with a
+   * full pass owed whose `optimizeEvery` has come: an idle pass reads none. Index stats are read
+   * when neither of the first two is due, on the pass after an optimize of `events` set a
+   * `recheck`, and once an `optimizeEvery` for a generation with nothing to compact. Those two
+   * optimize `events` when any row is outside the full-text index: alone (as for `optimizeRows`)
+   * for a recheck, and as the hourly pass for the hourly read, which also runs when that read
+   * fails. With nothing else due, those two read the index before any table version.
    *
    * An optimize of `events` that made no headway sets no recheck. While it leaves more rows
    * outside the index than a search scans (`scanRows`), searches read the index alone and miss
    * them, so another optimize of `events` alone is due after a wait (`retryDue`).
    *
    * `rowsOnly` (between the pages of a pass, `afterCommit`) leaves the hourly pass, the one by
-   * `optimizeCommits` and the optimize of `meta` to the pass's own upkeep. It runs only an
-   * optimize of `events` alone: by `optimizeRows`, a recheck, or a retry. */
+   * `optimizeCommits`, the end-of-pass `scanRows` trigger and the optimize of `meta` to the
+   * pass's own upkeep. It runs only an optimize of `events` alone: by `optimizeRows`, a recheck,
+   * or a retry. */
   private async optimizeDue(
     meta: Meta,
     now: number,
@@ -2348,7 +2353,10 @@ export class LanceIndex implements IndexStore {
           const sameTail =
             this.stuck.has(gen) && !retry && baseline.get(events) === versions.get(events);
           byRows =
-            (!sameTail && (unindexed >= maxUnindexed || (flagged && unindexed > 0))) ||
+            (!sameTail &&
+              (unindexed >= maxUnindexed ||
+                (!rowsOnly && unindexed > scanned) ||
+                (flagged && unindexed > 0))) ||
             (retry && unindexed > scanned);
           byHour = byTime && unindexed > 0;
         }
