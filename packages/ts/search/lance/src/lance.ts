@@ -889,6 +889,15 @@ export class LanceIndex implements IndexStore {
     return this.options.prefix !== false;
   }
 
+  /** Whether `gen` keeps word prefixes, as its stored config says. A worker opened with
+   * another `prefix` builds a new generation beside the live one, and still writes, scrubs and
+   * indexes the live one as it was built, so its readers keep answering `word*`. */
+  private genPrefix(meta: Meta, gen: string): boolean {
+    const written = meta.get(gk(gen, "config"));
+    if (written === undefined) return this.prefixEnabled;
+    return (JSON.parse(written) as GenConfig).prefix !== false;
+  }
+
   private get consistency(): number {
     return this.options.readConsistency ?? 5;
   }
@@ -1091,9 +1100,9 @@ export class LanceIndex implements IndexStore {
     await this.setMeta({ [gk(gen, "config")]: JSON.stringify(this.expected) });
   }
 
-  private async textIndexes(table: Table, kind: Kind): Promise<void> {
+  private async textIndexes(table: Table, kind: Kind, prefix: boolean): Promise<void> {
     for (const [column, config] of TEXT_INDEXES[kind] ?? []) {
-      if (column === "text_prefix" && !this.prefixEnabled) continue;
+      if (column === "text_prefix" && !prefix) continue;
       await table.createIndex(column, { config: config(), replace: true });
     }
   }
@@ -1835,7 +1844,7 @@ export class LanceIndex implements IndexStore {
     return out;
   }
 
-  private eventRows(update: SessionUpdate): Record<string, unknown>[] {
+  private eventRows(update: SessionUpdate, prefix: boolean): Record<string, unknown>[] {
     const { session } = update;
     const fields = copied(session);
     const rows: Record<string, unknown>[] = [];
@@ -1858,7 +1867,7 @@ export class LanceIndex implements IndexStore {
         ts: event.timestamp === undefined ? null : new Date(event.timestamp),
         chars: event.chars,
         text,
-        text_prefix: this.prefixEnabled ? prefixesOf(text) : "",
+        text_prefix: prefix ? prefixesOf(text) : "",
         ...fields,
       });
     }
@@ -1914,6 +1923,7 @@ export class LanceIndex implements IndexStore {
     const retimed: IndexedSession[] = [];
     let removed = 0;
     let scrub = false;
+    const prefix = this.genPrefix(meta, gen);
     for (const update of page.updates) {
       const { session } = update;
       const existing = held.get(session.archive_id);
@@ -1929,7 +1939,7 @@ export class LanceIndex implements IndexStore {
           continue;
         }
       }
-      const rows = this.eventRows(update);
+      const rows = this.eventRows(update, prefix);
       eventRows.push(...rows);
       const calls = this.callRows(update);
       callRows.push(...calls);
@@ -2352,7 +2362,10 @@ export class LanceIndex implements IndexStore {
     if (meta.get(gk(gen, "indexed")) === undefined) {
       // A generation's full-text indexes are built once, when it has caught up.
       this.committed?.add(gen);
-      for (const kind of KINDS) await this.textIndexes(await this.table(meta, gen, kind), kind);
+      const prefix = this.genPrefix(meta, gen);
+      for (const kind of KINDS) {
+        await this.textIndexes(await this.table(meta, gen, kind), kind, prefix);
+      }
       values[gk(gen, "indexed")] = at;
     }
     const events = await this.table(meta, gen, "events");
@@ -3233,6 +3246,7 @@ export class LanceIndex implements IndexStore {
             kind,
             name,
             meta.get(gk(gen, "indexed")) !== undefined,
+            this.genPrefix(meta, gen),
             run,
           );
           await this.options.beforeScrubStep?.("switch", kind);
@@ -3290,6 +3304,7 @@ export class LanceIndex implements IndexStore {
     kind: Kind,
     name: string,
     text: boolean,
+    prefix: boolean,
     run: ScrubRun,
   ): Promise<Table> {
     const step = (s: ScrubStep) => this.options.beforeScrubStep?.(s, kind);
@@ -3344,7 +3359,7 @@ export class LanceIndex implements IndexStore {
     await index();
     if (text) {
       await run.beat();
-      await this.textIndexes(copy, kind);
+      await this.textIndexes(copy, kind, prefix);
     }
     return copy;
   }

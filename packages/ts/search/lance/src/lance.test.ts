@@ -4529,6 +4529,39 @@ describe("LanceIndex", () => {
     expect(await names(toggled, "deployable")).toEqual(["s1"]);
   });
 
+  it("keeps the live generation's prefix index when a prefix-off worker scrubs it mid-rebuild", async () => {
+    const signal = new AbortController().signal;
+    const first = await open();
+    await commit(first, [replace(1, ["deployable"])]);
+    await pass(first);
+    const g1 = await first.generation();
+
+    // A worker opened with prefix: false builds g2 beside g1, and scrubs both before g2 is live.
+    const toggled = await open({ prefix: false });
+    const g2 = await toggled.generation();
+    expect(g2).not.toBe(g1);
+    await toggled.scrub(signal);
+
+    const scrubbed = readdirSync(join(uri, g1))
+      .map((f) => f.replace(/\.lance$/, ""))
+      .filter((f) => f.startsWith("events_"))
+      .sort()
+      .at(-1) as string;
+    const db = await connect(join(uri, g1));
+    const tbl = await db.openTable(scrubbed);
+    try {
+      expect((await tbl.listIndices()).map((i) => i.name)).toContain("text_prefix_idx");
+      const rows = await tbl.query().select(["text_prefix"]).toArray();
+      expect(rows.map((r) => r.text_prefix)).toEqual([prefixesOf("deployable")]);
+    } finally {
+      tbl.close();
+      db.close();
+    }
+    // A reader built for g1 still answers `word*` from its index.
+    const reader = await open({ readOnly: true });
+    expect(await names(reader, "dep*")).toEqual(["s1"]);
+  });
+
   it("uses incremental compactionOptions for rows/commits triggers and full options for scheduled time triggers", async () => {
     const signal = new AbortController().signal;
     const { index, gen } = await caughtUp({
