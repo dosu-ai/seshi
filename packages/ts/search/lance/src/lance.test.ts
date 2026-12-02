@@ -1347,8 +1347,11 @@ describe("LanceIndex", () => {
     // Defaults: optimizeRows 10,000, and scanRows unset, so a search scans up to 9,999 rows.
     const { index, logs, gen } = await caughtUp({ optimizeCommits: 64 });
     const said: string[] = [];
+    // "common" matches 10,001 rows here, and s3's one row scores the same as each of s2's: past
+    // the default 10,000 scored rows, which tied row is left out follows the fragment layout.
     const reader = await open({
       readOnly: true,
+      maxScoredRows: 20_000,
       log: { info: (l) => said.push(l), warn: () => {}, error: () => {} },
     });
 
