@@ -73,15 +73,24 @@ describe("originalChars", () => {
 
   it("adds back what the truncation marker says was left out", () => {
     const marker = "\n… [truncated, 900 more chars]";
+    const cutTo = (text: string) => originalChars(text, codePoints(text));
     // head-tail, the default: the marker after the larger half of what was kept.
-    expect(originalChars(`${"a".repeat(51)}${marker}${"b".repeat(50)}`)).toBe(1_001);
+    expect(cutTo(`${"a".repeat(51)}${marker}${"b".repeat(50)}`)).toBe(1_001);
     // head: the marker at the end.
-    expect(originalChars(`${"a".repeat(100)}${marker}`)).toBe(1_000);
+    expect(cutTo(`${"a".repeat(100)}${marker}`)).toBe(1_000);
   });
 
   it("does not read the marker's words elsewhere in a tool's output as a cut", () => {
     const text = `${"a".repeat(10)}\n… [truncated, 900 more chars]${"b".repeat(50)}`;
-    expect(originalChars(text)).toBe(codePoints(text));
+    expect(originalChars(text, codePoints(text))).toBe(codePoints(text));
+  });
+
+  it("does not read a marker in a short output, which the library did not cut", () => {
+    // The marker where a cut would put it, but in a result well under the limit.
+    const short = "ok\n… [truncated, 1000 more chars]";
+    expect(originalChars(short)).toBe(codePoints(short));
+    const middle = `${"a".repeat(51)}\n… [truncated, 900 more chars]${"b".repeat(50)}`;
+    expect(originalChars(middle)).toBe(codePoints(middle));
   });
 
   it("does not read a marker past the limit as a cut", () => {

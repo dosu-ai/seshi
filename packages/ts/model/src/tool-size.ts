@@ -17,10 +17,12 @@ export function codePoints(text: string): number {
 /** A tool result's length before normalization cut it, in code points: what was kept plus the
  * `N more chars` its marker names when it was cut, else its own length. A marker counts only
  * where the library puts one (after the larger half of what it kept, or at the end) in a result
- * that fits the limit, so the same words in a tool's own output are not read as a cut. */
+ * the library filled to its limit (it keeps as much as fits, so a cut result is the limit long,
+ * or one less where the marker's number lost a digit), so the same words in a tool's own,
+ * shorter output are not read as a cut. */
 export function originalChars(content: string, limit: number | null = TOOL_RESULT_LIMIT): number {
   const length = codePoints(content);
-  if (limit !== null && length > limit) return length;
+  if (limit !== null && (length > limit || length < limit - 1)) return length;
   for (const match of content.matchAll(CUT_MARKER)) {
     const kept = length - codePoints(match[0]);
     const at = codePoints(content.slice(0, match.index));
