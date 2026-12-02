@@ -745,7 +745,9 @@ scrub = "24h"
   changed since the worker last looked, it looks for an entry stamped past `through` that
   another worker committed (the outgoing one in a rolling restart), so that entry does not wait
   the 5 minutes. A worker that finds `meta` due for compaction checks first that another worker
-  has not just compacted it. So on an
+  has not just compacted it. To see those commits, an idle pass reads the latest version of
+  `meta` four times and of the generation's `cursors`, `changes`, `events` and `sessions` tables
+  once each, one LIST request of the bucket per read and 8 per pass. So on an
   idle index whose worker runs continuously, `caught_up_at` (in `seshi search --status` and in
   search answers) and the search-index job's `caught_up_age_ms` can be about 5 minutes old, plus
   up to one `search.interval` until the next pass writes it, and

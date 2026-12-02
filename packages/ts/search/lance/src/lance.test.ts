@@ -11,6 +11,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, Index, MatchQuery, makeArrowTable, Operator, Query } from "@lancedb/lancedb";
@@ -4773,6 +4775,158 @@ describe("LanceIndex", () => {
         }
       },
     );
+
+    it("issues one S3 LIST per table on an idle pass with the default read consistency", async () => {
+      const objects = new Map<string, Buffer>();
+      const lists: string[] = [];
+      const xmlEscape = (s: string) =>
+        s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const server = createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const parts = url.pathname.replace(/^\/+/, "").split("/");
+        const bucket = parts[0] ?? "";
+        const key = parts.slice(1).join("/");
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
+            const prefix = url.searchParams.get("prefix") ?? "";
+            const delimiter = url.searchParams.get("delimiter") ?? "";
+            lists.push(prefix);
+            const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+            const contents: string[] = [];
+            const prefixes = new Set<string>();
+            for (const k of keys) {
+              if (delimiter) {
+                const rest = k.slice(prefix.length);
+                const idx = rest.indexOf(delimiter);
+                if (idx >= 0) {
+                  prefixes.add(prefix + rest.slice(0, idx + delimiter.length));
+                  continue;
+                }
+              }
+              const buf = objects.get(k) as Buffer;
+              contents.push(
+                `<Contents><Key>${xmlEscape(k)}</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>"abc"</ETag><Size>${buf.length}</Size></Contents>`,
+              );
+            }
+            const cp = [...prefixes]
+              .sort()
+              .map((p) => `<CommonPrefixes><Prefix>${xmlEscape(p)}</Prefix></CommonPrefixes>`)
+              .join("");
+            const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${xmlEscape(bucket)}</Name><Prefix>${xmlEscape(prefix)}</Prefix><KeyCount>${contents.length + prefixes.size}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${contents.join("")}${cp}</ListBucketResult>`;
+            res.writeHead(200, { "content-type": "application/xml" });
+            res.end(xml);
+            return;
+          }
+          if (req.method === "PUT") {
+            objects.set(key, Buffer.concat(chunks));
+            res.writeHead(200, { etag: '"abc"' });
+            res.end();
+            return;
+          }
+          if (req.method === "GET") {
+            const buf = objects.get(key);
+            if (!buf) {
+              res.writeHead(404, { "content-type": "application/xml" });
+              res.end(`<Error><Code>NoSuchKey</Code></Error>`);
+              return;
+            }
+            const range = req.headers.range;
+            if (range) {
+              const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+              if (m) {
+                const start = Number(m[1]);
+                const end = m[2] ? Math.min(Number(m[2]), buf.length - 1) : buf.length - 1;
+                const slice = buf.subarray(start, end + 1);
+                res.writeHead(206, {
+                  "content-range": `bytes ${start}-${end}/${buf.length}`,
+                  "content-length": String(slice.length),
+                  etag: '"abc"',
+                });
+                res.end(slice);
+                return;
+              }
+            }
+            res.writeHead(200, { "content-length": String(buf.length), etag: '"abc"' });
+            res.end(buf);
+            return;
+          }
+          if (req.method === "HEAD") {
+            const buf = objects.get(key);
+            if (!buf) {
+              res.writeHead(404);
+              res.end();
+              return;
+            }
+            res.writeHead(200, { "content-length": String(buf.length), etag: '"abc"' });
+            res.end();
+            return;
+          }
+          if (req.method === "DELETE") {
+            objects.delete(key);
+            res.writeHead(204);
+            res.end();
+            return;
+          }
+          res.writeHead(501);
+          res.end();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      const storageOptions = {
+        aws_endpoint: `http://127.0.0.1:${port}`,
+        aws_region: "us-east-1",
+        aws_access_key_id: "test",
+        aws_secret_access_key: "test",
+        aws_allow_http: "true",
+        aws_virtual_hosted_style_request: "false",
+      };
+      const index = await openLanceIndex(
+        {
+          uri: "s3://test-bucket/idx",
+          storageOptions,
+          now: () => clock,
+          optimizeEvery: 24 * 60 * 60_000,
+        },
+        { deployment: "d", events: EVENTS, feed: true },
+      );
+      opened.push(index);
+      const signal = new AbortController().signal;
+      try {
+        const gen = await index.generation();
+        await index.readThrough(gen, at(clock));
+        expect(await index.passDone(gen, at(clock))).toBe(true);
+        await index.maintain(signal);
+        // Warm up the manual-consistency handles on one idle pass.
+        clock += IDLE;
+        await index.readThrough(gen, at(clock));
+        expect(await index.passDone(gen, at(clock))).toBe(true);
+        await index.maintain(signal);
+
+        clock += IDLE;
+        lists.length = 0;
+        await index.readThrough(gen, at(clock));
+        expect(lists).toEqual(["idx/meta.lance/_versions/", `idx/${gen}/changes.lance/_versions/`]);
+
+        lists.length = 0;
+        expect(await index.passDone(gen, at(clock))).toBe(true);
+        expect(lists).toEqual([
+          "idx/meta.lance/_versions/",
+          `idx/${gen}/events.lance/_versions/`,
+          `idx/${gen}/sessions.lance/_versions/`,
+        ]);
+
+        lists.length = 0;
+        await index.maintain(signal);
+        expect(lists).toEqual(["idx/meta.lance/_versions/"]);
+      } finally {
+        await index.close();
+        opened.pop();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
   });
 
   describe("behind the indexer", () => {

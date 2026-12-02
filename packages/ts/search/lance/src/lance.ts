@@ -184,7 +184,9 @@ function sameVersions(a: Versions, b: Versions): boolean {
 }
 
 /** `table`'s latest version, with whatever another process committed within
- * `readConsistency`: the handle shows it from now on too. */
+ * `readConsistency`. `table` is a handle opened without `readConsistency` (`latest()`): on one
+ * with it, LanceDB 0.41 lists the table's versions again on the read after `checkoutLatest()`,
+ * so this would cost two LIST requests where it costs one. */
 async function latestVersion(table: Table): Promise<number> {
   await table.checkoutLatest();
   return table.version();
@@ -756,10 +758,17 @@ export class LanceIndex implements IndexStore {
   private readonly expected: GenConfig;
   private readonly deployment: string;
   private readonly now: () => number;
+  /** The connection `meta` is opened on: without `readConsistency`, since every read of it
+   * checks out its latest version itself, and LanceDB lists the versions once more on the read
+   * after that on a handle with it. */
   private root: Connection | undefined;
   private metaTable: Table | undefined;
   private readonly gens = new Map<string, Promise<Connection>>();
   private readonly tables = new Map<string, Promise<Table>>();
+  /** Each generation's connection without `readConsistency`, and the handles on it that read
+   * a table's latest version (`latest()`), one LIST request each. */
+  private readonly latestGens = new Map<string, Promise<Connection>>();
+  private readonly latestTables = new Map<string, Promise<Table>>();
   private cached: { meta: Meta; at: number } | undefined;
   /** The read of `meta` in flight, which callers asking at once (readiness probes) share. */
   private metaRead: Promise<Meta> | undefined;
@@ -868,9 +877,11 @@ export class LanceIndex implements IndexStore {
     return this.options.uri;
   }
 
-  private connect(uri: string): Promise<Connection> {
+  /** `manual`: without `readConsistency`, for handles that check out the latest version before
+   * each read themselves. */
+  private connect(uri: string, manual = false): Promise<Connection> {
     return connect(uri, {
-      readConsistencyInterval: this.consistency,
+      ...(manual ? {} : { readConsistencyInterval: this.consistency }),
       ...(this.options.storageOptions ? { storageOptions: this.options.storageOptions } : {}),
     });
   }
@@ -878,7 +889,7 @@ export class LanceIndex implements IndexStore {
   /** Connect, and as the indexer, make sure `meta` names this deployment and a generation
    * built for this config is live or being built. */
   async open(): Promise<void> {
-    this.root = await this.connect(this.options.uri);
+    this.root = await this.connect(this.options.uri, true);
     this.metaTable = await this.openMeta();
     if (this.metaTable === undefined && !this.options.readOnly) {
       this.metaTable = await this.root.createEmptyTable("meta", SCHEMAS.meta, { existOk: true });
@@ -926,12 +937,12 @@ export class LanceIndex implements IndexStore {
    * several ask at once (every API instance's readiness probe asks); `fresh` reads it now. */
   private meta(fresh = false): Promise<Meta> {
     const now = this.now();
-    if (fresh) return this.readMeta(true, now);
+    if (fresh) return this.readMeta(now);
     if (this.cached && now - this.cached.at < this.consistency * 1000) {
       return Promise.resolve(this.cached.meta);
     }
     if (this.metaRead === undefined) {
-      const read = this.readMeta(false, now);
+      const read = this.readMeta(now);
       const done = () => {
         if (this.metaRead === read) this.metaRead = undefined;
       };
@@ -941,13 +952,14 @@ export class LanceIndex implements IndexStore {
     return this.metaRead;
   }
 
-  private async readMeta(fresh: boolean, now: number): Promise<Meta> {
+  private async readMeta(now: number): Promise<Meta> {
     const writes = this.metaWrites;
     const meta: Meta = new Map();
     // A reader opened before the indexer made the index finds none, and keeps that as long.
     this.metaTable ??= await this.openMeta();
     if (this.metaTable !== undefined) {
-      if (fresh) await this.metaTable.checkoutLatest();
+      // The handle has no `readConsistency`: `meta()` keeps a read that long instead.
+      await this.metaTable.checkoutLatest();
       const rows = await this.metaTable.query().select(["key", "value"]).toArray();
       for (const row of rows) meta.set(String(row.key), String(row.value));
     }
@@ -1033,6 +1045,32 @@ export class LanceIndex implements IndexStore {
       this.tables.set(key, table);
     }
     return table;
+  }
+
+  /** `kind`'s latest version in `gen`, with whatever another worker committed within
+   * `readConsistency`: one LIST request, on a handle kept for this, which then reads that
+   * version until the next call. */
+  private async latest(
+    meta: Meta,
+    gen: string,
+    kind: Kind,
+  ): Promise<{ table: Table; version: number }> {
+    const name = this.tableName(meta, gen, kind);
+    const key = `${gen}/${name}`;
+    let table = this.latestTables.get(key);
+    if (!table) {
+      let db = this.latestGens.get(gen);
+      if (!db) {
+        db = this.connect(under(this.options.uri, gen), true);
+        db.catch(() => this.latestGens.delete(gen));
+        this.latestGens.set(gen, db);
+      }
+      table = db.then((d) => d.openTable(name));
+      table.catch(() => this.latestTables.delete(key));
+      this.latestTables.set(key, table);
+    }
+    const opened = await table;
+    return { table: opened, version: await latestVersion(opened) };
   }
 
   /** A new table, with its scalar indexes unless they are to be built once it is filled. */
@@ -1676,7 +1714,7 @@ export class LanceIndex implements IndexStore {
   }
 
   async close(): Promise<void> {
-    for (const table of this.tables.values()) {
+    for (const table of [...this.tables.values(), ...this.latestTables.values()]) {
       try {
         (await table).close();
       } catch {
@@ -1684,10 +1722,11 @@ export class LanceIndex implements IndexStore {
       }
     }
     this.tables.clear();
+    this.latestTables.clear();
     if (this.pinned !== undefined) this.closePinned(this.pinned);
     this.pinned = undefined;
     this.metaTable?.close();
-    for (const db of this.gens.values()) {
+    for (const db of [...this.gens.values(), ...this.latestGens.values()]) {
       try {
         (await db).close();
       } catch {
@@ -1695,6 +1734,7 @@ export class LanceIndex implements IndexStore {
       }
     }
     this.gens.clear();
+    this.latestGens.clear();
     this.root?.close();
   }
 
@@ -2234,8 +2274,8 @@ export class LanceIndex implements IndexStore {
       // The newest entry past `held`, once the copy has changed since the last look: another
       // worker may have committed it and marked it seen, so no pass of this one reads it. The
       // `stamp` index makes this a few milliseconds.
-      const changes = await this.table(meta, gen, "changes");
-      const version = await latestVersion(changes);
+      // Read on the handle that found the version, so the query sees every entry it holds.
+      const { table: changes, version } = await this.latest(meta, gen, "changes");
       if (this.feedChecked.get(gen) !== version) {
         const rows = await changes
           .query()
@@ -2276,16 +2316,23 @@ export class LanceIndex implements IndexStore {
     // live, always writes.
     const writes = this.writes.get(gen) ?? 0;
     const last = this.caughtUpWritten.get(gen);
+    let counted:
+      | {
+          events: { table: Table; version: number };
+          sessions: { table: Table; version: number };
+          tables: Map<string, number>;
+        }
+      | undefined;
     if (
       last !== undefined &&
       last.writes === writes &&
       this.now() - last.at < IDLE_META_EVERY &&
       meta.get(gk(gen, "indexed")) !== undefined &&
       meta.get(gk(gen, "ready_at")) !== undefined &&
-      this.building(meta) !== gen &&
-      sameVersions(last.tables, await this.countedVersions(meta, gen))
+      this.building(meta) !== gen
     ) {
-      return true;
+      counted = await this.countedTables(meta, gen);
+      if (sameVersions(last.tables, counted.tables)) return true;
     }
     const values: Record<string, string> = { [gk(gen, "caught_up_at")]: at };
     if (meta.get(gk(gen, "ready_at")) === undefined) values[gk(gen, "ready_at")] = at;
@@ -2295,12 +2342,12 @@ export class LanceIndex implements IndexStore {
       for (const kind of KINDS) await this.textIndexes(await this.table(meta, gen, kind), kind);
       values[gk(gen, "indexed")] = at;
     }
-    const events = await this.table(meta, gen, "events");
-    const sessions = await this.table(meta, gen, "sessions");
-    // Read before the counts: a commit between the two makes the next pass count again.
-    const tables = await this.countedVersions(meta, gen);
-    values[gk(gen, "events")] = String(await events.countRows());
-    values[gk(gen, "sessions")] = String(await sessions.countRows("removed = false"));
+    // Counted on the handles that read the versions, which stay at them: each count is of
+    // the version recorded beside it, and a later commit makes the next pass count again.
+    counted ??= await this.countedTables(meta, gen);
+    const { tables } = counted;
+    values[gk(gen, "events")] = String(await counted.events.table.countRows());
+    values[gk(gen, "sessions")] = String(await counted.sessions.table.countRows("removed = false"));
     // Building the full-text indexes can take minutes: decide on `meta` as it is now.
     const fresh = await this.meta(true);
     if (
@@ -2324,15 +2371,17 @@ export class LanceIndex implements IndexStore {
     return true;
   }
 
-  /** The latest versions of the tables `passDone` counts, by name. Another worker may have
-   * committed to them within `readConsistency`, which the handles would not show yet. */
-  private async countedVersions(meta: Meta, gen: string): Promise<Map<string, number>> {
-    const out = new Map<string, number>();
-    for (const kind of ["events", "sessions"] as const) {
-      const table = await this.table(meta, gen, kind);
-      out.set(this.tableName(meta, gen, kind), await latestVersion(table));
-    }
-    return out;
+  /** The latest versions and handles of the tables `passDone` counts, by name. Another worker
+   * may have committed to them within `readConsistency`, which the shared handles would not show
+   * yet. */
+  private async countedTables(meta: Meta, gen: string) {
+    const events = await this.latest(meta, gen, "events");
+    const sessions = await this.latest(meta, gen, "sessions");
+    const tables = new Map([
+      [this.tableName(meta, gen, "events"), events.version],
+      [this.tableName(meta, gen, "sessions"), sessions.version],
+    ]);
+    return { events, sessions, tables };
   }
 
   /** A new generation beside the live one, which keeps answering until this one catches up
@@ -2355,9 +2404,11 @@ export class LanceIndex implements IndexStore {
     const now = this.now();
     const grace = this.options.grace ?? 15 * MINUTE;
     let meta = await this.meta(true);
+    const writes = this.metaWrites;
     await this.emptyTrash(meta, now - grace);
     if (signal.aborted) return;
-    meta = await this.meta(true);
+    // Read again only after emptying the trash wrote it: a fresh read moments ago is current.
+    if (this.metaWrites !== writes) meta = await this.meta(true);
     const rebuild = meta.get(REBUILD_REQUESTED);
     if (rebuild !== undefined) {
       // `seshi search --rebuild`: the worker starts it, so no second writer ever resets the
@@ -3354,9 +3405,12 @@ export class LanceIndex implements IndexStore {
         this.forget(item.gen, item.table);
       } else {
         await db.dropAllTables().catch(() => undefined);
-        for (const key of [...this.tables.keys()]) {
+        for (const key of new Set([...this.tables.keys(), ...this.latestTables.keys()])) {
           if (key.startsWith(`${item.gen}/`)) this.forget(item.gen, key.slice(item.gen.length + 1));
         }
+        const latestDb = this.latestGens.get(item.gen);
+        this.latestGens.delete(item.gen);
+        latestDb?.then((d) => d.close()).catch(() => undefined);
         const prefix = `${item.gen}.`;
         const stale = [...meta.keys()].filter((k) => k.startsWith(prefix));
         if (stale.length > 0) {
@@ -3371,9 +3425,11 @@ export class LanceIndex implements IndexStore {
 
   private forget(gen: string, name: string): void {
     const key = `${gen}/${name}`;
-    const table = this.tables.get(key);
-    this.tables.delete(key);
-    table?.then((t) => t.close()).catch(() => undefined);
+    for (const cache of [this.tables, this.latestTables]) {
+      const table = cache.get(key);
+      cache.delete(key);
+      table?.then((t) => t.close()).catch(() => undefined);
+    }
   }
 }
 
