@@ -3925,6 +3925,12 @@ describe("LanceIndex", () => {
       const meta = await metaTable();
       const counts = vi.spyOn(Object.getPrototypeOf(meta.table), "countRows");
       try {
+        // The compaction moved the tables' versions, and another worker's commit could have
+        // landed in it: the next pass counts again.
+        clock += IDLE;
+        counts.mockClear();
+        expect(await pass(index)).toBe(true);
+        expect(counts).toHaveBeenCalled();
         const version = await meta.version();
         const first = await index.state();
         expect(first.sessions).toBe(1);
@@ -4252,6 +4258,8 @@ describe("LanceIndex", () => {
         return meta.version();
       };
       try {
+        // The first pass counts again after the catch-up's compaction; the ones after it are idle.
+        expect(await s.run()).toMatchObject({ caught_up: true, indexed: 0 });
         const idle = await version();
         for (let n = 0; n < 5; n++) {
           expect(await s.run()).toMatchObject({ caught_up: true, indexed: 0 });

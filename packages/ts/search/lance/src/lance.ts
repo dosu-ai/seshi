@@ -793,8 +793,10 @@ export class LanceIndex implements IndexStore {
   private readonly writes = new Map<string, number>();
   /** What `passDone` last wrote to `meta`, by generation: the generation's `writes` then, when,
    * and the versions of the `events` and `sessions` tables it counted, by name. Another worker
-   * may commit to them (a rolling restart), so a pass writes again once they differ. Lost on a
-   * restart, so the first pass after one writes. */
+   * may commit to them (a rolling restart), so a pass writes again once they differ. A
+   * compaction moves them too, and counts as a change: another worker's commit can land between
+   * the version read before an optimize and the optimize, and the version it produces then holds
+   * that commit. Lost on a restart, so the first pass after one writes. */
   private readonly caughtUpWritten = new Map<
     string,
     { writes: number; at: number; tables: Map<string, number> }
@@ -2881,9 +2883,6 @@ export class LanceIndex implements IndexStore {
           await table.optimize({ cleanupOlderThan });
           const produced = await table.version();
           versions.set(name, produced);
-          // Compaction keeps every row: the counts `passDone` wrote for `before` still hold.
-          const counted = this.caughtUpWritten.get(gen)?.tables;
-          if (counted?.get(name) === before) counted.set(name, produced);
           if (check) await this.checkIndexed(table, gen, name, before, produced, rowsBefore);
           await table.checkoutLatest();
           if ((await table.version()) > produced) concurrent = true;

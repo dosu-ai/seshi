@@ -682,7 +682,8 @@ scrub = "24h"
   search` under cron) adds its writes to those of the workers before it. A pass that commits
   something records that the index caught up at once. A pass that commits nothing records it
   only when 5 minutes have passed since the last time, or when the session or event tables have
-  changed since it last counted them (another worker committed to them in a rolling restart).
+  changed since it last counted them (another worker committed to them in a rolling restart,
+  or a compaction rewrote them).
   The `through` of `GET /v1/changes/all` moves at once after a pass that commits a change entry
   stamped past it, and otherwise once every 5 minutes. Whenever the index's copy of the feed has
   changed since the worker last looked, it looks for an entry stamped past `through` that
