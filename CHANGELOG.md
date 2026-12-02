@@ -1,3 +1,11 @@
+# [0.42.0](https://github.com/dosu-ai/seshi/compare/v0.41.1...v0.42.0) (2026-12-02)
+
+
+### Features
+
+* pace backfills and bound ingest memory (more_delay, ingest 429, sliced LanceDB merges) ([#126](https://github.com/dosu-ai/seshi/issues/126)) ([3de967a](https://github.com/dosu-ai/seshi/commit/3de967a789ae7c00af7e622ddf518b53c90be86d))
+* record each tool result's size before normalization cuts it ([#127](https://github.com/dosu-ai/seshi/issues/127)) ([5b3890a](https://github.com/dosu-ai/seshi/commit/5b3890acca72050e4f77fe116030be78b34e762b))
+
 ## [0.41.1](https://github.com/dosu-ai/seshi/compare/v0.41.0...v0.41.1) (2026-12-02)
 
 

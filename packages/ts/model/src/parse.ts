@@ -180,6 +180,7 @@ function eventsOf(records: readonly TraceRecord[]): TraceEvent[] {
         const name = toolNames.get(record.tool_call_id);
         if (name !== undefined) event.tool_name = name;
         if (record.ok !== undefined) event.ok = record.ok;
+        if (record.size !== undefined) event.size = record.size;
         events.push(event);
         break;
       }

@@ -35,6 +35,9 @@
     "role": "tool",
     "tool_call_id": "toolu_01AbCdEfGhJkLmNpQr",
     "content": "export const KEY = 1;  \r\n",
-    "timestamp": "2026-09-01T00:00:07.000Z"
+    "timestamp": "2026-09-01T00:00:07.000Z",
+    "size": {
+      "chars": 25
+    }
   }
 ]

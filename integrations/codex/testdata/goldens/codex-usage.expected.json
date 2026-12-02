@@ -36,7 +36,10 @@
       "text": "a.txt",
       "timestamp": "2026-10-03T10:00:03.000Z",
       "tool_call_id": "call_1",
-      "tool_name": "shell"
+      "tool_name": "shell",
+      "size": {
+        "chars": 5
+      }
     },
     {
       "index": 4,
