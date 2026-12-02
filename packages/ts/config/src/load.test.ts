@@ -144,6 +144,7 @@ describe("precedence (F1.1)", () => {
         optimize: 3_600_000,
         optimize_commits: 64,
         optimize_rows: 10_000,
+        batch_bytes: 32 * 1024 * 1024,
         scrub: 86_400_000,
         max_scored_rows: 10_000,
         max_recent_rows: 100_000,

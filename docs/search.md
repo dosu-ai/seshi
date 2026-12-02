@@ -574,6 +574,7 @@ read_consistency = "5s"
 optimize = "1h"
 optimize_commits = 64
 optimize_rows = 10000
+batch_bytes = "32MiB"
 # scan_rows = 9999                  # unset: one fewer than optimize_rows
 scrub = "24h"
 ```

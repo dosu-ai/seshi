@@ -874,6 +874,30 @@ describe("LanceIndex", () => {
     events.close();
   });
 
+  it("slices a page's merges by bytes too: long events take more merges than short ones", async () => {
+    const versions = async (texts: string[]) => {
+      const index = await open({ mergeBytes: 2048 });
+      const db = await connect(join(uri, await index.generation()));
+      const events = await db.openTable("events");
+      const before = await events.version();
+      await commit(index, [replace(1, texts)]);
+      await events.checkoutLatest();
+      const merged = (await events.version()) - before;
+      expect(await events.countRows()).toBe(texts.length);
+      events.close();
+      return merged;
+    };
+    const short = await versions(["a", "b", "c", "d"]);
+    // Each about 1,500 bytes: one to a merge of 2,048.
+    const long = await versions(["a", "b", "c", "d"].map((w) => w.repeat(1500)));
+    expect(long - short).toBeGreaterThanOrEqual(3);
+  });
+
+  it("asks the indexer to gather commits by bytes", async () => {
+    expect(await (await open({})).batchBytes?.("g")).toBe(32 * 1024 * 1024);
+    expect(await (await open({ batchBytes: 0 })).batchBytes?.("g")).toBe(0);
+  });
+
   it("indexes a scrub's copy in parts, and leaves no row unindexed", async () => {
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] };
     const index = await open({
