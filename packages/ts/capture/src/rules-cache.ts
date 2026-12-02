@@ -28,9 +28,9 @@ interface CacheKey {
   size: number | null;
   mtime: number | null;
   env: Record<string, string>;
-  /** The managed config's size, mtime and ctime (fleet rollout), when there is one: its ctime
-   * too, since a change of its mode decides whether it is used. */
-  managed?: [number, number, number];
+  /** The managed config (fleet rollout), when there is one: its path, size, mtime and ctime
+   * (its ctime too, since a change of its mode decides whether it is used). */
+  managed?: [string, number, number, number];
 }
 
 interface CacheFile {
@@ -50,13 +50,14 @@ function keyOf(host: CaptureHost): CacheKey {
       env[name] = value;
     }
   }
-  const managed = tryStat(managedConfigPath({ env: host.env, platform: host.platform }));
+  const managedFile = managedConfigPath({ env: host.env, platform: host.platform });
+  const managed = tryStat(managedFile);
   return {
     file,
     size,
     mtime,
     env,
-    ...(managed ? { managed: [managed.size, managed.mtimeMs, managed.ctimeMs] } : {}),
+    ...(managed ? { managed: [managedFile, managed.size, managed.mtimeMs, managed.ctimeMs] } : {}),
   };
 }
 

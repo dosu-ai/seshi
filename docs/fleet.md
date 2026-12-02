@@ -161,10 +161,15 @@ managed config goes out by running it once more. Kandji has no script parameters
    [`deploy/mdm/windows.ps1`](../deploy/mdm/windows.ps1) with *Run this script using the logged on
    credentials* **No** (it runs as SYSTEM) and *Run script in 64 bit PowerShell Host* **Yes**.
 2. Assign it to your developers' device group.
-3. For compliance, a **Remediation** whose detection script runs as the logged-on user:
-   `& "$env:ProgramFiles\seshi\seshi.exe" managed status --json; exit $LASTEXITCODE` (exit 0 is
-   compliant; anything else flags the device). Its remediation script can be
-   `& "$env:ProgramFiles\seshi\seshi.exe" managed reconcile`.
+3. For compliance, a **Remediation** whose scripts run as the logged-on user. Intune remediates
+   when detection exits 1, so detection maps every answer but compliant to 1:
+
+   ```powershell
+   & "$env:ProgramFiles\seshi\seshi.exe" managed status --json | Out-Null
+   if ($LASTEXITCODE -eq 0) { exit 0 } else { exit 1 }
+   ```
+
+   and remediation runs `& "$env:ProgramFiles\seshi\seshi.exe" managed reconcile; exit $LASTEXITCODE`.
 
 ### Intune (macOS) and Workspace ONE
 
@@ -177,8 +182,12 @@ user, `seshi managed status --json` is the compliance check for both (Workspace 
 
 Any configuration management tool (Ansible, Puppet, Chef, Salt, a Fleet script) runs
 [`deploy/mdm/linux.sh`](../deploy/mdm/linux.sh) as root. The login entry is a systemd user
-timer, enabled for every user with `systemctl --global`; without systemd, run
-`seshi managed reconcile` from each user's login profile instead.
+timer, enabled for every user with `systemctl --global`. Without systemd, `seshi managed install`
+writes the managed config and reports that it could not enable the timer; set
+`service = false` in `[managed]` (the uploader service is a systemd user unit too; hooks start
+the uploader as they need it), and run `/opt/seshi/bin/seshi managed reconcile --quiet` from
+each user's login profile (`/etc/profile.d/seshi.sh`, say) instead. `seshi managed status`
+then reports the login entry as not installed: read that problem as expected there.
 
 ### Claude Code only
 

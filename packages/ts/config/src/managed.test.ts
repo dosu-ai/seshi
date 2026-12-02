@@ -1,7 +1,9 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadCliConfig } from "./configs";
 import { ConfigError } from "./load";
-import { managedLayer, readManagedConfig, untrustedFile } from "./managed";
+import { managedLayer, nodeManagedFs, readManagedConfig, untrustedFile } from "./managed";
 import { managedConfigPath } from "./paths";
 
 const MANAGED = "/etc/seshi/managed.toml";
@@ -65,7 +67,9 @@ describe("the managed CLI config", () => {
       [USER]: 'server = "https://mine.example"',
     });
     expect(loaded.config.server).toBe("https://seshi.acme.internal");
-    expect(loaded.warnings.join("\n")).toContain(`${USER}: server is not used: ${MANAGED} sets it`);
+    expect(loaded.warnings.join("\n")).toContain(
+      `${USER}: server is not used: ${MANAGED} decides it`,
+    );
     expect(loaded.origins.get(["server"])).toEqual({ source: "file", path: MANAGED });
     expect(loaded.managed?.file).toBe(MANAGED);
   });
@@ -88,6 +92,27 @@ describe("the managed CLI config", () => {
       expect(loaded.config.server).toBeUndefined();
       expect(loaded.config[table === "local" ? "serverless" : "local"]).toBeUndefined();
     }
+  });
+
+  it("takes none of the user's own [serverless] beside its own: not even a bucket url", () => {
+    const loaded = load({
+      [MANAGED]: '[serverless]\nconfig = "/etc/seshi/bucket.toml"',
+      [USER]: '[serverless]\nurl = "s3://mine/x"\nowner = "me"',
+    });
+    expect(loaded.config.serverless).toEqual({ config: "/etc/seshi/bucket.toml" });
+    expect(loaded.warnings.join("\n")).toContain("serverless is not used");
+    const same = load({
+      [MANAGED]: 'server = "https://s.example"',
+      [USER]: 'server = "https://s.example"',
+    });
+    expect(same.warnings).toEqual([]);
+  });
+
+  it("is not there only when the file is missing", () => {
+    expect(
+      nodeManagedFs.stat(join(tmpdir(), "seshi-no-such-folder", "managed.toml")),
+    ).toBeUndefined();
+    expect(nodeManagedFs.stat(join(import.meta.filename, "managed.toml"))).toBeUndefined();
   });
 
   it("sets defaults the user may change: capture.enabled, labels, theme", () => {
@@ -169,7 +194,7 @@ describe("the managed CLI config", () => {
       server: "https://s.example",
       capture: { remotes: ["github.com/acme"] },
     });
-    expect(layer.override.drop).toEqual(["serverless", "local"]);
+    expect(layer.override.drop).toEqual(["server", "serverless", "local"]);
     expect(layer.base.tree).toEqual({ theme: "dark", capture: {} });
     expect(layer.additions).toEqual([
       { origin: MANAGED, list: ["capture", "exclude"], items: ["a/b"] },

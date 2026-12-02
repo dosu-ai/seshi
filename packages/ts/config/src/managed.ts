@@ -52,7 +52,7 @@ const ADDED: readonly (readonly string[])[] = [
 /** How a managed config file is checked before it is read: by whom it may be written. */
 export interface ManagedFs {
   readFile(path: string): string;
-  /** Its mode and owner; undefined when it does not exist. */
+  /** Its mode and owner; undefined when it does not exist. Throws for any other failure. */
   stat(path: string): { mode: number; uid: number } | undefined;
 }
 
@@ -62,8 +62,12 @@ export const nodeManagedFs: ManagedFs = {
     try {
       const s = statSync(path);
       return { mode: s.mode, uid: s.uid };
-    } catch {
-      return undefined;
+    } catch (err) {
+      // Only a file that is not there is no managed config: one this user cannot reach (a folder
+      // they may not search) is a problem to say, not a reason to go on without its rules.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw new ConfigError([`cannot read the managed config ${path}: ${(err as Error).message}`]);
     }
   },
 };
@@ -149,10 +153,10 @@ export function managedLayer(file: string, text: string): ManagedLayer {
     additions.push({ origin: file, list: path, items: value });
   }
   // The managed config names where sessions go: the user's own choice of the other is left out.
-  // The managed config names where sessions go: the user's own choice of another way is left out.
+  // The managed config names where sessions go: the user's own choice is left out whole, not
+  // merged, so no key of theirs (a bucket url beside a managed [serverless] config) can choose.
   const modes = ["server", "serverless", "local"];
-  const named = modes.filter((m) => m in over);
-  const drop = named.length > 0 ? modes.filter((m) => !named.includes(m)) : [];
+  const drop = modes.some((m) => m in over) ? modes : [];
   return {
     file,
     settings: parsed.data,

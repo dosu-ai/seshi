@@ -849,8 +849,10 @@ the user's; its `capture.exclude`, `capture.redact_tool_calls`, `[[capture.paths
 `[[labels.paths]]` are added to the user's; everything else is a default the user's file may
 change. `SESHI_*` and `--set` still go over both. A `[managed]` table, which only it may hold,
 says which agents each user gets, whether the uploader runs as a service, and an org key file
-for a server without an IdP. seshi uses it only when root (or the user reading it) owns it and
-no one else can write it. See [fleet.md](fleet.md).
+for a server without an IdP. On macOS and Linux, seshi uses it only when root (or the user
+reading it) owns it and no one else can write it, and stops with an error when it is there but
+cannot be read. On Windows seshi does not check its ACL when reading it: `seshi managed install`
+makes its folder Administrators' own, users reading only. See [fleet.md](fleet.md).
 
 `seshi login --server <url>` writes `server` here, and `--user` writes `user`; everything else
 in the file is left as written. The credentials themselves are never in this file: they go in

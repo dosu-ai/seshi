@@ -56,8 +56,14 @@ describe("the system entry", () => {
     const root = mkdtempSync(join(tmpdir(), "seshi-system-"));
     try {
       const executed: string[][] = [];
+      const wants = join(root, "etc/systemd/user/timers.target.wants");
       const exec = async (words: string[]) => {
         executed.push(words);
+        // What systemctl --global enable does: link the timer for every user.
+        if (words.join(" ") === "systemctl --global enable seshi-managed.timer") {
+          mkdirSync(wants, { recursive: true });
+          writeFileSync(join(wants, "seshi-managed.timer"), "");
+        }
         return { code: 0, output: "" };
       };
       const linux = { platform: "linux" as const, bin: "/usr/local/bin/seshi", exec, root };
@@ -68,6 +74,10 @@ describe("the system entry", () => {
       expect(readFileSync(added.entries[0] as string, "utf8")).toContain("managed reconcile");
       expect(await systemEntryInstalled(linux)).toBe(true);
       expect(executed).toEqual([["systemctl", "--global", "enable", "seshi-managed.timer"]]);
+      rmSync(wants, { recursive: true });
+      expect(await systemEntryInstalled(linux)).toBe(false);
+      mkdirSync(wants, { recursive: true });
+      writeFileSync(join(wants, "seshi-managed.timer"), "");
       const removed = await uninstallSystemEntry(linux);
       expect(removed.changed).toBe(true);
       expect(await systemEntryInstalled(linux)).toBe(false);
@@ -114,11 +124,17 @@ describe("what only administrators may change", () => {
       "/tmp/seshi": { mode: 0o100777, uid: 0 },
     };
     const stat = (path: string) => tree[path];
-    expect(unsafeBinary("/opt/seshi/bin/seshi", "darwin", stat)).toBeUndefined();
-    expect(unsafeBinary("/usr/local/bin/seshi", "darwin", stat)).toMatch(/not owned by root/);
-    expect(unsafeBinary("/tmp/seshi", "linux", stat)).toMatch(/group or others/);
-    expect(unsafeBinary("/nope/seshi", "linux", stat)).toMatch(/does not exist/);
-    expect(unsafeBinary("C:\\x\\seshi.exe", "win32", stat)).toBeUndefined();
+    expect(unsafeBinary("/opt/seshi/bin/seshi", "darwin", { stat })).toBeUndefined();
+    expect(unsafeBinary("/usr/local/bin/seshi", "darwin", { stat })).toMatch(/not owned by root/);
+    expect(unsafeBinary("/tmp/seshi", "linux", { stat })).toMatch(/group or others/);
+    expect(unsafeBinary("/nope/seshi", "linux", { stat })).toMatch(/does not exist/);
+    const env = { ProgramFiles: "C:\\Program Files" };
+    expect(unsafeBinary("C:\\Program Files\\seshi\\seshi.exe", "win32", { env })).toBeUndefined();
+    expect(unsafeBinary("c:/program files/seshi/seshi.exe", "win32", { env })).toBeUndefined();
+    expect(unsafeBinary("C:\\Users\\alice\\seshi.exe", "win32", { env })).toMatch(/Program Files/);
+    expect(unsafeBinary("C:\\Program Files Evil\\seshi.exe", "win32", { env })).toMatch(
+      /Program Files/,
+    );
   });
 
   it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {
@@ -132,9 +148,10 @@ describe("what only administrators may change", () => {
       "/C",
       "/Q",
     ]);
-    expect(commands[1]).toContain("/inheritance:r");
-    expect(commands[1]).toContain("*S-1-5-32-545:(OI)(CI)RX");
-    expect(commands[2]).toEqual([
+    expect(commands[1]).toEqual(["icacls", "C:\\ProgramData\\seshi", "/reset", "/Q"]);
+    expect(commands[2]).toContain("/inheritance:r");
+    expect(commands[2]).toContain("*S-1-5-32-545:(OI)(CI)RX");
+    expect(commands[3]).toEqual([
       "icacls",
       "C:\\ProgramData\\seshi\\*",
       "/reset",
@@ -237,6 +254,23 @@ describe("seshi managed, as a user", () => {
       "the system entry that runs seshi managed reconcile at login is not installed",
     ]);
   });
+
+  it.skipIf(asRoot)(
+    "counts an agent it names that seshi does not capture as a problem",
+    async () => {
+      managed('server = "https://seshi.acme.internal"\n[managed]\nagents = ["claud-code"]');
+      const status = await seshi(["managed", "status", "--json"]);
+      expect(status.code).toBe(EXIT.attention);
+      expect(JSON.parse(status.out).problems).toContain(
+        "[managed] agents names claud-code, which is not an agent seshi captures",
+      );
+      const reconcile = await seshi(["managed", "reconcile", "--json"]);
+      expect(reconcile.code).toBe(EXIT.failure);
+      expect(JSON.parse(reconcile.out).failed).toEqual([
+        { agent: "claud-code", error: "not an agent seshi captures" },
+      ]);
+    },
+  );
 
   it("refuses a managed config others could write", async () => {
     managed('server = "https://seshi.acme.internal"');

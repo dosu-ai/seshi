@@ -30,16 +30,16 @@ TOML
 set --
 [ -n "$SESHI_VERSION" ] && set -- --version "$SESHI_VERSION"
 install -d -m 0755 -o root "$BIN_DIR"
-curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh |
-  sh -s -- --dir "$BIN_DIR" --no-modify-path "$@"
+# Downloaded first, so a failed download stops here rather than run nothing and go on.
+curl -fsSL -o "$WORK/install.sh" https://github.com/dosu-ai/seshi/releases/latest/download/install.sh
+sh "$WORK/install.sh" --dir "$BIN_DIR" --no-modify-path "$@"
 # On PATH for people's terminals; hooks and the login entry name $BIN_DIR/seshi itself.
 mkdir -p /usr/local/bin
 ln -sf "$BIN_DIR/seshi" /usr/local/bin/seshi
 
 # 2. The managed config, the org key and the login entry for every user.
 if [ -n "$ORG_KEY" ]; then
-  umask 077
-  printf '%s\n' "$ORG_KEY" > "$WORK/org-key"
+  (umask 077 && printf '%s\n' "$ORG_KEY" > "$WORK/org-key")
   "$BIN_DIR/seshi" managed install --config "$WORK/managed.toml" --org-key "$WORK/org-key"
 else
   "$BIN_DIR/seshi" managed install --config "$WORK/managed.toml"

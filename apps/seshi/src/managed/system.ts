@@ -242,27 +242,50 @@ export async function systemEntryInstalled(context: SystemContext): Promise<bool
   if (context.platform === "win32") {
     return (await run(context, ["schtasks", "/Query", "/TN", MANAGED_WINDOWS_TASK])) === undefined;
   }
-  return systemEntries(context).every((e) => existsSync(e));
+  const entries = systemEntries(context);
+  if (!entries.every((e) => existsSync(e))) return false;
+  if (context.platform !== "darwin") {
+    // Enabled for every user: systemctl --global links the timer into timers.target.wants.
+    const dir = posix.dirname(entries[1] as string);
+    return existsSync(posix.join(dir, "timers.target.wants", MANAGED_SYSTEMD_TIMER));
+  }
+  return true;
 }
 
-/** Why `bin` cannot be run as every user, or undefined when it can: on macOS and Linux it, and
- * every folder above it, must be owned by root and writable by no one else. Otherwise whoever
- * can write one could replace the binary, and it would run as every other user at their login
- * and in their agents' hooks (`/usr/local/bin` is the Homebrew user's on Intel Macs). Windows:
- * Program Files is administrators' only. */
+/** Why `bin` (links already resolved) cannot be run as every user, or undefined when it can: on
+ * macOS and Linux it, and every folder above it, must be owned by root and writable by no one
+ * else. Otherwise whoever can write one could replace the binary, and it would run as every other
+ * user at their login and in their agents' hooks (`/usr/local/bin` is the Homebrew user's on
+ * Intel Macs). On Windows it must be under Program Files. */
 export function unsafeBinary(
   bin: string,
   platform: NodeJS.Platform,
-  stat: (path: string) => { mode: number; uid: number } | undefined = (path) => {
-    try {
-      const s = statSync(path);
-      return { mode: s.mode, uid: s.uid };
-    } catch {
-      return undefined;
-    }
-  },
+  options: {
+    env?: Record<string, string | undefined>;
+    stat?: (path: string) => { mode: number; uid: number } | undefined;
+  } = {},
 ): string | undefined {
-  if (platform === "win32") return undefined;
+  const stat =
+    options.stat ??
+    ((path: string) => {
+      try {
+        const s = statSync(path);
+        return { mode: s.mode, uid: s.uid };
+      } catch {
+        return undefined;
+      }
+    });
+  if (platform === "win32") {
+    // Whether a Windows folder lets users replace a file takes its ACL to tell; Program Files
+    // is administrators' only, so the binary must be there.
+    const env = options.env ?? {};
+    const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432]
+      .filter((r): r is string => typeof r === "string" && r !== "")
+      .map((r) => `${r.replace(/[\\/]+$/, "").toLowerCase()}\\`);
+    const path = bin.replace(/\//g, "\\").toLowerCase();
+    if (roots.length > 0 && roots.some((r) => path.startsWith(r))) return undefined;
+    return `${bin} is not under Program Files, where only administrators can change it`;
+  }
   let path = bin;
   for (;;) {
     const s = stat(path);
@@ -282,11 +305,15 @@ const SYSTEM_SID = "*S-1-5-18";
 
 /** The icacls commands that make a Windows folder administrators' only: ProgramData lets any user
  * create files in a folder there, so one could plant a managed config before it is installed, or
- * own a file in it and keep changing it. Its owner becomes Administrators, inheritance from
- * ProgramData is cut, users may only read, and what is in it is reset to that. */
+ * own a file in it and keep changing it. Its owner becomes Administrators, every grant it had is
+ * dropped and inheritance from ProgramData cut, users may only read, and what is in it is reset
+ * to that. */
 export function windowsLockdown(dir: string): string[][] {
   return [
     ["icacls", dir, "/setowner", ADMINS_SID, "/T", "/C", "/Q"],
+    // Drops every explicit grant (one a user who made the folder first gave themselves), leaving
+    // only what ProgramData passes down, which the next command cuts.
+    ["icacls", dir, "/reset", "/Q"],
     [
       "icacls",
       dir,

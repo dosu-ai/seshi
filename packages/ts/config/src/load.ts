@@ -395,8 +395,9 @@ function load<S extends z.ZodType>(schema: S, options: LoadOptions): Loaded<z.ou
     if (over !== undefined) {
       for (const key of over.drop ?? []) {
         if (!(key in own)) continue;
+        const same = JSON.stringify(own[key]) === JSON.stringify(over.tree[key]);
         delete own[key];
-        warnings.push(`${options.file}: ${key} is not used: ${over.path} decides it`);
+        if (!same) warnings.push(`${options.file}: ${key} is not used: ${over.path} decides it`);
       }
       for (const path of leafPaths(over.tree)) {
         const segments = path.split(".");

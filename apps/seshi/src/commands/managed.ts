@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { readState, StateUnreadable, writePrivateFile } from "@seshi/capture";
@@ -259,6 +259,7 @@ async function reconcile(
     ...view.agents
       .filter((a) => a.error !== undefined)
       .map((a) => ({ agent: a.agent, error: a.error as string })),
+    ...view.unknown.map((agent) => ({ agent, error: "not an agent seshi captures" })),
   ];
   const service = wantsService
     ? await installService(serviceContext(ctx, serviceCommand(hookCommand())))
@@ -348,6 +349,9 @@ async function status(ctx: CommandContext, json: boolean): Promise<number> {
       if (a.error !== undefined) problems.push(`${a.agent}: ${a.error}`);
       else if (a.detected && !a.current) problems.push(`${a.agent} is not wired up yet`);
     }
+    for (const name of user.unknown) {
+      problems.push(`[managed] agents names ${name}, which is not an agent seshi captures`);
+    }
     if (user.service.wanted && !user.service.installed)
       problems.push("the uploader service is not installed");
     if (user.sign_in === "needs_sign_in")
@@ -424,7 +428,10 @@ async function install(
       "--org-key needs [managed] org_key_file in the managed config: where every user's seshi reads it",
     );
   }
-  const bin = options.bin ?? (isCompiled() ? (hookCommand()[0] as string) : undefined);
+  const named = options.bin ?? (isCompiled() ? (hookCommand()[0] as string) : undefined);
+  // The file itself, links resolved: the entry runs it, so no link along the way can be swapped.
+  const bin =
+    named !== undefined && isAbsolute(named) && existsSync(named) ? realpathSync(named) : named;
   if (bin === undefined || !isAbsolute(bin)) {
     return fail(
       ctx,
@@ -434,7 +441,7 @@ async function install(
       "name the installed seshi binary by its absolute path with --bin <path>: the system entry runs it with no PATH to search",
     );
   }
-  const unsafe = unsafeBinary(bin, process.platform);
+  const unsafe = unsafeBinary(bin, process.platform, { env: ctx.env });
   const binProblem =
     unsafe === undefined
       ? undefined
@@ -482,8 +489,12 @@ async function install(
   // Both read before either is written, so a key that cannot be read changes nothing.
   const config = readFileSync(options.config, "utf8");
   const key = plan.org_key ? readFileSync(plan.org_key.from, "utf8") : undefined;
+  readableFolder(dirname(target));
   writeFileAtomic(target, config, 0o644);
-  if (plan.org_key && key !== undefined) writeFileAtomic(plan.org_key.to, key, 0o644);
+  if (plan.org_key && key !== undefined) {
+    readableFolder(dirname(plan.org_key.to));
+    writeFileAtomic(plan.org_key.to, key, 0o644);
+  }
   const lockdown = process.platform === "win32" ? await lockDownWindows(ctx, target, plan) : [];
   const report = await installSystemEntry(systemContext(ctx, bin));
   report.problems.push(...lockdown);
@@ -495,6 +506,20 @@ async function install(
     ...[...report.notes, ...notes].map((n) => `note: ${n}`),
   ]);
   return report.problems.length > 0 ? EXIT.failure : EXIT.ok;
+}
+
+/** A folder every user's seshi can read through: made `0755` whatever the umask (an MDM script
+ * may run with `077`), and made so again when install made it before. */
+function readableFolder(dir: string): void {
+  if (process.platform === "win32") {
+    mkdirSync(dir, { recursive: true });
+    return;
+  }
+  const missing: string[] = [];
+  for (let at = dir; !existsSync(at); at = dirname(at)) missing.unshift(at);
+  mkdirSync(dir, { recursive: true });
+  for (const made of missing) chmodSync(made, 0o755);
+  chmodSync(dir, 0o755);
 }
 
 /** Make the folders the managed config and the org key are in administrators' only (Windows). */
