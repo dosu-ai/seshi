@@ -677,12 +677,13 @@ scrub = "24h"
   old versions. It keeps each version that was current in the last 15 minutes, so an API
   instance still reading one can finish. Every write to `meta` is a version of it too, so the
   worker also compacts `meta` on its own once it has written it 100 times since the last
-  compaction of `meta`, under the same 15-minute rule. A pass that commits nothing writes
-  nothing to `meta`. While the index is idle, the worker records that it caught up, and moves the
-  `through` of `GET /v1/changes/all`, once every 5 minutes; a pass that commits something writes
-  both at once. So on an idle index `caught_up_at` (in `seshi search --status` and in search
-  answers) and the search-index job's `caught_up_age_ms` can be up to 5 minutes old, and
-  `seshi doctor` warns only past 15. Two triggers act sooner, and neither moves that hourly
+  compaction of `meta`, under the same 15-minute rule. A pass that commits something records
+  that the index caught up at once. A pass that commits nothing records it only when 5 minutes
+  have passed since the last time. The `through` of `GET /v1/changes/all` moves at once after a
+  pass that commits a change entry stamped past it, and otherwise once every 5 minutes. So on an
+  idle index `caught_up_at` (in `seshi search --status` and in search answers) and the
+  search-index job's `caught_up_age_ms` can be up to 5 minutes old, and `seshi doctor` warns only
+  past 15. Two triggers act sooner, and neither moves that hourly
   compaction. Once a table's version has advanced `search.lance.optimize_commits` (64) times
   since its last compaction, the worker compacts the tables that changed. Committing a page of
   new or replaced sessions adds 2 versions to `events` (1 for continuations), so one busy pass

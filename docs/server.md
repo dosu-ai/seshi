@@ -381,9 +381,9 @@ stopping it. "Normally" because stamps come from writers' clocks: a writer whose
 behind can stamp an entry before `through`, behind a cursor, which only the lag-window re-read
 below finds; keep that re-read for every owner, new ones included. `through` trails the bucket
 by up to a minute and a half (the owner list is read again every minute, then a pass every
-`search.interval`). On a LanceDB index, while no pass has read a new entry, `through` moves once
-every 5 minutes, since each move is a write to the index's `meta` table; a pass that reads one
-moves it at once.
+`search.interval`). On a LanceDB index, `through` moves at once after a pass that commits an
+entry stamped past it, and otherwise once every 5 minutes, since each move is a write to the
+index's `meta` table.
 
 The cursor names a place in that order, not a row of the index, so it works after a restart, a
 rebuild, and on another instance. The contract is otherwise the per-owner feed's: stamps come
