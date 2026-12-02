@@ -19,6 +19,7 @@ import {
   systemEntryInstalled,
   uninstallSystemEntry,
   unsafeBinary,
+  unsafeFolder,
   windowsLockdown,
 } from "../managed/system";
 import { isServerless } from "../serverless/settings";
@@ -489,6 +490,21 @@ async function install(
   // Both read before either is written, so a key that cannot be read changes nothing.
   const config = readFileSync(options.config, "utf8");
   const key = plan.org_key ? readFileSync(plan.org_key.from, "utf8") : undefined;
+  const folders = [dirname(target), ...(plan.org_key ? [dirname(plan.org_key.to)] : [])];
+  if (process.platform !== "win32") {
+    for (const dir of folders) {
+      const problem = unsafeFolder(dir);
+      if (problem !== undefined) {
+        return fail(
+          ctx,
+          json,
+          EXIT.config,
+          "folder",
+          `${problem}: every user's seshi reads ${dir}, so it must be root's and readable by all`,
+        );
+      }
+    }
+  }
   readableFolder(dirname(target));
   writeFileAtomic(target, config, 0o644);
   if (plan.org_key && key !== undefined) {
@@ -508,8 +524,9 @@ async function install(
   return report.problems.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
-/** A folder every user's seshi can read through: made `0755` whatever the umask (an MDM script
- * may run with `077`), and made so again when install made it before. */
+/** Make a folder every user's seshi can read through: the folders it creates are `0755`
+ * whatever the umask (an MDM script may run with `077`). Folders that already exist are left as
+ * they are; `unsafeFolder` has checked them. */
 function readableFolder(dir: string): void {
   if (process.platform === "win32") {
     mkdirSync(dir, { recursive: true });
@@ -519,7 +536,6 @@ function readableFolder(dir: string): void {
   for (let at = dir; !existsSync(at); at = dirname(at)) missing.unshift(at);
   mkdirSync(dir, { recursive: true });
   for (const made of missing) chmodSync(made, 0o755);
-  chmodSync(dir, 0o755);
 }
 
 /** Make the folders the managed config and the org key are in administrators' only (Windows). */

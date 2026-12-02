@@ -27,6 +27,7 @@ import {
   systemEntryInstalled,
   uninstallSystemEntry,
   unsafeBinary,
+  unsafeFolder,
   windowsLockdown,
 } from "./managed/system";
 
@@ -135,6 +136,29 @@ describe("what only administrators may change", () => {
     expect(unsafeBinary("C:\\Program Files Evil\\seshi.exe", "win32", { env })).toMatch(
       /Program Files/,
     );
+  });
+
+  it("is a config folder root owns and every user can search, checked before install writes", () => {
+    const tree: Record<string, { mode: number; uid: number }> = {
+      "/": { mode: 0o40755, uid: 0 },
+      "/etc": { mode: 0o40755, uid: 0 },
+      "/etc/seshi": { mode: 0o40755, uid: 0 },
+      "/root": { mode: 0o40700, uid: 0 },
+      "/home": { mode: 0o40755, uid: 0 },
+      "/home/alice": { mode: 0o40755, uid: 501 },
+      "/srv": { mode: 0o40775, uid: 0 },
+      "/tmp": { mode: 0o41777, uid: 0 },
+    };
+    const stat = (path: string) => tree[path];
+    expect(unsafeFolder("/etc/seshi", { stat })).toBeUndefined();
+    // Folders install will make are skipped; their existing ancestors are checked.
+    expect(unsafeFolder("/etc/seshi/keys/new", { stat })).toBeUndefined();
+    expect(unsafeFolder("/root/seshi", { stat })).toMatch(/\/root cannot be searched/);
+    expect(unsafeFolder("/home/alice/seshi", { stat })).toMatch(
+      /\/home\/alice is not owned by root/,
+    );
+    expect(unsafeFolder("/srv/seshi", { stat })).toMatch(/\/srv can be written by its group/);
+    expect(unsafeFolder("/tmp/seshi", { stat })).toBeUndefined();
   });
 
   it("is, on Windows, a ProgramData folder owned by Administrators that users only read", () => {
