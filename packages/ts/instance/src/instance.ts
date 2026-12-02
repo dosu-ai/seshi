@@ -391,6 +391,7 @@ export class Instance {
 
     this.jobs = new JobRunner({
       worker: this.roles.includes("worker"),
+      moreDelayMs: config.worker.more_delay,
       now: this.now,
       log: this.log,
     });

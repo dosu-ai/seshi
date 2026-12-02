@@ -100,6 +100,7 @@ import {
   sourcesWithRecords,
   type TokenKind,
 } from "@seshi/store";
+import { IngestBusy, IngestGate, type IngestTicket, ingestRetryAfter } from "./admission";
 import { inflateCapped, readCapped } from "./otlp/body";
 import { otlpTraces } from "./otlp/receiver";
 import { eventsRequestOf, searchRequestOf, sessionListRequestOf } from "./search";
@@ -179,7 +180,13 @@ function tooLarge(max: number): HttpError {
   return new HttpError(413, "too_large", `request body exceeds ${max} bytes`);
 }
 
-async function readBody(request: Request, max: number): Promise<Uint8Array> {
+/** A request's body, at most `max` bytes (inflated, for a gzipped one). `onBytes` hears the bytes
+ * taken into memory so far after each chunk; a throw from it stops the read and is rethrown. */
+async function readBody(
+  request: Request,
+  max: number,
+  onBytes?: (total: number) => void,
+): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > max) throw tooLarge(max);
   const encoding = request.headers.get("content-encoding")?.toLowerCase();
@@ -188,7 +195,9 @@ async function readBody(request: Request, max: number): Promise<Uint8Array> {
   }
   const stream = request.body;
   if (!stream) return new Uint8Array();
-  if (!encoding || encoding === "identity") return readCapped(stream, max, () => tooLarge(max));
+  if (!encoding || encoding === "identity") {
+    return readCapped(stream, max, () => tooLarge(max), onBytes);
+  }
   return inflateCapped(
     stream,
     { wire: max, inflated: max },
@@ -197,11 +206,16 @@ async function readBody(request: Request, max: number): Promise<Uint8Array> {
       inflated: () => tooLarge(max),
       invalid: () => new HttpError(400, "bad_encoding", "body is not valid gzip"),
     },
+    onBytes,
   );
 }
 
-async function readJson(request: Request, max: number): Promise<Record<string, unknown>> {
-  const bytes = await readBody(request, max);
+async function readJson(
+  request: Request,
+  max: number,
+  onBytes?: (total: number) => void,
+): Promise<Record<string, unknown>> {
+  const bytes = await readBody(request, max, onBytes);
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes));
@@ -300,6 +314,50 @@ export function createApp(instance: Instance) {
   const aliases = auth.aliases;
   const routes: Route[] = [];
   const bodyLimit = maxBodyBytes(instance.limits.max_upload_bytes);
+  const ingest = new IngestGate(
+    instance.limits.max_concurrent_ingest ?? (DEFAULT_LIMITS.max_concurrent_ingest as number),
+    instance.limits.max_ingest_bytes ?? (DEFAULT_LIMITS.max_ingest_bytes as number),
+  );
+
+  /** What a request's body is known to need before it is read, for the ingest gate: its
+   * `Content-Length`, 0 when it has none. A gzipped body grows to its inflated size as it is
+   * read (`IngestTicket.reach`). */
+  function declaredBytes(request: Request): number {
+    const declared = Number(request.headers.get("content-length") ?? Number.NaN);
+    return Number.isFinite(declared) && declared >= 0 ? declared : 0;
+  }
+
+  function ingestBusy(): Response {
+    const after = ingestRetryAfter();
+    return json(
+      {
+        error: {
+          code: "ingest_busy",
+          message: `the server is taking in as many uploads as [limits] allows; retry in ${after}s`,
+        },
+      },
+      429,
+      { "retry-after": String(after) },
+    );
+  }
+
+  /** Run `handler` with a hold on the ingest gate, or answer 429 `ingest_busy` when the gate is
+   * full, or fills while the handler reads its body. */
+  async function admitted(
+    request: Request,
+    handler: (ticket: IngestTicket) => Promise<Response>,
+  ): Promise<Response> {
+    const ticket = ingest.enter(declaredBytes(request));
+    if (!ticket) return ingestBusy();
+    try {
+      return await handler(ticket);
+    } catch (err) {
+      if (err instanceof IngestBusy) return ingestBusy();
+      throw err;
+    } finally {
+      ticket.leave();
+    }
+  }
 
   function route(method: string, path: string, handler: Handler): void {
     const names: string[] = [];
@@ -475,7 +533,15 @@ export function createApp(instance: Instance) {
 
   route("POST", "/v1/sessions", async ({ request }) => {
     const principal = await caller(request, "sessions:write");
-    const body = await readJson(request, bodyLimit);
+    return admitted(request, (ticket) => storeUpload(request, principal, ticket));
+  });
+
+  async function storeUpload(
+    request: Request,
+    principal: Principal,
+    ticket: IngestTicket,
+  ): Promise<Response> {
+    const body = await readJson(request, bodyLimit, ticket.reach);
     // Before seshi 0.16 the format was sent as `agent` and the encoding as `format`: a body
     // with `agent` is read that way, so uploaders installed before keep working.
     const legacy = body.agent !== undefined;
@@ -560,7 +626,7 @@ export function createApp(instance: Instance) {
         : {}),
     };
     return stored(writerClient(principal), upload, retractSecret ? { retractSecret } : {});
-  });
+  }
 
   route("GET", "/v1/sessions", async ({ request, url }) => {
     // Its own sessions any credential lists (X5.10); another owner's need sessions:read.
@@ -1174,6 +1240,8 @@ export function createApp(instance: Instance) {
 
   const traces = otlpTraces(instance, {
     bearer,
+    admit: (request) => ingest.enter(declaredBytes(request)),
+    retryAfterS: ingestRetryAfter,
     caps: {
       wire: instance.limits.max_otlp_bytes ?? (DEFAULT_LIMITS.max_otlp_bytes as number),
       inflated:

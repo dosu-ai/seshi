@@ -57,6 +57,9 @@ A request body may be up to 64 MiB as sent (`limits.max_otlp_bytes`) and, when g
 256 MiB once inflated (`limits.max_otlp_inflated_bytes`) (F4.1). A larger request is answered
 `413` with a message naming the key it is over, and none of its spans are stored; inflating
 stops at the cap, so a small body that would inflate to far more costs no more than the cap.
+While the server takes in as many requests as `limits.max_concurrent_ingest` and
+`limits.max_ingest_bytes` allow, a request is answered `429 ingest_busy` with `Retry-After`;
+OpenTelemetry exporters retry a 429 on their own.
 
 Keep batches small: a few hundred spans or a few MiB per request. A span with full content
 carries the whole conversation so far, so a batch of a long session's spans grows quickly, and

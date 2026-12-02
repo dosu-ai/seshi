@@ -591,7 +591,7 @@
       "additionalProperties": false
     },
     "limits": {
-      "description": "Size caps; past them a session is refused (422), or an OTLP request (413).",
+      "description": "Size caps, past which a session is refused (422) or an OTLP request (413), and how much ingest one instance takes in at once (429).",
       "default": {},
       "type": "object",
       "properties": {
@@ -653,6 +653,29 @@
         "max_otlp_inflated_bytes": {
           "description": "Bytes of one gzipped OTLP request body once inflated; past it, 413.",
           "default": "256MiB",
+          "x-seshi-format": "bytes",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "max_concurrent_ingest": {
+          "default": 8,
+          "description": "Uploads (POST /v1/sessions) and OTLP requests one instance takes in at once; past it a request is answered 429 with Retry-After, before its body is read, and seshi's uploader tries again later. It bounds the memory and CPU a backfill from many machines takes. 0 for no bound.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_ingest_bytes": {
+          "description": "Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, 429 with Retry-After, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. 0 for no bound.",
+          "default": "512MiB",
           "x-seshi-format": "bytes",
           "anyOf": [
             {
@@ -2903,6 +2926,22 @@
         "assembly_interval": {
           "description": "How often the span assembler looks for sessions whose spans have gone quiet (F4.4, X7.4).",
           "default": "30s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "more_delay": {
+          "description": "How long a job waits before its next run when its last one stopped with more to do: a source's backfill, the search indexer catching up, the span assembler. It paces a long backfill so the worker gets a pause between runs; 0 runs again at once. Never past the job's own interval.",
+          "default": "1s",
           "x-seshi-format": "duration",
           "anyOf": [
             {

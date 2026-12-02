@@ -105,6 +105,8 @@ describe("precedence (F1.1)", () => {
       max_upload_bytes: 256 * 1024 * 1024,
       max_otlp_bytes: 64 * 1024 * 1024,
       max_otlp_inflated_bytes: 256 * 1024 * 1024,
+      max_concurrent_ingest: 8,
+      max_ingest_bytes: 512 * 1024 * 1024,
     });
     expect(config.records).toEqual({
       dropped_retention: 30 * 86_400_000,
@@ -155,7 +157,11 @@ describe("precedence (F1.1)", () => {
         members: false,
       },
     });
-    expect(config.worker).toEqual({ heartbeat_interval: 60_000, assembly_interval: 30_000 });
+    expect(config.worker).toEqual({
+      heartbeat_interval: 60_000,
+      assembly_interval: 30_000,
+      more_delay: 1_000,
+    });
     expect(config.capture).toEqual({ allow_retract: true, exclude: [], redact_tool_calls: [] });
   });
 });
