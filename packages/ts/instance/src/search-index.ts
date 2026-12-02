@@ -253,6 +253,9 @@ export function searchOpener(
     scrubEvery: lance.scrub,
     maxScoredRows: lance.max_scored_rows,
     maxRecentRows: lance.max_recent_rows,
+    prefix: lance.prefix,
+    indexCache: lance.index_cache,
+    metadataCache: lance.metadata_cache,
     readOnly: options.readOnly,
     ...(options.log ? { log: options.log } : {}),
   });
