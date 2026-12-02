@@ -192,37 +192,6 @@ describe("hooks and the uploader (F9.1)", () => {
     expect((await stored())?.status).toBe("stored");
   });
 
-  it("ignores Claude Code hooks that Devin runs, logs why, and still captures Claude Code's", async () => {
-    // Devin reads ~/.claude/settings.json by default and runs seshi's Claude Code hooks for its own
-    // sessions, with DEVIN_PROJECT_DIR set and no transcript path.
-    const env = { DEVIN_PROJECT_DIR: project };
-    const devin = await machine.seshi(["hook", "claude-code", "Stop"], {
-      stdin: JSON.stringify({ hook_event_name: "Stop", session_id: "devin-1", prompt_id: "p1" }),
-      env,
-    });
-    expect(devin).toEqual({ code: 0, out: "", err: "" });
-    expect(spooled()).toBe(0);
-    expect(machine.spawned).toEqual([]);
-    expect(readFileSync(join(stateDir(), "capture.log"), "utf8")).toContain(
-      "claude-code Stop: ignored a call from Devin",
-    );
-    // A Claude Code session started from Devin's shell inherits the variable and is still captured.
-    const claude = await machine.seshi(["hook", "claude-code", "Stop"], {
-      stdin: JSON.stringify({
-        session_id: SESSION,
-        transcript_path: file,
-        cwd: project,
-        hook_event_name: "Stop",
-      }),
-      env,
-    });
-    expect(claude.code).toBe(0);
-    expect(spooled()).toBe(1);
-    await daemon();
-    expect((await stored())?.status).toBe("stored");
-    expect(Object.keys(state().sessions)).toEqual([`claude-code:${SESSION}`]);
-  });
-
   it("does not start a second uploader, and says sign in without a credential", async () => {
     const other = new Machine();
     try {
@@ -402,6 +371,37 @@ describe("hooks and the uploader (F9.1)", () => {
       `export SESHI_SESSION_ID='${SESSION}'\nexport SESHI_AGENT='claude-code'\n`,
     );
     expect(spooled()).toBe(0);
+  });
+
+  it("ignores Claude Code hooks that Devin runs, logs why, and still captures Claude Code's", async () => {
+    // Devin reads ~/.claude/settings.json by default and runs seshi's Claude Code hooks for its own
+    // sessions, with DEVIN_PROJECT_DIR set and no transcript path.
+    const env = { DEVIN_PROJECT_DIR: project };
+    const devin = await machine.seshi(["hook", "claude-code", "Stop"], {
+      stdin: JSON.stringify({ hook_event_name: "Stop", session_id: "devin-1", prompt_id: "p1" }),
+      env,
+    });
+    expect(devin).toEqual({ code: 0, out: "", err: "" });
+    expect(spooled()).toBe(0);
+    expect(machine.spawned).toEqual([]);
+    expect(readFileSync(join(stateDir(), "capture.log"), "utf8")).toContain(
+      "claude-code Stop: ignored a call from Devin",
+    );
+    // A Claude Code session started from Devin's shell inherits the variable and is still captured.
+    const claude = await machine.seshi(["hook", "claude-code", "Stop"], {
+      stdin: JSON.stringify({
+        session_id: SESSION,
+        transcript_path: file,
+        cwd: project,
+        hook_event_name: "Stop",
+      }),
+      env,
+    });
+    expect(claude.code).toBe(0);
+    expect(spooled()).toBe(1);
+    await daemon();
+    expect((await stored())?.status).toBe("stored");
+    expect(Object.keys(state().sessions)).toEqual([`claude-code:${SESSION}`]);
   });
 });
 
