@@ -108,9 +108,10 @@ export interface LanceIndexOptions extends LanceSettings {
    * many at a time (1,000,000), so no index build sorts the whole table. */
   scrubPartRows?: number;
   /** A commit writes events and model calls by `mergeInsert`s of at most this many rows
-   * (`MERGE_ROWS`), so one page of long sessions never needs more of LanceDB's memory pool
-   * than it has. */
+   * (`MERGE_ROWS`) and about `mergeBytes` bytes (`MERGE_BYTES`), so one page of long sessions
+   * never needs more of LanceDB's memory pool than it has. */
   mergeRows?: number;
+  mergeBytes?: number;
   now?: () => number;
   /** Tests only: called before each step of `commit()`; a throw is a crash there. */
   beforeStep?: (step: CommitStep) => void | Promise<void>;
@@ -293,11 +294,49 @@ const SCRUB_PART_ROWS = 1_000_000;
  * page of 48 sessions of 12,000 events each asked for 628 MB in a 600 MB pool, failed
  * (`Resources exhausted`), and was read and failed again on every pass. */
 const MERGE_ROWS = 10_000;
+/** About how many bytes one `mergeInsert` of a commit writes at most (`rowBytes`), as well as
+ * `MERGE_ROWS`: the memory its hash join takes follows the bytes, so large events take more,
+ * smaller merges. 16 MiB is a tenth of one core's pool. */
+const MERGE_BYTES = 16 * 1024 * 1024;
+/** The bytes of rows the indexer gathers into one commit (`LanceIndexOptions.batchBytes`). */
+const BATCH_BYTES = 32 * 1024 * 1024;
+/** What a row costs besides its strings, as `rowBytes` counts it. */
+const ROW_OVERHEAD = 64;
 
-/** `rows` in slices of at most `size`, in order. */
-function slices<T>(rows: readonly T[], size: number): T[][] {
+/** About how many bytes `row` takes in a merge: its strings in UTF-8, 8 for each other value,
+ * and `ROW_OVERHEAD`. */
+function rowBytes(row: Record<string, unknown>): number {
+  let bytes = ROW_OVERHEAD;
+  for (const value of Object.values(row)) {
+    if (typeof value === "string") bytes += Buffer.byteLength(value);
+    else if (Array.isArray(value)) {
+      for (const v of value) bytes += typeof v === "string" ? Buffer.byteLength(v) : 8;
+    } else bytes += 8;
+  }
+  return bytes;
+}
+
+/** `rows` in order, in slices of at most `size` rows and, past the first row of each, `bytes`
+ * bytes (`rowBytes`). */
+function slices<T extends Record<string, unknown>>(
+  rows: readonly T[],
+  size: number,
+  bytes = Number.POSITIVE_INFINITY,
+): T[][] {
   const out: T[][] = [];
-  for (let at = 0; at < rows.length; at += size) out.push(rows.slice(at, at + size));
+  let slice: T[] = [];
+  let held = 0;
+  for (const row of rows) {
+    const cost = rowBytes(row);
+    if (slice.length > 0 && (slice.length >= size || held + cost > bytes)) {
+      out.push(slice);
+      slice = [];
+      held = 0;
+    }
+    slice.push(row);
+    held += cost;
+  }
+  if (slice.length > 0) out.push(slice);
   return out;
 }
 /** A failed scrub is tried again an hour later, then two, four, and so on, at most a day apart:
@@ -1990,12 +2029,14 @@ export class LanceIndex implements IndexStore {
     }
     // 2. events: insert and update, through the btree on id.
     await step("events");
-    // In slices, so a page of long sessions fits LanceDB's memory pool (`MERGE_ROWS`). Each
+    // In slices, so a page of long sessions fits LanceDB's memory pool (`MERGE_BYTES`). Each
     // slice is its own version; a crash between them is replayed like one between steps.
     const mergeRows = this.options.mergeRows ?? MERGE_ROWS;
+    const mergeBytes = this.options.mergeBytes ?? MERGE_BYTES;
     for (const rows of slices(
       latest(eventRows, (r) => String(r.id)),
       mergeRows,
+      mergeBytes,
     )) {
       await tables.events
         .mergeInsert("id")
@@ -2008,6 +2049,7 @@ export class LanceIndex implements IndexStore {
     for (const rows of slices(
       latest(callRows, (r) => String(r.id)),
       mergeRows,
+      mergeBytes,
     )) {
       await tables.llm_calls
         .mergeInsert("id")
@@ -2238,6 +2280,10 @@ export class LanceIndex implements IndexStore {
     const meta = await this.meta();
     if (this.writing(meta) !== gen || meta.get(gk(gen, "indexed")) !== undefined) return 0;
     return this.options.buildBatchRecords ?? 50_000;
+  }
+
+  async batchBytes(_gen: string): Promise<number> {
+    return this.options.batchBytes ?? BATCH_BYTES;
   }
 
   async readThrough(gen: string, through: string): Promise<void> {
