@@ -462,9 +462,10 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
       readConsistency: 2,
       optimizeCommits: 64,
       optimizeRows: 10_000,
-      scanRows: 2_000,
       maxScoredRows: 500,
     });
+    // Unset, so the index scans what is too few to start a compaction (optimize_rows - 1).
+    expect(opened[0]?.scanRows).toBeUndefined();
     // The API instance logs too: it says when its searches stop scanning unindexed rows.
     expect(opened[0]?.log).toBeDefined();
     expect(opened[1]?.log).toBeDefined();

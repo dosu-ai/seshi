@@ -242,11 +242,11 @@ const DEFAULT_OPTIMIZE_ROWS = 10_000;
  * a limit on their share of a pass: the first one of a pass does not wait, and neither do the
  * ones at a pass's end and at its budget. */
 const MID_PASS_REST = 3;
-/** Well below `DEFAULT_OPTIMIZE_ROWS`, so searches stay on the index-only fast path while a
- * compaction triggered at `optimizeRows` runs and on the first large page after it. End-of-pass
- * upkeep compacts `events` whenever more rows than this are waiting, so smaller bursts never wait
- * for the hourly optimize. */
-const DEFAULT_SCAN_ROWS = 2_000;
+/** How many rows a search scans when a full-text index it reads is missing, with `scanRows`
+ * unset. A missing index leaves the whole table to scan, not a tail: an index of a format this
+ * seshi cannot read (a rolling deploy, a rollback) leaves a small table searchable rather than
+ * `IndexUnavailable`. It is `scanRows`'s default from before that followed `optimizeRows`. */
+const MISSING_INDEX_SCAN_ROWS = 20_000;
 /** A reader says each thing about how its searches read unindexed rows at most this often. */
 const SCAN_LOG_EVERY = MINUTE;
 /** The first wait after an optimize of `events` that made no headway while searches read the
@@ -681,8 +681,20 @@ interface Group {
   best: number;
   hits: number;
   updated: number;
-  /** The best records, by score. */
-  top: { id: string; score: number }[];
+  /** The best records, by score. A `_rowid` addresses a row of the one version of `events` the
+   * search pinned, and of no other: compaction moves rows. */
+  top: Top[];
+}
+
+interface Top {
+  rowId: bigint;
+  score: number;
+}
+
+/** Best score first; equal scores by row id, so one version of `events` always picks and shows
+ * the same records. */
+function byScore(a: Top, b: Top): number {
+  return b.score - a.score || (a.rowId < b.rowId ? -1 : a.rowId > b.rowId ? 1 : 0);
 }
 
 /** The rows outside an index (`numUnindexedRows`), or `undefined` when LanceDB does not list the
@@ -772,12 +784,15 @@ export class LanceIndex implements IndexStore {
    * forgets it, so the first one after a restart does not wait. */
   private compacted: { at: number; took: number } | undefined;
   /** Generations whose last optimize of `events` (by table name) made no headway while more
-   * rows were outside the full-text index than a search scans (`scanRows`): how many such
-   * optimizes in a row, and when the last one ended. Searches read the index alone then, so they
-   * miss those rows, a replaced session's new text among them, until an optimize indexes them.
-   * `optimizeDue` tries again after a wait that doubles (`retryDue`). Lost on a restart: the
-   * hourly read then finds the rows. */
-  private readonly stuck = new Map<string, { table: string; tries: number; at: number }>();
+   * rows were outside the full-text index than a search scans (`scanLimit`), or threw
+   * (`threw`): how many such optimizes in a row, and when the last one ended. Searches read the
+   * index alone then, so they miss those rows, a replaced session's new text among them, until
+   * an optimize indexes them. `optimizeDue` tries again after a wait that doubles (`retryDue`).
+   * Lost on a restart: the hourly read then finds the rows. */
+  private readonly stuck = new Map<
+    string,
+    { table: string; tries: number; at: number; threw?: boolean }
+  >();
   /** The version of `events` the searches now read (`pin`). */
   private pinned: Pinned | undefined;
   /** When a reader last logged each kind of `search.lance scan` line. */
@@ -1135,13 +1150,13 @@ export class LanceIndex implements IndexStore {
             .query()
             .fullTextSearch(fts)
             .select([
-              "id",
               "owner",
               "archive_id",
               "session_updated",
               "_score",
               ...(check ? ["text"] : []),
             ])
+            .withRowId()
             .limit(cap);
           if (indexOnly) query = query.fastSearch();
           if (clauses.length > 0) query = query.where(clauses.join(" AND "));
@@ -1234,12 +1249,14 @@ export class LanceIndex implements IndexStore {
   /** How a search reads the rows of `events` committed since the worker last indexed.
    * LanceDB's normal query finds them by scanning: every search reads their text from storage
    * and tokenizes it again, about as much work per row as indexing it, and keeps nothing for
-   * the next search. So a search scans at most `scanRows` of them. Past that it reads the
-   * full-text index alone (`indexOnly`, LanceDB's `fastSearch()`), and its answer is `partial`:
-   * it leaves those rows out until the worker has indexed them, which `optimizeRows` does between
-   * pages and the pass's own upkeep does at the end of a pass whenever more than `scanRows` rows
-   * are waiting. With `scanRows` 0 it reads the index alone whatever the count. Rows deleted or
-   * replaced since are left out either way.
+   * the next search. So a search scans at most `scanLimit()` of them: by default fewer than
+   * `optimizeRows`, the count at which the worker starts a compaction of `events`. From there it
+   * reads the full-text index alone (`indexOnly`, LanceDB's `fastSearch()`), and its answer is
+   * `partial`: it leaves those rows out until the compaction they made due has indexed them. A
+   * compaction is indexing a tail that big or about to, and on a bucket that takes a minute or
+   * more; scanning the tail meanwhile slowed every search for that long. With `scanRows` 0 it
+   * reads the index alone whatever the count. Rows deleted or replaced since are left out either
+   * way.
    *
    * Every page is decided here alone, as a first page would be: a cursor is an offset and
    * says nothing of how the page before it was read. So two pages of one search can be read
@@ -1278,11 +1295,11 @@ export class LanceIndex implements IndexStore {
    * index-only search with a filter could then leave out indexed rows.
    *
    * A full-text index the query reads that LanceDB no longer lists leaves every row to be
-   * scanned: the search does that for up to `scanRows` rows, and past that it is
-   * `IndexUnavailable`. That is settled before a count that could not be read is looked at:
-   * an index known to be missing has nothing for `fastSearch()` to read, whatever became of
-   * the other counts. With every index listed, a count that cannot be read is unknown, and the
-   * search scans rather than fail, however many rows that is.
+   * scanned: the search does that for up to `scanRows` rows (`MISSING_INDEX_SCAN_ROWS` when it
+   * is unset), and past that it is `IndexUnavailable`. That is settled before a count that could
+   * not be read is looked at: an index known to be missing has nothing for `fastSearch()` to
+   * read, whatever became of the other counts. With every index listed, a count that cannot be
+   * read is unknown, and the search scans rather than fail, however many rows that is.
    *
    * The counts come from the pinned version's manifest, read once per version. */
   private async tail(
@@ -1291,7 +1308,7 @@ export class LanceIndex implements IndexStore {
     needed: readonly string[],
     filtered: boolean,
   ): Promise<{ indexOnly: boolean; partial: boolean }> {
-    const most = this.options.scanRows ?? DEFAULT_SCAN_ROWS;
+    const most = this.scanLimit();
     const scan = { indexOnly: false, partial: false };
     const unknown = (err: unknown) => {
       this.scanLog(
@@ -1313,15 +1330,16 @@ export class LanceIndex implements IndexStore {
       else counted.push(read.value);
     }
     if (missing) {
+      const whole = this.options.scanRows ?? MISSING_INDEX_SCAN_ROWS;
       const rows = await (await pinned.table).countRows();
-      if (most > 0 && rows <= most) return scan;
+      if (whole > 0 && rows <= whole) return scan;
       this.scanLog(
         "index_unavailable",
         "warn",
-        `search.lance scan index_unavailable generation=${gen} rows=${rows} scan_rows=${most}`,
+        `search.lance scan index_unavailable generation=${gen} rows=${rows} scan_rows=${whole}`,
       );
       throw new IndexUnavailable(
-        `the search index at ${this.location()} has no full-text index this seshi can read, and ${rows} records are more than a search scans (search.lance.scan_rows = ${most}); seshi search --rebuild makes a new one`,
+        `the search index at ${this.location()} has no full-text index this seshi can read, and ${rows} records are more than a search scans (search.lance.scan_rows = ${whole}); seshi search --rebuild makes a new one`,
       );
     }
     if (failure !== undefined) return unknown(failure.reason);
@@ -1424,7 +1442,7 @@ export class LanceIndex implements IndexStore {
   /** Group matching records by session: the best score, the count, and the best few. */
   private group(table: ArrowTable, q: BackendQuery, check: boolean): Map<string, Group> {
     const groups = new Map<string, Group>();
-    const ids = table.getChild("id");
+    const rowIds = table.getChild("_rowid");
     const owners = table.getChild("owner");
     const archives = table.getChild("archive_id");
     const scores = table.getChild("_score");
@@ -1434,7 +1452,7 @@ export class LanceIndex implements IndexStore {
       if (texts && !matchesTree(String(texts.get(i)), q.match)) continue;
       const key = `${owners?.get(i)}/${archives?.get(i)}`;
       const score = Number(scores?.get(i));
-      const id = String(ids?.get(i));
+      const rowId = BigInt(rowIds?.get(i) as bigint | number);
       let group = groups.get(key);
       if (!group) {
         group = { key, best: score, hits: 0, updated: num(updated?.get(i)), top: [] };
@@ -1444,9 +1462,9 @@ export class LanceIndex implements IndexStore {
       group.best = Math.max(group.best, score);
       group.updated = Math.max(group.updated, num(updated?.get(i)));
       if (q.matches > 0) {
-        group.top.push({ id, score });
+        group.top.push({ rowId, score });
         if (group.top.length > q.matches * 2) {
-          group.top.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
+          group.top.sort(byScore);
           group.top.length = q.matches;
         }
       }
@@ -1454,7 +1472,8 @@ export class LanceIndex implements IndexStore {
     return groups;
   }
 
-  /** The page's sessions, and its best records with their excerpts. */
+  /** The page's sessions, and its best records with their excerpts. `events` is the pinned
+   * handle the page's groups were read from: their row ids mean nothing on another version. */
   private async hitsOf(
     meta: Meta,
     gen: string,
@@ -1466,9 +1485,9 @@ export class LanceIndex implements IndexStore {
     const sessions = await this.table(meta, gen, "sessions");
     const picked = page.flatMap((g) =>
       g.top
-        .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1))
+        .sort(byScore)
         .slice(0, q.matches)
-        .map((t) => t.id),
+        .map((t) => t.rowId),
     );
     const [rows, records] = await Promise.all([
       sessions
@@ -1479,10 +1498,9 @@ export class LanceIndex implements IndexStore {
       picked.length === 0
         ? Promise.resolve([])
         : events
-            .query()
-            .where(`id IN (${sqlList(picked)})`)
-            .select(["id", "content_hash", "event_index", "seq", "role", "tool_name", "ts", "text"])
-            .limit(picked.length)
+            .takeRowIds(picked)
+            .select(["content_hash", "event_index", "seq", "role", "tool_name", "ts", "text"])
+            .withRowId()
             .toArray(),
     ]);
     const held = new Map(
@@ -1491,14 +1509,14 @@ export class LanceIndex implements IndexStore {
         return [h.row.id, h] as const;
       }),
     );
-    const byId = new Map(records.map((r) => [String(r.id), r]));
+    const byRowId = new Map(records.map((r) => [BigInt(r._rowid as bigint | number), r]));
     const hits: BackendHit[] = [];
     for (const group of page) {
       const session = held.get(group.key);
       if (!session || session.removed) continue;
       const matches: BackendMatch[] = [];
-      for (const { id } of group.top.slice(0, q.matches)) {
-        const r = byId.get(id);
+      for (const { rowId } of group.top.slice(0, q.matches)) {
+        const r = byRowId.get(rowId);
         if (!r) continue;
         matches.push({
           content_hash: String(r.content_hash),
@@ -2026,8 +2044,9 @@ export class LanceIndex implements IndexStore {
    * end, since LanceDB cannot cancel one.
    *
    * A failure is logged and does not fail the pass. Its pages are committed either way, and
-   * the ones after them should be too. That upkeep runs the compaction again and reports it,
-   * and the next try from here waits as after a compaction. */
+   * the ones after them should be too. An optimize that threw waits for its retry
+   * (`retryDue`), here and in that upkeep alike; any other failure leaves the compaction to that
+   * upkeep, which reports it, and the next try from here waits as after a compaction. */
   async afterCommit(signal: AbortSignal): Promise<void> {
     if (this.options.readOnly || signal.aborted) return;
     const started = this.now();
@@ -2038,8 +2057,8 @@ export class LanceIndex implements IndexStore {
       gen = this.writing(meta);
       if (gen === undefined || meta.get(gk(gen, "indexed")) === undefined) return;
       const rows = await this.unindexedEventRows(meta, gen);
-      // A retry that is due runs here too, whatever the count. With `scanRows` below
-      // `optimizeRows`, the rows it waits on can be too few to reach `optimizeRows`.
+      // A retry that is due runs here too, whatever the count. With `scanRows` set below its
+      // default, the rows it waits on can be too few to reach `optimizeRows`.
       if (
         rows < (this.options.optimizeRows ?? DEFAULT_OPTIMIZE_ROWS) &&
         !this.retryDue(
@@ -2068,6 +2087,14 @@ export class LanceIndex implements IndexStore {
         `search.lance compact deferred generation=${gen ?? ""} error=${failureMessage(err)}`,
       );
     }
+  }
+
+  /** How many rows outside the full-text index of `events` a search scans: `scanRows`, or by
+   * default one fewer than `optimizeRows`. A tail of `optimizeRows` rows starts a compaction, and
+   * on a bucket one takes a minute or more: a search reads the index alone meanwhile rather than
+   * scan the rows it is indexing. */
+  private scanLimit(): number {
+    return this.options.scanRows ?? (this.options.optimizeRows ?? DEFAULT_OPTIMIZE_ROWS) - 1;
   }
 
   /** Whether a compaction between pages must still wait. It waits until `MID_PASS_REST` times
@@ -2221,25 +2248,24 @@ export class LanceIndex implements IndexStore {
    * no reader can still hold, when something was committed and `optimizeEvery` has elapsed. The
    * tables that changed, the same way, once one has advanced `optimizeCommits` versions since
    * its last `optimize()`. `events` alone, removing no version, once its full-text index has
-   * `optimizeRows` unindexed rows, or at the end of a pass (`!rowsOnly`) whenever more rows than
-   * a search scans (`scanRows`) are outside it. Only the first moves `optimized_at`: the others
-   * leave the hourly pass due, which compacts the tables they skip and removes old versions.
-   * Versions are read only for a generation committed to since they were last read, or one with a
-   * full pass owed whose `optimizeEvery` has come: an idle pass reads none. Index stats are read
-   * when neither of the first two is due, on the pass after an optimize of `events` set a
-   * `recheck`, and once an `optimizeEvery` for a generation with nothing to compact. Those two
-   * optimize `events` when any row is outside the full-text index: alone (as for `optimizeRows`)
-   * for a recheck, and as the hourly pass for the hourly read, which also runs when that read
-   * fails. With nothing else due, those two read the index before any table version.
+   * `optimizeRows` unindexed rows. Only the first moves `optimized_at`: the others leave the
+   * hourly pass due, which compacts the tables they skip and removes old versions. Versions are
+   * read only for a generation committed to since they were last read, or one with a full pass
+   * owed whose `optimizeEvery` has come: an idle pass reads none. Index stats are read when
+   * neither of the first two is due, on the pass after an optimize of `events` set a `recheck`,
+   * and once an `optimizeEvery` for a generation with nothing to compact. Those two optimize
+   * `events` when any row is outside the full-text index: alone (as for `optimizeRows`) for a
+   * recheck, and as the hourly pass for the hourly read, which also runs when that read fails.
+   * With nothing else due, those two read the index before any table version.
    *
    * An optimize of `events` that made no headway sets no recheck. While it leaves more rows
-   * outside the index than a search scans (`scanRows`), searches read the index alone and miss
-   * them, so another optimize of `events` alone is due after a wait (`retryDue`).
+   * outside the index than a search scans (`scanLimit`), searches read the index alone and miss
+   * them, so another optimize of `events` alone is due after a wait (`retryDue`). One that threw
+   * waits the same way, whatever its count, and whatever is committed meanwhile.
    *
    * `rowsOnly` (between the pages of a pass, `afterCommit`) leaves the hourly pass, the one by
-   * `optimizeCommits`, the end-of-pass `scanRows` trigger and the optimize of `meta` to the
-   * pass's own upkeep. It runs only an optimize of `events` alone: by `optimizeRows`, a recheck,
-   * or a retry. */
+   * `optimizeCommits` and the optimize of `meta` to the pass's own upkeep. It runs only an
+   * optimize of `events` alone: by `optimizeRows`, a recheck, or a retry. */
   private async optimizeDue(
     meta: Meta,
     now: number,
@@ -2250,7 +2276,7 @@ export class LanceIndex implements IndexStore {
     const every = this.options.optimizeEvery ?? HOUR;
     const most = this.options.optimizeCommits ?? DEFAULT_OPTIMIZE_COMMITS;
     const maxUnindexed = this.options.optimizeRows ?? DEFAULT_OPTIMIZE_ROWS;
-    const scanned = this.options.scanRows ?? DEFAULT_SCAN_ROWS;
+    const scanned = this.scanLimit();
     // The live generation, and one being built: a build's scalar indexes need it too.
     const gens = [this.live(meta), this.building(meta)].filter((g): g is string => g !== undefined);
     // On the first run after opening, inspect every generation so commits or pending full passes
@@ -2341,22 +2367,24 @@ export class LanceIndex implements IndexStore {
         } else {
           // A recheck stays set until an optimize of `events` reads what it left (`checkIndexed`).
           if (unindexed === 0) clean();
-          // Few enough rows left for a search to scan them: nothing waits on a retry.
-          else if (unindexed <= scanned) this.stuck.delete(gen);
+          // Few enough rows left for a search to scan them: nothing waits on a retry. An
+          // optimize that threw still does: it is backing off, not waiting on those rows.
+          else if (unindexed <= scanned && !this.stuck.get(gen)?.threw) this.stuck.delete(gen);
           // `events` is still at the version an optimize that made no headway left it at: the
           // same rows would get the same result. They wait for the retry (`retryDue`), and
           // are not due by their count meanwhile. Between pages and at the pass's end, both
           // would otherwise optimize them, and the second would double the retry's wait. A
           // recheck waits too: a retry whose read after its optimize failed sets one, and the
-          // same rows are no more due for that.
+          // same rows are no more due for that. After an optimize that threw, the rows wait for
+          // the retry whatever was committed since: new rows do not make the next one succeed.
           const events = this.tableName(meta, gen, "events");
+          const held = this.stuck.get(gen);
           const sameTail =
-            this.stuck.has(gen) && !retry && baseline.get(events) === versions.get(events);
+            held !== undefined &&
+            !retry &&
+            (held.threw === true || baseline.get(events) === versions.get(events));
           byRows =
-            (!sameTail &&
-              (unindexed >= maxUnindexed ||
-                (!rowsOnly && unindexed > scanned) ||
-                (flagged && unindexed > 0))) ||
+            (!sameTail && (unindexed >= maxUnindexed || (flagged && unindexed > 0))) ||
             (retry && unindexed > scanned);
           byHour = byTime && unindexed > 0;
         }
@@ -2404,8 +2432,10 @@ export class LanceIndex implements IndexStore {
         result = await this.optimize(meta, gen, signal, targetKinds, prune);
       } catch (err) {
         this.committed.add(gen);
-        // A retry that throws waits as one that made no headway, not for the next pass.
-        this.retried(gen);
+        // An optimize of `events` alone that throws waits for its retry as one that made no
+        // headway, not for the next pass or page: the first one too.
+        if (scope === "events") this.threw(gen, this.tableName(meta, gen, "events"));
+        else this.retried(gen);
         if (byHour && !scheduled) {
           const failures = (this.recoveryFailed.get(gen) ?? 0) + 1;
           this.recoveryFailed.set(gen, failures);
@@ -2605,7 +2635,7 @@ export class LanceIndex implements IndexStore {
    * every pass. Never throws, and sets the recheck before it logs. For a generation already
    * `stuck`, that recheck waits for the retry while `events` has no new commit (`optimizeDue`).
    *
-   * An optimize that made no headway and left more rows than a search scans (`scanRows`) is
+   * An optimize that made no headway and left more rows than a search scans (`scanLimit`) is
    * counted in `stuck`: searches read the index alone then, and find those rows only once an
    * optimize indexes them, so `optimizeDue` tries again after a wait (`retryDue`). */
   private async checkIndexed(
@@ -2646,7 +2676,7 @@ export class LanceIndex implements IndexStore {
     const stuck = rowsBefore !== undefined && rowsBefore > 0 && rows >= rowsBefore;
     if (rows > 0 && !stuck) this.recheck.set(gen, name);
     else this.recheck.delete(gen);
-    if (stuck && rows > (this.options.scanRows ?? DEFAULT_SCAN_ROWS)) {
+    if (stuck && rows > this.scanLimit()) {
       const held = this.stuck.get(gen);
       const tries = held?.table === name ? held.tries + 1 : 1;
       this.stuck.set(gen, { table: name, tries, at: this.now() });
@@ -2677,6 +2707,14 @@ export class LanceIndex implements IndexStore {
     const wait = Math.min(every, first * 2 ** (held.tries - 1));
     const since = now - held.at;
     return since < 0 || since >= wait;
+  }
+
+  /** Counts an optimize of `events` (`table`) alone that threw as `stuck`, the first one too,
+   * so the next waits for its retry (`retryDue`) rather than run on every pass and page. */
+  private threw(gen: string, table: string): void {
+    const held = this.stuck.get(gen);
+    const tries = held?.table === table ? held.tries + 1 : 1;
+    this.stuck.set(gen, { table, tries, at: this.now(), threw: true });
   }
 
   /** Counts an optimize that could not show headway (it threw, or the read after it failed)
