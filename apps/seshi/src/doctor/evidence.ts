@@ -279,9 +279,10 @@ export async function gatherEvidence(
     const changes = await attempt(() => server.changes?.(since, MAX_CHANGES) ?? []);
     if (changes.error) evidence.server.changes_error = changes.error;
     else {
-      evidence.server.changes = (changes.value ?? []).filter(
-        (c) => c.entry.archive_id === archive.archive_id,
-      );
+      const read = changes.value ?? [];
+      evidence.server.changes = read.filter((c) => c.entry.archive_id === archive.archive_id);
+      // The owner's feed went on past what was read: the session may have newer entries.
+      if (read.length >= MAX_CHANGES) evidence.server.changes_truncated = true;
     }
   }
   if (options.deep) {

@@ -1145,6 +1145,65 @@ describe("search", () => {
       "fail",
     );
   });
+
+  it("calls a miss a backlog only when the index caught up before the session's last change entry", () => {
+    const missed = (caughtUp: string, entryAt: string) =>
+      searchCheck(
+        evidence((ev) => {
+          // The uploader recorded progress later without storing a trace: no change entry.
+          ev.server.metadata = metadata({ updated_at: "2026-11-15T14:00:00.000Z" });
+          for (const c of ev.server.changes ?? []) c.entry.at = entryAt;
+          ev.server.search = {
+            upload_id: SID,
+            expect: "found",
+            term: "second",
+            term_from: "stored trace",
+            found: false,
+            index_caught_up_at: caughtUp,
+          };
+        }),
+      );
+    const caughtUp = "2026-11-15T13:00:00.000Z";
+    const after = missed(caughtUp, "2026-11-15T12:00:00.000Z");
+    expectStatus(after, "fail");
+    expect(after?.hint).toContain("check the change feed");
+    const before = missed(caughtUp, "2026-11-15T13:30:00.000Z");
+    expectStatus(before, "warn");
+    expect(before?.hint).toContain("has not caught up");
+  });
+
+  it("calls a miss a backlog when the session's newest change entry is past what the doctor read", async () => {
+    // The owner's feed holds more than the doctor reads: the session's first publish is among
+    // the entries read, its latest is not.
+    const caughtUp = "2026-11-15T13:00:00.000Z";
+    const first = change("published", T1);
+    const others = Array.from({ length: 4999 }, (_, n) => {
+      const c = change("published", `other-${n}`);
+      return { ...c, entry: { ...c.entry, archive_id: "d".repeat(64) } };
+    });
+    const ev = await gatherEvidence(
+      { agent: "claude-code", session_id: SID },
+      deps({
+        server: fakeServer({
+          getSession: async (_format, id) =>
+            id === SID ? metadata({ updated_at: "2026-11-15T13:30:00.000Z" }) : null,
+          changes: async (_since, limit) => [first, ...others].slice(0, limit),
+          search: async (q) => ({
+            query: q,
+            total: 0,
+            results: [],
+            index: { ready_at: NOW.toISOString(), caught_up_at: caughtUp, sessions: 1 },
+          }),
+        }),
+      }),
+      { deep: true },
+    );
+    expect(ev.server.changes).toEqual([first]);
+    expect(ev.server.changes_truncated).toBe(true);
+    const check = searchCheck(ev);
+    expectStatus(check, "warn");
+    expect(check?.hint).toContain("has not caught up");
+  });
 });
 
 describe("gatherEvidence", () => {
