@@ -110,15 +110,22 @@ function matchInput(
       // compared record (reasoning a reply ended with): the same records, not new ones.
       let after = from;
       let next = 0;
-      while (after < input.length && !compared(input[after] as NormalizedRecord)) {
-        const found = findText(history.pending, next, input[after] as NormalizedRecord);
-        if (found < 0) break;
+      const fresh: NormalizedRecord[] = [];
+      for (; after < input.length && !compared(input[after] as NormalizedRecord); after++) {
+        const record = input[after] as NormalizedRecord;
+        const found = findText(history.pending, next, record);
+        if (found < 0) {
+          // Not held: new, published as said.
+          seen[after] = record;
+          fresh.push(record);
+          continue;
+        }
         seen[after] = history.pending[found];
         next = found + 1;
-        after++;
       }
-      const fresh = input.slice(after);
-      return { fresh, seen: [...seen, ...fresh] };
+      const rest = input.slice(after);
+      fresh.push(...rest);
+      return { fresh, seen: [...seen, ...rest] };
     }
   }
   return { fresh: [...input], seen: [...input] };

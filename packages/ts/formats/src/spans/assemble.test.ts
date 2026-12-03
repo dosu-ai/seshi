@@ -241,6 +241,41 @@ describe("assembleSpanParts", () => {
     expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([[1, 5]]);
   });
 
+  it("names held trailing reasoning past new reasoning resent before it", () => {
+    const thinking = (content: string, sec = 0): NormalizedRecord => ({
+      role: "reasoning",
+      content,
+      timestamp: at(sec),
+    });
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [user("q1")],
+        output: [said("a1", 2), thinking("r1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [user("q1"), said("a1"), thinking("r0"), thinking("r1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "user:q1",
+      "assistant:a1",
+      "reasoning:r1",
+      "reasoning:r0",
+      "user:q2",
+      "assistant:a2",
+    ]);
+    expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([
+      [1, 3],
+      [4, 5],
+      [3, 4],
+      [5, 6],
+    ]);
+  });
+
   it("names no input for calls merged into one", () => {
     const { llm_calls } = assemble([
       part("turn", 0, 10, { input: [user("q")], output: [said("a", 10)] }),
