@@ -162,7 +162,7 @@ Everything else is in [docs/](docs/README.md).
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
-| Gemini CLI | — | — | — | ✓ |
+| Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
 | Devin | — | — | — | — |
 | Factory Droid | — | — | — | — |
 
