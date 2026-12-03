@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, hookHandler, type InstallContext } from "@seshi/kit";
+import { type CaptureHost, commandLine, hookHandler, type InstallContext } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   COPILOT_CLI_CAPTURE,
@@ -170,7 +170,14 @@ describe("Copilot CLI's files", () => {
     expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({
       model: "auto",
       statusLine: {
-        command: `/opt/seshi/bin/seshi statusline --agent copilot-cli --chain ${chain}`,
+        command: commandLine([
+          "/opt/seshi/bin/seshi",
+          "statusline",
+          "--agent",
+          "copilot-cli",
+          "--chain",
+          chain,
+        ]),
       },
     });
     await copilotCliInstaller.uninstall(context);
