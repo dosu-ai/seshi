@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { priceJson, priceTable } from "./prices";
+import { priceJson, pricesChanged, priceTable } from "./prices";
 
 /** An invented catalogue in the shape of Tokedex's compiled.v1.json. */
 function catalogue() {
@@ -88,6 +88,36 @@ describe("priceTable", () => {
     const c = catalogue();
     c.modelMetadata.priceUnit = "usd-per-thousand-tokens";
     expect(() => priceTable(c, "x")).toThrow(/not USD per million tokens/);
+  });
+
+  it("writes the same bytes whatever order the catalogue lists its deployments in", () => {
+    const c = catalogue();
+    // Two endpoints of one provider model, priced apart: the entry itself breaks the tie.
+    c.compiled.deployments.push({
+      endpointId: "acme-resp--m1",
+      providerId: "acme",
+      upstreamModelId: "m1-2026-01-01",
+    });
+    c.modelMetadata.endpoints.push({
+      endpointId: "acme-resp--m1",
+      schedule: [{ prices: { input: "1", output: "1" }, start: { kind: "unknown" } }],
+    } as never);
+    const reversed = structuredClone(c);
+    reversed.compiled.deployments.reverse();
+    reversed.modelMetadata.endpoints.reverse();
+    expect(priceJson(priceTable(reversed, "r"))).toBe(priceJson(priceTable(c, "r")));
+  });
+
+  it("sees a change only in the prices, not in the revision they came from", () => {
+    const table = priceTable(catalogue(), "one");
+    expect(pricesChanged(undefined, table)).toBe(true);
+    expect(pricesChanged(table, priceTable(catalogue(), "two"))).toBe(false);
+    const moved = catalogue();
+    moved.modelMetadata.endpoints[1] = {
+      endpointId: "beta-chat--m2",
+      schedule: [{ prices: { input: "1.5", output: "4" }, start: { kind: "unknown" } }],
+    } as never;
+    expect(pricesChanged(table, priceTable(moved, "two"))).toBe(true);
   });
 
   it("writes valid JSON, one model a line", () => {

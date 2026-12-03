@@ -74,11 +74,14 @@ function tokensOf(calls: readonly LlmCall[]): SessionTokens {
   return sum;
 }
 
-function costOf(calls: readonly LlmCall[]): { cost_usd: number; unpriced_calls: number } {
+function costOf(
+  calls: readonly LlmCall[],
+  format: string | undefined,
+): { cost_usd: number; unpriced_calls: number } {
   let cost_usd = 0;
   let unpriced_calls = 0;
   for (const call of calls) {
-    const usd = callCost(call);
+    const usd = callCost(call, format);
     if (usd !== undefined) cost_usd += usd;
     else if (call.usage?.input_tokens !== undefined || call.usage?.output_tokens !== undefined) {
       unpriced_calls += 1;
@@ -174,7 +177,7 @@ async function loadTrace(
     models: calls.map((c) => c.model).filter((m): m is string => typeof m === "string"),
     calls: calls.length,
     tokens: tokensOf(calls),
-    ...costOf(calls),
+    ...costOf(calls, trace.format),
   };
 }
 

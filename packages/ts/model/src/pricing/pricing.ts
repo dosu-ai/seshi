@@ -93,12 +93,15 @@ export function modelKey(model: string): string {
   let m = model.trim().toLowerCase();
   m = m.replace(/\[[^\]]*\]$/, "");
   m = m.slice(m.lastIndexOf("/") + 1);
-  m = m.replace(
-    /^(?:(?:us|eu|apac|global|jp|au|ca|us-gov)\.)?(?:anthropic|meta|amazon|mistral|cohere|deepseek|openai|qwen)\./,
-    "",
-  );
+  const bedrock =
+    /^(?:(?:us|eu|apac|global|jp|au|ca|us-gov)\.)?(?:anthropic|meta|amazon|mistral|cohere|deepseek|openai|qwen)\./;
+  if (bedrock.test(m)) {
+    // Only a Bedrock id carries a version (`-v1:0`, `-v1`): elsewhere `-v3` names the model.
+    m = m.replace(bedrock, "").replace(/-v\d+(?::\d+)?$/, "");
+  } else {
+    m = m.replace(/-v\d+:\d+$/, "");
+  }
   m = m.replace(/@.*$/, "");
-  m = m.replace(/-v\d+(?::\d+)?$/, "");
   m = m.replace(/-20\d\d-?\d\d-?\d\d$/, "");
   return m.replaceAll(".", "-");
 }
@@ -155,22 +158,37 @@ function count(n: number | undefined): number {
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-/** Claude's usage counts cache reads and writes apart from `input_tokens`; OpenAI's, Gemini's and
- * OpenTelemetry's count cached tokens inside it. */
-function inputExcludesCache(key: string): boolean {
-  return key.startsWith("claude");
+/** The formats whose usage is Anthropic's own: `input_tokens` leaves out the tokens read from and
+ * written to the cache. OpenAI's (Codex), the OpenTelemetry GenAI conventions' (OTLP sources, the
+ * Claude Console) and Datadog's count them inside `input_tokens`. */
+const CACHE_APART_FORMATS: ReadonlySet<string> = new Set(["claude-code"]);
+
+/** Whether `usage`'s `input_tokens` counts its cache reads and writes, for a call recorded in
+ * `format`. Input smaller than the cache tokens cannot hold them, whatever the format says; with
+ * no format, Claude models are taken to report as Anthropic's API does. */
+export function inputHoldsCache(usage: TokenUsage, format?: string, model?: string): boolean {
+  const cached = count(usage.cache_read_input_tokens) + count(usage.cache_creation_input_tokens);
+  if (cached > 0 && count(usage.input_tokens) < cached) return false;
+  if (format !== undefined) return !CACHE_APART_FORMATS.has(format);
+  return !(model !== undefined && modelKey(model).startsWith("claude"));
 }
 
-/** What `usage` costs under `prices` at `at` (epoch ms), in USD. Reasoning tokens are part of
- * `output_tokens`, as providers bill them. Cache writes are priced at the 5-minute rate: no
- * source records which lifetime a write had. */
-export function usageCost(usage: TokenUsage, prices: ModelPrices, at?: number): number | undefined {
+/** What `usage` costs under `prices` at `at` (epoch ms), in USD. `holdsCache` says whether
+ * `input_tokens` counts the cache reads and writes (`inputHoldsCache`). Reasoning tokens are part
+ * of `output_tokens`, as providers bill them. Cache writes are priced at the 5-minute rate: the
+ * trace keeps one count of cache writes, not the 5-minute and 1-hour ones apart. */
+export function usageCost(
+  usage: TokenUsage,
+  prices: ModelPrices,
+  at?: number,
+  holdsCache = inputHoldsCache(usage, undefined, prices.model),
+): number | undefined {
   if (usage.input_tokens === undefined && usage.output_tokens === undefined) return undefined;
   const cacheRead = count(usage.cache_read_input_tokens);
   const cacheWrite = count(usage.cache_creation_input_tokens);
-  const input = inputExcludesCache(modelKey(prices.model))
-    ? count(usage.input_tokens)
-    : Math.max(0, count(usage.input_tokens) - cacheRead - cacheWrite);
+  const input = holdsCache
+    ? Math.max(0, count(usage.input_tokens) - cacheRead - cacheWrite)
+    : count(usage.input_tokens);
   const prompt = input + cacheRead + cacheWrite;
   const period = periodAt(prices.periods, at);
   // The highest tier the prompt is over prices the whole request.
@@ -192,12 +210,18 @@ function epoch(value: string | undefined): number | undefined {
 }
 
 /** What `call` cost in USD, at the prices in effect when it started; `undefined` when its model
- * is not in the table or it records no tokens. */
-export function callCost(call: LlmCall): number | undefined {
+ * is not in the table or it records no tokens. `format` is the trace's: it says how its usage
+ * counts cached tokens. */
+export function callCost(call: LlmCall, format?: string): number | undefined {
   if (typeof call.model !== "string" || call.model === "" || call.usage === undefined) {
     return undefined;
   }
   const prices = findPrices(call.model, call.provider);
   if (prices === undefined) return undefined;
-  return usageCost(call.usage, prices, epoch(call.started_at) ?? epoch(call.ended_at));
+  return usageCost(
+    call.usage,
+    prices,
+    epoch(call.started_at) ?? epoch(call.ended_at),
+    inputHoldsCache(call.usage, format, call.model),
+  );
 }

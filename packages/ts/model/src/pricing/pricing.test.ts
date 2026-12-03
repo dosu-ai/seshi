@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import PRICES from "./prices.json" with { type: "json" };
-import { callCost, findPrices, modelKey, PRICE_SOURCE, usageCost } from "./pricing";
+import {
+  callCost,
+  findPrices,
+  inputHoldsCache,
+  modelKey,
+  PRICE_SOURCE,
+  usageCost,
+} from "./pricing";
 
 /** An invented model, so the arithmetic does not move with the catalogue. */
 const MODEL = {
@@ -32,6 +39,10 @@ describe("modelKey", () => {
     ["claude-opus-4-6[1m]", "claude-opus-4-6"],
     ["gpt-4.1-2025-04-14", "gpt-4-1"],
     ["openai/gpt-5.5", "gpt-5-5"],
+    // Only a Bedrock id loses a `-vN`: elsewhere it names the model.
+    ["deepseek-v3", "deepseek-v3"],
+    ["global.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"],
+    ["anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5"],
   ])("%s is %s", (model, key) => {
     expect(modelKey(model)).toBe(key);
   });
@@ -98,6 +109,36 @@ describe("usageCost", () => {
 
   it("answers nothing for usage with neither input nor output tokens", () => {
     expect(usageCost({ reasoning_tokens: 10 }, MODEL)).toBeUndefined();
+  });
+});
+
+describe("inputHoldsCache", () => {
+  const usage = { input_tokens: 21_000, cache_read_input_tokens: 20_000, output_tokens: 10 };
+
+  it("goes by the format: Claude Code's usage is Anthropic's, the others count cache in input", () => {
+    expect(inputHoldsCache(usage, "claude-code")).toBe(false);
+    for (const format of ["codex", "datadog-trajectory", "claude-platform", "otlp"]) {
+      expect(inputHoldsCache(usage, format)).toBe(true);
+    }
+  });
+
+  it("knows input smaller than the cache tokens cannot hold them, whatever the format", () => {
+    const apart = { input_tokens: 1_000, cache_read_input_tokens: 20_000 };
+    expect(inputHoldsCache(apart, "datadog-trajectory")).toBe(false);
+  });
+
+  it("with no format, takes Claude models to report as Anthropic's API does", () => {
+    expect(inputHoldsCache(usage, undefined, "claude-sonnet-5")).toBe(false);
+    expect(inputHoldsCache(usage, undefined, "gpt-5.5")).toBe(true);
+  });
+
+  it("prices a Claude call from Datadog without charging its cache reads twice", () => {
+    const july = Date.parse("2026-07-01T00:00:00Z");
+    const fromDatadog = usageCost(usage, MODEL, july, inputHoldsCache(usage, "datadog-trajectory"));
+    // 1,000 uncached × 1 + 20,000 × 0.1 + 10 × 5.
+    expect(fromDatadog).toBeCloseTo((1_000 * 1 + 20_000 * 0.1 + 10 * 5) / 1e6, 10);
+    const fromClaudeCode = usageCost(usage, MODEL, july, inputHoldsCache(usage, "claude-code"));
+    expect(fromClaudeCode).toBeCloseTo((21_000 * 1 + 20_000 * 0.1 + 10 * 5) / 1e6, 10);
   });
 });
 
