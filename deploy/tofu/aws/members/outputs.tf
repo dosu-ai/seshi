@@ -17,7 +17,8 @@ output "init_commands" {
   value = {
     for name, m in var.members : name => join(" ", compact([
       "seshi init --serverless --url ${local.store_url} --region ${data.aws_region.current.region}",
-      m.access == "admin" ? "--admin" : "--owner ${name}",
+      m.access == "admin" ? "--admin" : "",
+      "--owner ${name}",
     ]))
   }
 }

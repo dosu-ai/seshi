@@ -91,3 +91,11 @@ run "short_timeout" {
   }
   expect_failures = [var.idle_timeout]
 }
+
+run "secret_by_name" {
+  command = plan
+  variables {
+    secrets = { SESHI_X = "my-param" }
+  }
+  expect_failures = [var.secrets]
+}

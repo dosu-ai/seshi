@@ -65,3 +65,11 @@ run "ingress" {
     error_message = "the URL is HTTPS"
   }
 }
+
+run "hostname_without_certificate" {
+  command = plan
+  variables {
+    hostname = "seshi.acme.com"
+  }
+  expect_failures = [var.certificate_arn]
+}

@@ -38,9 +38,9 @@ variable "chart_version" {
 }
 
 variable "image_tag" {
-  description = "The seshi release to run. Null: the chart's appVersion."
+  description = "The seshi release to run. Defaults to the release this module was tagged with; null runs the chart's appVersion."
   type        = string
-  default     = null
+  default     = "0.52.1" # seshi-release
 }
 
 variable "ip_family" {
@@ -84,9 +84,13 @@ variable "hostname" {
 }
 
 variable "certificate_arn" {
-  description = "The ACM certificate for hostname."
+  description = "The ACM certificate for hostname. Set both or neither."
   type        = string
   default     = null
+  validation {
+    condition     = (var.certificate_arn == null) == (var.hostname == null)
+    error_message = "Set hostname and certificate_arn together: seshi is served over HTTPS only."
+  }
 }
 
 variable "timeout_seconds" {

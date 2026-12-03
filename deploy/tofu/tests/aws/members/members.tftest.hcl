@@ -38,7 +38,7 @@ run "groups_and_users" {
     error_message = "a member's init command names their owner"
   }
   assert {
-    condition     = output.init_commands["ops"] == "seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --admin"
+    condition     = output.init_commands["ops"] == "seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --admin --owner ops"
     error_message = "an admin's init command sets up the bucket"
   }
   assert {

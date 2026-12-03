@@ -53,9 +53,8 @@ variable "certificate_arn" {
 }
 
 variable "domain_name" {
-  description = "The name laptops use (seshi.example.com). With route53_zone_id, an alias record is made for it."
+  description = "The name laptops use (seshi.example.com): the name certificate_arn is for. With route53_zone_id, an alias record is made for it."
   type        = string
-  default     = null
 }
 
 variable "route53_zone_id" {
@@ -118,6 +117,16 @@ variable "secrets" {
   description = "More settings from Secrets Manager or SSM Parameter Store: environment variable name => secret or parameter ARN (for a JSON secret's key, ARN:key::). The execution role may read exactly these."
   type        = map(string)
   default     = {}
+  validation {
+    condition     = alltrue([for v in values(var.secrets) : can(regex("^arn:[^:]+:(secretsmanager:[^:]+:[^:]+:secret:[^:]+|ssm:[^:]+:[^:]+:parameter/.+)", v))])
+    error_message = "Each secret is a full ARN: arn:aws:secretsmanager:<region>:<account>:secret:<name>[:<json key>::] or arn:aws:ssm:<region>:<account>:parameter/<name>."
+  }
+}
+
+variable "secrets_kms_key_arns" {
+  description = "Customer-managed KMS keys that encrypt var.secrets, which the execution role may decrypt with. Not needed for AWS-managed keys."
+  type        = list(string)
+  default     = []
 }
 
 variable "log_retention_days" {

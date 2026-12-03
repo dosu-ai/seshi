@@ -13,7 +13,7 @@ locals {
   region    = data.aws_region.current.region
   partition = data.aws_partition.current.partition
   image     = "${var.image}:${var.image_tag}"
-  url       = var.domain_name != null ? "https://${var.domain_name}" : "https://${aws_lb.this.dns_name}"
+  url       = "https://${var.domain_name}"
 
   environment = merge(
     {
@@ -86,11 +86,18 @@ resource "aws_iam_role_policy" "execution_secrets" {
   role  = aws_iam_role.execution.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["secretsmanager:GetSecretValue", "ssm:GetParameters"]
-      Resource = [for arn in local.secret_arns : can(regex(":secretsmanager:", arn)) ? "${arn}*" : arn]
-    }]
+    Statement = concat(
+      [{
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue", "ssm:GetParameters"]
+        Resource = [for arn in local.secret_arns : can(regex(":secretsmanager:", arn)) ? "${arn}*" : arn]
+      }],
+      length(var.secrets_kms_key_arns) == 0 ? [] : [{
+        Effect   = "Allow"
+        Action   = "kms:Decrypt"
+        Resource = var.secrets_kms_key_arns
+      }],
+    )
   })
 }
 
@@ -255,7 +262,7 @@ resource "aws_lb_listener" "http" {
 }
 
 resource "aws_route53_record" "this" {
-  count   = var.route53_zone_id != null && var.domain_name != null ? 1 : 0
+  count   = var.route53_zone_id != null ? 1 : 0
   zone_id = var.route53_zone_id
   name    = var.domain_name
   type    = "A"
