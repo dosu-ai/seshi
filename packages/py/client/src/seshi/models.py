@@ -114,7 +114,16 @@ class Health(Response):
 class OidcConfig(Response):
     issuer: str
     client_id: str
+    client_secret: str | None = None
+    """An installed app's secret the IdP wants from the CLI too (Google); not confidential."""
     audience: str
+    scopes: list[str]
+
+
+class GithubConfig(Response):
+    client_id: str
+    url: str
+    """Where to sign in: https://github.com or a GitHub Enterprise Server."""
     scopes: list[str]
 
 
@@ -126,6 +135,8 @@ class AuthConfig(Response):
     """The org key is accepted (X5.12)."""
     oidc: OidcConfig | None
     """The IdP to sign in through, or None without one."""
+    github: GithubConfig | None = None
+    """Sign-in with GitHub's device flow, or None without it."""
     session_token_seconds: int
     delete_fresh_seconds: int
     """How recent a session token must be to delete (X5.3)."""
@@ -137,9 +148,11 @@ class Machine(Request):
 
 
 class ExchangeRequest(Request):
-    """`POST /v1/auth/exchange`'s body."""
+    """`POST /v1/auth/exchange`'s body: `id_token`, or `github_token` on a server that signs in
+    with GitHub."""
 
-    id_token: str
+    id_token: str | None = None
+    github_token: str | None = None
     nonce: str | None = None
     machine: Machine | None = None
     """The first sign-in from this machine, or a renewal of its device token (X5.2)."""

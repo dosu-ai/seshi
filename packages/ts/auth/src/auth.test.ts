@@ -276,6 +276,47 @@ describe("the IdP exchange (X5.2)", () => {
     ).rejects.toThrow("machine.id");
   });
 
+  it("lets in only the Workspace domains named, from Google's issuer either way it is spelled", async () => {
+    const google = await FakeIdp.create({
+      issuer: "https://accounts.google.com",
+      now: () => clock,
+    });
+    const a = new Auth(
+      {
+        staticTokens: [],
+        orgKey: false,
+        admins: [],
+        aliases: {},
+        sessionKeys: { k1: "k".repeat(32) },
+        oidc: {
+          issuer: google.issuer,
+          client_id: "seshi-cli",
+          audience: google.audience,
+          owner_claim: "email",
+          groups_claim: "groups",
+          hosted_domains: ["acme.com"],
+          issuers: [google.issuer, "accounts.google.com"],
+        },
+      },
+      { store, deployment: "prod", now: () => clock, oidcKeys: google.keys },
+    );
+    const token = (claims: Record<string, unknown>) =>
+      google.idToken({ email: "ann@acme.com", email_verified: true, ...claims });
+    expect((await a.exchange({ id_token: await token({ hd: "acme.com" }) })).owner).toBe(
+      "ann@acme.com",
+    );
+    expect(
+      (await a.exchange({ id_token: await token({ hd: "acme.com", iss: "accounts.google.com" }) }))
+        .owner,
+    ).toBe("ann@acme.com");
+    // A personal Google account has no hd, and another company's has its own.
+    await expect(a.exchange({ id_token: await token({}) })).rejects.toThrow("personal account");
+    await expect(
+      a.exchange({ id_token: await token({ hd: "evil.com", email: "x@evil.com" }) }),
+    ).rejects.toBeInstanceOf(Unauthorized);
+    await expect(a.exchange({ github_token: "gho_x" })).rejects.toThrow("send id_token");
+  });
+
   it("needs a session key to sign with when an IdP is set", () => {
     expect(() => auth({ sessionKeys: {} })).toThrow("auth.session_keys");
   });
@@ -289,6 +330,7 @@ describe("the IdP exchange (X5.2)", () => {
         audience: idp.audience,
         scopes: ["openid", "email", "profile"],
       },
+      github: null,
       session_token_seconds: 3600,
       delete_fresh_seconds: 600,
     });
