@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   applyFileChanges,
@@ -167,11 +167,18 @@ describe("onPath", () => {
   it("finds a program on the host's PATH", () => {
     const dir = mkdtempSync(join(tmpdir(), "seshi-onpath-"));
     try {
-      writeFileSync(join(dir, "claude"), "");
-      const posixHost = { env: { PATH: `/nowhere:${dir}` }, home: dir, platform: "linux" as const };
-      expect(onPath(posixHost, "claude")).toBe(true);
-      expect(onPath(posixHost, "cursor-agent")).toBe(false);
-      expect(onPath({ ...posixHost, env: {} }, "claude")).toBe(false);
+      // This machine's own conventions: Windows finds claude.exe through PATHEXT and splits
+      // PATH on ";" (its folders hold a ":").
+      const windows = process.platform === "win32";
+      writeFileSync(join(dir, windows ? "claude.EXE" : "claude"), "");
+      const host = {
+        env: { PATH: [join(dir, "nowhere"), dir].join(delimiter), PATHEXT: ".EXE;.CMD" },
+        home: dir,
+        platform: process.platform,
+      };
+      expect(onPath(host, "claude")).toBe(true);
+      expect(onPath(host, "cursor-agent")).toBe(false);
+      expect(onPath({ ...host, env: {} }, "claude")).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
