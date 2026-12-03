@@ -1,0 +1,24 @@
+# ACK with split roles, IPv6 EKS Pod Identity and a shared LanceDB index moved to another prefix
+# of the store's bucket, behind an NLB with instance targets.
+store:
+  url: s3://example-seshi-sessions/production
+  region: us-west-2
+  credentials:
+    podIdentity: ipv6
+cloud:
+  aws:
+    enabled: true
+    clusterName: example-eks
+    accountId: "123456789012"
+api:
+  replicas: 2
+config:
+  search:
+    backend: lance
+    lance:
+      uri: s3://example-seshi-sessions/search-index
+loadBalancer:
+  preset: aws-nlb
+service:
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: instance
