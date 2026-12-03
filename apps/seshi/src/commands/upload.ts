@@ -11,6 +11,7 @@ import {
   identifySafely,
   otherFolders,
   placeOf,
+  readFolders,
   readHead,
   readState,
   resolveLabels,
@@ -446,6 +447,10 @@ async function upload(
     const known = state.sessions[key];
     const cwd = info.cwd ?? known?.cwd;
     const place = placeOf(cwd);
+    // The folders its transcript says it moved to, judged as the uploader will judge them.
+    const size = agent.folders ? statSync(path, { throwIfNoEntry: false })?.size : undefined;
+    const moved = size === undefined ? [] : (readFolders(agent, path, 0, size)?.folders ?? []);
+    const others = otherFolders(state, agent.name, known, cwd, info.parent_session_id);
     const decision = decide(
       {
         rules: snapshot.rules,
@@ -453,7 +458,7 @@ async function upload(
         place,
         ...stateFacts(state, agent.name, known, now, info.parent_session_id),
         ...(info.started_at ? { started: info.started_at } : {}),
-        seen: otherFolders(state, agent.name, known, cwd, info.parent_session_id).map(placeOf),
+        seen: [...new Set([...others, ...moved])].filter((f) => f !== cwd).map(placeOf),
       },
       host.platform,
     );

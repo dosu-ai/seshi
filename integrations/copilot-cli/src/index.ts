@@ -26,13 +26,20 @@ const LETTA = lettaAdapter({
     ),
 });
 
-/** Every line of `text` is one of Copilot's events. */
+/** Every line of `text` is an event in Copilot's shape, of any family (`skill.invoked`,
+ * `system.message`, `instruction.update`, …). */
 function onlyEvents(text: string): boolean {
   return text.split("\n").every((line) => {
     if (line.trim() === "") return true;
     try {
       const row: unknown = JSON.parse(line);
-      return isObject(row) && isCopilotEvent(row);
+      return (
+        isObject(row) &&
+        typeof row.type === "string" &&
+        /^[a-z_]+(\.[a-z_]+)+$/.test(row.type) &&
+        isObject(row.data) &&
+        typeof row.id === "string"
+      );
     } catch {
       return false;
     }

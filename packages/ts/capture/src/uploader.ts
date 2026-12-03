@@ -16,6 +16,7 @@ import {
   VERSION,
 } from "@seshi/model";
 import { appendLog } from "./files";
+import { readFolders } from "./folders";
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
@@ -197,8 +198,6 @@ interface UploadProgress extends PassProgress {
 }
 
 const SECOND = 1000;
-/** How much of a transcript `movedTo` reads at a time. */
-const FOLDER_READ_BYTES = 1024 * 1024;
 
 const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -648,7 +647,8 @@ export class Uploader {
       session = await this.startOf(key, session, agent, path, state);
       session = await this.movedTo(key, session, agent, path);
       const place = placeOf(session.cwd);
-      const decision = this.decision(snapshot, session, place, state);
+      const judged = await this.withParentsMoved(session, agent, state);
+      const decision = this.decision(snapshot, session, place, judged);
       if (decision.excluded) {
         const excluded = decision.excluded;
         const at = this.now().toISOString();
@@ -681,7 +681,11 @@ export class Uploader {
         ? this.composed(key, agent, session, path)
         : (agent.compose?.path(session.session_id, this.host) ?? path);
       if (from === undefined) continue;
-      const size = this.sizeOf(from);
+      const measured = this.sizeOf(from);
+      // No more than the folder scan read: a line appended since waits for the next pass.
+      const checked = from === path ? this.checked(session, agent, path) : undefined;
+      const size =
+        measured === undefined || checked === undefined ? measured : Math.min(measured, checked);
       if (size === undefined || !this.pending(session, size)) continue;
       if (!this.stillHeld()) break;
       const outcome = await this.sync(key, agent, place, path, size, {
@@ -785,6 +789,7 @@ export class Uploader {
     const state = readState(this.paths);
     const additions: SessionState[] = [];
     const paths = new Map<string, string>();
+    const parents = new Map<string, string>();
     for (const agent of this.agents.values()) {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
@@ -806,6 +811,10 @@ export class Uploader {
             }
           }
           if (known.path !== found.path) paths.set(key, found.path);
+          // A parent its transcript names that no hook said (a hook that could not read it).
+          if (found.info.parent_session_id && !known.parent_session_id) {
+            parents.set(key, found.info.parent_session_id);
+          }
           continue;
         }
         const started = new Date(found.startedMs).toISOString();
@@ -874,6 +883,10 @@ export class Uploader {
       for (const [key, path] of paths) {
         const session = st.sessions[key];
         if (session) session.path = path;
+      }
+      for (const [key, parent] of parents) {
+        const session = st.sessions[key];
+        if (session && session.parent_session_id === undefined) session.parent_session_id = parent;
       }
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;
@@ -1048,7 +1061,8 @@ export class Uploader {
   }
 
   /** `session` with the folders its transcript says it moved to since last read (`folders`),
-   * whole lines only, so it is judged by each before more of it is sent. */
+   * so it is judged by each before more of it is sent. A transcript that is another file than
+   * the one read (a new path, a replaced file, a shorter one) is read again from the start. */
   private async movedTo(
     key: string,
     session: SessionState,
@@ -1056,36 +1070,53 @@ export class Uploader {
     path: string,
   ): Promise<SessionState> {
     if (!agent.folders) return session;
-    const size = this.sizeOf(path);
-    if (size === undefined) return session;
-    // A transcript shorter than what was read was rewritten: read it again.
-    let read = (session.folders_read ?? 0) <= size ? (session.folders_read ?? 0) : 0;
-    const folders: string[] = [];
-    let fd: number | undefined;
+    let stat: import("node:fs").Stats;
     try {
-      fd = openSync(path, "r");
-      const buffer = Buffer.alloc(FOLDER_READ_BYTES);
-      while (read < size) {
-        const got = readSync(fd, buffer, 0, Math.min(buffer.length, size - read), read);
-        const end = buffer.subarray(0, got).lastIndexOf(10);
-        // A line longer than the buffer is skipped: none that names a folder is.
-        const upTo = end === -1 ? (got === buffer.length ? got : 0) : end + 1;
-        if (upTo === 0) break;
-        if (end !== -1) folders.push(...agent.folders(buffer.subarray(0, upTo).toString("utf8")));
-        read += upTo;
-      }
+      stat = statSync(path);
     } catch {
       return session;
-    } finally {
-      if (fd !== undefined) closeSync(fd);
     }
-    if (read === session.folders_read && folders.length === 0) return session;
+    const done = session.folders_read;
+    const same = done?.path === path && done.ino === stat.ino && done.offset <= stat.size;
+    const from = same ? done.offset : 0;
+    const found = readFolders(agent, path, from, stat.size);
+    if (!found || (same && found.offset === from && found.folders.length === 0)) return session;
     return (
       (await this.save(key, (s) => {
-        for (const folder of folders) seenIn(s, folder);
-        s.folders_read = read;
+        for (const folder of found.folders) seenIn(s, folder);
+        s.folders_read = { path, offset: found.offset, ino: stat.ino };
       })) ?? session
     );
+  }
+
+  /** The state `session` is judged by: with the folders its parents' transcripts say they moved
+   * to read first, so a parent that moved into an excluded folder keeps it out in this pass. */
+  private async withParentsMoved(
+    session: SessionState,
+    agent: CaptureAgent,
+    state: CaptureState,
+  ): Promise<CaptureState> {
+    if (!agent.folders || session.parent_session_id === undefined) return state;
+    const visited = new Set<string>();
+    let parent: string | undefined = session.parent_session_id;
+    while (parent !== undefined && !visited.has(parent)) {
+      visited.add(parent);
+      const key = sessionKey(agent.name, parent);
+      const above = readState(this.paths).sessions[key];
+      if (!above) break;
+      const path = await this.transcriptOf(key, above, agent);
+      if (path) await this.movedTo(key, above, agent, path);
+      parent = above.parent_session_id;
+    }
+    return readState(this.paths);
+  }
+
+  /** How much of `path` may be sent for an agent whose transcript records folder moves: what
+   * `movedTo` read of it. */
+  private checked(session: SessionState, agent: CaptureAgent, path: string): number | undefined {
+    if (!agent.folders) return undefined;
+    const done = session.folders_read;
+    return done?.path === path ? done.offset : 0;
   }
 
   private async startOf(

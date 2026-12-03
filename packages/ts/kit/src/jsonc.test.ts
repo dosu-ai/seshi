@@ -43,6 +43,10 @@ describe("JSON with comments", () => {
     expect(parseJsonc(added)).toMatchObject({ theme: ["dark"], padding: 1 });
 
     expect(parseJsonc(editJsonc("{ // empty\n}", { a: 1 }))).toEqual({ a: 1 });
+    // A comma in a comment after the last key is not its trailing comma.
+    const commented = '{\n  "statusLine": {"command": "x"} /* mine, kept */\n}\n';
+    expect(editJsonc(commented, {})).toBe("{\n   /* mine, kept */\n}\n");
+    expect(parseJsonc(editJsonc('{"a": 1 /* x, y */,}', {}))).toEqual({});
     expect(parseJsonc(editJsonc('{"a": 1, "b": 2}', {}))).toEqual({});
   });
 
@@ -51,6 +55,7 @@ describe("JSON with comments", () => {
       SETTINGS,
       '{"a": 1, "b": [2], "c": {"d": 3}}',
       '{\n  "a": 1, // one\n  "b": [2],\n  /* c */ "c": {"d": 3,},\n}',
+      '\uFEFF{"a": 1 /* x, y */, "b": [2] // z,\n, "c": {"d": 3} /* , */,}',
     ];
     for (const text of texts) {
       const all = parseJsonc(text) as Record<string, unknown>;
@@ -80,6 +85,10 @@ describe("JSON with comments", () => {
       const text = jsoncConfigText(path, { a: 1 });
       expect(text.startsWith("// nothing yet\n")).toBe(true);
       expect(parseJsonc(text)).toEqual({ a: 1 });
+      // A byte-order mark, as Windows tools write one: read, and kept.
+      writeFileSync(path, '\uFEFF{\n  // mine\n  "a": 1\n}\n');
+      expect(readJsoncConfig(path)).toEqual({ a: 1 });
+      expect(jsoncConfigText(path, { a: 2 })).toBe('\uFEFF{\n  // mine\n  "a": 2\n}\n');
       writeFileSync(path, "{ nope");
       expect(() => readJsoncConfig(path)).toThrow("is not valid JSON");
       expect(readFileSync(path, "utf8")).toBe("{ nope");

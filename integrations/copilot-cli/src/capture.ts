@@ -84,12 +84,13 @@ function detachedFrom(start: unknown): string | undefined {
   return typeof parent === "string" && parent !== "" ? parent : undefined;
 }
 
-/** The first line of a log, parsed; undefined when it cannot be read. */
+/** The first line of a log, parsed; undefined when it cannot be read. Read as far as the sweep
+ * reads a log's head; past that, the sweep's own read finds no more. */
 function firstEvent(path: string): unknown {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
-    const buffer = Buffer.alloc(16 * 1024);
+    const buffer = Buffer.alloc(64 * 1024);
     const read = readSync(fd, buffer, 0, buffer.length, 0);
     const text = buffer.subarray(0, read).toString("utf8");
     const end = text.indexOf("\n");

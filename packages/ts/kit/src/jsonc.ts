@@ -5,13 +5,15 @@
 import type { PlannedFile } from "./capture";
 import { jsonText, plannedText, readTextFile, writeChangedFile } from "./files";
 
-/** The text with each comment and trailing comma blanked to spaces: valid JSON, every offset as
- * in the text. */
-function blanked(text: string): string {
+/** The text with a leading byte-order mark, each comment and each trailing comma blanked to
+ * spaces (valid JSON, every offset as in the text), and where the trailing commas were. */
+function scanned(text: string): { plain: string; trailing: number[] } {
   const out = text.split("");
   const blank = (from: number, to: number) => {
     for (let i = from; i < to; i++) if (out[i] !== "\n") out[i] = " ";
   };
+  // Copilot reads a file Windows tools saved with one.
+  if (text.startsWith("\uFEFF")) out[0] = " ";
   let i = 0;
   while (i < text.length) {
     const c = text[i];
@@ -33,6 +35,7 @@ function blanked(text: string): string {
   }
   // Trailing commas, now that comments are gone.
   const once = out.join("");
+  const trailing: number[] = [];
   i = 0;
   while (i < once.length) {
     if (once[i] === '"') {
@@ -41,12 +44,17 @@ function blanked(text: string): string {
     }
     if (once[i] === ",") {
       const next = skipSpace(once, i + 1);
-      if (once[next] === "}" || once[next] === "]") out[i] = " ";
+      if (once[next] === "}" || once[next] === "]") {
+        out[i] = " ";
+        trailing.push(i);
+      }
     }
     i++;
   }
-  return out.join("");
+  return { plain: out.join(""), trailing };
 }
+
+const blanked = (text: string) => scanned(text).plain;
 
 /** The index after the string that opens at `start`. */
 function stringEnd(text: string, start: number): number {
@@ -122,7 +130,7 @@ export function parseJsonc(text: string): unknown {
 /** `text`, a JSONC object, holding `updated`: each top-level key that differs replaced, added
  * after the last or removed, everything else as it was. */
 export function editJsonc(text: string, updated: Record<string, unknown>): string {
-  const plain = blanked(text);
+  const { plain, trailing } = scanned(text);
   const before = JSON.parse(plain) as Record<string, unknown>;
   const { open, props } = properties(plain);
   const first = props[0];
@@ -145,9 +153,9 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
       if (previous) {
         removed.push({ start: plain.indexOf(",", previous.valueEnd), end: prop.valueEnd });
       } else {
-        let end = prop.valueEnd;
-        while (end < after && !(text[end] === "," && plain[end] === " ")) end++;
-        removed.push({ start: prop.start, end: end < after ? end + 1 : prop.valueEnd });
+        // Its trailing comma, not a comma in a comment after it.
+        const comma = trailing.find((at) => at >= prop.valueEnd && at < after);
+        removed.push({ start: prop.start, end: comma === undefined ? prop.valueEnd : comma + 1 });
       }
     } else if (JSON.stringify(before[prop.key]) !== JSON.stringify(updated[prop.key])) {
       edits.push({ start: prop.valueStart, end: prop.valueEnd, text: value(updated[prop.key]) });

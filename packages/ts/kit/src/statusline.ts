@@ -55,7 +55,9 @@ export function attachStatusLine(
     settings.statusLine = { ...status, command: ours(savedStatusLine(target.chain) !== undefined) };
     return { notes: [] };
   }
+  // Its other settings (Copilot's and Claude Code's `refreshInterval`) carry over to seshi's.
   settings.statusLine = {
+    ...status,
     type: "command",
     command: ours(true),
     padding: typeof status.padding === "number" ? status.padding : 0,

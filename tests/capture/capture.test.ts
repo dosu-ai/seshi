@@ -1145,6 +1145,40 @@ describe("seshi upload (F8.1)", () => {
     expect((await machine.seshi(["upload", "--since", "1d", "--limit", "0"])).code).toBe(2);
   });
 
+  it("leaves out of --limit a session whose log says it moved into an excluded folder", async () => {
+    machine.cliConfig(
+      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = ["~/code/private"]\n`,
+    );
+    const at = "2026-11-20T10:00:00.000Z";
+    const copilot = (id: string, ageDays: number, moved?: string) => {
+      const rows = [
+        {
+          type: "session.start",
+          data: { sessionId: id, startTime: at, context: { cwd: project } },
+        },
+        { type: "user.message", data: { content: "hi" } },
+        ...(moved ? [{ type: "session.context_changed", data: { cwd: moved } }] : []),
+        { type: "assistant.message", data: { content: "hello", messageId: "m1" } },
+      ];
+      const log = join(machine.dir, ".copilot", "session-state", id, "events.jsonl");
+      mkdirSync(join(log, ".."), { recursive: true });
+      writeFileSync(
+        log,
+        rows.map((r, i) => `${JSON.stringify({ ...r, id: `e${i}`, timestamp: at })}\n`).join(""),
+      );
+      const when = new Date(Date.now() - ageDays * 86_400_000);
+      utimesSync(log, when, when);
+    };
+    copilot("moved-0000-4000-8000-000000000001", 1, join(machine.dir, "code", "private"));
+    copilot("stays-0000-4000-8000-000000000002", 2);
+    const run = await machine.seshi([
+      "upload",
+      ...["--since", "3650d", "--agent", "copilot-cli", "--limit", "1", "--dry-run", "--json"],
+    ]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).preview).toMatchObject({ sessions: 1, over_limit: 0 });
+  });
+
   it("keeps --private for a session a hook recorded but did not send yet", async () => {
     // As a hook's spool entry leaves it once taken in: known, with nothing sent.
     mkdirSync(stateDir(), { recursive: true });

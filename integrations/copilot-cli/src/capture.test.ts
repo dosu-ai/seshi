@@ -189,7 +189,7 @@ describe("Copilot CLI's files", () => {
 
   it("runs a status line you had first, and puts it back on uninstall", async () => {
     const settings = settingsPath(context);
-    const theirs = { type: "command", command: "my-line", padding: 1 };
+    const theirs = { type: "command", command: "my-line", padding: 1, refreshInterval: 5 };
     mkdirSync(join(home, ".copilot"));
     writeFileSync(settings, JSON.stringify({ model: "auto", statusLine: theirs }));
     await copilotCliInstaller.install(context);
@@ -201,6 +201,8 @@ describe("Copilot CLI's files", () => {
     expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({
       model: "auto",
       statusLine: {
+        padding: 1,
+        refreshInterval: 5,
         command: commandLine([
           "/opt/seshi/bin/seshi",
           "statusline",
@@ -274,9 +276,14 @@ describe("Copilot CLI's files", () => {
     const dir = join(home, ".copilot", "session-state", SESSION);
     mkdirSync(dir, { recursive: true });
     const log = join(dir, "events.jsonl");
+    // A long first line, as a session started with much context writes.
     const start = {
       type: "session.start",
-      data: { sessionId: SESSION, detachedFromSpawningParentSessionId: SUBAGENT },
+      data: {
+        sessionId: SESSION,
+        context: { cwd: "/work/app", note: "x".repeat(40_000) },
+        detachedFromSpawningParentSessionId: SUBAGENT,
+      },
       id: "e01",
     };
     writeFileSync(log, `${JSON.stringify(start)}\n`);
