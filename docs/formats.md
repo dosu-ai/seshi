@@ -20,7 +20,7 @@ adapter where there is none.
 | `cursor-cloud-api` | A Cursor Cloud agent's runs as the Cloud Agents API streams them, one JSONL line per run; what the [Cursor Cloud poller](cursor-cloud.md) writes | Yes, at run boundaries |
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
 | `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
-| `gemini-cli` | A Gemini CLI session document (JSON) | No: whole documents |
+| `gemini-cli` | Gemini CLI's session log (JSONL, since v0.39), or the JSON document it wrote before | No: whole logs |
 | `datadog-trajectory` | A [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
 | `atif` | An [ATIF](#atif-documents) document, `format: "json"` | No: whole documents |
 | `trajectory` | [Records already in trajectory-v1](#trajectory-v1-records) | Yes |
@@ -111,7 +111,7 @@ A caller that holds logs without knowing which agent wrote them (a bucket of the
 seshi: `seshi normalize --json <file>` prints the format it detected (as `agent`) with the records, and
 fails when no format reads the file. `seshi upload` and an S3 source with `format = "auto"`
 detect the same way. Detection reads the start of the file (a last line cut short is ignored;
-an ATIF, OpenCode or Gemini CLI document is read from its opening keys) and refuses a sample
+an ATIF, OpenCode or Gemini CLI file is read from its opening keys) and refuses a sample
 that more than one format would read. It tells apart every format above, except that pi's
 session format is shared by its forks (OMP, OpenClaw), which it reports as `pi`.
 
