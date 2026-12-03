@@ -1,3 +1,10 @@
+## [0.52.1](https://github.com/dosu-ai/seshi/compare/v0.52.0...v0.52.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **cli:** group seshi --help, accept claude-code/<id> in share --session, explain a secret search ([#152](https://github.com/dosu-ai/seshi/issues/152)) ([5ed6276](https://github.com/dosu-ai/seshi/commit/5ed62769b2da837cb60f6708be9dabea12af6efe))
+
 # [0.52.0](https://github.com/dosu-ai/seshi/compare/v0.51.0...v0.52.0) (2026-12-03)
 
 
