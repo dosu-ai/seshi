@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   type AuthConfig,
   authConfig,
+  type ExchangeResult,
   exchangeIdToken,
   HttpSeshi,
   ServerError,
@@ -86,14 +87,14 @@ async function identify(server: string, token: string, user?: string): Promise<I
   }
 }
 
-async function idpSignIn(
+/** Sign in at the server's IdP, in the browser or with a device code: the IdP's tokens, for
+ * an exchange (or an invite's redemption) to turn into seshi's. */
+export async function idpCredential(
   ctx: CommandContext,
-  account: Account,
-  server: string,
   config: AuthConfig,
-  values: Values,
+  values: { browser?: boolean; device?: boolean },
   style: Style,
-): Promise<{ profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> }> {
+): Promise<IdpCredential> {
   const oidc = config.oidc as NonNullable<AuthConfig["oidc"]>;
   const fetchImpl = (input: string, init?: RequestInit) => globalThis.fetch(input, init);
   const discovery = await discover(oidc.issuer, fetchImpl);
@@ -101,11 +102,7 @@ async function idpSignIn(
   const useBrowser =
     values.browser === true ||
     (values.device !== true && discovery.device_authorization_endpoint === undefined);
-  let tokens: IdpTokens;
-  let nonce: string | undefined;
-  let flow: "device" | "browser";
   if (useBrowser) {
-    flow = "browser";
     const terminal = ctx.terminal ? await ctx.terminal() : undefined;
     const signedIn = await browserFlow({
       discovery,
@@ -118,41 +115,44 @@ async function idpSignIn(
         ctx.stderr(`  ${style.link(printable(url))}`);
       },
     });
-    tokens = signedIn;
-    nonce = signedIn.nonce;
-  } else {
-    flow = "device";
-    tokens = await deviceFlow({
-      discovery,
-      clientId: oidc.client_id,
-      scopes,
-      fetch: fetchImpl,
-      prompt: (code: DeviceCode) => {
-        ctx.stderr(
-          `To sign in, open ${style.link(printable(code.verification_uri))} and enter the code ${style.bold(printable(code.user_code))}`,
-        );
-        if (code.verification_uri_complete) {
-          ctx.stderr(`  or open ${style.link(printable(code.verification_uri_complete))}`);
-        }
-        ctx.stderr(style.progress("Waiting for you to sign in…"));
-      },
-    });
+    return { discovery, tokens: signedIn, nonce: signedIn.nonce, flow: "browser" };
   }
-  const machineName = hostname().slice(0, 128);
-  const exchanged = await exchangeIdToken(
-    { server, fetch: fetchImpl },
-    {
-      id_token: tokens.id_token,
-      ...(nonce ? { nonce } : {}),
-      machine: { id: account.logins.machineId(), ...(machineName ? { name: machineName } : {}) },
-      ...(values.visibility ? { visibility: values.visibility as "org" | "owner" } : {}),
+  const tokens = await deviceFlow({
+    discovery,
+    clientId: oidc.client_id,
+    scopes,
+    fetch: fetchImpl,
+    prompt: (code: DeviceCode) => {
+      ctx.stderr(
+        `To sign in, open ${style.link(printable(code.verification_uri))} and enter the code ${style.bold(printable(code.user_code))}`,
+      );
+      if (code.verification_uri_complete) {
+        ctx.stderr(`  or open ${style.link(printable(code.verification_uri_complete))}`);
+      }
+      ctx.stderr(style.progress("Waiting for you to sign in…"));
     },
-  ).catch((err: unknown) => {
-    if (err instanceof ServerError && err.status === 401) {
-      throw new Refused(EXIT.auth, "unauthorized", `${server} refused the sign-in: ${err.message}`);
-    }
-    throw err;
   });
+  return { discovery, tokens, flow: "device" };
+}
+
+export interface IdpCredential {
+  discovery: Awaited<ReturnType<typeof discover>>;
+  tokens: IdpTokens;
+  nonce?: string;
+  flow: "device" | "browser";
+}
+
+/** The login an IdP sign-in leaves: the profile to file and the secrets to keep. */
+export function idpLogin(
+  server: string,
+  config: AuthConfig,
+  credential: IdpCredential,
+  exchanged: Pick<ExchangeResult, "owner" | "role" | "scopes" | "session_token" | "expires_at"> & {
+    device_token?: { token: string; id: string; expires_at: string | null };
+  },
+): { profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> } {
+  const oidc = config.oidc as NonNullable<AuthConfig["oidc"]>;
+  const device = exchanged.device_token;
   const now = new Date().toISOString();
   return {
     profile: {
@@ -164,30 +164,50 @@ async function idpSignIn(
       oidc: {
         issuer: oidc.issuer,
         client_id: oidc.client_id,
-        token_endpoint: discovery.token_endpoint,
-        flow,
+        token_endpoint: credential.discovery.token_endpoint,
+        flow: credential.flow,
       },
       session: { issued_at: now, expires_at: exchanged.expires_at },
       delete_fresh_seconds: config.delete_fresh_seconds,
-      ...(exchanged.device_token
-        ? {
-            device: {
-              id: exchanged.device_token.id,
-              expires_at: exchanged.device_token.expires_at,
-            },
-          }
-        : {}),
+      ...(device?.expires_at ? { device: { id: device.id, expires_at: device.expires_at } } : {}),
       signed_in_at: now,
     },
     secrets: {
       session: exchanged.session_token,
-      ...(tokens.refresh_token ? { refresh: tokens.refresh_token } : {}),
-      ...(exchanged.device_token ? { device: exchanged.device_token.token } : {}),
+      ...(credential.tokens.refresh_token ? { refresh: credential.tokens.refresh_token } : {}),
+      ...(device ? { device: device.token } : {}),
     },
   };
 }
 
-function summary(profile: LoginProfile, style: Style): string[] {
+async function idpSignIn(
+  ctx: CommandContext,
+  account: Account,
+  server: string,
+  config: AuthConfig,
+  values: Values,
+  style: Style,
+): Promise<{ profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> }> {
+  const credential = await idpCredential(ctx, config, values, style);
+  const machineName = hostname().slice(0, 128);
+  const exchanged = await exchangeIdToken(
+    { server },
+    {
+      id_token: credential.tokens.id_token,
+      ...(credential.nonce ? { nonce: credential.nonce } : {}),
+      machine: { id: account.logins.machineId(), ...(machineName ? { name: machineName } : {}) },
+      ...(values.visibility ? { visibility: values.visibility as "org" | "owner" } : {}),
+    },
+  ).catch((err: unknown) => {
+    if (err instanceof ServerError && err.status === 401) {
+      throw new Refused(EXIT.auth, "unauthorized", `${server} refused the sign-in: ${err.message}`);
+    }
+    throw err;
+  });
+  return idpLogin(server, config, credential, exchanged);
+}
+
+export function summary(profile: LoginProfile, style: Style): string[] {
   const how =
     profile.mode === "oidc"
       ? "through the IdP"

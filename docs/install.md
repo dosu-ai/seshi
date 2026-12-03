@@ -63,6 +63,7 @@ curl -fsSL …/install.sh | sh -s -- --version 1.2.3 --dir /usr/local/bin --no-m
 | `--version <X.Y.Z>` | A release; the latest by default |
 | `--dir <folder>` | Where to put `seshi` |
 | `--no-modify-path` | Never edit a startup file; just say when the folder is not on `PATH` |
+| `--join <link>` | Then join a team with the invite link an admin sent: runs `seshi join <link>` ([cli.md](cli.md#joining-with-an-invite)) |
 | `--base-url <url>` | Where releases are, for a mirror: `<url>/latest/download/<asset>` and `<url>/download/v<X.Y.Z>/<asset>`. `https://github.com/dosu-ai/seshi/releases` by default |
 
 It needs `curl` (or `wget`), `tar`, and one of `sha256sum`, `shasum` or `openssl`.
@@ -91,7 +92,8 @@ With options:
 & ([scriptblock]::Create((irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1))) -Version 1.2.3 -NoModifyPath
 ```
 
-Parameters: `-Version`, `-InstallDir`, `-NoModifyPath`, `-BaseUrl` (as the shell script's).
+Parameters: `-Version`, `-InstallDir`, `-NoModifyPath`, `-BaseUrl`, `-Join` (as the shell
+script's).
 
 ## npm
 

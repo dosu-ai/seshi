@@ -262,6 +262,8 @@ describe("the document itself", () => {
         "GET /readyz",
         "GET /v1/auth/config",
         "POST /v1/auth/exchange",
+        "POST /v1/auth/invites/redeem",
+        "GET /join",
         "GET /v1/me",
         "GET /v1/owners",
         "PATCH /v1/sessions/{format}/{session_id}",
@@ -808,6 +810,52 @@ describe("identity and access (X5)", () => {
     expect(
       (await call("POST", "/v1/auth/exchange", { token: null, body: { id_token: "x" } })).status,
     ).toBe(404);
+  });
+
+  it("invites", async () => {
+    const { admin: first } = await auth.initAdmin({ owner: "ops" });
+    const admin = { app: x5, token: first?.token };
+    const mint = async (body: Record<string, unknown>) => {
+      const made = await call("POST", "/v1/tokens", {
+        ...admin,
+        body: { kind: "invite", ...body },
+      });
+      expect(made.status).toBe(201);
+      return (made.body as { token: string }).token;
+    };
+    const redeem = (body: Record<string, unknown>) =>
+      call("POST", "/v1/auth/invites/redeem", { token: null, app: x5, body });
+    const machine = { id: "mbp" };
+    const forBob = await mint({ email: "bob@acme.com" });
+    const wrong = await redeem({
+      invite: forBob,
+      machine,
+      id_token: await idp.idToken({ email: "a@acme.com" }),
+    });
+    expect(wrong.status).toBe(403);
+    const ok = await redeem({
+      invite: forBob,
+      machine,
+      id_token: await idp.idToken({ sub: "00uBob", email: "bob@acme.com" }),
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toHaveProperty("session_token");
+    expect((await redeem({ invite: forBob, machine, id_token: "x" })).status).toBe(401);
+    expect((await redeem({ invite: await mint({}), machine })).status).toBe(400);
+    expect(
+      (await call("POST", "/v1/auth/invites/redeem", { token: null, app: x5, raw: "{}" })).status,
+    ).toBe(400);
+    expect(
+      (await call("GET", "/v1/tokens?kind=invite&all=true", admin)).body as { tokens: unknown[] },
+    ).toMatchObject({
+      tokens: expect.arrayContaining([expect.objectContaining({ redeemed: expect.anything() })]),
+    });
+
+    // The page an invite link opens is HTML, outside call()'s JSON checks.
+    const page = await x5.fetch(new Request("http://seshi.test/join"));
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    seen.add("joinPage 200");
   });
 
   it("owners, visibility and scopes", async () => {

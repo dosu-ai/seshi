@@ -28,13 +28,17 @@ Leave the user PATH alone.
 
 .PARAMETER BaseUrl
 Where releases are (a mirror); https://github.com/dosu-ai/seshi/releases by default.
+
+.PARAMETER Join
+Then join a team with the invite link an admin sent (seshi invite): runs seshi join <link>.
 #>
 [CmdletBinding()]
 param(
   [string]$Version = "",
   [string]$InstallDir = "",
   [switch]$NoModifyPath,
-  [string]$BaseUrl = "https://github.com/dosu-ai/seshi/releases"
+  [string]$BaseUrl = "https://github.com/dosu-ai/seshi/releases",
+  [string]$Join = ""
 )
 
 # Everything runs in a child scope: `irm … | iex` evaluates this text in the caller's own
@@ -130,6 +134,7 @@ param(
       Write-Host "Installed $installed to $target"
 
       Add-ToPath -Dir $InstallDir -NoModifyPath $NoModifyPath
+      return $target
     }
     finally {
       Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -174,5 +179,9 @@ param(
     Write-Host "Added $Dir to your user PATH. Open a new terminal to use seshi there."
   }
 
-  Install-Seshi -Version $Version -InstallDir $InstallDir -NoModifyPath $NoModifyPath.IsPresent -BaseUrl $BaseUrl
+  $seshi = Install-Seshi -Version $Version -InstallDir $InstallDir -NoModifyPath $NoModifyPath.IsPresent -BaseUrl $BaseUrl | Select-Object -Last 1
+  if ($Join) {
+    Write-Host ""
+    & $seshi join $Join
+  }
 }

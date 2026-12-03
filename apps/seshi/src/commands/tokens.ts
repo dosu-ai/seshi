@@ -10,13 +10,13 @@ import { printable, type Style, styleFor } from "../cli/style";
 import type { CommandContext } from "./index";
 
 const USAGE = `usage: seshi tokens ls [--owner <id>] [--kind <kind>] [--all]
-       seshi tokens create org|admin|device|service [--owner <id>] [--service <name>] [--scope <s>]...
+       seshi tokens create org|admin|device|service|invite [--owner <id>] [--service <name>] [--scope <s>]...
                            [--visibility org|owner] [--expires <30d|date>] [--label <text>]
        seshi tokens revoke <id>
        seshi tokens revoke --owner <id> [--kind <kind>]
        (each also takes --server <url> and --json)`;
 
-const KINDS: readonly TokenKind[] = ["org", "admin", "device", "service"];
+const KINDS: readonly TokenKind[] = ["org", "admin", "device", "service", "invite"];
 const SCOPES: readonly Scope[] = [
   "sessions:write",
   "sessions:read",

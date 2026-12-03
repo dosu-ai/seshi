@@ -37,7 +37,9 @@ function writeRelease(root: string, version: string, where: "latest" | "tag" = "
   mkdirSync(folder, { recursive: true });
   const files = new Map<string, Uint8Array>();
   for (const target of TARGETS) {
-    const binary = enc(`#!/bin/sh\necho "seshi ${version}"\n`);
+    const binary = enc(
+      `#!/bin/sh\nif [ "$1" = join ]; then echo "joined $2"; exit 0; fi\necho "seshi ${version}"\n`,
+    );
     const entries = [
       { name: target.binary, data: binary, mode: 0o755 },
       { name: "LICENSE", data: enc("MIT\n") },
@@ -310,6 +312,20 @@ describe.skipIf(windows)("install.sh", () => {
     expect(told.code).toBe(0);
     expect(told.out).toContain(`${bin} is not on your PATH`);
     expect(existsSync(join(home, ".zshrc"))).toBe(false);
+  });
+
+  it("joins a team after installing with --join, on PATH or not", async () => {
+    writeRelease(root, "1.2.3");
+    const bin = join(dir, "bin");
+    const link = "https://seshi.example.com/join#seshi_0123456789abcdef0123_abc";
+    const ran = await install(["--base-url", base(), "--dir", bin, "--join", link]);
+    expect(ran.code).toBe(0);
+    expect(ran.out).toContain("Installed seshi 1.2.3");
+    expect(ran.out).toContain(`joined ${link}`);
+    const onPath = await install(["--base-url", base(), "--dir", bin, `--join=${link}`], {
+      env: { PATH: `${fakes}:${bin}:${process.env.PATH}` },
+    });
+    expect(onPath.out).toContain(`joined ${link}`);
   });
 
   it("replaces an installed seshi", async () => {

@@ -9,7 +9,7 @@ export type Scope =
   | "tokens:admin"
   | "sql";
 
-export type TokenKind = "org" | "admin" | "device" | "service";
+export type TokenKind = "org" | "admin" | "device" | "service" | "invite";
 
 /** `GET /v1/auth/config`: which ways in the server takes (X5.7). */
 export interface AuthConfig {
@@ -42,11 +42,35 @@ export interface ExchangeResult {
   device_token?: { token: string; id: string; expires_at: string };
 }
 
+/** `POST /v1/auth/invites/redeem`'s body. */
+export interface RedeemRequest {
+  invite: string;
+  machine: { id: string; name?: string };
+  /** On a server with an IdP: the sign-in, as an exchange takes it. */
+  id_token?: string;
+  nonce?: string;
+  visibility?: Visibility;
+}
+
+/** An exchange's answer with an IdP; without one, a device token that also reads and searches
+ * and does not expire. */
+export interface RedeemResult {
+  owner: string;
+  role: "member" | "admin";
+  scopes: Scope[];
+  session_token?: string;
+  expires_at?: string;
+  device_token: { token: string; id: string; expires_at: string | null };
+}
+
 /** `POST /v1/tokens`' body (X5.9). */
 export interface TokenRequest {
   kind: TokenKind;
-  /** A person's owner id, for `admin` and `device`. */
+  /** A person's owner id, for `admin` and `device`, and for an `invite` the one owner who may
+   * redeem it (needed on a server without an IdP). */
   owner?: string;
+  /** For an `invite` on a server with an IdP: the only email that may redeem it. */
+  email?: string;
   /** For `service`: its name, or the configured source it writes for. */
   service?: string;
   scopes?: Scope[];
@@ -70,6 +94,8 @@ export interface TokenInfo {
   expires_at: string | null;
   revoked: boolean;
   revoked_at?: string;
+  /** An invite's redemption. */
+  redeemed?: { at: string; owner: string; machine?: { id: string; name?: string } };
   label?: string;
   created_by?: { kind: string; principal: string; credential_id?: string };
   machine?: { id: string; name?: string };

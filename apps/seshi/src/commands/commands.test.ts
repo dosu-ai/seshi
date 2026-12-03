@@ -116,6 +116,8 @@ describe("the command groups (F8.1)", () => {
         "healthcheck",
         "hook",
         "init",
+        "invite",
+        "join",
         "local",
         "login",
         "logout",
