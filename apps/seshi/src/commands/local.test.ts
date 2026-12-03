@@ -23,6 +23,7 @@ import type { Assets } from "../explore/assets";
 import { TOKEN_HEADER } from "../explore/server";
 import { INTEGRATIONS } from "../integrations";
 import {
+  buildSampleTranscript,
   SAMPLE_AGENT,
   SAMPLE_PLANTED_SECRET,
   SAMPLE_SEARCH_TERM,
@@ -31,6 +32,7 @@ import {
 } from "../local/sample";
 import {
   acquireInstanceLock,
+  defaultRealStoreDir,
   type LocalMeta,
   localDataDir,
   localStoreDir,
@@ -43,6 +45,7 @@ import {
   writeLocalMeta,
 } from "../local/sandbox";
 import { main } from "../main";
+import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
 import { parseLocalArgs, passthroughProblem, type RunningLocal, startLocalInstance } from "./local";
 
@@ -205,6 +208,20 @@ describe("seshi local", () => {
       command: "sessions",
       argv: ["ls", "--json"],
     });
+    expect(parseLocalArgs(["capture", "--yes", "--backfill", "30d"])).toEqual({
+      kind: "capture",
+      yes: true,
+      json: false,
+      backfill: "30d",
+    });
+    expect(parseLocalArgs(["capture", "--backfill=7d", "--json"])).toMatchObject({
+      backfill: "7d",
+    });
+    expect(parseLocalArgs(["capture", "--no-backfill"])).toMatchObject({ noBackfill: true });
+    expect(parseLocalArgs(["capture", "--backfill", "lots"])).toContain("duration");
+    expect(parseLocalArgs(["capture", "--backfill"])).toContain("duration");
+    expect(parseLocalArgs(["capture", "--backfill", "7d", "--no-backfill"])).toContain("conflict");
+    expect(parseLocalArgs(["reset", "--backfill", "7d"])).toContain("unknown option");
     expect(parseLocalArgs(["--port", "99999"])).toContain("0–65535");
     expect(parseLocalArgs(["--yes"])).toContain("--yes");
   });
@@ -1063,6 +1080,90 @@ describe("seshi local", () => {
     const refused = await runCli(["local", "capture", "--yes"], env);
     expect(refused.code).toBe(EXIT.conflict);
     expect(readFileSync(realCfg, "utf8")).toContain("https://seshi.acme.example");
+  });
+
+  it("makes past sessions searchable after capture is on: opt-in, previewed, private, and shown", async () => {
+    const env = baseEnv();
+    mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+    writeFileSync(join(fakeHome, ".claude", "settings.json"), "{}");
+    const transcript = join(
+      fakeHome,
+      ".claude",
+      "projects",
+      "-work-app",
+      `${SAMPLE_SESSION_ID}.jsonl`,
+    );
+    mkdirSync(dirname(transcript), { recursive: true });
+    writeFileSync(transcript, buildSampleTranscript(process.platform));
+    const realStore = defaultRealStoreDir(env);
+
+    // The preview names the opt-in and reads no transcript.
+    const preview = await runCli(["local", "capture", "--json"], env);
+    expect(JSON.parse(preview.out).backfill).toEqual({
+      mode: "ask",
+      since: "30d",
+      visibility: "owner",
+    });
+    const previewText = await runCli(["local", "capture"], env);
+    expect(previewText.out).toContain("sends nothing unless you say yes");
+
+    // Off a terminal, without --backfill: capture goes on, nothing past is sent.
+    const quiet = await runCli(["local", "capture", "--yes"], env);
+    expect(quiet.code, quiet.err).toBe(EXIT.ok);
+    expect(quiet.out).toContain("seshi upload --since 30d --private --dry-run");
+    const statePath = pathsOf(makeCtx([], env).ctx).paths.state;
+    const sessionsIn = () =>
+      existsSync(statePath)
+        ? Object.keys(JSON.parse(readFileSync(statePath, "utf8")).sessions)
+        : [];
+    expect(sessionsIn()).toEqual([]);
+
+    // On a terminal: the preview counts it, a "no" sends nothing.
+    const asked: string[] = [];
+    const terminal = (answer: string) => async () => ({
+      ask: async (q: string) => {
+        asked.push(q);
+        return answer;
+      },
+      background: async () => undefined,
+      openUrl: async () => false,
+    });
+    const tty = { stdout: true, stdin: true };
+    const declined = await runCli(["local", "capture", "--yes"], env, {
+      terminal: terminal("n"),
+      tty,
+    });
+    expect(declined.code, declined.err).toBe(EXIT.ok);
+    expect(asked).toEqual(["Send 1 session? [y/N] "]);
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strips the terminal's colours
+    const plain = (text: string) => text.replace(/\u001b\[[0-9;]*m/g, "");
+    expect(plain(declined.out)).toContain("Would send 1 session");
+    expect(declined.out).toContain("Nothing sent.");
+    expect(sessionsIn()).toEqual([]);
+
+    // A "yes" sends it in the foreground, private, then shows it the way search finds it.
+    const accepted = await runCli(["local", "capture", "--yes"], env, {
+      terminal: terminal("y"),
+      tty,
+    });
+    expect(accepted.code, accepted.err).toBe(EXIT.ok);
+    expect(plain(accepted.out)).toContain("Collected 1 session");
+    expect(accepted.out).toContain("Your newest sessions");
+    expect(sessionsIn()).toEqual([`claude-code:${SAMPLE_SESSION_ID}`]);
+    const stored = walkFiles(realStore).filter((f) => f.endsWith("metadata.json"));
+    expect(stored).toHaveLength(1);
+    expect(JSON.parse(readFileSync(stored[0] as string, "utf8")).visibility).toBe("owner");
+
+    // Scripted: --backfill runs without asking; with nothing new, it says so.
+    const scripted = await runCli(
+      ["local", "capture", "--yes", "--backfill", "3650d", "--json"],
+      env,
+    );
+    expect(scripted.code, scripted.err).toBe(EXIT.ok);
+    expect(JSON.parse(scripted.out).backfill).toMatchObject({ state: "none", since: "3650d" });
+    const search = await runCli(["search", "pool", "timeout", "--json"], env);
+    expect(search.code, search.err).toBe(EXIT.ok);
+    expect(JSON.parse(search.out).results.length).toBeGreaterThan(0);
   });
 
   it("refuses disallowed pass-through commands and handles missing sandbox", async () => {

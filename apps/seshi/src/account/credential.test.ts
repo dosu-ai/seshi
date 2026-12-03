@@ -182,6 +182,42 @@ describe("the credential for a purpose", () => {
     });
   });
 
+  it("renews a GitHub sign-in by exchanging the GitHub token again, and forgets one refused", async () => {
+    const { oidc: _, ...base } = oidcProfile({
+      session: { issued_at: at(-70), expires_at: at(-10) },
+    });
+    await logins.save(
+      { ...base, github: { url: "https://github.com", client_id: "Ov23li" } },
+      { session: "old", refresh: "gho_1", device: "seshi_d" },
+    );
+    let member = true;
+    const fetch = async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+      if (url !== `${SERVER}/v1/auth/exchange` || body.github_token !== "gho_1" || !member) {
+        return Response.json(
+          { error: { code: "unauthorized", message: "not an active member of acme" } },
+          { status: 401 },
+        );
+      }
+      return Response.json({
+        session_token: "new",
+        expires_at: at(60),
+        owner: "alice",
+        role: "member",
+        scopes: ["sessions:read"],
+      });
+    };
+    expect((await credentialFor(options({ fetch }), SERVER, "delete")).token).toBe("new");
+    expect(await logins.secret(SERVER, "refresh")).toBe("gho_1");
+    // Out of the org: the next renewal is refused, and the token is not tried again.
+    member = false;
+    await logins.update(SERVER, { session: { issued_at: at(-70), expires_at: at(-10) } }, {});
+    await expect(credentialFor(options({ fetch }), SERVER, "delete")).rejects.toThrow(
+      /refused the renewed sign-in/,
+    );
+    expect(await logins.secret(SERVER, "refresh")).toBeNull();
+  });
+
   it("asks for a sign-in when there is nothing to renew with, or the server refuses", async () => {
     await logins.save(oidcProfile({ session: { issued_at: at(-70), expires_at: at(-10) } }), {
       session: "old",
