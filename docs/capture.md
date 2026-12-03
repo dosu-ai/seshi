@@ -702,7 +702,8 @@ again.
 ```sh
 seshi upload ~/.claude/projects/-code-app/1f2e….jsonl
 seshi upload ~/exports/              # every transcript in a folder
-seshi upload --since 30d             # backfill the installed agents' recent sessions
+seshi upload --since 30d --dry-run   # count what a backfill would send: sessions, repos, dates
+seshi upload --since 30d --private   # backfill the installed agents' recent sessions, owner-only
 ```
 
 `seshi upload` goes through the same rules, state and uploader as hooks, so what it sends can be
@@ -714,6 +715,17 @@ command waits for it, up to two minutes. A session it adds gets its [labels](#la
 
 Sessions go one at a time, so a backfill of 1,000 sessions takes about a minute against an idle
 server. It prints how many it is uploading on stderr, then each session's outcome at the end.
+It sends the most recently active first, in batches of ten with a progress line between them;
+`--limit <n>` stops after the `n` newest not stored yet. Ctrl-C stops it after the batch being
+sent: what was sent stays, and the sessions it added but did not send are forgotten, so the
+background uploader does not send them later. `--private` stores the sessions it adds owner-only
+(`seshi share` shows one to the team later); `--dry-run` reads the transcripts here, sends
+nothing and changes no state.
+
+`seshi local capture --yes` ends with this as an opt-in: on a terminal it shows the dry run for
+the last 30 days and asks before sending (at most 200 sessions, owner-only), then shows
+`seshi sessions recent` and a search over what it sent. `--backfill <duration>` does it without
+asking (scripts), `--no-backfill` skips it; without a terminal it only says how to do it later.
 When the server is taking in as many uploads as it allows (`429 ingest_busy`, many machines
 backfilling at once, see [config.md](config.md#limits)), it says so, waits the `Retry-After` the
 server gave and goes on, for up to 30 minutes; whatever is still waiting then is left to the

@@ -248,8 +248,15 @@ function shouldRelocate(session: SessionState): boolean {
   return session.path ? !existsSync(session.path) : session.toggle !== undefined;
 }
 
-function repoVisibilityClaim(config: RepoConfig | undefined): { visibility?: "owner" } {
-  return config?.visibility === "owner" ? { visibility: "owner" } : {};
+/** Owner-only when the repo's `.seshi/config.toml` or the session itself (a private backfill)
+ * asks for it; otherwise nothing, so the server's default stands. */
+function visibilityClaim(
+  config: RepoConfig | undefined,
+  session: SessionState,
+): { visibility?: "owner" } {
+  return config?.visibility === "owner" || session.visibility === "owner"
+    ? { visibility: "owner" }
+    : {};
 }
 
 function mustSendWhole(
@@ -1267,7 +1274,7 @@ export class Uploader {
       ...(session.harness_version ? { harness_version: session.harness_version } : {}),
       ...(session.model ? { model: session.model } : {}),
       ...(Object.keys(labels).length > 0 ? { labels } : {}),
-      ...repoVisibilityClaim(repo?.config),
+      ...visibilityClaim(repo?.config, session),
       ...(session.parent_session_id ? { parent_session_id: session.parent_session_id } : {}),
       ...(Object.keys(claims).length > 0 ? { claims } : {}),
     };
