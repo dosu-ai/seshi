@@ -549,6 +549,8 @@ class TextRecord(Response):
     llm_call: str | None = None
     synthetic: bool | None = None
     omitted: int | None = None
+    compaction: bool | None = None
+    """User records only: the summary that replaced the conversation before it."""
 
 
 class AssistantRecord(Response):

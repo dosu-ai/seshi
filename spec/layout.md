@@ -184,7 +184,9 @@ before normalization cut it to 2,500 characters: `chars`, its length in code poi
 result; a tool result event carries it too); the meta record may carry
 `agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
-seshi to leave out there; their text is not stored, so the record's content is empty). Every
+seshi to leave out there; their text is not stored, so the record's content is empty) and
+`compaction` (`true`: the summary the agent put in place of the conversation before it when it
+compacted its context; from there on the model was sent the summary and what follows it). Every
 `llm_call` must name an entry of `llm_calls`. `events[i].index` is
 stable for the object's lifetime; anything that addresses a span of a session does so by event
 index range.
