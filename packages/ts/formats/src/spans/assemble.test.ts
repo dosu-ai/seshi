@@ -258,6 +258,20 @@ describe("assembleSpanParts", () => {
         output: [said("a2", 5)],
         llm_call: { id: "c2" },
       }),
+      // A third call resends them in the order sent, which is not the order they are held.
+      part("c3", 6, 8, {
+        input: [
+          user("q1"),
+          said("a1"),
+          thinking("r0"),
+          thinking("r1"),
+          user("q2"),
+          said("a2"),
+          user("q3"),
+        ],
+        output: [said("a3", 8)],
+        llm_call: { id: "c3" },
+      }),
     ]);
     expect(roles(records)).toEqual([
       "meta:",
@@ -267,12 +281,20 @@ describe("assembleSpanParts", () => {
       "reasoning:r0",
       "user:q2",
       "assistant:a2",
+      "user:q3",
+      "assistant:a3",
     ]);
     expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([
       [1, 3],
       [4, 5],
       [3, 4],
       [5, 6],
+    ]);
+    expect(llm_calls.find((c) => c.id === "c3")?.input).toEqual([
+      [1, 3],
+      [4, 5],
+      [3, 4],
+      [5, 8],
     ]);
   });
 

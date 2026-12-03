@@ -49,14 +49,19 @@ interface History {
   pending: NormalizedRecord[];
 }
 
-/** The index of the first record of `said` from `start` on with `record`'s text, or -1. */
+/** The index of the first record of `said` not in `used` with `record`'s text, or -1; a match
+ * is added to `used`, so each held record stands for one resent record. In any order: what was
+ * held in one order may be resent in another. */
 function findText(
   said: readonly NormalizedRecord[],
-  start: number,
+  used: Set<number>,
   record: NormalizedRecord,
 ): number {
-  for (let i = start; i < said.length; i++) {
-    if (sameText(said[i] as NormalizedRecord, record)) return i;
+  for (let i = 0; i < said.length; i++) {
+    if (!used.has(i) && sameText(said[i] as NormalizedRecord, record)) {
+      used.add(i);
+      return i;
+    }
   }
   return -1;
 }
@@ -98,22 +103,20 @@ function matchInput(
         // Records the comparison skipped, between the previous compared record and this one,
         // are the ones the history holds at the same place, matched in order by their text.
         const said = history.skipped[at] ?? [];
-        let next = 0;
+        const used = new Set<number>();
         for (let i = k === 0 ? 0 : (positions[k - 1] as number) + 1; i < position; i++) {
-          const found = findText(said, next, input[i] as NormalizedRecord);
-          if (found < 0) continue;
-          seen[i] = said[found];
-          next = found + 1;
+          const found = findText(said, used, input[i] as NormalizedRecord);
+          if (found >= 0) seen[i] = said[found];
         }
       }
       // Skipped records right after the match are the ones the history holds since its last
       // compared record (reasoning a reply ended with): the same records, not new ones.
       let after = from;
-      let next = 0;
+      const used = new Set<number>();
       const fresh: NormalizedRecord[] = [];
       for (; after < input.length && !compared(input[after] as NormalizedRecord); after++) {
         const record = input[after] as NormalizedRecord;
-        const found = findText(history.pending, next, record);
+        const found = findText(history.pending, used, record);
         if (found < 0) {
           // Not held: new, published as said.
           seen[after] = record;
@@ -121,7 +124,6 @@ function matchInput(
           continue;
         }
         seen[after] = history.pending[found];
-        next = found + 1;
       }
       const rest = input.slice(after);
       fresh.push(...rest);
