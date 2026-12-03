@@ -20,3 +20,11 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# OpenTofu: provider caches, lock files for modules (an example's user keeps their own), state
+deploy/tofu/**/.terraform/
+deploy/tofu/**/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

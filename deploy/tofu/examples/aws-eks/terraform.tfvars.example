@@ -1,0 +1,5 @@
+region          = "us-east-1"
+cluster_name    = "prod"
+bucket_name     = "acme-seshi"
+hostname        = "seshi.acme.com"
+certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
