@@ -1,0 +1,118 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { NormalizedRecord, NormalizedTranscript } from "@seshi/model";
+import { describe, expect, it } from "vitest";
+import { ANTIGRAVITY_FORMAT, normalizeAntigravity } from "./index";
+
+const LOG = readFileSync(
+  join(import.meta.dirname, "../testdata/transcripts/agy-session.antigravity.jsonl"),
+  "utf8",
+);
+const LINES = LOG.trimEnd().split("\n");
+
+const normalize = (transcript: string, chunk?: { offset: number; session_id: string }) =>
+  ANTIGRAVITY_FORMAT.normalize(transcript, chunk) as NormalizedTranscript;
+const text = (r: NormalizedRecord) => ("content" in r ? r.content : undefined);
+const of = (role: string, records: NormalizedRecord[]) =>
+  records.filter((r) => r.role === role).map(text);
+
+describe("Antigravity's step log", () => {
+  const { records, llm_calls } = normalize(LOG);
+
+  it("reads the person's prompts from <USER_REQUEST>, without agy's own blocks", () => {
+    expect(of("user", records)).toEqual([
+      "Why does the leap-year test fail?",
+      "Fix it, run the test, and have a subagent check the other helpers.",
+    ]);
+  });
+
+  it("pairs each tool call with the step that answers it, parallel calls included", () => {
+    const calls = records.flatMap((r) => ("tool_calls" in r ? r.tool_calls : []));
+    expect(calls.map((c) => [c.id, c.name])).toEqual([
+      ["step-2", "read_file"],
+      ["step-7", "edit_file"],
+      ["step-9", "run_command"],
+      ["step-10", "invoke_subagent"],
+    ]);
+    const results = records.filter((r) => r.role === "tool");
+    expect(results.map((r) => ("tool_call_id" in r ? r.tool_call_id : ""))).toEqual(
+      calls.map((c) => c.id),
+    );
+  });
+
+  it("decodes arguments written as JSON text, and drops the timing lines from results", () => {
+    const [read] = records.flatMap((r) => ("tool_calls" in r ? r.tool_calls : []));
+    expect(JSON.parse(read?.args ?? "")).toEqual({ Path: "/work/app/dates.py" });
+    expect(text(records.find((r) => r.role === "tool") as NormalizedRecord)).toBe(
+      "Showing lines 1-2 of 2\n1: def is_leap(year):\n2:     return year % 4 == 0",
+    );
+  });
+
+  it("names each model turn's tokens as an LLM call, and keeps agy's messages as system", () => {
+    expect(llm_calls?.[0]).toMatchObject({
+      id: "call-1",
+      model: "gemini-verify",
+      usage: { input_tokens: 9800, output_tokens: 90, cache_read_input_tokens: 0 },
+    });
+    expect(records[0]).toMatchObject({
+      role: "meta",
+      source: "antigravity",
+      model: "gemini-verify",
+    });
+    expect(of("system", records)).toHaveLength(2);
+  });
+
+  it("normalizes chunk by chunk as it does whole, wherever the log is cut", () => {
+    const whole = normalize(LOG, { offset: 0, session_id: "s" }).records;
+    for (const cut of [3, 8, 9, 10]) {
+      const first = `${LINES.slice(0, cut).join("\n")}\n`;
+      const second = `${LINES.slice(cut).join("\n")}\n`;
+      expect([
+        ...normalize(first, { offset: 0, session_id: "s" }).records,
+        ...normalize(second, { offset: first.length, session_id: "s" }).records,
+      ]).toEqual(whole);
+    }
+  });
+
+  it("takes a subagent's opening instruction as its synthetic user turn", () => {
+    const sub = [
+      {
+        step_index: 0,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: "t0",
+        content: "List the helpers.",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "t1",
+        content: "Two helpers.",
+      },
+    ];
+    const out = normalizeAntigravity(sub.map((s) => JSON.stringify(s)).join("\n"));
+    expect(out.records[1]).toMatchObject({
+      role: "user",
+      content: "List the helpers.",
+      synthetic: true,
+    });
+  });
+
+  it("marks a step that did not finish as failed, and refuses a log with no turn yet", () => {
+    const failed = {
+      step_index: 2,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "ERROR",
+      created_at: "t",
+      content: "boom",
+    };
+    expect(normalizeAntigravity(JSON.stringify(failed), { partial: true }).records).toEqual([
+      { role: "tool", tool_call_id: "step-2", content: "boom", ok: false, timestamp: "t" },
+    ]);
+    expect(() => normalizeAntigravity(LINES[0] as string)).toThrow("no answer yet");
+  });
+});

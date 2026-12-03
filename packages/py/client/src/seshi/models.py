@@ -30,6 +30,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 Format = Literal[
+    "antigravity",
     "claude-code",
     "codex",
     "cursor",

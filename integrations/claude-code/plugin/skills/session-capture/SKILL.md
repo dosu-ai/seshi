@@ -8,7 +8,7 @@ description: Turn Session Capture off or on for this session, show whether it is
 
 seshi uploads this session to the team's session store as it happens. The user controls it.
 In each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in
-Codex, `cursor` in Cursor.
+Codex, `cursor` in Cursor, `antigravity` in Antigravity.
 
 - Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is
   uploaded, and what was already uploaded is retracted from the session store.
@@ -28,9 +28,9 @@ finished a turn yet seshi may not know it: say so. When seshi answers that more 
 here, show the user the sessions it lists and ask which, then run the command again with
 `--session <id>`.
 
-In Codex and Cursor, when the user's whole message is `$session-capture` with `off`, `on`,
-`status`, `share` or `unshare` after it (`/session-capture …` in Cursor), seshi's own hook has
-already done it before you see the message, and shown the user the result: do not run it again.
+In Codex, Cursor and Antigravity, when the user's whole message is `$session-capture` with `off`,
+`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Cursor and Antigravity),
+seshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.
 After off, on or status, run `seshi capture status --session --agent <agent>`, which only
 reads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's
 answer (shared, or why not), so say in one sentence that seshi's hook took the request, without

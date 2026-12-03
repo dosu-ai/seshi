@@ -2435,7 +2435,7 @@ components:
         Agent Trajectory Interchange Format), whichever harness exported it; it is sent whole,
         as `json`, and its trace's `source` is the document's `agent.name`. `trajectory` is
         JSONL of records already in Letta trajectory-v1, checked and redacted, not normalized.
-      enum: [claude-code, codex, cursor, opencode, pi, gemini-cli, atif, datadog-trajectory, trajectory]
+      enum: [antigravity, claude-code, codex, cursor, opencode, pi, gemini-cli, atif, datadog-trajectory, trajectory]
 
     Labels:
       type: object

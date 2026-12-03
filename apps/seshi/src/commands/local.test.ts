@@ -126,7 +126,10 @@ describe("seshi local", () => {
     return path
       .split(sep)
       .filter(
-        (dir) => !["claude", "claude.exe", "claude.cmd"].some((n) => existsSync(join(dir, n))),
+        (dir) =>
+          !["claude", "claude.exe", "claude.cmd", "agy", "agy.exe", "agy.cmd"].some((n) =>
+            existsSync(join(dir, n)),
+          ),
       )
       .join(sep);
   }
