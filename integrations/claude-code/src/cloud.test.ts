@@ -30,8 +30,8 @@ afterEach(() => rmSync(repo, { recursive: true, force: true }));
 
 const settingsFile = () => join(repo, ".claude/settings.json");
 const settings = () => JSON.parse(readFileSync(settingsFile(), "utf8"));
-const install = () =>
-  applyFileChanges(cloudInstallChanges({ repo, server: SERVER, version: "1.2.3" }));
+const install = (server = SERVER) =>
+  applyFileChanges(cloudInstallChanges({ repo, server, version: "1.2.3" }));
 
 describe("seshi's cloud hooks in a repository", () => {
   it("writes the script and a hook for every event, keeping the repository's own", () => {
@@ -102,9 +102,10 @@ describe("seshi's cloud hooks in a repository", () => {
 });
 
 describe("the script", () => {
+  const home = () => join(repo, "home");
   /** Runs the script with a fake `seshi` and `npm` on PATH, which log how they were called. */
-  function run(event: string, env: Record<string, string>, withSeshi = true) {
-    install();
+  function run(event: string, env: Record<string, string>, withSeshi = true, server = SERVER) {
+    install(server);
     const bin = join(repo, "bin");
     mkdirSync(bin, { recursive: true });
     const log = join(repo, "calls.log");
@@ -126,7 +127,7 @@ describe("the script", () => {
     fake("npm");
     const result = spawnSync("sh", [join(repo, CLOUD_SCRIPT), event], {
       input: '{"session_id":"s1"}',
-      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: "/home/dev", FAIL_LOGIN: "0", ...env },
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home(), FAIL_LOGIN: "0", ...env },
       encoding: "utf8",
     });
     const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
@@ -149,7 +150,7 @@ describe("the script", () => {
     expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true" })).toEqual({
       code: 0,
       // A config, state, spool and uploader of its own: no other seshi on the VM sends these.
-      dirs: "/home/dev/.config/seshi-cloud /home/dev/.local/state/seshi-cloud",
+      dirs: `${home()}/.config/seshi-cloud-seshi.acme.com ${home()}/.local/state/seshi-cloud-seshi.acme.com`,
       calls: [
         `seshi login --server ${SERVER} --proxy-auth${to}`,
         `seshi hook claude-code SessionStart${to}`,
@@ -160,11 +161,27 @@ describe("the script", () => {
     ]);
   });
 
-  it("captures nothing when the sign-in fails", () => {
+  it("captures nothing when the sign-in fails, not even the session's later events", () => {
     expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true", FAIL_LOGIN: "1" })).toMatchObject({
       code: 0,
       calls: [`seshi login --server ${SERVER} --proxy-auth (to ${SERVER})`],
     });
+    expect(run("Stop", { CLAUDE_CODE_REMOTE: "true" }).calls).toEqual([]);
+  });
+
+  it("keeps each server's seshi apart, so one server never sends another's sessions", () => {
+    const other = "https://seshi.other.com:8443/team";
+    const remote = { CLAUDE_CODE_REMOTE: "true" };
+    // Signed in to the other server first, then this repository names SERVER and its sign-in fails.
+    expect(run("SessionStart", remote, true, other).dirs).toBe(
+      `${home()}/.config/seshi-cloud-seshi.other.com_8443_team ${home()}/.local/state/seshi-cloud-seshi.other.com_8443_team`,
+    );
+    run("SessionStart", { ...remote, FAIL_LOGIN: "1" });
+    expect(run("Stop", remote).calls).toEqual([]);
+    // The other server's own events still go to it alone.
+    expect(run("Stop", remote, true, other).calls).toEqual([
+      `seshi hook claude-code Stop (to ${other})`,
+    ]);
   });
 
   it("installs its own seshi release on a VM without one", () => {

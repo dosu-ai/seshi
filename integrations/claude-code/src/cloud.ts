@@ -47,6 +47,7 @@ const SAFE_VERSION = /^[0-9A-Za-z.+-]+$/;
 export function cloudScript(server: string, version: string): string {
   if (!SAFE_SERVER.test(server)) throw new Error(`'${server}' cannot go in the hook script`);
   if (!SAFE_VERSION.test(version)) throw new Error(`'${version}' is not a seshi version`);
+  const dir = `seshi-cloud-${server.replace(/^https?:\/\//, "").replace(/[^A-Za-z0-9.-]+/g, "_")}`;
   return `#!/bin/sh
 # Written by \`seshi capture install ${AGENT} --cloud\`: captures this repository's Claude Code
 # cloud sessions to ${server}. It does nothing outside a cloud session.
@@ -57,13 +58,17 @@ server='${server}'
 version='${version}'
 event="$1"
 # Every seshi command here uploads to this server, with a CLI config, capture state, spool and
-# uploader of its own: nothing another seshi on the VM set up reads or sends these sessions.
+# uploader of its own, kept apart from those of any other server: nothing another seshi on the
+# VM set up reads or sends these sessions.
 SESHI_SERVER="$server"
-XDG_CONFIG_HOME="$HOME/.config/seshi-cloud"
-XDG_STATE_HOME="$HOME/.local/state/seshi-cloud"
+XDG_CONFIG_HOME="$HOME/.config/${dir}"
+XDG_STATE_HOME="$HOME/.local/state/${dir}"
 export SESHI_SERVER XDG_CONFIG_HOME XDG_STATE_HOME
+# Set only once this session signed in to the server; no event is captured without it.
+ready="$XDG_STATE_HOME/signed-in"
 if [ "$event" = SessionStart ]; then
   payload=$(cat)
+  rm -f "$ready"
   if ! command -v seshi >/dev/null 2>&1; then
     npm install -g "@dosu/seshi@$version" >/dev/null 2>&1 ||
       { echo "seshi: could not install @dosu/seshi@$version" >&2; exit 0; }
@@ -72,9 +77,11 @@ if [ "$event" = SessionStart ]; then
     echo "seshi: $server refused the sign-in; is there a network secret for its host?" >&2
     exit 0
   }
+  mkdir -p "$XDG_STATE_HOME" && : >"$ready"
   printf '%s' "$payload" | seshi hook ${AGENT} SessionStart
   exit 0
 fi
+[ -f "$ready" ] || exit 0
 command -v seshi >/dev/null 2>&1 || exit 0
 seshi hook ${AGENT} "$event"
 exit 0
