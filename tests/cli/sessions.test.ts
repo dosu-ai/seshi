@@ -376,7 +376,8 @@ describe("seshi sessions against a server", () => {
 
     const read = await machine.seshi(["sessions", "read", "claude-code/sess1"]);
     expect(read.code, read.err).toBe(0);
-    expect(read.out).toMatch(/^session acme\/[0-9a-f]{64} · claude-code\/sess1/);
+    expect(read.out).toMatch(/^session claude-code\/sess1 · owner acme · /);
+    expect(read.out).toMatch(/^\d+ events in 1 trace · archive acme\/[0-9a-f]{64} · head /m);
     expect(read.out).toMatch(/^#0 user {8}\S+ {2}/m);
     expect(read.out.trimEnd().split("\n").at(-1)).toBe("end");
     const archive = archiveId("acme", "claude-code", "sess1");

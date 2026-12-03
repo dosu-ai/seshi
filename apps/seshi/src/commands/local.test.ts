@@ -118,11 +118,24 @@ describe("seshi local", () => {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
+  /** The PATH without folders that hold an agent's binary: capture counts an agent on the PATH
+   * as installed, and these tests decide which agents a machine has by its fake home. */
+  function pathWithoutAgents(path: string | undefined): string | undefined {
+    if (path === undefined) return undefined;
+    const sep = process.platform === "win32" ? ";" : ":";
+    return path
+      .split(sep)
+      .filter(
+        (dir) => !["claude", "claude.exe", "claude.cmd"].some((n) => existsSync(join(dir, n))),
+      )
+      .join(sep);
+  }
+
   function baseEnv(
     extra: Record<string, string | undefined> = {},
   ): Record<string, string | undefined> {
     return {
-      PATH: process.env.PATH,
+      PATH: pathWithoutAgents(process.env.PATH),
       SystemRoot: process.env.SystemRoot,
       HOME: fakeHome,
       USERPROFILE: fakeHome,

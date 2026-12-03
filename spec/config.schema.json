@@ -445,6 +445,11 @@
               "minLength": 1,
               "description": "The CLI's client id, registered in the IdP as a public client (X5.7)."
             },
+            "client_secret": {
+              "description": "For an IdP that wants a secret even from an installed app (Google): sent to the CLI by GET /v1/auth/config, so never a confidential one.",
+              "type": "string",
+              "minLength": 1
+            },
             "audience": {
               "description": "The ID token audience to require, specific to this deployment (X1.4); the client id when unset.",
               "type": "string",
@@ -466,6 +471,15 @@
               "description": "The ID token claim that lists the person's groups, for admin_group.",
               "type": "string",
               "minLength": 1
+            },
+            "hosted_domains": {
+              "default": [],
+              "description": "Google Workspace domains whose accounts may sign in (the ID token's hd claim). Required with Google's issuer: without it any Google account could.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "required": [
@@ -474,6 +488,89 @@
           ],
           "additionalProperties": false,
           "description": "Sign-in through an identity provider (X5.2). Absent: no IdP."
+        },
+        "github": {
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The client id of the GitHub OAuth app the CLI signs in with (device flow enabled)."
+            },
+            "client_secret": {
+              "description": "That app's client secret, kept on the server: with it, a sign-in must use a token issued to this app, not any token of the person's.",
+              "x-seshi-secret": true,
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "env": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the environment variable to read"
+                    }
+                  },
+                  "required": [
+                    "env"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the file to read"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "orgs": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "GitHub organizations whose active members may sign in: the team boundary."
+            },
+            "admin_team": {
+              "description": "Members of this team (org/team-slug) are admins (X5.3).",
+              "type": "string",
+              "pattern": "^[^/\\s]+\\/[^/\\s]+$"
+            },
+            "owner": {
+              "default": "login",
+              "description": "Owner IDs (X5.8) from the GitHub login, lowercased, or the numeric user id, which survives a rename.",
+              "type": "string",
+              "enum": [
+                "login",
+                "id"
+              ]
+            },
+            "url": {
+              "default": "https://github.com",
+              "description": "GitHub's address: github.com, or a GitHub Enterprise Server.",
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "client_id",
+            "orgs"
+          ],
+          "additionalProperties": false,
+          "description": "Sign-in with GitHub, for teams without an IdP. Absent: none."
         },
         "admins": {
           "default": [],
@@ -498,7 +595,7 @@
           }
         },
         "session_keys": {
-          "description": "Keys that sign session tokens, by key id (X5.9). Old keys stay to verify until they expire. 32+ characters each; required with auth.oidc.",
+          "description": "Keys that sign session tokens, by key id (X5.9). Old keys stay to verify until they expire. 32+ characters each; required with auth.oidc or auth.github.",
           "type": "object",
           "propertyNames": {
             "type": "string",
@@ -571,7 +668,7 @@
           "type": "boolean"
         },
         "min_chars": {
-          "default": 2000,
+          "default": 500,
           "description": "At least this many characters of text, tool arguments and tool results (the meta record aside).",
           "type": "integer",
           "minimum": 0,
