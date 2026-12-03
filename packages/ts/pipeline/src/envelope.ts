@@ -28,6 +28,7 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>([
   "datadog",
   "s3",
   "cursor-cloud",
+  "claude-compliance",
 ]);
 const CALLER_KINDS: ReadonlySet<string> = new Set([
   "person",

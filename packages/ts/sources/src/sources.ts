@@ -44,6 +44,7 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>([
   "datadog",
   "s3",
   "cursor-cloud",
+  "claude-compliance",
 ]);
 
 export const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;

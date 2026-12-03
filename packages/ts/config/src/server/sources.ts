@@ -226,11 +226,57 @@ export const cursorCloudSource = z
   })
   .describe("Cursor Cloud agents (F7), polled through the Cloud Agents API.");
 
+export const claudeComplianceSource = z
+  .strictObject({
+    type: z.literal("claude-compliance"),
+    ...base,
+    api_key: secret().describe(
+      "A Compliance Access Key with read:compliance_user_data (Claude Enterprise): the poller reads every remote session it can see.",
+    ),
+    api_url: httpUrl
+      .optional()
+      .describe(
+        "The Compliance API's base URL, instead of https://api.anthropic.com (a test server).",
+      ),
+    interval: duration().prefault("5m").describe("How often it polls."),
+    lookback: duration()
+      .prefault("30d")
+      .describe(
+        "Sessions created this long ago or less are listed every poll and read when they change; older ones are not read again.",
+      ),
+    product_surfaces: z
+      .array(z.string().min(1))
+      .default([])
+      .describe(
+        "Only sessions of these products (claude_projects, cowork_remote, claude_tag, …); every one when empty.",
+      ),
+    organization_ids: z
+      .array(z.string().min(1))
+      .max(500)
+      .default([])
+      .describe("Only these claude.ai organizations; every one the key reads when empty."),
+    user_ids: z
+      .array(z.string().min(1))
+      .max(10)
+      .default([])
+      .describe("Only sessions these users own (user_…, at most 10); every one when empty."),
+    max_sessions: z
+      .int()
+      .min(1)
+      .max(1000)
+      .default(50)
+      .describe("Transcripts after which a poll reads no more; the rest wait for the next poll."),
+  })
+  .describe(
+    "Claude's cloud sessions (threads in projects, Cowork in the cloud, Claude Tag), polled through Anthropic's Compliance API.",
+  );
+
 export const source = z.discriminatedUnion("type", [
   otlpSource,
   datadogSource,
   s3Source,
   cursorCloudSource,
+  claudeComplianceSource,
 ]);
 
 export const sourcesSection = z
