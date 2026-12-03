@@ -58,7 +58,7 @@ admins = ["ops@acme.com"]
 alice = { env = "ALICE_TOKEN" }
 
 [filter]
-min_chars = 2000
+min_chars = 500
 
 [limits]
 max_upload_bytes = "256MiB"

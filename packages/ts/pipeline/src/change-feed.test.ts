@@ -26,7 +26,7 @@ const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
 const ts = "2026-11-01T10:00:00Z";
 const PAD = ` ${"context ".repeat(260)}`;
 
-/** A whole trajectory log: past the session filter's 2000 characters. */
+/** A whole trajectory log: past the session filter's minimum (500 characters by default). */
 function log(prompt: string): string {
   return (
     line({ role: "meta", source: "trajectory", cwd: "/work/widget" }) +

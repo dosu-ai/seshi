@@ -48,7 +48,7 @@ export function sessionWord(s: SessionState): string {
   if (s.error) return "retrying";
   if (s.rebuild) return "resending";
   if (s.stored) return "uploaded";
-  if (s.last_status === "filtered") return "too small yet";
+  if (s.last_status === "filtered") return "too short yet";
   if (s.last_status === "dropped") return "dropped by review";
   return "waiting";
 }
