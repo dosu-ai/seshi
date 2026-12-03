@@ -32,6 +32,10 @@ run "one_instance_with_a_disk" {
     error_message = "an r2:// store gets R2 keys and the account"
   }
   assert {
+    condition     = render_web_service.this.env_vars["PORT"].value == "7200"
+    error_message = "Render routes to seshi's port"
+  }
+  assert {
     condition     = output.url == "https://seshi.acme.com"
     error_message = "the URL is HTTPS on the custom domain"
   }
@@ -48,4 +52,12 @@ run "s3_keys" {
     condition     = contains(keys(render_web_service.this.env_vars), "AWS_ACCESS_KEY_ID") && !contains(keys(render_web_service.this.env_vars), "R2_ACCESS_KEY_ID")
     error_message = "an s3:// store gets AWS keys"
   }
+}
+
+run "store_not_in_environment" {
+  command = plan
+  variables {
+    environment = { SESHI_STORE__URL = "s3://other" }
+  }
+  expect_failures = [var.environment]
 }

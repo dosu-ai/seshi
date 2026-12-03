@@ -16,9 +16,11 @@ locals {
     AWS_SECRET_ACCESS_KEY = var.store_secret_access_key
   }
   plain = merge(
-    { SESHI_STORE__URL = var.store_url },
-    var.store_account_id == null ? {} : { SESHI_STORE__ACCOUNT_ID = var.store_account_id },
     var.environment,
+    # seshi listens on 7200; PORT tells Render where to route.
+    { PORT = "7200", SESHI_STORE__URL = var.store_url },
+    var.store_account_id == null ? {} : { SESHI_STORE__ACCOUNT_ID = var.store_account_id },
+    var.store_endpoint == null ? {} : { SESHI_STORE__ENDPOINT = var.store_endpoint },
   )
 }
 

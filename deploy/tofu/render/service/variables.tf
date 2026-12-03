@@ -39,6 +39,12 @@ variable "store_account_id" {
   default     = null
 }
 
+variable "store_endpoint" {
+  description = "The bucket's endpoint, when seshi cannot work it out (the cloudflare/bucket module's `endpoint` for an EU or FedRAMP bucket)."
+  type        = string
+  default     = null
+}
+
 variable "store_access_key_id" {
   description = "The bucket's access key id."
   type        = string
@@ -63,9 +69,13 @@ variable "custom_domain" {
 }
 
 variable "environment" {
-  description = "More SESHI_* settings (docs/config.md), such as SESHI_AUTH__OIDC__ISSUER."
+  description = "More SESHI_* settings (docs/config.md), such as SESHI_AUTH__OIDC__ISSUER. The store's settings come from the store_* variables."
   type        = map(string)
   default     = {}
+  validation {
+    condition     = length([for k in keys(var.environment) : k if startswith(k, "SESHI_STORE__")]) == 0
+    error_message = "Set the store with store_url, store_account_id and store_endpoint, not SESHI_STORE__* in environment."
+  }
 }
 
 variable "secret_environment" {

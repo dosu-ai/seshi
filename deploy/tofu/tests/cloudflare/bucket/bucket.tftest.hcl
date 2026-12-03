@@ -47,3 +47,19 @@ run "no_token" {
     error_message = "no token unless asked"
   }
 }
+
+run "eu_jurisdiction" {
+  command = plan
+  variables {
+    jurisdiction = "eu"
+  }
+
+  assert {
+    condition     = output.endpoint == "https://0123456789abcdef0123456789abcdef.eu.r2.cloudflarestorage.com"
+    error_message = "an EU bucket has its own endpoint"
+  }
+  assert {
+    condition     = cloudflare_r2_bucket.this.location == null
+    error_message = "no location hint outside the default jurisdiction"
+  }
+}

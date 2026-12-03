@@ -53,6 +53,7 @@ module "seshi" {
   source                  = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/render/service?ref=v0.52.1"
   store_url               = module.bucket.store_url
   store_account_id        = module.bucket.account_id
+  store_endpoint          = module.bucket.endpoint
   store_access_key_id     = module.bucket.access_key_id
   store_secret_access_key = module.bucket.secret_access_key
   custom_domain           = var.custom_domain
