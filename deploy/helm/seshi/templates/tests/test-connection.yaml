@@ -1,0 +1,59 @@
+{{- $annotations := deepCopy (omit (.Values.podAnnotations | default dict) "helm.sh/hook" "helm.sh/hook-delete-policy") }}
+{{- $existing := toString (get $annotations "eks.amazonaws.com/skip-containers" | default "") }}
+{{- $skip := list }}
+{{- if $existing }}
+{{- range splitList "," $existing }}
+{{- $item := trim . }}
+{{- if and $item (not (has $item $skip)) }}
+{{- $skip = append $skip $item }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not (has "healthcheck" $skip) }}
+{{- $skip = append $skip "healthcheck" }}
+{{- end }}
+{{- $_ := set $annotations "helm.sh/hook" "test" }}
+{{- $_ := set $annotations "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $_ := set $annotations "eks.amazonaws.com/skip-containers" (join "," $skip) }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "seshi.suffixed" (dict "root" . "suffix" "test") | quote }}
+  labels:
+    {{- include "seshi.releaseLabels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    {{- toYaml $annotations | nindent 4 }}
+spec:
+  restartPolicy: Never
+  enableServiceLinks: false
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.priorityClassName }}
+  priorityClassName: {{ . | quote }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: healthcheck
+      image: {{ include "seshi.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      # The image has no curl: seshi asks /healthz itself.
+      args: ["healthcheck", "--url", "http://{{ include "seshi.fullname" . }}:{{ .Values.service.port }}/healthz"]
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+  {{- with .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}

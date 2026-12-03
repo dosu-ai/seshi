@@ -252,7 +252,7 @@ read-only root filesystem: `/data`, `/tmp` (`noexec`), and `/var/tmp/seshi` (`TM
 for native addons) are the only paths it writes.
 
 On Kubernetes, use the Helm chart `oci://ghcr.io/dosu-ai/charts/seshi`; its
-[README](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi) says how to install it.
+[README](../deploy/helm/seshi/README.md) says how to install it.
 
 Each cloud's own object storage holds the bucket:
 
