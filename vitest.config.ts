@@ -1,7 +1,18 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig } from "vitest/config";
+
+/** The tests run on the Bun package.json's `engines` names (what CI pins in .bun-version, or
+ * later): Bun does not enforce it, and an older one fails in ways that look like seshi's bugs
+ * (Bun 1.3.13's arm64 macOS builds fail `codesign --strict`). */
+const wanted: string = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8"))
+  .engines.bun;
+if (typeof Bun !== "undefined" && !Bun.semver.satisfies(Bun.version, wanted)) {
+  throw new Error(
+    `seshi's tests need Bun ${wanted}, and this is Bun ${Bun.version}: upgrade it (\`bun upgrade\`, or \`brew upgrade bun\` for Homebrew's)`,
+  );
+}
 
 /** An Instance whose config names no search.path keeps its index in the user cache folder
  * (F10.3); tests must never write there, nor see an index a previous run left behind (several

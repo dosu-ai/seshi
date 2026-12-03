@@ -346,7 +346,9 @@ describe("the compiled binary (X2.2)", () => {
     dir = mkdtempSync(join(tmpdir(), "seshi-binary-"));
     const built = buildCommand({ root: ROOT, outfile: join(dir, "seshi") });
     binary = built.outfile;
-    const proc = Bun.spawn(built.argv, { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+    // In `dir`, so nothing Bun writes beside the build lands in the repository (every path in
+    // the argv is absolute).
+    const proc = Bun.spawn(built.argv, { cwd: dir, stdout: "pipe", stderr: "pipe" });
     if ((await proc.exited) !== 0) throw new Error(await new Response(proc.stderr).text());
   }, 60_000);
   afterAll(() => rmSync(dir, { recursive: true, force: true }));

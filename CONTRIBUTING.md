@@ -2,8 +2,8 @@
 
 ## Setup
 
-[Bun](https://bun.sh) 1.3 or later (`.bun-version` pins what CI uses). No build step: Bun runs
-the TypeScript directly.
+[Bun](https://bun.sh) 1.4.2 or later (`.bun-version` pins what CI uses; the tests refuse an older
+one). No build step: Bun runs the TypeScript directly.
 
 ```sh
 bun install
