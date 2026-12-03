@@ -17,15 +17,26 @@ export interface AuthConfig {
   /** The org key is accepted (X5.12). */
   org_key: boolean;
   /** The IdP to sign in through, or null without one. */
-  oidc: { issuer: string; client_id: string; audience: string; scopes: string[] } | null;
+  oidc: {
+    issuer: string;
+    client_id: string;
+    /** An installed app's secret the IdP wants from the CLI too (Google); not confidential. */
+    client_secret?: string;
+    audience: string;
+    scopes: string[];
+  } | null;
+  /** Sign-in with GitHub's device flow, or null (absent from servers before it). */
+  github?: { client_id: string; url: string; scopes: string[] } | null;
   session_token_seconds: number;
   /** How recent a session token must be to delete (X5.3). */
   delete_fresh_seconds: number;
 }
 
-/** `POST /v1/auth/exchange`'s body. */
+/** `POST /v1/auth/exchange`'s body: an IdP's `id_token`, or a `github_token` on a server that
+ * signs in with GitHub. */
 export interface ExchangeRequest {
-  id_token: string;
+  id_token?: string;
+  github_token?: string;
   nonce?: string;
   /** The first sign-in from this machine, or a renewal of its device token (X5.2). */
   machine?: { id: string; name?: string };

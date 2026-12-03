@@ -26,7 +26,16 @@ export interface LoginProfile {
   /** The credential's id, never its secret. */
   credential_id?: string;
   /** With an IdP: where to renew the session token. */
-  oidc?: { issuer: string; client_id: string; token_endpoint: string; flow: "device" | "browser" };
+  oidc?: {
+    issuer: string;
+    client_id: string;
+    /** An installed app's secret the IdP wants (Google); the server hands it to anyone. */
+    client_secret?: string;
+    token_endpoint: string;
+    flow: "device" | "browser";
+  };
+  /** Signed in with GitHub: the GitHub token, kept as `refresh`, is exchanged again to renew. */
+  github?: { url: string; client_id: string };
   /** The session token's times (X5.3: a delete needs one issued in the last 10 minutes). */
   session?: { issued_at: string; expires_at: string };
   delete_fresh_seconds?: number;
