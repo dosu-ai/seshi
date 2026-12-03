@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import PRICES from "./prices.json" with { type: "json" };
+import {
+  callCost,
+  findPrices,
+  inputHoldsCache,
+  modelKey,
+  PRICE_SOURCE,
+  usageCost,
+} from "./pricing";
+
+/** An invented model, so the arithmetic does not move with the catalogue. */
+const MODEL = {
+  provider: "acme",
+  model: "claude-test-1",
+  periods: [
+    { from: "2026-01-01T00:00:00.000Z", input: 2, output: 10, cached_input: 0.2, cache_write: 2.5 },
+    {
+      from: "2026-06-01T00:00:00.000Z",
+      input: 1,
+      output: 5,
+      cached_input: 0.1,
+      cache_write: 1.25,
+      tiers: [{ above_input_tokens: 200_000, input: 2, output: 7.5 }],
+    },
+  ],
+};
+const at = (iso: string) => Date.parse(iso);
+
+describe("modelKey", () => {
+  it.each([
+    ["claude-sonnet-5", "claude-sonnet-5"],
+    ["Claude-Sonnet-5", "claude-sonnet-5"],
+    ["anthropic/claude-sonnet-4.6", "claude-sonnet-4-6"],
+    ["claude-haiku-4-5-20251001", "claude-haiku-4-5"],
+    ["us.anthropic.claude-sonnet-5-v1:0", "claude-sonnet-5"],
+    ["global.anthropic.claude-opus-5", "claude-opus-5"],
+    ["claude-opus-4-1@20250805", "claude-opus-4-1"],
+    ["claude-opus-4-6[1m]", "claude-opus-4-6"],
+    ["gpt-4.1-2025-04-14", "gpt-4-1"],
+    ["openai/gpt-5.5", "gpt-5-5"],
+    // Only a Bedrock id loses a `-vN`: elsewhere it names the model.
+    ["deepseek-v3", "deepseek-v3"],
+    ["global.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"],
+    ["anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5"],
+  ])("%s is %s", (model, key) => {
+    expect(modelKey(model)).toBe(key);
+  });
+});
+
+describe("usageCost", () => {
+  it("prices Claude's usage, whose input leaves out cache reads and writes", () => {
+    const usd = usageCost(
+      {
+        input_tokens: 1_000,
+        output_tokens: 500,
+        cache_read_input_tokens: 20_000,
+        cache_creation_input_tokens: 3_000,
+      },
+      MODEL,
+      at("2026-02-01T00:00:00Z"),
+    );
+    // 1,000 × 2 + 20,000 × 0.2 + 3,000 × 2.5 + 500 × 10, per million.
+    expect(usd).toBeCloseTo(0.0185, 10);
+  });
+
+  it("takes cached tokens out of input for a model whose usage counts them in it", () => {
+    const usd = usageCost(
+      { input_tokens: 21_000, cache_read_input_tokens: 20_000, output_tokens: 500 },
+      { ...MODEL, model: "gpt-test" },
+      at("2026-02-01T00:00:00Z"),
+    );
+    // 1,000 uncached × 2 + 20,000 × 0.2 + 500 × 10.
+    expect(usd).toBeCloseTo(0.011, 10);
+  });
+
+  it("uses the period in effect when the call started, and the first before any", () => {
+    // Under the June period's 200,000-token tier.
+    const usage = { input_tokens: 100_000 };
+    expect(usageCost(usage, MODEL, at("2026-07-01T00:00:00Z"))).toBeCloseTo(0.1, 10);
+    expect(usageCost(usage, MODEL, at("2026-02-01T00:00:00Z"))).toBeCloseTo(0.2, 10);
+    expect(usageCost(usage, MODEL, at("2025-01-01T00:00:00Z"))).toBeCloseTo(0.2, 10);
+    expect(usageCost(usage, MODEL)).toBeCloseTo(0.1, 10);
+  });
+
+  it("prices the whole request at a tier's rates once its prompt is over the tier", () => {
+    const july = at("2026-07-01T00:00:00Z");
+    // 150,000 + 60,000 read = 210,000 prompt tokens: over the 200,000 tier.
+    const usd = usageCost(
+      { input_tokens: 150_000, cache_read_input_tokens: 60_000, output_tokens: 1_000 },
+      MODEL,
+      july,
+    );
+    // The tier sets input and output; cached input falls back to the period's 0.1.
+    expect(usd).toBeCloseTo((150_000 * 2 + 60_000 * 0.1 + 1_000 * 7.5) / 1e6, 10);
+    expect(usageCost({ input_tokens: 200_000 }, MODEL, july)).toBeCloseTo(0.2, 10);
+  });
+
+  it("charges cached tokens at the input rate when there is no separate rate", () => {
+    const plain = {
+      provider: "acme",
+      model: "plain-1",
+      periods: [{ input: 1, output: 1 }],
+    };
+    expect(
+      usageCost({ input_tokens: 1_000_000, cache_read_input_tokens: 400_000 }, plain),
+    ).toBeCloseTo(1, 10);
+  });
+
+  it("answers nothing for usage with neither input nor output tokens", () => {
+    expect(usageCost({ reasoning_tokens: 10 }, MODEL)).toBeUndefined();
+  });
+});
+
+describe("inputHoldsCache", () => {
+  const usage = { input_tokens: 21_000, cache_read_input_tokens: 20_000, output_tokens: 10 };
+
+  it("goes by the format: Claude Code's usage is Anthropic's, the others count cache in input", () => {
+    expect(inputHoldsCache(usage, "claude-code")).toBe(false);
+    for (const format of ["codex", "datadog-trajectory", "claude-platform", "otlp"]) {
+      expect(inputHoldsCache(usage, format)).toBe(true);
+    }
+  });
+
+  it("knows input smaller than the cache tokens cannot hold them, whatever the format", () => {
+    const apart = { input_tokens: 1_000, cache_read_input_tokens: 20_000 };
+    expect(inputHoldsCache(apart, "datadog-trajectory")).toBe(false);
+  });
+
+  it("with no format, takes Claude models to report as Anthropic's API does", () => {
+    expect(inputHoldsCache(usage, undefined, "claude-sonnet-5")).toBe(false);
+    expect(inputHoldsCache(usage, undefined, "gpt-5.5")).toBe(true);
+  });
+
+  it("prices a Claude call from Datadog without charging its cache reads twice", () => {
+    const july = Date.parse("2026-07-01T00:00:00Z");
+    const fromDatadog = usageCost(usage, MODEL, july, inputHoldsCache(usage, "datadog-trajectory"));
+    // 1,000 uncached × 1 + 20,000 × 0.1 + 10 × 5.
+    expect(fromDatadog).toBeCloseTo((1_000 * 1 + 20_000 * 0.1 + 10 * 5) / 1e6, 10);
+    const fromClaudeCode = usageCost(usage, MODEL, july, inputHoldsCache(usage, "claude-code"));
+    expect(fromClaudeCode).toBeCloseTo((21_000 * 1 + 20_000 * 0.1 + 10 * 5) / 1e6, 10);
+  });
+});
+
+describe("findPrices", () => {
+  const claude = PRICES.models.find((m) => m.provider === "anthropic") as { model: string };
+
+  it("finds a model under the names sources give it", () => {
+    const key = modelKey(claude.model);
+    for (const name of [claude.model, `anthropic/${claude.model}`, `${key}[1m]`]) {
+      expect(findPrices(name)?.provider).toBe("anthropic");
+    }
+  });
+
+  it("prefers the call's own provider, then the model maker's", () => {
+    const bedrock = PRICES.models.find(
+      (m) =>
+        m.provider === "amazon-bedrock" &&
+        PRICES.models.some(
+          (o) => o.provider === "anthropic" && modelKey(o.model) === modelKey(m.model),
+        ),
+    );
+    if (bedrock === undefined) return;
+    expect(findPrices(bedrock.model, "aws.bedrock")?.provider).toBe("amazon-bedrock");
+    expect(findPrices(bedrock.model, "bedrock")?.provider).toBe("amazon-bedrock");
+    expect(findPrices(bedrock.model)?.provider).toBe("anthropic");
+    expect(findPrices(bedrock.model, "some-agent")?.provider).toBe("anthropic");
+  });
+
+  it("finds nothing for a model the table does not list", () => {
+    expect(findPrices("no-such-model-1")).toBeUndefined();
+  });
+});
+
+describe("callCost", () => {
+  const claude = PRICES.models.find((m) => m.provider === "anthropic") as { model: string };
+
+  it("prices a call at its model's prices when it started", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    const started_at = "2026-12-01T00:00:00.000Z";
+    const cost = callCost({ id: "c", model: claude.model, usage, started_at });
+    expect(cost).toBeGreaterThan(0);
+    expect(cost).toBe(usageCost(usage, findPrices(claude.model) as never, Date.parse(started_at)));
+  });
+
+  it("leaves a call with no model, no usage or an unknown model unpriced", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    expect(callCost({ id: "c", usage })).toBeUndefined();
+    expect(callCost({ id: "c", model: claude.model })).toBeUndefined();
+    expect(callCost({ id: "c", model: "no-such-model-1", usage })).toBeUndefined();
+  });
+});
+
+it("names the Tokedex commit the table came from", () => {
+  expect(PRICE_SOURCE.repository).toBe("https://github.com/ArtificialAnalysis/Tokedex");
+  expect(PRICE_SOURCE.revision).toMatch(/^[0-9a-f]{40}$/);
+});

@@ -1,3 +1,4 @@
+import { accessSync, constants, statSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
 export interface CaptureHost {
   env: Readonly<Record<string, string | undefined>>;
@@ -47,6 +48,9 @@ export interface HookResult {
    * never its result). Kept beside the session, only while the session is captured, and added to
    * what is uploaded by the agent's `compose`. Nothing is spooled and no uploader starts. */
   toolResult?: HookToolResult;
+  /** Why the hook does nothing: the call came from another agent that runs this agent's hooks
+   * (Devin and Cursor run Claude Code's). Logged; nothing is spooled, written or announced. */
+  ignored?: string;
 }
 
 export interface HookToolResult {
@@ -241,6 +245,34 @@ export function keptSessionDir(
 export function keptAgentDir(host: CaptureHost, agent: string): string {
   const at = host.platform === "win32" ? win32.join : posix.join;
   return at(captureDir(host), "kept", agent);
+}
+
+/** Whether a program named `name` is on the host's PATH (with Windows' PATHEXT): an agent that
+ * is installed but has never run has no settings folder yet, and is still found. */
+export function onPath(host: CaptureHost, name: string): boolean {
+  const windows = host.platform === "win32";
+  const path = host.env.PATH ?? host.env.Path ?? "";
+  const exts = windows ? (host.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean) : [""];
+  const at = windows ? win32.join : posix.join;
+  // WSL puts Windows folders on the PATH (/mnt/c/…): a program there is the Windows one, which
+  // keeps its settings on the Windows side, not in this Linux home.
+  const wsl = !windows && Boolean(host.env.WSL_DISTRO_NAME || host.env.WSL_INTEROP);
+  for (const raw of path.split(windows ? ";" : ":")) {
+    // Windows allows a PATH folder in double quotes.
+    const dir = windows ? raw.replace(/^"(.*)"$/, "$1") : raw;
+    if (!dir) continue;
+    if (wsl && /^\/mnt\/[a-z]\//i.test(dir)) continue;
+    for (const ext of exts) {
+      const file = at(dir, name + ext);
+      try {
+        if (!statSync(file).isFile()) continue;
+        // On POSIX a program must be executable; Windows goes by PATHEXT.
+        if (!windows) accessSync(file, constants.X_OK);
+        return true;
+      } catch {}
+    }
+  }
+  return false;
 }
 
 export function expandTilde(path: string, home: string): string {

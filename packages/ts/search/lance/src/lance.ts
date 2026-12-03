@@ -47,6 +47,7 @@ import {
   Table as ArrowTable,
   Bool,
   Field,
+  Float64,
   Int32,
   Int64,
   List,
@@ -71,8 +72,8 @@ import {
 
 /** The layout of the tables and `meta`: an index written under another is rebuilt beside it. 2:
  * events' `seq`, `tool_call_id`, `ok` and `chars`, sessions' `event_count`, `llm_calls`, and
- * the role in an event's `id`. */
-export const LANCE_SCHEMA = "seshi/search-lance/2";
+ * the role in an event's `id`. 3: `llm_calls`' `cost_usd`. */
+export const LANCE_SCHEMA = "seshi/search-lance/3";
 
 /** The steps of `commit()`, in order: what a crash test fails before. */
 export const COMMIT_STEPS = [
@@ -446,6 +447,7 @@ const SCHEMAS: Record<Kind | "meta", Schema> = {
     ms("started_at", true),
     ms("ended_at", true),
     ...CALL_COUNTS.map((c) => i64(c, true)),
+    new Field("cost_usd", new Float64(), true),
     str("stop_reason", true),
     str("error", true),
   ]),
@@ -1910,6 +1912,7 @@ export class LanceIndex implements IndexStore {
       ...Object.fromEntries(
         CALL_COUNTS.map((c) => [c, call[c] === undefined ? null : BigInt(call[c] as number)]),
       ),
+      cost_usd: call.cost_usd ?? null,
       stop_reason: call.stop_reason ?? null,
       error: call.error ?? null,
     }));
@@ -3058,8 +3061,9 @@ export class LanceIndex implements IndexStore {
     if (held !== undefined) this.stuck.set(gen, { ...held, tries: held.tries + 1, at: this.now() });
   }
 
-  /** The tables a generation has: one written under schema 1, still live while its rebuild
-   * catches up, has no `llm_calls`. */
+  /** The tables a generation has, as this schema's: one written under an earlier schema, still
+   * live while its rebuild catches up, has no `llm_calls` (schema 1) or one without `cost_usd`
+   * (schema 2), so its `llm_calls` is left alone until the generation goes. */
   private kinds(meta: Meta, gen: string): readonly Kind[] {
     return this.servable(meta, gen) ? KINDS : KINDS.filter((k) => k !== "llm_calls");
   }
