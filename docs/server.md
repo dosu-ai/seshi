@@ -282,7 +282,13 @@ org key, then the next steps: how to start the server, the admin's own `seshi lo
 and each member's `seshi login --key -` and `seshi capture install`. `--store <url>` (with
 `--region`) first writes a starter config naming the bucket, at `--config` or `./seshi.toml`,
 and refuses one that is already there. Run again it refuses; `--force` makes another admin token, `--rotate-org-key`
-revokes the org key and makes a new one. After that, admins manage tokens with `seshi tokens`
+revokes the org key and makes a new one. On a platform where the command's output lands in a
+log (a one-off ECS task, a Render job), `--secrets-to <url>` writes the tokens there instead of
+printing them, as one JSON object (`admin_token`, `admin_id`, `admin_owner`, `org_key`,
+`org_key_id`) merged into what the target already holds, so a `--rotate-org-key` keeps the admin
+token: `file:///path` (mode 0600) or `aws-sm://<secret name or ARN>[?region=r]` (AWS Secrets
+Manager; the secret must exist, and the caller needs `secretsmanager:GetSecretValue` and
+`PutSecretValue` on it). The target is checked before any token is made. After that, admins manage tokens with `seshi tokens`
 ([cli.md](cli.md)) or over the API (`/v1/tokens`). Members join with an invite: `seshi invite
 alice` prints a single-use link and one command that installs seshi, signs Alice in and hooks
 up their agents ([cli.md](cli.md#joining-with-an-invite)). Without an IdP, that gives each member
