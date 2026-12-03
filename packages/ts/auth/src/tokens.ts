@@ -176,6 +176,29 @@ export class TokenService {
     return record;
   }
 
+  /** Use up a live invite (If-Match, so two redemptions cannot both win): the record as
+   * redeemed, or undefined when it is not a live invite (already redeemed, revoked, expired). */
+  async redeem(
+    id: string,
+    redeemed: Omit<NonNullable<TokenRecord["redeemed"]>, "at">,
+  ): Promise<TokenRecord | undefined> {
+    if (!isTokenId(id)) return undefined;
+    const at = this.now();
+    let claimed = false;
+    const record = await updateToken(this.store, id, (current) => {
+      claimed = current.kind === "invite" && isLive(current, at);
+      if (!claimed) return null;
+      return {
+        ...current,
+        revoked: true,
+        revoked_at: at.toISOString(),
+        redeemed: { at: at.toISOString(), ...redeemed },
+      };
+    });
+    this.cache.delete(id);
+    return claimed && record ? record : undefined;
+  }
+
   async revokeOwner(owner: string, kind?: TokenKind): Promise<TokenRecord[]> {
     const live = await this.list({ owner, ...(kind ? { kind } : {}) });
     const revoked: TokenRecord[] = [];

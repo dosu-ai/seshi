@@ -56,7 +56,7 @@ Scope = Literal[
     "tokens:admin",
     "sql",
 ]
-TokenKind = Literal["org", "admin", "device", "service"]
+TokenKind = Literal["org", "admin", "device", "service", "invite"]
 OwnerBasis = Literal["verified", "claimed", "service"]
 CallerKind = Literal["person", "device", "service", "admin", "static", "local"]
 SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
@@ -180,7 +180,10 @@ class TokenRequest(Request):
 
     kind: TokenKind
     owner: str | None = None
-    """A person's owner id, for `admin` and `device`."""
+    """A person's owner id, for `admin` and `device`; for `invite`, the only owner who may
+    redeem it (needed on a server without an IdP)."""
+    email: str | None = None
+    """For `invite` on a server with an IdP: the only email that may redeem it."""
     service: str | None = None
     """For `service`: its name, or the configured source it writes for."""
     scopes: list[Scope] | None = None
@@ -205,6 +208,8 @@ class TokenInfo(Response):
     expires_at: str | None
     revoked: bool
     revoked_at: str | None = None
+    redeemed: dict[str, Any] | None = None
+    """An invite's redemption: who used it, on which machine, and when."""
     label: str | None = None
     created_by: dict[str, Any] | None = None
     machine: dict[str, Any] | None = None

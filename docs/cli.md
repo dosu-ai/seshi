@@ -79,6 +79,8 @@ repository's code.
 | `review key set <provider> [--key -]` | Store a model review key on this machine, in the keychain (serverless mode, [serverless.md](serverless.md#model-review-keys)). It fills a review policy's `api_key = { env = "NAME" }` for that provider while `NAME` is unset, for steps that call the provider's own endpoint only. Asks on a terminal; `--key -` reads it from stdin. Never on the command line |
 | `normalize [--agent <format>] [<file> \| -]` | A transcript as canonical, redacted records, one per line (`--json`: one document, with the `llm_calls` the records name: model and token usage per call). For tools in other languages (X3.10) |
 | `healthcheck [--url] [--config] [--json]` | Ask a running server's `/healthz` where `server.listen` says it listens (the container's health check); `--json`: `{ok, url, version}` |
+| `invite [<owner>] [--email <address>] [--expires <7d>] [--visibility org\|owner] [--server <url>]` | An admin's: a single-use invite link for one person, and the one command to send them ([below](#joining-with-an-invite)). `--json`: `{link, id, for, expires_at, commands: {sh, powershell}, warnings}` |
+| `join <invite link> [--browser\|--device] [--no-capture] [--backfill <d> \| --no-backfill]` | Join a team's server with an invite: sign in, `capture install`, then offer the opt-in backfill ([below](#joining-with-an-invite)) |
 | `login [--server <url>] [--key <key>\|-] [--token <token>\|-] [--user <name>] [--browser\|--device] [--visibility org\|owner]`, `login --server <url> --proxy-auth` | Sign in to a server (F8.2), [below](#signing-in-f82) |
 | `logout [--server <url>] [--all]` | Forget the stored credentials |
 | `whoami [--server <url>]` | Who the CLI is signed in as, and whether the credential still works. In serverless mode: the owner (claimed) and the bucket |
@@ -210,6 +212,32 @@ uses that file always, for a machine whose keychain prompts or hangs. `logins.js
 the mode, who the server says you are, the IdP's token endpoint, expiry times, and this
 machine's id (kept across logouts, so signing in again replaces this machine's device token
 rather than adding one). Secrets are never passed in env.
+
+### Joining with an invite
+
+An admin runs `seshi invite alice` and sends the one command it prints:
+
+```sh
+curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh -s -- --join 'https://seshi.acme.com/join#seshi_…'
+```
+
+(on Windows, `install.ps1` with `-Join`). It installs seshi and runs `seshi join <link>`, which
+redeems the invite (`POST /v1/auth/invites/redeem`), stores the login, runs `seshi capture
+install`, then offers to make the last 30 days of past sessions searchable: counted on the
+machine first, sent only on a yes (or `--backfill <duration>`), owner-only. Nothing from before
+the install leaves the machine otherwise. Someone who has seshi already runs `seshi join <link>`.
+Opened in a browser, the link shows the same command; the invite is in the link's fragment, so
+the browser never sends it.
+
+An invite works once, lasts 7 days (`--expires`, at most 30) and is never a credential itself.
+**Without an IdP** it names the owner, and only that owner: joining gives this machine a device
+token for them that uploads, reads and searches org-wide like the org key, but cannot state
+another username, and is revoked like any token (`seshi tokens revoke <id>`, or `--owner`).
+It does not expire: there is no IdP to renew it with. **With an IdP** the person signs in there
+as with `seshi login`; `seshi invite` with no owner takes anyone the IdP signs in, and with
+`<owner>` or `--email` only that person (someone else is refused, and does not use the invite
+up). `seshi tokens ls --kind invite --all` lists invites, who used each and on which machine.
+`seshi join` refuses a link to a plain `http:` server other than this machine.
 
 `seshi logout` forgets the server's credentials (`--all`: every server's). It cannot revoke
 anything on the server; it names the device token, which stays valid until it expires or an

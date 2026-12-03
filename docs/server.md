@@ -283,13 +283,19 @@ and each member's `seshi login --key -` and `seshi capture install`. `--store <u
 `--region`) first writes a starter config naming the bucket, at `--config` or `./seshi.toml`,
 and refuses one that is already there. Run again it refuses; `--force` makes another admin token, `--rotate-org-key`
 revokes the org key and makes a new one. After that, admins manage tokens with `seshi tokens`
-([cli.md](cli.md)) or over the API (`/v1/tokens`). Members sign in with `seshi login`: the org
-key with `--key`, or through the IdP ([cli.md](cli.md#signing-in-f82)).
+([cli.md](cli.md)) or over the API (`/v1/tokens`). Members join with an invite: `seshi invite
+alice` prints a single-use link and one command that installs seshi, signs Alice in and hooks
+up their agents ([cli.md](cli.md#joining-with-an-invite)). Without an IdP, that gives each member
+their own revocable token for the owner the admin named, instead of a shared org key that lets
+anyone state any username; once everyone has joined, `auth.org_key.enabled = false` turns the
+org key off. Members can still sign in with `seshi login`: the org key with `--key`, or through
+the IdP ([cli.md](cli.md#signing-in-f82)).
 
 | Credential | Who holds it | What it can do |
 |---|---|---|
 | Org key (no IdP) | Every member's CLI and uploader, with `X-Seshi-User: <username>` | Write as that username (lowercased; owner basis `claimed`); read and search org-wide. No deletes; never writes to, replaces or changes the visibility of a session whose owner was verified; replaces a session it wrote only with that session's retraction secret |
-| IdP ID token, or GitHub token | The CLI, briefly (GitHub's is kept to renew) | Nothing but `POST /v1/auth/exchange` |
+| IdP ID token, or GitHub token | The CLI, briefly (GitHub's is kept to renew) | Nothing but `POST /v1/auth/exchange` and redeeming an invite |
+| Invite | A person who has not joined yet | Nothing but `POST /v1/auth/invites/redeem`, once. 7 days unless the admin says otherwise (at most 30). Without an IdP or GitHub it names its owner, and redeeming it gives a device token for them that also has `sessions:read` and `search` and does not expire; with one, it signs in as usual, and an invite that names an owner or email takes only that person |
 | Session token | The CLI, after sign-in | Read, search; delete the person's own sessions within 10 minutes of being issued. One hour; signed, not stored. An admin's (IdP group `admin_group`, GitHub team `admin_team`, or an email in `admins`) can do everything |
 | Device token | The uploader on a laptop | Write the person's own sessions; read, list, export and search them (private ones too), and share or unshare them (`seshi share`), all by being their owner: it has no `sessions:read` or `search`, so it reads no one else's session, even an `org` one. 90 days; signing in again from the machine renews it |
 | Admin token | Admins | Everything, including deletes and token management |
@@ -299,8 +305,9 @@ key with `--key`, or through the IdP ([cli.md](cli.md#signing-in-f82)).
 Every seshi token is `seshi_<id>_<secret>`, stored as a hash at `tokens/<id>.json`, revocable,
 and cached by the server for 30 seconds: a revoked token stops at once on the instance that
 revoked it and within 30 seconds on any other. `POST /v1/tokens/revoke {owner}` revokes all of
-a person's tokens at once (X5.11); their sessions stay. Without an IdP the only cut-off is
-rotating the org key, which every member then sets again.
+a person's tokens at once (X5.11); their sessions stay. Without an IdP, a member who joined
+with an invite is cut off the same way; for the org key the only cut-off is rotating it, which
+every member then sets again.
 
 ### Sign-in without Okta or Entra: Google or GitHub
 
@@ -383,7 +390,8 @@ owner's feed at once (`GET /v1/changes/all`) is only for callers that read every
 tokens and admins: anyone else gets `403`, never a filtered feed.
 
 Without an IdP anyone with the org key can state any username, so `owner` visibility keeps
-nothing from another member; `seshi config check` says so.
+nothing from another member; `seshi config check` says so. Members who joined with an invite
+cannot, but the org key stays a way around it until it is turned off.
 
 A service token writes as its source's service account, `svc:<source-id>`, whichever route it
 uses: what it posts to `POST /v1/sessions` is filed under its own source, not `upload`, so that
