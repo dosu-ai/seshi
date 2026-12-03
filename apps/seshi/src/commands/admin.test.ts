@@ -7,6 +7,7 @@ import { buildInstance } from "@seshi/instance";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildFormats } from "../integrations";
 import { main } from "../main";
+import { nextLines } from "./admin";
 
 let dir: string;
 beforeEach(() => {
@@ -135,6 +136,34 @@ describe("seshi admin init (X5.12)", () => {
     });
     expect(refused.code).not.toBe(0);
     expect(existsSync(bad)).toBe(false);
+
+    // A second server config for a bucket that already has an admin is kept.
+    const second = join(dir, "second.toml");
+    const exists = await seshi(["admin", "init", "--store", url, "--config", second], {
+      SESHI_STORE__URL: "",
+    });
+    expect(exists.code).not.toBe(0);
+    expect(existsSync(second)).toBe(true);
+
+    const both = await seshi(["admin", "init", "--store", url, "--config", join(dir, "c.toml")], {
+      SESHI_STORE__URL: "file:///elsewhere",
+    });
+    expect(both.code).toBe(2);
+    expect(both.err).toContain("leave out SESHI_STORE__URL");
+
+    const nowhere = await seshi(
+      ["admin", "init", "--store", url, "--config", join(dir, "no", "such", "seshi.toml")],
+      { SESHI_STORE__URL: "" },
+    );
+    expect(nowhere.code).toBe(3);
+    expect(nowhere.err).toContain("could not write");
+  });
+
+  it("leaves out starting the server on a rerun", () => {
+    expect(nextLines("s.toml", true, true).join("\n")).toContain("1. Start the server");
+    const rerun = nextLines("s.toml", false, true, false).join("\n");
+    expect(rerun).not.toContain("Start the server");
+    expect(rerun).toContain("1. On each member's machine");
   });
 
   it("explains its usage and stops on a bad config", async () => {

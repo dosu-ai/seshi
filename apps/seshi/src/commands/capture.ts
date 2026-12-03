@@ -565,8 +565,9 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
     : undefined;
   const account = accountOrNone(ctx);
   const target = account && isServerless(account.cli) ? "serverless" : account?.cli.server;
-  // `seshi local capture` keeps sessions in a folder of one's own, with no team to tell.
-  const solo = target === "serverless" && account?.cli.serverless?.owner === "local"; // DEFAULT_LOCAL_OWNER
+  // A file:// bucket (`seshi local capture`'s, say) is a folder on this machine: no team reads it.
+  const solo =
+    target === "serverless" && account?.cli.serverless?.url?.startsWith("file://") === true;
   const style = await styleFor(ctx, { json, ...(account ? { theme: account.cli.theme } : {}) });
   emit(
     ctx,

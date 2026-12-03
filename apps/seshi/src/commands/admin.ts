@@ -1,5 +1,5 @@
 import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { AdminInitError } from "@seshi/auth";
 import { findServerConfig, SERVER_CONFIG_NAME } from "@seshi/config";
@@ -55,21 +55,31 @@ export function noConfigMessage(skipped: string | undefined): string {
 }
 
 /** What to do after the first admin token and the org key exist. */
-export function nextLines(config: string | undefined, admin: boolean, orgKey: boolean): string[] {
+export function nextLines(
+  config: string | undefined,
+  admin: boolean,
+  orgKey: boolean,
+  first = true,
+): string[] {
   if (!admin && !orgKey) return [];
   const serve = config ? `seshi serve --config ${config}` : "seshi serve";
+  let n = 0;
+  const step = () => `  ${++n}.`;
   return [
     "",
     "Next:",
-    `  1. Start the server: ${serve}  (listens on :7200; put TLS in front for laptops)`,
+    // A --force or --rotate-org-key run is usually on a server that is already up.
+    ...(first
+      ? [`${step()} Start the server: ${serve}  (listens on :7200; put TLS in front for laptops)`]
+      : []),
     ...(admin
       ? [
-          "  2. On your own machine: seshi login --server https://<your server> --token -  (paste the admin token)",
+          `${step()} On your own machine: seshi login --server https://<your server> --token -  (paste the admin token)`,
         ]
       : []),
     ...(orgKey
       ? [
-          `  ${admin ? "3" : "2"}. On each member's machine: seshi login --server https://<your server> --key -  (paste the org key)`,
+          `${step()} On each member's machine: seshi login --server https://<your server> --key -  (paste the org key)`,
           "     then: seshi capture install",
           "  New sessions are visible to the whole org by default (default_visibility in docs/config.md).",
         ]
@@ -110,7 +120,18 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
   const found = findServerConfig({ flag: values.config, env: ctx.env, cwd, exists: existsSync });
   let written: string | undefined;
   if (values.store !== undefined) {
-    const target = found.path ?? found.skipped ?? join(cwd, SERVER_CONFIG_NAME);
+    // The environment or --set would override the url written here, so the bucket set up
+    // would not be the one the file names.
+    if (storeGiven(ctx.env, values.set)) {
+      return helpOrUsageError(
+        ctx,
+        json,
+        "--store names the bucket; leave out SESHI_STORE__URL and --set store.url= with it",
+        USAGE,
+      );
+    }
+    // Only --config or this folder: never a system config found elsewhere.
+    const target = values.config ? resolve(cwd, values.config) : join(cwd, SERVER_CONFIG_NAME);
     if (existsSync(target)) {
       return fail(
         ctx,
@@ -120,7 +141,11 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
         `${target} already exists: set [store] url there, or run seshi admin init --config ${target}`,
       );
     }
-    writeFileSync(target, starterConfig(values.store, values.region), { flag: "wx" });
+    try {
+      writeFileSync(target, starterConfig(values.store, values.region), { flag: "wx" });
+    } catch (err) {
+      return fail(ctx, json, EXIT.config, "config", `could not write ${target}: ${message(err)}`);
+    }
     written = target;
     values.config = target;
   } else if (values.region !== undefined) {
@@ -129,8 +154,10 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
     return fail(ctx, json, EXIT.config, "config", noConfigMessage(found.skipped));
   }
   let result: Awaited<ReturnType<Instance["auth"]["initAdmin"]>>;
+  let opened = false;
   try {
     const { instance } = await openServer(ctx, values, { roles: [], probe: [] });
+    opened = true;
     try {
       result = await instance.auth.initAdmin({
         owner: values.owner ?? "admin",
@@ -141,8 +168,9 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
       await instance.close();
     }
   } catch (err) {
-    // A starter config that could not be used is not left behind to refuse the next try.
-    if (written) rmSync(written, { force: true });
+    // A starter config whose bucket could not be opened is not left behind to refuse the next
+    // try. Once the bucket opened, the file is right (an admin that already exists, say).
+    if (written && !opened) rmSync(written, { force: true });
     throw err;
   }
   const { admin, org_key, revoked } = result;
@@ -171,7 +199,12 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
     ...(written
       ? [`wrote a starter server config: ${written} (every setting: docs/config.md)`]
       : []),
-    ...nextLines(values.config ?? found.path, Boolean(admin), Boolean(org_key)),
+    ...nextLines(
+      values.config ?? found.path,
+      Boolean(admin),
+      Boolean(org_key),
+      values.force !== true && values["rotate-org-key"] !== true,
+    ),
   ]);
   return EXIT.ok;
 }
