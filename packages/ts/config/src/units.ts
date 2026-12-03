@@ -88,12 +88,19 @@ export function duration(options: { max?: number } = {}) {
     .meta({ [FORMAT_KEY]: "duration" });
 }
 
-export function bytes() {
+/** A size in bytes, written as `"32MiB"` or a number of bytes. With `min`, a smaller one is
+ * refused, and the published JSON Schema refuses a smaller number too (it cannot compare a
+ * size written with a unit). A size past 2^53 bytes is refused in either form. */
+export function bytes(options: { min?: number } = {}) {
+  const { min = 0 } = options;
+  const floor = `must be at least ${formatBytes(min)}`;
   return z
     .union([
       z.string().regex(BYTES_PATTERN, 'a size such as "512KiB", "32MiB", "1GiB"'),
-      z.int().nonnegative(),
+      z.int().min(min, floor),
     ])
     .transform((value) => (typeof value === "number" ? value : (parseBytes(value) as number)))
+    .refine((n) => Number.isSafeInteger(n), "too large")
+    .refine((n) => n >= min, floor)
     .meta({ [FORMAT_KEY]: "bytes" });
 }

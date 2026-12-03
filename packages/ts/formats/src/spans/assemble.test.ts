@@ -101,6 +101,229 @@ describe("assembleSpanParts", () => {
     ]);
   });
 
+  it("names the records each call was sent, after a compaction and a changed system prompt too", () => {
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [system("S"), user("q1")],
+        output: [said("a1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [system("S"), user("q1"), said("a1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+      // The agent compacted: a summary in place of q1..a2, so the input no longer extends the
+      // history and is published again as said.
+      part("c3", 6, 8, {
+        input: [system("S"), user("summary"), user("q3")],
+        output: [said("a3", 8)],
+        llm_call: { id: "c3" },
+      }),
+      part("c4", 9, 11, {
+        input: [system("S2"), user("summary"), user("q3"), said("a3"), user("q4")],
+        output: [said("a4", 11)],
+        llm_call: { id: "c4" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "system:S",
+      "user:q1",
+      "assistant:a1",
+      "user:q2",
+      "assistant:a2",
+      "user:summary",
+      "user:q3",
+      "assistant:a3",
+      "system:S2",
+      "user:q4",
+      "assistant:a4",
+    ]);
+    const sent = (id: string) => {
+      const runs = llm_calls.find((c) => c.id === id)?.input ?? [];
+      return runs.flatMap(([from, to]) => roles(records.slice(from, to)));
+    };
+    expect(sent("c1")).toEqual(["system:S", "user:q1"]);
+    expect(sent("c2")).toEqual(["system:S", "user:q1", "assistant:a1", "user:q2"]);
+    expect(sent("c3")).toEqual(["system:S", "user:summary", "user:q3"]);
+    expect(sent("c4")).toEqual(["system:S2", "user:summary", "user:q3", "assistant:a3", "user:q4"]);
+    expect(llm_calls.find((c) => c.id === "c3")?.input).toEqual([
+      [1, 2],
+      [6, 8],
+    ]);
+  });
+
+  it("names resent reasoning as the record it repeats", () => {
+    const thinking = (content: string, sec = 0): NormalizedRecord => ({
+      role: "reasoning",
+      content,
+      timestamp: at(sec),
+    });
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [user("q1")],
+        output: [thinking("r1", 2), said("a1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [user("q1"), thinking("r1"), said("a1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "user:q1",
+      "reasoning:r1",
+      "assistant:a1",
+      "user:q2",
+      "assistant:a2",
+    ]);
+    expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([[1, 5]]);
+  });
+
+  it("keeps naming known reasoning past reasoning the session does not hold", () => {
+    const thinking = (content: string, sec = 0): NormalizedRecord => ({
+      role: "reasoning",
+      content,
+      timestamp: at(sec),
+    });
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [user("q1")],
+        output: [thinking("r1", 2), said("a1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [user("q1"), thinking("r0"), thinking("r1"), said("a1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "user:q1",
+      "reasoning:r1",
+      "assistant:a1",
+      "user:q2",
+      "assistant:a2",
+    ]);
+    expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([[1, 5]]);
+  });
+
+  it("names reasoning a reply ended with as the record already held, not a new copy", () => {
+    const thinking = (content: string, sec = 0): NormalizedRecord => ({
+      role: "reasoning",
+      content,
+      timestamp: at(sec),
+    });
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [user("q1")],
+        output: [said("a1", 2), thinking("r1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [user("q1"), said("a1"), thinking("r1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "user:q1",
+      "assistant:a1",
+      "reasoning:r1",
+      "user:q2",
+      "assistant:a2",
+    ]);
+    expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([[1, 5]]);
+  });
+
+  it("names held trailing reasoning past new reasoning resent before it", () => {
+    const thinking = (content: string, sec = 0): NormalizedRecord => ({
+      role: "reasoning",
+      content,
+      timestamp: at(sec),
+    });
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [user("q1")],
+        output: [said("a1", 2), thinking("r1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [user("q1"), said("a1"), thinking("r0"), thinking("r1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+      // A third call resends them in the order sent, which is not the order they are held.
+      part("c3", 6, 8, {
+        input: [
+          user("q1"),
+          said("a1"),
+          thinking("r0"),
+          thinking("r1"),
+          user("q2"),
+          said("a2"),
+          user("q3"),
+        ],
+        output: [said("a3", 8)],
+        llm_call: { id: "c3" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "user:q1",
+      "assistant:a1",
+      "reasoning:r1",
+      "reasoning:r0",
+      "user:q2",
+      "assistant:a2",
+      "user:q3",
+      "assistant:a3",
+    ]);
+    expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([
+      [1, 3],
+      [4, 5],
+      [3, 4],
+      [5, 6],
+    ]);
+    expect(llm_calls.find((c) => c.id === "c3")?.input).toEqual([
+      [1, 3],
+      [4, 5],
+      [3, 4],
+      [5, 8],
+    ]);
+  });
+
+  it("names no input for calls merged into one", () => {
+    const { llm_calls } = assemble([
+      part("turn", 0, 10, { input: [user("q")], output: [said("a", 10)] }),
+      part("c1", 1, 2, {
+        parent_span_id: "turn",
+        input: [user("q")],
+        llm_call: { ...usage(1), id: "c1" },
+      }),
+      part("c2", 3, 4, {
+        parent_span_id: "turn",
+        input: [user("q"), user("more")],
+        llm_call: { ...usage(2), id: "c2" },
+      }),
+    ]);
+    expect(llm_calls).toHaveLength(1);
+    expect(llm_calls[0]?.usage).toEqual({ input_tokens: 3 });
+    expect(llm_calls[0]?.input).toBeUndefined();
+  });
+
+  it("names no input for a call whose span carried none", () => {
+    const { llm_calls } = assemble([
+      part("c1", 0, 2, { output: [said("a1", 2)], llm_call: { id: "c1" } }),
+    ]);
+    expect(llm_calls).toEqual([{ id: "c1" }]);
+  });
+
   it("gives the same session whatever order the parts arrive in, and with repeats", () => {
     const parts = [
       part("c1", 0, 2, {

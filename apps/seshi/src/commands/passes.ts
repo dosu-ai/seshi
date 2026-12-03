@@ -12,6 +12,10 @@ export interface SettleOptions {
   maxPasses?: number;
   /** Give up waiting on a busy server after this long (`BUSY_WINDOW_MS`). */
   busyWindowMs?: number;
+  /** Give up waiting on a busy server at this time instead (one window over many calls). */
+  giveUpAt?: number;
+  /** Aborted: send no more and stop waiting. */
+  signal?: AbortSignal;
   /** After each pass, with what it did; for a progress line. */
   onPass?: (summary: PassSummary) => void;
   sleep?: (ms: number) => Promise<void>;
@@ -35,9 +39,10 @@ export async function passUntilSettled(
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const now = options.now ?? Date.now;
   const random = options.random ?? Math.random;
-  const giveUpAt = now() + (options.busyWindowMs ?? BUSY_WINDOW_MS);
+  const giveUpAt = options.giveUpAt ?? now() + (options.busyWindowMs ?? BUSY_WINDOW_MS);
+  const stopped = () => options.signal?.aborted === true;
   for (let passes = 0; passes < maxPasses; ) {
-    if (!lock.beat()) return undefined;
+    if (stopped() || !lock.beat()) return undefined;
     const summary = await uploader.pass({ only });
     options.onPass?.(summary);
     if (summary.signIn) return summary.signIn;
@@ -48,8 +53,9 @@ export async function passUntilSettled(
       const until = Math.min(now() + wait, giveUpAt);
       if (until <= now()) return undefined;
       while (now() < until) {
-        await sleep(Math.min(until - now(), BEAT_EVERY_MS));
-        if (!lock.beat()) return undefined;
+        // Short sleeps when it can be cancelled, so Ctrl-C does not wait out the server.
+        await sleep(Math.min(until - now(), options.signal ? 1000 : BEAT_EVERY_MS));
+        if (stopped() || !lock.beat()) return undefined;
       }
       continue;
     }

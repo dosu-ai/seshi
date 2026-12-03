@@ -9,7 +9,7 @@
     }
   },
   "dependencies": {
-    "@lancedb/lancedb": "0.41.0",
+    "@lancedb/lancedb": "0.42.1",
     "@seshi/model": "workspace:*",
     "@seshi/search": "workspace:*",
     "@seshi/store": "workspace:*",

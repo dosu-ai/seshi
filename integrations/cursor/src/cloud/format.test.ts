@@ -2,7 +2,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CURSOR_CLOUD_FORMAT } from ".";
-import { eventTime, MISSING_PROMPT, normalizeCursorCloud, resultText } from "./format";
+import {
+  CUT_BY_CURSOR,
+  eventTime,
+  MISSING_PROMPT,
+  normalizeCursorCloud,
+  resultText,
+} from "./format";
 
 const FIXTURES = join(import.meta.dirname, "..", "..", "testdata", "cloud");
 const fixture = (name: string) => readFileSync(join(FIXTURES, name), "utf8");
@@ -138,6 +144,72 @@ describe("cursor-cloud-api", () => {
       ok: true,
     });
     expect(resultText({ error: "no" }, false)).toEqual({ content: '{"error":"no"}', ok: false });
+  });
+
+  it("marks the arguments or result Cursor cut, as its truncated object names them", () => {
+    const t = 1795000000000;
+    const line = {
+      type: "cursor_cloud_run",
+      agent_id: "bc-1",
+      run_id: "run-1",
+      run: { id: "run-1", status: "FINISHED", createdAt: new Date(t).toISOString() },
+      events: [
+        {
+          id: `${t}-0`,
+          event: "interaction_update",
+          data: { type: "user-message-appended", userMessage: { text: "go" } },
+        },
+        ...[
+          // Cursor leaves out the field it cut.
+          {
+            callId: "big-out",
+            name: "shell",
+            args: { command: "cat log" },
+            truncated: { result: true },
+          },
+          {
+            callId: "big-in",
+            name: "edit_file",
+            result: { success: {} },
+            truncated: { args: true },
+          },
+          {
+            callId: "kept",
+            name: "shell",
+            args: { command: "ls" },
+            result: { success: { stdout: "a\n" } },
+            truncated: {},
+          },
+        ].flatMap((call, i) => [
+          { id: `${t + 1 + i}-0`, event: "tool_call", data: { ...call, status: "running" } },
+          { id: `${t + 1 + i}-1`, event: "tool_call", data: { ...call, status: "completed" } },
+        ]),
+        { id: `${t + 9}-0`, event: "result", data: { runId: "run-1", status: "FINISHED" } },
+      ],
+    };
+    const records = normalizeCursorCloud(`${JSON.stringify(line)}\n`);
+    const args = new Map<string, string>();
+    const results = new Map<string, { content: string; ok: boolean }>();
+    for (const r of records as unknown as Record<string, unknown>[]) {
+      for (const call of (r.tool_calls as { id: string; args: string }[] | undefined) ?? []) {
+        args.set(call.id, call.args);
+      }
+      if (r.role === "tool") results.set(r.tool_call_id as string, r as never);
+    }
+    expect(args.get("big-out")).toBe('{"command":"cat log"}');
+    expect(results.get("big-out")?.content).toBe(CUT_BY_CURSOR);
+    expect(args.get("big-in")).toBe(CUT_BY_CURSOR);
+    expect(results.get("big-in")?.content).toBe("{}");
+    expect(args.get("kept")).toBe('{"command":"ls"}');
+    expect(results.get("kept")?.content).toBe("a\n");
+  });
+
+  it("reads a cut result's marker after what Cursor kept of it", () => {
+    expect(resultText({ success: { stdout: "tail" } }, { result: true }).content).toBe(
+      `tail\n${CUT_BY_CURSOR}`,
+    );
+    expect(resultText(undefined, { args: true })).toEqual({ content: "", ok: true });
+    expect(resultText({ success: "x" }, true).content).toBe(`x\n${CUT_BY_CURSOR}`);
   });
 
   it("refuses a line that is not a run, and an empty conversation", () => {

@@ -8,6 +8,7 @@ import {
   duckdbBindings,
   duckdbFiles,
   extensionCache,
+  runBuild,
   stripLanceNative,
 } from "../build-binary";
 import { type ArchiveEntry, checksumFile, readArchive, sha256, tarGz, zip } from "./archive";
@@ -99,12 +100,7 @@ export async function compileTarget(
     ...(variant === "sql" ? { sql: true, duckdbBindings: duckdbBindings(root) } : {}),
   });
   mkdirSync(dirname(outfile), { recursive: true });
-  const proc = Bun.spawn(argv, { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const [code, out, err] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
+  const { code, out, err } = await runBuild(argv, "pipe");
   if (code !== 0) throw new Error(`compiling ${target.id} failed (${code}):\n${out}${err}`);
   finishBinary(target, outfile);
 }

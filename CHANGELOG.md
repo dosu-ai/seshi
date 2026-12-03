@@ -1,3 +1,80 @@
+# [0.49.0](https://github.com/dosu-ai/seshi/compare/v0.48.0...v0.49.0) (2026-12-03)
+
+
+### Features
+
+* **filter:** store sessions from 500 characters, and say when one is too short ([#147](https://github.com/dosu-ai/seshi/issues/147)) ([05ff81f](https://github.com/dosu-ai/seshi/commit/05ff81ff14c4eacf66cefc822cfad7798f36cc15))
+* smooth the first run (agent detection, installer next step, sandbox note, session ids) ([#150](https://github.com/dosu-ai/seshi/issues/150)) ([71c94b6](https://github.com/dosu-ai/seshi/commit/71c94b69a58b07f0dd884f5465e99b00b0903b7e))
+
+# [0.48.0](https://github.com/dosu-ai/seshi/compare/v0.47.0...v0.48.0) (2026-12-03)
+
+
+### Features
+
+* **auth:** sign in with Google Workspace or GitHub ([#144](https://github.com/dosu-ai/seshi/issues/144)) ([ea89be9](https://github.com/dosu-ai/seshi/commit/ea89be97cb9bda30d1795d60479d5521e09c7c9b))
+* offer an opt-in backfill at the end of setup so past sessions are searchable at once ([#143](https://github.com/dosu-ai/seshi/issues/143)) ([261fdad](https://github.com/dosu-ai/seshi/commit/261fdad0a886d37eb16210327650a58e7f081460))
+
+# [0.47.0](https://github.com/dosu-ai/seshi/compare/v0.46.0...v0.47.0) (2026-12-03)
+
+
+### Features
+
+* **capture:** capture Claude Code cloud sessions with committed hooks ([#140](https://github.com/dosu-ai/seshi/issues/140)) ([029be13](https://github.com/dosu-ai/seshi/commit/029be137157ece47b0fb3f46731673bcfceebaee))
+* **sources:** poll Anthropic's Compliance API for Claude's cloud sessions ([#141](https://github.com/dosu-ai/seshi/issues/141)) ([1f30cbf](https://github.com/dosu-ai/seshi/commit/1f30cbf3b220b4a06ebc8c03f2be1a7cb44319cb))
+
+# [0.46.0](https://github.com/dosu-ai/seshi/compare/v0.45.3...v0.46.0) (2026-12-03)
+
+
+### Features
+
+* **claude-code:** mark where a session compacted its context ([#139](https://github.com/dosu-ai/seshi/issues/139)) ([187db79](https://github.com/dosu-ai/seshi/commit/187db792ca77e8aef7db111f7b18ce557b801fa3))
+* **spans:** keep what each LLM call was sent ([#138](https://github.com/dosu-ai/seshi/issues/138)) ([18bf202](https://github.com/dosu-ai/seshi/commit/18bf20257516c3485b9cd8be97d1c47d959af2ed))
+
+## [0.45.3](https://github.com/dosu-ai/seshi/compare/v0.45.2...v0.45.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* **build:** require Bun 1.4.2, and compile in a temporary folder ([b75af49](https://github.com/dosu-ai/seshi/commit/b75af49f40fd95f851d4d59f9684bffc9ea2ee02))
+
+## [0.45.2](https://github.com/dosu-ai/seshi/compare/v0.45.1...v0.45.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **cursor:** give back a stopped wait's slot, and count a late open when it happens ([6ccfbf5](https://github.com/dosu-ai/seshi/commit/6ccfbf57171b2f21c557bfa79e084904d16a9c6b))
+* **cursor:** honour a block another source's 429 set while a stream open waited ([7e412b6](https://github.com/dosu-ai/seshi/commit/7e412b648305b023802fb3cb2a0642c5f9d4d181))
+* **cursor:** pace Cursor Cloud stream opens to Cursor's limits, mark cut tool calls, claim the key's owner ([c36ee15](https://github.com/dosu-ai/seshi/commit/c36ee15f29dad44f3b4f4dcf1c7c37dd2a9ca877))
+* **cursor:** read carried runs with the next, keep long Retry-After, reserve stream slots, take numeric user ids ([ae91d57](https://github.com/dosu-ai/seshi/commit/ae91d57ccd6e0f8ee189320d62ca987c2073a18e))
+
+## [0.45.1](https://github.com/dosu-ai/seshi/compare/v0.45.0...v0.45.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **capture:** skip Claude Code subagents whose transcript was never written ([2793dd6](https://github.com/dosu-ai/seshi/commit/2793dd6a57df537030c0f35848df8635642df5c2))
+
+# [0.45.0](https://github.com/dosu-ai/seshi/compare/v0.44.0...v0.45.0) (2026-12-03)
+
+
+### Features
+
+* roll seshi out to a managed fleet with MDM/UEM ([#132](https://github.com/dosu-ai/seshi/issues/132)) ([c536122](https://github.com/dosu-ai/seshi/commit/c53612262a771fbf48c55c92f9f4fdf5dbc7bf36))
+
+# [0.44.0](https://github.com/dosu-ai/seshi/compare/v0.43.0...v0.44.0) (2026-12-02)
+
+
+### Features
+
+* **search:** bound LanceDB compaction, caches, and optional prefix indexing ([#130](https://github.com/dosu-ai/seshi/issues/130)) ([6130df1](https://github.com/dosu-ai/seshi/commit/6130df1952b2b719883f3c174368a3079970881c))
+
+# [0.43.0](https://github.com/dosu-ai/seshi/compare/v0.42.0...v0.43.0) (2026-12-02)
+
+
+### Features
+
+* **search:** bound LanceDB index commits by bytes (search.lance.batch_bytes) ([#131](https://github.com/dosu-ai/seshi/issues/131)) ([51d22d6](https://github.com/dosu-ai/seshi/commit/51d22d68a1cd0bb1ee4d423e64e260e685ae1215))
+
 # [0.42.0](https://github.com/dosu-ai/seshi/compare/v0.41.1...v0.42.0) (2026-12-02)
 
 
