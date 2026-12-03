@@ -123,9 +123,10 @@ Seshi credential. It adds identity-provider sign-in, redaction a laptop cannot s
 search index, and the OpenTelemetry, Datadog and S3 sources.
 
 ```sh
-# on the server, with a seshi.toml naming the bucket ([store] url = "s3://acme-sessions/seshi")
+# on the server: writes a starter seshi.toml naming the bucket, then prints the first admin
+# token, the org key (once each) and the commands for you and each member
+seshi admin init --store s3://acme-sessions/seshi --region us-east-1
 seshi config check --config seshi.toml   # every problem at once, with where each value came from
-seshi admin init --config seshi.toml     # prints the first admin token and the org key, once each
 seshi serve                              # listens on :7200; put TLS in front
 ```
 
@@ -146,7 +147,7 @@ shared bucket with its own key. Use it when the team trusts its laptops
 
 ```sh
 seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --admin   # an admin, once
-seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1           # each member
+seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --owner alice   # each member, with their own key
 seshi capture install
 ```
 

@@ -81,7 +81,8 @@ $EDITOR seshi-config/seshi.toml      # shared settings: redaction packs, review 
 seshi admin config push
 ```
 
-`--admin` writes a starter `config/seshi.toml` when the bucket has none. `init` creates the
+`--admin` writes a starter `config/seshi.toml` when the bucket has none, and ends with the
+command to send each member, the bucket's URL and flags filled in. `init` creates the
 layout marker (`seshi.json`, schema `seshi/layout/2`, `mode = "serverless"`); a member's key
 can't, so the admin goes first. The admin's laptop now writes with the admin key; to keep that
 key off the laptop, run the `seshi admin` commands with `--config <file>` naming a server config
