@@ -20,14 +20,21 @@ ask, explain in a sentence, run the commands and read their results.
      standard input: `--key -`, `--token -`.
    - Write secrets straight to a file only the person can read, by redirecting a command's
      output, inside `( umask 077; set -C; … )` (`set -C` refuses to overwrite a file already
-     there, so a retry cannot wipe a secret saved before):
-     `( umask 077; set -C; seshi admin init --json > secrets/admin-init.json )`.
+     there, so a retry cannot wipe a secret saved before). Write to a `.new` name and move it
+     into place only when the command succeeded, so a failed run leaves no empty file behind
+     (section 3d shows it for `admin init`). `test -s <file>` says whether a file holds
+     something without reading it.
    - Move a secret from file to command with a pipe that never shows it:
-     `jq -r .org_key.token secrets/admin-init.json | seshi login --server <url> --key -`
-     (without `jq`: `python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["org_key"]["token"])' secrets/admin-init.json`).
-   - Make new random secrets the same way: `( umask 077; openssl rand -hex 32 > secrets/session-key )`,
-     or append them to an env file without showing them:
-     `printf 'SESHI_AUTH__SESSION_KEYS__K1=%s\n' "$(openssl rand -hex 32)" >> .env`.
+     `jq -r '.org_key.token // error("no org key in this file")' secrets/admin-init.json | seshi login --server <url> --key -`
+     (the `error` sends nothing down the pipe when the field is missing, where plain `jq -r`
+     would send the word `null`; without `jq`:
+     `python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["org_key"]["token"])' secrets/admin-init.json`).
+   - Make new random secrets the same way, never over one already there:
+     `( umask 077; set -C; openssl rand -hex 32 > secrets/seshi-session-key )`, or append them
+     to an env file without showing them, only when the name is not there yet (`grep -q`
+     prints nothing):
+     `grep -q '^SESHI_AUTH__SESSION_KEYS__K1=' .env || printf 'SESHI_AUTH__SESSION_KEYS__K1=%s\n' "$(openssl rand -hex 32)" >> .env`.
+     Replacing a session key signs every member out; that is the person's call.
    - When only the person has the secret (a bucket key from their cloud console, an org key an
      admin sent them), ask them to run the one command that needs it in their own terminal, or
      to save it to a file you then pipe from. Never ask them to paste it into the chat.
@@ -126,7 +133,9 @@ Nothing outside `~/.local/share/seshi/local` changes. When they want to capture 
 sessions, show the preview's `destination` and `agents`, and with their go-ahead run
 `seshi local capture --yes --json`: it creates a local store (`~/.local/share/seshi/store`) and
 wires in every agent it found. It takes no agent names, so when the person picked only some
-agents, set the store up as in [3b](#3b-just-me) instead. Go to [5](#5-check-it-works). `seshi local reset --yes` removes the
+agents, or when you are Claude Code running this from the seshi plugin (whose hooks
+`local capture` would add a second time), set the store up with `init` as in [3b](#3b-just-me)
+instead. Go to [5](#5-check-it-works). `seshi local reset --yes` removes the
 sandbox (stop `seshi local` first).
 
 ## 3b. Just me
@@ -138,8 +147,10 @@ seshi local capture --json        # preview
 seshi local capture --yes --json  # with their go-ahead: a store at ~/.local/share/seshi/store, and every agent found
 ```
 
-`local capture` takes no agent names. When the person picked only some agents, make the folder
-store with `init` and install only those in [4](#4-wire-in-the-agents):
+`local capture` takes no agent names. When the person picked only some agents, or when you are
+Claude Code running this from the seshi plugin (which already has Claude Code's hooks, so
+`local capture` would add them a second time), make the folder store with `init` and install
+only the agents that need it in [4](#4-wire-in-the-agents):
 
 ```sh
 seshi init --serverless --url "file://$HOME/.local/share/seshi/store" --owner <name> --json
@@ -228,12 +239,17 @@ client_id = "<client id>"
 owner_claim = "email"
 
 [auth.session_keys]
-k1 = { file = "/run/secrets/seshi-session-key" }
+k1 = { file = "/absolute/path/to/secrets/seshi-session-key" }
 ```
 
-Make the session key without seeing it: `( umask 077; openssl rand -hex 32 > secrets/seshi-session-key )`
-(mounted where the server reads it), or with the Docker kit append
-`SESHI_AUTH__SESSION_KEYS__K1` to `.env` with the `printf` in the ground rules. Without an IdP,
+Make the session key without seeing it, as in the ground rules:
+`( umask 077; set -C; openssl rand -hex 32 > secrets/seshi-session-key )`. seshi reads a
+`{ file = … }` secret when it loads the config, so the path must be where the file is for
+every command that reads this config: its absolute path on this machine, or, in a container,
+the path it is mounted at (then `config check` and `admin init` run in the container too). The
+image runs as uid 1000, which must be able to read the file. With the Docker kit, add
+`SESHI_AUTH__SESSION_KEYS__K1` to `.env` instead, with the guarded `printf` in the ground
+rules. Without an IdP,
 leave `[auth.oidc]` out: members sign in with the org key.
 
 **Check it**, then fix what it says and check again:
@@ -243,20 +259,28 @@ seshi config check --config seshi.toml --json              # Docker kit: docker 
 ```
 
 **The first admin token and the org key.** `admin init` prints them once. Never let it print to
-your terminal, and never overwrite a file it saved before:
+your terminal, never overwrite a file it saved before, and keep its output only when it worked:
 
 ```sh
-( umask 077; set -C; seshi admin init --config seshi.toml --json > secrets/admin-init.json )
-# Docker kit, once the server is up:
-( umask 077; set -C; docker compose exec -T seshi seshi admin init --json > secrets/admin-init.json )
+test -s secrets/admin-init.json && echo "already saved" || ( umask 077; set -C
+  if seshi admin init --config seshi.toml --json > secrets/admin-init.json.new
+  then mv secrets/admin-init.json.new secrets/admin-init.json
+  else rm -f secrets/admin-init.json.new; exit 1; fi )
 ```
 
+`admin init --config` opens the bucket from this machine, so it needs bucket credentials here.
+Where only the deployment can reach the bucket (a task role, workload identity), and with the
+Docker kit, run it inside the running server instead, in the same wrapper:
+`docker compose exec -T seshi seshi admin init --json` (Docker kit, once the server is up) or
+`kubectl exec -i <server pod> -- seshi admin init --json` (Kubernetes). The same goes for
+`doctor --config` below.
+
 Tell the person where the file is and that it holds the admin token and the org key: they
-should move both to their password manager and delete the file. If the shell refuses because
-`secrets/admin-init.json` exists, an earlier run saved it: leave it alone and use it. Exit 6
-means `admin init` was run before;
-`--force` makes another admin token, `--rotate-org-key` replaces the org key (every member then
-signs in again), and both are the person's call.
+should move both to their password manager and delete the file. `already saved` means an
+earlier run saved it: use it. Exit 6 means `admin init` was run before, and the file was not
+kept; `--force` makes another admin token, `--rotate-org-key` replaces the org key (every
+member then signs in again). Both are the person's call; save their output under a new name
+(`secrets/admin-init-2.json`), the same way, and read only the field it has.
 
 **Run it.** Docker kit: `docker compose up -d --wait`, with `compose.tls.yaml` for HTTPS
 (`KIT_SITE_ADDRESS` set to the server's DNS name). Kubernetes: the Helm chart's README. Elsewhere:
@@ -272,7 +296,7 @@ seshi doctor --config seshi.toml --json                    # the server's own ch
 IdP, sign in with the admin token from the file, piped:
 
 ```sh
-jq -r .admin.token secrets/admin-init.json | seshi login --server https://<server> --token - --json
+jq -r '.admin.token // error("no admin token in this file")' secrets/admin-init.json | seshi login --server https://<server> --token - --json
 ```
 
 Write the person a short message to send members: the server URL, and either "sign in with your
