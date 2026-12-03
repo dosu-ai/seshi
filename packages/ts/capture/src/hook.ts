@@ -67,6 +67,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     return { spooled: [], skipped: [], ignored: `${run.agent.name} has no '${run.event}' hook` };
   }
   const result = handler.parse(run.payload, run.host);
+  if (result.ignored) return { spooled: [], skipped: [], ignored: result.ignored };
   const outcome: HookOutcome = { spooled: [], skipped: [] };
   if (result.exportEnv) {
     const lines = Object.entries(result.exportEnv.vars)
