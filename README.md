@@ -65,6 +65,16 @@ On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/insta
 whole team's machines with an MDM (Jamf, Kandji, Intune, Workspace ONE)? See
 [docs/fleet.md](docs/fleet.md).
 
+### Let your coding agent set it up
+
+Ask your agent to do it. It asks a few questions (just you or a team, server or serverless, where
+sessions are stored, how people sign in), runs the commands, and keeps you in the loop for
+sign-in and for every change to your agents' settings, without secrets passing through it.
+
+- **Claude Code**: `/plugin install seshi --marketplace dosu-ai/seshi`, then `/seshi:setup`.
+- **Codex, Cursor or any other agent**: *"Follow
+  https://github.com/dosu-ai/seshi/blob/main/docs/agent-setup.md to set up seshi."*
+
 ### Try it in under a minute (private local sandbox)
 
 Start a private, loopback-only sandbox with a synthetic session that runs through the real
