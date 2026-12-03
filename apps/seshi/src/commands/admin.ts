@@ -8,12 +8,19 @@ import { EXIT } from "../cli/exit";
 import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { BUCKET_USAGE, bucketAdmin } from "./admin-bucket";
+import {
+  type InitSecrets,
+  type SecretsTarget,
+  SecretsTargetError,
+  secretsTarget,
+} from "./admin-secrets";
 import type { CommandContext } from "./index";
 import { openServer, SERVER_OPTIONS, serverFailure } from "./server-instance";
 
-const USAGE = `usage: seshi admin init [--config <file>] [--set path=value]… [--owner <id>] [--force] [--rotate-org-key] [--json]
-       seshi admin init --store <url> [--region <r>] [--owner <id>] [--json]
+const USAGE = `usage: seshi admin init [--config <file>] [--set path=value]… [--owner <id>] [--force] [--rotate-org-key] [--secrets-to <url>] [--json]
+       seshi admin init --store <url> [--region <r>] [--owner <id>] [--secrets-to <url>] [--json]
                                                     writes a starter ./seshi.toml (or --config) first
+       --secrets-to file:///path or aws-sm://<secret>[?region=r]: write the tokens there instead of printing them
 ${BUCKET_USAGE}`;
 
 /** A server config with only the bucket in it: what `seshi serve` needs to start. */
@@ -98,6 +105,7 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
     "rotate-org-key"?: boolean;
     store?: string;
     region?: string;
+    "secrets-to"?: string;
   };
   try {
     ({ values } = parseArgs({
@@ -109,12 +117,31 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
         "rotate-org-key": { type: "boolean" },
         store: { type: "string" },
         region: { type: "string" },
+        "secrets-to": { type: "string" },
       },
       strict: true,
       allowPositionals: false,
     }));
   } catch (err) {
     return helpOrUsageError(ctx, json, message(err), USAGE);
+  }
+  // Checked before any token is made: a token made and then not written anywhere is lost.
+  let target: SecretsTarget | undefined;
+  if (values["secrets-to"] !== undefined) {
+    try {
+      target = secretsTarget(values["secrets-to"], ctx.env);
+      await target.check();
+    } catch (err) {
+      // Credentials that cannot be had (AWS_PROFILE, no role) are a --secrets-to problem here.
+      const text = message(err);
+      return fail(
+        ctx,
+        json,
+        EXIT.config,
+        "config",
+        err instanceof SecretsTargetError ? text : `--secrets-to ${values["secrets-to"]}: ${text}`,
+      );
+    }
   }
   const cwd = process.cwd();
   const found = findServerConfig({ flag: values.config, env: ctx.env, cwd, exists: existsSync });
@@ -174,27 +201,69 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
     throw err;
   }
   const { admin, org_key, revoked } = result;
+  if (target) {
+    const secrets: InitSecrets = {
+      ...(admin
+        ? { admin_token: admin.token, admin_id: admin.record.id, admin_owner: admin.record.owner }
+        : {}),
+      ...(org_key ? { org_key: org_key.token, org_key_id: org_key.record.id } : {}),
+    };
+    if (admin || org_key) {
+      try {
+        await target.write(secrets);
+      } catch (err) {
+        // The tokens exist but are written nowhere: say how to make new ones, never print them.
+        const again = [
+          ...(admin ? ["--force"] : []),
+          ...(org_key ? ["--rotate-org-key"] : []),
+        ].join(" ");
+        return fail(
+          ctx,
+          json,
+          EXIT.config,
+          "config",
+          `the tokens were made but could not be written to ${target.url}: ${message(err)}\n  Fix that, then make new ones: seshi admin init ${again} --secrets-to ${target.url}`,
+        );
+      }
+    }
+  }
+  const shown = target === undefined;
   const document = {
     ...(admin
-      ? { admin: { id: admin.record.id, owner: admin.record.owner, token: admin.token } }
+      ? {
+          admin: {
+            id: admin.record.id,
+            owner: admin.record.owner,
+            ...(shown ? { token: admin.token } : {}),
+          },
+        }
       : {}),
-    ...(org_key ? { org_key: { id: org_key.record.id, token: org_key.token } } : {}),
+    ...(org_key
+      ? { org_key: { id: org_key.record.id, ...(shown ? { token: org_key.token } : {}) } }
+      : {}),
     revoked: revoked.map((old) => old.id),
     ...(written ? { config_written: written } : {}),
+    ...(target && (admin || org_key) ? { secrets_written: target.url } : {}),
   };
   emit(ctx, json, document, () => [
     ...revoked.map((old) => `revoked the old org key ${old.id}`),
     ...(admin
-      ? [
-          `admin token for ${admin.record.owner} (id ${admin.record.id}); shown once, keep it safe:`,
-          `  ${admin.token}`,
-        ]
+      ? shown
+        ? [
+            `admin token for ${admin.record.owner} (id ${admin.record.id}); shown once, keep it safe:`,
+            `  ${admin.token}`,
+          ]
+        : [
+            `admin token for ${admin.record.owner} (id ${admin.record.id}): written to ${target?.url} (admin_token)`,
+          ]
       : []),
     ...(org_key
-      ? [
-          `org key (id ${org_key.record.id}); give it to every member (seshi login --key); shown once:`,
-          `  ${org_key.token}`,
-        ]
+      ? shown
+        ? [
+            `org key (id ${org_key.record.id}); give it to every member (seshi login --key); shown once:`,
+            `  ${org_key.token}`,
+          ]
+        : [`org key (id ${org_key.record.id}): written to ${target?.url} (org_key)`]
       : []),
     ...(written
       ? [`wrote a starter server config: ${written} (every setting: docs/config.md)`]
