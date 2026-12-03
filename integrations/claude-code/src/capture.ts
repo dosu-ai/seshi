@@ -92,7 +92,60 @@ export function subagentSessionId(agentId: string): string {
   return agentId.startsWith("agent-") ? agentId : `agent-${agentId}`;
 }
 
-export const CLAUDE_CODE_HOOKS: readonly HookHandler[] = [
+/** Whether `path` is where Claude Code keeps a session: `<config>/projects/<project>/<id>.jsonl`. */
+function inClaudeProjects(path: string): boolean {
+  const parts = path.split(/[\\/]/);
+  return parts.at(-1)?.endsWith(".jsonl") === true && parts.at(-3) === "projects";
+}
+
+/** The agent whose folders hold `path`, when it is another agent's. */
+function agentOfPath(path: string): string | undefined {
+  const parts = path.split(/[\\/]/);
+  if (parts.includes(".copilot")) return "Copilot";
+  if (parts.at(-3) === "session-state" && parts.at(-1) === "events.jsonl") return "Copilot";
+  if (parts.includes("agent-transcripts") || parts.includes(".cursor")) return "Cursor";
+  if (parts.includes(".grok")) return "Grok Build";
+  if (parts.includes(".gemini")) return "Gemini CLI";
+  if (parts.includes(".factory")) return "Factory Droid";
+  return undefined;
+}
+
+/** Which other agent ran one of Claude Code's hooks (Devin, Cursor, Grok Build and Copilot read
+ * its settings), and how that shows; undefined when it is Claude Code. A transcript in Claude
+ * Code's projects folder decides first: a session started from another agent's shell inherits
+ * that agent's variables. */
+export function otherAgent(
+  payload: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const object = payload as Record<string, unknown>;
+  const path = stringField(object, "transcript_path");
+  if (path && inClaudeProjects(path)) return undefined;
+  if (env.DEVIN_PROJECT_DIR) return "Devin (DEVIN_PROJECT_DIR is set)";
+  if (env.GROK_HOOK_EVENT || env.GROK_SESSION_ID) return "Grok Build (its GROK_ variables are set)";
+  if ("cursor_version" in object) return "Cursor (the payload has cursor_version)";
+  if (!stringField(object, "session_id") && stringField(object, "sessionId")) {
+    return "an agent that names its session sessionId";
+  }
+  const owner = path ? agentOfPath(path) : undefined;
+  if (owner) return `${owner} (its transcript ${path})`;
+  return undefined;
+}
+
+/** `handler`, doing nothing for a call another agent made. */
+function claudeOnly(handler: HookHandler): HookHandler {
+  return {
+    ...handler,
+    parse(payload, host) {
+      const other = otherAgent(payload, host.env);
+      if (!other) return handler.parse(payload, host);
+      return { captures: [], ignored: `${AGENT} ${handler.event}: ignored a call from ${other}` };
+    },
+  };
+}
+
+const HANDLERS: readonly HookHandler[] = [
   {
     event: "SessionStart",
     parse(payload, host) {
@@ -136,6 +189,8 @@ export const CLAUDE_CODE_HOOKS: readonly HookHandler[] = [
   turn("PreCompact"),
   turn("SessionEnd", true),
 ];
+
+export const CLAUDE_CODE_HOOKS: readonly HookHandler[] = HANDLERS.map(claudeOnly);
 
 function tryParseJson(text: string): unknown {
   try {
