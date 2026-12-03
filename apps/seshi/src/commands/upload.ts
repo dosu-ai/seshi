@@ -35,7 +35,7 @@ import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
 import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
-import { passUntilSettled } from "./passes";
+import { BUSY_WINDOW_MS, passUntilSettled } from "./passes";
 
 const USAGE = [
   "usage: seshi upload <path>… [--agent <agent>] [--private] [--json]",
@@ -48,6 +48,9 @@ const USAGE = [
 ].join("\n");
 
 const WAIT_MS = 120_000;
+
+/** The exit code of an upload Ctrl-C cut short (128 + SIGINT, as a shell reports it). */
+export const CANCELLED_EXIT = 130;
 
 /** How many sessions one foreground step sends before it reports progress and checks for a
  * cancel: small enough that Ctrl-C stops soon, large enough to keep passes few. */
@@ -147,7 +150,9 @@ export async function withInterrupt<T>(
 ): Promise<T> {
   const abort = new AbortController();
   const onSigint = () => {
-    if (abort.signal.aborted) process.exit(130);
+    // A second Ctrl-C quits now: the uploader lock it held goes stale and is taken over (no
+    // beat), and what it queued is sent by the background uploader.
+    if (abort.signal.aborted) process.exit(CANCELLED_EXIT);
     abort.abort();
     if (!quiet) {
       ctx.stderr(
@@ -470,13 +475,26 @@ async function upload(
       }
       continue;
     }
-    if (known?.stored) {
-      alreadyStored++;
-    } else {
-      if (options.limit !== undefined && toSend >= options.limit) {
-        overLimit++;
+    const isNew = !known?.stored;
+    if (isNew && options.limit !== undefined && toSend >= options.limit) {
+      overLimit++;
+      continue;
+    }
+    if (!dryRun && keep) {
+      try {
+        keep();
+      } catch (err) {
+        outcomes.push({ path, key, result: "skipped", reason: (err as Error).message });
+        // Another copy of the same session (later in the list) may still be kept.
+        seen.delete(key);
         continue;
       }
+    }
+    // Counted once kept, so `--limit` slots go to sessions that are sent. A dry run calls no
+    // `keep`: its count is an upper bound.
+    if (!isNew) {
+      alreadyStored++;
+    } else {
       toSend++;
       const repo = place.repo?.name ?? (cwd ? basename(cwd) : "(no folder)");
       repos.set(repo, (repos.get(repo) ?? 0) + 1);
@@ -485,14 +503,6 @@ async function upload(
       toMs = Math.max(toMs ?? activeMs, activeMs);
     }
     if (dryRun) continue;
-    if (keep) {
-      try {
-        keep();
-      } catch (err) {
-        outcomes.push({ path, key, result: "skipped", reason: (err as Error).message });
-        continue;
-      }
-    }
     keys.set(key, path);
     // A session no hook saw: its labels come from this environment and the folder its
     // transcript names. A session already known keeps the ones it has.
@@ -509,7 +519,10 @@ async function upload(
       session_id: info.session_id,
       path,
       ...(labels ? { labels } : {}),
-      ...(options.private && !known ? { visibility: "owner" as const } : {}),
+      // A known session not stored yet (a hook saw it) goes private too: nothing of it is out.
+      ...(options.private && !known?.stored && !known?.sent
+        ? { visibility: "owner" as const }
+        : {}),
       ...(info.cwd ? { cwd: info.cwd } : {}),
       ...(info.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
       first_seen: now.toISOString(),
@@ -549,6 +562,9 @@ async function upload(
       const session = st.sessions[key] ?? addition;
       session.path = addition.path;
       if (session.labels === undefined && addition.labels) session.labels = addition.labels;
+      if (addition.visibility && !session.stored && !session.sent) {
+        session.visibility = addition.visibility;
+      }
       if (addition.cwd) seenIn(session, addition.cwd);
       delete session.error;
       delete session.next_attempt_at;
@@ -557,6 +573,31 @@ async function upload(
       st.sessions[key] = session;
     }
   });
+
+  // Cancelled: the sessions this run added that no uploader has started on leave the state, so
+  // the background uploader does not send them later. A session gets its retraction secret
+  // just before its first upload, so one without a secret was never sent, nor is being sent.
+  // Run while this command holds the uploader lock, when it does.
+  let cancelled: UploadReport["cancelled"];
+  const forgetUnsent = async () => {
+    if (!signal?.aborted || cancelled) return;
+    const forgotten = new Set<string>();
+    await updateState(paths, (st) => {
+      for (const key of added) {
+        const s = st.sessions[key];
+        if (s && !s.secret && !s.sent && !s.stored) {
+          delete st.sessions[key];
+          forgotten.add(key);
+        }
+      }
+      return forgotten.size > 0;
+    });
+    cancelled = { forgotten: forgotten.size };
+    for (const key of forgotten) {
+      outcomes.push({ path: keys.get(key) as string, key, result: "cancelled" });
+      keys.delete(key);
+    }
+  };
 
   let signIn: string | undefined;
   if (keys.size > 0) {
@@ -569,10 +610,14 @@ async function upload(
         // recently active first, so a cancel stops soon and keeps the newest.
         let sent = 0;
         let lastLine = 0;
+        // One busy-server window for the whole run, not one per batch.
+        const giveUpAt = Date.now() + BUSY_WINDOW_MS;
         if (progress && all.length > 1) ctx.stderr(`seshi: uploading ${all.length} sessions…`);
         for (let i = 0; i < all.length && !signIn && !signal?.aborted; i += BATCH) {
           const batch = new Set(all.slice(i, i + BATCH));
           signIn = await passUntilSettled(runtime.uploader, lock, batch, {
+            giveUpAt,
+            ...(signal ? { signal } : {}),
             onPass: (pass) => {
               sent += pass.uploaded;
               if (!progress || pass.busyMs === undefined || Date.now() - lastLine < 10_000) return;
@@ -587,6 +632,7 @@ async function upload(
             ctx.stderr(`seshi: ${done} of ${all.length} sessions done (Ctrl-C to stop)`);
           }
         }
+        await forgetUnsent();
       } finally {
         lock.release();
       }
@@ -609,28 +655,7 @@ async function upload(
       signIn = readState(paths).problems?.sign_in?.message;
     }
   }
-
-  // Cancelled: the sessions this run added and nothing of which was sent leave the state, so
-  // the background uploader does not send them later.
-  let cancelled: UploadReport["cancelled"];
-  if (signal?.aborted) {
-    const forgotten = new Set<string>();
-    await updateState(paths, (st) => {
-      for (const key of added) {
-        const s = st.sessions[key];
-        if (s && !s.sent && !s.stored) {
-          delete st.sessions[key];
-          forgotten.add(key);
-        }
-      }
-      return forgotten.size > 0;
-    });
-    cancelled = { forgotten: forgotten.size };
-    for (const key of forgotten) {
-      outcomes.push({ path: keys.get(key) as string, key, result: "cancelled" });
-      keys.delete(key);
-    }
-  }
+  await forgetUnsent();
 
   const after = readState(paths);
   const held = signIn ? (after.problems?.sign_in?.word ?? "sign in") : undefined;
@@ -655,14 +680,14 @@ async function upload(
           ? EXIT.failure
           : unreachable
             ? EXIT.unavailable
-            : cancelled
-              ? EXIT.failure
+            : cancelled && cancelled.forgotten > 0
+              ? CANCELLED_EXIT
               : EXIT.ok;
   return {
     code,
     outcomes,
     ...(overLimit > 0 ? { overLimit } : {}),
-    ...(cancelled ? { cancelled } : {}),
+    ...(cancelled && cancelled.forgotten > 0 ? { cancelled } : {}),
     ...(signIn ? { signIn, held: held as string } : {}),
   };
 }

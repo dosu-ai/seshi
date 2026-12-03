@@ -42,7 +42,12 @@ import {
 } from "../local/sandbox";
 import { openServerless, serverlessBucketUrl } from "../serverless/open";
 import { expandHome, serverlessOf, serverlessOwner, serverlessPaths } from "../serverless/settings";
-import { backfillSinceProblem, offerBackfill, SETUP_BACKFILL_SINCE } from "./backfill";
+import {
+  type BackfillResult,
+  backfillSinceProblem,
+  offerBackfill,
+  SETUP_BACKFILL_SINCE,
+} from "./backfill";
 import {
   type CaptureAgentPlan,
   type CaptureInstallPlan,
@@ -1292,11 +1297,13 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
         ...(plan.stateError ? { state_error: plan.stateError } : {}),
         agents: plan.agents,
         skipped: plan.skipped,
+        // How `--yes` with these flags will treat past sessions: `run` (--backfill), `ask` (a
+        // prompt, on a terminal and without --json; otherwise only the command is printed), or
+        // `off` (--no-backfill).
         backfill: args.noBackfill
-          ? { offered: false }
+          ? { mode: "off" }
           : {
-              offered: true,
-              asks: args.backfill === undefined,
+              mode: args.backfill !== undefined ? "run" : "ask",
               since: args.backfill ?? SETUP_BACKFILL_SINCE,
               visibility: "owner",
             },
@@ -1500,13 +1507,26 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
   ];
   if (!args.json) emit(ctx, false, appliedDoc, appliedLines);
   // Searchable at once: past sessions too, if the user opts in (a prompt, or --backfill).
-  const backfill = capturing
-    ? await offerBackfill(ctx, {
+  // Capture is on whatever happens here: a backfill that fails is reported, never setup failing.
+  let backfill: BackfillResult | undefined;
+  if (capturing) {
+    try {
+      backfill = await offerBackfill(ctx, {
         ...(args.backfill !== undefined ? { since: args.backfill } : {}),
         ...(args.noBackfill ? { skip: true } : {}),
         json: args.json,
-      })
-    : undefined;
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      backfill = { state: "failed", since: args.backfill ?? SETUP_BACKFILL_SINCE, reason };
+      if (!args.json) {
+        ctx.stdout(`  The backfill stopped: ${printable(reason)}`);
+        ctx.stdout(
+          `  Make past sessions searchable later:  seshi upload --since ${backfill.since} --private`,
+        );
+      }
+    }
+  }
   if (args.json)
     emit(ctx, true, { ...appliedDoc, ...(backfill ? { backfill } : {}) }, appliedLines);
   return installCode;

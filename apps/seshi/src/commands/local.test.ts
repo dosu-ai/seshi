@@ -45,6 +45,7 @@ import {
   writeLocalMeta,
 } from "../local/sandbox";
 import { main } from "../main";
+import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
 import { parseLocalArgs, passthroughProblem, type RunningLocal, startLocalInstance } from "./local";
 
@@ -1099,8 +1100,7 @@ describe("seshi local", () => {
     // The preview names the opt-in and reads no transcript.
     const preview = await runCli(["local", "capture", "--json"], env);
     expect(JSON.parse(preview.out).backfill).toEqual({
-      offered: true,
-      asks: true,
+      mode: "ask",
       since: "30d",
       visibility: "owner",
     });
@@ -1111,7 +1111,7 @@ describe("seshi local", () => {
     const quiet = await runCli(["local", "capture", "--yes"], env);
     expect(quiet.code, quiet.err).toBe(EXIT.ok);
     expect(quiet.out).toContain("seshi upload --since 30d --private --dry-run");
-    const statePath = join(fakeHome, ".local", "state", "seshi", "state.json");
+    const statePath = pathsOf(makeCtx([], env).ctx).paths.state;
     const sessionsIn = () =>
       existsSync(statePath)
         ? Object.keys(JSON.parse(readFileSync(statePath, "utf8")).sessions)
