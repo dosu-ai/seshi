@@ -576,7 +576,7 @@ describe("server presence", () => {
       }),
     );
     expectStatus(short, "warn");
-    expect(short.summary).toContain("not stored: shorter than the session filter's minimum");
+    expect(short.summary).toContain("not stored yet: the session filter keeps out");
     expect(short.hint).toContain("min_chars");
     expectStatus(
       presenceCheck(

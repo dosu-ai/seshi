@@ -18,7 +18,11 @@ const bytes = (n: number) => plural(n, "byte");
 
 /** What a short session's warning suggests. */
 const SHORT_HINT =
-  "the server's [filter] min_chars (in serverless mode, the bucket's shared config) sets the minimum; 0 stores every session with a user turn and a reply";
+  "a session needs a user turn and a reply, and at least the server's [filter] min_chars (in serverless mode, the bucket's shared config; 0 drops the minimum)";
+
+/** Why a filtered session is not stored: the client is not told which rule kept it out. */
+const SHORT_TEXT =
+  "not stored yet: the session filter keeps out a session without a user turn and a reply, or shorter than its minimum; sent again once it grows";
 
 function result(
   id: string,
@@ -248,11 +252,8 @@ export function queueCheck(ev: SessionEvidence): CheckResult {
         ...(stuck ? { hint: "seshi daemon --once sends them now" } : {}),
       });
     } else if (!s.stored && s.last_status === "filtered") {
-      items.push({
-        status: "warn",
-        text: "not stored: shorter than the session filter's minimum; sent again once it grows",
-        hint: SHORT_HINT,
-      });
+      // The presence check warns about it; here it is only waiting.
+      items.push({ status: "ok", text: "held: too short to store yet; sent again once it grows" });
     }
   }
   if (items.length === 0) return result(id, title, "ok", "nothing waiting");
@@ -414,13 +415,7 @@ function presenceNow(
   }
   if (s.last_status === "filtered") {
     if (!has(m)) {
-      return result(
-        id,
-        title,
-        "warn",
-        "not stored: shorter than the session filter's minimum; sent again once it grows",
-        { hint: SHORT_HINT },
-      );
+      return result(id, title, "warn", SHORT_TEXT, { hint: SHORT_HINT });
     }
     if (!filteredButResentAnswerLost(ev, s))
       return lost(`the session filter kept it out, yet ${where} holds ${uid}`);

@@ -9,7 +9,7 @@ the bucket) and server mode (`seshi serve` stores it).
 
 - `cap-first`: the first upload of a session stores it whole.
 - `cap-chunk`: later turns go as a continuation chunk at the server's offset; the record count grows.
-- `cap-filter`: a session below the filter's size is not stored yet (`skipped: too short`).
+- `cap-filter`: a session below the filter's size is not stored yet (`too short yet`).
 - `cap-server`: the same through `seshi serve`, signed in with the org key.
 - `cap-upload`: `seshi upload` sends sessions the hooks missed (backfill).
 
@@ -39,16 +39,16 @@ Preconditions:
   The JSON's `normalized.bytes` equals the transcript's size in bytes (`wc -c` of the run's
   `home/.claude/projects/-verify-app/cap-1.jsonl`), and `traces` has two entries, the second
   with a `continuation`.
-- **Too small.** Simulate one short turn. Run `$C agent claude-code cap-small --turns 1`. The
+- **Too small.** Simulate one short turn. Run `$C agent claude-code cap-small --turns 1 --short`. The
   daemon output still has `"uploaded": 1` (the server answered, and the answer was that the
   session is too small). Then `$C cli --name ls3 -- sessions ls` does not list `cap-small`, and
   `$C cli --name status -- capture status --session cap-small --agent claude-code` says
-  `skipped: too short`.
+  `too short yet`.
 - **Backfill.** Write a transcript without firing hooks: run `bun
   .claude/skills/verify-seshi/scripts/transcript.ts "$TMPDIR/seshi-verify/$VERIFY_SESHI_RUN/home/.claude/projects/-verify-app/cap-bf.jsonl"
   cap-bf "$TMPDIR/seshi-verify/$VERIFY_SESHI_RUN/app" --turns 4`. Then run
   `$C cli --name upload -- upload --since 1d`. Its output has the line
-  `uploaded claude-code:cap-bf` (and `too small yet claude-code:cap-small`), and `sessions ls`
+  `uploaded claude-code:cap-bf` (and `too short yet claude-code:cap-small`), and `sessions ls`
   lists `cap-bf` with 21 records.
 - **Proof.** Run `$C cli --name doctor -- doctor --session cap-1 --agent claude-code`. Exit 0,
   with every check `ok`; the Trace chain line reads `2 traces hold records 0–30 of 31`.
