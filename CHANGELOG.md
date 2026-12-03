@@ -1,3 +1,11 @@
+# [0.47.0](https://github.com/dosu-ai/seshi/compare/v0.46.0...v0.47.0) (2026-12-03)
+
+
+### Features
+
+* **capture:** capture Claude Code cloud sessions with committed hooks ([#140](https://github.com/dosu-ai/seshi/issues/140)) ([029be13](https://github.com/dosu-ai/seshi/commit/029be137157ece47b0fb3f46731673bcfceebaee))
+* **sources:** poll Anthropic's Compliance API for Claude's cloud sessions ([#141](https://github.com/dosu-ai/seshi/issues/141)) ([1f30cbf](https://github.com/dosu-ai/seshi/commit/1f30cbf3b220b4a06ebc8c03f2be1a7cb44319cb))
+
 # [0.46.0](https://github.com/dosu-ai/seshi/compare/v0.45.3...v0.46.0) (2026-12-03)
 
 
