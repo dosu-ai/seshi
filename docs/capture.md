@@ -37,6 +37,7 @@ creates its settings file.
 |---|---|---|
 | Claude Code | hooks, the status line and the `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (`CLAUDE_CONFIG_DIR` moves them) | SessionStart, Stop, SubagentStop, PreCompact, SessionEnd |
 | Codex | `notify` in `~/.codex/config.toml` (`CODEX_HOME` moves it); a `notify` program already there keeps running, after seshi's. SessionStart and UserPromptSubmit hooks in `~/.codex/hooks.json` for the notice and `$session-capture`, and the `$session-capture` skill in `~/.agents/skills/session-capture/` | notify, plus the sweep of `~/.codex/sessions`; SessionStart and UserPromptSubmit only for the notice and `$session-capture` |
+| Copilot CLI (preview) | `~/.copilot/hooks/seshi.json`, a hook file of its own; the status line in `~/.copilot/settings.json`; the `/session-capture` skill in `~/.copilot/skills/` (`COPILOT_HOME` moves them) | Stop, SubagentStop, PreCompact, SessionEnd; plus the sweep of `~/.copilot/session-state`, which the GitHub Copilot app shares |
 | Cursor (IDE and CLI) | hooks in `~/.cursor/hooks.json`, the Cursor CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-cursor-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-cursor)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
 | pi | the extension `~/.pi/agent/extensions/seshi.ts` (`PI_CODING_AGENT_DIR` moves it) | agent_end (Stop), session_shutdown (SessionEnd, not on `/reload`); `/session-capture` (off, on, status, share, unshare), a command of its own; plus the sweep of `~/.pi/agent/sessions`, or of the folder `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi's settings names |
 | OpenCode (1.x and 2.x) | the plugin `~/.config/opencode/plugins/seshi.js`, the TUI plugin `~/.config/opencode/seshi/tui.js` with its entry in `tui.json`'s `plugin` list (1.x) and the folder's in `cli.json`'s `plugins` list (2.x), and the `/session-capture` command `~/.config/opencode/command/session-capture.md` (`XDG_CONFIG_HOME` moves them) | 1.x: session.idle (Stop), with the whole session. 2.x: the `experimental.idle` hook, or the end of a run that failed or was interrupted (Stop), naming the session. session.created (SessionStart) for the notice; `/session-capture` (off, on, status, share, unshare) |
@@ -113,8 +114,8 @@ entries and puts a chained status line back; sessions already uploaded stay in t
 The skill is the same in every agent (Cursor also reads Claude Code's and Codex's skill folders,
 so it may list it more than once): it turns capture off or on for the session the agent is in,
 or says whether it is captured, naming the agent with `--agent`. seshi knows which session that
-is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook) and in Codex
-(`CODEX_THREAD_ID`); in Cursor it is the one Cursor session seen in the current folder in the
+is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook), in Codex
+(`CODEX_THREAD_ID`) and in Copilot CLI (`COPILOT_AGENT_SESSION_ID`); in Cursor it is the one Cursor session seen in the current folder in the
 past day.
 
 Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from

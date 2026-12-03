@@ -52,6 +52,8 @@ behaviour. It then has exactly four H2 sections, in this order:
   the uploader, chunk by chunk, in local and server mode.
 - [pi and OpenCode capture](./pi-opencode.md): the real agents against a fake model, through
   seshi's pi extension and OpenCode plugin, with their status and `/session-capture`.
+- [Copilot CLI capture](./copilot-cli.md): a real, signed-in Copilot CLI through seshi's hook
+  file, and a backfill of its earlier sessions.
 - [Turn capture off, on or pause it](./toggle-pause.md): per-session toggles with retraction, and
   pause and resume.
 - [Agent tools](./mcp.md): `seshi mcp`'s tools over the protocol, `sql` among them, as a

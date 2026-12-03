@@ -11,6 +11,7 @@ describe("the integration registry", () => {
         "cursor",
         "cursor-cloud-api",
         "codex",
+        "copilot-cli",
         "opencode",
         "pi",
         "gemini-cli",

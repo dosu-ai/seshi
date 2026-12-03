@@ -174,6 +174,16 @@ describe("Claude Code's hooks run by other agents", () => {
     }
   });
 
+  it("ignores Copilot's calls that name no transcript, by the COPILOT_CLI it sets for hooks", () => {
+    // Copilot runs a repository's .claude/settings.json; its SessionEnd carries no path.
+    const copilot = { ...host, env: { COPILOT_CLI: "1", COPILOT_PROJECT_DIR: "/work/app" } };
+    const end = { hook_event_name: "SessionEnd", session_id: "c1", cwd: "/work/app" };
+    expect(parse("SessionEnd", end, copilot)).toMatchObject({
+      captures: [],
+      ignored: expect.stringContaining("Copilot (COPILOT_CLI is set)"),
+    });
+  });
+
   it("keeps Claude Code's own sessions, wherever it is started from", () => {
     const stop = { hook_event_name: "Stop", session_id: SESSION, transcript_path: CLAUDE_PATH };
     // A Claude Code session started from Devin's shell inherits DEVIN_PROJECT_DIR.

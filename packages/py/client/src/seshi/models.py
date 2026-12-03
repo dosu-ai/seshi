@@ -32,6 +32,7 @@ from pydantic.alias_generators import to_camel
 Format = Literal[
     "claude-code",
     "codex",
+    "copilot-cli",
     "cursor",
     "opencode",
     "pi",

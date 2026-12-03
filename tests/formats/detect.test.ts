@@ -94,6 +94,7 @@ const SAMPLES: [string, string, Source][] = [
   ["pi", PI_LOG, "pi"],
   ["gemini-cli", GEMINI_DOCUMENT, "gemini-cli"],
   ["gemini-cli log", read("gemini-log.gemini-cli.jsonl"), "gemini-cli"],
+  ["copilot-cli log", read("copilot-log.copilot-cli.jsonl"), "copilot-cli"],
   ["trajectory", TRAJECTORY_LOG, "trajectory"],
 ];
 

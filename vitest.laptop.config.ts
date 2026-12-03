@@ -24,6 +24,7 @@ export const LAPTOP_TESTS = [
   "packages/ts/client/src/**/*.test.ts",
   "integrations/claude-code/src/**/capture.test.ts",
   "integrations/codex/src/**/capture.test.ts",
+  "integrations/copilot-cli/src/**/capture.test.ts",
   "integrations/cursor/src/**/capture.test.ts",
   "integrations/cursor/src/**/results.test.ts",
   "integrations/cursor/extension/src/**/*.test.ts",

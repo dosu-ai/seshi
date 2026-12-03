@@ -169,11 +169,19 @@ export function resolveSession(
   cwd: string,
   now: Date,
 ): { agent: string; id: string } | string {
-  let id = args.session === true ? env.SESHI_SESSION_ID || undefined : args.session;
+  // SESHI_SESSION_ID names a session of SESHI_AGENT. Another agent started from that agent's
+  // shell (Copilot or Codex run from Claude Code) inherits both: asked about itself, it skips them.
+  const own = !args.agent || !env.SESHI_AGENT || args.agent === env.SESHI_AGENT;
+  let id = args.session === true ? (own && env.SESHI_SESSION_ID) || undefined : args.session;
   let agent = args.agent ?? (args.session === true ? env.SESHI_AGENT || undefined : undefined);
   if (args.session === true && !id && env.CODEX_THREAD_ID && (!agent || agent === "codex")) {
     id = env.CODEX_THREAD_ID;
     agent = "codex";
+  }
+  const copilot = env.COPILOT_AGENT_SESSION_ID;
+  if (args.session === true && !id && copilot && (!agent || agent === "copilot-cli")) {
+    id = copilot;
+    agent = "copilot-cli";
   }
   if (id && !agent) {
     const agents = new Set(

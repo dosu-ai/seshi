@@ -936,6 +936,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     ).toEqual([
       ["claude-code", true],
       ["codex", false],
+      ["copilot-cli", false],
       ["cursor", true],
       ["opencode", false],
       ["pi", false],

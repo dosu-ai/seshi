@@ -91,6 +91,7 @@ export function otherAgent(
   const path = stringField(object, "transcript_path");
   if (path && inClaudeProjects(path)) return undefined;
   if (env.DEVIN_PROJECT_DIR) return "Devin (DEVIN_PROJECT_DIR is set)";
+  if (env.COPILOT_CLI) return "Copilot (COPILOT_CLI is set)";
   if (env.GROK_HOOK_EVENT || env.GROK_SESSION_ID) return "Grok Build (its GROK_ variables are set)";
   if ("cursor_version" in object) return "Cursor (the payload has cursor_version)";
   if (!stringField(object, "session_id") && stringField(object, "sessionId")) {
