@@ -98,8 +98,21 @@ function crossCheck(
       `names no key in auth.session_keys (${keys.join(", ") || "none"})`,
     );
   }
-  if (config.auth.oidc !== undefined && keys.length === 0) {
-    issue(["auth", "session_keys"], "auth.oidc needs a key here to sign session tokens (X5.9)");
+  const { oidc, github } = config.auth;
+  if (oidc !== undefined && github !== undefined) {
+    issue(["auth", "github"], "set auth.oidc or auth.github, not both: one sign-in per server");
+  }
+  if ((oidc !== undefined || github !== undefined) && keys.length === 0) {
+    issue(
+      ["auth", "session_keys"],
+      `auth.${oidc ? "oidc" : "github"} needs a key here to sign session tokens (X5.9)`,
+    );
+  }
+  if (oidc !== undefined && isGoogleIssuer(oidc.issuer) && oidc.hosted_domains.length === 0) {
+    issue(
+      ["auth", "oidc", "hosted_domains"],
+      "required with Google's issuer: the Workspace domains whose accounts may sign in; without it any Google account could",
+    );
   }
   if (keyId === undefined && keys.length > 1) {
     issue(
@@ -192,7 +205,21 @@ export function signingKeyId(config: ServerConfig): string | undefined {
   return config.auth.session_key_id ?? Object.keys(config.auth.session_keys)[0];
 }
 
-export { type AuthSection, authSection, type OidcSection, oidcSection } from "./auth";
+export {
+  type AuthSection,
+  authSection,
+  type GithubSection,
+  githubSection,
+  type OidcSection,
+  oidcSection,
+} from "./auth";
+
+/** Google's issuer, whose ID tokens may also name it without the scheme. */
+export const GOOGLE_ISSUER = "https://accounts.google.com";
+
+export function isGoogleIssuer(issuer: string): boolean {
+  return issuer.replace(/\/+$/, "") === GOOGLE_ISSUER;
+}
 export { type CaptureSection, captureSection } from "./capture";
 export { STORE_URL, sourceId, VISIBILITIES, type Visibility } from "./common";
 export { type FilterOverride, type FilterSection, filterSection } from "./filter";

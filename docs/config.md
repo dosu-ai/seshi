@@ -371,11 +371,19 @@ Traces are always stored in seshi's one canonical format (`seshi/trace/1`, X6.2)
 | `org_key.enabled` | `true` | Accept the trusted org key (X5.12): members write as the username they state in `X-Seshi-User`, lowercased, and read org-wide; it cannot delete. `seshi admin init` makes the key; `false` turns trust off once everyone signs in through the IdP |
 | `oidc.issuer` | | The IdP (X5.2). Its keys are read from its discovery document. Setting `oidc` needs a key in `session_keys` |
 | `oidc.client_id` | | The CLI's client id, registered as a public client (X5.7) |
+| `oidc.client_secret` | | For an IdP that wants a secret from an installed app too (Google's "Desktop app" or "TVs and Limited Input devices" client). The server gives it to the CLI in `GET /v1/auth/config`, so never put a confidential secret here |
+| `oidc.hosted_domains` | `[]` | Google Workspace domains whose accounts may sign in, checked against the ID token's `hd` claim; a personal Google account has none and is refused. Required with Google's issuer (`https://accounts.google.com`): without it any Google account could sign in |
 | `oidc.audience` | `client_id` | The ID token audience required, specific to this deployment (X1.4) |
 | `oidc.owner_claim` | `"sub"` | The claim owner IDs come from (X5.8): `sub`, `oid` on Entra, or `email` (lowercased) to match org-key usernames; an ID token whose email the IdP marks unverified is then refused |
 | `oidc.admin_group` | | Members of this IdP group are admins (X5.3) |
 | `oidc.groups_claim` | `"groups"` | The ID token claim listing the person's groups |
-| `admins` | `[]` | Emails of admins (X5.3), for IdPs whose ID tokens carry no groups (Google). An email the IdP marks unverified does not count |
+| `github.client_id` | | Sign-in with GitHub, for a team without an IdP: the client id of a GitHub OAuth app with **Enable Device Flow** on. Set `oidc` or `github`, not both; `github` needs a key in `session_keys` |
+| `github.client_secret` | | That app's client secret (a secret, kept on the server). With it, the server checks that a token was issued to this app, so a token the person gave another app cannot sign in. Recommended |
+| `github.orgs` | | Required: the organizations whose active members may sign in. A pending invitation does not count, and someone who leaves is refused at their next hourly renewal |
+| `github.admin_team` | | `org/team-slug`: its members are admins (X5.3) |
+| `github.owner` | `"login"` | Owner IDs from the GitHub login, lowercased (as org-key usernames are), or `"id"`, the numeric user id, which survives a rename (or keep `login` and add `owner_aliases` after one) |
+| `github.url` | `"https://github.com"` | A GitHub Enterprise Server's address instead; its API is `<url>/api/v3` |
+| `admins` | `[]` | Emails of admins (X5.3), for IdPs whose ID tokens carry no groups (Google). An email the IdP marks unverified does not count; with GitHub, the person's public email, which GitHub only lets be a verified one |
 | `owner_aliases` | `{}` | `old = "new"` owner IDs (X5.8), applied when reading: sessions stored under the old ID are read and listed as the new one's |
 | `session_keys` | `{}` | Keys that sign session tokens, by id (secrets, 32+ characters each). Session tokens last an hour; an old key stays to verify until its tokens expire (X5.9) |
 | `session_key_id` | | The key in `session_keys` that signs; required with more than one |
@@ -414,7 +422,7 @@ counted in the source's health counters, so a source that sends too little shows
 | Key | Default | |
 |---|---|---|
 | `enabled` | `true` | `false` stores every session that can be a trace |
-| `min_chars` | `2000` | Characters of text, tool arguments and tool results, the meta record aside |
+| `min_chars` | `500` | Characters of text, tool arguments and tool results, the meta record aside |
 | `require_user` | `true` | At least one user record |
 | `require_reply` | `true` | At least one assistant or tool record |
 

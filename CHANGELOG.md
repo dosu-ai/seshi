@@ -1,3 +1,19 @@
+# [0.49.0](https://github.com/dosu-ai/seshi/compare/v0.48.0...v0.49.0) (2026-12-03)
+
+
+### Features
+
+* **filter:** store sessions from 500 characters, and say when one is too short ([#147](https://github.com/dosu-ai/seshi/issues/147)) ([05ff81f](https://github.com/dosu-ai/seshi/commit/05ff81ff14c4eacf66cefc822cfad7798f36cc15))
+* smooth the first run (agent detection, installer next step, sandbox note, session ids) ([#150](https://github.com/dosu-ai/seshi/issues/150)) ([71c94b6](https://github.com/dosu-ai/seshi/commit/71c94b69a58b07f0dd884f5465e99b00b0903b7e))
+
+# [0.48.0](https://github.com/dosu-ai/seshi/compare/v0.47.0...v0.48.0) (2026-12-03)
+
+
+### Features
+
+* **auth:** sign in with Google Workspace or GitHub ([#144](https://github.com/dosu-ai/seshi/issues/144)) ([ea89be9](https://github.com/dosu-ai/seshi/commit/ea89be97cb9bda30d1795d60479d5521e09c7c9b))
+* offer an opt-in backfill at the end of setup so past sessions are searchable at once ([#143](https://github.com/dosu-ai/seshi/issues/143)) ([261fdad](https://github.com/dosu-ai/seshi/commit/261fdad0a886d37eb16210327650a58e7f081460))
+
 # [0.47.0](https://github.com/dosu-ai/seshi/compare/v0.46.0...v0.47.0) (2026-12-03)
 
 

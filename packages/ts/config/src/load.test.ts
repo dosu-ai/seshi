@@ -95,7 +95,7 @@ describe("precedence (F1.1)", () => {
     expect(config.default_visibility).toBe("org");
     expect(config.filter).toEqual({
       enabled: true,
-      min_chars: 2000,
+      min_chars: 500,
       require_user: true,
       require_reply: true,
     });
@@ -247,6 +247,7 @@ describe("env names (F1.2)", () => {
       client_id: "seshi-cli",
       owner_claim: "sub",
       groups_claim: "groups",
+      hosted_domains: [],
     });
     expect(config.server.public_url).toBe("https://seshi.example.com");
   });

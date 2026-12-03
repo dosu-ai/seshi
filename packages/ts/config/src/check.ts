@@ -18,11 +18,17 @@ export function checkServerConfig(config: ServerConfig): CheckReport {
     ];
     if (owners.length > 0) {
       warnings.push(
-        config.auth.oidc === undefined
+        config.auth.oidc === undefined && config.auth.github === undefined
           ? `${owners.join(", ")} = "owner" is not enforced without an IdP: the org key reads every session (X5.10)`
           : `${owners.join(", ")} = "owner" is not enforced against org-key holders: they can state any username; set auth.org_key.enabled = false once everyone signs in (X5.10, X5.12)`,
       );
     }
+  }
+
+  if (config.auth.github !== undefined && config.auth.github.client_secret === undefined) {
+    warnings.push(
+      "auth.github has no client_secret: any GitHub token of a member that can read their org memberships signs in as them, not only one issued to this app",
+    );
   }
 
   const relaxed = [

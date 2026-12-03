@@ -152,9 +152,13 @@ export interface DeviceCode {
   expires_in: number;
 }
 
-export interface DeviceFlowOptions {
-  discovery: Discovery;
+export interface DeviceFlowOptions<T = IdpTokens> {
+  discovery: Pick<Discovery, "token_endpoint" | "device_authorization_endpoint">;
   clientId: string;
+  /** An installed app's secret, for an IdP that wants one (Google). */
+  clientSecret?: string;
+  /** The tokens from the token endpoint's answer; an IdP's ID token when left out. */
+  tokens?: (body: Record<string, unknown>) => T;
   scopes: readonly string[];
   fetch: Fetch;
   prompt(code: DeviceCode): void | Promise<void>;
@@ -162,8 +166,12 @@ export interface DeviceFlowOptions {
   now?: () => number;
 }
 
-export async function deviceFlow(options: DeviceFlowOptions): Promise<IdpTokens> {
+export async function deviceFlow<T = IdpTokens>(options: DeviceFlowOptions<T>): Promise<T> {
   const { discovery, clientId, fetch: fetchImpl } = options;
+  const parse = options.tokens ?? (tokensOf as unknown as (body: Record<string, unknown>) => T);
+  const secret: Record<string, string> = options.clientSecret
+    ? { client_secret: options.clientSecret }
+    : {};
   const endpoint = discovery.device_authorization_endpoint;
   if (!endpoint) throw new SignInError("the IdP has no device authorization endpoint");
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
@@ -205,10 +213,12 @@ export async function deviceFlow(options: DeviceFlowOptions): Promise<IdpTokens>
         grant_type: "urn:ietf:params:oauth:grant-type:device_code",
         device_code: grant.device_code,
         client_id: clientId,
+        ...secret,
       }),
     );
     const body = await readJson(polled);
-    if (polled.ok) return tokensOf(body);
+    // GitHub answers 200 with the error while the person has not finished.
+    if (polled.ok && body.error === undefined) return parse(body);
     switch (body.error) {
       case "authorization_pending":
         continue;
@@ -233,6 +243,8 @@ export async function deviceFlow(options: DeviceFlowOptions): Promise<IdpTokens>
 export interface BrowserFlowOptions {
   discovery: Discovery;
   clientId: string;
+  /** An installed app's secret, for an IdP that wants one (Google). */
+  clientSecret?: string;
   scopes: readonly string[];
   fetch: Fetch;
   open(url: string): Promise<boolean>;
@@ -253,6 +265,15 @@ function failPage(message: string): string {
   return `<!doctype html><meta charset="utf-8"><title>seshi</title>
 <body style="font-family:system-ui,sans-serif;padding:3rem"><p>Sign-in failed: ${safe}</p>
 <p>Go back to the terminal.</p></body>`;
+}
+
+/** Google gives a refresh token from its browser sign-in only when asked with
+ * `access_type=offline` (it ignores `offline_access`), and again on a later sign-in only with
+ * `prompt=consent`. Its device flow gives one without asking. */
+export function offlineParams(issuer: string): Record<string, string> {
+  return issuer.replace(/\/+$/, "") === "https://accounts.google.com"
+    ? { access_type: "offline", prompt: "consent" }
+    : {};
 }
 
 export async function browserFlow(options: BrowserFlowOptions): Promise<BrowserSignIn> {
@@ -305,6 +326,9 @@ export async function browserFlow(options: BrowserFlowOptions): Promise<BrowserS
     url.searchParams.set("nonce", nonce);
     url.searchParams.set("code_challenge", pkceChallenge(verifier));
     url.searchParams.set("code_challenge_method", "S256");
+    for (const [key, value] of Object.entries(offlineParams(discovery.issuer))) {
+      url.searchParams.set(key, value);
+    }
     await options.prompt(url.toString());
     await options.open(url.toString());
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -326,6 +350,7 @@ export async function browserFlow(options: BrowserFlowOptions): Promise<BrowserS
         redirect_uri: redirectUri,
         client_id: clientId,
         code_verifier: verifier,
+        ...(options.clientSecret ? { client_secret: options.clientSecret } : {}),
       }),
     );
     const body = await readJson(response);
@@ -342,6 +367,7 @@ export async function browserFlow(options: BrowserFlowOptions): Promise<BrowserS
 export async function refreshIdToken(options: {
   tokenEndpoint: string;
   clientId: string;
+  clientSecret?: string;
   refreshToken: string;
   fetch: Fetch;
 }): Promise<IdpTokens> {
@@ -352,6 +378,7 @@ export async function refreshIdToken(options: {
       grant_type: "refresh_token",
       refresh_token: options.refreshToken,
       client_id: options.clientId,
+      ...(options.clientSecret ? { client_secret: options.clientSecret } : {}),
     }),
   );
   const body = await readJson(response);
