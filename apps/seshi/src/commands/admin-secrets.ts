@@ -1,4 +1,13 @@
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Fetch } from "@seshi/model";
@@ -79,6 +88,17 @@ function fileTarget(url: string): SecretsTarget {
         throw new SecretsTargetError(`--secrets-to ${url}: ${dir} is not a folder`);
       }
       read();
+      // The write makes a file beside it and renames it over the target: try both now.
+      const probe = `${path}.${process.pid}.check`;
+      try {
+        writeFileSync(probe, "", { mode: 0o600 });
+        rmSync(probe, { force: true });
+        if (existsSync(path)) accessSync(path, constants.W_OK);
+      } catch (err) {
+        throw new SecretsTargetError(
+          `--secrets-to ${url}: cannot write there: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     },
     async write(secrets) {
       const next = `${JSON.stringify({ ...read(), ...secrets }, null, 2)}\n`;
@@ -95,11 +115,21 @@ function fileTarget(url: string): SecretsTarget {
 export function parseAwsSecretUrl(url: string, env: Env): { id: string; region: string } {
   const rest = url.slice("aws-sm://".length);
   const [idPart = "", query = ""] = rest.split("?", 2);
-  const id = decodeURIComponent(idPart);
+  let id: string;
+  try {
+    id = decodeURIComponent(idPart);
+  } catch {
+    throw new SecretsTargetError(`--secrets-to ${url}: the secret's name is not URL-encoded right`);
+  }
   if (!id)
     throw new SecretsTargetError(`--secrets-to ${url}: name the secret: aws-sm://<name or ARN>`);
   const fromQuery = new URLSearchParams(query).get("region") ?? undefined;
   const fromArn = id.startsWith("arn:") ? id.split(":")[3] || undefined : undefined;
+  if (fromQuery && fromArn && fromQuery !== fromArn) {
+    throw new SecretsTargetError(
+      `--secrets-to ${url}: ?region=${fromQuery} is not the ARN's region (${fromArn})`,
+    );
+  }
   const region = fromQuery ?? fromArn ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION;
   if (!region) {
     throw new SecretsTargetError(
@@ -199,24 +229,29 @@ function awsSecretsManager(url: string, env: Env, fetchImpl: Fetch): SecretsTarg
       `${id} holds a value that is not a JSON object: seshi will not replace it (give an empty secret)`,
     );
   };
+  const put = async (value: Record<string, unknown>) => {
+    const answer = await call("PutSecretValue", {
+      SecretId: id,
+      SecretString: JSON.stringify(value),
+    });
+    if (!answer.ok) {
+      if (answer.error.__type?.endsWith("ResourceNotFoundException")) {
+        throw new SecretsTargetError(
+          `${id} is not in Secrets Manager in ${region}: create it first (the OpenTofu modules in deploy/tofu do)`,
+        );
+      }
+      throw failure("PutSecretValue", answer.error, answer.status);
+    }
+  };
   return {
     url,
+    // Writes back what is there (or {}), so a missing secret, a missing PutSecretValue grant or
+    // a KMS key that refuses fails here, before any token is made.
     async check() {
-      await read();
+      await put(await read());
     },
     async write(secrets) {
-      const put = await call("PutSecretValue", {
-        SecretId: id,
-        SecretString: JSON.stringify({ ...(await read()), ...secrets }),
-      });
-      if (!put.ok) {
-        if (put.error.__type?.endsWith("ResourceNotFoundException")) {
-          throw new SecretsTargetError(
-            `${id} is not in Secrets Manager in ${region}: create it first (the OpenTofu modules in deploy/tofu do)`,
-          );
-        }
-        throw failure("PutSecretValue", put.error, put.status);
-      }
+      await put({ ...(await read()), ...secrets });
     },
   };
 }

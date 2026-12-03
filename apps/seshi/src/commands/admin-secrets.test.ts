@@ -50,6 +50,12 @@ describe("--secrets-to aws-sm://", () => {
     });
     expect(parseAwsSecretUrl("aws-sm://s", { AWS_REGION: "us-east-2" }).region).toBe("us-east-2");
     expect(() => parseAwsSecretUrl("aws-sm://s", {})).toThrow(/no region/);
+    expect(() =>
+      parseAwsSecretUrl(
+        "aws-sm://arn:aws:secretsmanager:us-west-2:1:secret:s?region=us-east-1",
+        {},
+      ),
+    ).toThrow(/not the ARN's region/);
     expect(() => secretsTarget("vault://x", {})).toThrow(/not a target/);
   });
 
@@ -101,10 +107,25 @@ describe("--secrets-to aws-sm://", () => {
     const sm = fakeSecretsManager();
     const target = secretsTarget("aws-sm://seshi?region=us-east-1", KEYS, sm.fetchImpl);
     await target.check();
+    expect(sm.value()).toBe("{}");
     await target.write({ admin_token: "a1" });
     expect(JSON.parse(sm.value() ?? "")).toEqual({ admin_token: "a1" });
     sm.remove();
-    await expect(target.write({ org_key: "o" })).rejects.toThrow(/create it first/);
+    await expect(target.check()).rejects.toThrow(/create it first/);
+  });
+
+  it("fails the check when the secret cannot be written", async () => {
+    const fetchImpl = async (_url: string, init?: RequestInit) => {
+      const target = ((init?.headers ?? {}) as Record<string, string>)["x-amz-target"];
+      return target === "secretsmanager.GetSecretValue"
+        ? Response.json({ SecretString: "{}" })
+        : new Response(JSON.stringify({ __type: "AccessDeniedException", message: "no" }), {
+            status: 400,
+          });
+    };
+    await expect(
+      secretsTarget("aws-sm://seshi?region=us-east-1", KEYS, fetchImpl).check(),
+    ).rejects.toThrow(/AccessDeniedException/);
   });
 
   it("will not replace a secret that holds something else", async () => {

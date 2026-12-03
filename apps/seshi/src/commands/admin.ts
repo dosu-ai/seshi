@@ -19,9 +19,8 @@ import { openServer, SERVER_OPTIONS, serverFailure } from "./server-instance";
 
 const USAGE = `usage: seshi admin init [--config <file>] [--set path=value]… [--owner <id>] [--force] [--rotate-org-key] [--secrets-to <url>] [--json]
        seshi admin init --store <url> [--region <r>] [--owner <id>] [--secrets-to <url>] [--json]
-                                                    --secrets-to file:///path or aws-sm://<secret>[?region=r]:
-                                                    write the tokens there instead of printing them
                                                     writes a starter ./seshi.toml (or --config) first
+       --secrets-to file:///path or aws-sm://<secret>[?region=r]: write the tokens there instead of printing them
 ${BUCKET_USAGE}`;
 
 /** A server config with only the bucket in it: what `seshi serve` needs to start. */
@@ -133,10 +132,15 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
       target = secretsTarget(values["secrets-to"], ctx.env);
       await target.check();
     } catch (err) {
-      if (err instanceof SecretsTargetError) {
-        return fail(ctx, json, EXIT.config, "config", err.message);
-      }
-      throw err;
+      // Credentials that cannot be had (AWS_PROFILE, no role) are a --secrets-to problem here.
+      const text = message(err);
+      return fail(
+        ctx,
+        json,
+        EXIT.config,
+        "config",
+        err instanceof SecretsTargetError ? text : `--secrets-to ${values["secrets-to"]}: ${text}`,
+      );
     }
   }
   const cwd = process.cwd();
