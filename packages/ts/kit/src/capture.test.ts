@@ -170,7 +170,7 @@ describe("onPath", () => {
       // This machine's own conventions: Windows finds claude.exe through PATHEXT and splits
       // PATH on ";" (its folders hold a ":").
       const windows = process.platform === "win32";
-      writeFileSync(join(dir, windows ? "claude.EXE" : "claude"), "");
+      writeFileSync(join(dir, windows ? "claude.EXE" : "claude"), "", { mode: 0o755 });
       const host = {
         env: { PATH: [join(dir, "nowhere"), dir].join(delimiter), PATHEXT: ".EXE;.CMD" },
         home: dir,
@@ -179,6 +179,18 @@ describe("onPath", () => {
       expect(onPath(host, "claude")).toBe(true);
       expect(onPath(host, "cursor-agent")).toBe(false);
       expect(onPath({ ...host, env: {} }, "claude")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("skips a file that is not executable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-onpath-"));
+    try {
+      writeFileSync(join(dir, "claude"), "", { mode: 0o644 });
+      expect(onPath({ env: { PATH: dir }, home: dir, platform: process.platform }, "claude")).toBe(
+        false,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1504,7 +1504,7 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
           "Capture was not fully enabled (see errors or notes above).",
           ...installErr.map((line) => `  ${line}`),
         ]),
-    ...(capturing ? ["", SANDBOX_SEPARATE_NOTE] : []),
+    ...(capturing && sandboxExists(ctx, args.dir) ? ["", SANDBOX_SEPARATE_NOTE] : []),
   ];
   if (!args.json) emit(ctx, false, appliedDoc, appliedLines);
   // Searchable at once: past sessions too, if the user opts in (a prompt, or --backfill).
@@ -1531,6 +1531,11 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
   if (args.json)
     emit(ctx, true, { ...appliedDoc, ...(backfill ? { backfill } : {}) }, appliedLines);
   return installCode;
+}
+
+/** Whether `seshi local` made a sandbox (with its sample session) at `dir` or the default. */
+function sandboxExists(ctx: CommandContext, dir: string | undefined): boolean {
+  return existsSync(sandboxLayout(resolve(dir ?? localDataDir(ctx.env))).metaFile);
 }
 
 /** After `local capture --yes`: the sample session is not in the store real sessions go to. */
