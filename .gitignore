@@ -2,9 +2,9 @@ node_modules/
 .env
 .env.*
 !.env.example
-# What deploy/docker/README.md has an operator add beside the kit: seshi.toml can hold tokens.
-deploy/docker/config/
-deploy/docker/compose.override.yaml
+# What deploy/compose/README.md has an operator add beside the kit: seshi.toml can hold tokens.
+deploy/compose/config/
+deploy/compose/compose.override.yaml
 .DS_Store
 dist/
 

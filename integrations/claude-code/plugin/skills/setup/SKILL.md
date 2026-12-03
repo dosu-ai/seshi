@@ -107,7 +107,7 @@ Ask these together, offering the choices:
    B2, DigitalOcean Spaces and GCS's S3 API lack conditional writes and cannot hold a seshi
    bucket.
 4. **For a server: where will it run, and how do people sign in?**
-   - Where: Docker Compose on one host (the kit in `deploy/docker/`), Kubernetes (the Helm chart
+   - Where: Docker Compose on one host (the kit in `deploy/compose/`), Kubernetes (the Helm chart
      `oci://ghcr.io/dosu-ai/charts/seshi`), another container platform (the image
      `ghcr.io/dosu-ai/seshi`), or this machine, to try it.
    - Sign-in: an OIDC identity provider (Okta, Microsoft Entra ID, Google, Auth0, Keycloak, …),
@@ -213,7 +213,7 @@ Work in a folder for the deployment (the Docker kit's folder, or a new one). Kee
 `secrets/` folder there: `( umask 077; mkdir -p secrets )`, and add `secrets/` to
 `.gitignore` if it is in a repository.
 
-**The config.** With the Docker kit, copy `deploy/docker/.env.example` to `.env`
+**The config.** With the Docker kit, copy `deploy/compose/.env.example` to `.env`
 (`chmod 600 .env`) and set `SESHI_*` names there; otherwise write `seshi.toml` (start from
 `seshi.example.toml`). Every secret is a reference, `{ env = "NAME" }` or
 `{ file = "/path" }`, never a value in the file. For the bucket, prefer the platform's own

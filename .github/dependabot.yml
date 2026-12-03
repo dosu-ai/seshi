@@ -14,7 +14,7 @@ updates:
     commit-message:
       prefix: ci
   - package-ecosystem: docker-compose
-    directory: /deploy/docker
+    directory: /deploy/compose
     schedule:
       interval: weekly
     groups:

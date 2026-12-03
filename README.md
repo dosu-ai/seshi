@@ -142,7 +142,7 @@ curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh 
 ```
 
 The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
-[deploy/docker/](deploy/docker/README.md) runs it with Docker Compose, and the Helm chart
+[deploy/compose/](deploy/compose/README.md) runs it with Docker Compose, and the Helm chart
 [`oci://ghcr.io/dosu-ai/charts/seshi`](deploy/helm/seshi)
 runs it on Kubernetes.
 
