@@ -9,7 +9,8 @@ export * from "./format";
 export const CURSOR_CLOUD_FORMAT: FormatAdapter = {
   source: CURSOR_CLOUD_API,
   chunkable: true,
-  version: "1",
+  // 2: a tool call's arguments or result Cursor cut (`truncated: { args, result }`) is marked.
+  version: "2",
   detect: { record: isRunLine },
   normalize: (transcript, chunk) =>
     normalizeCursorCloud(transcript, { partial: chunk !== undefined }),

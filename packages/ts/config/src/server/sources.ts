@@ -215,9 +215,9 @@ export const cursorCloudSource = z
       .int()
       .min(1)
       .max(60)
-      .default(25)
+      .default(20)
       .describe(
-        "Run streams one poll opens at most (Cursor allows 60 a minute); the rest wait for the next.",
+        "Run streams after which a poll starts no more runs; the rest wait for the next poll.",
       ),
     usage: z
       .boolean()

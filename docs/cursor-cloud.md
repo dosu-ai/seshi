@@ -22,7 +22,7 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
    api_key = { env = "CURSOR_API_KEY" }
    # interval = "5m"       # how often it polls
    # lookback = "25h"      # how far back Cursor still has a run's events
-   # max_streams = 25      # run streams one poll opens at most (Cursor allows 60 a minute)
+   # max_streams = 20      # run streams after which a poll starts no more runs
    # usage = true          # also read each run's token usage
    # visibility = "owner"  # default: default_visibility (org)
    ```
@@ -36,8 +36,9 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
 3. Restart `seshi serve` (with the worker role). `seshi sync status cursor-cloud` says the source
    is polled; `seshi sync run cursor-cloud` polls it once.
 
-Sessions belong to the source's service account, `svc:<id>` (X5.4). Cursor's API names no
-person behind an agent, so none is recorded.
+Sessions belong to the source's service account, `svc:<id>` (X5.4). With a member's key, they
+also carry that member's email, name and Cursor user id as claims; a service account's key
+names no one.
 
 ## The 24-hour window
 
@@ -91,6 +92,16 @@ again next poll; the other agents go on. Cursor's 429 and 5xx answers are tried 
 waiting as long as `Retry-After` asks (up to a minute). A stream that sends nothing, not even a
 heartbeat, for 60 seconds counts as stalled. A refused key (401, 403) fails the poll. A listing
 of more than 20,000 agents, or runs of one agent, fails rather than leave the rest out.
+
+## Cursor's limits on run streams
+
+Cursor allows 20 run-stream opens a minute and 600 an hour per member (or service account),
+across all their keys. The poller paces its opens to both, so a backlog is read at about 20 runs
+a minute. When the next open would wait more than a minute, the poll stops opening streams and
+the rest wait for the next poll.
+
+`max_streams` is where a poll stops starting runs: a larger value makes a poll longer, not
+faster.
 
 ## The org's exclude list
 

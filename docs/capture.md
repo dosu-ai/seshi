@@ -112,7 +112,8 @@ past day.
 Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
 the agent's PATH; `--command <program>` names it. A Claude Code plugin with the same hooks and
 skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
-managed settings. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
+managed settings. To wire up every agent for every user of a fleet's machines, see
+[fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
 Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
 started is still running, the service's uploader waits for it to stop and then takes over. A
 service does not get your shell's environment: the launchd and systemd entries carry

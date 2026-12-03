@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -724,6 +725,23 @@ describe("the rules cache", () => {
       SESHI_NO_UPLOADER: "1",
     };
     expect((await captureRules({ ...host, env }, paths)).error).toBeUndefined();
+  });
+
+  it("does not take a managed config it cannot look at for an absent one", async () => {
+    if (process.getuid?.() === 0 || process.platform === "win32") return;
+    cliConfig("[capture]\nenabled = true\n");
+    const locked = join(dir, "locked");
+    const env = { ...host.env, SESHI_MANAGED_CONFIG: join(locked, "managed.toml") };
+    // Cached while the managed file is absent.
+    expect((await captureRules({ ...host, env }, paths)).error).toBeUndefined();
+    mkdirSync(locked);
+    writeFileSync(join(locked, "managed.toml"), "[capture]\nenabled = false\n");
+    chmodSync(locked, 0o000);
+    try {
+      expect((await captureRules({ ...host, env }, paths)).error).toBeDefined();
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   it("never serves one environment's config error to another", async () => {

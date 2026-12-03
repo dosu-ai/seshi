@@ -550,7 +550,7 @@ a Datadog span it cannot parse, a Cursor run whose events expired) is recorded u
 |---|---|
 | `otlp` | `quiet_period` (`"10m"`): a session is published once its spans have been quiet this long (F4.4). The destination posts to `POST /otlp/v1/traces` with a service token for this source ([docs/otlp.md](otlp.md)) |
 | `datadog` | `site` (`"datadoghq.com"`), `api_url` (instead of `https://api.<site>`: a proxy; `https`, or `http` to localhost only), `api_key`, `app_key` (secrets), `ml_app`, `tags` (each `key:value`; a span must carry all), `interval` (`"5m"`), `overlap` (`"10m"`), `lag` (`"2m"`), `backfill` (`"7d"`), `page_size` (`500`, at most 5000), `quiet_period` (`"10m"`): polls Datadog LLM Observability ([docs/datadog.md](datadog.md)) |
-| `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`25`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
+| `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`20`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
 | `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `account_name`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path` |
 
 Ids are unique, and an `s3` source may not read seshi's own bucket and prefix, or its own
@@ -836,10 +836,26 @@ resolved once, when the session is first seen, and kept: see
 ```
 
 `SESHI_SESSION_ID`, `SESHI_AGENT` and `SESHI_NO_UPLOADER` are capture's own variables, not
-settings; both loaders pass over them (with `SESHI_CONFIG`). Claude Code sets the first two for
+settings; both loaders pass over them (with `SESHI_CONFIG` and `SESHI_MANAGED_CONFIG`). Claude Code sets the first two for
 every command it runs in a captured session, so the `/session-capture` skill can name the session.
 They also pass over `SESHI_TOKEN`, a name scripts use for the token they pipe to
 `seshi login --token -`: seshi never reads a token from the environment itself.
+
+### The managed config (fleet rollout)
+
+An IT admin can give every user on a machine the same settings with a managed config, a second
+file in this format that an MDM puts in a folder only administrators write:
+`/Library/Application Support/seshi/managed.toml` (macOS), `/etc/seshi/managed.toml` (Linux),
+`%ProgramData%\seshi\managed.toml` (Windows); `SESHI_MANAGED_CONFIG` names another, to try one.
+It is read with the user's own file: its `server`, `[serverless]` and `capture.remotes` win over
+the user's; its `capture.exclude`, `capture.redact_tool_calls`, `[[capture.paths]]` and
+`[[labels.paths]]` are added to the user's; everything else is a default the user's file may
+change. `SESHI_*` and `--set` still go over both. A `[managed]` table, which only it may hold,
+says which agents each user gets and whether the uploader runs as a service. For a server
+without an IdP, the org key goes in a file named `org-key` beside it. On macOS and Linux, seshi uses it only when root (or the user
+reading it) owns it and no one else can write it, and stops with an error when it is there but
+cannot be read. On Windows seshi does not check its ACL when reading it: `seshi managed install`
+makes its folder Administrators' own, users reading only. See [fleet.md](fleet.md).
 
 `seshi login --server <url>` writes `server` here, and `--user` writes `user`; everything else
 in the file is left as written. The credentials themselves are never in this file: they go in
