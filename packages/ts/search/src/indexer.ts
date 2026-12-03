@@ -7,6 +7,7 @@ import {
   type SessionMetadata,
   type Trace,
 } from "@seshi/model";
+import { callCost } from "@seshi/model/pricing";
 import {
   changeStamp,
   decodeJson,
@@ -279,6 +280,7 @@ export function indexedCalls(
       cache_creation_input_tokens: count(usage.cache_creation_input_tokens),
       reasoning_tokens: count(usage.reasoning_tokens),
       total_tokens: count(usage.total_tokens),
+      cost_usd: callCost(call),
       stop_reason: typeof call.stop_reason === "string" ? call.stop_reason : undefined,
       error: typeof call.error === "string" ? call.error : undefined,
     };

@@ -25,6 +25,7 @@
       "!spec/testdata",
       "!**/testdata",
       "!packages/ts/review/src/labelled-fixtures.json",
+      "!packages/ts/model/src/pricing/prices.json",
       "!**/*.md"
     ]
   },

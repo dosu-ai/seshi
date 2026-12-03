@@ -82,6 +82,17 @@ function tokensText(header: SessionHeader): string {
   ].join(", ");
 }
 
+/** `cost $1.24`, `cost $1.24 (3 calls unpriced)`, or nothing when no call has a price. */
+function costText(h: SessionHeader): string | undefined {
+  const unpriced =
+    h.unpriced_calls > 0
+      ? `${count(h.unpriced_calls)} call${h.unpriced_calls === 1 ? "" : "s"} unpriced`
+      : undefined;
+  if (h.cost_usd <= 0) return unpriced;
+  const usd = h.cost_usd < 0.01 ? "<$0.01" : `$${h.cost_usd.toFixed(2)}`;
+  return unpriced ? `cost ${usd} (${unpriced})` : `cost ${usd}`;
+}
+
 export function headerLines(h: SessionHeader): string[] {
   return [
     printable(
@@ -106,6 +117,7 @@ export function headerLines(h: SessionHeader): string[] {
               Object.values(h.tokens).some((n) => n > 0) ? ` (tokens ${tokensText(h)})` : ""
             }`
           : undefined,
+        costText(h),
       ]
         .filter((p) => p !== undefined)
         .join(" · "),

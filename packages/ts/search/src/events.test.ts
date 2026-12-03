@@ -178,6 +178,9 @@ describe("read_session's events", () => {
         reasoning_tokens: 0,
         total_tokens: 0,
       },
+      // No price for "opus" or "haiku": every call with tokens is unpriced.
+      cost_usd: 0,
+      unpriced_calls: 3,
     });
     expect(got).toMatchObject({ mode: "condensed", from: 0, to: 7 });
     expect(got.next).toBeUndefined();
