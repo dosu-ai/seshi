@@ -1,3 +1,12 @@
+# [0.51.0](https://github.com/dosu-ai/seshi/compare/v0.50.0...v0.51.0) (2026-12-03)
+
+
+### Features
+
+* **admin:** start a server from one command, and say what comes next ([#149](https://github.com/dosu-ai/seshi/issues/149)) ([375d7f6](https://github.com/dosu-ai/seshi/commit/375d7f60d96ea288c109156d379f7129e4f344a6))
+* **plugin:** /seshi:setup, a guide agents follow to set seshi up ([#142](https://github.com/dosu-ai/seshi/issues/142)) ([7d77692](https://github.com/dosu-ai/seshi/commit/7d77692975d5a452121ea3ff4912387ebe69a7fd))
+* **search:** say how fresh the index is, and when your latest upload is not in it yet ([#148](https://github.com/dosu-ai/seshi/issues/148)) ([85694e4](https://github.com/dosu-ai/seshi/commit/85694e4a91b2af19d321ff0fa049a3a36f106220))
+
 # [0.50.0](https://github.com/dosu-ai/seshi/compare/v0.49.0...v0.50.0) (2026-12-03)
 
 
