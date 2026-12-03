@@ -14,7 +14,7 @@ function lines(
   identity: Identity,
   mode: "server" | "serverless",
   where: string,
-  login: { mode: string; user?: string; stored_in: string } | undefined,
+  login: { mode: string; user?: string; stored_in: string; github?: string } | undefined,
   style: Style,
 ): string[] {
   const out: string[] = [];
@@ -31,7 +31,9 @@ function lines(
     login?.mode === "org_key"
       ? `the org key, stating '${login.user}'`
       : login?.mode === "oidc"
-        ? "an IdP sign-in"
+        ? login.github
+          ? "a GitHub sign-in"
+          : "an IdP sign-in"
         : login?.mode === "proxy"
           ? "a token the network's proxy adds"
           : "a token";
@@ -76,6 +78,7 @@ export async function run(ctx: CommandContext): Promise<number> {
         stored !== undefined
           ? {
               mode: profile?.mode ?? "org_key",
+              ...(profile?.github ? { github: profile.github.url } : {}),
               stored_in: stored,
               ...(backend instanceof ServerBackend && backend.user ? { user: backend.user } : {}),
             }
