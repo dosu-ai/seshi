@@ -6,7 +6,10 @@ import { parseJsonFile, type SecretBackend, writePrivateFile } from "./secrets";
 export const LOGINS_FILE = "logins.json";
 export const SECRETS_FILE = "credentials.json";
 
-export type LoginMode = "oidc" | "org_key" | "token";
+/** How a login proves who it is. `proxy` keeps no secret: the network's egress proxy adds the
+ * credential to every request to the server (a Claude Code cloud environment's network secret),
+ * so seshi sends none. */
+export type LoginMode = "oidc" | "org_key" | "token" | "proxy";
 export type SecretName = "org_key" | "token" | "session" | "refresh" | "device";
 const SECRET_NAMES: readonly SecretName[] = ["org_key", "token", "session", "refresh", "device"];
 

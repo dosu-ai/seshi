@@ -59,7 +59,9 @@ import type { CommandContext } from "./index";
 
 const USAGE = [
   "usage: seshi capture install [<agent>…] [--service] [--command <program>] [--dry-run]",
+  "       seshi capture install claude-code --cloud [--server <url>] [--repo <folder>] [--dry-run]",
   "       seshi capture uninstall [<agent>…] [--service] [--command <program>]",
+  "       seshi capture uninstall claude-code --cloud [--repo <folder>]",
   "       seshi capture status [--session [<id>]] [--agent <agent>]",
   "       seshi capture pause [<duration>]",
   "       seshi capture resume",
@@ -77,6 +79,10 @@ interface Args {
   command?: string;
   all?: boolean;
   "dry-run"?: boolean;
+  /** Install in a repository, for its Claude Code cloud sessions (`capture-cloud.ts`). */
+  cloud?: boolean;
+  server?: string;
+  repo?: string;
 }
 
 /** The flags, by hand: `--session` takes an optional value, which `parseArgs` cannot. */
@@ -115,6 +121,21 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
       case "--service":
         args.service = true;
         break;
+      case "--cloud":
+        args.cloud = true;
+        break;
+      case "--server": {
+        const v = value();
+        if (!v) return "--server needs a URL";
+        args.server = v;
+        break;
+      }
+      case "--repo": {
+        const v = value();
+        if (!v) return "--repo needs a folder";
+        args.repo = v;
+        break;
+      }
       case "--all":
         args.all = true;
         break;
@@ -202,7 +223,25 @@ export async function run(ctx: CommandContext): Promise<number> {
   if (parsed["dry-run"] && sub !== "install") {
     return helpOrUsageError(ctx, json, "--dry-run goes only with install", USAGE);
   }
+  if ((parsed.server !== undefined || parsed.repo !== undefined) && !parsed.cloud) {
+    return helpOrUsageError(ctx, json, "--server and --repo go only with --cloud", USAGE);
+  }
+  if (parsed.cloud && sub !== "install" && sub !== "uninstall") {
+    return helpOrUsageError(ctx, json, "--cloud goes only with install and uninstall", USAGE);
+  }
+  if (parsed.cloud && (parsed.service || parsed.command !== undefined || parsed.all)) {
+    return helpOrUsageError(ctx, json, "--cloud takes no --service, --command or --all", USAGE);
+  }
+  if (parsed.cloud && sub === "uninstall" && parsed.server !== undefined) {
+    return helpOrUsageError(ctx, json, "--server goes only with install --cloud", USAGE);
+  }
   try {
+    if (parsed.cloud) {
+      const cloud = await import("./capture-cloud");
+      return sub === "install"
+        ? await cloud.installCloud(ctx, json, parsed)
+        : await cloud.uninstallCloud(ctx, json, parsed);
+    }
     switch (sub) {
       case "install":
         return await install(ctx, json, parsed);

@@ -102,7 +102,8 @@ function warnKeychainLogins(ctx: CommandContext, logins: Logins): void {
     return;
   }
   for (const profile of profiles) {
-    if (profile.stored_in !== "keychain") continue;
+    // A proxy login keeps no secret anywhere.
+    if (profile.stored_in !== "keychain" || profile.mode === "proxy") continue;
     ctx.stderr(
       `seshi: warning: keychain = false, but the login for ${profile.server} keeps its secrets in the OS keychain; run \`seshi logout\` with keychain = true to remove them, then sign in again`,
     );
