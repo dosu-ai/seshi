@@ -1,3 +1,11 @@
+# [0.53.0](https://github.com/dosu-ai/seshi/compare/v0.52.1...v0.53.0) (2026-12-03)
+
+
+### Features
+
+* **cli:** admin init --secrets-to writes tokens to a file or AWS Secrets Manager ([#156](https://github.com/dosu-ai/seshi/issues/156)) ([a4179f7](https://github.com/dosu-ai/seshi/commit/a4179f78cf579d67882f3ac9e142e1476190abcb))
+* **deploy:** move the Helm chart into deploy/helm as its source of truth ([#157](https://github.com/dosu-ai/seshi/issues/157)) ([b9569b3](https://github.com/dosu-ai/seshi/commit/b9569b3e77a5f2d16dfa62ea3dd8068fec31aeb5))
+
 ## [0.52.1](https://github.com/dosu-ai/seshi/compare/v0.52.0...v0.52.1) (2026-12-03)
 
 
