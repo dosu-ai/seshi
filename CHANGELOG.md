@@ -1,3 +1,13 @@
+## [0.45.2](https://github.com/dosu-ai/seshi/compare/v0.45.1...v0.45.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **cursor:** give back a stopped wait's slot, and count a late open when it happens ([6ccfbf5](https://github.com/dosu-ai/seshi/commit/6ccfbf57171b2f21c557bfa79e084904d16a9c6b))
+* **cursor:** honour a block another source's 429 set while a stream open waited ([7e412b6](https://github.com/dosu-ai/seshi/commit/7e412b648305b023802fb3cb2a0642c5f9d4d181))
+* **cursor:** pace Cursor Cloud stream opens to Cursor's limits, mark cut tool calls, claim the key's owner ([c36ee15](https://github.com/dosu-ai/seshi/commit/c36ee15f29dad44f3b4f4dcf1c7c37dd2a9ca877))
+* **cursor:** read carried runs with the next, keep long Retry-After, reserve stream slots, take numeric user ids ([ae91d57](https://github.com/dosu-ai/seshi/commit/ae91d57ccd6e0f8ee189320d62ca987c2073a18e))
+
 ## [0.45.1](https://github.com/dosu-ai/seshi/compare/v0.45.0...v0.45.1) (2026-12-03)
 
 
