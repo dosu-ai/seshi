@@ -17,6 +17,7 @@ export {
   loadCliConfig,
   loadServerConfig,
   loadServerlessConfig,
+  type ManagedInfo,
   SERVER_ONLY_SECTIONS,
   type ServerLoadOptions,
   type ServerlessLoadOptions,
@@ -33,10 +34,24 @@ export {
   type LoadOptions,
   loadConfig,
   nodeFs,
+  type OverrideLayer,
   parseConfigToml,
   secretsIn,
   shapeOf,
 } from "./load";
+export {
+  changeableByOthers,
+  MANAGED_CONFIG_NAME,
+  type ManagedFs,
+  type ManagedLayer,
+  type ManagedSettings,
+  managedConfigPath,
+  managedLayer,
+  managedOrgKeyPath,
+  managedSettingsSchema,
+  readManagedConfig,
+  untrustedFile,
+} from "./managed";
 export { describeOrigin, formatPath, type Origin, Origins, type PathSegment } from "./origins";
 export {
   CONFIG_ENV,

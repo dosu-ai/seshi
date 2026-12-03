@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import type { Identity } from "@seshi/model";
-import { openAccount, serverOf } from "../account/account";
+import { managedOrgKey, openAccount, serverOf } from "../account/account";
 import { openBackend, ServerBackend } from "../backend";
 import { EXIT } from "../cli/exit";
 import { failWith } from "../cli/failures";
@@ -60,17 +60,22 @@ export async function run(ctx: CommandContext): Promise<number> {
     });
     try {
       const identity = await backend.me();
-      const profile =
-        backend.mode === "server"
-          ? account.logins.get(serverOf(account, values.server) as string)
+      const server = backend.mode === "server" ? serverOf(account, values.server) : undefined;
+      const profile = server !== undefined ? account.logins.get(server) : undefined;
+      const managed = managedOrgKey(account);
+      const stored =
+        profile?.stored_in ??
+        (managed && managed.server === server
+          ? `managed config's org key file, ${managed.file}`
+          : undefined);
+      const login =
+        stored !== undefined
+          ? {
+              mode: profile?.mode ?? "org_key",
+              stored_in: stored,
+              ...(backend instanceof ServerBackend && backend.user ? { user: backend.user } : {}),
+            }
           : undefined;
-      const login = profile
-        ? {
-            mode: profile.mode,
-            stored_in: profile.stored_in,
-            ...(backend instanceof ServerBackend && backend.user ? { user: backend.user } : {}),
-          }
-        : undefined;
       emit(
         ctx,
         json,
