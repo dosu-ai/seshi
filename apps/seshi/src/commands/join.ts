@@ -18,7 +18,7 @@ import { printable, styleFor } from "../cli/style";
 import { isServerless } from "../serverless/settings";
 import { type BackfillResult, backfillSinceProblem, offerBackfill } from "./backfill";
 import type { CommandContext } from "./index";
-import { idpCredential, idpLogin, summary } from "./login";
+import { signInLogin, signInProof, summary } from "./login";
 
 const USAGE = `usage: seshi join <invite link> [--browser|--device] [--no-capture]
                   [--backfill <30d>|--no-backfill] [--json]
@@ -134,18 +134,12 @@ export async function run(ctx: CommandContext): Promise<number> {
       ...(machineName ? { name: machineName } : {}),
     };
     let login: { profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> };
-    if (config.oidc) {
-      const credential = await idpCredential(ctx, config, values, style);
-      const redeemed = await redeemInvite(
-        { server },
-        {
-          invite,
-          machine,
-          id_token: credential.tokens.id_token,
-          ...(credential.nonce ? { nonce: credential.nonce } : {}),
-        },
-      ).catch((err: unknown) => refusedInvite(server, err));
-      login = idpLogin(server, config, credential, sessionOf(redeemed));
+    if (config.oidc || config.github) {
+      const proof = await signInProof(ctx, config, values, style);
+      const redeemed = await redeemInvite({ server }, { invite, machine, ...proof.exchange }).catch(
+        (err: unknown) => refusedInvite(server, err),
+      );
+      login = signInLogin(server, config, proof, sessionOf(redeemed));
     } else {
       const redeemed = await redeemInvite({ server }, { invite, machine }).catch((err: unknown) =>
         refusedInvite(server, err),

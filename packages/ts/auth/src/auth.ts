@@ -2,6 +2,7 @@ import { type Claims, type Fetch, Forbidden, Unauthorized, type Visibility } fro
 import { isOwner, type Store, type TokenKind, type TokenRecord } from "@seshi/store";
 import type { JWTVerifyGetKey } from "jose";
 import { idTokenClaims, pickClaims } from "./claims";
+import { GITHUB_SCOPES, GithubTokenError, GithubVerifier } from "./github";
 import { IdTokenError, OidcVerifier } from "./oidc";
 import { isOpaqueToken, secretsEqual } from "./opaque";
 import { claimOwner, isServiceOwner, OwnerAliases, serviceOwner, usernameOwner } from "./owner";
@@ -50,15 +51,22 @@ export interface AuthModes {
   oidc: {
     issuer: string;
     client_id: string;
+    /** An installed app's secret the IdP wants from the CLI (Google); not confidential. */
+    client_secret?: string;
     audience: string;
     scopes: string[];
   } | null;
+  /** Sign-in with GitHub (device flow), or null. */
+  github: { client_id: string; url: string; scopes: string[] } | null;
   session_token_seconds: number;
   delete_fresh_seconds: number;
 }
 
+/** One of `id_token` (an IdP's) or `github_token` (a GitHub access token), whichever the
+ * server signs in with. */
 export interface ExchangeRequest {
-  id_token: string;
+  id_token?: string;
+  github_token?: string;
   nonce?: string;
   machine?: { id: string; name?: string };
   visibility?: Visibility;
@@ -76,7 +84,7 @@ export interface ExchangeResult {
 export interface TokenRequest {
   kind: TokenKind;
   owner?: string;
-  /** For an invite on a server with an IdP: the only email that may redeem it. */
+  /** For an invite on a server with a sign-in: the only email that may redeem it. */
   email?: string;
   service?: string;
   scopes?: Scope[];
@@ -85,12 +93,20 @@ export interface TokenRequest {
   label?: string;
 }
 
+/** Who a sign-in proves the caller is (X5.8, X5.3). */
+export interface SignInIdentity {
+  owner: string;
+  claims: Claims;
+  role: "admin" | "member";
+}
+
 /** `POST /v1/auth/invites/redeem`'s body: the invite, the machine it is redeemed on, and, on a
  * server with an IdP, the same sign-in an exchange takes. */
 export interface RedeemRequest {
   invite: string;
   machine: { id: string; name?: string };
   id_token?: string;
+  github_token?: string;
   nonce?: string;
   visibility?: Visibility;
 }
@@ -104,13 +120,6 @@ export interface RedeemResult {
   session_token?: string;
   expires_at?: string;
   device_token: { token: string; id: string; expires_at: string | null };
-}
-
-/** Who an ID token says signed in. */
-interface Identity {
-  owner: string;
-  role: Exclude<Role, "service">;
-  claims: Claims;
 }
 
 export class AuthRequestError extends Error {
@@ -130,6 +139,12 @@ export class AdminInitError extends Error {
   }
 }
 
+function checkMachine(machine: ExchangeRequest["machine"]): void {
+  if (machine !== undefined && !MACHINE_ID.test(machine.id)) {
+    throw new AuthRequestError("bad_field", "machine.id must be 1-128 letters, digits and . _ : -");
+  }
+}
+
 /** `value` as a person's owner id, exactly as given (an IdP subject is case-sensitive);
  * undefined when it is not one. */
 function personOwner(value: string | undefined): string | undefined {
@@ -142,6 +157,7 @@ export class Auth {
   readonly aliases: OwnerAliases;
   readonly sessions: SessionTokens | undefined;
   readonly oidc: OidcVerifier | undefined;
+  readonly github: GithubVerifier | undefined;
   private readonly now: () => Date;
   private sources: ReadonlySet<string> | undefined;
 
@@ -167,9 +183,14 @@ export class Auth {
     if (settings.oidc && this.sessions === undefined) {
       throw new Error("auth.oidc needs a key in auth.session_keys to sign session tokens");
     }
+    if (settings.github && this.sessions === undefined) {
+      throw new Error("auth.github needs a key in auth.session_keys to sign session tokens");
+    }
+    this.github = settings.github ? new GithubVerifier(settings.github, options.fetch) : undefined;
     this.oidc = settings.oidc
       ? new OidcVerifier({
           issuer: settings.oidc.issuer,
+          ...(settings.oidc.issuers ? { issuers: settings.oidc.issuers } : {}),
           audience: settings.oidc.audience,
           now: this.now,
           ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -185,16 +206,20 @@ export class Auth {
   }
 
   modes(): AuthModes {
-    const { oidc } = this.settings;
+    const { oidc, github } = this.settings;
     return {
       org_key: this.settings.orgKey,
       oidc: oidc
         ? {
             issuer: oidc.issuer,
             client_id: oidc.client_id,
+            ...(oidc.client_secret ? { client_secret: oidc.client_secret } : {}),
             audience: oidc.audience,
             scopes: [...OIDC_SCOPES],
           }
+        : null,
+      github: github
+        ? { client_id: github.client_id, url: github.url, scopes: [...GITHUB_SCOPES] }
         : null,
       session_token_seconds: SESSION_TOKEN_SECONDS,
       delete_fresh_seconds: 600,
@@ -328,41 +353,69 @@ export class Auth {
     }
   }
 
-  /** Check an IdP ID token and answer a session token, and a device token when the request
-   * names a machine (its first sign-in there, or a renewal: earlier device tokens for that
-   * machine are revoked). Throws `AuthRequestError` (`no_idp`) without an IdP, `Unauthorized`
-   * for a token that does not check out. */
+  /** Check a sign-in (an IdP ID token, or a GitHub token) and answer a session token, and a
+   * device token when the request names a machine (its first sign-in there, or a renewal:
+   * earlier device tokens for that machine are revoked). Throws `AuthRequestError` (`no_idp`)
+   * without a sign-in, `Unauthorized` for a token that does not check out. */
   async exchange(request: ExchangeRequest): Promise<ExchangeResult> {
-    this.checkMachine(request.machine);
+    checkMachine(request.machine);
     const identity = await this.signInIdentity(request);
-    return this.grant(identity, {
-      ...(request.machine ? { machine: request.machine } : {}),
-      ...(request.visibility ? { visibility: request.visibility } : {}),
-    });
+    return this.grant(identity, request);
   }
 
-  private checkMachine(machine: { id: string } | undefined): void {
-    if (machine !== undefined && !MACHINE_ID.test(machine.id)) {
-      throw new AuthRequestError(
-        "bad_field",
-        "machine.id must be 1-128 letters, digits and . _ : -",
-      );
-    }
-  }
-
-  /** Who an IdP ID token stands for. Throws `AuthRequestError` (`no_idp`) without an IdP,
-   * `Unauthorized` for a token that does not check out. */
-  private async signInIdentity(request: { id_token: string; nonce?: string }): Promise<Identity> {
-    const { oidc } = this.settings;
-    if (!oidc || !this.oidc || !this.sessions) {
+  /** Who a sign-in proves the caller is, without issuing anything. Throws as `exchange` does. */
+  async signInIdentity(
+    request: Pick<ExchangeRequest, "id_token" | "github_token" | "nonce">,
+  ): Promise<SignInIdentity> {
+    if (!this.sessions || (!this.oidc && !this.github)) {
       throw new AuthRequestError("no_idp", "this server has no IdP; sign in with the org key");
     }
+    const given = [request.id_token, request.github_token].filter((t) => t !== undefined);
+    if (given.length > 1) {
+      throw new AuthRequestError("bad_field", "send one of id_token or github_token, not both");
+    }
+    if (given.length === 0 || given[0] === "") {
+      throw new AuthRequestError(
+        "missing_field",
+        this.github ? "github_token is required" : "id_token is required",
+      );
+    }
+    if (request.github_token !== undefined) {
+      if (!this.github) {
+        throw new AuthRequestError("bad_field", "this server signs in with an IdP: send id_token");
+      }
+      return this.githubIdentity(this.github, request.github_token);
+    }
+    if (!this.oidc) {
+      throw new AuthRequestError(
+        "bad_field",
+        "this server signs in with GitHub: send github_token",
+      );
+    }
+    return this.idTokenIdentity(this.oidc, request.id_token as string, request.nonce);
+  }
+
+  private async idTokenIdentity(
+    verifier: OidcVerifier,
+    idToken: string,
+    nonce: string | undefined,
+  ): Promise<SignInIdentity> {
+    const oidc = this.settings.oidc as NonNullable<AuthSettings["oidc"]>;
     let payload: Record<string, unknown>;
     try {
-      payload = await this.oidc.verify(request.id_token, request.nonce);
+      payload = await verifier.verify(idToken, nonce);
     } catch (err) {
       if (err instanceof IdTokenError) throw new Unauthorized(err.message);
       throw err;
+    }
+    const domains = oidc.hosted_domains ?? [];
+    if (domains.length > 0) {
+      const hd = typeof payload.hd === "string" ? payload.hd.toLowerCase() : undefined;
+      if (hd === undefined || !domains.includes(hd)) {
+        throw new Unauthorized(
+          `the account is not in ${domains.join(" or ")} (hd: ${hd ?? "none, a personal account"})`,
+        );
+      }
     }
     if (oidc.owner_claim === "email" && payload.email_verified === false) {
       throw new Unauthorized(
@@ -376,25 +429,51 @@ export class Auth {
       );
     }
     const claims = idTokenClaims(payload);
-    return { owner, role: this.idpRole(payload, claims), claims };
+    return { owner, claims, role: this.idpRole(payload, claims) };
   }
 
-  /** A session token for someone the IdP vouched for, and a device token when a machine is
-   * named (its first sign-in there, or a renewal: earlier device tokens for that machine are
-   * revoked). */
-  private async grant(
-    identity: Identity,
-    options: {
-      machine?: { id: string; name?: string };
-      visibility?: Visibility;
+  private async githubIdentity(verifier: GithubVerifier, token: string): Promise<SignInIdentity> {
+    const github = this.settings.github as NonNullable<AuthSettings["github"]>;
+    let user: Awaited<ReturnType<GithubVerifier["verify"]>>;
+    try {
+      user = await verifier.verify(token);
+    } catch (err) {
+      if (err instanceof GithubTokenError) throw new Unauthorized(err.message);
+      throw err;
+    }
+    // GitHub logins are case-insensitive, so lowercased, as org-key usernames are.
+    const owner = github.owner === "id" ? String(user.id) : user.login.toLowerCase();
+    if (!isOwner(owner)) throw new Unauthorized(`'${owner}' cannot be an owner id`);
+    const claims =
+      pickClaims({
+        username: user.login,
+        ...(user.name ? { name: user.name } : {}),
+        ...(user.email ? { email: user.email.toLowerCase() } : {}),
+        account_ids: { github: String(user.id) },
+      }) ?? {};
+    const role =
+      user.admin || (claims.email !== undefined && this.settings.admins.includes(claims.email))
+        ? "admin"
+        : "member";
+    return { owner, claims, role };
+  }
+
+  /** The session token, and the device token when `request` names a machine, for a person
+   * whose sign-in checked out. */
+  async grant(
+    identity: SignInIdentity,
+    request: Pick<ExchangeRequest, "machine" | "visibility"> & {
+      /** Leave the machine's earlier device tokens: the caller retires them (an invite). */
       keepOld?: boolean;
-    },
+    } = {},
   ): Promise<ExchangeResult> {
-    const { machine, visibility } = options;
-    const sessions = this.sessions as SessionTokens;
-    const { owner, role, claims } = identity;
+    if (!this.sessions) {
+      throw new AuthRequestError("no_idp", "this server has no IdP; sign in with the org key");
+    }
+    checkMachine(request.machine);
+    const { owner, claims, role } = identity;
     const scopes = role === "admin" ? [...CREDENTIAL_SCOPES.admin] : this.memberSessionScopes();
-    const session = await sessions.sign({
+    const session = await this.sessions.sign({
       owner,
       role,
       scopes,
@@ -408,16 +487,16 @@ export class Auth {
       role,
       scopes,
     };
-    if (machine) {
+    if (request.machine) {
       const device = await this.deviceToken({
         owner,
-        machine,
+        machine: request.machine,
         scopes: CREDENTIAL_SCOPES.device,
-        visibility,
+        visibility: request.visibility,
         expires_at: new Date(this.now().getTime() + DEVICE_TOKEN_DAYS * DAY_MS),
         created_by: { kind: "person", principal: owner, credential_id: session.id },
         claims,
-        ...(options.keepOld ? { keepOld: true } : {}),
+        ...(request.keepOld ? { keepOld: true } : {}),
       });
       result.device_token = {
         token: device.token,
@@ -426,6 +505,11 @@ export class Auth {
       };
     }
     return result;
+  }
+
+  /** Whether people sign in here (an IdP or GitHub), rather than with the org key. */
+  private signsIn(): boolean {
+    return this.sessions !== undefined && (this.oidc !== undefined || this.github !== undefined);
   }
 
   /** A device token for one machine, revoking the owner's earlier ones for it. */
@@ -472,7 +556,7 @@ export class Auth {
    * invite up. Throws `Unauthorized` for an invite that is not live, `Forbidden` for the wrong
    * person, `AuthRequestError` for a request that does not make sense. */
   async redeemInvite(request: RedeemRequest): Promise<RedeemResult> {
-    this.checkMachine(request.machine);
+    checkMachine(request.machine);
     const invite = await this.tokens.verify(request.invite);
     if (invite?.kind !== "invite") {
       throw new Unauthorized(
@@ -483,15 +567,16 @@ export class Auth {
     const email = invite.claims?.email?.toLowerCase();
     // The admin's choice of visibility, when the invite has one, is not the redeemer's to change.
     const visibility = invite.visibility ?? request.visibility;
-    if (this.settings.oidc) {
-      if (request.id_token === undefined) {
+    if (this.signsIn()) {
+      if (request.id_token === undefined && request.github_token === undefined) {
         throw new AuthRequestError(
           "sign_in_needed",
-          "this server signs in through its IdP: redeem the invite with an id_token",
+          "this server signs in through its IdP: redeem the invite with the sign-in (id_token or github_token)",
         );
       }
       const identity = await this.signInIdentity({
-        id_token: request.id_token,
+        ...(request.id_token !== undefined ? { id_token: request.id_token } : {}),
+        ...(request.github_token !== undefined ? { github_token: request.github_token } : {}),
         ...(request.nonce !== undefined ? { nonce: request.nonce } : {}),
       });
       if (pinned !== undefined && identity.owner !== pinned) {
@@ -512,8 +597,8 @@ export class Auth {
       await this.useInvite(invite, identity.owner, request.machine, device.id);
       return { ...result, device_token: device };
     }
-    if (request.id_token !== undefined) {
-      throw new AuthRequestError("bad_field", "this server has no IdP: send no id_token");
+    if (request.id_token !== undefined || request.github_token !== undefined) {
+      throw new AuthRequestError("bad_field", "this server has no IdP: send no sign-in");
     }
     if (pinned === undefined) {
       throw new Unauthorized("this invite names no one, and this server has no IdP to ask");
@@ -689,7 +774,7 @@ export class Auth {
     if (email !== undefined && !/^[^\s@]+@[^\s@]+$/.test(email)) {
       throw new AuthRequestError("bad_field", "email must be an email address");
     }
-    if (!this.settings.oidc) {
+    if (!this.signsIn()) {
       if (owner === undefined) {
         throw new AuthRequestError(
           "bad_field",

@@ -11,6 +11,7 @@ import {
 import type { Identity } from "@seshi/model";
 import { type Account, fallbackWarning, openAccount, serverOf } from "../account/account";
 import { writeCliKeyIfValid } from "../account/cli-file";
+import { githubDeviceFlow } from "../account/github";
 import type { LoginProfile } from "../account/logins";
 import {
   browserFlow,
@@ -87,26 +88,71 @@ async function identify(server: string, token: string, user?: string): Promise<I
   }
 }
 
-/** Sign in at the server's IdP, in the browser or with a device code: the IdP's tokens, for
- * an exchange (or an invite's redemption) to turn into seshi's. */
-export async function idpCredential(
+/** What signing in through the server's IdP, or GitHub, proves: the fields to send to
+ * `POST /v1/auth/exchange` (or anything that takes the same sign-in), the secret that renews the
+ * sign-in, and where to renew it. Runs the device or browser flow with the person. */
+export interface SignInProof {
+  exchange: { id_token: string; nonce?: string } | { github_token: string };
+  /** An IdP refresh token, or the GitHub token itself. */
+  refresh?: string;
+  renewal: Pick<LoginProfile, "oidc" | "github">;
+}
+
+export async function signInProof(
   ctx: CommandContext,
   config: AuthConfig,
-  values: { browser?: boolean; device?: boolean },
+  values: Pick<Values, "browser" | "device">,
   style: Style,
-): Promise<IdpCredential> {
-  const oidc = config.oidc as NonNullable<AuthConfig["oidc"]>;
+): Promise<SignInProof> {
   const fetchImpl = (input: string, init?: RequestInit) => globalThis.fetch(input, init);
+  const promptCode = (code: DeviceCode) => {
+    ctx.stderr(
+      `To sign in, open ${style.link(printable(code.verification_uri))} and enter the code ${style.bold(printable(code.user_code))}`,
+    );
+    if (code.verification_uri_complete) {
+      ctx.stderr(`  or open ${style.link(printable(code.verification_uri_complete))}`);
+    }
+    ctx.stderr(style.progress("Waiting for you to sign in…"));
+  };
+  if (config.github) {
+    if (values.browser) {
+      throw new Refused(
+        EXIT.usage,
+        "usage",
+        "GitHub sign-in uses the device flow (a code to enter in any browser): leave out --browser",
+      );
+    }
+    const github = config.github;
+    const tokens = await githubDeviceFlow({
+      url: github.url,
+      clientId: github.client_id,
+      scopes: github.scopes,
+      fetch: fetchImpl,
+      prompt: promptCode,
+    });
+    return {
+      exchange: { github_token: tokens.access_token },
+      refresh: tokens.access_token,
+      renewal: { github: { url: github.url, client_id: github.client_id } },
+    };
+  }
+  const oidc = config.oidc as NonNullable<AuthConfig["oidc"]>;
+  const secret = oidc.client_secret ? { clientSecret: oidc.client_secret } : {};
   const discovery = await discover(oidc.issuer, fetchImpl);
   const scopes = signInScopes(oidc.scopes, discovery);
   const useBrowser =
     values.browser === true ||
     (values.device !== true && discovery.device_authorization_endpoint === undefined);
+  let tokens: IdpTokens;
+  let nonce: string | undefined;
+  let flow: "device" | "browser";
   if (useBrowser) {
+    flow = "browser";
     const terminal = ctx.terminal ? await ctx.terminal() : undefined;
     const signedIn = await browserFlow({
       discovery,
       clientId: oidc.client_id,
+      ...secret,
       scopes,
       fetch: fetchImpl,
       open: async (url) => (terminal ? terminal.openUrl(url) : false),
@@ -115,67 +161,30 @@ export async function idpCredential(
         ctx.stderr(`  ${style.link(printable(url))}`);
       },
     });
-    return { discovery, tokens: signedIn, nonce: signedIn.nonce, flow: "browser" };
+    tokens = signedIn;
+    nonce = signedIn.nonce;
+  } else {
+    flow = "device";
+    tokens = await deviceFlow({
+      discovery,
+      clientId: oidc.client_id,
+      ...secret,
+      scopes,
+      fetch: fetchImpl,
+      prompt: promptCode,
+    });
   }
-  const tokens = await deviceFlow({
-    discovery,
-    clientId: oidc.client_id,
-    scopes,
-    fetch: fetchImpl,
-    prompt: (code: DeviceCode) => {
-      ctx.stderr(
-        `To sign in, open ${style.link(printable(code.verification_uri))} and enter the code ${style.bold(printable(code.user_code))}`,
-      );
-      if (code.verification_uri_complete) {
-        ctx.stderr(`  or open ${style.link(printable(code.verification_uri_complete))}`);
-      }
-      ctx.stderr(style.progress("Waiting for you to sign in…"));
-    },
-  });
-  return { discovery, tokens, flow: "device" };
-}
-
-export interface IdpCredential {
-  discovery: Awaited<ReturnType<typeof discover>>;
-  tokens: IdpTokens;
-  nonce?: string;
-  flow: "device" | "browser";
-}
-
-/** The login an IdP sign-in leaves: the profile to file and the secrets to keep. */
-export function idpLogin(
-  server: string,
-  config: AuthConfig,
-  credential: IdpCredential,
-  exchanged: Pick<ExchangeResult, "owner" | "role" | "scopes" | "session_token" | "expires_at"> & {
-    device_token?: { token: string; id: string; expires_at: string | null };
-  },
-): { profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> } {
-  const oidc = config.oidc as NonNullable<AuthConfig["oidc"]>;
-  const device = exchanged.device_token;
-  const now = new Date().toISOString();
   return {
-    profile: {
-      server,
-      mode: "oidc",
-      owner: exchanged.owner,
-      role: exchanged.role,
-      scopes: exchanged.scopes,
+    exchange: { id_token: tokens.id_token, ...(nonce ? { nonce } : {}) },
+    ...(tokens.refresh_token ? { refresh: tokens.refresh_token } : {}),
+    renewal: {
       oidc: {
         issuer: oidc.issuer,
         client_id: oidc.client_id,
-        token_endpoint: credential.discovery.token_endpoint,
-        flow: credential.flow,
+        ...(oidc.client_secret ? { client_secret: oidc.client_secret } : {}),
+        token_endpoint: discovery.token_endpoint,
+        flow,
       },
-      session: { issued_at: now, expires_at: exchanged.expires_at },
-      delete_fresh_seconds: config.delete_fresh_seconds,
-      ...(device?.expires_at ? { device: { id: device.id, expires_at: device.expires_at } } : {}),
-      signed_in_at: now,
-    },
-    secrets: {
-      session: exchanged.session_token,
-      ...(credential.tokens.refresh_token ? { refresh: credential.tokens.refresh_token } : {}),
-      ...(device ? { device: device.token } : {}),
     },
   };
 }
@@ -188,13 +197,13 @@ async function idpSignIn(
   values: Values,
   style: Style,
 ): Promise<{ profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> }> {
-  const credential = await idpCredential(ctx, config, values, style);
+  const fetchImpl = (input: string, init?: RequestInit) => globalThis.fetch(input, init);
+  const proof = await signInProof(ctx, config, values, style);
   const machineName = hostname().slice(0, 128);
   const exchanged = await exchangeIdToken(
-    { server },
+    { server, fetch: fetchImpl },
     {
-      id_token: credential.tokens.id_token,
-      ...(credential.nonce ? { nonce: credential.nonce } : {}),
+      ...proof.exchange,
       machine: { id: account.logins.machineId(), ...(machineName ? { name: machineName } : {}) },
       ...(values.visibility ? { visibility: values.visibility as "org" | "owner" } : {}),
     },
@@ -204,13 +213,48 @@ async function idpSignIn(
     }
     throw err;
   });
-  return idpLogin(server, config, credential, exchanged);
+  return signInLogin(server, config, proof, exchanged);
+}
+
+/** The login a sign-in leaves (an exchange, or an invite's redemption): the profile to file
+ * and the secrets to keep. */
+export function signInLogin(
+  server: string,
+  config: AuthConfig,
+  proof: SignInProof,
+  exchanged: Pick<ExchangeResult, "owner" | "role" | "scopes" | "session_token" | "expires_at"> & {
+    device_token?: { token: string; id: string; expires_at: string | null };
+  },
+): { profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> } {
+  const device = exchanged.device_token;
+  const now = new Date().toISOString();
+  return {
+    profile: {
+      server,
+      mode: "oidc",
+      owner: exchanged.owner,
+      role: exchanged.role,
+      scopes: exchanged.scopes,
+      ...proof.renewal,
+      session: { issued_at: now, expires_at: exchanged.expires_at },
+      delete_fresh_seconds: config.delete_fresh_seconds,
+      ...(device?.expires_at ? { device: { id: device.id, expires_at: device.expires_at } } : {}),
+      signed_in_at: now,
+    },
+    secrets: {
+      session: exchanged.session_token,
+      ...(proof.refresh ? { refresh: proof.refresh } : {}),
+      ...(device ? { device: device.token } : {}),
+    },
+  };
 }
 
 export function summary(profile: LoginProfile, style: Style): string[] {
   const how =
     profile.mode === "oidc"
-      ? "through the IdP"
+      ? profile.github
+        ? "with GitHub"
+        : "through the IdP"
       : profile.mode === "org_key"
         ? `with the org key, as ${profile.user}`
         : profile.mode === "proxy"
@@ -306,7 +350,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       values.token === undefined &&
       values.key === undefined &&
       !values["proxy-auth"] &&
-      !!config.oidc;
+      !!(config.oidc || config.github);
     if (values.visibility !== undefined && !viaIdp) {
       throw new Refused(
         EXIT.usage,
@@ -346,12 +390,12 @@ export async function run(ctx: CommandContext): Promise<number> {
         signed_in_at: now,
       };
       secrets = { token };
-    } else if (values.key !== undefined || (!config.oidc && config.org_key)) {
+    } else if (values.key !== undefined || (!config.oidc && !config.github && config.org_key)) {
       if (!config.org_key) {
         throw new Refused(
           EXIT.auth,
           "no_org_key",
-          `${server} does not take the org key; sign in through its IdP: seshi login`,
+          `${server} does not take the org key; sign in through its ${config.github ? "GitHub" : "IdP"}: seshi login`,
         );
       }
       let key: string;
@@ -391,7 +435,7 @@ export async function run(ctx: CommandContext): Promise<number> {
           `seshi: warning: stating the OS user name '${user}'; set it with --user or SESHI_USER`,
         );
       }
-    } else if (config.oidc) {
+    } else if (config.oidc || config.github) {
       ({ profile, secrets } = await idpSignIn(ctx, account, server, config, values, style));
     } else {
       throw new Refused(
@@ -426,7 +470,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       },
       () => {
         const lines = summary(saved, style);
-        if (saved.mode === "oidc" && secrets.refresh === undefined) {
+        if (saved.mode === "oidc" && !saved.github && secrets.refresh === undefined) {
           lines.push(
             "The IdP gave no refresh token: sign in again when the session ends (1 hour).",
           );

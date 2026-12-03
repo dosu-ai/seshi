@@ -517,13 +517,15 @@ export function createApp(instance: Instance) {
 
   route("POST", "/v1/auth/exchange", async ({ request }) => {
     const body = await readJson(request, 64 * 1024);
-    const idToken = str(body, "id_token", true) as string;
+    const idToken = str(body, "id_token");
+    const githubToken = str(body, "github_token");
     const nonce = str(body, "nonce");
     const machine = machineField(body.machine);
     const visibility = visibilityField(body.visibility);
     try {
       const result = await auth.exchange({
-        id_token: idToken,
+        ...(idToken !== undefined ? { id_token: idToken } : {}),
+        ...(githubToken !== undefined ? { github_token: githubToken } : {}),
         ...(nonce !== undefined ? { nonce } : {}),
         ...(machine ? { machine } : {}),
         ...(visibility ? { visibility } : {}),

@@ -72,7 +72,8 @@ The settings most servers need ([config.md](config.md) has all of them):
 | Setting | Env | Purpose |
 |---|---|---|
 | `auth.tokens.<name>` | `SESHI_AUTH__TOKENS__<NAME>` | Static tokens, for one person and development: each is everything for its owner (`SESHI_AUTH__TOKENS__ALICE=…`, 16+ characters, `openssl rand -hex 24`). For a team, use `seshi admin init` and the org key or an IdP instead |
-| `auth.oidc.*`, `auth.session_keys.*` | `SESHI_AUTH__OIDC__ISSUER`, `…__CLIENT_ID`, `SESHI_AUTH__SESSION_KEYS__K1` | Sign-in through your IdP (X5.2) and the key session tokens are signed with (32+ characters) |
+| `auth.oidc.*`, `auth.session_keys.*` | `SESHI_AUTH__OIDC__ISSUER`, `…__CLIENT_ID`, `SESHI_AUTH__SESSION_KEYS__K1` | Sign-in through your IdP (X5.2), Google included, and the key session tokens are signed with (32+ characters) |
+| `auth.github.*` | `SESHI_AUTH__GITHUB__CLIENT_ID`, `…__CLIENT_SECRET`, `…__ORGS` | Sign-in with GitHub instead, for a team without an IdP ([below](#sign-in-without-okta-or-entra-google-or-github)) |
 | `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | Default `true`: members holding the org key write as the username they state (X5.12) |
 | `store.url` | `SESHI_STORE__URL` | Required: `r2://bucket/prefix`, `s3://bucket/prefix`, `az://container/prefix` (Azure Blob Storage), `gs://bucket/prefix` (Google Cloud Storage), or `file:///path` |
 | `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | The bucket's keys and where it is. Unset, the standard `AWS_*` / `S3_*` (and `R2_*` for `r2://`) variables apply, then for `s3://` an ECS task's or EC2 instance's role; for `az://`, `AZURE_STORAGE_*`, then workload identity ([config.md](config.md#azure-blob-storage-az)); for `gs://`, Application Default Credentials ([config.md](config.md#google-cloud-storage-gs)) |
@@ -290,9 +291,9 @@ the IdP ([cli.md](cli.md#signing-in-f82)).
 | Credential | Who holds it | What it can do |
 |---|---|---|
 | Org key (no IdP) | Every member's CLI and uploader, with `X-Seshi-User: <username>` | Write as that username (lowercased; owner basis `claimed`); read and search org-wide. No deletes; never writes to, replaces or changes the visibility of a session whose owner was verified; replaces a session it wrote only with that session's retraction secret |
-| IdP ID token | The CLI, briefly | Nothing but `POST /v1/auth/exchange` and redeeming an invite |
-| Invite | A person who has not joined yet | Nothing but `POST /v1/auth/invites/redeem`, once. 7 days unless the admin says otherwise (at most 30). Without an IdP it names its owner, and redeeming it gives a device token for them that also has `sessions:read` and `search` and does not expire; with one, it signs in as usual, and an invite that names an owner or email takes only that person |
-| Session token | The CLI, after sign-in | Read, search; delete the person's own sessions within 10 minutes of being issued. One hour; signed, not stored. An admin's (IdP group `admin_group` or an email in `admins`) can do everything |
+| IdP ID token, or GitHub token | The CLI, briefly (GitHub's is kept to renew) | Nothing but `POST /v1/auth/exchange` and redeeming an invite |
+| Invite | A person who has not joined yet | Nothing but `POST /v1/auth/invites/redeem`, once. 7 days unless the admin says otherwise (at most 30). Without an IdP or GitHub it names its owner, and redeeming it gives a device token for them that also has `sessions:read` and `search` and does not expire; with one, it signs in as usual, and an invite that names an owner or email takes only that person |
+| Session token | The CLI, after sign-in | Read, search; delete the person's own sessions within 10 minutes of being issued. One hour; signed, not stored. An admin's (IdP group `admin_group`, GitHub team `admin_team`, or an email in `admins`) can do everything |
 | Device token | The uploader on a laptop | Write the person's own sessions; read, list, export and search them (private ones too), and share or unshare them (`seshi share`), all by being their owner: it has no `sessions:read` or `search`, so it reads no one else's session, even an `org` one. 90 days; signing in again from the machine renews it |
 | Admin token | Admins | Everything, including deletes and token management |
 | Service token | A reader, or an OTLP destination | Read and search org-wide, and `sql` when created with `--scope sql`, or write as `svc:<source-id>` (and read only what it wrote there); never changes a session's visibility (its source's `visibility` decides it) |
@@ -304,6 +305,57 @@ revoked it and within 30 seconds on any other. `POST /v1/tokens/revoke {owner}` 
 a person's tokens at once (X5.11); their sessions stay. Without an IdP, a member who joined
 with an invite is cut off the same way; for the org key the only cut-off is rotating it, which
 every member then sets again.
+
+### Sign-in without Okta or Entra: Google or GitHub
+
+Without an IdP, a team falls back to the org key, and anyone holding it can state any
+username: owners are claimed, not proven, and `owner` visibility keeps nothing private. A team
+that has Google Workspace or a GitHub organization can sign in with it instead; the Workspace
+domain or the organization is the team boundary. Either needs a key in `auth.session_keys`
+(`openssl rand -hex 32`). Set one of `auth.oidc` and `auth.github`. Once everyone has signed
+in, set `auth.org_key.enabled = false`.
+
+**Google Workspace.** In the Google Cloud console, under APIs & Services, Credentials, create
+an OAuth client ID of type **TVs and Limited Input devices**: `seshi login` uses the device
+flow, which Google allows only for that type. (A **Desktop app** client works only with
+`seshi login --browser`, every time: Google refuses the device flow for it.) Google wants the
+client secret even from an installed app and does not treat it as confidential; the server
+hands it to the CLI.
+
+```toml
+[auth.oidc]
+issuer = "https://accounts.google.com"
+client_id = "1234-abc.apps.googleusercontent.com"
+client_secret = "GOCSPX-…"
+hosted_domains = ["acme.com"]   # only acme.com Workspace accounts; required with Google
+owner_claim = "email"           # owner IDs are emails, as org-key usernames usually are
+
+[auth]
+admins = ["ops@acme.com"]       # Google's ID tokens carry no groups
+```
+
+**GitHub.** In the organization's settings, under Developer settings, OAuth Apps, create an
+app (any homepage and callback URL; seshi uses neither) and tick **Enable Device Flow**.
+Generate a client secret for the server. An app the organization owns is allowed to see its
+members; one owned elsewhere needs the organization's approval when it restricts third-party
+access. `seshi login` asks GitHub for `read:org` only.
+
+```toml
+[auth.github]
+client_id = "Ov23li…"
+client_secret = { env = "GITHUB_CLIENT_SECRET" }
+orgs = ["acme"]                  # active members of acme may sign in
+admin_team = "acme/seshi-admins" # its members are admins
+# owner = "id"                   # the numeric user id instead of the login
+# url = "https://github.acme.internal"   # GitHub Enterprise Server
+```
+
+The server asks GitHub about the person at every sign-in and every hourly renewal, so removing
+someone from the organization (or the admin team) ends their reads and searches within the
+hour. The device token their machine uploads with is not checked with GitHub and lasts its 90
+days: revoke their tokens (`seshi tokens revoke --owner`) to stop it at once. A GitHub rate
+limit is not taken for leaving: the renewal fails and is tried again later. A managed config needs nothing more:
+it names the server, and the server tells the CLI how to sign in ([fleet.md](fleet.md)).
 
 ## Who sees what
 
