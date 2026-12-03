@@ -97,9 +97,7 @@ function inClaudeProjects(path: string): boolean {
   return parts.at(-1)?.endsWith(".jsonl") === true && parts.at(-3) === "projects";
 }
 
-/** The agent whose folders hold `path`, when it is another agent's: Copilot's
- * `session-state/<id>/events.jsonl`, Cursor's `agent-transcripts/`, or the home folders of Grok
- * Build, Gemini CLI and Factory Droid. A path in none of them may still be Claude Code's. */
+/** The agent whose folders hold `path`, when it is another agent's. */
 function agentOfPath(path: string): string | undefined {
   const parts = path.split(/[\\/]/);
   if (parts.includes(".copilot")) return "Copilot";
@@ -111,14 +109,10 @@ function agentOfPath(path: string): string | undefined {
   return undefined;
 }
 
-/** Which other agent ran one of Claude Code's hooks, and how that shows; undefined when it is
- * Claude Code. Devin reads `~/.claude/settings.json` by default, Cursor and Grok Build read it and
- * a project's `.claude/settings.json`, and Copilot reads a project's: each runs
- * `seshi hook claude-code` for a session of its own, which would be filed as Claude Code's. A
- * transcript where Claude Code keeps its own decides first, since a Claude Code session started
- * from another agent's shell can inherit that agent's variables. A path is held against a call
- * only when it is in another agent's folders, since the sweep finds Claude Code's sessions in its
- * projects folder alone: a call wrongly ignored there loses nothing, elsewhere it would. */
+/** Which other agent ran one of Claude Code's hooks (Devin, Cursor, Grok Build and Copilot read
+ * its settings), and how that shows; undefined when it is Claude Code. A transcript in Claude
+ * Code's projects folder decides first: a session started from another agent's shell inherits
+ * that agent's variables. */
 export function otherAgent(
   payload: unknown,
   env: Readonly<Record<string, string | undefined>>,
