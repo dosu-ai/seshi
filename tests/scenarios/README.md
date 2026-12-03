@@ -39,8 +39,9 @@ Everything runs in the test process:
   in the process (the CLI's capture commands, hook spool entries) read it; object ages in the
   bucket and transcript times follow it too.
 - **Turns**: one turn is four lines (a prompt, a reply with a tool call, the tool result, a
-  closing reply), about 1,300 characters. One turn is too small for the server's session filter
-  (about 2,000 characters); two pass it.
+  closing reply), about 1,300 characters. One turn passes the server's default session filter
+  (500 characters). A scenario whose first turn must be filtered sets `[filter] min_chars` in
+  `setup.server`, as 13-secrets-across-chunks does.
 
 ## Format
 

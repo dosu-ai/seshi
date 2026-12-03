@@ -1202,7 +1202,14 @@ describe("Datadog Trajectory format", () => {
     expect(read.status).toBe(200);
   });
 
-  it("filters a greeting-sized session", async () => {
+  it("filters a session under the filter's minimum", async () => {
+    // The fixture is over the default minimum (500 characters), so judge it by a higher one.
+    app = createApp({
+      store,
+      storage: { url: store.url },
+      tokens: [{ token: TOKEN, owner: "acme" }],
+      filter: { enabled: true, min_chars: 2000, require_user: true, require_reply: true },
+    });
     const res = await post(STREAM_SMALL);
     expect(res.status).toBe(200);
     expect((await res.json()).status).toBe("filtered");
