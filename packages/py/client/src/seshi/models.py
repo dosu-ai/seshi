@@ -59,7 +59,7 @@ Scope = Literal[
 TokenKind = Literal["org", "admin", "device", "service"]
 OwnerBasis = Literal["verified", "claimed", "service"]
 CallerKind = Literal["person", "device", "service", "admin", "static", "local"]
-SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud"]
+SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
 RenderFormat = Literal["seshi", "letta", "otlp", "atif"]
 """How a trace is returned: `seshi` (`Trace`), `letta` (`LettaTrace`), `otlp` (`OtlpTrace`) or
 `atif` (`AtifDocument`)."""
