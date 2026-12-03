@@ -35,7 +35,10 @@
       "timestamp": "2026-11-20T10:00:10.000Z",
       "tool_call_id": "read_file-1",
       "tool_name": "read_file",
-      "ok": true
+      "ok": true,
+      "size": {
+        "chars": 56
+      }
     },
     {
       "index": 4,
@@ -64,7 +67,10 @@
       "timestamp": "2026-11-20T10:01:06.000Z",
       "tool_call_id": "replace-1",
       "tool_name": "replace",
-      "ok": true
+      "ok": true,
+      "size": {
+        "chars": 78
+      }
     },
     {
       "index": 8,
@@ -81,7 +87,10 @@
       "timestamp": "2026-11-20T10:01:07.000Z",
       "tool_call_id": "run_shell_command-1",
       "tool_name": "run_shell_command",
-      "ok": true
+      "ok": true,
+      "size": {
+        "chars": 14
+      }
     },
     {
       "index": 10,
