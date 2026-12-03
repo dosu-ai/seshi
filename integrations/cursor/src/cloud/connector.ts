@@ -17,9 +17,8 @@
  * Cursor still has them. An error reading one agent is logged and that agent read again next
  * poll; the others go on.
  *
- * Stream opens are paced, per key and across polls, to Cursor's limits per caller (20 a minute,
- * 600 an hour, `StreamPacer`). When Cursor's limits leave no open within a minute, the poll stops
- * opening streams and the rest wait for the next poll at the interval, failing no agent. */
+ * Stream opens are paced per key to Cursor's limits (`StreamPacer`). When none can open within a
+ * minute, the poll stops opening streams and the rest wait for the next poll. */
 
 import { createHash } from "node:crypto";
 import {
@@ -272,9 +271,7 @@ interface Tally {
   errors: number;
 }
 
-/** What a session's envelopes claim of the person behind it: the key's owner, as `GET /v1/me`
- * names them. A member's key lists only that member's agents; a service account's key names
- * no one. A claim, never the owner (X5.4): the session still belongs to `svc:<id>`. */
+/** The key's owner as claims on its sessions; the owner stays `svc:<id>` (X5.4). */
 export function ownerClaims(owner: CursorKeyOwner): Claims | undefined {
   const claims: Claims = {};
   const email = typeof owner.userEmail === "string" ? owner.userEmail.trim() : "";
@@ -284,7 +281,6 @@ export function ownerClaims(owner: CursorKeyOwner): Claims | undefined {
     .map((p) => p.trim())
     .join(" ");
   if (name !== "" && name.length <= 256) claims.name = name;
-  // Cursor documents a number; a string is taken as well.
   const userId =
     typeof owner.userId === "number" && Number.isSafeInteger(owner.userId)
       ? String(owner.userId)
@@ -297,8 +293,7 @@ export function ownerClaims(owner: CursorKeyOwner): Claims | undefined {
 
 export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}): Connector {
   const attempts = options.streamAttempts ?? 3;
-  /** Each caller's stream opens, by key, across polls: Cursor's limits are the caller's, and
-   * two sources with one key share them. */
+  /** By key, across polls: two sources on one key share Cursor's limits. */
   const pacers = new Map<string, StreamPacer>();
   const pacerFor = (key: string) => {
     const id = createHash("sha256").update(key).digest("hex");
@@ -329,19 +324,17 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
       });
       const id = ctx.source.id;
       const now = ctx.now().getTime();
-      /** `limited`: why no more streams open this poll (Cursor's limits), so the rest wait for
-       * the next poll at the interval rather than one at once. */
+      /** `limited`: why Cursor's limits stopped this poll's stream opens. */
       const budget: { streams: number; more: boolean; limited?: string } = {
         streams: config.max_streams,
         more: false,
       };
-      /** No stream left this poll: more next poll, unless it is Cursor's limits that ran out. */
+      /** Out of streams: poll again soon, unless Cursor's limits ran out. */
       const spent = () => {
         if (budget.limited === undefined) budget.more = true;
       };
-      /** Who the key names, read once a poll, when it first has a run to store. An extra: a
-       * refused key fails the poll (the listing already would have), anything else leaves the
-       * claims out and the runs are stored all the same. */
+      /** Read once a poll, when it first stores a run. A refused key fails the poll; any other
+       * error only leaves the claims out. */
       let owner: Promise<Claims | undefined> | undefined;
       const claimsOf = () => {
         owner ??= api.me().then(ownerClaims, (err: unknown) => {
@@ -464,7 +457,7 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
         try {
           events = await replay(agentId, runId);
         } catch (err) {
-          // Cursor's limits, not this agent's: no stream opens for the rest of the poll.
+          // Cursor's limits, not this agent's fault: stop opening streams this poll.
           if (!(err instanceof StreamsLimited)) throw err;
           budget.limited = err.message;
           budget.streams = 0;
@@ -493,9 +486,8 @@ export function cursorCloudConnector(options: CursorCloudConnectorOptions = {}):
             tally.waiting++;
             return false;
           }
-          // A run and the runs carried ahead of it are read as one, past the poll's last
-          // stream if need be: a poll that stopped between them could never reach the run once
-          // the carried runs alone take every stream it has (Cursor's limits still pace them).
+          // A run and the runs carried ahead of it are read as one, even past `max_streams`:
+          // otherwise a run behind enough carried runs would never be reached.
           if (budget.streams <= 0) {
             spent();
             return false;

@@ -217,7 +217,7 @@ export const cursorCloudSource = z
       .max(60)
       .default(20)
       .describe(
-        "Run streams after which a poll starts no more runs; the rest wait for the next poll. A run is read together with the runs carried ahead of it. Opens are paced to Cursor's limits per caller (20 a minute, 600 an hour), so more makes a poll longer, not faster.",
+        "Run streams after which a poll starts no more runs; the rest wait for the next poll.",
       ),
     usage: z
       .boolean()

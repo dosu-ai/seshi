@@ -133,18 +133,16 @@ function cleanArgs(args: unknown): Json {
   return Object.fromEntries(Object.entries(args).filter(([k]) => !ARG_NOISE.has(k)));
 }
 
-/** What a tool call's arguments or result says where Cursor left it out of the stream. */
+/** Stands in for a tool call's arguments or result Cursor cut. */
 export const CUT_BY_CURSOR = "[truncated by Cursor]";
 
-/** Whether Cursor left `field` of a tool call out of its stream as too large. Cursor documents
- * `truncated: { args?: true, result?: true }`, the cut field omitted; a bare `true` (read before
- * the shape was documented) stands for the result. */
+/** Whether Cursor cut `field` (`truncated: { args?, result? }`); a bare `true` means the result. */
 export function cutByCursor(truncated: unknown, field: "args" | "result"): boolean {
   if (truncated === true) return field === "result";
   return isObject(truncated) && truncated[field] === true;
 }
 
-/** A tool call's arguments as the record keeps them: JSON, or the marker where Cursor cut them. */
+/** A tool call's arguments as JSON, or the marker where Cursor cut them. */
 export function argsText(data: Record<string, unknown>): string {
   if (data.args === undefined && cutByCursor(data.truncated, "args")) return CUT_BY_CURSOR;
   return JSON.stringify(cleanArgs(data.args));

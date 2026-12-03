@@ -23,8 +23,7 @@ export class StreamExpired extends CursorApiError {
   }
 }
 
-/** No run stream can be opened now: the caller's budget for them is spent for longer than a poll
- * waits (`MAX_STREAM_WAIT_MS`), or Cursor still answers `429` after waiting it out. */
+/** No run stream can open within `MAX_STREAM_WAIT_MS`, or Cursor still answers `429`. */
 export class StreamsLimited extends CursorApiError {
   constructor(message: string) {
     super(message, 429);
@@ -32,40 +31,34 @@ export class StreamsLimited extends CursorApiError {
   }
 }
 
-/** Cursor's limits on opening a run's stream (`GET …/runs/{runId}/stream`), as its API overview
- * gives them (Dec 2026): 20 a minute and 600 an hour. They belong to the caller, not the key:
- * every key of one user, or of one service account, shares them. */
+/** Cursor's limits on run-stream opens (Dec 2026). They are per caller: all keys of one user or
+ * service account share them. */
 export const STREAM_LIMITS: readonly { opens: number; ms: number }[] = [
   { opens: 20, ms: 60_000 },
   { opens: 600, ms: 3_600_000 },
 ];
 
-/** The longest one stream open waits for room, in all: the shorter window. A longer wait (the
- * hour's opens are spent, or Cursor asks for more) ends the poll's stream opens instead. */
+/** The longest one stream open waits; past it, the poll stops opening streams. */
 export const MAX_STREAM_WAIT_MS = 60_000;
 
-/** One caller's run-stream opens, kept across polls, so that no minute and no hour holds more
- * than `STREAM_LIMITS` allow, wherever Cursor's own windows start. Each open takes its slot when
- * it asks, so callers waiting at once (two sources on one key) wait for different slots. Cursor
- * also counts what the caller opens elsewhere (a script or another tool with a key of the same
- * member): a `429` that leaves blocks the pacer for as long as Cursor asks. */
+/** One caller's run-stream opens across polls, paced to `STREAM_LIMITS`. Each open reserves its
+ * slot when it asks, so two sources on one key wait for different slots. */
 export class StreamPacer {
-  /** The slots taken, oldest first; one can lie ahead of now while its caller waits for it. */
+  /** Slots taken, oldest first; the last can be in the future. */
   private slots: number[] = [];
   /** Cursor asked for no open before this (a `429`). */
   blockedUntil = 0;
 
   constructor(readonly limits: readonly { opens: number; ms: number }[] = STREAM_LIMITS) {}
 
-  /** The limits, as a sentence says them: "20 a minute and 600 an hour". */
+  /** "20 a minute and 600 an hour". */
   describe(): string {
     const per = (ms: number) =>
       ms === 60_000 ? "a minute" : ms === 3_600_000 ? "an hour" : `in ${ms / 1000} s`;
     return this.limits.map((l) => `${l.opens} ${per(l.ms)}`).join(" and ");
   }
 
-  /** When the next open can be, from `now`: after every slot taken, after any block, and where
-   * each window ending there holds no more opens than its limit. */
+  /** When the next open can be, from `now`. */
   next(now: number): number {
     const longest = Math.max(...this.limits.map((l) => l.ms));
     this.slots = this.slots.filter((t) => t > now - longest);
@@ -84,16 +77,14 @@ export class StreamPacer {
     return at - now;
   }
 
-  /** Gives back a slot taken and not used (a block came while its caller waited for it, or the
-   * wait was stopped). */
+  /** Gives back a slot taken and not used. */
   release(at: number): void {
     const i = this.slots.lastIndexOf(at);
     if (i >= 0) this.slots.splice(i, 1);
   }
 
-  /** The open taken for `at` happens at `actual`, later (its wait woke late): counts it then.
-   * False, and nothing changed, when a window would then hold more than its limit (a later slot
-   * was taken counting on `at`). */
+  /** Moves the slot at `at` to `actual` (a late wake); false, changing nothing, if that would
+   * overfill a window. */
   shift(at: number, actual: number): boolean {
     const i = this.slots.lastIndexOf(at);
     if (i < 0) return false;
@@ -116,8 +107,7 @@ export class StreamPacer {
   }
 }
 
-/** Who the key belongs to, as `GET /v1/me` says: a member's key names its user; a service
- * account's names none. */
+/** `GET /v1/me`: a service account's key names no user. */
 export interface CursorKeyOwner {
   apiKeyName?: string;
   /** A number, as Cursor documents it; a string is taken too. */
@@ -169,8 +159,7 @@ export interface CursorApiOptions {
   backoffMs?: number;
   /** How long a stream may send nothing before it counts as stalled (default 60 s). */
   readTimeoutMs?: number;
-  /** Paces run-stream opens to Cursor's limits (`STREAM_LIMITS`); one per caller, shared by
-   * every poll. Without one, opens are not paced. */
+  /** Paces run-stream opens; one per caller, shared by every poll. */
   pacer?: StreamPacer;
   /** The clock the pacer reads, in milliseconds (default `Date.now`). */
   now?: () => number;
@@ -182,9 +171,7 @@ const PAGE = 100;
 const MAX_PAGES = 200;
 const MAX_WAIT_MS = 60_000;
 
-/** How long a `429` to a stream open asks to wait, uncapped: `Retry-After` (seconds until
- * Cursor's window resets, or a date), else until `X-RateLimit-Reset` (Unix seconds), else
- * `fallback`. */
+/** How long a `429` asks to wait, uncapped. */
 function limitedFor(response: Response, now: number, fallback: number): number {
   const header = response.headers.get("retry-after")?.trim();
   if (header) {
@@ -214,10 +201,8 @@ export class CursorApi {
     this.base = (options.baseUrl ?? CURSOR_API_URL).replace(/\/+$/, "");
   }
 
-  /** Takes `pacer`'s next slot and waits for it; throws `StreamsLimited`, holding no slot, once
-   * the wait comes to more than a poll waits (`MAX_STREAM_WAIT_MS`, in all). A block set while
-   * it waited (another caller's `429`) is honoured: the slot goes back and a later one is
-   * taken. */
+  /** Takes `pacer`'s next slot and waits for it, or throws `StreamsLimited` past
+   * `MAX_STREAM_WAIT_MS`. A block set meanwhile (another caller's `429`) means a later slot. */
   private async pace(pacer: StreamPacer): Promise<void> {
     const clock = this.options.now ?? Date.now;
     let waited = 0;
@@ -242,15 +227,13 @@ export class CursorApi {
       }
       waited += wait;
       const woke = clock();
-      // A block that ends by this slot was counted when it was taken. A wake past the slot counts
-      // the open when it happens, unless a later slot was taken counting on this one.
+      // A late wake counts the open now, unless a later slot counted on this one.
       if (pacer.blockedUntil <= at && (woke <= at || pacer.shift(at, woke))) return;
       pacer.release(at);
     }
   }
 
-  /** `pacer`, for a run's stream: each try is paced, and a `429` blocks the pacer for as long as
-   * Cursor asks (`Retry-After`, however long), else for its shorter window, a minute. */
+  /** With `pacer` (a run's stream), each try is paced and a `429` blocks the pacer. */
   private async request(path: string, accept: string, pacer?: StreamPacer): Promise<Response> {
     const retries = this.options.retries ?? 2;
     let wait = this.options.backoffMs ?? 2000;
