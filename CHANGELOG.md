@@ -1,3 +1,11 @@
+# [0.46.0](https://github.com/dosu-ai/seshi/compare/v0.45.3...v0.46.0) (2026-12-03)
+
+
+### Features
+
+* **claude-code:** mark where a session compacted its context ([#139](https://github.com/dosu-ai/seshi/issues/139)) ([187db79](https://github.com/dosu-ai/seshi/commit/187db792ca77e8aef7db111f7b18ce557b801fa3))
+* **spans:** keep what each LLM call was sent ([#138](https://github.com/dosu-ai/seshi/issues/138)) ([18bf202](https://github.com/dosu-ai/seshi/commit/18bf20257516c3485b9cd8be97d1c47d959af2ed))
+
 ## [0.45.3](https://github.com/dosu-ai/seshi/compare/v0.45.2...v0.45.3) (2026-12-03)
 
 
