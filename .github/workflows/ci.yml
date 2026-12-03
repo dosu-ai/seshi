@@ -30,8 +30,12 @@ jobs:
   test:
     # The nightly schedule runs only scenarios-process; pushes, pull requests and a run by hand
     # run the rest (so do test-windows, docker, binaries and darwin-cross).
+    # Every job a pull request runs times out at a few times its slowest run, so a runner that
+    # hangs (a macOS one has, in bun install) fails in minutes instead of holding the check for
+    # GitHub's default of 6 hours.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       s3:
         image: rustfs/rustfs:1.0.5@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74
@@ -115,6 +119,7 @@ jobs:
   python-client:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -148,6 +153,7 @@ jobs:
   test-windows:
     if: github.event_name != 'schedule'
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,6 +172,7 @@ jobs:
   docker:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -264,6 +271,7 @@ jobs:
           - { target: windows-x64, runner: windows-latest, keychain: required }
           - { target: windows-arm64, runner: windows-11-arm, keychain: required }
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -373,6 +381,7 @@ jobs:
   darwin-cross:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -391,6 +400,7 @@ jobs:
   darwin-cross-check:
     needs: darwin-cross
     runs-on: macos-latest
+    timeout-minutes: 10
     # No checkout; the artifact comes from this run, which needs no token scope.
     permissions: {}
     steps:

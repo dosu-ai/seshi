@@ -16,7 +16,7 @@
 #   control-seshi env                           print the run's environment as export lines
 #   control-seshi cli [--name <label>] -- <seshi args…>
 #                                               run seshi in the run; saves cmd/out/err/code
-#   control-seshi agent claude-code <session-id> [--turns N] [--secret]
+#   control-seshi agent claude-code <session-id> [--turns N] [--secret] [--short]
 #                                               append turns to a transcript, fire the hooks,
 #                                               flush the uploader once
 #   control-seshi explore                       start `seshi explore`; prints its URL

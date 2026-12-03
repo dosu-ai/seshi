@@ -69,6 +69,8 @@ export interface TransportOptions {
 }
 
 export interface HttpClientOptions extends TransportOptions {
+  /** Sent as `Authorization: Bearer <token>`. Empty sends no `Authorization` header, for a
+   * network whose egress proxy adds the credential itself (Claude Code's cloud environments). */
   token: string;
   /** With the org key (X5.12): the username to write as, sent as `X-Seshi-User`. The CLI
    * resolves it from SESHI_USER, the CLI config's `user`, git's user.email, then the OS user
@@ -315,7 +317,8 @@ export class HttpSeshi implements Seshi {
       gzipFrom: this.gzipFrom,
       headers: {
         ...options.headers,
-        authorization: `Bearer ${this.token}`,
+        // An empty token sends no credential: an egress proxy adds it (`seshi login --proxy-auth`).
+        ...(this.token !== "" ? { authorization: `Bearer ${this.token}` } : {}),
         ...(this.user !== undefined ? { "x-seshi-user": this.user } : {}),
       },
     });

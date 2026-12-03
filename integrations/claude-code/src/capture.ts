@@ -35,6 +35,7 @@ import {
   installSkill,
   isSeshiHook,
   jsonText,
+  onPath,
   plannedJson,
   planSkill,
   readJsonConfig,
@@ -115,7 +116,9 @@ const HOOKS: ClaudeStyleHooks = {
   subagent(payload, parent) {
     const agentId = stringField(payload, "agent_id");
     const agentPath = stringField(payload, "agent_transcript_path");
-    if (!agentId || !agentPath) return undefined;
+    // Claude Code also stops helper subagents whose transcript it never writes; recorded, one
+    // would show as lost in doctor. A transcript written after all is still found by the sweep.
+    if (!agentId || !agentPath || !existsSync(agentPath)) return undefined;
     return {
       session_id: subagentSessionId(agentId),
       transcript_path: agentPath,
@@ -337,7 +340,9 @@ function prepare(context: InstallContext) {
 }
 
 export const claudeCodeInstaller: Installer = {
-  detect: (host) => existsSync(claudeDir(host)),
+  // A Claude Code that was installed but never started has no ~/.claude yet: its binary on the
+  // PATH counts too, and install creates the settings file.
+  detect: (host) => existsSync(claudeDir(host)) || onPath(host, "claude"),
 
   async install(context: InstallContext): Promise<InstallReport> {
     const { path, settings, target, chain, notes } = prepare(context);

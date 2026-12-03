@@ -41,6 +41,7 @@ export {
   type InstallStatus,
   keptAgentDir,
   keptSessionDir,
+  onPath,
   type PlannedFile,
   type PlannedFileAction,
   payloadObject,

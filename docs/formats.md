@@ -20,7 +20,7 @@ adapter where there is none.
 | `cursor-cloud-api` | A Cursor Cloud agent's runs as the Cloud Agents API streams them, one JSONL line per run; what the [Cursor Cloud poller](cursor-cloud.md) writes | Yes, at run boundaries |
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
 | `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
-| `gemini-cli` | A Gemini CLI session document (JSON) | No: whole documents |
+| `gemini-cli` | Gemini CLI's session log (JSONL, since v0.39), or the JSON document it wrote before | No: whole logs |
 | `datadog-trajectory` | A [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
 | `atif` | An [ATIF](#atif-documents) document, `format: "json"` | No: whole documents |
 | `trajectory` | [Records already in trajectory-v1](#trajectory-v1-records) | Yes |
@@ -111,7 +111,7 @@ A caller that holds logs without knowing which agent wrote them (a bucket of the
 seshi: `seshi normalize --json <file>` prints the format it detected (as `agent`) with the records, and
 fails when no format reads the file. `seshi upload` and an S3 source with `format = "auto"`
 detect the same way. Detection reads the start of the file (a last line cut short is ignored;
-an ATIF, OpenCode or Gemini CLI document is read from its opening keys) and refuses a sample
+an ATIF, OpenCode or Gemini CLI file is read from its opening keys) and refuses a sample
 that more than one format would read. It tells apart every format above, except that pi's
 session format is shared by its forks (OMP, OpenClaw), which it reports as `pi`.
 
@@ -139,13 +139,26 @@ flagged. The other formats keep no per-item metadata, so the flag does not apply
 to them. The labels are part of the canonical trace only: the `letta` render drops them, and
 they are outside the content hash.
 
+### Compaction
+
+When an agent compacts its context it carries on with a summary in place of the conversation
+so far, and the model no longer sees what came before it. The transcript keeps everything, so
+seshi labels the summary's user record `compaction: true` (and `synthetic: true`, since the
+agent wrote it). What the model was sent on a later call is then the summary and the records
+after it, not the records before it (the system prompt and tools are not in the transcript).
+
+| `format` | Labelled `compaction` |
+|---|---|
+| `claude-code` | The user row marked `isCompactSummary`, written after `/compact` or an automatic compaction |
+
 ## What seshi writes
 
 Every input is stored in one canonical format, `seshi/trace/1`
 ([`spec/schemas/trace.schema.json`](../spec/schemas/trace.schema.json), X6.2): the
 trajectory-v1 records, their events and content hash, plus what a raw transcript used to keep:
 the model and token usage per LLM call, record ids, tool call ids and timings, which user
-records an agent or a plugin added (`synthetic`, `omitted`), and where the data came from. The model and token usage come from what each source records: a Claude Code
+records an agent or a plugin added (`synthetic`, `omitted`), where the agent compacted its
+context (`compaction`), and where the data came from. The model and token usage come from what each source records: a Claude Code
 transcript's `message.model` and `message.usage` per request, a Codex rollout's `turn_context`
 model and `token_count` per model response, an OTLP or Datadog span's usage attributes. A
 Codex chunk cut between a response and its `token_count` leaves that response's records

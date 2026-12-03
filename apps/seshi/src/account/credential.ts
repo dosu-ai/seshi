@@ -40,8 +40,17 @@ export interface Credential {
   fallback?: string;
 }
 
+/** The org key a managed config hands out (fleet rollout), for its own server only. */
+export interface ManagedOrgKey {
+  server: string;
+  file: string;
+  /** Reads the key; throws when the file is missing or cannot be trusted. */
+  read(): string;
+}
+
 export interface CredentialOptions {
   logins: Logins;
+  managedOrgKey?: ManagedOrgKey;
   env: Record<string, string | undefined>;
   configuredUser?: ConfiguredUser;
   fetch?: Fetch;
@@ -72,16 +81,31 @@ async function renewSession(
 ): Promise<string> {
   const { server } = profile;
   const refresh = await options.logins.secret(server, "refresh");
-  if (!profile.oidc || !refresh) {
+  if ((!profile.oidc && !profile.github) || !refresh) {
     throw new NotSignedIn(server, `the session for ${server} has expired`);
   }
   const fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  if (!profile.oidc) {
+    // GitHub: the server checks the token, and the person's membership, with GitHub again.
+    let exchanged: Awaited<ReturnType<typeof exchangeIdToken>>;
+    try {
+      exchanged = await exchangeIdToken({ server, fetch: fetchImpl }, { github_token: refresh });
+    } catch (err) {
+      if (err instanceof ServerError && err.status === 401) {
+        await options.logins.update(server, {}, { refresh: null });
+        throw new NotSignedIn(server, `${server} refused the renewed sign-in (${err.message})`);
+      }
+      throw err;
+    }
+    return saveRenewed(options, profile, now, exchanged);
+  }
   let idToken: string;
   let rotated: string | undefined;
   try {
     const tokens = await refreshIdToken({
       tokenEndpoint: profile.oidc.token_endpoint,
       clientId: profile.oidc.client_id,
+      ...(profile.oidc.client_secret ? { clientSecret: profile.oidc.client_secret } : {}),
       refreshToken: refresh,
       fetch: fetchImpl,
     });
@@ -109,8 +133,18 @@ async function renewSession(
     }
     throw err;
   }
+  return saveRenewed(options, profile, now, exchanged, rotated);
+}
+
+async function saveRenewed(
+  options: CredentialOptions,
+  profile: LoginProfile,
+  now: Date,
+  exchanged: Awaited<ReturnType<typeof exchangeIdToken>>,
+  rotated?: string,
+): Promise<string> {
   await options.logins.update(
-    server,
+    profile.server,
     {
       owner: exchanged.owner,
       role: exchanged.role,
@@ -129,7 +163,11 @@ export async function credentialFor(
   purpose: Purpose,
 ): Promise<Credential> {
   const profile = options.logins.get(server);
-  if (!profile) throw new NotSignedIn(server);
+  if (!profile) {
+    const managed = options.managedOrgKey;
+    if (managed && managed.server === server) return managedOrgKeyCredential(options, managed);
+    throw new NotSignedIn(server);
+  }
   const now = (options.now ?? (() => new Date()))();
   const missing = () =>
     new NotSignedIn(profile.server, `the stored credential for ${profile.server} is gone`);
@@ -144,6 +182,9 @@ export async function credentialFor(
       });
       return { server: profile.server, token: key, user, profile };
     }
+    case "proxy":
+      // No secret here: the egress proxy adds it to each request (`seshi login --proxy-auth`).
+      return { server: profile.server, token: "", profile };
     case "token": {
       const token = await options.logins.secret(profile.server, "token");
       if (!token) throw missing();
@@ -204,4 +245,41 @@ export async function credentialFor(
       };
     }
   }
+}
+
+/** The org key from the managed config's file, with the username resolved as `seshi login
+ * --key` would: used when the user has not signed in themselves. */
+async function managedOrgKeyCredential(
+  options: CredentialOptions,
+  managed: ManagedOrgKey,
+): Promise<Credential> {
+  let key: string;
+  try {
+    key = managed.read().trim();
+  } catch (err) {
+    throw new NotSignedIn(
+      managed.server,
+      `the managed org key (${managed.file}) cannot be used: ${(err as Error).message}`,
+    );
+  }
+  if (key === "") {
+    throw new NotSignedIn(managed.server, `the managed org key (${managed.file}) is empty`);
+  }
+  const { user } = await resolveUser({
+    env: options.env,
+    ...(options.configuredUser ? { configured: options.configuredUser } : {}),
+    ...(options.gitEmail ? { gitEmail: options.gitEmail } : {}),
+  });
+  return {
+    server: managed.server,
+    token: key,
+    user,
+    profile: {
+      server: managed.server,
+      mode: "org_key",
+      user,
+      stored_in: managed.file,
+      signed_in_at: "",
+    },
+  };
 }

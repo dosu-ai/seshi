@@ -163,12 +163,10 @@ describe("finishBinary", () => {
       const entry = join(dir, "hello.ts");
       writeFileSync(entry, 'console.log("hello")\n');
       const outfile = join(dir, "hello");
+      // In `dir`, so nothing Bun writes beside the build lands in the repository.
       const build = Bun.spawn(
         [process.execPath, "build", entry, "--compile", "--outfile", outfile],
-        {
-          stdout: "pipe",
-          stderr: "pipe",
-        },
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
       );
       expect(await build.exited).toBe(0);
       finishBinary(targetById(process.arch === "arm64" ? "darwin-arm64" : "darwin-x64"), outfile);

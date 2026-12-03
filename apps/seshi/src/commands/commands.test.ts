@@ -119,6 +119,7 @@ describe("the command groups (F8.1)", () => {
         "local",
         "login",
         "logout",
+        "managed",
         "mcp",
         "normalize",
         "redact",

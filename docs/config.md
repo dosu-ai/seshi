@@ -371,11 +371,19 @@ Traces are always stored in seshi's one canonical format (`seshi/trace/1`, X6.2)
 | `org_key.enabled` | `true` | Accept the trusted org key (X5.12): members write as the username they state in `X-Seshi-User`, lowercased, and read org-wide; it cannot delete. `seshi admin init` makes the key; `false` turns trust off once everyone signs in through the IdP |
 | `oidc.issuer` | | The IdP (X5.2). Its keys are read from its discovery document. Setting `oidc` needs a key in `session_keys` |
 | `oidc.client_id` | | The CLI's client id, registered as a public client (X5.7) |
+| `oidc.client_secret` | | For an IdP that wants a secret from an installed app too (Google's "Desktop app" or "TVs and Limited Input devices" client). The server gives it to the CLI in `GET /v1/auth/config`, so never put a confidential secret here |
+| `oidc.hosted_domains` | `[]` | Google Workspace domains whose accounts may sign in, checked against the ID token's `hd` claim; a personal Google account has none and is refused. Required with Google's issuer (`https://accounts.google.com`): without it any Google account could sign in |
 | `oidc.audience` | `client_id` | The ID token audience required, specific to this deployment (X1.4) |
 | `oidc.owner_claim` | `"sub"` | The claim owner IDs come from (X5.8): `sub`, `oid` on Entra, or `email` (lowercased) to match org-key usernames; an ID token whose email the IdP marks unverified is then refused |
 | `oidc.admin_group` | | Members of this IdP group are admins (X5.3) |
 | `oidc.groups_claim` | `"groups"` | The ID token claim listing the person's groups |
-| `admins` | `[]` | Emails of admins (X5.3), for IdPs whose ID tokens carry no groups (Google). An email the IdP marks unverified does not count |
+| `github.client_id` | | Sign-in with GitHub, for a team without an IdP: the client id of a GitHub OAuth app with **Enable Device Flow** on. Set `oidc` or `github`, not both; `github` needs a key in `session_keys` |
+| `github.client_secret` | | That app's client secret (a secret, kept on the server). With it, the server checks that a token was issued to this app, so a token the person gave another app cannot sign in. Recommended |
+| `github.orgs` | | Required: the organizations whose active members may sign in. A pending invitation does not count, and someone who leaves is refused at their next hourly renewal |
+| `github.admin_team` | | `org/team-slug`: its members are admins (X5.3) |
+| `github.owner` | `"login"` | Owner IDs from the GitHub login, lowercased (as org-key usernames are), or `"id"`, the numeric user id, which survives a rename (or keep `login` and add `owner_aliases` after one) |
+| `github.url` | `"https://github.com"` | A GitHub Enterprise Server's address instead; its API is `<url>/api/v3` |
+| `admins` | `[]` | Emails of admins (X5.3), for IdPs whose ID tokens carry no groups (Google). An email the IdP marks unverified does not count; with GitHub, the person's public email, which GitHub only lets be a verified one |
 | `owner_aliases` | `{}` | `old = "new"` owner IDs (X5.8), applied when reading: sessions stored under the old ID are read and listed as the new one's |
 | `session_keys` | `{}` | Keys that sign session tokens, by id (secrets, 32+ characters each). Session tokens last an hour; an old key stays to verify until its tokens expire (X5.9) |
 | `session_key_id` | | The key in `session_keys` that signs; required with more than one |
@@ -414,7 +422,7 @@ counted in the source's health counters, so a source that sends too little shows
 | Key | Default | |
 |---|---|---|
 | `enabled` | `true` | `false` stores every session that can be a trace |
-| `min_chars` | `2000` | Characters of text, tool arguments and tool results, the meta record aside |
+| `min_chars` | `500` | Characters of text, tool arguments and tool results, the meta record aside |
 | `require_user` | `true` | At least one user record |
 | `require_reply` | `true` | At least one assistant or tool record |
 
@@ -540,7 +548,8 @@ winning over labels the data itself carries. Each writes as its service account 
 its `interval` once a connector for its type is in the binary (`seshi sync status` says which
 are polled). The binary polls `datadog` sources ([docs/datadog.md](datadog.md)) through the
 datadog-trajectory integration, `cursor-cloud` sources through the cursor integration
-([cursor-cloud.md](cursor-cloud.md)), and `s3` sources with its built-in S3 poller
+([cursor-cloud.md](cursor-cloud.md)), `claude-compliance` sources through the claude-platform
+integration ([claude-compliance.md](claude-compliance.md)), and `s3` sources with its built-in S3 poller
 ([s3-sync.md](s3-sync.md)); `otlp` sources are not polled, their
 destination posts to them. What a poller cannot turn into a session (an object it cannot read,
 a Datadog span it cannot parse, a Cursor run whose events expired) is recorded under `sources/<id>/failed/` and listed by
@@ -550,7 +559,8 @@ a Datadog span it cannot parse, a Cursor run whose events expired) is recorded u
 |---|---|
 | `otlp` | `quiet_period` (`"10m"`): a session is published once its spans have been quiet this long (F4.4). The destination posts to `POST /otlp/v1/traces` with a service token for this source ([docs/otlp.md](otlp.md)) |
 | `datadog` | `site` (`"datadoghq.com"`), `api_url` (instead of `https://api.<site>`: a proxy; `https`, or `http` to localhost only), `api_key`, `app_key` (secrets), `ml_app`, `tags` (each `key:value`; a span must carry all), `interval` (`"5m"`), `overlap` (`"10m"`), `lag` (`"2m"`), `backfill` (`"7d"`), `page_size` (`500`, at most 5000), `quiet_period` (`"10m"`): polls Datadog LLM Observability ([docs/datadog.md](datadog.md)) |
-| `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`25`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
+| `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`20`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
+| `claude-compliance` | `api_key` (secret: a Compliance Access Key), `api_url` (instead of `https://api.anthropic.com`: a test server), `interval` (`"5m"`), `lookback` (`"30d"`, sessions created this long ago or less are read when they change), `product_surfaces` (`[]`: all), `organization_ids` (`[]`: all), `user_ids` (`[]`: all, at most 10), `max_sessions` (`50`, at most 1000): polls Anthropic's Compliance API for Claude's cloud sessions ([docs/claude-compliance.md](claude-compliance.md)) |
 | `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `account_name`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path` |
 
 Ids are unique, and an `s3` source may not read seshi's own bucket and prefix, or its own
@@ -589,10 +599,14 @@ skipped. An object's `x-amz-meta-seshi-<field>` metadata (`-` for `_`) wins over
 | `search.lance.optimize` | `"1h"` | How often, at most, the worker compacts every table and adds new rows to their indexes, and only after a commit. It also removes old versions, keeping each one that was current in the last 15 minutes for API instances still reading it. It rewrites the indexes, so it costs more as the index grows |
 | `search.lance.optimize_commits` | `64` | Compact the tables that changed sooner, without waiting for `optimize`, once a table's version has advanced this many times since its last compaction. It counts Lance table versions, not pages: committing a page of new or replaced sessions adds 2 to `events` (1 for continuations). It does not move the next `optimize` |
 | `search.lance.optimize_rows` | `10000` | Optimize the `events` table alone, without waiting for `optimize` or `optimize_commits`, once its full-text index has this many unindexed rows. The worker checks at the end of a pass and after each page that more of the pass follows. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. It removes no old versions and does not move the next `optimize` |
+| `search.lance.batch_bytes` | `"32MiB"` | About how many bytes of rows one commit of the worker's holds (event text, counted three times for the prefixes indexed with it, and an estimate for the other columns). It ends a commit part way through a feed page once it holds them, so the worker's memory follows this setting rather than how long the backlog's sessions are: a commit is about this much and a quarter more, or, past that, one session when a single session is larger, and up to eight when long sessions follow short ones. Smaller commits cost more compactions (`optimize_rows`). `0` for no bound: each page (up to 500 feed entries) is one commit |
 | `search.lance.scan_rows` | `optimize_rows - 1` | A search scans the `events` rows the worker has committed and not yet indexed only while there are at most this many. Unset, that is every tail too small to start a compaction (`optimize_rows`), so a search finds those sessions at once. From `optimize_rows` on, a compaction is running or due: the search reads the full-text index alone, stays fast, says `partial: true`, and finds those sessions once the compaction finishes ([search.md](search.md#a-shared-index-lancedb)). Under heavy ingest, with `optimize_rows` or more rows committed for each compaction, most searches during a compaction are partial. `0` never scans by the count. A value that is set is compared with the tail itself, whatever `optimize_rows` is. At or above `optimize_rows`, a search scans a tail of up to this many while a compaction indexes it, and is slower for as long as the compaction runs; a bigger tail is still read from the index alone (with both at 10,000, a 13,000-row page is). Below `optimize_rows - 1`, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, and searches miss those sessions until the hourly `optimize`. The default was `20000` before it followed `optimize_rows`, and setting `20000` restores that cutoff and the missing-index bound. Unset, `optimize_rows = 10000` scans up to 9,999 rows where that default scanned 20,000, and `optimize_rows = 50000` scans up to 49,999 where it stopped at 20,000. Every page is decided alone, so a `cursor` can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says. With a full-text index missing, a search scans the whole table up to this many rows (20,000 when unset) and answers `503` past it. Unset, a search also scans up to 20,000 rows outside a prefix index LanceDB skipped while the whole-word index is caught up |
 | `search.lance.scrub` | `"24h"` | How often, at most, the worker rewrites the tables so deleted, retracted and redacted text leaves the bucket (F10.12): until then it is hidden from search but still in the index's files. `seshi search --scrub` asks for one on the worker's next pass |
 | `search.lance.max_scored_rows` | `10000` | Records a relevance search scores at most. Past it, `total` is a lower bound: the response says `capped: true` and `seshi search` "at least N" |
 | `search.lance.max_recent_rows` | `100000` | Records a `sort = recent` search reads at most; past it, it searches the last day, week or month |
+| `search.lance.prefix` | `true` | Fill `text_prefix` and build its full-text index for `word*` queries. `false` leaves the column empty and unindexed, which cuts compaction time, scrub memory and bucket storage; `word*` then answers `400 bad_query`, and a negated prefix (`-word*`) still works. Changing it rebuilds the index beside the live one. Change it only once every server runs a release that has it ([search.md](search.md#a-shared-index-lancedb)) |
+| `search.lance.index_cache` | `"512MiB"` | Capacity of the shared LanceDB `Session` index cache in bytes (16 MiB minimum), bounding LanceDB's default 6 GiB cache on both API and worker processes |
+| `search.lance.metadata_cache` | `"128MiB"` | Capacity of the shared LanceDB `Session` metadata cache in bytes (4 MiB minimum), bounding LanceDB's default 1 GiB cache on both API and worker processes |
 | `search.sql.workers` | `2` (`1` on a serverless laptop) | Worker processes that run `sql` statements (`POST /v1/sql`, `seshi sql`; [search.md](search.md#sql)), one at a time each, started with the first statement (on a LanceDB index, one after another as the server starts) |
 | `search.sql.timeout` | `"15s"` | How long a statement may run. On SQLite the worker running it is killed at this time and a new one started (SQLite has no interrupt); on DuckDB the statement is interrupted, and the worker killed 5 s later if it has not stopped: `sql_timeout` |
 | `search.sql.memory` | `"1GiB"` | Memory a statement may use inside the engine. SQLite: `hard_heap_limit`, held where Bun carries its own SQLite (Linux, the image), ignored by macOS's system SQLite. DuckDB: `memory_limit`, with nothing spilled to disk. Past it: `sql_memory` |
@@ -832,10 +846,26 @@ resolved once, when the session is first seen, and kept: see
 ```
 
 `SESHI_SESSION_ID`, `SESHI_AGENT` and `SESHI_NO_UPLOADER` are capture's own variables, not
-settings; both loaders pass over them (with `SESHI_CONFIG`). Claude Code sets the first two for
+settings; both loaders pass over them (with `SESHI_CONFIG` and `SESHI_MANAGED_CONFIG`). Claude Code sets the first two for
 every command it runs in a captured session, so the `/session-capture` skill can name the session.
 They also pass over `SESHI_TOKEN`, a name scripts use for the token they pipe to
 `seshi login --token -`: seshi never reads a token from the environment itself.
+
+### The managed config (fleet rollout)
+
+An IT admin can give every user on a machine the same settings with a managed config, a second
+file in this format that an MDM puts in a folder only administrators write:
+`/Library/Application Support/seshi/managed.toml` (macOS), `/etc/seshi/managed.toml` (Linux),
+`%ProgramData%\seshi\managed.toml` (Windows); `SESHI_MANAGED_CONFIG` names another, to try one.
+It is read with the user's own file: its `server`, `[serverless]` and `capture.remotes` win over
+the user's; its `capture.exclude`, `capture.redact_tool_calls`, `[[capture.paths]]` and
+`[[labels.paths]]` are added to the user's; everything else is a default the user's file may
+change. `SESHI_*` and `--set` still go over both. A `[managed]` table, which only it may hold,
+says which agents each user gets and whether the uploader runs as a service. For a server
+without an IdP, the org key goes in a file named `org-key` beside it. On macOS and Linux, seshi uses it only when root (or the user
+reading it) owns it and no one else can write it, and stops with an error when it is there but
+cannot be read. On Windows seshi does not check its ACL when reading it: `seshi managed install`
+makes its folder Administrators' own, users reading only. See [fleet.md](fleet.md).
 
 `seshi login --server <url>` writes `server` here, and `--user` writes `user`; everything else
 in the file is left as written. The credentials themselves are never in this file: they go in

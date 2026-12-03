@@ -23,6 +23,100 @@ export class StreamExpired extends CursorApiError {
   }
 }
 
+/** No run stream can open within `MAX_STREAM_WAIT_MS`, or Cursor still answers `429`. */
+export class StreamsLimited extends CursorApiError {
+  constructor(message: string) {
+    super(message, 429);
+    this.name = "StreamsLimited";
+  }
+}
+
+/** Cursor's limits on run-stream opens (Dec 2026). They are per caller: all keys of one user or
+ * service account share them. */
+export const STREAM_LIMITS: readonly { opens: number; ms: number }[] = [
+  { opens: 20, ms: 60_000 },
+  { opens: 600, ms: 3_600_000 },
+];
+
+/** The longest one stream open waits; past it, the poll stops opening streams. */
+export const MAX_STREAM_WAIT_MS = 60_000;
+
+/** One caller's run-stream opens across polls, paced to `STREAM_LIMITS`. Each open reserves its
+ * slot when it asks, so two sources on one key wait for different slots. */
+export class StreamPacer {
+  /** Slots taken, oldest first; the last can be in the future. */
+  private slots: number[] = [];
+  /** Cursor asked for no open before this (a `429`). */
+  blockedUntil = 0;
+
+  constructor(readonly limits: readonly { opens: number; ms: number }[] = STREAM_LIMITS) {}
+
+  /** "20 a minute and 600 an hour". */
+  describe(): string {
+    const per = (ms: number) =>
+      ms === 60_000 ? "a minute" : ms === 3_600_000 ? "an hour" : `in ${ms / 1000} s`;
+    return this.limits.map((l) => `${l.opens} ${per(l.ms)}`).join(" and ");
+  }
+
+  /** When the next open can be, from `now`. */
+  next(now: number): number {
+    const longest = Math.max(...this.limits.map((l) => l.ms));
+    this.slots = this.slots.filter((t) => t > now - longest);
+    let at = Math.max(now, this.blockedUntil, this.slots.at(-1) ?? now);
+    for (const { opens, ms } of this.limits) {
+      const nth = this.slots[this.slots.length - opens];
+      if (nth !== undefined) at = Math.max(at, nth + ms);
+    }
+    return at;
+  }
+
+  /** Takes the next slot: how long from `now` until it. */
+  take(now: number): number {
+    const at = this.next(now);
+    this.slots.push(at);
+    return at - now;
+  }
+
+  /** Gives back a slot taken and not used. */
+  release(at: number): void {
+    const i = this.slots.lastIndexOf(at);
+    if (i >= 0) this.slots.splice(i, 1);
+  }
+
+  /** Moves the slot at `at` to `actual` (a late wake); false, changing nothing, if that would
+   * overfill a window. */
+  shift(at: number, actual: number): boolean {
+    const i = this.slots.lastIndexOf(at);
+    if (i < 0) return false;
+    const moved = this.slots.filter((_, j) => j !== i);
+    let k = moved.length;
+    while (k > 0 && (moved[k - 1] as number) > actual) k--;
+    moved.splice(k, 0, actual);
+    for (const { opens, ms } of this.limits) {
+      for (let j = 0; j + opens < moved.length; j++) {
+        if ((moved[j + opens] as number) - (moved[j] as number) < ms) return false;
+      }
+    }
+    this.slots = moved;
+    return true;
+  }
+
+  /** Cursor refused an open (`429`): none before `until`. */
+  block(until: number): void {
+    this.blockedUntil = Math.max(this.blockedUntil, until);
+  }
+}
+
+/** `GET /v1/me`: a service account's key names no user. */
+export interface CursorKeyOwner {
+  apiKeyName?: string;
+  /** A number, as Cursor documents it; a string is taken too. */
+  userId?: number | string;
+  userEmail?: string;
+  userFirstName?: string;
+  userLastName?: string;
+}
+
 export interface CursorAgent {
   id: string;
   name?: string;
@@ -65,6 +159,10 @@ export interface CursorApiOptions {
   backoffMs?: number;
   /** How long a stream may send nothing before it counts as stalled (default 60 s). */
   readTimeoutMs?: number;
+  /** Paces run-stream opens; one per caller, shared by every poll. */
+  pacer?: StreamPacer;
+  /** The clock the pacer reads, in milliseconds (default `Date.now`). */
+  now?: () => number;
 }
 
 const PAGE = 100;
@@ -72,6 +170,20 @@ const PAGE = 100;
  * rest out unsaid. */
 const MAX_PAGES = 200;
 const MAX_WAIT_MS = 60_000;
+
+/** How long a `429` asks to wait, uncapped. */
+function limitedFor(response: Response, now: number, fallback: number): number {
+  const header = response.headers.get("retry-after")?.trim();
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+    const date = Date.parse(header);
+    if (!Number.isNaN(date)) return Math.max(0, date - now);
+  }
+  const reset = Number(response.headers.get("x-ratelimit-reset") ?? Number.NaN);
+  if (Number.isFinite(reset) && reset > 0) return Math.max(0, reset * 1000 - now);
+  return fallback;
+}
 
 function retryAfter(response: Response, fallback: number): number {
   const header = response.headers.get("retry-after");
@@ -89,10 +201,44 @@ export class CursorApi {
     this.base = (options.baseUrl ?? CURSOR_API_URL).replace(/\/+$/, "");
   }
 
-  private async request(path: string, accept: string): Promise<Response> {
+  /** Takes `pacer`'s next slot and waits for it, or throws `StreamsLimited` past
+   * `MAX_STREAM_WAIT_MS`. A block set meanwhile (another caller's `429`) means a later slot. */
+  private async pace(pacer: StreamPacer): Promise<void> {
+    const clock = this.options.now ?? Date.now;
+    let waited = 0;
+    for (;;) {
+      const now = clock();
+      const at = pacer.next(now);
+      if (waited + (at - now) > MAX_STREAM_WAIT_MS) {
+        const s = Math.ceil((at - now) / 1000);
+        throw new StreamsLimited(
+          at === pacer.blockedUntil
+            ? `Cursor asked for no run stream before ${new Date(at).toISOString()} (in ${s} s)`
+            : `Cursor allows ${pacer.describe()} run streams per caller; the next opens in ${s} s`,
+        );
+      }
+      const wait = pacer.take(now);
+      if (wait <= 0) return;
+      try {
+        await this.options.sleep(wait, this.options.signal);
+      } catch (err) {
+        pacer.release(at); // the poll was stopped: this open will not happen
+        throw err;
+      }
+      waited += wait;
+      const woke = clock();
+      // A late wake counts the open now, unless a later slot counted on this one.
+      if (pacer.blockedUntil <= at && (woke <= at || pacer.shift(at, woke))) return;
+      pacer.release(at);
+    }
+  }
+
+  /** With `pacer` (a run's stream), each try is paced and a `429` blocks the pacer. */
+  private async request(path: string, accept: string, pacer?: StreamPacer): Promise<Response> {
     const retries = this.options.retries ?? 2;
     let wait = this.options.backoffMs ?? 2000;
     for (let attempt = 0; ; attempt++) {
+      if (pacer) await this.pace(pacer);
       let response: Response;
       try {
         response = await this.options.fetch(`${this.base}${path}`, {
@@ -102,6 +248,15 @@ export class CursorApi {
       } catch (err) {
         if (this.options.signal.aborted) throw err;
         throw new CursorApiError(`Cursor could not be reached (${(err as Error).name})`);
+      }
+      if (pacer && response.status === 429) {
+        await response.body?.cancel();
+        const now = (this.options.now ?? Date.now)();
+        pacer.block(now + limitedFor(response, now, MAX_WAIT_MS));
+        if (attempt < retries) continue;
+        throw new StreamsLimited(
+          `Cursor answered 429 to ${attempt + 1} run stream opens in a row (it allows ${pacer.describe()} per caller, the caller's other keys included)`,
+        );
       }
       if ((response.status === 429 || response.status >= 500) && attempt < retries) {
         await response.body?.cancel();
@@ -121,6 +276,11 @@ export class CursorApi {
     } catch {
       throw new CursorApiError(`Cursor's answer to ${path} is not JSON`, response.status);
     }
+  }
+
+  /** Who the key belongs to. */
+  async me(): Promise<CursorKeyOwner> {
+    return this.json<CursorKeyOwner>("/v1/me");
   }
 
   /** Every agent the key can see, archived ones too, newest first. */
@@ -159,6 +319,7 @@ export class CursorApi {
     const response = await this.request(
       `/v1/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(runId)}/stream`,
       "text/event-stream",
+      this.options.pacer,
     );
     if (response.status === 410) {
       await response.body?.cancel();

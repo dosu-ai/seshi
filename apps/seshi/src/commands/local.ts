@@ -43,6 +43,12 @@ import {
 import { openServerless, serverlessBucketUrl } from "../serverless/open";
 import { expandHome, serverlessOf, serverlessOwner, serverlessPaths } from "../serverless/settings";
 import {
+  type BackfillResult,
+  backfillSinceProblem,
+  offerBackfill,
+  SETUP_BACKFILL_SINCE,
+} from "./backfill";
+import {
   type CaptureAgentPlan,
   type CaptureInstallPlan,
   planCaptureInstall,
@@ -57,7 +63,9 @@ import { run as runUploadCmd } from "./upload";
 const USAGE = [
   "usage: seshi local [--port <n>] [--dir <path>] [--no-open] [--json]",
   "       seshi local <command> [args…]          run a read/inspect command against the sandbox",
-  "       seshi local capture [--yes] [--json]   preview (default) or enable real agent capture",
+  "       seshi local capture [--yes] [--backfill <30d> | --no-backfill] [--json]",
+  "                                              preview (default) or enable real agent capture; with --yes",
+  "                                              on a terminal it then offers to make past sessions searchable",
   "       seshi local reset [--yes] [--dir <path>] [--json]",
   "",
   "Starts a private, loopback-only local sandbox with a synthetic redacted sample session.",
@@ -135,6 +143,10 @@ interface LocalCaptureArgs {
   dir?: string;
   yes: boolean;
   json: boolean;
+  /** Backfill this far back once capture is on, without asking. */
+  backfill?: string;
+  /** Do not offer a backfill. */
+  noBackfill?: boolean;
 }
 
 interface LocalPassthroughArgs {
@@ -222,6 +234,8 @@ export function parseLocalArgs(argv: readonly string[]): ParsedLocalArgs | strin
   if (sub === "reset" || sub === "capture") {
     if (port !== undefined) return `--port cannot be used with \`seshi local ${sub}\``;
     if (!open) return `--no-open cannot be used with \`seshi local ${sub}\``;
+    let backfill: string | undefined;
+    let noBackfill = false;
     for (let j = 0; j < rest.length; j++) {
       const w = rest[j] as string;
       if (w === "--help" || w === "-h") return { kind: "help" };
@@ -232,8 +246,28 @@ export function parseLocalArgs(argv: readonly string[]): ParsedLocalArgs | strin
         if (value === undefined || value.startsWith("--")) return "--dir needs a path";
         dir = value;
         j++;
+      } else if (sub === "capture" && w === "--no-backfill") noBackfill = true;
+      else if (sub === "capture" && (w === "--backfill" || w.startsWith("--backfill="))) {
+        const value = w.includes("=") ? w.slice(w.indexOf("=") + 1) : rest[j + 1];
+        if (value === undefined || value.startsWith("--"))
+          return "--backfill needs a duration (30d)";
+        const problem = backfillSinceProblem(value);
+        if (problem) return problem;
+        backfill = value;
+        if (!w.includes("=")) j++;
       } else if (w.startsWith("-")) return `unknown option ${w}`;
       else return `unexpected argument '${w}'`;
+    }
+    if (backfill !== undefined && noBackfill) return "--backfill and --no-backfill conflict";
+    if (sub === "capture") {
+      return {
+        kind: sub,
+        ...(dir !== undefined ? { dir } : {}),
+        yes,
+        json,
+        ...(backfill !== undefined ? { backfill } : {}),
+        ...(noBackfill ? { noBackfill } : {}),
+      };
     }
     return { kind: sub, ...(dir !== undefined ? { dir } : {}), yes, json };
   }
@@ -1263,6 +1297,16 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
         ...(plan.stateError ? { state_error: plan.stateError } : {}),
         agents: plan.agents,
         skipped: plan.skipped,
+        // How `--yes` with these flags will treat past sessions: `run` (--backfill), `ask` (a
+        // prompt, on a terminal and without --json; otherwise only the command is printed), or
+        // `off` (--no-backfill).
+        backfill: args.noBackfill
+          ? { mode: "off" }
+          : {
+              mode: args.backfill !== undefined ? "run" : "ask",
+              since: args.backfill ?? SETUP_BACKFILL_SINCE,
+              visibility: "owner",
+            },
       },
       () => [
         "",
@@ -1294,9 +1338,11 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
           : []),
         "",
         "  History & privacy:",
-        "    - Existing past transcripts are NOT read or uploaded.",
-        "    - Only new sessions from install onward are captured, redacted locally before write.",
-        "    - Optional backfill later: seshi upload --since 7d",
+        "    - Installing reads and uploads no past transcripts: new sessions from install onward",
+        "      are captured, redacted locally before write.",
+        "    - To make past sessions searchable at once, the apply step offers an opt-in backfill:",
+        `      it counts them here first (sessions, repos, dates), sends nothing unless you say yes,`,
+        "      and stores them private to you. Scripts: --backfill 30d, or --no-backfill.",
         "",
         "  How to pause, retract, or undo anytime:",
         "    Pause capture:           seshi capture pause 2h   (resume: seshi capture resume)",
@@ -1419,53 +1465,82 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
   const anyActive =
     activeInstalled.length > 0 || (installCode === EXIT.ok && actionableAgents.length > 0);
 
-  emit(
-    ctx,
-    args.json,
-    {
-      applied: true,
-      destination: {
-        mode: destinationMode,
-        url: targetUrl,
-        configured: configuredNewStore,
-        config: account.cliFile,
-      },
-      installed,
-      ...(failedAgents.length > 0 ? { failed: failedAgents } : {}),
+  const capturing = installCode === EXIT.ok && anyActive;
+  const appliedDoc = {
+    applied: true,
+    destination: {
+      mode: destinationMode,
+      url: targetUrl,
+      configured: configuredNewStore,
+      config: account.cliFile,
     },
-    () => [
-      "",
-      ...(configuredNewStore
-        ? [
-            `  ${style.status("configured", "success")}  ${targetUrl} (${showPath(account.cliFile)})`,
-          ]
-        : [
-            `  ${style.status("kept", "success")}        ${targetUrl} (${showPath(account.cliFile)})`,
-          ]),
-      ...installed.flatMap((r) => [
-        `  ${style.status(r.changed.length > 0 ? "installed" : "skipped", r.changed.length > 0 ? "success" : "warn")}   ${r.agent}${r.changed.length > 0 ? `: ${r.changed.map(showPath).join(", ")}` : ""}`,
-        ...r.notes.map((n) => `               ${style.warn("note")}: ${n}`),
-      ]),
-      ...failedAgents.map(
-        (f) => `  ${style.status("failed", "error")}      ${f.agent}: ${printable(f.error)}`,
-      ),
-      "",
-      ...(installCode === EXIT.ok && anyActive
-        ? [
-            "Live capture is active for new sessions.",
-            "  Start a session in your agent — look for `Session Capture ◉` in the status bar.",
-            "  Verify capture:   seshi doctor",
-            "  Browse sessions:  seshi explore",
-            "  Search sessions:  seshi search <query>",
-          ]
-        : [
-            "Capture was not fully enabled (see errors or notes above).",
-            ...installErr.map((line) => `  ${line}`),
-          ]),
-    ],
-  );
+    installed,
+    ...(failedAgents.length > 0 ? { failed: failedAgents } : {}),
+  };
+  const appliedLines = (): string[] => [
+    "",
+    ...(configuredNewStore
+      ? [`  ${style.status("configured", "success")}  ${targetUrl} (${showPath(account.cliFile)})`]
+      : [
+          `  ${style.status("kept", "success")}        ${targetUrl} (${showPath(account.cliFile)})`,
+        ]),
+    ...installed.flatMap((r) => [
+      `  ${style.status(r.changed.length > 0 ? "installed" : "skipped", r.changed.length > 0 ? "success" : "warn")}   ${r.agent}${r.changed.length > 0 ? `: ${r.changed.map(showPath).join(", ")}` : ""}`,
+      ...r.notes.map((n) => `               ${style.warn("note")}: ${n}`),
+    ]),
+    ...failedAgents.map(
+      (f) => `  ${style.status("failed", "error")}      ${f.agent}: ${printable(f.error)}`,
+    ),
+    "",
+    ...(capturing
+      ? [
+          "Live capture is active for new sessions.",
+          "  Start a session in your agent — look for `Session Capture ◉` in the status bar.",
+          "  Verify capture:   seshi doctor",
+          "  Browse sessions:  seshi explore",
+          "  Search sessions:  seshi search <query>",
+        ]
+      : [
+          "Capture was not fully enabled (see errors or notes above).",
+          ...installErr.map((line) => `  ${line}`),
+        ]),
+    ...(capturing && sandboxExists(ctx, args.dir) ? ["", SANDBOX_SEPARATE_NOTE] : []),
+  ];
+  if (!args.json) emit(ctx, false, appliedDoc, appliedLines);
+  // Searchable at once: past sessions too, if the user opts in (a prompt, or --backfill).
+  // Capture is on whatever happens here: a backfill that fails is reported, never setup failing.
+  let backfill: BackfillResult | undefined;
+  if (capturing) {
+    try {
+      backfill = await offerBackfill(ctx, {
+        ...(args.backfill !== undefined ? { since: args.backfill } : {}),
+        ...(args.noBackfill ? { skip: true } : {}),
+        json: args.json,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      backfill = { state: "failed", since: args.backfill ?? SETUP_BACKFILL_SINCE, reason };
+      if (!args.json) {
+        ctx.stdout(`  The backfill stopped: ${printable(reason)}`);
+        ctx.stdout(
+          `  Make past sessions searchable later:  seshi upload --since ${backfill.since} --private`,
+        );
+      }
+    }
+  }
+  if (args.json)
+    emit(ctx, true, { ...appliedDoc, ...(backfill ? { backfill } : {}) }, appliedLines);
   return installCode;
 }
+
+/** Whether `seshi local` made a sandbox (with its sample session) at `dir` or the default. */
+function sandboxExists(ctx: CommandContext, dir: string | undefined): boolean {
+  return existsSync(sandboxLayout(resolve(dir ?? localDataDir(ctx.env))).metaFile);
+}
+
+/** After `local capture --yes`: the sample session is not in the store real sessions go to. */
+export const SANDBOX_SEPARATE_NOTE =
+  "The sample session stays in the sandbox (seshi local search …); seshi search covers your real sessions from now on.";
 
 export async function run(ctx: CommandContext): Promise<number | undefined> {
   const parsed = parseLocalArgs(ctx.argv);

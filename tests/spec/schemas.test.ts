@@ -85,6 +85,38 @@ describe("spec/testdata/objects", () => {
     expect(again).toEqual(trace);
   });
 
+  it("keeps a call's input runs, and refuses runs that are not [start, end)", () => {
+    const trace = read(join(dir, "trace.claude-code.json")) as Trace;
+    const calls = trace.llm_calls ?? [];
+    expect(calls.length).toBeGreaterThan(0);
+    const parse = (input: unknown) =>
+      parseTrace(trace.records, {
+        format: trace.format,
+        llm_calls: calls.map((c, i) => (i === 0 ? { ...c, input } : c)) as Trace["llm_calls"],
+      });
+    const runs = [
+      [1, 2],
+      [3, 5],
+    ];
+    expect(parse(runs).llm_calls?.[0]?.input).toEqual(runs);
+    check("trace.schema.json", { ...trace, llm_calls: [{ ...calls[0], input: runs }] });
+    for (const bad of [[[2, 2]], [[-1, 1]], [[1]], [[1, 2, 3]], [["1", 2]], "1-2"]) {
+      expect(() => parse(bad)).toThrow(/input/);
+    }
+    const n = trace.records.length;
+    expect(parse([[0, n]]).llm_calls?.[0]?.input).toEqual([[0, n]]);
+    expect(() => parse([[0, n + 1]])).toThrow(/past the session/);
+    // A continuation's calls may name what earlier traces hold, up to its own last record.
+    const continued = (input: unknown) =>
+      parseTrace(trace.records, {
+        format: trace.format,
+        metadata: { continuation: { from_record: 100, prefix_sha256: "0".repeat(64) } },
+        llm_calls: calls.map((c, i) => (i === 0 ? { ...c, input } : c)) as Trace["llm_calls"],
+      });
+    expect(continued([[2, 99 + n]]).llm_calls?.[0]?.input).toEqual([[2, 99 + n]]);
+    expect(() => continued([[2, 100 + n]])).toThrow(/past the session/);
+  });
+
   it("refuses objects that break the contract", () => {
     const trace = read(join(dir, "trace.claude-code.json"));
     const validate = ajv.getSchema("trace.schema.json");

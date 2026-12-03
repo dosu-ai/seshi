@@ -9,6 +9,7 @@ Start with the [README](../README.md) for what it is, the
 | Page | For |
 |---|---|
 | [install.md](install.md) | Installing `seshi`: the install scripts, npm, release archives, checksums, platforms |
+| [fleet.md](fleet.md) | Rolling seshi out to every developer machine with an MDM/UEM (Jamf, Kandji, Intune, Workspace ONE): the managed config, sign-in, compliance checks |
 | [capture.md](capture.md) | Capturing sessions from Claude Code, Codex, Cursor, pi and OpenCode: hooks, the uploader, the status line, turning capture off, retraction |
 | [cli.md](cli.md) | Every command, its flags and exit codes; signing in; serverless mode |
 | [serverless.md](serverless.md) | Running with no server: each laptop writes the shared bucket; setup, permissions, example policies, switching modes |
@@ -29,6 +30,7 @@ Start with the [README](../README.md) for what it is, the
 | [datadog.md](datadog.md) | Polling Datadog LLM Observability for Datadog Trajectory's sessions |
 | [s3-sync.md](s3-sync.md) | Polling a bucket other systems write transcripts to |
 | [cursor-cloud.md](cursor-cloud.md) | Polling Cursor's Cloud Agents API for Cursor Cloud agents' sessions |
+| [claude-compliance.md](claude-compliance.md) | Polling Anthropic's Compliance API for Claude's cloud sessions: project threads, Cowork in the cloud, Claude Tag |
 | [../SECURITY.md](../SECURITY.md) | What seshi protects and what it does not, and how to report a vulnerability |
 
 ## Building on it
