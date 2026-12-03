@@ -32,6 +32,8 @@ export interface BackfillResult {
   /** `sessions recent` and a search over what was sent, to show they are searchable. */
   recent?: unknown;
   search?: { query: string; hits: number };
+  /** Why it failed, when it threw. */
+  reason?: string;
 }
 
 /** Whether `since` is a duration `seshi upload --since` takes. */
@@ -158,8 +160,9 @@ export async function offerBackfill(
 }
 
 /** Show what was just sent the way the user will find it again: the newest sessions, and a
- * search that finds them (over the repo most of them ran in). Waits for the search index to
- * catch up first, so what it shows is what `seshi search` answers. */
+ * search that finds them (over the repo most of them ran in). A local index (a serverless
+ * store) catches up as it is read, so this is what `seshi search` answers; a server indexes on
+ * its own schedule, and may not have them yet. */
 async function showSearchable(
   ctx: CommandContext,
   json: boolean,
@@ -203,6 +206,11 @@ async function showSearchable(
         ctx.stdout("");
         ctx.stdout(`A search over them (seshi search ${printable(query)}):`);
         await search({ ...ctx, argv: searchArgs });
+      } else if (!json) {
+        ctx.stdout("");
+        ctx.stdout(
+          `  The search index has not caught up with them yet: try seshi search ${printable(query)} in a minute.`,
+        );
       }
     }
   }

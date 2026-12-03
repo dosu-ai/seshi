@@ -1100,8 +1100,7 @@ describe("seshi local", () => {
     // The preview names the opt-in and reads no transcript.
     const preview = await runCli(["local", "capture", "--json"], env);
     expect(JSON.parse(preview.out).backfill).toEqual({
-      offered: true,
-      asks: true,
+      mode: "ask",
       since: "30d",
       visibility: "owner",
     });

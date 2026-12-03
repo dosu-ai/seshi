@@ -1113,6 +1113,30 @@ describe("seshi upload (F8.1)", () => {
     expect((await machine.seshi(["upload", "--since", "1d", "--limit", "0"])).code).toBe(2);
   });
 
+  it("keeps --private for a session a hook recorded but did not send yet", async () => {
+    // As a hook's spool entry leaves it once taken in: known, with nothing sent.
+    mkdirSync(stateDir(), { recursive: true });
+    const key = `claude-code:${SESSION}`;
+    writeFileSync(
+      join(stateDir(), "state.json"),
+      JSON.stringify({
+        schema: "seshi/capture-state/1",
+        agents: {},
+        sessions: {
+          [key]: {
+            agent: "claude-code",
+            session_id: SESSION,
+            path: file,
+            first_seen: new Date().toISOString(),
+          },
+        },
+      }),
+    );
+    const run = await machine.seshi(["upload", "--since", "3650d", "--private"]);
+    expect(run.code, run.err).toBe(0);
+    expect(await stored()).toMatchObject({ status: "stored", visibility: "owner" });
+  });
+
   it("cancels on Ctrl-C after the batch being sent, forgetting the sessions not sent", async () => {
     const ids = Array.from(
       { length: BATCH + 2 },
@@ -1133,7 +1157,7 @@ describe("seshi upload (F8.1)", () => {
       spawn: async () => {},
       exec: async () => ({ code: 0, output: "" }),
     });
-    expect(code).toBe(1);
+    expect(code).toBe(130);
     const text = out.join("\n");
     expect(text).toContain(`Collected ${BATCH} sessions`);
     expect(text).toContain("Cancelled: 3 sessions not sent and forgotten");
