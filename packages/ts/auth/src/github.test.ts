@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Unauthorized } from "@seshi/model";
 import { FsStore } from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Auth, AuthRequestError } from "./auth";
+import { Auth } from "./auth";
 import type { GithubSettings } from "./settings";
 
 let dir: string;
@@ -51,6 +51,9 @@ function fakeGithub(people: Record<string, Person>, requests: string[] = []) {
       });
     }
     const org = /^\/user\/memberships\/orgs\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (org && person.login === "busy") {
+      return new Response("", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+    }
     if (org) {
       const state = person.orgs[org.toLowerCase()];
       return state ? Response.json({ state }) : new Response("", { status: 404 });
@@ -76,6 +79,7 @@ const PEOPLE: Record<string, Person> = {
   pending: { id: 103, login: "newbie", orgs: { acme: "pending" }, app: true },
   outsider: { id: 104, login: "mallory", orgs: { other: "active" }, app: true },
   otherApp: { id: 105, login: "carol", orgs: { acme: "active" }, app: false },
+  limited: { id: 107, login: "busy", orgs: { acme: "active" }, app: true },
   bot: { id: 106, login: "ci[bot]", type: "Bot", orgs: { acme: "active" }, app: true },
 };
 
@@ -135,6 +139,22 @@ describe("sign-in with GitHub", () => {
     await expect(a.exchange({ github_token: "otherApp" })).rejects.toThrow("this server's GitHub");
   });
 
+  it("takes a rate limit for an error to retry, not for leaving the org", async () => {
+    const outcome = auth().exchange({ github_token: "limited" });
+    await expect(outcome).rejects.toThrow("rate limit");
+    await expect(auth().exchange({ github_token: "limited" })).rejects.not.toBeInstanceOf(
+      Unauthorized,
+    );
+  });
+
+  it("asks GitHub about a made-up token with the token, never with the app's secret", async () => {
+    const requests: string[] = [];
+    await expect(auth({}, requests).exchange({ github_token: "nobody" })).rejects.toThrow(
+      "revoked or expired",
+    );
+    expect(requests).toEqual(["GET /user"]);
+  });
+
   it("does not ask GitHub about the app without its client secret", async () => {
     const requests: string[] = [];
     const a = auth({ client_secret: undefined, admin_team: undefined }, requests);
@@ -145,10 +165,9 @@ describe("sign-in with GitHub", () => {
   it("says what to send, and has no ID token way in", async () => {
     const a = auth();
     await expect(a.exchange({})).rejects.toThrow("github_token is required");
+    await expect(a.exchange({ github_token: "" })).rejects.toThrow("github_token is required");
     await expect(a.exchange({ id_token: "x.y.z" })).rejects.toThrow("send github_token");
-    await expect(a.exchange({ id_token: "a", github_token: "b" })).rejects.toBeInstanceOf(
-      AuthRequestError,
-    );
+    await expect(a.exchange({ id_token: "a", github_token: "b" })).rejects.toThrow("not both");
     expect(a.modes()).toMatchObject({
       oidc: null,
       github: { client_id: "Ov23li", url: "https://github.com", scopes: ["read:org"] },

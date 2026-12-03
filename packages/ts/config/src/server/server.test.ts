@@ -364,6 +364,13 @@ describe("auth", () => {
     expect(messages({ auth: { ...keys, github: { client_id: "x", orgs: [] } } })[0]).toContain(
       "auth.github.orgs",
     );
+    expect(
+      messages({ auth: { ...keys, github: { ...github, url: "http://github.acme.internal" } } })[0],
+    ).toContain("https://");
+    expect(
+      ok({ auth: { ...keys, github: { ...github, url: "http://127.0.0.1:7301" } } }).auth.github
+        ?.url,
+    ).toBe("http://127.0.0.1:7301");
     expect(ok({ auth: { ...keys, github } }).auth.github).toMatchObject({
       owner: "login",
       url: "https://github.com",

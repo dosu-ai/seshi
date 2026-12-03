@@ -9,6 +9,7 @@ import {
   type Discovery,
   deviceFlow,
   discover,
+  offlineParams,
   peekClaims,
   pkceChallenge,
   refreshIdToken,
@@ -110,6 +111,16 @@ describe("discovery", () => {
     const base = ["openid", "email", "profile"];
     expect(signInScopes(base, DISCOVERY)).toEqual([...base, "offline_access"]);
     expect(signInScopes(base, { ...DISCOVERY, scopes_supported: undefined })).toEqual(base);
+  });
+});
+
+describe("Google's offline access", () => {
+  it("is asked for in the browser only from Google", () => {
+    expect(offlineParams("https://accounts.google.com/")).toEqual({
+      access_type: "offline",
+      prompt: "consent",
+    });
+    expect(offlineParams("https://acme.okta.com")).toEqual({});
   });
 });
 

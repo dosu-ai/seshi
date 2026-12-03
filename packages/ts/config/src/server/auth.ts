@@ -76,6 +76,12 @@ export const githubSection = z
         "Owner IDs (X5.8) from the GitHub login, lowercased, or the numeric user id, which survives a rename.",
       ),
     url: httpUrl
+      .refine(
+        (url) =>
+          /^https:/.test(url) ||
+          /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url),
+        "https:// (http:// only on this machine): GitHub tokens and the app's secret go there",
+      )
       .default("https://github.com")
       .describe("GitHub's address: github.com, or a GitHub Enterprise Server."),
   })

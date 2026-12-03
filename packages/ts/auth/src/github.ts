@@ -5,6 +5,16 @@ import type { GithubSettings } from "./settings";
  * private ones too. Nothing that reads or writes code. */
 export const GITHUB_SCOPES = ["read:org"] as const;
 
+/** A GitHub rate limit is no answer about the person: a 5xx, never a refusal, so the CLI keeps
+ * its token and tries again later. GitHub answers 403 or 429 with these headers. */
+function throwIfLimited(response: Response): void {
+  if (response.status !== 403 && response.status !== 429) return;
+  const headers = response.headers;
+  if (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after")) {
+    throw new Error(`GitHub's rate limit was reached (${response.status}); try again later`);
+  }
+}
+
 export class GithubTokenError extends Error {
   constructor(message: string) {
     super(message);
@@ -54,12 +64,15 @@ export class GithubVerifier {
   /** Throws `GithubTokenError` saying what was wrong (the API answers 401 with it). */
   async verify(token: string): Promise<GithubIdentity> {
     if (!/^[\x21-\x7e]{1,512}$/.test(token)) throw new GithubTokenError("not a GitHub token");
-    if (this.settings.client_secret) await this.checkApp(token);
+    // The token's own quota first: a made-up token is refused here, before the app's quota is
+    // spent on it.
     const userResponse = await this.get("/user", token);
     if (userResponse.status === 401) {
       throw new GithubTokenError("GitHub does not accept the token (revoked or expired)");
     }
+    throwIfLimited(userResponse);
     if (!userResponse.ok) throw new Error(`GitHub answered ${userResponse.status} for /user`);
+    if (this.settings.client_secret) await this.checkApp(token);
     const user = (await userResponse.json()) as Record<string, unknown>;
     if (typeof user.id !== "number" || typeof user.login !== "string") {
       throw new Error("GitHub's /user answer has no id or login");
@@ -104,6 +117,7 @@ export class GithubVerifier {
     } catch (err) {
       throw new Error(`cannot reach GitHub: ${err instanceof Error ? err.message : err}`);
     }
+    throwIfLimited(response);
     if (response.status === 404 || response.status === 422) {
       throw new GithubTokenError("the token was not issued to this server's GitHub app");
     }
@@ -120,6 +134,7 @@ export class GithubVerifier {
   private async memberOfAny(token: string): Promise<boolean> {
     for (const org of this.settings.orgs) {
       const response = await this.get(`/user/memberships/orgs/${encodeURIComponent(org)}`, token);
+      throwIfLimited(response);
       if (response.status === 403 || response.status === 404) continue;
       if (!response.ok) {
         throw new Error(`GitHub answered ${response.status} for the membership in ${org}`);
@@ -138,6 +153,7 @@ export class GithubVerifier {
       `/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(slug)}/memberships/${encodeURIComponent(login)}`,
       token,
     );
+    throwIfLimited(response);
     if (response.status === 403 || response.status === 404) return false;
     if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${team}`);
     const membership = (await response.json()) as { state?: unknown };

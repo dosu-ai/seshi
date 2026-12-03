@@ -1,4 +1,4 @@
-import { isGoogleIssuer, type ServerConfig, signingKeyId } from "@seshi/config";
+import { GOOGLE_ISSUER, isGoogleIssuer, type ServerConfig, signingKeyId } from "@seshi/config";
 import { isOwner } from "@seshi/store";
 import { isServiceOwner, OwnerAliases } from "./owner";
 import { MIN_SESSION_KEY_LENGTH } from "./session-token";
@@ -110,9 +110,11 @@ export function authSettings(config: ServerConfig): AuthSettings {
       return [kid, value];
     }),
   );
+  // Google's issuer as Google spells it, whatever slash the config ends it with.
+  const issuer = auth.oidc && isGoogleIssuer(auth.oidc.issuer) ? GOOGLE_ISSUER : auth.oidc?.issuer;
   const oidc = auth.oidc
     ? {
-        issuer: auth.oidc.issuer,
+        issuer: issuer as string,
         client_id: auth.oidc.client_id,
         audience: auth.oidc.audience ?? auth.oidc.client_id,
         owner_claim: auth.oidc.owner_claim,
@@ -121,7 +123,7 @@ export function authSettings(config: ServerConfig): AuthSettings {
         ...(auth.oidc.client_secret ? { client_secret: auth.oidc.client_secret } : {}),
         hosted_domains: auth.oidc.hosted_domains.map((d) => d.trim().toLowerCase()),
         issuers: isGoogleIssuer(auth.oidc.issuer)
-          ? [auth.oidc.issuer, "accounts.google.com"]
+          ? [GOOGLE_ISSUER, "accounts.google.com"]
           : [auth.oidc.issuer],
       }
     : undefined;

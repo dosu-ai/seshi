@@ -309,9 +309,11 @@ domain or the organization is the team boundary. Either needs a key in `auth.ses
 in, set `auth.org_key.enabled = false`.
 
 **Google Workspace.** In the Google Cloud console, under APIs & Services, Credentials, create
-an OAuth client ID of type **TVs and Limited Input devices** (for `seshi login`'s device flow;
-a **Desktop app** client works for `seshi login --browser`). Google wants its secret even from
-an installed app and does not treat it as confidential; the server hands it to the CLI.
+an OAuth client ID of type **TVs and Limited Input devices**: `seshi login` uses the device
+flow, which Google allows only for that type. (A **Desktop app** client works only with
+`seshi login --browser`, every time: Google refuses the device flow for it.) Google wants the
+client secret even from an installed app and does not treat it as confidential; the server
+hands it to the CLI.
 
 ```toml
 [auth.oidc]
@@ -342,8 +344,10 @@ admin_team = "acme/seshi-admins" # its members are admins
 ```
 
 The server asks GitHub about the person at every sign-in and every hourly renewal, so removing
-someone from the organization (or the admin team) takes effect within the hour, and revoking
-their tokens (`seshi tokens revoke --owner`) at once. A managed config needs nothing more:
+someone from the organization (or the admin team) ends their reads and searches within the
+hour. The device token their machine uploads with is not checked with GitHub and lasts its 90
+days: revoke their tokens (`seshi tokens revoke --owner`) to stop it at once. A GitHub rate
+limit is not taken for leaving: the renewal fails and is tried again later. A managed config needs nothing more:
 it names the server, and the server tells the CLI how to sign in ([fleet.md](fleet.md)).
 
 ## Who sees what

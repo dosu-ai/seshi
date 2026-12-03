@@ -43,7 +43,7 @@ describe("authSettings", () => {
   it("takes Google with its Workspace domains, and its issuer without the scheme", () => {
     const google = authSettings(
       config({
-        SESHI_AUTH__OIDC__ISSUER: "https://accounts.google.com",
+        SESHI_AUTH__OIDC__ISSUER: "https://accounts.google.com/",
         SESHI_AUTH__OIDC__CLIENT_ID: "123.apps.googleusercontent.com",
         SESHI_AUTH__OIDC__CLIENT_SECRET: "GOCSPX-installed",
         SESHI_AUTH__OIDC__HOSTED_DOMAINS: "Acme.com",
@@ -51,6 +51,7 @@ describe("authSettings", () => {
       }),
     ).oidc;
     expect(google).toMatchObject({
+      issuer: "https://accounts.google.com",
       client_secret: "GOCSPX-installed",
       hosted_domains: ["acme.com"],
       issuers: ["https://accounts.google.com", "accounts.google.com"],

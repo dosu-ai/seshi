@@ -267,6 +267,15 @@ function failPage(message: string): string {
 <p>Go back to the terminal.</p></body>`;
 }
 
+/** Google gives a refresh token from its browser sign-in only when asked with
+ * `access_type=offline` (it ignores `offline_access`), and again on a later sign-in only with
+ * `prompt=consent`. Its device flow gives one without asking. */
+export function offlineParams(issuer: string): Record<string, string> {
+  return issuer.replace(/\/+$/, "") === "https://accounts.google.com"
+    ? { access_type: "offline", prompt: "consent" }
+    : {};
+}
+
 export async function browserFlow(options: BrowserFlowOptions): Promise<BrowserSignIn> {
   const { discovery, clientId, fetch: fetchImpl } = options;
   const authorize = discovery.authorization_endpoint;
@@ -317,6 +326,9 @@ export async function browserFlow(options: BrowserFlowOptions): Promise<BrowserS
     url.searchParams.set("nonce", nonce);
     url.searchParams.set("code_challenge", pkceChallenge(verifier));
     url.searchParams.set("code_challenge_method", "S256");
+    for (const [key, value] of Object.entries(offlineParams(discovery.issuer))) {
+      url.searchParams.set(key, value);
+    }
     await options.prompt(url.toString());
     await options.open(url.toString());
     let timer: ReturnType<typeof setTimeout> | undefined;

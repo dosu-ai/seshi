@@ -342,9 +342,12 @@ export class Auth {
       throw new AuthRequestError("no_idp", "this server has no IdP; sign in with the org key");
     }
     const given = [request.id_token, request.github_token].filter((t) => t !== undefined);
-    if (given.length !== 1) {
+    if (given.length > 1) {
+      throw new AuthRequestError("bad_field", "send one of id_token or github_token, not both");
+    }
+    if (given.length === 0 || given[0] === "") {
       throw new AuthRequestError(
-        "bad_field",
+        "missing_field",
         this.github ? "github_token is required" : "id_token is required",
       );
     }
