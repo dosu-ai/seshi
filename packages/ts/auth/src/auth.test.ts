@@ -415,3 +415,129 @@ describe("seshi admin init (X5.12)", () => {
     await expect(auth().initAdmin({ owner: "svc:x" })).rejects.toThrow("--owner");
   });
 });
+
+describe("invites", () => {
+  const machine = { id: "m-1", name: "alice-laptop" };
+
+  it("redeems once, on a server without an IdP, as the owner the admin named", async () => {
+    const a = auth({ oidc: undefined });
+    const by = await a.authenticate(STATIC);
+    const invite = await a.issue({ kind: "invite", owner: "alice", label: "for alice" }, by);
+    expect(invite.record).toMatchObject({ kind: "invite", owner: "alice", scopes: [] });
+    // A week unless the admin says otherwise.
+    expect(invite.record.expires_at).toBe("2026-11-21T09:00:00.000Z");
+    // An invite is not a credential.
+    await expect(a.authenticate(invite.token)).rejects.toThrow("not a credential");
+
+    const result = await a.redeemInvite({ invite: invite.token, machine });
+    expect(result).toMatchObject({
+      owner: "alice",
+      role: "member",
+      scopes: ["sessions:write", "sessions:read", "search"],
+    });
+    expect(result.session_token).toBeUndefined();
+    expect(result.device_token.expires_at).toBeNull();
+    const p = await a.authenticate(result.device_token.token);
+    expect(p).toMatchObject({ kind: "device", owner: "alice", owner_basis: "verified" });
+    // No header can make it someone else: the owner is the token's.
+    expect((await a.authenticate(result.device_token.token, "bob")).owner).toBe("alice");
+
+    // Single-use: the second try is refused, and the record says who used it.
+    await expect(a.redeemInvite({ invite: invite.token, machine })).rejects.toThrow("used");
+    const used = await a.tokens.get(invite.record.id);
+    expect(used).toMatchObject({
+      revoked: true,
+      redeemed: { owner: "alice", machine, at: clock.toISOString() },
+    });
+  });
+
+  it("lets only one of two redemptions at once win, and revokes what the loser minted", async () => {
+    const a = auth({ oidc: undefined });
+    const invite = await a.issue({ kind: "invite", owner: "alice" }, await a.authenticate(STATIC));
+    const results = await Promise.allSettled([
+      a.redeemInvite({ invite: invite.token, machine }),
+      a.redeemInvite({ invite: invite.token, machine: { id: "m-2" } }),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await a.tokens.list({ owner: "alice", kind: "device" })).toHaveLength(1);
+  });
+
+  it("keeps the admin's visibility, and replaces the machine's earlier token only once used", async () => {
+    const a = auth({ oidc: undefined });
+    const by = await a.authenticate(STATIC);
+    const first = await a.issue({ kind: "invite", owner: "alice", visibility: "org" }, by);
+    const redeemed = await a.redeemInvite({ invite: first.token, machine, visibility: "owner" });
+    expect((await a.authenticate(redeemed.device_token.token)).visibility).toBe("org");
+    // A used invite takes nothing from the machine.
+    await unauthorized(a.redeemInvite({ invite: first.token, machine }));
+    expect((await a.authenticate(redeemed.device_token.token)).owner).toBe("alice");
+    // A new one replaces the machine's token.
+    const second = await a.issue({ kind: "invite", owner: "alice" }, by);
+    const again = await a.redeemInvite({ invite: second.token, machine });
+    await unauthorized(a.authenticate(redeemed.device_token.token));
+    expect((await a.authenticate(again.device_token.token)).owner).toBe("alice");
+    // "30d" computed on a clock a little ahead is still 30 days.
+    await a.issue(
+      {
+        kind: "invite",
+        owner: "a",
+        expires_at: new Date(clock.getTime() + 30 * 86400_000 + 5_000),
+      },
+      by,
+    );
+  });
+
+  it("refuses expired and revoked invites, and needs an owner without an IdP", async () => {
+    const a = auth({ oidc: undefined });
+    const by = await a.authenticate(STATIC);
+    await expect(a.issue({ kind: "invite" }, by)).rejects.toThrow("names who it is for");
+    await expect(a.issue({ kind: "invite", email: "a@acme.com", owner: "a" }, by)).rejects.toThrow(
+      "no IdP to check an email",
+    );
+    await expect(
+      a.issue({ kind: "invite", owner: "a", expires_at: new Date("2027-01-01T00:00:00Z") }, by),
+    ).rejects.toThrow("at most 30 days");
+    const expiring = await a.issue({ kind: "invite", owner: "alice" }, by);
+    const revoked = await a.issue({ kind: "invite", owner: "bob" }, by);
+    await a.tokens.revoke(revoked.record.id);
+    await unauthorized(a.redeemInvite({ invite: revoked.token, machine }));
+    clock = new Date(clock.getTime() + 8 * 24 * 3600_000);
+    await unauthorized(a.redeemInvite({ invite: expiring.token, machine }));
+    // Another kind of token is no invite.
+    const device = await a.issue({ kind: "device", owner: "carol" }, by);
+    await unauthorized(a.redeemInvite({ invite: device.token, machine }));
+  });
+
+  it("signs in through the IdP, and keeps an invite for the person it names", async () => {
+    const a = auth();
+    const by = await a.authenticate(STATIC);
+    const open = await a.issue({ kind: "invite" }, by);
+    expect(open.record.owner).toBe("*");
+    await expect(a.redeemInvite({ invite: open.token, machine })).rejects.toThrow("id_token");
+    const result = await a.redeemInvite({
+      invite: open.token,
+      machine,
+      id_token: await idp.idToken({ email: "alice@acme.com" }),
+    });
+    expect(result).toMatchObject({ owner: "00uAlice", role: "member" });
+    expect(result.session_token).toBeDefined();
+    expect(result.device_token.expires_at).not.toBeNull();
+
+    // The wrong person is refused and does not use the invite up.
+    const forBob = await a.issue({ kind: "invite", email: "Bob@Acme.com" }, by);
+    await expect(
+      a.redeemInvite({
+        invite: forBob.token,
+        machine,
+        id_token: await idp.idToken({ email: "alice@acme.com" }),
+      }),
+    ).rejects.toThrow("this invite is for bob@acme.com");
+    expect((await a.tokens.get(forBob.record.id))?.revoked).toBe(false);
+    const bob = await a.redeemInvite({
+      invite: forBob.token,
+      machine,
+      id_token: await idp.idToken({ sub: "00uBob", email: "bob@acme.com" }),
+    });
+    expect(bob.owner).toBe("00uBob");
+  });
+});

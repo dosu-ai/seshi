@@ -1,4 +1,4 @@
-import { type Claims, type Fetch, Unauthorized, type Visibility } from "@seshi/model";
+import { type Claims, type Fetch, Forbidden, Unauthorized, type Visibility } from "@seshi/model";
 import { isOwner, type Store, type TokenKind, type TokenRecord } from "@seshi/store";
 import type { JWTVerifyGetKey } from "jose";
 import { idTokenClaims, pickClaims } from "./claims";
@@ -13,6 +13,9 @@ import type { AuthSettings } from "./settings";
 import { type IssueOptions, TokenService } from "./tokens";
 
 export const DEVICE_TOKEN_DAYS = 90;
+/** How long an invite lasts unless the admin says otherwise, and the longest it may. */
+export const INVITE_DAYS = 7;
+export const MAX_INVITE_DAYS = 30;
 /** The org key without the username it needs (X5.12). It carries the key's scopes, so a route
  * no username would open answers 403, not "add the username". */
 export class UsernameMissing extends Unauthorized {
@@ -81,6 +84,8 @@ export interface ExchangeResult {
 export interface TokenRequest {
   kind: TokenKind;
   owner?: string;
+  /** For an invite on a server with a sign-in: the only email that may redeem it. */
+  email?: string;
   service?: string;
   scopes?: Scope[];
   visibility?: Visibility;
@@ -93,6 +98,28 @@ export interface SignInIdentity {
   owner: string;
   claims: Claims;
   role: "admin" | "member";
+}
+
+/** `POST /v1/auth/invites/redeem`'s body: the invite, the machine it is redeemed on, and, on a
+ * server with an IdP, the same sign-in an exchange takes. */
+export interface RedeemRequest {
+  invite: string;
+  machine: { id: string; name?: string };
+  id_token?: string;
+  github_token?: string;
+  nonce?: string;
+  visibility?: Visibility;
+}
+
+/** An exchange's answer on a server with an IdP; on one without, a device token alone (that
+ * does not expire: a person without an IdP has nothing to renew it with). */
+export interface RedeemResult {
+  owner: string;
+  role: Exclude<Role, "service">;
+  scopes: Scope[];
+  session_token?: string;
+  expires_at?: string;
+  device_token: { token: string; id: string; expires_at: string | null };
 }
 
 export class AuthRequestError extends Error {
@@ -319,6 +346,8 @@ export class Auth {
           credential: "service",
           claims: {},
         };
+      case "invite":
+        throw new Unauthorized("an invite is not a credential: redeem it with seshi join");
       default:
         throw new Unauthorized();
     }
@@ -433,7 +462,10 @@ export class Auth {
    * whose sign-in checked out. */
   async grant(
     identity: SignInIdentity,
-    request: Pick<ExchangeRequest, "machine" | "visibility"> = {},
+    request: Pick<ExchangeRequest, "machine" | "visibility"> & {
+      /** Leave the machine's earlier device tokens: the caller retires them (an invite). */
+      keepOld?: boolean;
+    } = {},
   ): Promise<ExchangeResult> {
     if (!this.sessions) {
       throw new AuthRequestError("no_idp", "this server has no IdP; sign in with the org key");
@@ -456,21 +488,15 @@ export class Auth {
       scopes,
     };
     if (request.machine) {
-      const machine = request.machine;
-      for (const old of await this.tokens.list({ owner, kind: "device" })) {
-        if (old.machine?.id === machine.id) await this.tokens.revoke(old.id);
-      }
-      const device = await this.tokens.issue({
-        kind: "device",
+      const device = await this.deviceToken({
         owner,
+        machine: request.machine,
         scopes: CREDENTIAL_SCOPES.device,
-        owner_basis: "verified",
-        ...(request.visibility ? { visibility: request.visibility } : {}),
+        visibility: request.visibility,
         expires_at: new Date(this.now().getTime() + DEVICE_TOKEN_DAYS * DAY_MS),
-        machine: { id: machine.id, ...(machine.name ? { name: machine.name.slice(0, 128) } : {}) },
-        ...(machine.name ? { label: machine.name.slice(0, 128) } : {}),
         created_by: { kind: "person", principal: owner, credential_id: session.id },
         claims,
+        ...(request.keepOld ? { keepOld: true } : {}),
       });
       result.device_token = {
         token: device.token,
@@ -479,6 +505,142 @@ export class Auth {
       };
     }
     return result;
+  }
+
+  /** Whether people sign in here (an IdP or GitHub), rather than with the org key. */
+  private signsIn(): boolean {
+    return this.sessions !== undefined && (this.oidc !== undefined || this.github !== undefined);
+  }
+
+  /** A device token for one machine, revoking the owner's earlier ones for it. */
+  private async deviceToken(options: {
+    owner: string;
+    machine: { id: string; name?: string };
+    scopes: readonly Scope[];
+    visibility: Visibility | undefined;
+    expires_at: Date | null;
+    created_by: NonNullable<TokenRecord["created_by"]>;
+    claims: Claims;
+    /** Leave the machine's earlier tokens alone: the caller retires them once it keeps this one. */
+    keepOld?: boolean;
+  }): Promise<{ token: string; record: TokenRecord }> {
+    const { owner, machine } = options;
+    const name = machine.name?.slice(0, 128);
+    const issued = await this.tokens.issue({
+      kind: "device",
+      owner,
+      scopes: options.scopes,
+      owner_basis: "verified",
+      ...(options.visibility ? { visibility: options.visibility } : {}),
+      expires_at: options.expires_at,
+      machine: { id: machine.id, ...(name ? { name } : {}) },
+      ...(name ? { label: name } : {}),
+      created_by: options.created_by,
+      claims: options.claims,
+    });
+    if (!options.keepOld) await this.retireMachineTokens(owner, machine.id, issued.record.id);
+    return issued;
+  }
+
+  /** Revoke the owner's device tokens for a machine, but the one just issued. */
+  private async retireMachineTokens(owner: string, machineId: string, keep: string): Promise<void> {
+    for (const old of await this.tokens.list({ owner, kind: "device" })) {
+      if (old.machine?.id === machineId && old.id !== keep) await this.tokens.revoke(old.id);
+    }
+  }
+
+  /** Use up an invite (single-use) and sign its holder in on one machine. With an IdP the
+   * person signs in as usual (the request carries the ID token) and must be who the invite
+   * names, if it names anyone; without one, the invite names the owner and the answer is a
+   * device token for them that can upload, read and search. A wrong person does not use the
+   * invite up. Throws `Unauthorized` for an invite that is not live, `Forbidden` for the wrong
+   * person, `AuthRequestError` for a request that does not make sense. */
+  async redeemInvite(request: RedeemRequest): Promise<RedeemResult> {
+    checkMachine(request.machine);
+    const invite = await this.tokens.verify(request.invite);
+    if (invite?.kind !== "invite") {
+      throw new Unauthorized(
+        "this invite does not work: it was used already, revoked, or it expired. Ask for a new one",
+      );
+    }
+    const pinned = invite.owner === ORG_KEY_OWNER ? undefined : invite.owner;
+    const email = invite.claims?.email?.toLowerCase();
+    // The admin's choice of visibility, when the invite has one, is not the redeemer's to change.
+    const visibility = invite.visibility ?? request.visibility;
+    if (this.signsIn()) {
+      if (request.id_token === undefined && request.github_token === undefined) {
+        throw new AuthRequestError(
+          "sign_in_needed",
+          "this server signs in through its IdP: redeem the invite with the sign-in (id_token or github_token)",
+        );
+      }
+      const identity = await this.signInIdentity({
+        ...(request.id_token !== undefined ? { id_token: request.id_token } : {}),
+        ...(request.github_token !== undefined ? { github_token: request.github_token } : {}),
+        ...(request.nonce !== undefined ? { nonce: request.nonce } : {}),
+      });
+      if (pinned !== undefined && identity.owner !== pinned) {
+        throw new Forbidden(`this invite is for ${pinned}, and you signed in as ${identity.owner}`);
+      }
+      if (email !== undefined && identity.claims.email?.toLowerCase() !== email) {
+        throw new Forbidden(
+          `this invite is for ${email}, and you signed in as ${identity.claims.email ?? identity.owner}`,
+        );
+      }
+      // Tokens first, the invite last: a failure on the way leaves the invite usable.
+      const result = await this.grant(identity, {
+        machine: request.machine,
+        ...(visibility ? { visibility } : {}),
+        keepOld: true,
+      });
+      const device = result.device_token as RedeemResult["device_token"];
+      await this.useInvite(invite, identity.owner, request.machine, device.id);
+      return { ...result, device_token: device };
+    }
+    if (request.id_token !== undefined || request.github_token !== undefined) {
+      throw new AuthRequestError("bad_field", "this server has no IdP: send no sign-in");
+    }
+    if (pinned === undefined) {
+      throw new Unauthorized("this invite names no one, and this server has no IdP to ask");
+    }
+    const scopes = [...CREDENTIAL_SCOPES.invited];
+    const device = await this.deviceToken({
+      owner: pinned,
+      machine: request.machine,
+      scopes,
+      visibility,
+      expires_at: null,
+      created_by: { kind: "invite", principal: pinned, credential_id: invite.id },
+      claims: invite.claims ?? {},
+      keepOld: true,
+    });
+    await this.useInvite(invite, pinned, request.machine, device.record.id);
+    return {
+      owner: pinned,
+      role: "member",
+      scopes,
+      device_token: { token: device.token, id: device.record.id, expires_at: null },
+    };
+  }
+
+  /** Use the invite up for the device token just issued (`issued`), then retire the machine's
+   * earlier tokens. Losing the invite to another redemption revokes `issued`. */
+  private async useInvite(
+    invite: TokenRecord,
+    owner: string,
+    machine: { id: string; name?: string },
+    issued: string,
+  ): Promise<void> {
+    const name = machine.name?.slice(0, 128);
+    const used = await this.tokens.redeem(invite.id, {
+      owner,
+      machine: { id: machine.id, ...(name ? { name } : {}) },
+    });
+    if (!used) {
+      await this.tokens.revoke(issued);
+      throw new Unauthorized("this invite was just used. Ask for a new one");
+    }
+    await this.retireMachineTokens(owner, machine.id, issued);
   }
 
   /** Admin when the ID token lists `admin_group` in its groups claim, or names a verified
@@ -587,9 +749,59 @@ export class Auth {
           expires_at: expires ?? null,
         });
       }
+      case "invite":
+        return this.issueInvite(request, base);
       default:
-        throw new AuthRequestError("bad_field", "kind must be org, admin, device or service");
+        throw new AuthRequestError(
+          "bad_field",
+          "kind must be org, admin, device, service or invite",
+        );
     }
+  }
+
+  /** An invite: single-use, and live for `INVITE_DAYS` unless it says otherwise (at most
+   * `MAX_INVITE_DAYS`). Without an IdP it must name the owner who redeems it; with one it may
+   * name an owner or an email, or no one (anyone the IdP signs in). */
+  private issueInvite(
+    request: TokenRequest,
+    base: Pick<IssueOptions, "visibility" | "expires_at" | "label" | "created_by">,
+  ): Promise<{ token: string; record: TokenRecord }> {
+    const owner = request.owner === undefined ? undefined : personOwner(request.owner);
+    if (request.owner !== undefined && owner === undefined) {
+      throw new AuthRequestError("bad_field", "owner must be a person's owner id (X5.8)");
+    }
+    const email = request.email?.trim().toLowerCase();
+    if (email !== undefined && !/^[^\s@]+@[^\s@]+$/.test(email)) {
+      throw new AuthRequestError("bad_field", "email must be an email address");
+    }
+    if (!this.signsIn()) {
+      if (owner === undefined) {
+        throw new AuthRequestError(
+          "bad_field",
+          "this server has no IdP, so an invite names who it is for: owner",
+        );
+      }
+      if (email !== undefined) {
+        throw new AuthRequestError(
+          "bad_field",
+          "this server has no IdP to check an email: name the owner instead",
+        );
+      }
+    }
+    const now = this.now().getTime();
+    const expires = request.expires_at ?? new Date(now + INVITE_DAYS * DAY_MS);
+    // A minute's slack: a client computes "30d" on its own clock.
+    if (expires.getTime() > now + MAX_INVITE_DAYS * DAY_MS + 60_000) {
+      throw new AuthRequestError("bad_field", `an invite lasts at most ${MAX_INVITE_DAYS} days`);
+    }
+    return this.tokens.issue({
+      ...base,
+      kind: "invite",
+      owner: owner ?? ORG_KEY_OWNER,
+      scopes: CREDENTIAL_SCOPES.invite,
+      ...(email ? { claims: { email } } : {}),
+      expires_at: expires,
+    });
   }
 
   async initAdmin(options: { owner: string; force?: boolean; rotateOrgKey?: boolean }): Promise<{

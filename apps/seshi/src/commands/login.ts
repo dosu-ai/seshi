@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   type AuthConfig,
   authConfig,
+  type ExchangeResult,
   exchangeIdToken,
   HttpSeshi,
   ServerError,
@@ -212,6 +213,20 @@ async function idpSignIn(
     }
     throw err;
   });
+  return signInLogin(server, config, proof, exchanged);
+}
+
+/** The login a sign-in leaves (an exchange, or an invite's redemption): the profile to file
+ * and the secrets to keep. */
+export function signInLogin(
+  server: string,
+  config: AuthConfig,
+  proof: SignInProof,
+  exchanged: Pick<ExchangeResult, "owner" | "role" | "scopes" | "session_token" | "expires_at"> & {
+    device_token?: { token: string; id: string; expires_at: string | null };
+  },
+): { profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> } {
+  const device = exchanged.device_token;
   const now = new Date().toISOString();
   return {
     profile: {
@@ -223,25 +238,18 @@ async function idpSignIn(
       ...proof.renewal,
       session: { issued_at: now, expires_at: exchanged.expires_at },
       delete_fresh_seconds: config.delete_fresh_seconds,
-      ...(exchanged.device_token
-        ? {
-            device: {
-              id: exchanged.device_token.id,
-              expires_at: exchanged.device_token.expires_at,
-            },
-          }
-        : {}),
+      ...(device?.expires_at ? { device: { id: device.id, expires_at: device.expires_at } } : {}),
       signed_in_at: now,
     },
     secrets: {
       session: exchanged.session_token,
       ...(proof.refresh ? { refresh: proof.refresh } : {}),
-      ...(exchanged.device_token ? { device: exchanged.device_token.token } : {}),
+      ...(device ? { device: device.token } : {}),
     },
   };
 }
 
-function summary(profile: LoginProfile, style: Style): string[] {
+export function summary(profile: LoginProfile, style: Style): string[] {
   const how =
     profile.mode === "oidc"
       ? profile.github

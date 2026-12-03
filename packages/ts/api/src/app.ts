@@ -98,6 +98,7 @@ import {
   readChanges,
   readMetadata,
   sourcesWithRecords,
+  TOKEN_KINDS,
   type TokenKind,
 } from "@seshi/store";
 import { IngestBusy, IngestGate, type IngestTicket, ingestRetryAfter } from "./admission";
@@ -251,6 +252,60 @@ function str(body: Record<string, unknown>, key: string, required = false): stri
   return value;
 }
 
+function machineField(value: unknown): { id: string; name?: string } | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new HttpError(400, "bad_field", "machine must be an object with an id");
+  }
+  const m = value as Record<string, unknown>;
+  const id = str(m, "id", true) as string;
+  const name = str(m, "name");
+  return { id, ...(name ? { name } : {}) };
+}
+
+/** What someone who opens an invite link in a browser sees: the one command that redeems it.
+ * The invite stays in the link's fragment, which browsers never send, so it is in no log; the
+ * page's script copies it into the command. */
+function joinPage(): Response {
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Join seshi</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem}
+pre{background:#f4f4f5;padding:1rem;border-radius:.5rem;white-space:pre-wrap;word-break:break-all}</style></head>
+<body><h1>Join your team's seshi</h1>
+<p>Run this in a terminal. It installs seshi, signs you in and hooks up your coding agents.
+Your past sessions are not uploaded unless you say yes.</p>
+<h2>macOS and Linux</h2><pre id="sh">Open the full link you were sent.</pre>
+<h2>Windows (PowerShell)</h2><pre id="ps">Open the full link you were sent.</pre>
+<p>The invite works once and expires. Already have seshi? Run <code>seshi join '&lt;this page's link&gt;'</code>.</p>
+<script>
+// Built from checked parts only, never location.href: a crafted link (user info, a query) must
+// not put anything of its own into a command people run.
+const path = location.pathname.replace(/[/]+$/, "");
+const link = location.origin + path + location.hash;
+const here = new URL(location.href);
+if (
+  /^#seshi_[0-9a-f]{20}_[A-Za-z0-9_-]{43}$/.test(location.hash) &&
+  /^https?:[/][/][A-Za-z0-9.:-]+$/.test(location.origin) &&
+  /^[A-Za-z0-9._~/-]*[/]join$/.test(path) &&
+  !here.username && !here.password
+) {
+  const base = "https://github.com/dosu-ai/seshi/releases/latest/download/";
+  document.getElementById("sh").textContent = "curl -fsSL " + base + "install.sh | sh -s -- --join '" + link + "'";
+  document.getElementById("ps").textContent = "& ([scriptblock]::Create((irm " + base + "install.ps1))) -Join '" + link + "'";
+}
+</script></body></html>`;
+  return new Response(html, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy":
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+      "referrer-policy": "no-referrer",
+    },
+  });
+}
+
 function assertKnownSource(formats: Instance["formats"], format: string): string {
   if (!formats.has(format)) {
     throw new HttpError(
@@ -306,8 +361,6 @@ function identityOf(principal: Principal, storage: StorageView): Identity {
     ...(principal.expires_at ? { expires_at: principal.expires_at.toISOString() } : {}),
   };
 }
-
-const TOKEN_KINDS: readonly TokenKind[] = ["org", "admin", "device", "service"];
 
 export function createApp(instance: Instance) {
   const { store, storage, formats, auth, pipeline, now } = instance;
@@ -467,17 +520,7 @@ export function createApp(instance: Instance) {
     const idToken = str(body, "id_token");
     const githubToken = str(body, "github_token");
     const nonce = str(body, "nonce");
-    const rawMachine = body.machine;
-    let machine: { id: string; name?: string } | undefined;
-    if (rawMachine !== undefined && rawMachine !== null) {
-      if (typeof rawMachine !== "object" || Array.isArray(rawMachine)) {
-        throw new HttpError(400, "bad_field", "machine must be an object with an id");
-      }
-      const m = rawMachine as Record<string, unknown>;
-      const id = str(m, "id", true) as string;
-      const name = str(m, "name");
-      machine = { id, ...(name ? { name } : {}) };
-    }
+    const machine = machineField(body.machine);
     const visibility = visibilityField(body.visibility);
     try {
       const result = await auth.exchange({
@@ -495,6 +538,32 @@ export function createApp(instance: Instance) {
       throw err;
     }
   });
+
+  route("POST", "/v1/auth/invites/redeem", async ({ request }) => {
+    const body = await readJson(request, 64 * 1024);
+    const invite = str(body, "invite", true) as string;
+    const machine = machineField(body.machine);
+    if (machine === undefined) throw new HttpError(400, "missing_field", "machine is required");
+    const idToken = str(body, "id_token");
+    const nonce = str(body, "nonce");
+    const visibility = visibilityField(body.visibility);
+    try {
+      return json(
+        await auth.redeemInvite({
+          invite,
+          machine,
+          ...(idToken !== undefined ? { id_token: idToken } : {}),
+          ...(nonce !== undefined ? { nonce } : {}),
+          ...(visibility ? { visibility } : {}),
+        }),
+      );
+    } catch (err) {
+      if (err instanceof AuthRequestError) throw new HttpError(400, err.code, err.message);
+      throw err;
+    }
+  });
+
+  route("GET", "/join", () => joinPage());
 
   route("GET", "/v1/me", async ({ request }) => {
     const principal = await authenticate(request);
@@ -1132,11 +1201,13 @@ export function createApp(instance: Instance) {
     }
     const visibility = visibilityField(body.visibility);
     const owner = str(body, "owner");
+    const email = str(body, "email");
     const service = str(body, "service");
     const label = str(body, "label");
     const tokenRequest: TokenRequest = {
       kind: tokenKind(body.kind),
       ...(owner !== undefined ? { owner } : {}),
+      ...(email !== undefined ? { email } : {}),
       ...(service !== undefined ? { service } : {}),
       ...(scopes !== undefined ? { scopes: scopes as Scope[] } : {}),
       ...(visibility ? { visibility } : {}),

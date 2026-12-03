@@ -83,6 +83,15 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     summary: "set this machine up to write a shared bucket directly, with no server (--serverless)",
     load: () => import("./init"),
   },
+  invite: {
+    summary:
+      "make a single-use invite link: one command installs seshi, signs a teammate in and hooks up their agents",
+    load: () => import("./invite"),
+  },
+  join: {
+    summary: "join your team's seshi server with an invite link (sign in, then capture install)",
+    load: () => import("./join"),
+  },
   local: {
     summary:
       "start a private local sandbox with a redacted sample session (or: local <cmd>, local capture, local reset)",

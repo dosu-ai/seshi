@@ -131,9 +131,14 @@ seshi serve                              # listens on :7200; put TLS in front
 ```
 
 ```sh
-# on each laptop
-seshi login --server https://seshi.acme.com   # the org key, or sign in through your IdP
-seshi capture install
+# an admin, for each teammate: prints a single-use link and the one command to send them
+seshi invite alice
+```
+
+```sh
+# each teammate runs the command they were sent: it installs seshi, signs them in and hooks
+# up their agents; past sessions are uploaded only if they say yes
+curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh -s -- --join 'https://seshi.acme.com/join#seshi_…'
 ```
 
 The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
