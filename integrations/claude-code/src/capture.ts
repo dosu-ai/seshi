@@ -34,6 +34,7 @@ import {
   installSkill,
   isSeshiHook,
   jsonText,
+  onPath,
   payloadObject,
   plannedJson,
   planSkill,
@@ -341,7 +342,9 @@ function prepare(context: InstallContext) {
 }
 
 export const claudeCodeInstaller: Installer = {
-  detect: (host) => existsSync(claudeDir(host)),
+  // A Claude Code that was installed but never started has no ~/.claude yet: its binary on the
+  // PATH counts too, and install creates the settings file.
+  detect: (host) => existsSync(claudeDir(host)) || onPath(host, "claude"),
 
   async install(context: InstallContext): Promise<InstallReport> {
     const { path, settings, target, chain, notes } = prepare(context);

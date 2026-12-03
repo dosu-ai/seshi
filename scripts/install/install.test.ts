@@ -135,6 +135,8 @@ describe.skipIf(windows)("install.sh", () => {
       expect(ran.code).toBe(0);
       expect(ran.out).toContain("Downloading seshi-darwin-arm64.tar.gz");
       expect(ran.out).toContain(`Installed seshi 1.2.3 to ${bin}/seshi`);
+      // bin is not on this PATH, so the hint names the full path.
+      expect(ran.out).toContain(`Next: ${bin}/seshi local`);
       const proc = Bun.spawn([join(bin, "seshi"), "--version"], { stdout: "pipe" });
       expect((await new Response(proc.stdout).text()).trim()).toBe("seshi 1.2.3");
       // The temporary copy was renamed into place, not left behind.

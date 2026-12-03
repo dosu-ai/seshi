@@ -185,6 +185,12 @@ mv -f "$dir/.seshi.$$" "$dir/seshi" || { rm -f "$dir/.seshi.$$"; fail "could not
 
 installed=$("$dir/seshi" --version 2>/dev/null) || fail "$dir/seshi was installed but does not run"
 say "Installed $installed to $dir/seshi"
+# By name only when this shell finds it: a PATH change below takes effect in a new shell.
+case ":$PATH:" in
+  *":$dir:"*) run_seshi=seshi ;;
+  *) run_seshi="$dir/seshi" ;;
+esac
+say "Next: $run_seshi local   (a private sandbox with a sample session; it changes nothing else)"
 
 add_to_path() {
   case ":$PATH:" in
