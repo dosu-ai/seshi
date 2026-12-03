@@ -72,6 +72,8 @@ const READ: SessionEvents = {
       reasoning_tokens: 0,
       total_tokens: 0,
     },
+    cost_usd: 1.2345,
+    unpriced_calls: 2,
   },
   mode: "condensed",
   from: 212,
@@ -260,7 +262,7 @@ describe("seshi mcp's tools", () => {
     expect(textOf(result).split("\n")).toEqual([
       "now 2026-11-25T12:00:00Z · as alice (member: own + org)",
       `session alice/${A} · claude-code/s1 · github.com/acme/app@main · 2026-11-25T09:00:00Z → 10:02:41Z`,
-      `240 events in 2 traces · head ${"b".repeat(64)} · models claude-opus-5-5 · 71 model calls (tokens in 1,200, out 300)`,
+      `240 events in 2 traces · head ${"b".repeat(64)} · models claude-opus-5-5 · 71 model calls (tokens in 1,200, out 300) · cost $1.23 (2 calls unpriced)`,
       "events #212 to #213 (condensed)",
       "#212 tool_call   Bash 2026-11-25T10:02:03Z  Bash bun test packages/ts/search",
       "#213 tool_result Bash ok=0 2026-11-25T10:02:41Z  FAIL src/lance.test.ts > scrub [+18,422 chars]",

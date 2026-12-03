@@ -110,7 +110,7 @@ GET /v1/owners/:owner/sessions/:archive_id/events
 ```
 
 It answers with the session's header (agent, repo, branch, start and end, number of events,
-models, token totals from `llm_calls`) and the events in the range, each with its `seq`, role,
+models, token totals from `llm_calls`, and their cost, [cost.md](../cost.md)) and the events in the range, each with its `seq`, role,
 time, tool name, `ok` (for tool results that record it) and text. MCP renders them as lines:
 
 ```
@@ -246,6 +246,7 @@ CREATE VIEW llm_calls (
   cache_creation_input_tokens BIGINT,
   reasoning_tokens            BIGINT,
   total_tokens                BIGINT,
+  cost_usd                    DOUBLE,   -- USD at the prices of the call's start; NULL for a model with no price
   stop_reason                 VARCHAR,
   error                       VARCHAR
 );
@@ -261,6 +262,7 @@ questions read naturally there:
 | `labels` | `JSON` | `TEXT`, a JSON object: `labels ->> '$.team'` works on both |
 | `ok` | `BOOLEAN` | `INTEGER` 0 or 1 |
 | Counts | `INTEGER`, `BIGINT` | `INTEGER` |
+| `cost_usd` | `DOUBLE` | `REAL` |
 
 The internal columns stay out: `id`, `text_prefix`, `format`, `session_updated`, `traces`,
 `read_at`, `removed`, the per-row copies of session fields on Lance `events`, and the SQLite

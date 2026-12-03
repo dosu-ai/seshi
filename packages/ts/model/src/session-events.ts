@@ -109,6 +109,11 @@ export interface SessionHeader {
   models: string[];
   llm_calls: number;
   tokens: SessionTokens;
+  /** What the priced calls cost in USD, at the prices `@seshi/model/pricing` holds: derived when
+   * read, never stored. */
+  cost_usd: number;
+  /** Calls that record tokens but whose model has no price: `cost_usd` leaves them out. */
+  unpriced_calls: number;
 }
 
 export interface SessionEvents {
