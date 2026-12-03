@@ -2001,8 +2001,8 @@
                 ]
               },
               "max_streams": {
-                "default": 25,
-                "description": "Run streams one poll opens at most (Cursor allows 60 a minute); the rest wait for the next.",
+                "default": 20,
+                "description": "Run streams after which a poll starts no more runs; the rest wait for the next poll.",
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 60

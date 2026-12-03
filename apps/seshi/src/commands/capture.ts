@@ -251,7 +251,7 @@ async function namedAgents(
   return names.length > 0 ? agents.filter((a) => names.includes(a.name)) : agents;
 }
 
-function serviceContext(ctx: CommandContext, command: readonly string[]) {
+export function serviceContext(ctx: CommandContext, command: readonly string[]) {
   const { host, paths } = pathsOf(ctx);
   return {
     home: host.home,
@@ -265,7 +265,7 @@ function serviceContext(ctx: CommandContext, command: readonly string[]) {
 
 /** The program a service entry runs: an absolute path, since service managers have a bare
  * PATH. */
-function serviceCommand(hook: readonly string[]): string[] {
+export function serviceCommand(hook: readonly string[]): string[] {
   if (hook.length === 1 && hook[0] === "seshi" && !isCompiled()) {
     return [Bun.which("seshi") ?? "seshi"];
   }
@@ -460,20 +460,22 @@ async function installPreview(
   return failed.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
-async function install(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
-  const agents = await namedAgents(ctx, json, args.positionals);
-  if (typeof agents === "number") return agents;
-  const command = args.command ? splitWords(args.command) : hookCommand();
-  if (args["dry-run"]) return installPreview(ctx, json, args, agents, command);
+export interface InstallOutcome {
+  results: { agent: string; changed: string[]; notes: string[] }[];
+  failed: { agent: string; error: string; blocked?: true }[];
+}
+
+/** Install the agents of `plan` (read by `planCaptureInstall`, its state readable): those it
+ * cannot read or that are blocked are reported as failed and left alone; the agents installed
+ * are recorded in the state. */
+export async function applyInstallPlan(
+  ctx: CommandContext,
+  plan: CaptureInstallPlan,
+  agents: readonly CaptureAgent[],
+): Promise<InstallOutcome> {
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
-  // Every agent's config and the state are read before anything is written, as a dry run reads
-  // them: an agent that cannot be read, or is blocked, is reported and left as it is, and the
-  // others install; a state that cannot be read stops install here.
-  const plan = await planCaptureInstall(ctx, { agents: args.positionals, command });
-  if (plan.agents.length === 0) return noAgent(ctx, json, agents);
-  if (plan.stateError !== undefined) return fail(ctx, json, EXIT.config, "state", plan.stateError);
-  warnNpxCache(ctx, command);
+  const command = plan.command;
   const results: { agent: string; changed: string[]; notes: string[] }[] = [];
   const left = notInstallable(plan);
   const failed: { agent: string; error: string; blocked?: true }[] = left.map((a) =>
@@ -503,6 +505,22 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
       return added.length > 0;
     });
   }
+  return { results, failed };
+}
+
+async function install(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
+  const agents = await namedAgents(ctx, json, args.positionals);
+  if (typeof agents === "number") return agents;
+  const command = args.command ? splitWords(args.command) : hookCommand();
+  if (args["dry-run"]) return installPreview(ctx, json, args, agents, command);
+  // Every agent's config and the state are read before anything is written, as a dry run reads
+  // them: an agent that cannot be read, or is blocked, is reported and left as it is, and the
+  // others install; a state that cannot be read stops install here.
+  const plan = await planCaptureInstall(ctx, { agents: args.positionals, command });
+  if (plan.agents.length === 0) return noAgent(ctx, json, agents);
+  if (plan.stateError !== undefined) return fail(ctx, json, EXIT.config, "state", plan.stateError);
+  warnNpxCache(ctx, command);
+  const { results, failed } = await applyInstallPlan(ctx, plan, agents);
   const service = args.service
     ? await installService(serviceContext(ctx, serviceCommand(command)))
     : undefined;

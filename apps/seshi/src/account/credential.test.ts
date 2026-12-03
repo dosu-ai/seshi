@@ -226,3 +226,53 @@ describe("the credential for a purpose", () => {
     await expect(credentialFor(options(), SERVER, "read")).rejects.toThrow(/stored credential/);
   });
 });
+
+describe("the managed org key (fleet rollout)", () => {
+  const managed = (read: () => string, server = SERVER) => ({
+    managedOrgKey: { server, file: "/etc/seshi/org-key", read },
+  });
+  const user = { configuredUser: { user: "alice@acme.com", from: "config" as const } };
+
+  it("uploads with the org key when the user has not signed in", async () => {
+    const credential = await credentialFor(
+      options({ ...managed(() => "org-key\n"), ...user }),
+      SERVER,
+      "upload",
+    );
+    expect(credential.token).toBe("org-key");
+    expect(credential.user).toBe("alice@acme.com");
+    expect(credential.profile.mode).toBe("org_key");
+  });
+
+  it("is never sent to another server", async () => {
+    await expect(
+      credentialFor(
+        options({ ...managed(() => "k", "https://other.example"), ...user }),
+        SERVER,
+        "upload",
+      ),
+    ).rejects.toBeInstanceOf(NotSignedIn);
+  });
+
+  it("gives way to the user's own sign-in", async () => {
+    await logins.save(oidcProfile(), { session: "jwt", device: "seshi_d", refresh: "rt" });
+    const credential = await credentialFor(
+      options({ ...managed(() => "k"), ...user }),
+      SERVER,
+      "upload",
+    );
+    expect(credential.token).toBe("seshi_d");
+  });
+
+  it("says why a key file cannot be used", async () => {
+    const unreadable = managed(() => {
+      throw new Error("can be written by its group or others");
+    });
+    await expect(
+      credentialFor(options({ ...unreadable, ...user }), SERVER, "upload"),
+    ).rejects.toThrow(/managed org key \(\/etc\/seshi\/org-key\) cannot be used: can be written/);
+    await expect(
+      credentialFor(options({ ...managed(() => " \n"), ...user }), SERVER, "upload"),
+    ).rejects.toThrow(/is empty/);
+  });
+});
