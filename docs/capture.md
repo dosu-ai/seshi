@@ -542,7 +542,12 @@ running and stops after five idle minutes; one runs per machine. While uploads o
 wait to retry (the server is down, the network is out), it is not idle: it keeps running and
 retrying for up to 30 minutes after its last successful upload or retraction, then stops; what
 is left waits, with its place kept, for the next hook to start it again (or for the service,
-`--service`). For each session it sends:
+`--service`). A running uploader follows a sign-in: when `seshi login`, `seshi logout`,
+`seshi init` or `seshi capture install` changes the CLI config, the logins or the credentials
+file, it reopens within a few seconds with what they say now, so sessions held while nothing
+was signed in go to the new target without a restart. Its own session renewals do not
+count as a change, and a config it cannot read (a typo, a file caught mid-write) leaves it on
+the settings it has, with the reason in the uploader log, until the next change. For each session it sends:
 
 - the whole log until the server holds a trace of it (a short session the session filter skips
   stays on the machine and is sent whole again once it grows; one whose first upload model
