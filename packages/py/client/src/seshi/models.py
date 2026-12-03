@@ -1288,6 +1288,10 @@ class SessionHeader(Response):
     models: list[str]
     llm_calls: int
     tokens: TokenTotals
+    cost_usd: float
+    """What the priced model calls cost in USD, at the prices in effect when each started."""
+    unpriced_calls: int
+    """Calls that record tokens but whose model has no price: `cost_usd` leaves them out."""
 
 
 class SessionEvent(Response):
