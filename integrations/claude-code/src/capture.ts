@@ -19,12 +19,13 @@ import {
   attachStatusLine,
   type CaptureAgent,
   type CaptureHost,
+  type ClaudeStyleHooks,
   captureSkill,
+  claudeStyleHooks,
   commandLine,
   detachStatusLine,
   expandTilde,
   type FileChange,
-  type HookCapture,
   type HookHandler,
   type InstallContext,
   type Installer,
@@ -34,7 +35,6 @@ import {
   installSkill,
   isSeshiHook,
   jsonText,
-  payloadObject,
   plannedJson,
   planSkill,
   readJsonConfig,
@@ -50,42 +50,10 @@ import { redactClaudeToolCalls } from "./tool-calls";
 
 export const AGENT = "claude-code";
 
-export const CLAUDE_CODE_EVENTS = [
-  "SessionStart",
-  "Stop",
-  "SubagentStop",
-  "PreCompact",
-  "SessionEnd",
-] as const;
-
 export function claudeDir(host: CaptureHost): string {
   const configured = host.env.CLAUDE_CONFIG_DIR;
   return configured ? expandTilde(configured, host.home) : join(host.home, ".claude");
 }
-
-function common(payload: unknown): { session: string; path?: string; cwd?: string } {
-  const object = payloadObject(payload, AGENT);
-  const session = stringField(object, "session_id");
-  if (!session) throw new Error(`${AGENT}: the hook payload has no session_id`);
-  const path = stringField(object, "transcript_path");
-  const cwd = stringField(object, "cwd");
-  return { session, ...(path ? { path } : {}), ...(cwd ? { cwd } : {}) };
-}
-
-function capture(payload: unknown, final = false): HookCapture {
-  const { session, path, cwd } = common(payload);
-  return {
-    session_id: session,
-    ...(path ? { transcript_path: path } : {}),
-    ...(cwd ? { cwd } : {}),
-    ...(final ? { final } : {}),
-  };
-}
-
-const turn = (event: string, final = false): HookHandler => ({
-  event,
-  parse: (payload) => ({ captures: [capture(payload, final)] }),
-});
 
 export function subagentSessionId(agentId: string): string {
   return agentId.startsWith("agent-") ? agentId : `agent-${agentId}`;
@@ -132,60 +100,37 @@ export function otherAgent(
   return undefined;
 }
 
-/** `handler`, doing nothing for a call another agent made. */
-function claudeOnly(handler: HookHandler): HookHandler {
-  return {
-    ...handler,
-    parse(payload, host) {
-      const other = otherAgent(payload, host.env);
-      if (!other) return handler.parse(payload, host);
-      return { captures: [], ignored: `${AGENT} ${handler.event}: ignored a call from ${other}` };
-    },
-  };
-}
-
-const HANDLERS: readonly HookHandler[] = [
-  {
-    event: "SessionStart",
-    parse(payload, host) {
-      const { session } = common(payload);
-      const file = host.env.CLAUDE_ENV_FILE;
-      return {
-        captures: [],
-        ...(file
-          ? { exportEnv: { file, vars: { SESHI_SESSION_ID: session, SESHI_AGENT: AGENT } } }
-          : {}),
-      };
-    },
+/** Claude Code's hooks: the shape other agents copy (`claudeStyleHooks`), in its own names. */
+const HOOKS: ClaudeStyleHooks = {
+  agent: AGENT,
+  events: {
+    SessionStart: "start",
+    Stop: "turn",
+    SubagentStop: "subagent",
+    PreCompact: "turn",
+    SessionEnd: "end",
   },
-  turn("Stop"),
-  {
-    event: "SubagentStop",
-    parse(payload) {
-      const main = capture(payload);
-      const object = payloadObject(payload, AGENT);
-      const agentId = stringField(object, "agent_id");
-      const agentPath = stringField(object, "agent_transcript_path");
-      if (!agentId || !agentPath) return { captures: [main] };
-      return {
-        captures: [
-          main,
-          {
-            session_id: subagentSessionId(agentId),
-            transcript_path: agentPath,
-            ...(main.cwd ? { cwd: main.cwd } : {}),
-            parent_session_id: main.session_id,
-            final: true,
-          },
-        ],
-      };
-    },
+  envFile: (host) => host.env.CLAUDE_ENV_FILE,
+  /** Recent versions name the subagent and its own transcript at SubagentStop. */
+  subagent(payload, parent) {
+    const agentId = stringField(payload, "agent_id");
+    const agentPath = stringField(payload, "agent_transcript_path");
+    if (!agentId || !agentPath) return undefined;
+    return {
+      session_id: subagentSessionId(agentId),
+      transcript_path: agentPath,
+      ...(parent.cwd ? { cwd: parent.cwd } : {}),
+      parent_session_id: parent.session_id,
+      final: true,
+    };
   },
-  turn("PreCompact"),
-  turn("SessionEnd", true),
-];
+  otherAgent,
+};
 
-export const CLAUDE_CODE_HOOKS: readonly HookHandler[] = HANDLERS.map(claudeOnly);
+/** The events install hooks Claude Code for, in order. */
+export const CLAUDE_CODE_EVENTS: readonly string[] = Object.keys(HOOKS.events);
+
+export const CLAUDE_CODE_HOOKS: readonly HookHandler[] = claudeStyleHooks(HOOKS);
 
 function tryParseJson(text: string): unknown {
   try {

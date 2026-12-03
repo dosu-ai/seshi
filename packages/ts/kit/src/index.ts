@@ -50,6 +50,7 @@ export {
   type TranscriptComposer,
   type TranscriptInfo,
 } from "./capture";
+export { type ClaudeStyleHooks, claudeStyleHooks, type HookEventRole } from "./claude-hooks";
 export {
   abortableSleep,
   apiUrlOverride,
