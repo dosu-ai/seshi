@@ -49,6 +49,18 @@ interface History {
   pending: NormalizedRecord[];
 }
 
+/** The index of the first record of `said` from `start` on with `record`'s text, or -1. */
+function findText(
+  said: readonly NormalizedRecord[],
+  start: number,
+  record: NormalizedRecord,
+): number {
+  for (let i = start; i < said.length; i++) {
+    if (sameText(said[i] as NormalizedRecord, record)) return i;
+  }
+  return -1;
+}
+
 const sameText = (a: NormalizedRecord, b: NormalizedRecord) =>
   a.role === b.role &&
   (a as { content?: unknown }).content === (b as { content?: unknown }).content;
@@ -88,12 +100,24 @@ function matchInput(
         const said = history.skipped[at] ?? [];
         let next = 0;
         for (let i = k === 0 ? 0 : (positions[k - 1] as number) + 1; i < position; i++) {
-          const record = input[i] as NormalizedRecord;
-          while (next < said.length && !sameText(said[next] as NormalizedRecord, record)) next++;
-          if (next < said.length) seen[i] = said[next++];
+          const found = findText(said, next, input[i] as NormalizedRecord);
+          if (found < 0) continue;
+          seen[i] = said[found];
+          next = found + 1;
         }
       }
-      const fresh = input.slice(from);
+      // Skipped records right after the match are the ones the history holds since its last
+      // compared record (reasoning a reply ended with): the same records, not new ones.
+      let after = from;
+      let next = 0;
+      while (after < input.length && !compared(input[after] as NormalizedRecord)) {
+        const found = findText(history.pending, next, input[after] as NormalizedRecord);
+        if (found < 0) break;
+        seen[after] = history.pending[found];
+        next = found + 1;
+        after++;
+      }
+      const fresh = input.slice(after);
       return { fresh, seen: [...seen, ...fresh] };
     }
   }

@@ -183,6 +183,64 @@ describe("assembleSpanParts", () => {
     expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([[1, 5]]);
   });
 
+  it("keeps naming known reasoning past reasoning the session does not hold", () => {
+    const thinking = (content: string, sec = 0): NormalizedRecord => ({
+      role: "reasoning",
+      content,
+      timestamp: at(sec),
+    });
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [user("q1")],
+        output: [thinking("r1", 2), said("a1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [user("q1"), thinking("r0"), thinking("r1"), said("a1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "user:q1",
+      "reasoning:r1",
+      "assistant:a1",
+      "user:q2",
+      "assistant:a2",
+    ]);
+    expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([[1, 5]]);
+  });
+
+  it("names reasoning a reply ended with as the record already held, not a new copy", () => {
+    const thinking = (content: string, sec = 0): NormalizedRecord => ({
+      role: "reasoning",
+      content,
+      timestamp: at(sec),
+    });
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [user("q1")],
+        output: [said("a1", 2), thinking("r1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [user("q1"), said("a1"), thinking("r1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "user:q1",
+      "assistant:a1",
+      "reasoning:r1",
+      "user:q2",
+      "assistant:a2",
+    ]);
+    expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([[1, 5]]);
+  });
+
   it("names no input for calls merged into one", () => {
     const { llm_calls } = assemble([
       part("turn", 0, 10, { input: [user("q")], output: [said("a", 10)] }),
