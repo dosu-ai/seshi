@@ -86,8 +86,9 @@ Ask these together, offering the choices:
    - *Just me, for real* (capture my own sessions into a folder or my own bucket):
      [3b](#3b-just-me).
    - *A team, and I'm the admin*: ask question 2.
-   - *Joining a team someone already set up*: ask for the server URL, or the bucket URL, then
-     [3e](#3e-joining-a-team).
+   - *Joining a team someone already set up*: ask whether the admin sent an invite link (a
+     command with `--join`, or a link ending in `/join#seshi_…`), otherwise for the server URL
+     or the bucket URL, then [3e](#3e-joining-a-team).
 2. **For a team: a server, or serverless?** Explain in a sentence each, and recommend a server:
    - *Server* (recommended): one server holds the bucket's keys; laptops hold only a revocable
      seshi credential. It adds sign-in through the company's identity provider, redaction a
@@ -295,13 +296,31 @@ IdP, sign in with the admin token from the file, piped:
 jq -r '.admin.token // error("no admin token in this file")' secrets/admin-init.json | seshi login --server https://<server> --token - --json
 ```
 
-Write the person a short message to send members: the server URL, and either "sign in with your
-company account" or "I'll send you the org key separately, through the password manager". Then
-[4](#4-wire-in-the-agents).
+**Inviting members.** For each member, `seshi invite <username>` prints a single-use link (7 days
+by default, `--expires` up to 30d) and the one command that installs seshi, signs them in, hooks up
+their agents and offers to make their past sessions searchable. With an IdP, `seshi invite
+--email <their address>` (or no argument, for anyone the IdP signs in). Without an IdP the link is
+as good as a password until it is used, so keep it out of your context like the org key: ask the
+person to run `seshi invite` in their own terminal, or write it straight to a file only they can
+read (`( umask 077; set -C; seshi invite <username> > ~/seshi-invite-<username>.txt )`) and tell
+them where it is. They send each member their own command, directly. `seshi tokens ls --kind invite
+--all` shows which were used. Invites replace handing out the org key; once everyone has joined,
+the admin can turn it off with `auth.org_key.enabled = false` ([config.md](https://github.com/dosu-ai/seshi/blob/main/docs/config.md)).
+Then [4](#4-wire-in-the-agents).
 
 ## 3e. Joining a team
 
-**A server with an IdP:**
+**With an invite link** (the usual way to join a server): the command the admin sent installs
+seshi, signs in, runs `seshi capture install` and asks before sending any past sessions. Treat the
+link as a secret: ask the person to paste the whole command into their own terminal (not into
+this chat) and tell you when it finishes. If seshi is already installed, `seshi join '<link>'`
+does the same. It asks its own questions (the sign-in, then whether to send the last 30 days),
+so it needs their terminal; `--no-backfill` skips the question. Afterwards check with
+`seshi whoami --json` and `seshi capture status --json`. The agents are already wired in: from
+[4](#4-wire-in-the-agents) only offer the status line and MCP, then [5](#5-check-it-works). A link that was already used or has
+expired is refused: ask the admin for a new one.
+
+**A server with an IdP, without an invite:**
 
 ```sh
 seshi login --server https://<server>      # keeps running until they finish: start it in the background, log to a file
@@ -312,7 +331,7 @@ code, ask them to finish in their browser, and wait for the command to exit. Exi
 `--browser` opens the sign-in page on this machine instead, where the IdP has no device flow.
 The person can also run the command in their own terminal and tell you when they are done.
 
-**A server with the org key:** the admin sent the key; ask the person to save it to a file
+**A server with the org key, without an invite:** the admin sent the key; ask the person to save it to a file
 (for example `~/seshi-org-key`, readable only by them) or to run `seshi login --server <url>` in their
 own terminal, which asks for it without showing it. From a file:
 
