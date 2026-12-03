@@ -40,9 +40,9 @@ export interface CloudOptions {
   version: string;
 }
 
-/** A URL that goes into the script as a single-quoted word: anything but a quote, a backslash
- * or whitespace, which is all a single-quoted word cannot hold as it is. */
-const SAFE_SERVER = /^https?:\/\/[^'\\\s]+$/;
+/** A URL the script can hold as it is: letters, digits and URL punctuation, but nothing a shell
+ * reads inside quotes (no quote, `$`, backtick or backslash) and no whitespace. */
+const SAFE_SERVER = /^https?:\/\/[A-Za-z0-9._~:/?#[\]@!&()*+,;=%-]+$/;
 const SAFE_VERSION = /^[0-9A-Za-z.+-]+$/;
 
 export function cloudScript(server: string, version: string): string {
@@ -50,7 +50,8 @@ export function cloudScript(server: string, version: string): string {
   if (!SAFE_VERSION.test(version)) throw new Error(`'${version}' is not a seshi version`);
   // The host to read, and a hash of the whole URL so that no two servers share a directory.
   const key = createHash("sha256").update(server).digest("hex").slice(0, 16);
-  const dir = `seshi-cloud-${new URL(server).hostname}-${key}`;
+  const host = new URL(server).hostname.replace(/[^A-Za-z0-9.-]/g, "_");
+  const dir = `seshi-cloud-${host}-${key}`;
   return `#!/bin/sh
 # Written by \`seshi capture install ${AGENT} --cloud\`: captures this repository's Claude Code
 # cloud sessions to ${server}. It does nothing outside a cloud session.
@@ -67,18 +68,21 @@ SESHI_SERVER="$server"
 XDG_CONFIG_HOME="$HOME/.config/${dir}"
 XDG_STATE_HOME="$HOME/.local/state/${dir}"
 export SESHI_SERVER XDG_CONFIG_HOME XDG_STATE_HOME
-# Set only once this session signed in to the server; no event is captured without it.
+# Set once a sign-in to this server succeeded on this VM; no event is captured before then. A
+# later SessionStart (resume, clear, compact) whose sign-in fails keeps it, so one failed retry
+# does not stop the rest of the session.
 ready="$XDG_STATE_HOME/signed-in"
 if [ "$event" = SessionStart ]; then
   payload=$(cat)
-  rm -f "$ready"
   if ! command -v seshi >/dev/null 2>&1; then
     npm install -g "@dosu/seshi@$version" >/dev/null 2>&1 ||
       { echo "seshi: could not install @dosu/seshi@$version" >&2; exit 0; }
+    command -v seshi >/dev/null 2>&1 ||
+      { echo "seshi: installed @dosu/seshi@$version, but seshi is not on PATH" >&2; exit 0; }
   fi
-  seshi login --server "$server" --proxy-auth >/dev/null 2>&1 || {
-    echo "seshi: $server refused the sign-in; is there a network secret for its host?" >&2
-    exit 0
+  seshi login --server "$server" --proxy-auth >/dev/null || {
+    echo "seshi: could not sign in to $server; is its host an allowed domain with a network secret?" >&2
+    [ -f "$ready" ] || exit 0
   }
   mkdir -p "$XDG_STATE_HOME" && : >"$ready"
   printf '%s' "$payload" | seshi hook ${AGENT} SessionStart
@@ -113,6 +117,25 @@ function hooksTable(path: string, settings: Record<string, unknown>): Record<str
   return hooks as Record<string, Groups>;
 }
 
+/** An event's hook groups; refuses a value that is not a list rather than lose it. */
+function groupsOf(path: string, table: Record<string, Groups>, event: string): Groups {
+  const groups = table[event];
+  if (groups === undefined) return [];
+  if (!Array.isArray(groups) || groups.some((g) => typeof g !== "object" || g === null)) {
+    throw new Error(`${path} has hooks for ${event} that are not a list of groups`);
+  }
+  return groups;
+}
+
+/** A group's hooks; refuses a value that is not a list. */
+function hooksOf(path: string, event: string, group: Groups[number]): unknown[] {
+  if (group.hooks === undefined) return [];
+  if (!Array.isArray(group.hooks)) {
+    throw new Error(`${path} has a ${event} hook group whose 'hooks' is not a list`);
+  }
+  return group.hooks;
+}
+
 /** The repository's settings with seshi's cloud hooks in them, and the script: what install
  * writes. */
 export function cloudInstallChanges(options: CloudOptions): FileChange[] {
@@ -120,11 +143,11 @@ export function cloudInstallChanges(options: CloudOptions): FileChange[] {
   const settings = readJsonConfig(path);
   const table = hooksTable(path, settings);
   for (const event of CLAUDE_CODE_EVENTS) {
-    const groups = Array.isArray(table[event]) ? (table[event] as Groups) : [];
+    const groups = groupsOf(path, table, event);
     const timeout = event === "SessionStart" ? START_TIMEOUT : TIMEOUT;
     let found = false;
     for (const group of groups) {
-      for (const hook of group.hooks ?? []) {
+      for (const hook of hooksOf(path, event, group)) {
         if (!isOurs(hook)) continue;
         Object.assign(hook as object, { type: "command", command: command(event), timeout });
         found = true;
@@ -150,12 +173,20 @@ export function cloudUninstallChanges(repo: string): FileChange[] {
   const table = hooksTable(path, settings);
   let touched = false;
   for (const event of Object.keys(table)) {
-    const groups = Array.isArray(table[event]) ? (table[event] as Groups) : [];
+    const groups = groupsOf(path, table, event);
     const kept: Groups = [];
     for (const group of groups) {
-      const hooks = (group.hooks ?? []).filter((h) => !isOurs(h));
-      if (hooks.length !== (group.hooks ?? []).length) touched = true;
-      if (hooks.length > 0 || group.hooks === undefined) kept.push({ ...group, hooks });
+      if (group.hooks === undefined) {
+        kept.push(group);
+        continue;
+      }
+      const all = hooksOf(path, event, group);
+      const hooks = all.filter((h) => !isOurs(h));
+      if (hooks.length === all.length) kept.push(group);
+      else {
+        touched = true;
+        if (hooks.length > 0) kept.push({ ...group, hooks });
+      }
     }
     if (kept.length > 0) table[event] = kept;
     else if (groups.length > 0) {

@@ -227,11 +227,17 @@ export async function run(ctx: CommandContext): Promise<number> {
   if (given > 1) {
     return helpOrUsageError(ctx, json, "give one of --key, --token or --proxy-auth", USAGE);
   }
-  if (values["proxy-auth"] && (values.browser || values.device || values.user !== undefined)) {
+  if (
+    values["proxy-auth"] &&
+    (values.browser ||
+      values.device ||
+      values.user !== undefined ||
+      values.visibility !== undefined)
+  ) {
     return helpOrUsageError(
       ctx,
       json,
-      "--proxy-auth signs in with the proxy's token: no --browser, --device or --user",
+      "--proxy-auth signs in with the proxy's token: no --browser, --device, --user or --visibility",
       USAGE,
     );
   }

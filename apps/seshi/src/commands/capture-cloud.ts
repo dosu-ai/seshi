@@ -77,6 +77,16 @@ export async function installCloud(
     "@seshi/integration-claude-code/cloud"
   );
   const options = { repo, server, version: VERSION };
+  // A server URL the script cannot hold, or settings it cannot read, is the caller's to fix.
+  const refuse = (err: unknown): never => {
+    throw new Refused(EXIT.usage, "usage", err instanceof Error ? err.message : String(err));
+  };
+  let changes: ReturnType<typeof cloudInstallChanges> = [];
+  try {
+    changes = cloudInstallChanges(options);
+  } catch (err) {
+    refuse(err);
+  }
   const style = await styleFor(ctx, { json });
   const host = new URL(server).host;
   const next = [
@@ -92,7 +102,6 @@ export async function installCloud(
     ]);
     return EXIT.ok;
   }
-  const changes = cloudInstallChanges(options);
   applyFileChanges(changes);
   const changed = changes.map((c) => c.path);
   emit(ctx, json, { repo, server, changed }, () => [
@@ -110,7 +119,12 @@ export async function uninstallCloud(
   checkAgents(args);
   const repo = repoRoot(args);
   const { cloudUninstallChanges } = await import("@seshi/integration-claude-code/cloud");
-  const changes = cloudUninstallChanges(repo);
+  let changes: ReturnType<typeof cloudUninstallChanges> = [];
+  try {
+    changes = cloudUninstallChanges(repo);
+  } catch (err) {
+    throw new Refused(EXIT.usage, "usage", err instanceof Error ? err.message : String(err));
+  }
   applyFileChanges(changes);
   const changed = changes.map((c) => c.path);
   const style = await styleFor(ctx, { json });

@@ -229,8 +229,8 @@ export async function run(ctx: CommandContext): Promise<number> {
   if (parsed.cloud && sub !== "install" && sub !== "uninstall") {
     return helpOrUsageError(ctx, json, "--cloud goes only with install and uninstall", USAGE);
   }
-  if (parsed.cloud && (parsed.service || parsed.command !== undefined)) {
-    return helpOrUsageError(ctx, json, "--cloud takes no --service or --command", USAGE);
+  if (parsed.cloud && (parsed.service || parsed.command !== undefined || parsed.all)) {
+    return helpOrUsageError(ctx, json, "--cloud takes no --service, --command or --all", USAGE);
   }
   if (parsed.cloud && sub === "uninstall" && parsed.server !== undefined) {
     return helpOrUsageError(ctx, json, "--server goes only with install --cloud", USAGE);

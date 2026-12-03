@@ -98,6 +98,20 @@ describe("seshi's cloud hooks in a repository", () => {
     );
     expect(() => cloudScript("https://x.com/'; rm -rf ~", "1.0.0")).toThrow();
     expect(() => cloudScript(SERVER, "1.0.0; echo")).toThrow();
+    // A host the URL parser accepts, but the shell would read inside double quotes.
+    expect(() => cloudScript("https://a$(id).com", "1.0.0")).toThrow();
+    expect(() => cloudScript("https://a`id`.com", "1.0.0")).toThrow();
+    expect(() => cloudScript('https://a".com', "1.0.0")).toThrow();
+  });
+
+  it("refuses hooks it cannot read rather than lose them, and leaves groups it never touched", () => {
+    mkdirSync(join(repo, ".claude"));
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: { Stop: { hooks: [] } } }));
+    expect(() => install()).toThrow(/not a list/);
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: { Stop: [{ matcher: "x" }] } }));
+    install();
+    applyFileChanges(cloudUninstallChanges(repo));
+    expect(settings().hooks).toEqual({ Stop: [{ matcher: "x" }] });
   });
 });
 
@@ -180,6 +194,17 @@ describe("the script", () => {
       calls: [`seshi login --server ${SERVER} --proxy-auth (to ${SERVER})`],
     });
     expect(run("Stop", { CLAUDE_CODE_REMOTE: "true" }).calls).toEqual([]);
+  });
+
+  it("keeps capturing when a later SessionStart (resume, compact) cannot sign in again", () => {
+    const remote = { CLAUDE_CODE_REMOTE: "true" };
+    run("SessionStart", remote);
+    const again = run("SessionStart", { ...remote, FAIL_LOGIN: "1" });
+    expect(again.calls).toEqual([
+      `seshi login --server ${SERVER} --proxy-auth (to ${SERVER})`,
+      `seshi hook claude-code SessionStart (to ${SERVER})`,
+    ]);
+    expect(run("Stop", remote).calls).toEqual([`seshi hook claude-code Stop (to ${SERVER})`]);
   });
 
   it("keeps each server's seshi apart, so one server never sends another's sessions", () => {
