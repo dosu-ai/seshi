@@ -173,6 +173,8 @@ EVENTS: dict[str, Any] = {
         "models": ["claude-opus-4"],
         "llm_calls": 3,
         "tokens": {**TOKENS, "total_tokens": 1200},
+        "cost_usd": 0.42,
+        "unpriced_calls": 1,
     },
     "mode": "condensed",
     "from": 10,

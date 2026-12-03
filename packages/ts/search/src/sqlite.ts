@@ -31,8 +31,8 @@ import { indexText, MATCH_END, MATCH_START } from "./snippet";
  * feeds. 3: sessions' `agent` column is `format`, and the feed's copies of entries written
  * before seshi 0.16 carry the format filled in from the session. 4: sessions gained `labels`. 5:
  * sessions' `repo`, `harness`, `agent_version` and `models`. 6: events' `seq`, `tool_call_id`, `ok`
- * and `chars`, sessions' `event_count`, and the `llm_calls` table. */
-export const INDEX_SCHEMA = "seshi/search-index/6";
+ * and `chars`, sessions' `event_count`, and the `llm_calls` table. 7: `llm_calls`' `cost_usd`. */
+export const INDEX_SCHEMA = "seshi/search-index/7";
 
 const SNIPPET_TOKENS = 24;
 
@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   cache_creation_input_tokens INTEGER,
   reasoning_tokens INTEGER,
   total_tokens INTEGER,
+  cost_usd REAL,
   stop_reason TEXT,
   error TEXT,
   UNIQUE (session, content_hash, call_id)
@@ -230,6 +231,7 @@ const CALL_COLUMNS = [
   "cache_creation_input_tokens",
   "reasoning_tokens",
   "total_tokens",
+  "cost_usd",
   "stop_reason",
   "error",
 ] as const satisfies readonly (keyof IndexedLlmCall)[];
