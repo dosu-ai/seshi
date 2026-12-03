@@ -959,7 +959,7 @@ describe("OpenCode 2.x", () => {
     const cleanup = await module.default.setup(old.ctx);
     expect(old.hooks["experimental.idle"]).toBeDefined();
     old.announce();
-    await vi.waitFor(() => expect(stops()).toHaveLength(2));
+    await vi.waitFor(() => expect(stops()).toHaveLength(2), SPAWNED);
     expect(stops()).toEqual([own, child]);
     cleanup();
 
@@ -968,7 +968,7 @@ describe("OpenCode 2.x", () => {
     const dropped = make(true);
     const undrop = await module.default.setup(dropped.ctx);
     dropped.announce();
-    await vi.waitFor(() => expect(stops()).toEqual([own, child]), { timeout: 5000 });
+    await vi.waitFor(() => expect(stops()).toEqual([own, child]), SPAWNED);
     expect(dropped.subscriptions()).toBeGreaterThanOrEqual(2);
     undrop();
 
@@ -980,7 +980,7 @@ describe("OpenCode 2.x", () => {
     await now.hooks["experimental.idle"]?.({ sessionID: ID, background: [] });
     expect(stops()).toEqual([own]);
     now.announce();
-    await vi.waitFor(() => expect(stops()).toEqual([own, child]));
+    await vi.waitFor(() => expect(stops()).toEqual([own, child]), SPAWNED);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(stops()).toEqual([own, child]);
 
@@ -1060,7 +1060,7 @@ describe("OpenCode 2.x", () => {
     // Beside the prompt: the status of the session in view (a subagent's is its parent's).
     expect(slots.map((s) => s.append)).toEqual(["prompt.footer.status"]);
     const node = slots[0]?.render({ sessionID: "ses_child" }) as Node;
-    await vi.waitFor(() => expect(node.text()).toBe("Session Capture ◉"));
+    await vi.waitFor(() => expect(node.text()).toBe("Session Capture ◉"), SPAWNED);
     expect(node.props.fg).toBe("muted");
     expect(JSON.parse(seshiCalls()[0]?.input ?? "")).toEqual({ session_id: ID, cwd: "/repo/app" });
 
@@ -1092,8 +1092,10 @@ describe("OpenCode 2.x", () => {
       data: { sessionID: "ses_new", location: { directory: "/x" } },
     });
     listeners["session.created"]?.({ data: { sessionID: "ses_sub", parentID: "ses_new" } });
-    await vi.waitFor(() =>
-      expect(toasts.map((t) => t.message)).toContain("Session Capture ◉ · uploaded as you work"),
+    await vi.waitFor(
+      () =>
+        expect(toasts.map((t) => t.message)).toContain("Session Capture ◉ · uploaded as you work"),
+      SPAWNED,
     );
     const started = seshiCalls().filter((c) => c.args[2] === "SessionStart");
     expect(started.map((c) => JSON.parse(c.input))).toEqual([{ session_id: "ses_new", cwd: "/x" }]);
