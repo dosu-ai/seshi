@@ -860,6 +860,20 @@ describe("seshi capture's arguments", () => {
       agent: "codex",
       id: "t1",
     });
+    // As `sessions ls` prints it: the agent and the id, not an id with a slash in it.
+    expect(resolveSession({ positionals: [], session: "codex/t1" }, state, {}, "/", now)).toEqual({
+      agent: "codex",
+      id: "t1",
+    });
+    expect(
+      resolveSession(
+        { positionals: [], session: "codex/t1", agent: "cursor" },
+        state,
+        {},
+        "/",
+        now,
+      ),
+    ).toEqual({ agent: "cursor", id: "codex/t1" });
     // Inside Codex, its own thread is this session, wherever it runs.
     const inCodex = { CODEX_THREAD_ID: "thread-7" };
     expect(resolveSession({ positionals: [], session: true }, state, inCodex, "/", now)).toEqual({

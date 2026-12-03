@@ -217,7 +217,20 @@ describe("seshi share and unshare", () => {
 
     const fresh = await machine.seshi(["share"], { env: { SESHI_SESSION_ID: "fresh" } });
     expect(fresh.code).toBe(4);
-    expect(fresh.err).toContain("claude-code/fresh is not in the session store yet");
+    expect(fresh.err).toContain(
+      "claude-code/fresh is queued on this machine and not in the session store yet",
+    );
+    // Named, as `sessions ls` prints it or with --session: the same answer, not "no session".
+    for (const args of [
+      ["unshare", "claude-code/fresh"],
+      ["share", "--session", "claude-code/fresh"],
+    ]) {
+      const named = await machine.seshi(args);
+      expect(named.code).toBe(4);
+      expect(named.err).toContain(
+        "claude-code/fresh is queued on this machine and not in the session store yet",
+      );
+    }
     // Uploaded from here, yet not where this CLI looks: another owner or server.
     const elsewhere = await machine.seshi(["share"], { env: { SESHI_SESSION_ID: "elsewhere" } });
     expect(elsewhere.code).toBe(4);
@@ -289,7 +302,7 @@ describe("/session-capture share and unshare, carried out by the hook", () => {
       }),
     ).toEqual({
       message:
-        "Session Capture · could not share this session: opencode/ses_fresh is not in the session store yet: seshi uploads it as it runs, so try again after its next turn (seshi capture status --session shows why not)",
+        "Session Capture · could not share this session: opencode/ses_fresh is queued on this machine and not in the session store yet: seshi uploads it as it runs, so try again after its next turn (seshi capture status --session shows why not)",
     });
     const codex = await command("codex", "UserPromptSubmit", {
       session_id: "t-off",
@@ -306,7 +319,7 @@ describe("/session-capture share and unshare, carried out by the hook", () => {
     });
     expect(cursor).toMatchObject({ continue: false });
     expect(cursor.user_message).toMatch(
-      /^Session Capture · could not share this session: cursor\/c-new is not in the session store yet/,
+      /^Session Capture · could not share this session: cursor\/c-new is queued on this machine and not in the session store yet/,
     );
   });
 });

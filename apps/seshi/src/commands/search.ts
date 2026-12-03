@@ -14,6 +14,7 @@ import {
   type SearchSort,
   StoreError,
 } from "@seshi/model";
+import { redactSecrets } from "@seshi/redact";
 import {
   IndexUnavailable,
   LOCAL_VIEWER,
@@ -222,6 +223,11 @@ function answerNotes(results: SearchResults, freshness: Freshness = {}): string[
   return notes;
 }
 
+/** The kinds of secret redaction finds in `query`, if any. */
+function secretKinds(query: string | undefined): string[] {
+  return query ? Object.keys(redactSecrets(query).counts).sort() : [];
+}
+
 function seconds(iso: string): string {
   return `${when(iso)}:${iso.slice(17, 19)}`;
 }
@@ -292,8 +298,14 @@ export function searchLines(
   const notes = answerNotes(results, freshness);
   if (results.results.length === 0) {
     const caughtUp = results.index?.caught_up_at;
+    const secret = results.total === 0 ? secretKinds(results.query) : [];
     return [
-      `${style.status("Exploring", "search")}: ${results.total === 0 ? "no sessions match." : "no more sessions match."}`,
+      results.total === 0 ? "No sessions match." : "No more sessions match.",
+      ...(secret.length > 0
+        ? [
+            `The query looks like a secret (${secret.join(", ")}): seshi removes those before anything is written, so no session or index holds it.`,
+          ]
+        : []),
       ...(caughtUp ? [style.muted(`Index caught up ${when(caughtUp)}.`)] : []),
       ...notes.map((note) => style.muted(note)),
     ];
