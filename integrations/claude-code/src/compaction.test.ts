@@ -81,6 +81,18 @@ describe("a Claude Code compaction", () => {
     expect(chunk).toEqual(whole.slice(1 + 2));
   });
 
+  it("labels only a user row with the flag true and a uuid", () => {
+    const rows = [
+      ...before,
+      user("f1", "flag false", 2, { isCompactSummary: false }),
+      { ...said("f2", "an assistant row with the flag", 3), isCompactSummary: true },
+      { ...user("f3", "no uuid", 4, { isCompactSummary: true }), uuid: undefined },
+      user("c1", "the summary", 5, { isCompactSummary: true }),
+      said("a2", "go on", 6),
+    ];
+    expect([...compactionSummaries(jsonl(rows)).labels.keys()]).toEqual(["c1"]);
+  });
+
   it("leaves a log without one as it was", () => {
     const text = jsonl([...before, user("u2", "isCompactSummary is just text here", 2)]);
     expect(compactionSummaries(text).labels.size).toBe(0);
