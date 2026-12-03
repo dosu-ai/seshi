@@ -1,3 +1,17 @@
+# [0.50.0](https://github.com/dosu-ai/seshi/compare/v0.49.0...v0.50.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **capture:** ignore Claude Code hook calls from other agents ([7c0a31b](https://github.com/dosu-ai/seshi/commit/7c0a31ba59036a680fd4c344751c3962e0cfee21))
+* **capture:** reopen a running uploader when the sign-in changes ([#146](https://github.com/dosu-ai/seshi/issues/146)) ([1fb3e46](https://github.com/dosu-ai/seshi/commit/1fb3e46ecac25a41555ee192a9b57bf8f988b67a))
+* **gemini-cli:** read the JSONL session log Gemini CLI writes since v0.39 ([a091191](https://github.com/dosu-ai/seshi/commit/a091191ea26fb33aec8b5bad1645a388da4d4e7f))
+
+
+### Features
+
+* price each model call and session from the Tokedex catalogue ([#151](https://github.com/dosu-ai/seshi/issues/151)) ([3fce26c](https://github.com/dosu-ai/seshi/commit/3fce26c439a81e6494885d15335fe91490b21064))
+
 # [0.49.0](https://github.com/dosu-ai/seshi/compare/v0.48.0...v0.49.0) (2026-12-03)
 
 
