@@ -41,15 +41,15 @@ Install `seshi` ([install.md](install.md)), write a config, check it, set up the
 credentials, and start it:
 
 ```sh
-cat > seshi.toml <<'TOML'
-[store]
-url = "s3://acme-sessions/seshi"      # or r2://bucket/prefix, or file:///var/lib/seshi
-region = "us-east-1"
-TOML
+# writes ./seshi.toml naming the bucket (or r2://bucket/prefix, or file:///var/lib/seshi), then
+# prints the first admin token and the org key, once, and the next commands
+seshi admin init --store s3://acme-sessions/seshi --region us-east-1
 seshi config check --config seshi.toml   # every problem at once, with where each value came from
-seshi admin init --config seshi.toml     # prints the first admin token and the org key, once
 seshi serve                              # http://localhost:7200
 ```
+
+With a config of your own already, `seshi admin init --config seshi.toml` instead. With no
+config at all and no `--store`, `admin init` says so and stops.
 
 The config is `./seshi.toml` (read unasked by `seshi serve` only: every other command needs
 `--config` or `SESHI_CONFIG` for it), `/etc/seshi/seshi.toml`, or the file `--config` names, with
@@ -277,7 +277,10 @@ deletes, so the storage test reports conditional deletes as not supported there.
 
 Run `seshi admin init` once, where the config and the bucket keys are. It writes straight to
 the bucket and prints, once each, the first admin token and (with `auth.org_key.enabled`) the
-org key. Run again it refuses; `--force` makes another admin token, `--rotate-org-key`
+org key, then the next steps: how to start the server, the admin's own `seshi login --token -`,
+and each member's `seshi login --key -` and `seshi capture install`. `--store <url>` (with
+`--region`) first writes a starter config naming the bucket, at `--config` or `./seshi.toml`,
+and refuses one that is already there. Run again it refuses; `--force` makes another admin token, `--rotate-org-key`
 revokes the org key and makes a new one. After that, admins manage tokens with `seshi tokens`
 ([cli.md](cli.md)) or over the API (`/v1/tokens`). Members sign in with `seshi login`: the org
 key with `--key`, or through the IdP ([cli.md](cli.md#signing-in-f82)).

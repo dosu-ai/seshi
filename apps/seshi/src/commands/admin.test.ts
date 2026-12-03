@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "@seshi/api";
@@ -101,6 +101,40 @@ describe("seshi admin init (X5.12)", () => {
     expect(result.code).toBe(0);
     expect(tokensIn(result.out)).toHaveLength(1);
     expect(result.out).not.toContain("org key");
+  });
+
+  it("says how to start with no server config, and writes a starter one with --store", async () => {
+    const none = await seshi(["admin", "init"], { SESHI_STORE__URL: "" });
+    expect(none.code).toBe(3);
+    expect(none.err).toContain("no server config found");
+    expect(none.err).toContain("seshi admin init --store");
+
+    const file = join(dir, "seshi.toml");
+    const url = `file://${join(dir, "bucket")}`;
+    const first = await seshi(["admin", "init", "--store", url, "--config", file], {
+      SESHI_STORE__URL: "",
+    });
+    expect(first.code).toBe(0);
+    expect(readFileSync(file, "utf8")).toContain(`[store]\nurl = "${url}"`);
+    expect(first.out).toContain(`wrote a starter server config: ${file}`);
+    expect(first.out).toContain(`1. Start the server: seshi serve --config ${file}`);
+    expect(first.out).toContain("seshi login --server https://<your server> --token -");
+    expect(first.out).toContain("seshi login --server https://<your server> --key -");
+    expect(first.out).toContain("visible to the whole org by default");
+    expect(tokensIn(first.out)).toHaveLength(2);
+
+    const again = await seshi(["admin", "init", "--store", url, "--config", file], {
+      SESHI_STORE__URL: "",
+    });
+    expect(again.code).toBe(2);
+    expect(again.err).toContain("already exists");
+
+    const bad = join(dir, "bad.toml");
+    const refused = await seshi(["admin", "init", "--store", "nope://x", "--config", bad], {
+      SESHI_STORE__URL: "",
+    });
+    expect(refused.code).not.toBe(0);
+    expect(existsSync(bad)).toBe(false);
   });
 
   it("explains its usage and stops on a bad config", async () => {

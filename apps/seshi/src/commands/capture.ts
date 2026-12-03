@@ -565,6 +565,8 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
     : undefined;
   const account = accountOrNone(ctx);
   const target = account && isServerless(account.cli) ? "serverless" : account?.cli.server;
+  // `seshi local capture` keeps sessions in a folder of one's own, with no team to tell.
+  const solo = target === "serverless" && account?.cli.serverless?.owner === "local"; // DEFAULT_LOCAL_OWNER
   const style = await styleFor(ctx, { json, ...(account ? { theme: account.cli.theme } : {}) });
   emit(
     ctx,
@@ -594,10 +596,15 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
       target
         ? `Sessions from now on are uploaded to ${target === "serverless" ? "the bucket in [serverless], directly" : target}.`
         : `Not signed in yet: run ${style.bold("seshi login --server <url>")}; sessions wait until then.`,
+      ...(target && !solo ? [style.muted(TEAM_VISIBILITY_NOTE)] : []),
     ],
   );
   return failed.length > 0 || (service && service.problems.length > 0) ? EXIT.failure : EXIT.ok;
 }
+
+/** What `capture install` says about who reads new sessions (X5.10: org unless changed). */
+export const TEAM_VISIBILITY_NOTE =
+  'Your team can read new sessions unless your admin changed default_visibility. To keep one private: /session-capture unshare in the session, or visibility = "owner" in a repo\'s .seshi/config.toml.';
 
 async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
   const agents = await namedAgents(ctx, json, args.positionals);
