@@ -135,7 +135,7 @@ param(
       # By name only when this session finds it: Add-ToPath takes effect in a new terminal.
       $onPath = ($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $InstallDir.TrimEnd('\')
       $runSeshi = if ($onPath) { 'seshi' } else { "& '$target'" }
-      Write-Host "Next: $runSeshi local   (a private sandbox with a sample session; it changes nothing else)"
+      if (-not $Join) { Write-Host "Next: $runSeshi local   (a private sandbox with a sample session; it changes nothing else)" }
 
       Add-ToPath -Dir $InstallDir -NoModifyPath $NoModifyPath
       return $target

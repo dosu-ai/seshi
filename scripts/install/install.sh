@@ -190,7 +190,7 @@ case ":$PATH:" in
   *":$dir:"*) run_seshi=seshi ;;
   *) run_seshi="$dir/seshi" ;;
 esac
-say "Next: $run_seshi local   (a private sandbox with a sample session; it changes nothing else)"
+[ -n "$join" ] || say "Next: $run_seshi local   (a private sandbox with a sample session; it changes nothing else)"
 
 add_to_path() {
   case ":$PATH:" in
