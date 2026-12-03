@@ -6,7 +6,7 @@ export const filterSection = z
     min_chars: z
       .int()
       .nonnegative()
-      .default(2000)
+      .default(500)
       .describe(
         "At least this many characters of text, tool arguments and tool results (the meta record aside).",
       ),

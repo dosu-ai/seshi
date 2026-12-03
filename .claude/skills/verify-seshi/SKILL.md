@@ -151,8 +151,8 @@ is gone but a process survived, `$C stop` can't find it: look for
 - seshi reads every `SESHI_*` environment variable as a setting and refuses unknown ones. That's
   why the harness's own variables are `VERIFY_SESHI_RUN` and `VERIFY_SESHI_ROOT`. Don't export
   a `SESHI_` name seshi doesn't know.
-- The server keeps a session only once it holds about 2,000 characters (the session filter). A
-  one-turn transcript is answered "too small yet" and nothing is stored, though the daemon still
+- The server keeps a session only once it holds about 500 characters (the session filter). A
+  one-turn transcript is answered "skipped: too short (sent again if it grows)" and nothing is stored, though the daemon still
   counts it as uploaded. Use `--turns 4` or more, and assert storage with `sessions ls`.
 - Search is indexed in the background by the worker. Right after an upload, `seshi search`
   can answer "no sessions match". Retry for a few seconds before calling it a failure.

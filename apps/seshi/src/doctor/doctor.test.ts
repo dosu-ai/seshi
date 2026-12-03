@@ -568,16 +568,16 @@ describe("server presence", () => {
     );
   });
 
-  it("passes a filtered session with nothing stored, and fails one deleted on the server", () => {
-    expectStatus(
-      presenceCheck(
-        evidence((ev) => {
-          Object.assign(ev.local as SessionState, { stored: false, last_status: "filtered" });
-          ev.server.metadata = null;
-        }),
-      ),
-      "ok",
+  it("warns on a filtered session with nothing stored, and fails one deleted on the server", () => {
+    const short = presenceCheck(
+      evidence((ev) => {
+        Object.assign(ev.local as SessionState, { stored: false, last_status: "filtered" });
+        ev.server.metadata = null;
+      }),
     );
+    expectStatus(short, "warn");
+    expect(short.summary).toContain("not stored: shorter than the session filter's minimum");
+    expect(short.hint).toContain("min_chars");
     expectStatus(
       presenceCheck(
         evidence((ev) => {

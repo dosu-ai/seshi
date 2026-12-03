@@ -2,7 +2,7 @@
 /**
  * Append synthetic Claude Code turns to a transcript, as the agent writes them: one JSON line
  * per user message, assistant message, tool call and tool result. Each turn is long enough that
- * a few of them pass the server's session filter (about 2,000 characters).
+ * a few of them pass the server's session filter (about 500 characters).
  *
  *   bun transcript.ts <path> <session-id> <cwd> [--turns N] [--secret]
  *

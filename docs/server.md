@@ -522,7 +522,7 @@ before any other redaction runs.
    text field, and the sensitive-call rules on tool calls (a call that reads `.env` or runs
    `gh auth token` is kept; what it returned is withheld). See
    [redaction.md](redaction.md).
-3. **Worth a trace?** The session filter judges a session's first trace only. Under 2000
+3. **Worth a trace?** The session filter judges a session's first trace only. Under 500
    characters of conversation (or no user turn, or nothing answering it) is a greeting, not an
    investigation: `200 { "status": "filtered", … }`, and nothing of the session is stored. The
    answer's `bytes_total` is 0, so the next upload is the whole log again, judged again.

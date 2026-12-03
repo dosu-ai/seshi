@@ -16,6 +16,10 @@ const short = (hash: string | undefined) => (hash ? hash.slice(0, 12) : "none");
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const bytes = (n: number) => plural(n, "byte");
 
+/** What a short session's warning suggests. */
+const SHORT_HINT =
+  "the server's [filter] min_chars (in serverless mode, the bucket's shared config) sets the minimum; 0 stores every session with a user turn and a reply";
+
 function result(
   id: string,
   title: string,
@@ -244,7 +248,11 @@ export function queueCheck(ev: SessionEvidence): CheckResult {
         ...(stuck ? { hint: "seshi daemon --once sends them now" } : {}),
       });
     } else if (!s.stored && s.last_status === "filtered") {
-      items.push({ status: "ok", text: "held: too small to store yet; sent again once it grows" });
+      items.push({
+        status: "warn",
+        text: "not stored: shorter than the session filter's minimum; sent again once it grows",
+        hint: SHORT_HINT,
+      });
     }
   }
   if (items.length === 0) return result(id, title, "ok", "nothing waiting");
@@ -406,7 +414,13 @@ function presenceNow(
   }
   if (s.last_status === "filtered") {
     if (!has(m)) {
-      return result(id, title, "ok", "filtered: nothing stored until the transcript grows");
+      return result(
+        id,
+        title,
+        "warn",
+        "not stored: shorter than the session filter's minimum; sent again once it grows",
+        { hint: SHORT_HINT },
+      );
     }
     if (!filteredButResentAnswerLost(ev, s))
       return lost(`the session filter kept it out, yet ${where} holds ${uid}`);

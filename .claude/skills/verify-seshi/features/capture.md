@@ -9,7 +9,7 @@ the bucket) and server mode (`seshi serve` stores it).
 
 - `cap-first`: the first upload of a session stores it whole.
 - `cap-chunk`: later turns go as a continuation chunk at the server's offset; the record count grows.
-- `cap-filter`: a session below the filter's size is not stored yet (`too small yet`).
+- `cap-filter`: a session below the filter's size is not stored yet (`skipped: too short`).
 - `cap-server`: the same through `seshi serve`, signed in with the org key.
 - `cap-upload`: `seshi upload` sends sessions the hooks missed (backfill).
 
@@ -43,7 +43,7 @@ Preconditions:
   daemon output still has `"uploaded": 1` (the server answered, and the answer was that the
   session is too small). Then `$C cli --name ls3 -- sessions ls` does not list `cap-small`, and
   `$C cli --name status -- capture status --session cap-small --agent claude-code` says
-  `too small yet`.
+  `skipped: too short`.
 - **Backfill.** Write a transcript without firing hooks: run `bun
   .claude/skills/verify-seshi/scripts/transcript.ts "$TMPDIR/seshi-verify/$VERIFY_SESHI_RUN/home/.claude/projects/-verify-app/cap-bf.jsonl"
   cap-bf "$TMPDIR/seshi-verify/$VERIFY_SESHI_RUN/app" --turns 4`. Then run

@@ -414,7 +414,7 @@ counted in the source's health counters, so a source that sends too little shows
 | Key | Default | |
 |---|---|---|
 | `enabled` | `true` | `false` stores every session that can be a trace |
-| `min_chars` | `2000` | Characters of text, tool arguments and tool results, the meta record aside |
+| `min_chars` | `500` | Characters of text, tool arguments and tool results, the meta record aside |
 | `require_user` | `true` | At least one user record |
 | `require_reply` | `true` | At least one assistant or tool record |
 

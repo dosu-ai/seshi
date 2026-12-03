@@ -571,7 +571,7 @@
           "type": "boolean"
         },
         "min_chars": {
-          "default": 2000,
+          "default": 500,
           "description": "At least this many characters of text, tool arguments and tool results (the meta record aside).",
           "type": "integer",
           "minimum": 0,
