@@ -2,7 +2,7 @@ mock_provider "cloudflare" {
   override_data {
     target = data.cloudflare_api_token_permission_groups_list.bucket_write
     values = {
-      result = [{ id = "2efd5506f9c8494dacb1fa10a3e7d5b6", name = "Workers R2 Storage Bucket Item Write" }]
+      result = [{ id = "2efd5506f9c8494dacb1fa10a3e7d5b6", name = "Workers R2 Storage Bucket Item Write", category = "developer_platform", is_selectable = true, scopes = ["com.cloudflare.edge.r2.bucket"] }]
     }
   }
   mock_resource "cloudflare_api_token" {
