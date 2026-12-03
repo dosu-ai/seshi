@@ -1,4 +1,5 @@
-import { cliConfigPath, NOT_SETTINGS_ENV } from "@seshi/config/paths";
+import { statSync } from "node:fs";
+import { cliConfigPath, managedConfigPath, NOT_SETTINGS_ENV } from "@seshi/config/paths";
 import type { CaptureHost } from "@seshi/kit";
 import { expandTilde } from "@seshi/kit";
 import { readExcludeEntry } from "@seshi/model/exclude";
@@ -28,6 +29,9 @@ interface CacheKey {
   size: number | null;
   mtime: number | null;
   env: Record<string, string>;
+  /** The managed config (fleet rollout), when there is one: its path, size, mtime and ctime
+   * (its ctime too, since a change of its mode decides whether it is used). */
+  managed?: [string, number, number, number];
 }
 
 interface CacheFile {
@@ -47,7 +51,22 @@ function keyOf(host: CaptureHost): CacheKey {
       env[name] = value;
     }
   }
-  return { file, size, mtime, env };
+  const managedFile = managedConfigPath({ env: host.env, platform: host.platform });
+  return { file, size, mtime, env, ...managedKey(managedFile) };
+}
+
+/** The managed config's part of the key. Only a file that is not there leaves it out: one that
+ * cannot be looked at (`EACCES`, say) gets a key no cached entry has, so the rules are loaded and
+ * the error is reported instead of an old snapshot taken while the file was absent. */
+function managedKey(path: string): Pick<CacheKey, "managed"> {
+  try {
+    const s = statSync(path);
+    return { managed: [path, s.size, s.mtimeMs, s.ctimeMs] };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return {};
+    return { managed: [path, -1, Date.now(), Math.random()] };
+  }
 }
 
 const sameKey = (a: CacheKey, b: CacheKey) => JSON.stringify(a) === JSON.stringify(b);

@@ -17,7 +17,7 @@
     "@seshi/search": "workspace:*"
   },
   "devDependencies": {
-    "@lancedb/lancedb": "0.41.0",
+    "@lancedb/lancedb": "0.42.1",
     "@seshi/formats": "workspace:*",
     "@seshi/lance": "workspace:*",
     "@seshi/pipeline": "workspace:*",

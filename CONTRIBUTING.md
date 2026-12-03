@@ -88,7 +88,14 @@ again with `--toml` to compare settings:
 bun scripts/bench/ingest.ts --sessions 1000 --turns 40 --concurrency 32
 bun scripts/bench/ingest.ts --sessions 48 --turns 4000 --concurrency 16 \
   --toml $'[limits]\nmax_concurrent_ingest = 0'
+# Long sessions with large tool results, the worker started on all of them at once
+bun scripts/bench/ingest.ts --backlog --sessions 60 --turns 1500 --result-chars 1000 \
+  --toml $'[search.lance]\nbatch_bytes = "64MiB"'
 ```
+
+`--backlog` uploads every session to an API-only server first, then starts the worker on them,
+so the samples are the worker catching up alone. `--result-chars` adds that many characters to
+each tool result. The summary counts the LanceDB compactions the server logged, by trigger.
 
 ## Scenarios
 

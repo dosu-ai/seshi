@@ -192,6 +192,31 @@ describe("hooks and the uploader (F9.1)", () => {
     expect((await stored())?.status).toBe("stored");
   });
 
+  it("stores a subagent's transcript, and records nothing for one Claude Code never wrote", async () => {
+    // Claude Code stops helper subagents of its own and names transcripts it never writes;
+    // recorded, each was a session doctor called lost until the sweep forgot it.
+    const subagents = join(file.replace(/\.jsonl$/, ""), "subagents");
+    const written = join(subagents, "agent-abc.jsonl");
+    mkdirSync(subagents, { recursive: true });
+    writeFileSync(written, HEAD);
+    const unwritten = join(subagents, "agent-def.jsonl");
+    expect(
+      (await hook("SubagentStop", { agent_id: "abc", agent_transcript_path: written })).code,
+    ).toBe(0);
+    expect(
+      (await hook("SubagentStop", { agent_id: "def", agent_transcript_path: unwritten })).code,
+    ).toBe(0);
+    // What the hooks queued: the daemon's sweep would forget a recorded agent-def anyway.
+    const spool = join(stateDir(), "spool");
+    const queued = readdirSync(spool)
+      .filter((n) => n.endsWith(".json"))
+      .map((n) => JSON.parse(readFileSync(join(spool, n), "utf8")).session_id);
+    expect(queued.sort()).toEqual([SESSION, SESSION, "agent-abc"].sort());
+    await daemon();
+    expect((await stored("agent-abc"))?.status).toBe("stored");
+    expect(await stored("agent-def")).toBeNull();
+  });
+
   it("does not start a second uploader, and says sign in without a credential", async () => {
     const other = new Machine();
     try {

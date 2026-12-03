@@ -2474,6 +2474,22 @@
               "minimum": 1,
               "maximum": 9007199254740991
             },
+            "batch_bytes": {
+              "description": "About how many bytes of rows one commit of the worker's holds (event text, counted three times for the prefixes indexed with it, and an estimate for the other columns). It ends a commit part way through a feed page once it holds them, so the worker's memory follows this setting rather than how long the backlog's sessions are: a commit is about this much and a quarter more, or, past that, one session when a single session is larger, and up to eight when long sessions follow short ones. Smaller commits cost more compactions (optimize_rows). 0 for no bound: each page (up to 500 feed entries) is one commit.",
+              "default": "32MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
             "scan_rows": {
               "description": "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Unset, it is one fewer than optimize_rows: a search scans every tail too small to start a compaction and finds those sessions at once. From optimize_rows on, a compaction is running or due, and the search reads the full-text index alone: it stays fast, says partial: true, and finds those sessions once the compaction finishes. Under heavy ingest, with optimize_rows or more rows committed for each compaction, most searches during a compaction are partial. 0 never scans by the count. A value that is set is compared with the tail itself, whatever optimize_rows is. At optimize_rows or above, a search scans a tail of up to this many while a compaction indexes it, and is slower for as long as the compaction runs. A bigger tail is still read from the index alone: with scan_rows and optimize_rows both 10000, a 13000-row page is. Below optimize_rows - 1, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, until the hourly optimize. Before it followed optimize_rows, the default was 20000. Setting 20000 restores that cutoff and the bound for a missing full-text index. Unset, optimize_rows 10000 scans up to 9999 rows where that default scanned 20000, and optimize_rows 50000 scans up to 49999 where it stopped at 20000. Every page is decided alone, so a cursor can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says. With a full-text index missing, a search scans the whole table up to this many rows (20000 when unset) and answers 503 past it. Unset, a search also scans up to 20000 rows outside a prefix index that LanceDB skipped while the whole-word index is caught up.",
               "type": "integer",
@@ -2509,6 +2525,43 @@
               "type": "integer",
               "minimum": 100,
               "maximum": 9007199254740991
+            },
+            "prefix": {
+              "default": true,
+              "description": "Fill the text_prefix column and build its full-text index, which word* queries read. false leaves the column empty and unindexed, which cuts compaction time, scrub memory and storage; word* then answers 400, while a negated prefix (-word*) still works. Changing it rebuilds the index beside the live one. Set it only once every server runs a release that has it: an older API server answers word* with 503 on an index built without prefixes, and an older worker still running fills them in.",
+              "type": "boolean"
+            },
+            "index_cache": {
+              "description": "LanceDB Session index cache capacity in bytes (default 512MiB instead of LanceDB's 6GiB default).",
+              "default": "512MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 16777216,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "metadata_cache": {
+              "description": "LanceDB Session metadata cache capacity in bytes (default 128MiB instead of LanceDB's 1GiB default).",
+              "default": "128MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 4194304,
+                  "maximum": 9007199254740991
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -2551,7 +2604,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 16777216,
                   "maximum": 9007199254740991
                 }
               ]
@@ -2574,7 +2627,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 67108864,
                   "maximum": 9007199254740991
                 }
               ]

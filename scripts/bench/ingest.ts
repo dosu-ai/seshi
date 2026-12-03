@@ -6,14 +6,17 @@
  *
  *   bun scripts/bench/ingest.ts [--sessions 300] [--turns 40] [--concurrency 16]
  *     [--backend sqlite|lance] [--toml '<extra seshi.toml lines>'] [--label name]
- *     [--timeout 600] [--out file.json]
+ *     [--result-chars 0] [--backlog] [--timeout 600] [--out file.json]
+ *
+ * With --backlog the sessions are uploaded to an API-only server first, and the worker starts
+ * on them all at once afterwards: a backfill the worker is behind on, measured alone.
  *
  * The client behaves as seshi's uploader does: an answer of 429 or 503 is retried after its
  * Retry-After (1 s without one). Everything lives in a temporary folder, removed at the end.
  * Linux only: it reads /proc for the server's CPU time and resident memory.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,6 +26,7 @@ const { values } = parseArgs({
   options: {
     sessions: { type: "string", default: "300" },
     turns: { type: "string", default: "40" },
+    "result-chars": { type: "string", default: "0" },
     concurrency: { type: "string", default: "16" },
     backend: { type: "string", default: "lance" },
     toml: { type: "string", default: "" },
@@ -30,11 +34,19 @@ const { values } = parseArgs({
     timeout: { type: "string", default: "600" },
     out: { type: "string" },
     keep: { type: "boolean", default: false },
+    backlog: { type: "boolean", default: false },
   },
 });
 
 const SESSIONS = Number(values.sessions);
 const TURNS = Number(values.turns);
+/** Characters added to each tool result, for sessions whose events are large (0: none). */
+const RESULT_CHARS = Number(values["result-chars"]);
+if (!Number.isSafeInteger(RESULT_CHARS) || RESULT_CHARS < 0) {
+  throw new Error(
+    `--result-chars must be a whole number of 0 or more, not ${values["result-chars"]}`,
+  );
+}
 const CONCURRENCY = Number(values.concurrency);
 const TIMEOUT_MS = Number(values.timeout) * 1000;
 const REPO = resolve(import.meta.dir, "../..");
@@ -55,8 +67,9 @@ function freePort(): Promise<number> {
   });
 }
 
-/** A Claude Code transcript of `turns` turns, each about 1.5 KB: a user ask, an assistant
- * answer with a tool call, its result. Distinct words per session so the index has work. */
+/** A Claude Code transcript of `turns` turns, each about 1.5 KB (plus `RESULT_CHARS` in each
+ * tool result): a user ask, an assistant answer with a tool call, its result. Distinct words
+ * per session so the index has work. */
 function transcript(session: string, turns: number): string {
   const lines: string[] = [];
   const start = Date.parse("2026-11-01T00:00:00Z");
@@ -107,7 +120,7 @@ function transcript(session: string, turns: number): string {
             {
               type: "tool_result",
               tool_use_id: `${session}-t${i}`,
-              content: `export function module${i}() { return ${i}; } // ${words}`,
+              content: `export function module${i}() { return ${i}; } // ${words}${filler(RESULT_CHARS, i)}`,
             },
           ],
         },
@@ -115,6 +128,30 @@ function transcript(session: string, turns: number): string {
     );
   }
   return `${lines.join("\n")}\n`;
+}
+
+/** `chars` characters of distinct words, or nothing. */
+function filler(chars: number, seed: number): string {
+  if (chars <= 0) return "";
+  let out = "";
+  for (let n = 0; out.length < chars; n++) out += ` f${seed}z${n}`;
+  return `\n${out.slice(0, chars)}`;
+}
+
+/** What the worker's LanceDB compactions did, from the server's log: how many by trigger, and
+ * how long they took in all. */
+function compactions(log: string): { count: number; seconds: number; by: Record<string, number> } {
+  let count = 0;
+  let ms = 0;
+  const by: Record<string, number> = {};
+  for (const m of log.matchAll(
+    /search\.lance compact generation=\S* trigger=(\w+) .*?duration_ms=(\d+)/g,
+  )) {
+    count++;
+    ms += Number(m[2]);
+    by[m[1] as string] = (by[m[1] as string] ?? 0) + 1;
+  }
+  return { count, seconds: +(ms / 1000).toFixed(1), by };
 }
 
 /** Every process in the tree under `root`, by reading /proc. */
@@ -165,10 +202,12 @@ async function main(): Promise<void> {
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
   const config = join(dir, "seshi.toml");
-  writeFileSync(
-    config,
-    `[server]
+  const writeConfig = (roles: string[]) =>
+    writeFileSync(
+      config,
+      `[server]
 listen = "127.0.0.1:${port}"
+roles = ${JSON.stringify(roles)}
 
 [store]
 url = "file://${dir}/bucket"
@@ -178,7 +217,8 @@ backend = "${values.backend}"
 interval = "1s"
 ${values.toml}
 `,
-  );
+    );
+  writeConfig(["api", "worker"]);
   const env = {
     ...process.env,
     HOME: dir,
@@ -196,20 +236,37 @@ ${values.toml}
   };
 
   const log = join(dir, "serve.log");
-  const serve = spawn("bash", ["-c", `exec bun ${MAIN} serve --config ${config} >${log} 2>&1`], {
-    env,
-    cwd: dir,
-  });
-  const pid = serve.pid as number;
-  try {
+  let serve: ReturnType<typeof spawn> | undefined;
+  let pid = 0;
+  const waitFor = async (path: string) => {
     for (let i = 0; ; i++) {
       try {
-        if ((await fetch(`${url}/healthz`)).ok) break;
+        if ((await fetch(`${url}${path}`)).ok) return;
       } catch {}
       if (i > 240) throw new Error(`serve not ready:\n${readFileSync(log, "utf8")}`);
       await sleep(250);
     }
-
+  };
+  const launch = () => {
+    serve = spawn("bash", ["-c", `exec bun ${MAIN} serve --config ${config} >>${log} 2>&1`], {
+      env,
+      cwd: dir,
+    });
+    pid = serve.pid as number;
+  };
+  const start = async () => {
+    launch();
+    await waitFor("/healthz");
+  };
+  const stop = async () => {
+    const child = serve;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    await exited;
+  };
+  try {
+    await start();
     const sessions = Array.from(
       { length: SESSIONS },
       (_, i) => `${(i + 1).toString(16).padStart(8, "0")}-bench-0000-0000-000000000000`,
@@ -223,25 +280,6 @@ ${values.toml}
       }),
     );
     const bytes = bodies.reduce((n, b) => n + b.length, 0);
-
-    // Sample the server for the whole run.
-    const samples: { at: number; cpu: number; rss: number }[] = [];
-    const t0 = performance.now();
-    let last = sample(pid);
-    let lastAt = t0;
-    let sampling = true;
-    const sampler = (async () => {
-      while (sampling) {
-        await sleep(SAMPLE_MS);
-        const now = performance.now();
-        const s = sample(pid);
-        const cpu = ((s.cpuTicks - last.cpuTicks) / TICKS / ((now - lastAt) / 1000)) * 100;
-        samples.push({ at: now - t0, cpu, rss: s.rssBytes });
-        last = s;
-        lastAt = now;
-      }
-    })();
-    const cpuAtStart = last.cpuTicks;
 
     // Upload phase.
     const statuses: Record<string, number> = {};
@@ -276,8 +314,53 @@ ${values.toml}
         }
       }
     };
-    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-    const uploadedAt = performance.now() - t0;
+    const uploadAll = () => Promise.all(Array.from({ length: CONCURRENCY }, worker));
+
+    // A backlog: the index caught up on nothing, then every session uploaded with no worker
+    // running, then the worker started on them.
+    let backlogUpload: number | undefined;
+    let logFrom = 0;
+    if (values.backlog) {
+      await waitFor("/readyz");
+      await stop();
+      writeConfig(["api"]);
+      await start();
+      const began = performance.now();
+      await uploadAll();
+      backlogUpload = performance.now() - began;
+      await stop();
+      writeConfig(["api", "worker"]);
+      // Sampled from its start: the worker may read the backlog before it answers. Its
+      // compactions are those it logs from here.
+      logFrom = statSync(log).size;
+      launch();
+    }
+
+    // Sample the server for the whole run.
+    const samples: { at: number; cpu: number; rss: number }[] = [];
+    const t0 = performance.now();
+    let last = sample(pid);
+    let lastAt = t0;
+    let sampling = true;
+    const sampler = (async () => {
+      while (sampling) {
+        await sleep(SAMPLE_MS);
+        const now = performance.now();
+        const s = sample(pid);
+        const cpu = ((s.cpuTicks - last.cpuTicks) / TICKS / ((now - lastAt) / 1000)) * 100;
+        samples.push({ at: now - t0, cpu, rss: s.rssBytes });
+        last = s;
+        lastAt = now;
+      }
+    })();
+    const cpuAtStart = last.cpuTicks;
+
+    if (values.backlog) await waitFor("/healthz");
+    let uploadedAt = 0;
+    if (!values.backlog) {
+      await uploadAll();
+      uploadedAt = performance.now() - t0;
+    }
 
     // Index phase: wait until search has every session, and the indexer has nothing waiting.
     let indexedAt: number | undefined;
@@ -311,9 +394,11 @@ ${values.toml}
       toml: values.toml || undefined,
       sessions: SESSIONS,
       turns: TURNS,
+      result_chars: RESULT_CHARS || undefined,
       concurrency: CONCURRENCY,
       upload_mb: +(bytes / 1048576).toFixed(1),
-      upload_s: +(uploadedAt / 1000).toFixed(1),
+      upload_s: +((backlogUpload ?? uploadedAt) / 1000).toFixed(1),
+      backlog: values.backlog || undefined,
       indexed_s: indexedAt === undefined ? null : +(indexedAt / 1000).toFixed(1),
       wall_s: +total.toFixed(1),
       statuses,
@@ -329,6 +414,7 @@ ${values.toml}
         p95: Math.round(percentile(cpus, 95)),
         max: Math.round(cpus.at(-1) ?? 0),
       },
+      compactions: compactions(readFileSync(log).subarray(logFrom).toString("utf8")),
       rss_mb: {
         peak: Math.round(Math.max(...rss) / 1048576),
         end: Math.round((rss.at(-1) ?? 0) / 1048576),
@@ -338,8 +424,7 @@ ${values.toml}
     console.log(JSON.stringify(summary, null, 2));
     if (values.out) writeFileSync(values.out, `${JSON.stringify({ summary, samples }, null, 1)}\n`);
   } finally {
-    serve.kill("SIGTERM");
-    await new Promise((r) => serve.once("exit", r));
+    await stop();
     if (!values.keep) rmSync(dir, { recursive: true, force: true });
     else console.error(`kept ${dir}`);
   }
