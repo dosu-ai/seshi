@@ -101,6 +101,66 @@ describe("assembleSpanParts", () => {
     ]);
   });
 
+  it("names the records each call was sent, after a compaction and a changed system prompt too", () => {
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [system("S"), user("q1")],
+        output: [said("a1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [system("S"), user("q1"), said("a1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+      // The agent compacted: a summary in place of q1..a2, so the input no longer extends the
+      // history and is published again as said.
+      part("c3", 6, 8, {
+        input: [system("S"), user("summary"), user("q3")],
+        output: [said("a3", 8)],
+        llm_call: { id: "c3" },
+      }),
+      part("c4", 9, 11, {
+        input: [system("S2"), user("summary"), user("q3"), said("a3"), user("q4")],
+        output: [said("a4", 11)],
+        llm_call: { id: "c4" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "system:S",
+      "user:q1",
+      "assistant:a1",
+      "user:q2",
+      "assistant:a2",
+      "user:summary",
+      "user:q3",
+      "assistant:a3",
+      "system:S2",
+      "user:q4",
+      "assistant:a4",
+    ]);
+    const sent = (id: string) => {
+      const runs = llm_calls.find((c) => c.id === id)?.input ?? [];
+      return runs.flatMap(([from, to]) => roles(records.slice(from, to)));
+    };
+    expect(sent("c1")).toEqual(["system:S", "user:q1"]);
+    expect(sent("c2")).toEqual(["system:S", "user:q1", "assistant:a1", "user:q2"]);
+    expect(sent("c3")).toEqual(["system:S", "user:summary", "user:q3"]);
+    expect(sent("c4")).toEqual(["system:S2", "user:summary", "user:q3", "assistant:a3", "user:q4"]);
+    expect(llm_calls.find((c) => c.id === "c3")?.input).toEqual([
+      [1, 2],
+      [6, 8],
+    ]);
+  });
+
+  it("names no input for a call whose span carried none", () => {
+    const { llm_calls } = assemble([
+      part("c1", 0, 2, { output: [said("a1", 2)], llm_call: { id: "c1" } }),
+    ]);
+    expect(llm_calls).toEqual([{ id: "c1" }]);
+  });
+
   it("gives the same session whatever order the parts arrive in, and with repeats", () => {
     const parts = [
       part("c1", 0, 2, {

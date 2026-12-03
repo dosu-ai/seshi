@@ -115,6 +115,16 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
     }
     out.parameters = kept;
   }
+  if (call.input !== undefined && call.input !== null) {
+    if (!Array.isArray(call.input)) bad("input must be an array of [start, end) runs");
+    out.input = (call.input as unknown[]).map((run, i) => {
+      const [start, end] = Array.isArray(run) && run.length === 2 ? run : [];
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+        bad(`input[${i}] must be [start, end) with 0 ≤ start < end`);
+      }
+      return [start as number, end as number];
+    });
+  }
   return out;
 }
 
