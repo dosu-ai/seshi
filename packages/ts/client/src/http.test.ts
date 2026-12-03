@@ -47,6 +47,25 @@ describe("HttpSeshi", () => {
     expect(seen[0]?.headers["user-agent"]).toBe(`@dosu/seshi-client/${VERSION}`);
   });
 
+  it("sends no Authorization with an empty token, for a proxy that adds it", async () => {
+    const seen: Seen[] = [];
+    const db = new HttpSeshi({
+      server: "https://seshi.example.com",
+      token: "",
+      fetch: async (url, init) => {
+        seen.push({
+          url,
+          method: init?.method ?? "GET",
+          headers: init?.headers as Record<string, string>,
+          body: undefined,
+        });
+        return new Response(JSON.stringify({ owner: "acme" }), { status: 200 });
+      },
+    });
+    expect(await db.me()).toEqual({ owner: "acme" });
+    expect(seen[0]?.headers).not.toHaveProperty("authorization");
+  });
+
   it("fetches the org's redaction rules", async () => {
     const doc = { schema: "seshi/redaction-rules/1", rule_set: "h", builtin: "b", packs: [] };
     const { db, seen } = client(200, doc);

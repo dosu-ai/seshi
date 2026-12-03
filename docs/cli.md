@@ -79,7 +79,7 @@ repository's code.
 | `review key set <provider> [--key -]` | Store a model review key on this machine, in the keychain (serverless mode, [serverless.md](serverless.md#model-review-keys)). It fills a review policy's `api_key = { env = "NAME" }` for that provider while `NAME` is unset, for steps that call the provider's own endpoint only. Asks on a terminal; `--key -` reads it from stdin. Never on the command line |
 | `normalize [--agent <format>] [<file> \| -]` | A transcript as canonical, redacted records, one per line (`--json`: one document, with the `llm_calls` the records name: model and token usage per call). For tools in other languages (X3.10) |
 | `healthcheck [--url] [--config] [--json]` | Ask a running server's `/healthz` where `server.listen` says it listens (the container's health check); `--json`: `{ok, url, version}` |
-| `login [--server <url>] [--key <key>\|-] [--token <token>\|-] [--user <name>] [--browser\|--device] [--visibility org\|owner]` | Sign in to a server (F8.2), [below](#signing-in-f82) |
+| `login [--server <url>] [--key <key>\|-] [--token <token>\|-] [--user <name>] [--browser\|--device] [--visibility org\|owner]`, `login --server <url> --proxy-auth` | Sign in to a server (F8.2), [below](#signing-in-f82) |
 | `logout [--server <url>] [--all]` | Forget the stored credentials |
 | `whoami [--server <url>]` | Who the CLI is signed in as, and whether the credential still works. In serverless mode: the owner (claimed) and the bucket |
 | `sessions ls [--owner] [--limit N] [--after] [--all] [--subagents] [--include-private]` | An owner's sessions, most recently active first, dated by their last record in local time. Subagents are counted on their session's row (`+2 subagents`); `--subagents` lists them under it. `--json` gives every session of the page. `--include-private`: serverless mode, [below](#talking-to-a-server-or-to-a-bucket-f83-f11) |
@@ -96,6 +96,7 @@ repository's code.
 | `managed install --config <file> [--org-key <file>] [--bin <path>] [--dry-run]`, `managed uninstall` | As root (an MDM): put the managed config in place for every user, and a login entry that runs `managed reconcile` as each user at login and hourly ([fleet.md](fleet.md)) |
 | `managed reconcile [--dry-run] [--quiet]`, `managed status` | As a user: wire up the agents the managed config names (and the uploader service), or say whether this machine is set up as it says: exit 0 when it is, 8 when not, 3 when the managed config cannot be used ([fleet.md](fleet.md#4-check-a-machine)) |
 | `capture install [<agent>…] [--dry-run] [--service] [--command <program>]` | Wire seshi into Claude Code, Codex, Cursor, pi and OpenCode on this machine (F9.6): agents `claude-code`, `codex`, `cursor`, `pi`, `opencode`; with no agent, every one found. Merges into each agent's own config and keeps every hook there; for pi and OpenCode it writes an extension or plugin of its own ([capture.md](capture.md#installing)). `--dry-run` prints the exact files that would be created, modified or removed without writing anything |
+| `capture install claude-code --cloud [--server <url>] [--repo <folder>] [--dry-run]`, `capture uninstall claude-code --cloud [--repo <folder>]` | Commit seshi's hooks to a repository for its Claude Code cloud sessions (claude.ai/code): `.claude/seshi-cloud.sh` and hooks in `.claude/settings.json`. `--server` defaults to the one this machine signs in to; `--repo` to the repository of the current folder ([capture.md](capture.md#claude-code-cloud-sessions)) |
 | `capture uninstall [<agent>…] [--service] [--command <program>]` | Take out only seshi's entries (`--command`: the program an install was given, when it is not named `seshi`) |
 | `capture status [--session [<id>]] [--agent <a>]` | Whether this folder (or session) is captured and which rule decided, where uploads go, the queue, problems (in serverless mode also `needs review key`, `needs update`, `bad shared settings` and `bucket refused`, [capture.md](capture.md#uploads-that-wait)), agents, recent sessions. Exit 8 when something needs action |
 | `capture pause [<duration>]`, `capture resume` | Stop every session where it is for a while (`2h`), or until resumed: running sessions keep what they uploaded and send nothing more, even after the pause; sessions started during it are not captured; nothing is retracted. `capture on --session <id>` uploads a stopped session in full ([capture.md](capture.md#what-is-captured)) |
@@ -186,6 +187,10 @@ the rest (F11.4):
   `--token -`. A device token (as `dosu setup` gives a member) lists, shows, exports and
   searches its owner's own sessions; `--owner` naming anyone else is refused, and another
   owner's session is not found (X5.10).
+- **A token the network's proxy adds**: `--proxy-auth`. seshi keeps no secret and sends no
+  `Authorization`; the egress proxy adds it to every request to the server, as a Claude Code
+  cloud environment's network secret does, and the server says whose it is. Used by the hooks
+  `capture install claude-code --cloud` commits ([capture.md](capture.md#claude-code-cloud-sessions)).
 
 Credentials go in the OS keychain through `Bun.secrets` (macOS Keychain, Windows Credential
 Manager, libsecret), one entry per secret under the service `seshi`. Where there is no keychain

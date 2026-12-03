@@ -32,9 +32,13 @@ function lines(
       ? `the org key, stating '${login.user}'`
       : login?.mode === "oidc"
         ? "an IdP sign-in"
-        : "a token";
+        : login?.mode === "proxy"
+          ? "a token the network's proxy adds"
+          : "a token";
   out.push(
-    `  credential  ${identity.kind ?? "?"} (${via}), kept in the ${login?.stored_in ?? "?"}`,
+    login?.mode === "proxy"
+      ? `  credential  ${identity.kind ?? "?"} (${via}), never kept on this machine`
+      : `  credential  ${identity.kind ?? "?"} (${via}), kept in the ${login?.stored_in ?? "?"}`,
   );
   if (identity.role) out.push(`  role        ${identity.role}`);
   if (identity.scopes) out.push(`  scopes      ${identity.scopes.join(", ")}`);
