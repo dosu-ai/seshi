@@ -2470,7 +2470,7 @@ components:
 
     AuthConfig:
       type: object
-      required: [version, org_key, oidc, github, session_token_seconds, delete_fresh_seconds]
+      required: [version, org_key, oidc, session_token_seconds, delete_fresh_seconds]
       properties:
         version: { type: string }
         org_key:
@@ -2495,7 +2495,7 @@ components:
                   type: array
                   items: { type: string }
         github:
-          description: Sign-in with GitHub's device flow, or null without it.
+          description: Sign-in with GitHub's device flow, or null without it (absent from servers before it).
           oneOf:
             - type: "null"
             - type: object
