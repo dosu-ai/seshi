@@ -60,6 +60,8 @@ export interface TraceTextRecord {
   synthetic?: true;
   /** User records only: how many injected items the integrator that added them asked seshi to leave out (`session_capture.omit`), here. Their text is not stored: the record's content is empty. */
   omitted?: number;
+  /** User records only: the summary the agent put in place of the conversation before it when it compacted its context (Claude Code's `/compact`, or its automatic compaction). From here on the model was sent this summary and what follows it, not the records before it. */
+  compaction?: true;
 }
 
 /** What the assistant said, or the tools it called (or both). */
@@ -259,6 +261,7 @@ export const JSON_SCHEMA = {
         llm_call: { $ref: "#/$defs/LlmCallRef" },
         synthetic: { const: true },
         omitted: { type: "integer", minimum: 1 },
+        compaction: { const: true },
       },
       required: ["role", "content", "timestamp"],
       additionalProperties: false,

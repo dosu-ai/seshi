@@ -20,10 +20,12 @@ export const OMITTED_TEXT = "[omitted]";
 
 /** Labels for the records one source item (an OpenCode part, a pi entry) normalizes to: what the
  * library has no field for. `omitted` counts the items left out at that record, whose text it
- * no longer holds. */
+ * no longer holds; `compaction` marks the summary an agent put in place of the conversation
+ * before it. */
 export interface RecordLabels {
   synthetic?: true;
   omitted?: number;
+  compaction?: true;
 }
 
 /** A transcript ready for the library, with labels for the records its items normalize to, keyed

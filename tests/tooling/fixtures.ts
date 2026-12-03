@@ -181,6 +181,47 @@ write(
   );
 }
 
+/** A session that compacted (`/compact`): the turns before, Claude Code's `compact_boundary`
+ * row, the summary it goes on with (a user row marked `isCompactSummary`), and the turns after.
+ * A user row with the flag false is no summary. */
+{
+  const row = (uuid: string, type: string, content: unknown, extra: object = {}) =>
+    JSON.stringify({
+      type,
+      uuid,
+      timestamp: `2026-09-02T00:00:${uuid.slice(1)}.000Z`,
+      sessionId: "compacted",
+      ...extra,
+      message: { role: type, content },
+    });
+  write(
+    "claude-compaction.claude-code.jsonl",
+    [
+      row("u10", "user", "Fix the login redirect loop."),
+      row("a11", "assistant", [{ type: "text", text: "The loop is in middleware.ts; fixed." }]),
+      row("u12", "user", "Thanks. Now add a test.", { isCompactSummary: false }),
+      JSON.stringify({
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "b13",
+        timestamp: "2026-09-02T00:00:13.000Z",
+        sessionId: "compacted",
+        content: "Conversation compacted",
+        compactMetadata: { trigger: "manual", preTokens: 41000 },
+      }),
+      row(
+        "s14",
+        "user",
+        "This session is being continued from a previous conversation. Summary: fixed the login redirect loop in middleware.ts; a test was asked for.",
+        { isCompactSummary: true },
+      ),
+      row("a15", "assistant", [{ type: "text", text: "Adding middleware.test.ts now." }]),
+      row("u16", "user", "Run it."),
+      row("a17", "assistant", [{ type: "text", text: "The test passes." }]),
+    ].join("\n"),
+  );
+}
+
 // --- Codex --------------------------------------------------------------------
 
 function codexRollout(items: Record<string, unknown>[]): string {
