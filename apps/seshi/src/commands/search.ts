@@ -31,7 +31,7 @@ import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, Style, styleFor } from "../cli/style";
 import { NotConnected } from "../connect";
 import type { ServerPool } from "../doctor/pool";
-import { isServerless } from "../serverless/settings";
+import { isServerless, serverlessOf } from "../serverless/settings";
 import { USER_AGENT } from "../user-agent";
 import { adminTarget } from "./admin-target";
 import { hostOf } from "./capture-host";
@@ -216,30 +216,62 @@ function answerNotes(results: SearchResults, freshness: Freshness = {}): string[
   const uploaded = freshness.lastUploadAt;
   if (caughtUp && uploaded && Date.parse(uploaded) > Date.parse(caughtUp)) {
     notes.push(
-      `This machine's latest upload (${when(uploaded)}:${uploaded.slice(17, 19)}) came after that, so it may not be searchable yet; the index usually catches up within a minute.`,
+      `This machine's latest upload (${seconds(uploaded)}) came after the index caught up (${seconds(caughtUp)}), so it may not be searchable yet; the index usually catches up within a minute.`,
     );
   }
   return notes;
 }
 
+function seconds(iso: string): string {
+  return `${when(iso)}:${iso.slice(17, 19)}`;
+}
+
 /** What this machine knows about its own uploads, to say when a search may not have them yet. */
 export interface Freshness {
-  /** When this machine last stored a session (capture state's newest `uploaded_at`). */
+  /** When this machine last stored something new in the store being searched. */
   lastUploadAt?: string;
 }
 
-/** The newest `uploaded_at` of a session this machine stored, or undefined. */
+/** Only an upload this recent is worth a note: the index catches up within a minute, and the
+ * upload's time is this machine's clock while the index's is the server's, so an older one
+ * would only say how far apart the two clocks are. */
+export const FRESH_UPLOAD_MS = 10 * 60_000;
+
+/** The newest `uploaded_at` of an upload that stored something new (answered `stored`: not
+ * `unchanged` or a duplicate), or undefined. */
 export function lastUploadOf(state: {
-  sessions: Record<string, { stored?: boolean; uploaded_at?: string }>;
+  sessions: Record<string, { stored?: boolean; last_status?: string; uploaded_at?: string }>;
 }): string | undefined {
   let newest: string | undefined;
+  let newestMs = Number.NEGATIVE_INFINITY;
   for (const s of Object.values(state.sessions)) {
-    if (!s.stored || !s.uploaded_at) continue;
-    if (newest === undefined || Date.parse(s.uploaded_at) > Date.parse(newest)) {
-      newest = s.uploaded_at;
-    }
+    if (!s.stored || s.last_status !== "stored" || !s.uploaded_at) continue;
+    const ms = Date.parse(s.uploaded_at);
+    if (Number.isNaN(ms) || ms <= newestMs) continue;
+    newest = s.uploaded_at;
+    newestMs = ms;
   }
   return newest;
+}
+
+/** What `freshnessOf` reads: the capture state's uploads and where they went. */
+export interface UploadState {
+  sessions: Record<string, { stored?: boolean; last_status?: string; uploaded_at?: string }>;
+  uploader?: { target?: string };
+}
+
+/** This machine's freshness for a search of `searched` (the uploader's `target` spelling: a
+ * server URL, or `serverless: <bucket>`): nothing when its uploads go somewhere else, or when
+ * the newest is older than `FRESH_UPLOAD_MS`. */
+export function freshnessFor(
+  state: UploadState,
+  searched: string | undefined,
+  now: number = Date.now(),
+): Freshness {
+  if (searched === undefined || state.uploader?.target !== searched) return {};
+  const lastUploadAt = lastUploadOf(state);
+  if (!lastUploadAt || now - Date.parse(lastUploadAt) > FRESH_UPLOAD_MS) return {};
+  return { lastUploadAt };
 }
 
 export function searchLines(
@@ -420,6 +452,7 @@ async function inProcess(
   style: Style,
   wait = false,
   workers: Workers = undefined,
+  searched: string | undefined = undefined,
 ): Promise<number> {
   const search = instance.search;
   if (!search) {
@@ -440,7 +473,7 @@ async function inProcess(
       await search.catchUp();
     }
     const results = await search.search(LOCAL_VIEWER, request as SearchRequest);
-    emit(ctx, json, results, () => searchLines(results, style, freshnessOf(ctx)));
+    emit(ctx, json, results, () => searchLines(results, style, freshnessOf(ctx, searched)));
     return EXIT.ok;
   }
   if (mode === "status") {
@@ -511,21 +544,23 @@ async function query(
   backend: Backend,
   request: SearchRequest,
   style: Style,
+  searched: string | undefined,
 ): Promise<number> {
   const results = await backend.search(request, {
     building: () => {
       if (!json) ctx.stderr("seshi: building the search index from the change feed (first use)…");
     },
   });
-  emit(ctx, json, results, () => searchLines(results, style, freshnessOf(ctx)));
+  emit(ctx, json, results, () => searchLines(results, style, freshnessOf(ctx, searched)));
   return EXIT.ok;
 }
 
-/** This machine's newest upload, from its capture state; nothing when there is none to read. */
-function freshnessOf(ctx: CommandContext): Freshness {
+/** This machine's newest upload to `searched`, from its capture state; nothing when there is
+ * none to read. */
+function freshnessOf(ctx: CommandContext, searched: string | undefined): Freshness {
+  if (searched === undefined) return {};
   try {
-    const lastUploadAt = lastUploadOf(readState(capturePaths(hostOf(ctx))));
-    return lastUploadAt ? { lastUploadAt } : {};
+    return freshnessFor(readState(capturePaths(hostOf(ctx))), searched);
   } catch {
     return {};
   }
@@ -612,13 +647,24 @@ export async function run(ctx: CommandContext): Promise<number> {
           purpose: values.owner ? "read_others" : "read",
         });
       }
-      return await query(ctx, json, backend, request as SearchRequest, style);
+      return await query(
+        ctx,
+        json,
+        backend,
+        request as SearchRequest,
+        style,
+        normalizeServer(server),
+      );
     }
     if (isServerless(cli)) {
+      // Spelled as the uploader records its target (capture-runtime's serverless sink).
+      const searched = `serverless: ${serverlessOf(cli)?.url ?? "the bucket"}`;
       backend = await openBackend(ctx, account, {
         includePrivate: values["include-private"] === true,
       });
-      if (mode === "query") return await query(ctx, json, backend, request as SearchRequest, style);
+      if (mode === "query") {
+        return await query(ctx, json, backend, request as SearchRequest, style, searched);
+      }
       return await inProcess(
         ctx,
         json,
@@ -628,6 +674,7 @@ export async function run(ctx: CommandContext): Promise<number> {
         style,
         values.wait === true,
         "laptop",
+        searched,
       );
     }
     if (serverConfigHere(ctx)) {

@@ -494,8 +494,11 @@ pass behind a large upload takes longer. Sessions model review dropped never rea
 they are never indexed.
 
 `seshi search` says how fresh its answer is: `Index caught up <time>` follows every answer, an
-empty one included, and when this machine stored a session after that time (its capture
-state's newest upload), it adds that the session may not be searchable yet (a LanceDB index can still find a few unindexed records).
+empty one included, once the index has caught up at least once. When this machine stored
+something new in the same server or bucket after that time, in the last 10 minutes (its capture
+state's newest upload there), it adds that the session may not be searchable yet (a LanceDB
+index can still find a few unindexed records). The upload's time is this machine's clock and
+the index's is the server's, so a clock that is minutes off can show or hide the note wrongly.
 
 A pass reads 32 change entries at once and works on 32 sessions at once. Each session reads its
 metadata, then up to 4 of its traces at once. All of those GETs share 32 places, so a pass never
