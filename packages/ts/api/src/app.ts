@@ -279,8 +279,17 @@ Your past sessions are not uploaded unless you say yes.</p>
 <h2>Windows (PowerShell)</h2><pre id="ps">Open the full link you were sent.</pre>
 <p>The invite works once and expires. Already have seshi? Run <code>seshi join '&lt;this page's link&gt;'</code>.</p>
 <script>
-const link = location.href;
-if (/^#seshi_[0-9a-f]{20}_[A-Za-z0-9_-]{43}$/.test(location.hash)) {
+// Built from checked parts only, never location.href: a crafted link (user info, a query) must
+// not put anything of its own into a command people run.
+const path = location.pathname.replace(/[/]+$/, "");
+const link = location.origin + path + location.hash;
+const here = new URL(location.href);
+if (
+  /^#seshi_[0-9a-f]{20}_[A-Za-z0-9_-]{43}$/.test(location.hash) &&
+  /^https?:[/][/][A-Za-z0-9.:-]+$/.test(location.origin) &&
+  /^[A-Za-z0-9._~/-]*[/]join$/.test(path) &&
+  !here.username && !here.password
+) {
   const base = "https://github.com/dosu-ai/seshi/releases/latest/download/";
   document.getElementById("sh").textContent = "curl -fsSL " + base + "install.sh | sh -s -- --join '" + link + "'";
   document.getElementById("ps").textContent = "& ([scriptblock]::Create((irm " + base + "install.ps1))) -Join '" + link + "'";

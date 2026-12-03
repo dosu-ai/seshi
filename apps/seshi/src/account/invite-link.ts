@@ -19,10 +19,11 @@ export function parseInviteLink(text: string): { server: string; invite: string 
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
   const invite = url.hash.slice(1);
-  if (!INVITE.test(invite) || !url.pathname.endsWith("/join")) return undefined;
+  const path = url.pathname.replace(/\/+$/, "");
+  if (!INVITE.test(invite) || !path.endsWith("/join")) return undefined;
   url.hash = "";
   url.search = "";
-  url.pathname = url.pathname.slice(0, -"/join".length);
+  url.pathname = path.slice(0, -"/join".length);
   try {
     return { server: normalizeServer(url.toString()), invite };
   } catch {
@@ -33,7 +34,11 @@ export function parseInviteLink(text: string): { server: string; invite: string 
 /** Whether a server is reached in clear text somewhere other than this machine. */
 export function plainHttpRemote(server: string): boolean {
   const url = new URL(server);
-  return url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  const loopback =
+    url.hostname === "localhost" ||
+    url.hostname === "[::1]" ||
+    /^127(\.\d+){3}$/.test(url.hostname);
+  return url.protocol === "http:" && !loopback;
 }
 
 /** One command that installs seshi and joins, for macOS and Linux, and for Windows. */

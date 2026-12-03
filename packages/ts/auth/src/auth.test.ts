@@ -409,7 +409,7 @@ describe("invites", () => {
     });
   });
 
-  it("lets only one of two redemptions at once win", async () => {
+  it("lets only one of two redemptions at once win, and revokes what the loser minted", async () => {
     const a = auth({ oidc: undefined });
     const invite = await a.issue({ kind: "invite", owner: "alice" }, await a.authenticate(STATIC));
     const results = await Promise.allSettled([
@@ -417,6 +417,32 @@ describe("invites", () => {
       a.redeemInvite({ invite: invite.token, machine: { id: "m-2" } }),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await a.tokens.list({ owner: "alice", kind: "device" })).toHaveLength(1);
+  });
+
+  it("keeps the admin's visibility, and replaces the machine's earlier token only once used", async () => {
+    const a = auth({ oidc: undefined });
+    const by = await a.authenticate(STATIC);
+    const first = await a.issue({ kind: "invite", owner: "alice", visibility: "org" }, by);
+    const redeemed = await a.redeemInvite({ invite: first.token, machine, visibility: "owner" });
+    expect((await a.authenticate(redeemed.device_token.token)).visibility).toBe("org");
+    // A used invite takes nothing from the machine.
+    await unauthorized(a.redeemInvite({ invite: first.token, machine }));
+    expect((await a.authenticate(redeemed.device_token.token)).owner).toBe("alice");
+    // A new one replaces the machine's token.
+    const second = await a.issue({ kind: "invite", owner: "alice" }, by);
+    const again = await a.redeemInvite({ invite: second.token, machine });
+    await unauthorized(a.authenticate(redeemed.device_token.token));
+    expect((await a.authenticate(again.device_token.token)).owner).toBe("alice");
+    // "30d" computed on a clock a little ahead is still 30 days.
+    await a.issue(
+      {
+        kind: "invite",
+        owner: "a",
+        expires_at: new Date(clock.getTime() + 30 * 86400_000 + 5_000),
+      },
+      by,
+    );
   });
 
   it("refuses expired and revoked invites, and needs an owner without an IdP", async () => {

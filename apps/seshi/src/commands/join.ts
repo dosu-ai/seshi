@@ -14,7 +14,7 @@ import type { LoginProfile } from "../account/logins";
 import { EXIT } from "../cli/exit";
 import { failWith, Refused } from "../cli/failures";
 import { helpOrUsageError, takeJson } from "../cli/output";
-import { styleFor } from "../cli/style";
+import { printable, styleFor } from "../cli/style";
 import { isServerless } from "../serverless/settings";
 import { type BackfillResult, backfillSinceProblem, offerBackfill } from "./backfill";
 import type { CommandContext } from "./index";
@@ -166,6 +166,12 @@ export async function run(ctx: CommandContext): Promise<number> {
         },
         secrets: { token: redeemed.device_token.token },
       };
+    }
+    const before = account.logins.get(server);
+    if (before && !json && before.owner !== undefined && before.owner !== login.profile.owner) {
+      ctx.stderr(
+        `seshi: warning: this replaces the login to ${server} as ${printable(before.owner)} (${before.role ?? before.mode}) on this machine`,
+      );
     }
     const saved = await account.logins.save(login.profile, login.secrets);
     writeCliKeyIfValid(account.cliFile, "server", server, ctx.env);

@@ -73,6 +73,9 @@ describe("invite links", () => {
     expect(parseInviteLink(`https://acme.dev/seshi/join#${token}`)?.server).toBe(
       "https://acme.dev/seshi",
     );
+    expect(parseInviteLink(`https://seshi.acme.dev/join/#${token}`)?.server).toBe(
+      "https://seshi.acme.dev",
+    );
     expect(parseInviteLink("https://seshi.acme.dev/join#nope")).toBeUndefined();
     expect(parseInviteLink(`https://seshi.acme.dev/other#${token}`)).toBeUndefined();
     expect(joinCommands(link).sh).toBe(
@@ -92,6 +95,9 @@ describe("seshi invite and seshi join, without an IdP", () => {
     expect(invite.for).toBe("alice");
     expect(invite.link.startsWith(`${url}/join#seshi_`)).toBe(true);
     expect(invite.commands.sh).toContain(`--join '${invite.link}'`);
+    expect((await cli("ops", ["tokens", "create", "invite", "--owner", "bob"])).err).toContain(
+      "seshi invite <owner>",
+    );
     const listed = await cli("ops", ["tokens", "ls", "--kind", "invite"]);
     expect(listed.out).toContain("invite for alice");
 
@@ -137,7 +143,34 @@ describe("seshi invite and seshi join, without an IdP", () => {
     expect(page.status).toBe(200);
     expect(page.headers.get("referrer-policy")).toBe("no-referrer");
     const html = await page.text();
-    expect(html).toContain("location.hash");
     expect(html).toContain("--join");
+
+    // The page's script, run against links as a browser parses them.
+    const script = (/<script>([\s\S]*)<\/script>/.exec(html) as RegExpExecArray)[1] as string;
+    const commandFor = (href: string): string | null => {
+      const parsed = new URL(href);
+      const pre: Record<string, { textContent: string | null }> = {
+        sh: { textContent: null },
+        ps: { textContent: null },
+      };
+      new Function("location", "document", "URL", script)(
+        parsed,
+        { getElementById: (id: string) => pre[id] },
+        URL,
+      );
+      return pre.sh?.textContent ?? null;
+    };
+    const token = `seshi_${"a".repeat(20)}_${"b".repeat(43)}`;
+    expect(commandFor(`https://seshi.acme.dev/join#${token}`)).toContain(
+      `--join 'https://seshi.acme.dev/join#${token}'`,
+    );
+    expect(commandFor(`https://seshi.acme.dev/join/#${token}`)).toContain(
+      `--join 'https://seshi.acme.dev/join#${token}'`,
+    );
+    // A crafted link puts nothing of its own into the command.
+    expect(commandFor(`https://x'&id&'@seshi.acme.dev/join#${token}`)).toBeNull();
+    expect(commandFor(`https://seshi.acme.dev/join?x='$(id)'#${token}`)).not.toContain("id)");
+    expect(commandFor(`https://seshi.acme.dev/a'b/join#${token}`)).toBeNull();
+    expect(commandFor(`https://seshi.acme.dev/join#nope`)).toBeNull();
   });
 });

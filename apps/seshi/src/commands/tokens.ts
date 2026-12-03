@@ -10,7 +10,7 @@ import { printable, type Style, styleFor } from "../cli/style";
 import type { CommandContext } from "./index";
 
 const USAGE = `usage: seshi tokens ls [--owner <id>] [--kind <kind>] [--all]
-       seshi tokens create org|admin|device|service|invite [--owner <id>] [--service <name>] [--scope <s>]...
+       seshi tokens create org|admin|device|service [--owner <id>] [--service <name>] [--scope <s>]...
                            [--visibility org|owner] [--expires <30d|date>] [--label <text>]
        seshi tokens revoke <id>
        seshi tokens revoke --owner <id> [--kind <kind>]
@@ -192,6 +192,11 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (sub === "create") {
       if (positionals.length !== 1) throw new UsageError("tokens create takes one kind");
       kind = kindOf(positionals[0]);
+      if (kind === "invite") {
+        throw new UsageError(
+          "make an invite with seshi invite <owner>: it prints the link to send",
+        );
+      }
     } else if (sub === "revoke") {
       if (positionals.length > 1) throw new UsageError("tokens revoke takes one token id");
     } else if (positionals.length > 0) {

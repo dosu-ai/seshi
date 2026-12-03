@@ -384,7 +384,11 @@ export class Auth {
    * revoked). */
   private async grant(
     identity: Identity,
-    options: { machine?: { id: string; name?: string }; visibility?: Visibility },
+    options: {
+      machine?: { id: string; name?: string };
+      visibility?: Visibility;
+      keepOld?: boolean;
+    },
   ): Promise<ExchangeResult> {
     const { machine, visibility } = options;
     const sessions = this.sessions as SessionTokens;
@@ -413,6 +417,7 @@ export class Auth {
         expires_at: new Date(this.now().getTime() + DEVICE_TOKEN_DAYS * DAY_MS),
         created_by: { kind: "person", principal: owner, credential_id: session.id },
         claims,
+        ...(options.keepOld ? { keepOld: true } : {}),
       });
       result.device_token = {
         token: device.token,
@@ -432,13 +437,12 @@ export class Auth {
     expires_at: Date | null;
     created_by: NonNullable<TokenRecord["created_by"]>;
     claims: Claims;
+    /** Leave the machine's earlier tokens alone: the caller retires them once it keeps this one. */
+    keepOld?: boolean;
   }): Promise<{ token: string; record: TokenRecord }> {
     const { owner, machine } = options;
-    for (const old of await this.tokens.list({ owner, kind: "device" })) {
-      if (old.machine?.id === machine.id) await this.tokens.revoke(old.id);
-    }
     const name = machine.name?.slice(0, 128);
-    return this.tokens.issue({
+    const issued = await this.tokens.issue({
       kind: "device",
       owner,
       scopes: options.scopes,
@@ -450,6 +454,15 @@ export class Auth {
       created_by: options.created_by,
       claims: options.claims,
     });
+    if (!options.keepOld) await this.retireMachineTokens(owner, machine.id, issued.record.id);
+    return issued;
+  }
+
+  /** Revoke the owner's device tokens for a machine, but the one just issued. */
+  private async retireMachineTokens(owner: string, machineId: string, keep: string): Promise<void> {
+    for (const old of await this.tokens.list({ owner, kind: "device" })) {
+      if (old.machine?.id === machineId && old.id !== keep) await this.tokens.revoke(old.id);
+    }
   }
 
   /** Use up an invite (single-use) and sign its holder in on one machine. With an IdP the
@@ -468,7 +481,8 @@ export class Auth {
     }
     const pinned = invite.owner === ORG_KEY_OWNER ? undefined : invite.owner;
     const email = invite.claims?.email?.toLowerCase();
-    const visibility = request.visibility ?? invite.visibility;
+    // The admin's choice of visibility, when the invite has one, is not the redeemer's to change.
+    const visibility = invite.visibility ?? request.visibility;
     if (this.settings.oidc) {
       if (request.id_token === undefined) {
         throw new AuthRequestError(
@@ -488,12 +502,15 @@ export class Auth {
           `this invite is for ${email}, and you signed in as ${identity.claims.email ?? identity.owner}`,
         );
       }
-      await this.useInvite(invite, identity.owner, request.machine);
+      // Tokens first, the invite last: a failure on the way leaves the invite usable.
       const result = await this.grant(identity, {
         machine: request.machine,
         ...(visibility ? { visibility } : {}),
+        keepOld: true,
       });
-      return { ...result, device_token: result.device_token as RedeemResult["device_token"] };
+      const device = result.device_token as RedeemResult["device_token"];
+      await this.useInvite(invite, identity.owner, request.machine, device.id);
+      return { ...result, device_token: device };
     }
     if (request.id_token !== undefined) {
       throw new AuthRequestError("bad_field", "this server has no IdP: send no id_token");
@@ -501,7 +518,6 @@ export class Auth {
     if (pinned === undefined) {
       throw new Unauthorized("this invite names no one, and this server has no IdP to ask");
     }
-    await this.useInvite(invite, pinned, request.machine);
     const scopes = [...CREDENTIAL_SCOPES.invited];
     const device = await this.deviceToken({
       owner: pinned,
@@ -511,7 +527,9 @@ export class Auth {
       expires_at: null,
       created_by: { kind: "invite", principal: pinned, credential_id: invite.id },
       claims: invite.claims ?? {},
+      keepOld: true,
     });
+    await this.useInvite(invite, pinned, request.machine, device.record.id);
     return {
       owner: pinned,
       role: "member",
@@ -520,10 +538,13 @@ export class Auth {
     };
   }
 
+  /** Use the invite up for the device token just issued (`issued`), then retire the machine's
+   * earlier tokens. Losing the invite to another redemption revokes `issued`. */
   private async useInvite(
     invite: TokenRecord,
     owner: string,
     machine: { id: string; name?: string },
+    issued: string,
   ): Promise<void> {
     const name = machine.name?.slice(0, 128);
     const used = await this.tokens.redeem(invite.id, {
@@ -531,8 +552,10 @@ export class Auth {
       machine: { id: machine.id, ...(name ? { name } : {}) },
     });
     if (!used) {
+      await this.tokens.revoke(issued);
       throw new Unauthorized("this invite was just used. Ask for a new one");
     }
+    await this.retireMachineTokens(owner, machine.id, issued);
   }
 
   /** Admin when the ID token lists `admin_group` in its groups claim, or names a verified
@@ -682,7 +705,8 @@ export class Auth {
     }
     const now = this.now().getTime();
     const expires = request.expires_at ?? new Date(now + INVITE_DAYS * DAY_MS);
-    if (expires.getTime() > now + MAX_INVITE_DAYS * DAY_MS) {
+    // A minute's slack: a client computes "30d" on its own clock.
+    if (expires.getTime() > now + MAX_INVITE_DAYS * DAY_MS + 60_000) {
       throw new AuthRequestError("bad_field", `an invite lasts at most ${MAX_INVITE_DAYS} days`);
     }
     return this.tokens.issue({
