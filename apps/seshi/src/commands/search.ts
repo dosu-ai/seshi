@@ -14,6 +14,7 @@ import {
   type SearchSort,
   StoreError,
 } from "@seshi/model";
+import { redactSecrets } from "@seshi/redact";
 import {
   IndexUnavailable,
   LOCAL_VIEWER,
@@ -222,6 +223,36 @@ function answerNotes(results: SearchResults, freshness: Freshness = {}): string[
   return notes;
 }
 
+/** Kinds of secret whose pattern is exact enough to name: a query matching one is a secret, not
+ * a long id or a `token=` snippet that the looser kinds (entropy, credential) also match. */
+const EXACT_SECRET_KINDS = new Set([
+  "private-key",
+  "seshi-token",
+  "aws-access-key",
+  "jwt",
+  "github-token",
+  "gitlab-token",
+  "stripe-key",
+  "anthropic-key",
+  "openai-key",
+  "groq-key",
+  "xai-key",
+  "huggingface-token",
+  "npm-token",
+  "slack-token",
+  "google-api-key",
+  "pulumi-token",
+  "supabase-token",
+]);
+
+/** The exact kinds of secret the built-in redaction finds in `query`, if any. */
+function secretKinds(query: string | undefined): string[] {
+  if (!query) return [];
+  return Object.keys(redactSecrets(query).counts)
+    .filter((kind) => EXACT_SECRET_KINDS.has(kind))
+    .sort();
+}
+
 function seconds(iso: string): string {
   return `${when(iso)}:${iso.slice(17, 19)}`;
 }
@@ -292,8 +323,14 @@ export function searchLines(
   const notes = answerNotes(results, freshness);
   if (results.results.length === 0) {
     const caughtUp = results.index?.caught_up_at;
+    const secret = results.total === 0 ? secretKinds(results.query) : [];
     return [
-      `${style.status("Exploring", "search")}: ${results.total === 0 ? "no sessions match." : "no more sessions match."}`,
+      results.total === 0 ? "No sessions match." : "No more sessions match.",
+      ...(secret.length > 0
+        ? [
+            `The query looks like a secret (${secret.join(", ")}): seshi's built-in redaction removes those before a session is written, so a search for one finds nothing unless your redaction rules turn that kind off.`,
+          ]
+        : []),
       ...(caughtUp ? [style.muted(`Index caught up ${when(caughtUp)}.`)] : []),
       ...notes.map((note) => style.muted(note)),
     ];

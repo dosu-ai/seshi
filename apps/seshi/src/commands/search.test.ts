@@ -125,9 +125,7 @@ describe("seshi search, in-process", () => {
       "s2",
     ]);
     const old = await seshi(["topic", "--until", "2026-10-01", "--config", toml]);
-    expect(old.out).toMatch(
-      /^Exploring: no sessions match.\nIndex caught up \d{4}-\d\d-\d\d \d\d:\d\d\.$/,
-    );
+    expect(old.out).toMatch(/^No sessions match.\nIndex caught up \d{4}-\d\d-\d\d \d\d:\d\d\.$/);
     const paged = await seshi(["topic", "--limit", "1", "--config", toml]);
     expect(paged.out).toContain("1 of 2 sessions shown; more with --cursor 1");
     const bare = await seshi([
@@ -412,7 +410,7 @@ describe("the command's pieces", () => {
         results: [],
         index: { ready_at: "", sessions: 0 },
       }),
-    ).toEqual(["Exploring: no more sessions match."]);
+    ).toEqual(["No more sessions match."]);
   });
 
   it("says how fresh the index is, and when this machine's latest upload is newer", () => {
@@ -422,9 +420,19 @@ describe("the command's pieces", () => {
       sessions: 1,
     };
     expect(searchLines({ query: "x", total: 0, results: [], index })).toEqual([
-      "Exploring: no sessions match.",
+      "No sessions match.",
       "Index caught up 2026-11-14 12:00.",
     ]);
+    // The sandbox's redaction proof: a secret is never found, and the answer says why.
+    expect(searchLines({ query: "AKIAIOSFODNN7EXAMPLE", total: 0, results: [], index })).toEqual([
+      "No sessions match.",
+      "The query looks like a secret (aws-access-key): seshi's built-in redaction removes those before a session is written, so a search for one finds nothing unless your redaction rules turn that kind off.",
+      "Index caught up 2026-11-14 12:00.",
+    ]);
+    // A long id is not a secret, though the entropy rule would redact it.
+    expect(
+      searchLines({ query: "Xk9fQ2mZ7pL4wR8vT1nB6cY3hJ5dG0sA", total: 0, results: [], index })[1],
+    ).toBe("Index caught up 2026-11-14 12:00.");
     const behind = searchLines({ query: "x", total: 0, results: [], index }, undefined, {
       lastUploadAt: "2026-11-14T12:00:40.000Z",
     });
@@ -550,7 +558,7 @@ describe("the command's pieces", () => {
       "1 of 2 sessions shown; more with --cursor 1 Some recent records are not indexed yet, so sessions uploaded in the last minutes may be missing.",
     );
     expect(searchLines({ query: "x", total: 0, partial: true, results: [], index })).toEqual([
-      "Exploring: no sessions match.",
+      "No sessions match.",
       "Some recent records are not indexed yet, so sessions uploaded in the last minutes may be missing.",
     ]);
   });

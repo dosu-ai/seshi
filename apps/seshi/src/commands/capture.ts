@@ -175,6 +175,17 @@ export function resolveSession(
     id = env.CODEX_THREAD_ID;
     agent = "codex";
   }
+  // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
+  const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;
+  if (id && slash > 0) {
+    const prefix = id.slice(0, slash);
+    const bare = id.slice(slash + 1);
+    const known = Object.values(state.sessions).some((s) => s.session_id === id);
+    if (bare && !known && Object.hasOwn(CAPTURE_AGENTS, prefix) && (!agent || agent === prefix)) {
+      id = bare;
+      agent = prefix;
+    }
+  }
   if (id && !agent) {
     const agents = new Set(
       Object.values(state.sessions)

@@ -330,7 +330,7 @@ machine that uploaded it:
 seshi share                         # this session (from inside the agent: /session-capture share)
 seshi unshare                       # make it yours alone again
 seshi share --session <id> --agent codex
-seshi share claude-code <id>        # any session of yours, by its stored name
+seshi share claude-code <id>        # any session of yours, by its stored name (or claude-code/<id>)
 ```
 
 With no session named, `share` finds it as `capture off --session` does, and acts on it as this
@@ -339,7 +339,8 @@ It needs no sign-in beyond the one the uploader uses: the device token a laptop 
 share and unshare its owner's own sessions, and still reads no session or trace: a share
 answers with only that session's metadata (X5.10). A session not
 uploaded yet (before its first turn ends) or turned off has nothing on the server to share, and
-`share` says so. It is `seshi sessions visibility <format> <id> org|owner` underneath; an admin
+`share` says so, for a session named on the command line too. `--session` takes the id alone
+or as `sessions ls` prints it (`claude-code/<id>`). It is `seshi sessions visibility <format> <id> org|owner` underneath; an admin
 shares anyone's with `--owner <id>`.
 
 Inside an agent, `/session-capture share` and `/session-capture unshare` (`$session-capture …`

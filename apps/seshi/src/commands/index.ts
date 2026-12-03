@@ -28,6 +28,20 @@ export interface CommandSpec {
   hidden?: boolean;
 }
 
+/** The sections of `seshi --help`, in order. A command not named here is listed under
+ * "advanced". */
+export const HELP_GROUPS: readonly { title: string; commands: readonly string[] }[] = [
+  {
+    title: "getting started",
+    commands: ["local", "login", "capture", "search", "sessions", "explore", "doctor", "whoami"],
+  },
+  {
+    title: "team",
+    commands: ["share", "unshare", "init", "logout", "tokens", "mcp", "statusline"],
+  },
+  { title: "admin", commands: ["admin", "serve", "config", "managed", "store", "workers"] },
+];
+
 export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   admin: {
     summary:
