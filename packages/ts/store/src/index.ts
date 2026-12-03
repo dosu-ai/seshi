@@ -219,6 +219,7 @@ export {
   type ObjectListing,
   S3HttpError,
 } from "./s3-fetch";
+export { type SigningCredentials, sha256Hex, signRequest } from "./sigv4";
 export {
   deleteSpans,
   listSpanKeys,
