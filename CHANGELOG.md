@@ -1,3 +1,10 @@
+## [0.45.3](https://github.com/dosu-ai/seshi/compare/v0.45.2...v0.45.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* **build:** require Bun 1.4.2, and compile in a temporary folder ([b75af49](https://github.com/dosu-ai/seshi/commit/b75af49f40fd95f851d4d59f9684bffc9ea2ee02))
+
 ## [0.45.2](https://github.com/dosu-ai/seshi/compare/v0.45.1...v0.45.2) (2026-12-03)
 
 
