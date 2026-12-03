@@ -19,7 +19,9 @@ ask, explain in a sentence, run the commands and read their results.
      secret in a command's arguments (`--key <value>`, `--token <value>`). seshi reads them from
      standard input: `--key -`, `--token -`.
    - Write secrets straight to a file only the person can read, by redirecting a command's
-     output, inside `( umask 077; … )`: `( umask 077; seshi admin init --json > secrets/admin-init.json )`.
+     output, inside `( umask 077; set -C; … )` (`set -C` refuses to overwrite a file already
+     there, so a retry cannot wipe a secret saved before):
+     `( umask 077; set -C; seshi admin init --json > secrets/admin-init.json )`.
    - Move a secret from file to command with a pipe that never shows it:
      `jq -r .org_key.token secrets/admin-init.json | seshi login --server <url> --key -`
      (without `jq`: `python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["org_key"]["token"])' secrets/admin-init.json`).
@@ -123,16 +125,24 @@ seshi local capture --json        # a preview: which agent files and which store
 Nothing outside `~/.local/share/seshi/local` changes. When they want to capture their real
 sessions, show the preview's `destination` and `agents`, and with their go-ahead run
 `seshi local capture --yes --json`: it creates a local store (`~/.local/share/seshi/store`) and
-wires in the agents. Go to [5](#5-check-it-works). `seshi local reset --yes` removes the
+wires in every agent it found. It takes no agent names, so when the person picked only some
+agents, set the store up as in [3b](#3b-just-me) instead. Go to [5](#5-check-it-works). `seshi local reset --yes` removes the
 sandbox (stop `seshi local` first).
 
 ## 3b. Just me
 
-A local folder:
+A local folder, with every agent seshi finds:
 
 ```sh
 seshi local capture --json        # preview
-seshi local capture --yes --json  # with their go-ahead: a store at ~/.local/share/seshi/store, and the agents
+seshi local capture --yes --json  # with their go-ahead: a store at ~/.local/share/seshi/store, and every agent found
+```
+
+`local capture` takes no agent names. When the person picked only some agents, make the folder
+store with `init` and install only those in [4](#4-wire-in-the-agents):
+
+```sh
+seshi init --serverless --url "file://$HOME/.local/share/seshi/store" --owner <name> --json
 ```
 
 Or a bucket of their own:
@@ -233,16 +243,18 @@ seshi config check --config seshi.toml --json              # Docker kit: docker 
 ```
 
 **The first admin token and the org key.** `admin init` prints them once. Never let it print to
-your terminal:
+your terminal, and never overwrite a file it saved before:
 
 ```sh
-( umask 077; seshi admin init --config seshi.toml --json > secrets/admin-init.json )
+( umask 077; set -C; seshi admin init --config seshi.toml --json > secrets/admin-init.json )
 # Docker kit, once the server is up:
-( umask 077; docker compose exec -T seshi seshi admin init --json > secrets/admin-init.json )
+( umask 077; set -C; docker compose exec -T seshi seshi admin init --json > secrets/admin-init.json )
 ```
 
 Tell the person where the file is and that it holds the admin token and the org key: they
-should move both to their password manager and delete the file. Exit 6 means it was run before;
+should move both to their password manager and delete the file. If the shell refuses because
+`secrets/admin-init.json` exists, an earlier run saved it: leave it alone and use it. Exit 6
+means `admin init` was run before;
 `--force` makes another admin token, `--rotate-org-key` replaces the org key (every member then
 signs in again), and both are the person's call.
 
@@ -308,10 +320,12 @@ Show the person, per agent, the files it creates or modifies (`agents[].files[].
 seshi capture install <agents…> --json
 ```
 
+Always name the agents: with no names, `install` wires in every agent it finds, not none.
 Add `--service` if they want the uploader kept running between sessions (a launchd agent,
 systemd user unit or scheduled task). If you are Claude Code and the seshi plugin is installed
 (this skill came from it), the plugin already gives Claude Code its hooks and
-`/session-capture`: leave `claude-code` out of the list, and offer to add the status line to
+`/session-capture`: leave `claude-code` out of the list (and when nothing is left, skip
+`install`), and offer to add the status line to
 `~/.claude/settings.json` (`"statusLine": {"type": "command", "command": "seshi statusline"}`).
 Restart pi and OpenCode after an install; Cursor suggests its status bar extension.
 
