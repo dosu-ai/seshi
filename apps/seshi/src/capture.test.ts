@@ -39,7 +39,13 @@ import {
   splitWords,
 } from "./commands/capture";
 import { pathsOf } from "./commands/capture-host";
-import { accountFiles, accountStamp, waitForLock, watchAccount } from "./commands/daemon";
+import {
+  accountFiles,
+  accountFingerprint,
+  reopened,
+  waitForLock,
+  watchAccount,
+} from "./commands/daemon";
 import type { CommandContext } from "./commands/index";
 import { INTEGRATIONS } from "./integrations";
 import { main } from "./main";
@@ -232,28 +238,89 @@ describe("service entries", () => {
 });
 
 describe("a running uploader", () => {
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 400 && !done(); i++) await new Promise((r) => setTimeout(r, 5));
+  };
+
   it("notices a sign-in, init or capture install that changes the account's files", async () => {
     const dir = mkdtempSync(join(tmpdir(), "seshi-account-"));
     try {
       const account = { cliFile: join(dir, "config.toml"), dir };
-      expect(accountFiles(account)).toEqual([
+      const files = accountFiles(account);
+      expect(files).toEqual([
         join(dir, "config.toml"),
         join(dir, "logins.json"),
         join(dir, "credentials.json"),
       ]);
-      const before = accountStamp(accountFiles(account));
-      let changed = 0;
-      const watch = watchAccount(account, 5, () => changed++);
-      await new Promise((r) => setTimeout(r, 30));
-      expect(changed).toBe(0);
+      const seen = accountFingerprint(files);
+      let changed: string | undefined;
+      const watch = watchAccount(account, 5, seen, (now) => {
+        changed = now;
+      });
       writeFileSync(join(dir, "logins.json"), "{}\n");
-      await new Promise((r) => setTimeout(r, 40));
+      await until(() => changed !== undefined);
       watch.stop();
-      expect(changed).toBe(1);
-      expect(accountStamp(accountFiles(account))).not.toBe(before);
+      expect(changed).toBe(accountFingerprint(files));
+      expect(changed).not.toBe(seen);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("does not count the uploader's own session renewal as a change", () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-account-"));
+    try {
+      const files = accountFiles({ cliFile: join(dir, "config.toml"), dir });
+      const logins = (expires: string) =>
+        JSON.stringify({
+          schema: "seshi/logins/1",
+          logins: {
+            "https://s.example": {
+              server: "https://s.example",
+              mode: "oidc",
+              session: { issued_at: expires, expires_at: expires },
+              signed_in_at: "2026-12-01T00:00:00Z",
+            },
+          },
+        });
+      const secrets = (session: string) =>
+        JSON.stringify({ schema: "seshi/secrets/1", secrets: { "s:session": session } });
+      writeFileSync(join(dir, "logins.json"), logins("2026-12-01T01:00:00Z"));
+      writeFileSync(join(dir, "credentials.json"), secrets("old"));
+      const before = accountFingerprint(files);
+      writeFileSync(join(dir, "logins.json"), logins("2026-12-01T02:00:00Z"));
+      writeFileSync(join(dir, "credentials.json"), secrets("renewed"));
+      expect(accountFingerprint(files)).toBe(before);
+      writeFileSync(join(dir, "config.toml"), 'server = "https://other.example"\n');
+      expect(accountFingerprint(files)).not.toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps its settings when the new ones cannot be opened", async () => {
+    const lines: string[] = [];
+    let closed = 0;
+    const current = { name: "old", close: async () => void closed++ };
+    const kept = await reopened(
+      current,
+      async () => {
+        throw new Error("config.toml: bad TOML");
+      },
+      (line) => lines.push(line),
+    );
+    expect(kept).toBe(current);
+    expect(closed).toBe(0);
+    expect(lines[0]).toContain("could not use it (config.toml: bad TOML)");
+    const next = { name: "new", close: async () => {} };
+    expect(
+      await reopened(
+        current,
+        async () => next,
+        (line) => lines.push(line),
+      ),
+    ).toBe(next);
+    expect(closed).toBe(1);
   });
 });
 
