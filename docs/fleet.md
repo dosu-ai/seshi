@@ -84,13 +84,16 @@ users read. `seshi managed install` writes the file that way.
 Sessions are uploaded with a credential. There are two ways to get one onto a fleet.
 
 **With an IdP (recommended).** Configure the server's IdP ([server.md](server.md#setting-up-who-may-call-it)).
+No Okta or Entra? Google Workspace or a GitHub organization works the same way
+([server.md](server.md#sign-in-without-okta-or-entra-google-or-github)): the managed config
+still only names the server.
 Each developer signs in once with `seshi login` (the device flow: a URL and a code, in any
 browser). Until then capture runs and sessions wait on the machine; they upload after sign-in.
 `seshi capture status`, the agents' status lines and `seshi managed status` all say
 `not signed in`, so you can find who has not signed in yet. No secret goes through the MDM, and
 every session's owner is verified.
 
-**With the org key (no IdP).** Put the server's org key in a file named `org-key` beside
+**With the org key (no sign-in).** Put the server's org key in a file named `org-key` beside
 `managed.toml` (`seshi managed install --org-key <file>` copies it there). A user who has not signed in uploads with it, stating their username
 as `seshi login --key` does (`user` in the config, else `git config user.email`, else the OS user),
 and only to the server the managed config names. Nobody signs in; sessions are recorded as

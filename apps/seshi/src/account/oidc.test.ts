@@ -9,6 +9,7 @@ import {
   type Discovery,
   deviceFlow,
   discover,
+  offlineParams,
   peekClaims,
   pkceChallenge,
   refreshIdToken,
@@ -113,6 +114,16 @@ describe("discovery", () => {
   });
 });
 
+describe("Google's offline access", () => {
+  it("is asked for in the browser only from Google", () => {
+    expect(offlineParams("https://accounts.google.com/")).toEqual({
+      access_type: "offline",
+      prompt: "consent",
+    });
+    expect(offlineParams("https://acme.okta.com")).toEqual({});
+  });
+});
+
 describe("the device flow (RFC 8628)", () => {
   it("shows the code, waits while pending, slows down when told, and returns the tokens", async () => {
     const polls: string[] = ["authorization_pending", "slow_down", "authorization_pending"];
@@ -159,6 +170,27 @@ describe("the device flow (RFC 8628)", () => {
     expect(slept).toEqual([2000, 2000, 7000, 7000]);
     expect(seen[0]?.body.get("scope")).toBe("openid offline_access");
     expect(seen[0]?.body.get("client_id")).toBe("seshi-cli");
+  });
+
+  it("sends an installed app's secret when the IdP wants one (Google)", async () => {
+    const seen: { url: string; body: URLSearchParams }[] = [];
+    await deviceFlow({
+      discovery: DISCOVERY,
+      clientId: "123.apps.googleusercontent.com",
+      clientSecret: "GOCSPX-installed",
+      scopes: ["openid"],
+      fetch: fakeFetch(
+        (url) =>
+          url.pathname === "/device"
+            ? [200, { device_code: "dc", user_code: "X", verification_url: "u", interval: 0 }]
+            : [200, { id_token: fakeIdToken({ sub: "a" }) }],
+        seen,
+      ),
+      prompt: () => {},
+      sleep: async () => {},
+    });
+    expect(seen[0]?.body.get("client_secret")).toBeNull();
+    expect(seen[1]?.body.get("client_secret")).toBe("GOCSPX-installed");
   });
 
   it("stops when the person declines, the code expires, or the IdP refuses", async () => {

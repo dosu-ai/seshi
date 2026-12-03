@@ -343,6 +343,40 @@ describe("auth", () => {
     ).toEqual(["auth.session_keys: auth.oidc needs a key here to sign session tokens (X5.9)"]);
   });
 
+  it("needs Google's Workspace domains, one sign-in, and a session key with GitHub", () => {
+    const keys = { session_keys: { k1: "x".repeat(32) } };
+    expect(
+      messages({
+        auth: { ...keys, oidc: { issuer: "https://accounts.google.com", client_id: "x" } },
+      }),
+    ).toEqual([
+      "auth.oidc.hosted_domains: required with Google's issuer: the Workspace domains whose accounts may sign in; without it any Google account could",
+    ]);
+    const github = { client_id: "x", orgs: ["acme"] };
+    expect(messages({ auth: { github } })).toEqual([
+      "auth.session_keys: auth.github needs a key here to sign session tokens (X5.9)",
+    ]);
+    expect(
+      messages({
+        auth: { ...keys, github, oidc: { issuer: "https://acme.okta.com", client_id: "x" } },
+      }),
+    ).toEqual(["auth.github: set auth.oidc or auth.github, not both: one sign-in per server"]);
+    expect(messages({ auth: { ...keys, github: { client_id: "x", orgs: [] } } })[0]).toContain(
+      "auth.github.orgs",
+    );
+    expect(
+      messages({ auth: { ...keys, github: { ...github, url: "http://github.acme.internal" } } })[0],
+    ).toContain("https://");
+    expect(
+      ok({ auth: { ...keys, github: { ...github, url: "http://127.0.0.1:7301" } } }).auth.github
+        ?.url,
+    ).toBe("http://127.0.0.1:7301");
+    expect(ok({ auth: { ...keys, github } }).auth.github).toMatchObject({
+      owner: "login",
+      url: "https://github.com",
+    });
+  });
+
   it("no longer takes the shared HS256 secret (X5.2)", () => {
     expect(messages({ auth: { legacy_token_secret: "x".repeat(32) } })[0]).toContain(
       "legacy_token_secret",
