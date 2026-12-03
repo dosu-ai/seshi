@@ -64,6 +64,41 @@ describe("seshi admin init (X5.12)", () => {
     expect(await (await me(orgKey as string, "bob")).json()).toMatchObject({ owner: "bob" });
   });
 
+  it("writes the tokens to --secrets-to instead of printing them, and keeps the admin token on a rotation", async () => {
+    const file = join(dir, "secrets.json");
+    const url = `file://${file}`;
+    const first = await seshi(["admin", "init", "--json", "--secrets-to", url]);
+    expect(first.code).toBe(0);
+    expect(tokensIn(first.out)).toHaveLength(0);
+    const document = JSON.parse(first.out);
+    expect(document.secrets_written).toBe(url);
+    expect(document.admin.token).toBeUndefined();
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(tokensIn(saved.admin_token)).toHaveLength(1);
+    expect(saved.admin_id).toBe(document.admin.id);
+    const rotated = await seshi(["admin", "init", "--rotate-org-key", "--secrets-to", url]);
+    expect(rotated.code).toBe(0);
+    expect(tokensIn(rotated.out)).toHaveLength(0);
+    expect(rotated.out).toContain(`written to ${url}`);
+    const after = JSON.parse(readFileSync(file, "utf8"));
+    expect(after.admin_token).toBe(saved.admin_token);
+    expect(after.org_key).not.toBe(saved.org_key);
+  });
+
+  it("checks --secrets-to before making any token", async () => {
+    const bad = await seshi([
+      "admin",
+      "init",
+      "--secrets-to",
+      `file://${join(dir, "no", "s.json")}`,
+    ]);
+    expect(bad.code).not.toBe(0);
+    expect(existsSync(join(dir, "bucket", "tokens"))).toBe(false);
+    expect((await seshi(["admin", "init", "--secrets-to", "vault://x"])).err).toContain(
+      "not a target",
+    );
+  });
+
   it("prints the tokens as one JSON document with --json (F8.1)", async () => {
     const first = await seshi(["admin", "init", "--json", "--owner", "ops"]);
     expect(first.code).toBe(0);

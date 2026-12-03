@@ -1,0 +1,176 @@
+name: helm
+
+# The seshi Helm chart (deploy/helm/seshi), which lives here: lint and render it, run it on kind,
+# and publish each new chart version to oci://ghcr.io/dosu-ai/charts/seshi when it merges. Its
+# scripts and the kind fixtures are in deploy/helm (deploy/helm/README.md).
+on:
+  push:
+    branches: [main]
+    paths: ["deploy/helm/**", ".github/workflows/helm.yml"]
+  pull_request:
+    paths: ["deploy/helm/**", ".github/workflows/helm.yml"]
+  workflow_dispatch:
+
+# Read the repository and nothing more; publish grants itself packages: write. Actions are
+# pinned to commit SHAs, the release in the comment.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CHART: deploy/helm/seshi
+
+jobs:
+  # A pull request that changes the chart bumps its version in Chart.yaml: a patch for a fix, a
+  # minor for a new value or behavior. Before 1.0, never a major.
+  version:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: The chart has a new version
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          chart_version() {
+            bun -e 'const text = await Bun.stdin.text(); if (!text.trim()) process.exit(0); const doc = Bun.YAML.parse(text) as { version?: unknown }; if (doc?.version != null) process.stdout.write(String(doc.version));'
+          }
+          git diff --quiet "$BASE" HEAD -- "$CHART" && { echo "chart unchanged"; exit 0; }
+          new="$(chart_version < "$CHART/Chart.yaml")"
+          old="$(git show "$BASE:$CHART/Chart.yaml" 2>/dev/null | chart_version)"
+          if [ -z "$old" ]; then
+            echo "$CHART: new chart at $new"
+          elif ! bun -e 'process.exit(Bun.semver.order(process.argv[1], process.argv[2]) < 0 ? 0 : 1)' "$old" "$new"; then
+            echo "::error file=$CHART/Chart.yaml::the chart changed but its version is still $old (now $new): bump it"
+            exit 1
+          else
+            echo "$CHART: $old -> $new"
+          fi
+
+  # Lint and render the chart under both Helm majors, check every config it renders with its own
+  # seshi release, refuse the values it must refuse, and validate the manifests.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: Install kubeconform
+        run: |
+          curl -fsSLo /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.1
+      - name: Check the chart (Helm v3)
+        run: |
+          helm version --short
+          bun deploy/helm/scripts/seshi-check.ts
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - name: Check the chart (Helm v4)
+        run: |
+          helm version --short
+          bun deploy/helm/scripts/seshi-check.ts
+
+  # Install the chart on kind against a bucket in the cluster: bootstrap, upload, search,
+  # restart. s3 is RustFS, az Azurite, gs fake-gcs-server. search is seshi's SQLite index on
+  # each API pod, or the shared LanceDB index in the bucket.
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [s3, az, gs]
+        search: [sqlite]
+        include:
+          - { store: s3, search: lance }
+          - { store: az, search: lance }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          cluster_name: seshi-chart
+      - run: deploy/helm/scripts/seshi-e2e.sh
+        env:
+          STORE: ${{ matrix.store }}
+          SEARCH: ${{ matrix.search }}
+
+  # Each new chart version on main: helm push to oci://ghcr.io/dosu-ai/charts/seshi, where the
+  # chart has always been published, unless that version is already there. No GitHub release:
+  # this repository's releases are seshi's, and releases/latest must stay seshi's install
+  # scripts. The GHCR package must grant this repository write access (package settings, "Manage
+  # Actions access") once.
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check, kind]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - name: Publish the chart version if it is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          registry="oci://ghcr.io/$owner/charts"
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          field() {
+            sed -n "s/^$1:[[:space:]]*//p" "$CHART/Chart.yaml" | head -n 1 |
+              sed -e 's/[[:space:]]*#.*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/'
+          }
+          name="$(field name)"
+          version="$(field version)"
+          mkdir -p dist
+          helm package "$CHART" --destination dist >/dev/null
+          # GHCR answers 404 when the tag is missing, 403 denied when the package does not exist
+          # yet; on a real permission error helm push fails next.
+          if helm show chart "$registry/$name" --version "$version" >/dev/null 2>/tmp/show.err; then
+            echo "$registry/$name:$version is already published"
+          elif grep -Eiq 'not found|manifest unknown|404|denied|403' /tmp/show.err; then
+            helm push "dist/$name-$version.tgz" "$registry"
+            echo "::notice::published $registry/$name:$version"
+          else
+            echo "::error::checking $registry/$name:$version: $(cat /tmp/show.err)"
+            exit 1
+          fi
