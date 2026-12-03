@@ -596,7 +596,8 @@ describe("the canonical trace (X6.2)", () => {
       [{ id: "c1", model: 42 }, "model must be a string"],
       [{ id: "c1", parameters: { tools: { a: 1 } } }, "parameters.tools"],
       [{ id: "c1", usage: { input_tokens: 1.5 } }, "usage.input_tokens"],
-      [{ id: "c1", usage: { cost: 0.25 } }, "usage.cost"],
+      [{ id: "c1", usage: { cost: 1 } }, "usage.cost"],
+      [{ id: "c1", usage: { cache_creation_1h_input_tokens: 0.5 } }, "usage.cache_creation_1h"],
       [{ id: "c1", duration_ms: -1 }, "duration_ms"],
       [{ model: "x" }, "needs an id"],
     ] as const) {

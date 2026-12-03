@@ -133,8 +133,12 @@ describe("spec/testdata/objects", () => {
     const validate = ajv.getSchema("trace.schema.json");
     for (const bad of [-1, 1.5, "400"]) {
       expect(() => parse({ cache_creation_1h_input_tokens: bad })).toThrow(/whole number/);
-      expect(validate?.({ ...trace, llm_calls: withUsage({ later: bad }) })).toBe(false);
+      expect(validate?.({ ...trace, llm_calls: withUsage({ later_tokens: bad }) })).toBe(false);
     }
+    expect(() => parse({ cost: 1 })).toThrow(/not a token count/);
+    expect(validate?.({ ...trace, llm_calls: withUsage({ cost: 1 }) })).toBe(false);
+    const proto = parse(JSON.parse('{"__proto___tokens": 1}')).llm_calls?.[0]?.usage;
+    expect(proto).toMatchObject({ __proto___tokens: 1 });
   });
 
   it("refuses objects that break the contract", () => {

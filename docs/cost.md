@@ -44,16 +44,18 @@ WHERE c.started_at > now() - INTERVAL 30 DAY GROUP BY ALL ORDER BY usd DESC NULL
   them. A prompt over a long-context threshold is priced at that tier's rates.
 - **Fast mode**: a Claude call made with `speed: "fast"` costs a multiple of the model's standard
   rates, cache rates included. Claude Code transcripts say which speed served each call
-  (`usage.speed`), which seshi keeps as the call's `parameters.speed`. Tokedex has no fast-mode
-  prices, so the multiples are kept in `FAST_MODE_MULTIPLIERS` (`pricing.ts`), from
-  [Anthropic's fast-mode pricing](https://platform.claude.com/docs/en/build-with-claude/fast-mode#pricing);
-  a fast call of a model not listed there is left unpriced. Microsoft Foundry's own fast-mode
-  model ids (ending in `-fast`) are not in the table, so their calls are unpriced too.
+  (`usage.speed`), which seshi keeps as the call's `parameters.speed` when it is not the
+  standard one. Tokedex has no fast-mode prices, so the multiples are kept in
+  `FAST_MODE_MULTIPLIERS` (`pricing.ts`), from
+  [Anthropic's fast-mode pricing](https://platform.claude.com/docs/en/build-with-claude/fast-mode#pricing),
+  and applied to Anthropic's own rates only. A fast call of a model not listed there, a fast call
+  priced at another provider's rates (Google Cloud and Microsoft Foundry set their own), and a
+  speed seshi does not know are left unpriced.
 
 What it is not: a bill. Cache writes are priced at the 5-minute rate: Claude Code and the Claude
 Console record the 5-minute and 1-hour writes apart, but a trace keeps one count of cache writes
 (`cache_creation_input_tokens`). Readers from this version on keep a token count they do not know
-and leave it out of their sums, so a later version can record the 1-hour writes apart without
+(a whole number named `…_tokens`) and leave it out of their sums, so a later version can record the 1-hour writes apart without
 older readers refusing its traces; versions before this one do refuse them, so that waits until
 this one is widely installed. Batch and priority discounts are not known, and a model the
 catalogue does not list (older or retired models, such as `claude-sonnet-4-5`) is left unpriced

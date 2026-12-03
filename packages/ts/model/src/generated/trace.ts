@@ -141,7 +141,7 @@ export interface LlmCall {
 /** Consecutive records, `[start, end)`: from record index `start` up to but not including `end`, so `end` > `start`. */
 export type RecordRun = number[];
 
-/** Token counts as the provider reports them. A count not named here is one a newer seshi records: a reader keeps it and leaves it out of what it adds up. */
+/** Token counts as the provider reports them. A count not named here (its name ends in `_tokens`) is one a newer seshi records: a reader keeps it and leaves it out of what it adds up. */
 export interface TokenUsage {
   input_tokens?: number;
   output_tokens?: number;
@@ -350,6 +350,7 @@ export const JSON_SCHEMA = {
         reasoning_tokens: { type: "integer", minimum: 0 },
         total_tokens: { type: "integer", minimum: 0 },
       },
+      propertyNames: { pattern: "_tokens$" },
       additionalProperties: { type: "integer", minimum: 0 },
     },
     EventRole: {

@@ -221,11 +221,33 @@ describe("callCost", () => {
     expect(prefixed).toBe(plain);
   });
 
-  it("leaves a fast-mode call unpriced when its model has no known fast-mode price", () => {
+  it("leaves a call unpriced at a speed whose price it does not know", () => {
     const usage = { input_tokens: 1_000, output_tokens: 100 };
-    const model = "claude-sonnet-5-5";
-    expect(callCost({ id: "c", model, usage })).toBeGreaterThan(0);
-    expect(callCost({ id: "c", model, usage, parameters: { speed: "fast" } })).toBeUndefined();
+    const sonnet = "claude-sonnet-5-5";
+    expect(callCost({ id: "c", model: sonnet, usage })).toBeGreaterThan(0);
+    // A model with no fast-mode price.
+    expect(
+      callCost({ id: "c", model: sonnet, usage, parameters: { speed: "fast" } }),
+    ).toBeUndefined();
+    // A speed seshi does not know.
+    const opus = "claude-opus-5-5";
+    expect(
+      callCost({ id: "c", model: opus, usage, parameters: { speed: "turbo" } }),
+    ).toBeUndefined();
+  });
+
+  it("applies the fast-mode multiple to Anthropic's own rates only", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    const model = "global.anthropic.claude-sonnet-5-v1:0";
+    const bedrock = { id: "c", model, provider: "bedrock", usage };
+    expect(findPrices(model, "bedrock")?.provider).toBe("amazon-bedrock");
+    expect(callCost(bedrock)).toBeGreaterThan(0);
+    const fast = {
+      ...bedrock,
+      model: "global.anthropic.claude-opus-5-5",
+      parameters: { speed: "fast" },
+    };
+    expect(callCost(fast)).toBeUndefined();
   });
 
   it("ignores token counts it does not know, as a newer seshi may record", () => {

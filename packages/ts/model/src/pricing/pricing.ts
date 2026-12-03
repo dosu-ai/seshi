@@ -214,10 +214,14 @@ export const FAST_MODE_MULTIPLIERS: Readonly<Record<string, number>> = {
   "claude-opus-5-5": 2,
 };
 
-/** How many times the standard price `call` costs: 1 at standard speed, the model's fast-mode
- * multiple for a fast call, `undefined` for a fast call of a model with no known multiple. */
-export function speedMultiplier(call: LlmCall): number | undefined {
-  if (call.parameters?.speed !== "fast") return 1;
+/** How many times the standard price `call` costs at `prices` (the entry `findPrices` chose):
+ * 1 at standard speed, the model's fast-mode multiple for a fast call priced at Anthropic's own
+ * rates, and `undefined`, never a guess, for any other speed, a model with no known multiple, or
+ * another provider's rates (Google Cloud and Microsoft Foundry set their own fast-mode prices). */
+export function speedMultiplier(call: LlmCall, prices: ModelPrices): number | undefined {
+  const speed = call.parameters?.speed;
+  if (speed === undefined || speed === null || speed === "standard") return 1;
+  if (speed !== "fast" || prices.provider !== "anthropic") return undefined;
   if (typeof call.model !== "string") return undefined;
   return FAST_MODE_MULTIPLIERS[modelKey(call.model)];
 }
@@ -229,8 +233,8 @@ function epoch(value: string | undefined): number | undefined {
 }
 
 /** What `call` cost in USD, at the prices in effect when it started and the speed it ran at;
- * `undefined` when its model is not in the table, it records no tokens, or it ran in fast mode
- * on a model with no known fast-mode price. `format` is the trace's: it says how its usage counts
+ * `undefined` when its model is not in the table, it records no tokens, or it ran at a speed
+ * with no known price (`speedMultiplier`). `format` is the trace's: it says how its usage counts
  * cached tokens. */
 export function callCost(call: LlmCall, format?: string): number | undefined {
   if (typeof call.model !== "string" || call.model === "" || call.usage === undefined) {
@@ -238,7 +242,7 @@ export function callCost(call: LlmCall, format?: string): number | undefined {
   }
   const prices = findPrices(call.model, call.provider);
   if (prices === undefined) return undefined;
-  const speed = speedMultiplier(call);
+  const speed = speedMultiplier(call, prices);
   if (speed === undefined) return undefined;
   const usd = usageCost(
     call.usage,

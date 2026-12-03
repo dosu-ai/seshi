@@ -18,6 +18,7 @@ interface Schema {
   properties?: Record<string, Schema>;
   required?: string[];
   additionalProperties?: boolean | Schema;
+  propertyNames?: Schema;
   pattern?: string;
   format?: string;
   minLength?: number;
@@ -41,6 +42,7 @@ const KNOWN = new Set([
   "properties",
   "required",
   "additionalProperties",
+  "propertyNames",
   "pattern",
   "format",
   "minLength",
@@ -218,6 +220,10 @@ class Checker {
     }
     const props = schema.properties ?? {};
     for (const [name, item] of Object.entries(value)) {
+      if (schema.propertyNames && !this.matches(name, schema.propertyNames, file)) {
+        this.add(path + segment(name), "is not an allowed name");
+        continue;
+      }
       const prop = props[name];
       if (prop) this.check(item, prop, file, path + segment(name));
       else if (schema.additionalProperties === false) {

@@ -97,15 +97,22 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
       }
       counts[key] = n as number;
     }
-    // A count a newer seshi records (the schema's `additionalProperties`): kept as it is, so the
-    // trace reads the same, and left out of every total this version knows how to add up.
+    // A token count a newer seshi records (the schema's `additionalProperties`, named `…_tokens`):
+    // kept as it is, so the trace reads the same, and left out of every total this version adds.
     for (const [key, n] of Object.entries(usage)) {
       if ((USAGE_KEYS as readonly string[]).includes(key) || n === undefined || n === null)
         continue;
+      if (!key.endsWith("_tokens")) bad(`usage.${key} is not a token count`);
       if (!Number.isInteger(n) || (n as number) < 0) {
         bad(`usage.${key} must be a whole number ≥ 0`);
       }
-      counts[key] = n as number;
+      // A plain assignment would send `__proto__` to the prototype setter and lose it.
+      Object.defineProperty(counts, key, {
+        value: n,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     out.usage = counts;
   }

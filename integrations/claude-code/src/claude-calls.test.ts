@@ -10,7 +10,7 @@ const line = (requestId: string, usage: Record<string, unknown>) =>
   });
 
 describe("claudeCodeCalls", () => {
-  it("keeps the speed the API served a call at as parameters.speed", () => {
+  it("keeps a speed other than the standard one the API served a call at as parameters.speed", () => {
     const transcript = [
       line("req_fast", { input_tokens: 10, output_tokens: 5, speed: "fast" }),
       line("req_standard", { input_tokens: 10, output_tokens: 5, speed: "standard" }),
@@ -19,7 +19,7 @@ describe("claudeCodeCalls", () => {
     const { calls } = claudeCodeCalls(transcript);
     expect(calls.map((c) => [c.id, c.parameters])).toEqual([
       ["req_fast", { speed: "fast" }],
-      ["req_standard", { speed: "standard" }],
+      ["req_standard", undefined],
       ["req_none", undefined],
     ]);
     expect(calls[0]?.usage).toEqual({ input_tokens: 10, output_tokens: 5 });
