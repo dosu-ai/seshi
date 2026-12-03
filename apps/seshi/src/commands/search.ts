@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { capturePaths, readState } from "@seshi/capture";
 import { HttpSeshi, ServerError } from "@seshi/client";
 import { findServerConfig, parseDuration } from "@seshi/config";
 import type { Instance } from "@seshi/instance";
@@ -33,6 +34,7 @@ import type { ServerPool } from "../doctor/pool";
 import { isServerless } from "../serverless/settings";
 import { USER_AGENT } from "../user-agent";
 import { adminTarget } from "./admin-target";
+import { hostOf } from "./capture-host";
 import type { CommandContext } from "./index";
 import { cwdConfigHint, openServer, serverFailure } from "./server-instance";
 
@@ -204,19 +206,53 @@ export function resultLines(result: SearchResult, style: Style = Style.plain()):
 
 /** What a `partial` answer adds to its summary. It names no cause: an upload of any size can
  * leave rows unindexed (`scan_rows = 0`, or one set below `optimize_rows`). */
-function answerNotes(results: SearchResults): string[] {
-  return results.partial
+function answerNotes(results: SearchResults, freshness: Freshness = {}): string[] {
+  const notes = results.partial
     ? [
         "Some recent records are not indexed yet, so sessions uploaded in the last minutes may be missing.",
       ]
     : [];
+  const caughtUp = results.index?.caught_up_at;
+  const uploaded = freshness.lastUploadAt;
+  if (caughtUp && uploaded && Date.parse(uploaded) > Date.parse(caughtUp)) {
+    notes.push(
+      `This machine's latest upload (${when(uploaded)}:${uploaded.slice(17, 19)}) came after that, so it is not searchable yet; the index usually catches up within a minute.`,
+    );
+  }
+  return notes;
 }
 
-export function searchLines(results: SearchResults, style: Style = Style.plain()): string[] {
-  const notes = answerNotes(results);
+/** What this machine knows about its own uploads, to say when a search may not have them yet. */
+export interface Freshness {
+  /** When this machine last stored a session (capture state's newest `uploaded_at`). */
+  lastUploadAt?: string;
+}
+
+/** The newest `uploaded_at` of a session this machine stored, or undefined. */
+export function lastUploadOf(state: {
+  sessions: Record<string, { stored?: boolean; uploaded_at?: string }>;
+}): string | undefined {
+  let newest: string | undefined;
+  for (const s of Object.values(state.sessions)) {
+    if (!s.stored || !s.uploaded_at) continue;
+    if (newest === undefined || Date.parse(s.uploaded_at) > Date.parse(newest)) {
+      newest = s.uploaded_at;
+    }
+  }
+  return newest;
+}
+
+export function searchLines(
+  results: SearchResults,
+  style: Style = Style.plain(),
+  freshness: Freshness = {},
+): string[] {
+  const notes = answerNotes(results, freshness);
   if (results.results.length === 0) {
+    const caughtUp = results.index?.caught_up_at;
     return [
       `${style.status("Exploring", "search")}: ${results.total === 0 ? "no sessions match." : "no more sessions match."}`,
+      ...(caughtUp ? [style.muted(`Index caught up ${when(caughtUp)}.`)] : []),
       ...notes.map((note) => style.muted(note)),
     ];
   }
@@ -481,8 +517,18 @@ async function query(
       if (!json) ctx.stderr("seshi: building the search index from the change feed (first use)…");
     },
   });
-  emit(ctx, json, results, () => searchLines(results, style));
+  emit(ctx, json, results, () => searchLines(results, style, freshnessOf(ctx)));
   return EXIT.ok;
+}
+
+/** This machine's newest upload, from its capture state; nothing when there is none to read. */
+function freshnessOf(ctx: CommandContext): Freshness {
+  try {
+    const lastUploadAt = lastUploadOf(readState(capturePaths(hostOf(ctx))));
+    return lastUploadAt ? { lastUploadAt } : {};
+  } catch {
+    return {};
+  }
 }
 
 export async function run(ctx: CommandContext): Promise<number> {

@@ -19,6 +19,7 @@ import { INTEGRATIONS } from "../integrations";
 import { main } from "../main";
 import {
   highlighted,
+  lastUploadOf,
   scrubFailedLine,
   searchLines,
   statusLines,
@@ -123,7 +124,9 @@ describe("seshi search, in-process", () => {
       "s2",
     ]);
     const old = await seshi(["topic", "--until", "2026-10-01", "--config", toml]);
-    expect(old.out).toBe("Exploring: no sessions match.");
+    expect(old.out).toMatch(
+      /^Exploring: no sessions match.\nIndex caught up \d{4}-\d\d-\d\d \d\d:\d\d\.$/,
+    );
     const paged = await seshi(["topic", "--limit", "1", "--config", toml]);
     expect(paged.out).toContain("1 of 2 sessions shown; more with --cursor 1");
     const bare = await seshi([
@@ -409,6 +412,38 @@ describe("the command's pieces", () => {
         index: { ready_at: "", sessions: 0 },
       }),
     ).toEqual(["Exploring: no more sessions match."]);
+  });
+
+  it("says how fresh the index is, and when this machine's latest upload is newer", () => {
+    const index = {
+      ready_at: "2026-11-14T00:00:00.000Z",
+      caught_up_at: "2026-11-14T12:00:00.000Z",
+      sessions: 1,
+    };
+    expect(searchLines({ query: "x", total: 0, results: [], index })).toEqual([
+      "Exploring: no sessions match.",
+      "Index caught up 2026-11-14 12:00.",
+    ]);
+    const behind = searchLines({ query: "x", total: 0, results: [], index }, undefined, {
+      lastUploadAt: "2026-11-14T12:00:40.000Z",
+    });
+    expect(behind[2]).toBe(
+      "This machine's latest upload (2026-11-14 12:00:40) came after that, so it is not searchable yet; the index usually catches up within a minute.",
+    );
+    expect(
+      searchLines({ query: "x", total: 0, results: [], index }, undefined, {
+        lastUploadAt: "2026-11-14T11:59:00.000Z",
+      }),
+    ).toHaveLength(2);
+    expect(
+      lastUploadOf({
+        sessions: {
+          a: { stored: true, uploaded_at: "2026-11-14T10:00:00.000Z" },
+          b: { stored: true, uploaded_at: "2026-11-14T11:00:00.000Z" },
+          c: { stored: false, uploaded_at: "2026-11-14T12:00:00.000Z" },
+        },
+      }),
+    ).toBe("2026-11-14T11:00:00.000Z");
   });
 
   it("says when the last scrub failed, and that deleted text is still in the files", () => {
