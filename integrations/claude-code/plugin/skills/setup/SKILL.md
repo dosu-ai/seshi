@@ -305,9 +305,10 @@ by default, `--expires` up to 30d) and the one command that installs seshi, sign
 their agents and offers to make their past sessions searchable. With an IdP, `seshi invite
 --email <their address>` (or no argument, for anyone the IdP signs in). Without an IdP the link is
 as good as a password until it is used, so keep it out of your context like the org key: ask the
-person to run `seshi invite` in their own terminal, or write it straight to a file only they can
-read (`( umask 077; set -C; seshi invite <username> > ~/seshi-invite-<username>.txt )`) and tell
-them where it is. They send each member their own command, directly. `seshi tokens ls --kind invite
+person to run `seshi invite` in their own terminal, or write it to a file only they can read,
+through a `.new` name so a failed run leaves nothing behind
+(`( umask 077; set -C; f=~/seshi-invite-<username>.txt; seshi invite <username> > "$f.new" && mv "$f.new" "$f" || rm -f "$f.new" )`)
+and tell them where it is. They send each member their own command, directly. `seshi tokens ls --kind invite
 --all` shows which were used. Invites replace handing out the org key; once everyone has joined,
 the admin can turn it off with `auth.org_key.enabled = false` ([config.md](https://github.com/dosu-ai/seshi/blob/main/docs/config.md)).
 Then [4](#4-wire-in-the-agents).
