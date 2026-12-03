@@ -141,7 +141,7 @@ and the committed ones stay out of the way. In a cloud session, SessionStart ins
 release that wrote the script when the VM has none (`npm install -g @dosu/seshi@<version>`) and
 signs in with `seshi login --proxy-auth`; every event then goes to `seshi hook claude-code`, as on
 a laptop. The script runs seshi with a CLI config, capture state, spool and uploader of
-its own for its server (`~/.config/seshi-cloud-<host>`, `~/.local/state/seshi-cloud-<host>`) and
+its own for its server (`~/.config/seshi-cloud-<host>-<hash>`, `~/.local/state/seshi-cloud-<host>-<hash>`, the hash of the whole server URL) and
 `SESHI_SERVER` set, so no other seshi the script set up on the VM, for this server or another,
 reads or sends these sessions. A sign-in that fails captures nothing, neither SessionStart nor
 the session's later events. `seshi capture uninstall claude-code --cloud` removes both.

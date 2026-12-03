@@ -13,6 +13,7 @@
  * No secret is committed: the token reaches the server as the cloud environment's network
  * secret, which the environment's proxy adds to each request to the server's host. */
 
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -47,7 +48,9 @@ const SAFE_VERSION = /^[0-9A-Za-z.+-]+$/;
 export function cloudScript(server: string, version: string): string {
   if (!SAFE_SERVER.test(server)) throw new Error(`'${server}' cannot go in the hook script`);
   if (!SAFE_VERSION.test(version)) throw new Error(`'${version}' is not a seshi version`);
-  const dir = `seshi-cloud-${server.replace(/^https?:\/\//, "").replace(/[^A-Za-z0-9.-]+/g, "_")}`;
+  // The host to read, and a hash of the whole URL so that no two servers share a directory.
+  const key = createHash("sha256").update(server).digest("hex").slice(0, 16);
+  const dir = `seshi-cloud-${new URL(server).hostname}-${key}`;
   return `#!/bin/sh
 # Written by \`seshi capture install ${AGENT} --cloud\`: captures this repository's Claude Code
 # cloud sessions to ${server}. It does nothing outside a cloud session.

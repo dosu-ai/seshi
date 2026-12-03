@@ -103,6 +103,19 @@ describe("seshi's cloud hooks in a repository", () => {
 
 describe("the script", () => {
   const home = () => join(repo, "home");
+  const cloudDir = (server: string) =>
+    cloudScript(server, "1.0.0").match(/seshi-cloud-[^"/]+/)?.[0];
+
+  it("gives every server URL a directory of its own", () => {
+    const dirs = [
+      "https://seshi.example.com/a/b",
+      "https://seshi.example.com/a_b",
+      "https://seshi.example.com",
+      "http://seshi.example.com",
+    ].map(cloudDir);
+    expect(new Set(dirs).size).toBe(4);
+    expect(dirs[0]).toMatch(/^seshi-cloud-seshi\.example\.com-[0-9a-f]{16}$/);
+  });
   /** Runs the script with a fake `seshi` and `npm` on PATH, which log how they were called. */
   function run(event: string, env: Record<string, string>, withSeshi = true, server = SERVER) {
     install(server);
@@ -150,7 +163,7 @@ describe("the script", () => {
     expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true" })).toEqual({
       code: 0,
       // A config, state, spool and uploader of its own: no other seshi on the VM sends these.
-      dirs: `${home()}/.config/seshi-cloud-seshi.acme.com ${home()}/.local/state/seshi-cloud-seshi.acme.com`,
+      dirs: `${home()}/.config/${cloudDir(SERVER)} ${home()}/.local/state/${cloudDir(SERVER)}`,
       calls: [
         `seshi login --server ${SERVER} --proxy-auth${to}`,
         `seshi hook claude-code SessionStart${to}`,
@@ -174,7 +187,7 @@ describe("the script", () => {
     const remote = { CLAUDE_CODE_REMOTE: "true" };
     // Signed in to the other server first, then this repository names SERVER and its sign-in fails.
     expect(run("SessionStart", remote, true, other).dirs).toBe(
-      `${home()}/.config/seshi-cloud-seshi.other.com_8443_team ${home()}/.local/state/seshi-cloud-seshi.other.com_8443_team`,
+      `${home()}/.config/${cloudDir(other)} ${home()}/.local/state/${cloudDir(other)}`,
     );
     run("SessionStart", { ...remote, FAIL_LOGIN: "1" });
     expect(run("Stop", remote).calls).toEqual([]);
