@@ -61,7 +61,7 @@ describe("Antigravity's hooks", () => {
     expect(parse("Stop", sub).captures).toEqual([
       {
         session_id: SUB,
-        transcript_path: "/Users/dev/.gemini/x.jsonl",
+        transcript_path: join("/Users/dev", ".gemini", "x.jsonl"),
         cwd: "/work/app",
         parent_session_id: CONV,
       },

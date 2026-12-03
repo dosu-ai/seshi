@@ -2,7 +2,7 @@
  * `conversation_summaries.db`: the step log names neither. Read only for a sweep, never by a
  * hook, so `capture.ts` loads this module lazily. */
 
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
 import { statSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -14,7 +14,8 @@ export interface Summary {
 const cache = new Map<string, { mtimeMs: number; rows: Map<string, Summary> }>();
 
 /** The summaries in `path`, by conversation id; none when it cannot be read. Opened immutable:
- * agy keeps it in WAL mode, which a read-only open cannot join, and nothing is written. */
+ * agy keeps it in WAL mode, which a read-only open cannot join. `SQLITE_OPEN_URI` because Bun's
+ * own SQLite, on Linux and Windows, reads a `file:` name as a plain path without it. */
 export function conversationSummaries(path: string): Map<string, Summary> {
   let mtimeMs: number;
   try {
@@ -26,7 +27,10 @@ export function conversationSummaries(path: string): Map<string, Summary> {
   if (hit?.mtimeMs === mtimeMs) return hit.rows;
   const rows = new Map<string, Summary>();
   try {
-    const db = new Database(`${pathToFileURL(path).href}?immutable=1`, { readonly: true });
+    const db = new Database(
+      `${pathToFileURL(path).href}?immutable=1`,
+      constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI,
+    );
     try {
       const all = db
         .query<{ id: string; uris: string; parent: string }, []>(
