@@ -39,7 +39,7 @@ import {
   splitWords,
 } from "./commands/capture";
 import { pathsOf } from "./commands/capture-host";
-import { waitForLock } from "./commands/daemon";
+import { accountFiles, accountStamp, waitForLock, watchAccount } from "./commands/daemon";
 import type { CommandContext } from "./commands/index";
 import { INTEGRATIONS } from "./integrations";
 import { main } from "./main";
@@ -228,6 +228,32 @@ describe("service entries", () => {
     expect(await serviceInstalled(context("win32"))).toBe(true);
     await uninstallService(context("win32"));
     expect(calls.at(-1)).toEqual(["schtasks", "/Delete", "/F", "/TN", "seshi-uploader"]);
+  });
+});
+
+describe("a running uploader", () => {
+  it("notices a sign-in, init or capture install that changes the account's files", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-account-"));
+    try {
+      const account = { cliFile: join(dir, "config.toml"), dir };
+      expect(accountFiles(account)).toEqual([
+        join(dir, "config.toml"),
+        join(dir, "logins.json"),
+        join(dir, "credentials.json"),
+      ]);
+      const before = accountStamp(accountFiles(account));
+      let changed = 0;
+      const watch = watchAccount(account, 5, () => changed++);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(changed).toBe(0);
+      writeFileSync(join(dir, "logins.json"), "{}\n");
+      await new Promise((r) => setTimeout(r, 40));
+      watch.stop();
+      expect(changed).toBe(1);
+      expect(accountStamp(accountFiles(account))).not.toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

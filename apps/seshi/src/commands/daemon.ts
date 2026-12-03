@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acquireUploaderLock,
@@ -6,6 +8,7 @@ import {
   type HeldUploaderLock,
 } from "@seshi/capture";
 import { parseDuration } from "@seshi/config";
+import { LOGINS_FILE, SECRETS_FILE } from "../account/logins";
 import { captureRuntime } from "../capture-runtime";
 import { EXIT } from "../cli/exit";
 import { failWith } from "../cli/failures";
@@ -78,14 +81,34 @@ export async function run(ctx: CommandContext): Promise<number> {
       lock ??= await waitForLock(paths, stop.signal, LOCK_WAIT_MS);
       if (!lock) break;
       log(`started (pid ${process.pid})`);
+      // A sign-in, `init` or `capture install` after this uploader started changes where
+      // sessions go: watch the account's files, and reopen with what they say now rather than
+      // holding sessions for a target this process read before they changed.
+      const reopen = new AbortController();
+      const watch = watchAccount(runtime.account, ACCOUNT_CHECK_MS, () => reopen.abort());
       const upkeep = upkeepEvery(runtime, UPKEEP_TICK_MS);
       try {
-        await runtime.uploader.run({ signal: stop.signal, keepAlive, lock });
+        await runtime.uploader.run({
+          signal: AbortSignal.any([stop.signal, reopen.signal]),
+          keepAlive,
+          lock,
+        });
       } finally {
+        watch.stop();
         upkeep.stop();
-        lock.release();
-        lock = null;
       }
+      if (reopen.signal.aborted && !stop.signal.aborted) {
+        log("the sign-in or CLI config changed: reopening with the new settings");
+        await runtime.close();
+        runtime = undefined;
+        runtime = await captureRuntime(ctx, {
+          log,
+          ...(idleMs !== undefined ? { idleMs } : {}),
+        });
+        continue;
+      }
+      lock.release();
+      lock = null;
       log("stopped");
       if (!keepAlive || stop.signal.aborted) break;
     }
@@ -102,6 +125,46 @@ export async function run(ctx: CommandContext): Promise<number> {
 }
 
 const LOCK_WAIT_MS = 30_000;
+
+/** How often a running uploader looks at the account's files for a new sign-in or config. */
+export const ACCOUNT_CHECK_MS = 2_000;
+
+/** The files a sign-in, `seshi init` or `seshi capture install` writes: the CLI config, the
+ * logins and the credentials file beside them. */
+export function accountFiles(account: { cliFile: string; dir: string }): string[] {
+  return [account.cliFile, join(account.dir, LOGINS_FILE), join(account.dir, SECRETS_FILE)];
+}
+
+/** What the account's files are now: each one's size and modification time, or absent. */
+export function accountStamp(files: string[]): string {
+  return files
+    .map((file) => {
+      try {
+        const s = statSync(file);
+        return `${s.size}:${s.mtimeMs}`;
+      } catch {
+        return "-";
+      }
+    })
+    .join("|");
+}
+
+/** Call `changed` once when any of the account's files changes. */
+export function watchAccount(
+  account: { cliFile: string; dir: string },
+  everyMs: number,
+  changed: () => void,
+): { stop(): void } {
+  const files = accountFiles(account);
+  const first = accountStamp(files);
+  const timer = setInterval(() => {
+    if (accountStamp(files) === first) return;
+    clearInterval(timer);
+    changed();
+  }, everyMs);
+  timer.unref?.();
+  return { stop: () => clearInterval(timer) };
+}
 
 /** How often the daemon looks for due upkeep jobs (serverless mode); each job has its own
  * period. */
