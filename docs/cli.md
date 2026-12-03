@@ -179,6 +179,14 @@ the rest (F11.4):
   `127.0.0.1`, for an IdP on the same machine): a discovery document that names any other
   scheme (`file:`, `smb:`, a custom one) is refused, and seshi never opens anything but an
   `http:` or `https:` page.
+- **With GitHub**: on a server with `[auth.github]`, the same, through GitHub's device flow (a
+  code to enter at `github.com/login/device`; there is no `--browser`). seshi asks GitHub only
+  for `read:org`, so the server can see that you are a member of the team's organization; it
+  reads no code. The GitHub token is kept like a refresh token and exchanged again each time
+  the session token is renewed, so leaving the organization ends the sign-in within the hour.
+- **With Google**: Google is an IdP like any other (`[auth.oidc]` with Google's issuer); the
+  server hands the CLI the installed app's client secret Google wants, which is not
+  confidential.
 - **Without one** (X5.12): `--key -` reads the org key from stdin (on a terminal, plain
   `seshi login` asks for it without echo). The username stated with it is resolved on every
   call: `SESHI_USER`, then `user` in the CLI config (`--user` writes it), then `git config

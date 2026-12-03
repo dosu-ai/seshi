@@ -136,15 +136,19 @@ paths:
   /v1/auth/exchange:
     post:
       tags: [auth]
-      summary: Exchange an IdP ID token for seshi tokens.
+      summary: Exchange an IdP ID token, or a GitHub token, for seshi tokens.
       operationId: exchange
       description: |
-        Checks the ID token against the IdP's published keys: signature, issuer, audience
-        (`auth.oidc.audience`, else the client id), expiry, and `nonce` when either side has
-        one (X5.2). Answers a session token (one hour) and, when the request names a
-        `machine`, a device token for it (90 days); a device token earlier issued for that
-        machine is revoked. The owner ID is the ID token's `owner_claim` (X5.8); the role is
-        admin for members of `admin_group` or emails on `admins` (X5.3).
+        With `auth.oidc`, takes `id_token` and checks it against the IdP's published keys:
+        signature, issuer, audience (`auth.oidc.audience`, else the client id), expiry,
+        `nonce` when either side has one (X5.2), and with `hosted_domains` the `hd` claim
+        (Google Workspace). With `auth.github`, takes `github_token` and asks GitHub whose it is,
+        that they are an active member of one of `orgs`, and, with the app's client secret,
+        that the token was issued to the server's app. Answers a session token (one hour) and,
+        when the request names a `machine`, a device token for it (90 days); a device token
+        earlier issued for that machine is revoked. The owner ID is the ID token's
+        `owner_claim`, or the GitHub login lowercased (or user id) (X5.8); the role is admin for
+        members of `admin_group` or `admin_team`, or emails on `admins` (X5.3).
       security: []
       requestBody:
         required: true
@@ -2466,7 +2470,7 @@ components:
 
     AuthConfig:
       type: object
-      required: [version, org_key, oidc, session_token_seconds, delete_fresh_seconds]
+      required: [version, org_key, oidc, github, session_token_seconds, delete_fresh_seconds]
       properties:
         version: { type: string }
         org_key:
@@ -2481,7 +2485,26 @@ components:
               properties:
                 issuer: { type: string }
                 client_id: { type: string }
+                client_secret:
+                  type: string
+                  description: >-
+                    An installed app's secret that the IdP wants from the CLI too (Google). Not
+                    confidential: anyone may read it here.
                 audience: { type: string }
+                scopes:
+                  type: array
+                  items: { type: string }
+        github:
+          description: Sign-in with GitHub's device flow, or null without it.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [client_id, url, scopes]
+              properties:
+                client_id: { type: string }
+                url:
+                  type: string
+                  description: Where to sign in, https://github.com or a GitHub Enterprise Server.
                 scopes:
                   type: array
                   items: { type: string }
@@ -2492,11 +2515,14 @@ components:
 
     ExchangeRequest:
       type: object
-      required: [id_token]
+      description: One of `id_token` or `github_token`, whichever way the server signs in.
       properties:
         id_token:
           type: string
           description: The IdP's ID token, fresh from sign-in.
+        github_token:
+          type: string
+          description: A GitHub access token from the device flow with the server's app.
         nonce:
           type: string
           description: The nonce the CLI put in its sign-in request.

@@ -56,7 +56,7 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
   for (const warning of checkServerConfig(loaded.config).warnings) log.warn(warning);
   const { owners, url } = settings;
 
-  if (instance.api && owners.length === 0 && !settings.auth.oidc) {
+  if (instance.api && owners.length === 0 && !settings.auth.oidc && !settings.auth.github) {
     const live = await instance.auth.tokens.list().catch(() => []);
     if (live.length === 0) {
       log.warn(
@@ -131,6 +131,9 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
   const who = [
     ...(settings.auth.orgKey ? ["the org key"] : []),
     ...(settings.auth.oidc ? [`sign-in through ${settings.auth.oidc.issuer}`] : []),
+    ...(settings.auth.github
+      ? [`sign-in with GitHub (${settings.auth.github.orgs.join(", ")})`]
+      : []),
     ...(owners.length > 0 ? [`static tokens for ${owners.join(", ")}`] : []),
     "seshi tokens",
   ].join(", ");
