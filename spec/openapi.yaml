@@ -535,7 +535,7 @@ paths:
         The transcript is normalized, redacted and judged in memory; only the trace is
         written, never the transcript (X6.3).
 
-        - The session's first trace is judged by the session filter: under 2000 characters of
+        - The session's first trace is judged by the session filter: under 500 characters (the default `[filter] min_chars`) of
           conversation, or no user turn, or nothing answering it, is `filtered`. Nothing is
           stored, and the answer's `bytes_total` is 0: send the whole log again once it grows.
         - Until the session has a trace, the server takes only the whole log (`offset` 0). A
