@@ -146,7 +146,11 @@ class Generator {
     );
     if (extra === true) lines.push(`${inner}[key: string]: unknown;`);
     else if (typeof extra === "object") {
-      lines.push(`${inner}[key: string]: ${this.type(extra, inner)};`);
+      // An optional property is `T | undefined`, which the index signature has to admit.
+      const optional = Object.keys(props).some((name) => !required.has(name));
+      lines.push(
+        `${inner}[key: string]: ${this.type(extra, inner)}${optional ? " | undefined" : ""};`,
+      );
     } else if (extra === undefined && lines.length === 0) {
       return "Record<string, unknown>";
     }

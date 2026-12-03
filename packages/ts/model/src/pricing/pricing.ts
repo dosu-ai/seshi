@@ -203,25 +203,48 @@ export function usageCost(
   return usd / 1_000_000;
 }
 
+/** Fast mode (`speed: "fast"`, recorded as the call's `parameters.speed`): Anthropic bills it as
+ * a multiple of the model's standard rates over the whole context window, cache rates included.
+ * Tokedex has no fast-mode prices, so the multiples are kept here, by model key, from
+ * https://platform.claude.com/docs/en/build-with-claude/fast-mode#pricing (December 2026). */
+export const FAST_MODE_MULTIPLIERS: Readonly<Record<string, number>> = {
+  "claude-fable-5-2": 2,
+  "claude-mythos-5-2": 2,
+  "claude-opus-5": 2,
+  "claude-opus-5-5": 2,
+};
+
+/** How many times the standard price `call` costs: 1 at standard speed, the model's fast-mode
+ * multiple for a fast call, `undefined` for a fast call of a model with no known multiple. */
+export function speedMultiplier(call: LlmCall): number | undefined {
+  if (call.parameters?.speed !== "fast") return 1;
+  if (typeof call.model !== "string") return undefined;
+  return FAST_MODE_MULTIPLIERS[modelKey(call.model)];
+}
+
 function epoch(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-/** What `call` cost in USD, at the prices in effect when it started; `undefined` when its model
- * is not in the table or it records no tokens. `format` is the trace's: it says how its usage
- * counts cached tokens. */
+/** What `call` cost in USD, at the prices in effect when it started and the speed it ran at;
+ * `undefined` when its model is not in the table, it records no tokens, or it ran in fast mode
+ * on a model with no known fast-mode price. `format` is the trace's: it says how its usage counts
+ * cached tokens. */
 export function callCost(call: LlmCall, format?: string): number | undefined {
   if (typeof call.model !== "string" || call.model === "" || call.usage === undefined) {
     return undefined;
   }
   const prices = findPrices(call.model, call.provider);
   if (prices === undefined) return undefined;
-  return usageCost(
+  const speed = speedMultiplier(call);
+  if (speed === undefined) return undefined;
+  const usd = usageCost(
     call.usage,
     prices,
     epoch(call.started_at) ?? epoch(call.ended_at),
     inputHoldsCache(call.usage, format, call.model),
   );
+  return usd === undefined ? undefined : usd * speed;
 }

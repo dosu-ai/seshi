@@ -4,7 +4,8 @@
  * the response `id`, the `model`, `stop_reason` and `usage` (input, output and cache tokens).
  * Claude Code writes one line per content block, so several lines can share one request; the
  * call is keyed by `requestId` (else the message id, else the line's uuid), and the last line's
- * usage and stop reason, the most complete, win. Lines Claude Code makes up itself (model
+ * usage and stop reason, the most complete, win. The speed the API served the call at
+ * (`usage.speed`, `fast` for fast mode) is kept as `parameters.speed`. Lines Claude Code makes up itself (model
  * `<synthetic>`, such as an API error shown as a reply) are no call. */
 
 import type { CallSite, SourceCalls } from "@seshi/formats";
@@ -58,6 +59,10 @@ export function claudeCodeCalls(transcript: string): SourceCalls {
     if (stop) call.stop_reason = stop;
     const usage = usageOf(message.usage);
     if (usage) call.usage = usage;
+    // Fast mode (`speed: "fast"` on the request) is billed at a premium; the API says which
+    // speed served the call in `usage.speed`.
+    const speed = isObject(message.usage) ? text(message.usage.speed) : undefined;
+    if (speed) call.parameters = { ...call.parameters, speed };
     calls.set(id, call);
     sites.push({ timestamp: row.timestamp, call: id });
   }

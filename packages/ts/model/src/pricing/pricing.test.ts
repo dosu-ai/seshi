@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import PRICES from "./prices.json" with { type: "json" };
 import {
   callCost,
+  FAST_MODE_MULTIPLIERS,
   findPrices,
   inputHoldsCache,
   modelKey,
@@ -188,6 +189,51 @@ describe("callCost", () => {
     expect(callCost({ id: "c", usage })).toBeUndefined();
     expect(callCost({ id: "c", model: claude.model })).toBeUndefined();
     expect(callCost({ id: "c", model: "no-such-model-1", usage })).toBeUndefined();
+  });
+
+  it("prices a fast-mode call at its model's fast-mode multiple, cache tokens included", () => {
+    const model = "claude-opus-5-5";
+    expect(findPrices(model)).toBeDefined();
+    const usage = {
+      input_tokens: 1_000,
+      output_tokens: 100,
+      cache_read_input_tokens: 50_000,
+      cache_creation_input_tokens: 2_000,
+    };
+    const standard = callCost({ id: "c", model, usage }, "claude-code") as number;
+    const fast = callCost({ id: "c", model, usage, parameters: { speed: "fast" } }, "claude-code");
+    expect(FAST_MODE_MULTIPLIERS[model]).toBe(2);
+    expect(fast).toBeCloseTo(standard * 2, 12);
+    const served = { id: "c", model, usage, parameters: { speed: "standard" } };
+    expect(callCost(served, "claude-code")).toBe(standard);
+  });
+
+  it("reads a dated or prefixed id of a fast-mode model as that model", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    const fast = { speed: "fast" };
+    const plain = callCost({ id: "c", model: "claude-opus-5-5", usage, parameters: fast });
+    const prefixed = callCost({
+      id: "c",
+      model: "anthropic/claude-opus-5-5",
+      usage,
+      parameters: fast,
+    });
+    expect(prefixed).toBe(plain);
+  });
+
+  it("leaves a fast-mode call unpriced when its model has no known fast-mode price", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    const model = "claude-sonnet-5-5";
+    expect(callCost({ id: "c", model, usage })).toBeGreaterThan(0);
+    expect(callCost({ id: "c", model, usage, parameters: { speed: "fast" } })).toBeUndefined();
+  });
+
+  it("ignores token counts it does not know, as a newer seshi may record", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    const model = "claude-opus-5-5";
+    const plain = callCost({ id: "c", model, usage });
+    const newer = { ...usage, cache_creation_1h_input_tokens: 400 };
+    expect(callCost({ id: "c", model, usage: newer })).toBe(plain);
   });
 });
 

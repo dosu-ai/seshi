@@ -42,13 +42,22 @@ WHERE c.started_at > now() - INTERVAL 30 DAY GROUP BY ALL ORDER BY usd DESC NULL
   them out before pricing the rest as uncached input. Input smaller than its cache tokens cannot
   hold them, whatever the source. Reasoning tokens are part of `output_tokens`, as providers bill
   them. A prompt over a long-context threshold is priced at that tier's rates.
+- **Fast mode**: a Claude call made with `speed: "fast"` costs a multiple of the model's standard
+  rates, cache rates included. Claude Code transcripts say which speed served each call
+  (`usage.speed`), which seshi keeps as the call's `parameters.speed`. Tokedex has no fast-mode
+  prices, so the multiples are kept in `FAST_MODE_MULTIPLIERS` (`pricing.ts`), from
+  [Anthropic's fast-mode pricing](https://platform.claude.com/docs/en/build-with-claude/fast-mode#pricing);
+  a fast call of a model not listed there is left unpriced. Microsoft Foundry's own fast-mode
+  model ids (ending in `-fast`) are not in the table, so their calls are unpriced too.
 
 What it is not: a bill. Cache writes are priced at the 5-minute rate: Claude Code and the Claude
 Console record the 5-minute and 1-hour writes apart, but a trace keeps one count of cache writes
-(`cache_creation_input_tokens`), and keeping both would change the trace schema, which older
-seshi versions reading the same bucket refuse. Batch and priority discounts are not known, and a
-model the catalogue does not list (older or retired models, such as `claude-sonnet-4-5`) is left
-unpriced rather than guessed.
+(`cache_creation_input_tokens`). Readers from this version on keep a token count they do not know
+and leave it out of their sums, so a later version can record the 1-hour writes apart without
+older readers refusing its traces; versions before this one do refuse them, so that waits until
+this one is widely installed. Batch and priority discounts are not known, and a model the
+catalogue does not list (older or retired models, such as `claude-sonnet-4-5`) is left unpriced
+rather than guessed.
 
 ## Updating the prices
 

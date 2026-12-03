@@ -563,7 +563,7 @@ describe("the canonical trace (X6.2)", () => {
     });
   });
 
-  it("keeps an LLM call to the contract: unknown fields dropped, wrong types refused", async () => {
+  it("keeps an LLM call to the contract: unknown fields dropped, wrong types refused, a newer token count kept", async () => {
     const recs = records("claude-basic").map((r, i) =>
       r.role === "assistant" && i > 0 ? { ...r, llm_call: "c1" } : r,
     );
@@ -577,7 +577,7 @@ describe("the canonical trace (X6.2)", () => {
         {
           id: "c1",
           model: "claude-opus",
-          usage: { input_tokens: 3, output_tokens: 4 },
+          usage: { input_tokens: 3, output_tokens: 4, cache_creation_1h_input_tokens: 2 },
           parameters: { temperature: 0, stop: null },
           cost_usd: 0.25,
         } as never,
@@ -588,7 +588,7 @@ describe("the canonical trace (X6.2)", () => {
       {
         id: "c1",
         model: "claude-opus",
-        usage: { input_tokens: 3, output_tokens: 4 },
+        usage: { input_tokens: 3, output_tokens: 4, cache_creation_1h_input_tokens: 2 },
         parameters: { temperature: 0, stop: null },
       },
     ]);
@@ -596,7 +596,7 @@ describe("the canonical trace (X6.2)", () => {
       [{ id: "c1", model: 42 }, "model must be a string"],
       [{ id: "c1", parameters: { tools: { a: 1 } } }, "parameters.tools"],
       [{ id: "c1", usage: { input_tokens: 1.5 } }, "usage.input_tokens"],
-      [{ id: "c1", usage: { cost: 1 } }, "usage.cost"],
+      [{ id: "c1", usage: { cost: 0.25 } }, "usage.cost"],
       [{ id: "c1", duration_ms: -1 }, "duration_ms"],
       [{ model: "x" }, "needs an id"],
     ] as const) {
