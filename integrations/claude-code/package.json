@@ -9,6 +9,9 @@
     },
     "./capture": {
       "bun": "./src/capture.ts"
+    },
+    "./cloud": {
+      "bun": "./src/cloud.ts"
     }
   },
   "dependencies": {

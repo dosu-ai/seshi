@@ -445,6 +445,11 @@
               "minLength": 1,
               "description": "The CLI's client id, registered in the IdP as a public client (X5.7)."
             },
+            "client_secret": {
+              "description": "For an IdP that wants a secret even from an installed app (Google): sent to the CLI by GET /v1/auth/config, so never a confidential one.",
+              "type": "string",
+              "minLength": 1
+            },
             "audience": {
               "description": "The ID token audience to require, specific to this deployment (X1.4); the client id when unset.",
               "type": "string",
@@ -466,6 +471,15 @@
               "description": "The ID token claim that lists the person's groups, for admin_group.",
               "type": "string",
               "minLength": 1
+            },
+            "hosted_domains": {
+              "default": [],
+              "description": "Google Workspace domains whose accounts may sign in (the ID token's hd claim). Required with Google's issuer: without it any Google account could.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "required": [
@@ -474,6 +488,89 @@
           ],
           "additionalProperties": false,
           "description": "Sign-in through an identity provider (X5.2). Absent: no IdP."
+        },
+        "github": {
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The client id of the GitHub OAuth app the CLI signs in with (device flow enabled)."
+            },
+            "client_secret": {
+              "description": "That app's client secret, kept on the server: with it, a sign-in must use a token issued to this app, not any token of the person's.",
+              "x-seshi-secret": true,
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "env": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the environment variable to read"
+                    }
+                  },
+                  "required": [
+                    "env"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the file to read"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "orgs": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "GitHub organizations whose active members may sign in: the team boundary."
+            },
+            "admin_team": {
+              "description": "Members of this team (org/team-slug) are admins (X5.3).",
+              "type": "string",
+              "pattern": "^[^/\\s]+\\/[^/\\s]+$"
+            },
+            "owner": {
+              "default": "login",
+              "description": "Owner IDs (X5.8) from the GitHub login, lowercased, or the numeric user id, which survives a rename.",
+              "type": "string",
+              "enum": [
+                "login",
+                "id"
+              ]
+            },
+            "url": {
+              "default": "https://github.com",
+              "description": "GitHub's address: github.com, or a GitHub Enterprise Server.",
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "client_id",
+            "orgs"
+          ],
+          "additionalProperties": false,
+          "description": "Sign-in with GitHub, for teams without an IdP. Absent: none."
         },
         "admins": {
           "default": [],
@@ -498,7 +595,7 @@
           }
         },
         "session_keys": {
-          "description": "Keys that sign session tokens, by key id (X5.9). Old keys stay to verify until they expire. 32+ characters each; required with auth.oidc.",
+          "description": "Keys that sign session tokens, by key id (X5.9). Old keys stay to verify until they expire. 32+ characters each; required with auth.oidc or auth.github.",
           "type": "object",
           "propertyNames": {
             "type": "string",
@@ -2001,8 +2098,8 @@
                 ]
               },
               "max_streams": {
-                "default": 25,
-                "description": "Run streams one poll opens at most (Cursor allows 60 a minute); the rest wait for the next.",
+                "default": 20,
+                "description": "Run streams after which a poll starts no more runs; the rest wait for the next poll.",
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 60
@@ -2020,6 +2117,185 @@
             ],
             "additionalProperties": false,
             "description": "Cursor Cloud agents (F7), polled through the Cloud Agents API."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "claude-compliance"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "enabled": {
+                "default": true,
+                "description": "false keeps the source configured but idle.",
+                "type": "boolean"
+              },
+              "visibility": {
+                "description": "Visibility of the sessions it writes (X5.10); default_visibility when unset.",
+                "type": "string",
+                "enum": [
+                  "org",
+                  "owner"
+                ]
+              },
+              "filter": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "min_chars": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "require_user": {
+                    "type": "boolean"
+                  },
+                  "require_reply": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "This source's session filter rules; the rest come from [filter]."
+              },
+              "labels": {
+                "description": "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "api_key": {
+                "x-seshi-secret": true,
+                "description": "A Compliance Access Key with read:compliance_user_data (Claude Enterprise): the poller reads every remote session it can see.",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "env": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the environment variable to read"
+                      }
+                    },
+                    "required": [
+                      "env"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "file": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the file to read"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "api_url": {
+                "description": "The Compliance API's base URL, instead of https://api.anthropic.com (a test server).",
+                "type": "string",
+                "format": "uri"
+              },
+              "interval": {
+                "description": "How often it polls.",
+                "default": "5m",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "lookback": {
+                "description": "Sessions created this long ago or less are listed every poll and read when they change; older ones are not read again.",
+                "default": "30d",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "product_surfaces": {
+                "default": [],
+                "description": "Only sessions of these products (claude_projects, cowork_remote, claude_tag, …); every one when empty.",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "organization_ids": {
+                "default": [],
+                "description": "Only these claude.ai organizations; every one the key reads when empty.",
+                "maxItems": 500,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "user_ids": {
+                "default": [],
+                "description": "Only sessions these users own (user_…, at most 10); every one when empty.",
+                "maxItems": 10,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "max_sessions": {
+                "default": 50,
+                "description": "Transcripts after which a poll reads no more; the rest wait for the next poll.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "api_key"
+            ],
+            "additionalProperties": false,
+            "description": "Claude's cloud sessions (threads in projects, Cowork in the cloud, Claude Tag), polled through Anthropic's Compliance API."
           }
         ]
       }

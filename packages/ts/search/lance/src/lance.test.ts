@@ -1326,7 +1326,10 @@ describe("LanceIndex", () => {
     }
   });
 
-  /** A page of `q`'s matches read by `from`: its sessions, sorted, and whether it is partial. */
+  /** A page of `q`'s matches read by `from`: its sessions, sorted, and whether it is partial.
+   * A page that reached the cap on scored rows (`maxScoredRows`) says so too: which of its
+   * equally scored rows it kept is up to LanceDB's threads, so a test expecting every session
+   * fails on that at once, whatever the machine. */
   const answer = async (from: IndexStore, q: string) => {
     const page = await from.query({
       match: tree(q),
@@ -1339,6 +1342,7 @@ describe("LanceIndex", () => {
     return {
       ids: page.hits.map((h) => h.session.session_id).sort(),
       partial: page.partial === true,
+      ...(page.capped ? { capped: true } : {}),
     };
   };
 
@@ -1356,11 +1360,13 @@ describe("LanceIndex", () => {
     });
 
     // 9,999 rows: too few to start a compaction, so neither the page nor the pass compacts, and
-    // a search scans them and finds the session at once.
+    // a search scans them and finds the session at once. One of them matches: with every one a
+    // match, the search reached its cap of 10,000 scored rows, and the one cut from equally
+    // scored rows was s3's when LanceDB ran on one thread.
     await commit(index, [
       replace(
         2,
-        Array.from({ length: 9_999 }, (_, i) => `small common ${i}`),
+        Array.from({ length: 9_999 }, (_, i) => (i === 0 ? "small common" : `small ${i}`)),
       ),
     ]);
     await index.afterCommit?.(signal);

@@ -184,8 +184,18 @@ before normalization cut it to 2,500 characters: `chars`, its length in code poi
 result; a tool result event carries it too); the meta record may carry
 `agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
-seshi to leave out there; their text is not stored, so the record's content is empty). Every
-`llm_call` must name an entry of `llm_calls`. `events[i].index` is
+seshi to leave out there; their text is not stored, so the record's content is empty) and
+`compaction` (`true`: the summary the agent put in place of the conversation before it when it
+compacted its context; from there on the model was sent the summary and what follows it). Every
+`llm_call` must name an entry of `llm_calls`. An LLM call may carry `input`: the records the
+model was sent, in the order it was sent them, as `[start, end)` runs of record indexes in the
+session's whole list of records (the meta record is 0, the numbering `continuation.from_record`
+counts in), so a continuation's calls can name records an earlier trace holds. Set where the
+source says what each call was sent (OTLP chat spans); it names a record the call was sent again
+rather than copying it, so what a call saw can be rebuilt after the agent compacted or edited its
+history. One exception: a reasoning record the call was sent again that the session does not hold
+at that place (the provider resent thinking the spans never reported) is not named. A call that
+stands for several (a turn with more calls than replies) has none. `events[i].index` is
 stable for the object's lifetime; anything that addresses a span of a session does so by event
 index range.
 

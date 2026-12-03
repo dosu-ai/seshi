@@ -27,7 +27,7 @@ export interface LettaAdapterOptions {
   prepare?: (transcript: string) => string;
   /** Content an agent or a plugin added to a user turn, run on the transcript after `prepare`: the
    * transcript with flagged items' text gone, and labels for the user records the items
-   * normalize to (`synthetic`, `omitted`), which the library has no field for. A record labelled
+   * normalize to (`synthetic`, `omitted`, `compaction`), which the library has no field for. A record labelled
    * `omitted` has its content emptied. Applied to user records only. */
   inject?: (transcript: string) => Injected;
   finish?: (records: NormalizedRecord[], transcript: string) => NormalizedRecord[];
@@ -103,6 +103,7 @@ function applyLabels(
     if (!label || record.role !== "user" || id === undefined) return record;
     const out: Record<string, unknown> = { ...record };
     if (label.synthetic) out.synthetic = true;
+    if (label.compaction) out.compaction = true;
     if (label.omitted && !counted.has(id)) {
       counted.add(id);
       out.content = "";

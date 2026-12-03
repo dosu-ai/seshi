@@ -32,5 +32,6 @@ exclude = ["acme/legal"]
 agents = ["claude-code", "codex", "cursor"]
 # Keep each user's uploader running between sessions (launchd, systemd --user, Task Scheduler).
 service = true
-# With no IdP, the server's org key goes in a file named org-key beside this one (seshi managed
+# Sign-in (an IdP, Google or GitHub) needs nothing here: the server tells each user's seshi how.
+# With none, the server's org key goes in a file named org-key beside this one (seshi managed
 # install --org-key puts it there). See "Signing in" in docs/fleet.md.

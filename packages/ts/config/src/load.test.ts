@@ -247,6 +247,7 @@ describe("env names (F1.2)", () => {
       client_id: "seshi-cli",
       owner_claim: "sub",
       groups_claim: "groups",
+      hosted_domains: [],
     });
     expect(config.server.public_url).toBe("https://seshi.example.com");
   });
@@ -492,7 +493,7 @@ describe("the strict schema (F1.4)", () => {
       'auth.tokens.alice: expected a string, { env = "NAME" } or { file = "/path" } (in /work/seshi.toml)',
     );
     expect(found).toContain(
-      "sources[x].type: must be one of otlp, datadog, s3, cursor-cloud (in /work/seshi.toml)",
+      "sources[x].type: must be one of otlp, datadog, s3, cursor-cloud, claude-compliance (in /work/seshi.toml)",
     );
   });
 });

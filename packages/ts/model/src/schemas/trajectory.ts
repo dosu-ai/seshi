@@ -88,8 +88,9 @@ function nonEmptyOptional(
 
 const WITHHELD = new Set(["sensitive-file", "secret-output", "review"]);
 
-/** A user record's labels for content the agent or a plugin added to the turn: `synthetic`, and
- * `omitted`, the items left out there at their integrator's request. */
+/** A user record's labels for content the agent or a plugin added to the turn: `synthetic`,
+ * `omitted`, the items left out there at their integrator's request, and `compaction`, a summary
+ * that replaced the conversation before it. */
 function injected(index: number, record: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const synthetic = record.synthetic;
@@ -103,6 +104,11 @@ function injected(index: number, record: Record<string, unknown>): Record<string
       fail(index, "omitted must be an integer ≥ 1");
     }
     out.omitted = omitted;
+  }
+  const compaction = record.compaction;
+  if (compaction !== undefined && compaction !== null) {
+    if (compaction !== true) fail(index, "compaction must be true");
+    out.compaction = true;
   }
   return out;
 }

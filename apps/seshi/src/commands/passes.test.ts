@@ -97,4 +97,33 @@ describe("passUntilSettled", () => {
     expect(slept).toEqual([30_000, 30_000, 30_000]);
     expect(u.calls()).toBe(1);
   });
+
+  it("stops waiting on a busy server once cancelled, and shares one window across calls", async () => {
+    const u = uploader([{ uploaded: 0, busyMs: 60_000 }]);
+    let clock = 0;
+    const abort = new AbortController();
+    await passUntilSettled(u.uploader, lock, new Set(["a"]), {
+      now: () => clock,
+      random: () => 0,
+      signal: abort.signal,
+      sleep: async (ms) => {
+        clock += ms;
+        if (clock >= 3000) abort.abort();
+      },
+    });
+    expect(clock).toBe(3000);
+    expect(u.calls()).toBe(1);
+
+    const late = uploader([{ uploaded: 0, busyMs: 60_000 }]);
+    clock = 10_000;
+    await passUntilSettled(late.uploader, lock, new Set(["a"]), {
+      now: () => clock,
+      random: () => 0,
+      giveUpAt: 10_000,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    expect(clock).toBe(10_000);
+  });
 });

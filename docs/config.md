@@ -371,11 +371,19 @@ Traces are always stored in seshi's one canonical format (`seshi/trace/1`, X6.2)
 | `org_key.enabled` | `true` | Accept the trusted org key (X5.12): members write as the username they state in `X-Seshi-User`, lowercased, and read org-wide; it cannot delete. `seshi admin init` makes the key; `false` turns trust off once everyone signs in through the IdP |
 | `oidc.issuer` | | The IdP (X5.2). Its keys are read from its discovery document. Setting `oidc` needs a key in `session_keys` |
 | `oidc.client_id` | | The CLI's client id, registered as a public client (X5.7) |
+| `oidc.client_secret` | | For an IdP that wants a secret from an installed app too (Google's "Desktop app" or "TVs and Limited Input devices" client). The server gives it to the CLI in `GET /v1/auth/config`, so never put a confidential secret here |
+| `oidc.hosted_domains` | `[]` | Google Workspace domains whose accounts may sign in, checked against the ID token's `hd` claim; a personal Google account has none and is refused. Required with Google's issuer (`https://accounts.google.com`): without it any Google account could sign in |
 | `oidc.audience` | `client_id` | The ID token audience required, specific to this deployment (X1.4) |
 | `oidc.owner_claim` | `"sub"` | The claim owner IDs come from (X5.8): `sub`, `oid` on Entra, or `email` (lowercased) to match org-key usernames; an ID token whose email the IdP marks unverified is then refused |
 | `oidc.admin_group` | | Members of this IdP group are admins (X5.3) |
 | `oidc.groups_claim` | `"groups"` | The ID token claim listing the person's groups |
-| `admins` | `[]` | Emails of admins (X5.3), for IdPs whose ID tokens carry no groups (Google). An email the IdP marks unverified does not count |
+| `github.client_id` | | Sign-in with GitHub, for a team without an IdP: the client id of a GitHub OAuth app with **Enable Device Flow** on. Set `oidc` or `github`, not both; `github` needs a key in `session_keys` |
+| `github.client_secret` | | That app's client secret (a secret, kept on the server). With it, the server checks that a token was issued to this app, so a token the person gave another app cannot sign in. Recommended |
+| `github.orgs` | | Required: the organizations whose active members may sign in. A pending invitation does not count, and someone who leaves is refused at their next hourly renewal |
+| `github.admin_team` | | `org/team-slug`: its members are admins (X5.3) |
+| `github.owner` | `"login"` | Owner IDs from the GitHub login, lowercased (as org-key usernames are), or `"id"`, the numeric user id, which survives a rename (or keep `login` and add `owner_aliases` after one) |
+| `github.url` | `"https://github.com"` | A GitHub Enterprise Server's address instead; its API is `<url>/api/v3` |
+| `admins` | `[]` | Emails of admins (X5.3), for IdPs whose ID tokens carry no groups (Google). An email the IdP marks unverified does not count; with GitHub, the person's public email, which GitHub only lets be a verified one |
 | `owner_aliases` | `{}` | `old = "new"` owner IDs (X5.8), applied when reading: sessions stored under the old ID are read and listed as the new one's |
 | `session_keys` | `{}` | Keys that sign session tokens, by id (secrets, 32+ characters each). Session tokens last an hour; an old key stays to verify until its tokens expire (X5.9) |
 | `session_key_id` | | The key in `session_keys` that signs; required with more than one |
@@ -540,7 +548,8 @@ winning over labels the data itself carries. Each writes as its service account 
 its `interval` once a connector for its type is in the binary (`seshi sync status` says which
 are polled). The binary polls `datadog` sources ([docs/datadog.md](datadog.md)) through the
 datadog-trajectory integration, `cursor-cloud` sources through the cursor integration
-([cursor-cloud.md](cursor-cloud.md)), and `s3` sources with its built-in S3 poller
+([cursor-cloud.md](cursor-cloud.md)), `claude-compliance` sources through the claude-platform
+integration ([claude-compliance.md](claude-compliance.md)), and `s3` sources with its built-in S3 poller
 ([s3-sync.md](s3-sync.md)); `otlp` sources are not polled, their
 destination posts to them. What a poller cannot turn into a session (an object it cannot read,
 a Datadog span it cannot parse, a Cursor run whose events expired) is recorded under `sources/<id>/failed/` and listed by
@@ -550,7 +559,8 @@ a Datadog span it cannot parse, a Cursor run whose events expired) is recorded u
 |---|---|
 | `otlp` | `quiet_period` (`"10m"`): a session is published once its spans have been quiet this long (F4.4). The destination posts to `POST /otlp/v1/traces` with a service token for this source ([docs/otlp.md](otlp.md)) |
 | `datadog` | `site` (`"datadoghq.com"`), `api_url` (instead of `https://api.<site>`: a proxy; `https`, or `http` to localhost only), `api_key`, `app_key` (secrets), `ml_app`, `tags` (each `key:value`; a span must carry all), `interval` (`"5m"`), `overlap` (`"10m"`), `lag` (`"2m"`), `backfill` (`"7d"`), `page_size` (`500`, at most 5000), `quiet_period` (`"10m"`): polls Datadog LLM Observability ([docs/datadog.md](datadog.md)) |
-| `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`25`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
+| `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`20`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
+| `claude-compliance` | `api_key` (secret: a Compliance Access Key), `api_url` (instead of `https://api.anthropic.com`: a test server), `interval` (`"5m"`), `lookback` (`"30d"`, sessions created this long ago or less are read when they change), `product_surfaces` (`[]`: all), `organization_ids` (`[]`: all), `user_ids` (`[]`: all, at most 10), `max_sessions` (`50`, at most 1000): polls Anthropic's Compliance API for Claude's cloud sessions ([docs/claude-compliance.md](claude-compliance.md)) |
 | `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `account_name`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path` |
 
 Ids are unique, and an `s3` source may not read seshi's own bucket and prefix, or its own

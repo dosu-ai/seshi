@@ -1,7 +1,7 @@
 {
   "name": "@seshi/integration-claude-platform",
   "private": true,
-  "description": "Claude Platform: the anthropic.* span attributes the OTLP receiver reads from Claude Console destinations (F4).",
+  "description": "Claude Platform: the anthropic.* span attributes the OTLP receiver reads from Claude Console destinations (F4), and the Compliance API poller for Claude's cloud sessions.",
   "type": "module",
   "exports": {
     ".": {

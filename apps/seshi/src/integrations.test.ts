@@ -18,6 +18,7 @@ describe("the integration registry", () => {
         "datadog-trajectory",
         "datadog-llmobs",
         "otlp-genai",
+        "claude-compliance-api",
         "trajectory",
       ].sort(),
     );
@@ -29,8 +30,12 @@ describe("the integration registry", () => {
     expect(sources[0]).toBe("claude-code");
   });
 
-  it("schedules the Cursor Cloud and Datadog LLM Observability pollers for their sources", () => {
-    expect(connectorsOf(INTEGRATIONS).map((c) => c.kind)).toEqual(["cursor-cloud", "datadog"]);
+  it("schedules the Cursor Cloud, Datadog LLM Observability and Compliance API pollers for their sources", () => {
+    expect(connectorsOf(INTEGRATIONS).map((c) => c.kind)).toEqual([
+      "cursor-cloud",
+      "datadog",
+      "claude-compliance",
+    ]);
   });
 
   it("builds a registry from any list of integrations", () => {

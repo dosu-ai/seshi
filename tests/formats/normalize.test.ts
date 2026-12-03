@@ -54,6 +54,7 @@ describe("normalizeTranscript for Claude Code", () => {
 describe("normalizeTranscript in chunks", () => {
   const LOGS: [string, "claude-code" | "codex" | "datadog-trajectory" | "pi"][] = [
     ["claude-basic.claude-code.jsonl", "claude-code"],
+    ["claude-compaction.claude-code.jsonl", "claude-code"],
     ["claude-queued-input.claude-code.jsonl", "claude-code"],
     ["claude-task-notification.claude-code.jsonl", "claude-code"],
     ["claude-usage.claude-code.jsonl", "claude-code"],

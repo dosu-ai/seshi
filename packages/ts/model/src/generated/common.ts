@@ -7,7 +7,14 @@ export type Sha256 = string;
 export type Timestamp = string;
 
 /** How an envelope arrived (X4.1): an upload from the CLI, a capture hook, an OTLP push, or one of the pollers. */
-export type SourceKind = "upload" | "hook" | "otlp" | "datadog" | "s3" | "cursor-cloud";
+export type SourceKind =
+  | "upload"
+  | "hook"
+  | "otlp"
+  | "datadog"
+  | "s3"
+  | "cursor-cloud"
+  | "claude-compliance";
 
 /** A configured source's id, or `upload` for hooks and the CLI: words of lowercase letters and digits joined by single `-`. */
 export type SourceId = string;
@@ -110,7 +117,7 @@ export const JSON_SCHEMA = {
     Timestamp: { type: "string", format: "date-time" },
     SourceKind: {
       type: "string",
-      enum: ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud"],
+      enum: ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"],
     },
     SourceId: { type: "string", pattern: "^[a-z0-9]+(-[a-z0-9]+)*$" },
     CallerKind: {

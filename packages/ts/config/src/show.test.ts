@@ -37,6 +37,23 @@ describe("checkServerConfig", () => {
   const config = (env: Record<string, string>, toml?: Record<string, unknown>) =>
     serverConfigSchema.parse({ store: { url: "file:///data" }, ...toml, ...env });
 
+  it("warns when GitHub sign-in cannot check the token's app", () => {
+    const github = (extra: Record<string, unknown>) =>
+      checkServerConfig(
+        config(
+          {},
+          {
+            auth: {
+              github: { client_id: "c", orgs: ["acme"], ...extra },
+              session_keys: { k1: "k".repeat(32) },
+            },
+          },
+        ),
+      ).warnings;
+    expect(github({})).toEqual([expect.stringContaining("auth.github has no client_secret")]);
+    expect(github({ client_secret: "s" })).toEqual([]);
+  });
+
   it("warns that owner visibility is not enforced without an IdP (X5.10)", () => {
     const report = checkServerConfig(
       config(

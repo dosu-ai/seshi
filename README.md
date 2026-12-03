@@ -82,14 +82,16 @@ seshi local capture                                                  # preview r
 
 When you are ready to capture real sessions into a local folder or your own bucket without a server,
 run `seshi local capture --yes` (which writes a separate local store at `~/.local/share/seshi/store`,
-or keeps the bucket you already configured once it checks seshi can write there)
-or configure a bucket explicitly:
+or keeps the bucket you already configured once it checks seshi can write there). It then offers
+to make your past sessions searchable at once: it counts the last 30 days on your machine, sends
+nothing unless you say yes, stores them private to you, and shows them with a search when done
+(`--backfill 30d` in scripts, `--no-backfill` to skip). Or configure a bucket explicitly:
 
 ```sh
 seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id), az://container/prefix (with --account-name), gs://bucket/prefix
 seshi capture install --dry-run    # preview agent hook changes first
 seshi capture install              # hooks into every agent found on this machine
-seshi upload --since 30d           # the last 30 days of those agents' sessions
+seshi upload --since 30d --dry-run # count the last 30 days of those agents' sessions, then drop --dry-run
 seshi sessions ls
 seshi search flaky checkout test
 ```
@@ -166,15 +168,15 @@ Everything else is in [docs/](docs/README.md).
 | Claude Managed Agents, and Messages API calls | ✓ | A Claude Console [OpenTelemetry destination](docs/otlp.md) |
 | Claude Code, Codex or Cursor CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
-| Cursor Cloud Agents | — | Through Cursor's Cloud Agents API (F7), not built yet ([capture.md](docs/capture.md#cursor-cloud-agents)) |
+| Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
 | Codex cloud, GitHub Copilot coding agent | — | |
 
 A new agent is an [integration](integrations).
 
 ## Roadmap
 
-- [ ] Cursor Cloud Agents through Cursor's API (F7)
-- [ ] Tool results in Cursor transcripts (from `postToolUse`)
+- [x] Cursor Cloud Agents through Cursor's API (F7, [docs](docs/cursor-cloud.md))
+- [x] Tool results in Cursor transcripts (from `postToolUse`)
 - [ ] Devin Cloud sync: a source that pulls Devin cloud sessions through Devin's API
 - [x] A Python SDK for the seshi API ([`packages/py/client`](packages/py/client), [docs](docs/client.md#python-seshi))
 - [ ] Publishing the Cursor status bar extension on Open VSX (it is built and attached to each
