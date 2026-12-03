@@ -157,9 +157,9 @@ Nothing secret is committed. In each cloud environment the repository's sessions
    `seshi login --proxy-auth` keeps none (an environment variable would be readable by everyone
    who uses the environment).
 
-Sessions belong to the token's owner. What is not covered: a cloud session with several
-repositories reads its settings from one of them, and threads in Claude's projects load no
-repository hooks at all.
+Sessions belong to the token's owner. What is not covered: a session with several repositories in an
+Anthropic-hosted environment loads no repository's hooks, and neither do threads in Claude's
+projects ([Settings in cloud sessions](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)).
 
 ## Cursor Cloud agents
 
