@@ -7,9 +7,11 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
  * the `userPromptSubmitted` hook's event and skips `user.message` as its copy, so a session that
  * ran with no such hook (seshi installs none; a backfill finds such sessions) has no user turn.
  * Each `user.message` the person sent becomes that hook event and the hook's own events are
- * blanked, so a prompt is read once, as typed. A subagent's (it carries an `agentId`) is the main
- * agent's instruction, not the person's: it stays, and the parser skips it. Lines keep their byte
- * length, so a chunk normalizes as it does inside the whole log. */
+ * blanked, so a prompt is read once, as typed. One Copilot wrote stays, and the parser skips it:
+ * a subagent's instruction (it carries an `agentId`), or one with a `source` (`skill-<name>` for a
+ * skill's hidden text, `agent-<id>` from another agent), `agentAuthored` or
+ * `isAutopilotContinuation`. Lines keep their byte length, so a chunk normalizes as it does
+ * inside the whole log. */
 export function promptsFromUserMessages(transcript: string): string {
   if (!transcript.includes('"user.message"') && !transcript.includes('"userPromptSubmitted"')) {
     return transcript;
@@ -30,7 +32,7 @@ function promptLine(line: string): string {
   if (row.type === "hook.start" && row.data.hookType === "userPromptSubmitted") {
     return " ".repeat(size);
   }
-  if (row.type !== "user.message" || row.agentId !== undefined) return line;
+  if (row.type !== "user.message" || row.agentId !== undefined || written(row.data)) return line;
   const prompt = JSON.stringify({
     type: "hook.start",
     data: {
@@ -43,4 +45,14 @@ function promptLine(line: string): string {
   });
   const used = Buffer.byteLength(prompt, "utf8");
   return used <= size ? prompt + " ".repeat(size - used) : prompt;
+}
+
+/** A `user.message` Copilot wrote, not the person. */
+function written(data: Record<string, unknown>): boolean {
+  const source = data.source;
+  return (
+    (typeof source === "string" && source !== "" && source !== "user") ||
+    data.agentAuthored === true ||
+    data.isAutopilotContinuation === true
+  );
 }

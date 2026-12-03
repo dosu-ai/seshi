@@ -180,6 +180,11 @@ export interface CaptureAgent {
   readonly hooks: readonly HookHandler[];
   readonly sweep: readonly SweepPath[];
   identify(path: string, head: string): TranscriptInfo | null;
+  /** For an agent whose transcript records the session moving to another folder (Copilot CLI's
+   * `session.context_changed`): the folders `text`, whole lines of it, says it moved to, in
+   * order. The uploader judges the session by each before it sends more of it, as it does the
+   * folders its hooks report, so one the sweep found is judged by more than where it started. */
+  folders?(text: string): string[];
   locate?(sessionId: string, host: CaptureHost): string | undefined;
   /** For an agent whose hook hands seshi the transcript whole (`HookCapture.transcript`): its
    * sessions that changed at or after `sinceMs`, read from where the agent keeps them, so a

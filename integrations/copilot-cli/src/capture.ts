@@ -5,7 +5,7 @@
  * event names its hooks get Claude Code's fields. Loaded by `seshi hook`, so it imports only
  * `@seshi/kit` and `node:` (X3.3). */
 
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   applyFileChanges,
@@ -17,6 +17,7 @@ import {
   detachStatusLine,
   expandTilde,
   type FileChange,
+  type HookCapture,
   type HookHandler,
   type InstallContext,
   type Installer,
@@ -25,17 +26,21 @@ import {
   type InstallStatus,
   installSkill,
   isSeshiHook,
+  jsoncConfigText,
   jsonText,
   onPath,
   plannedJson,
+  plannedJsonc,
   planSkill,
   readJsonConfig,
+  readJsoncConfig,
   removeSkill,
   type StatusLineTarget,
   skillStatus,
   statusLineNotes,
   type TranscriptInfo,
   writeJsonConfig,
+  writeJsoncConfig,
 } from "@seshi/kit";
 
 export const AGENT = "copilot-cli";
@@ -70,15 +75,47 @@ function subagentStop(payload: unknown): boolean {
   return typeof parent === "string" && parent !== "" && parent !== payload.session_id;
 }
 
-export const COPILOT_CLI_HOOKS: readonly HookHandler[] = SHARED.map((handler) =>
-  handler.event === "Stop"
-    ? {
-        event: "Stop",
-        parse: (payload, host) =>
-          subagentStop(payload) ? { captures: [] } : handler.parse(payload, host),
-      }
-    : handler,
-);
+/** The session a detached one continues: `detachedFromSpawningParentSessionId`, on the
+ * `session.start` of a headless run Copilot starts with its parent's context as the parent shuts
+ * down. Linked, turning the parent off covers it. */
+function detachedFrom(start: unknown): string | undefined {
+  if (!isObject(start) || start.type !== "session.start" || !isObject(start.data)) return undefined;
+  const parent = start.data.detachedFromSpawningParentSessionId;
+  return typeof parent === "string" && parent !== "" ? parent : undefined;
+}
+
+/** The first line of a log, parsed; undefined when it cannot be read. */
+function firstEvent(path: string): unknown {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(16 * 1024);
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    const text = buffer.subarray(0, read).toString("utf8");
+    const end = text.indexOf("\n");
+    return end === -1 ? undefined : JSON.parse(text.slice(0, end));
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function withParent(capture: HookCapture, host: CaptureHost): HookCapture {
+  if (capture.parent_session_id) return capture;
+  const log = capture.transcript_path ?? locateCopilotLog(capture.session_id, host);
+  const parent = log ? detachedFrom(firstEvent(expandTilde(log, host.home))) : undefined;
+  return parent ? { ...capture, parent_session_id: parent } : capture;
+}
+
+export const COPILOT_CLI_HOOKS: readonly HookHandler[] = SHARED.map((handler) => ({
+  ...handler,
+  parse(payload, host) {
+    if (handler.event === "Stop" && subagentStop(payload)) return { captures: [] };
+    const result = handler.parse(payload, host);
+    return { ...result, captures: result.captures.map((c) => withParent(c, host)) };
+  },
+}));
 
 /** Which session a Copilot log is, from its first line (`session.start`). */
 export function identifyCopilotLog(path: string, head: string): TranscriptInfo | null {
@@ -96,11 +133,38 @@ export function identifyCopilotLog(path: string, head: string): TranscriptInfo |
   if (typeof id !== "string" || id !== basename(dirname(path))) return null;
   const cwd = isObject(row.data.context) ? row.data.context.cwd : undefined;
   const started = row.data.startTime;
+  const parent = detachedFrom(row);
   return {
     session_id: id,
     ...(typeof cwd === "string" && cwd !== "" ? { cwd } : {}),
     ...(typeof started === "string" ? { started_at: started } : {}),
+    ...(parent ? { parent_session_id: parent } : {}),
   };
+}
+
+/** The folders part of a Copilot log says the session was in: where it started or resumed, and
+ * each change of folder (`session.context_changed`). */
+export function copilotFolders(text: string): string[] {
+  const folders: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes('"cwd"')) continue;
+    let row: unknown;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObject(row) || !isObject(row.data)) continue;
+    const { type, data } = row;
+    const cwd =
+      type === "session.context_changed"
+        ? data.cwd
+        : (type === "session.start" || type === "session.resume") && isObject(data.context)
+          ? data.context.cwd
+          : undefined;
+    if (typeof cwd === "string" && cwd !== "") folders.push(cwd);
+  }
+  return folders;
 }
 
 export function locateCopilotLog(sessionId: string, host: CaptureHost): string | undefined {
@@ -109,36 +173,54 @@ export function locateCopilotLog(sessionId: string, host: CaptureHost): string |
   return existsSync(file) ? file : undefined;
 }
 
-/** seshi's hook file: one of Copilot's, and seshi's alone. */
+/** seshi's hook file, one of Copilot's. Entries someone else adds to it are kept. */
 export function hookFilePath(host: CaptureHost): string {
   return join(copilotHome(host), "hooks", "seshi.json");
 }
 
-function hookFile(context: InstallContext): Record<string, unknown> {
-  const own = commandLine(context.command);
-  const hooks: Record<string, unknown[]> = {};
-  for (const event of COPILOT_CLI_EVENTS) {
-    const command = `${own} hook ${AGENT} ${event}`;
-    hooks[event] = [{ type: "command", bash: command, powershell: `& ${command}`, timeoutSec: 30 }];
+const isOurs = (entry: unknown, own: string) =>
+  isObject(entry) && isSeshiHook(entry.bash, AGENT, own);
+
+/** `config`'s hooks less seshi's, by event, leaving out events with none left. */
+function othersHooks(config: Record<string, unknown>, own: string): Record<string, unknown> {
+  const hooks = isObject(config.hooks) ? config.hooks : {};
+  const others: Record<string, unknown> = {};
+  for (const [event, entries] of Object.entries(hooks)) {
+    const kept = Array.isArray(entries) ? entries.filter((entry) => !isOurs(entry, own)) : entries;
+    if (!Array.isArray(kept) || kept.length > 0) others[event] = kept;
   }
-  return { version: 1, hooks };
+  return others;
 }
 
-/** The events whose hooks in `path` are seshi's. */
-function ourEvents(path: string, context: InstallContext): string[] {
-  const hooks = readJsonConfig(path).hooks;
+/** The hook file with seshi's hooks in it. */
+function hookFile(
+  config: Record<string, unknown>,
+  context: InstallContext,
+): Record<string, unknown> {
+  const own = commandLine(context.command);
+  const hooks = othersHooks(config, own);
+  for (const event of COPILOT_CLI_EVENTS) {
+    const command = `${own} hook ${AGENT} ${event}`;
+    const ours = { type: "command", bash: command, powershell: `& ${command}`, timeoutSec: 30 };
+    const others = hooks[event];
+    hooks[event] = [...(Array.isArray(others) ? others : []), ours];
+  }
+  return { ...config, version: 1, hooks };
+}
+
+/** The events whose hooks in `config` are seshi's. */
+function ourEvents(config: Record<string, unknown>, context: InstallContext): string[] {
+  const hooks = config.hooks;
   if (!isObject(hooks)) return [];
   const own = commandLine(context.command);
   return COPILOT_CLI_EVENTS.filter((event) => {
     const entries = hooks[event];
-    return (
-      Array.isArray(entries) &&
-      entries.some((entry) => isObject(entry) && isSeshiHook(entry.bash, AGENT, own))
-    );
+    return Array.isArray(entries) && entries.some((entry) => isOurs(entry, own));
   });
 }
 
-/** Copilot's user settings, whose `statusLine` takes Claude Code's shape. */
+/** Copilot's user settings, whose `statusLine` takes Claude Code's shape. Copilot allows
+ * comments and trailing commas in it: seshi changes only its `statusLine`. */
 export function settingsPath(host: CaptureHost): string {
   return join(copilotHome(host), "settings.json");
 }
@@ -152,6 +234,8 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
     label: "Copilot CLI",
     chain: join(copilotHome(host), "seshi-statusline.json"),
     args: ["--agent", AGENT],
+    // Copilot runs it as Node's `shell: true` does.
+    windowsShell: "cmd",
   };
 }
 
@@ -159,7 +243,7 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
  * never written. */
 function statusLineSettings(context: InstallContext) {
   const path = settingsPath(context);
-  const settings = readJsonConfig(path);
+  const settings = readJsoncConfig(path);
   const target = statusTarget(context);
   return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
 }
@@ -168,12 +252,22 @@ function statusLineSettings(context: InstallContext) {
 function planUninstall(context: InstallContext): FileChange[] {
   const changes: FileChange[] = [];
   const hooks = hookFilePath(context);
-  if (existsSync(hooks) && ourEvents(hooks, context).length > 0) changes.push({ path: hooks });
+  const config = existsSync(hooks) ? readJsonConfig(hooks) : {};
+  if (ourEvents(config, context).length > 0) {
+    const others = othersHooks(config, commandLine(context.command));
+    const extra = Object.keys(config).some((key) => key !== "version" && key !== "hooks");
+    // Removed when nothing but seshi's was in it.
+    changes.push(
+      Object.keys(others).length > 0 || extra
+        ? { path: hooks, text: jsonText({ ...config, hooks: others }) }
+        : { path: hooks },
+    );
+  }
   const path = settingsPath(context);
   if (existsSync(path)) {
-    const settings = readJsonConfig(path);
+    const settings = readJsoncConfig(path);
     const status = detachStatusLine(settings, statusTarget(context));
-    if (status.touched) changes.push({ path, text: jsonText(settings) });
+    if (status.touched) changes.push({ path, text: jsoncConfigText(path, settings) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
   return changes;
@@ -185,10 +279,10 @@ export const copilotCliInstaller: Installer = {
   async install(context: InstallContext): Promise<InstallReport> {
     const hooks = hookFilePath(context);
     const status = statusLineSettings(context);
-    const hooked = writeJsonConfig(hooks, hookFile(context));
+    const hooked = writeJsonConfig(hooks, hookFile(readJsonConfig(hooks), context));
     const chained =
       status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
-    const lined = writeJsonConfig(status.path, status.settings);
+    const lined = writeJsoncConfig(status.path, status.settings);
     const skill = installSkill(skillsDir(context), context.command);
     return {
       changed: [
@@ -206,8 +300,12 @@ export const copilotCliInstaller: Installer = {
     const skill = planSkill(skillsDir(context), context.command);
     return {
       files: [
-        plannedJson(hookFilePath(context), hookFile(context), "seshi's hooks"),
-        plannedJson(status.path, status.settings, "seshi's status line"),
+        plannedJson(
+          hookFilePath(context),
+          hookFile(readJsonConfig(hookFilePath(context)), context),
+          "seshi's hooks",
+        ),
+        plannedJsonc(status.path, status.settings, "seshi's status line"),
         ...(status.chain
           ? [
               plannedJson(
@@ -233,7 +331,7 @@ export const copilotCliInstaller: Installer = {
   async status(context: InstallContext): Promise<InstallStatus> {
     const path = hookFilePath(context);
     const present = existsSync(path);
-    const ours = present ? ourEvents(path, context) : [];
+    const ours = present ? ourEvents(readJsonConfig(path), context) : [];
     const missing = COPILOT_CLI_EVENTS.filter((event) => !ours.includes(event));
     const settings = settingsPath(context);
     const skill = skillStatus(skillsDir(context));
@@ -245,7 +343,7 @@ export const copilotCliInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
         ...(existsSync(settings)
-          ? statusLineNotes(readJsonConfig(settings), statusTarget(context), AGENT)
+          ? statusLineNotes(readJsoncConfig(settings), statusTarget(context), AGENT)
           : []),
         ...skill.notes,
       ],
@@ -268,6 +366,7 @@ export const COPILOT_CLI_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyCopilotLog,
+  folders: copilotFolders,
   locate: locateCopilotLog,
   installer: copilotCliInstaller,
 };

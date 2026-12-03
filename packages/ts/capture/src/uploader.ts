@@ -197,6 +197,8 @@ interface UploadProgress extends PassProgress {
 }
 
 const SECOND = 1000;
+/** How much of a transcript `movedTo` reads at a time. */
+const FOLDER_READ_BYTES = 1024 * 1024;
 
 const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -644,6 +646,7 @@ export class Uploader {
         if (org.changed) snapshot = await this.rulesOf();
       }
       session = await this.startOf(key, session, agent, path, state);
+      session = await this.movedTo(key, session, agent, path);
       const place = placeOf(session.cwd);
       const decision = this.decision(snapshot, session, place, state);
       if (decision.excluded) {
@@ -1042,6 +1045,47 @@ export class Uploader {
     if (session.rebuild && this.rebuildDue(session.rebuild)) return limit > 0;
     if (!session.stored) return limit > 0 && session.held_at_size !== limit;
     return limit !== (session.file_offset ?? 0);
+  }
+
+  /** `session` with the folders its transcript says it moved to since last read (`folders`),
+   * whole lines only, so it is judged by each before more of it is sent. */
+  private async movedTo(
+    key: string,
+    session: SessionState,
+    agent: CaptureAgent,
+    path: string,
+  ): Promise<SessionState> {
+    if (!agent.folders) return session;
+    const size = this.sizeOf(path);
+    if (size === undefined) return session;
+    // A transcript shorter than what was read was rewritten: read it again.
+    let read = (session.folders_read ?? 0) <= size ? (session.folders_read ?? 0) : 0;
+    const folders: string[] = [];
+    let fd: number | undefined;
+    try {
+      fd = openSync(path, "r");
+      const buffer = Buffer.alloc(FOLDER_READ_BYTES);
+      while (read < size) {
+        const got = readSync(fd, buffer, 0, Math.min(buffer.length, size - read), read);
+        const end = buffer.subarray(0, got).lastIndexOf(10);
+        // A line longer than the buffer is skipped: none that names a folder is.
+        const upTo = end === -1 ? (got === buffer.length ? got : 0) : end + 1;
+        if (upTo === 0) break;
+        if (end !== -1) folders.push(...agent.folders(buffer.subarray(0, upTo).toString("utf8")));
+        read += upTo;
+      }
+    } catch {
+      return session;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+    if (read === session.folders_read && folders.length === 0) return session;
+    return (
+      (await this.save(key, (s) => {
+        for (const folder of folders) seenIn(s, folder);
+        s.folders_read = read;
+      })) ?? session
+    );
   }
 
   private async startOf(

@@ -126,7 +126,7 @@ managed settings. To wire up every agent for every user of a fleet's machines, s
 Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
 started is still running, the service's uploader waits for it to stop and then takes over. A
 service does not get your shell's environment: the launchd and systemd entries carry
-`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` (so it uses the same
+`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` (so it uses the same
 capture folder, CLI config and agent folders as the hooks), and `install` names any `SESHI_*`
 setting it sees, which the service will not (put those in the CLI config), and on Windows a
 moved agent folder, which a Task Scheduler task cannot carry.
@@ -273,7 +273,9 @@ One decision function judges every session, the same for hooks, the sweep, the s
    remote matches); and a repo's own committed `.seshi/config.toml` with `capture = false`. They hold for every folder a session was seen
    in: a session that worked in an excluded repo and then moved into a captured one (a nested
    repo, `--add-dir`) carries that work in its transcript, so it is not uploaded, and nothing
-   more of a captured session is sent once it works in an excluded repo. A subagent is judged
+   more of a captured session is sent once it works in an excluded repo. Its folders are the ones
+   its hooks reported, and for Copilot CLI also each one its log says it resumed or moved to, so a
+   session the sweep found is judged by more than where it started. A subagent is judged
    by its parent's folders too (and the parent's parent's): what the parent did in an excluded
    repo reaches the subagent through its task, so it is not uploaded, wherever it runs. What
    it uploaded before stays (rule changes do not retract). A session an entry of the exclude

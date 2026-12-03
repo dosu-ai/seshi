@@ -21,6 +21,8 @@ export interface SessionState {
   path?: string;
   cwd?: string;
   folders?: string[];
+  /** How far into the transcript the agent's `folders` has read, in bytes. */
+  folders_read?: number;
   parent_session_id?: string;
   /** What the agent's hooks last said of its version and model (Cursor's), sent as hints. */
   harness_version?: string;

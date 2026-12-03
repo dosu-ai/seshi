@@ -1387,6 +1387,43 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  it("judges a session by each folder its transcript says it moved to, before sending more", async () => {
+    // An agent whose lines say where the session moved (`{ moved }`), as Copilot CLI's do.
+    const moving: CaptureAgent = {
+      ...agent,
+      folders: (text) =>
+        text
+          .split("\n")
+          .filter((l) => l.includes('"moved"'))
+          .map((l) => (JSON.parse(l) as { moved: string }).moved),
+    };
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    local = [join(dir, "clients")];
+    for (const name of ["app", "clients", "other"]) mkdirSync(join(dir, name));
+    const write = (id: string, to: string) =>
+      writeFileSync(
+        transcript(id),
+        [
+          { id, cwd: join(dir, "app") },
+          { id, text: "one" },
+          { id, moved: join(dir, to) },
+        ]
+          .map((row) => `${JSON.stringify(row)}\n`)
+          .join(""),
+      );
+    write("into-clients", "clients");
+    write("into-other", "other");
+    await listed({ agents: [moving] }).pass({ sweep: true });
+    expect(session("into-clients").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(uploaded()).toEqual(["into-other"]);
+    expect(session("into-other")).toMatchObject({
+      cwd: join(dir, "other"),
+      folders: [join(dir, "app"), join(dir, "other")],
+    });
+  });
+
   it("settles a session the server refuses as excluded, and sends it no more", async () => {
     sessionIn("s1", "app");
     listing.failNext = [new SessionExcluded()];

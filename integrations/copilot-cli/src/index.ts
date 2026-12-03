@@ -9,23 +9,51 @@ export { promptsFromUserMessages } from "./copilot-log";
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Copilot CLI's events (and the GitHub Copilot app's, which shares its store). */
-export const COPILOT_CLI_FORMAT: FormatAdapter = lettaAdapter({
+/** One of Copilot CLI's events: `{ type: "session.start" | "user.message" | …, data, id }`. */
+const isCopilotEvent = (row: Record<string, unknown>) =>
+  typeof row.type === "string" &&
+  /^(session|user|assistant|tool|hook|subagent)\./.test(row.type) &&
+  isObject(row.data) &&
+  typeof row.id === "string";
+
+const LETTA = lettaAdapter({
   source: "copilot-cli",
-  // `{ type: "session.start" | "user.message" | …, data, id, timestamp, parentId }`.
-  detect: {
-    record: (row) =>
-      typeof row.type === "string" &&
-      /^(session|user|assistant|tool|hook|subagent)\./.test(row.type) &&
-      isObject(row.data) &&
-      typeof row.id === "string",
-  },
+  detect: { record: isCopilotEvent },
   prepare: promptsFromUserMessages,
   agentVersion: (transcript) =>
     firstJsonlField(transcript, (row) =>
       row.type === "session.start" && isObject(row.data) ? row.data.copilotVersion : undefined,
     ),
 });
+
+/** Every line of `text` is one of Copilot's events. */
+function onlyEvents(text: string): boolean {
+  return text.split("\n").every((line) => {
+    if (line.trim() === "") return true;
+    try {
+      const row: unknown = JSON.parse(line);
+      return isObject(row) && isCopilotEvent(row);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Copilot CLI's events (and the GitHub Copilot app's, which shares its store). */
+export const COPILOT_CLI_FORMAT: FormatAdapter = {
+  ...LETTA,
+  normalize(transcript, chunk) {
+    try {
+      return LETTA.normalize(transcript, chunk);
+    } catch (err) {
+      // Letta's parser refuses a log of only events it skips (a subagent starting, a change of
+      // folder, a blanked prompt hook). As a chunk, that is a chunk with nothing to add.
+      const refused = (err as { code?: unknown }).code === "invalid_input";
+      if (chunk && refused && onlyEvents(transcript)) return [];
+      throw err;
+    }
+  },
+};
 
 export const copilotCli = defineIntegration({
   name: "copilot-cli",

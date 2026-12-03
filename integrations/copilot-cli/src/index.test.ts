@@ -36,6 +36,35 @@ describe("Copilot CLI's log", () => {
     expect(records(LOG).map(text)).toContain("dates.py:12:    return days // 365");
   });
 
+  it("takes no message Copilot wrote for the person's: a skill's, another agent's, autopilot's", () => {
+    const written = [
+      { source: "skill-pdf", content: "Follow these steps to fill the form." },
+      { source: "agent-7a8b9c0d", content: "Check the other helpers." },
+      { agentAuthored: true, content: "Review the open pull request." },
+      { isAutopilotContinuation: true, content: "Continue." },
+    ].map((data, i) =>
+      JSON.stringify({
+        type: "user.message",
+        data,
+        id: `w${i}`,
+        timestamp: "2026-11-20T10:09:00Z",
+      }),
+    );
+    expect(said(records(`${LOG}${written.join("\n")}\n`))).toEqual(said(records(LOG)));
+  });
+
+  it("finds nothing, without failing, in a chunk of only events the parser skips", () => {
+    let offset = 0;
+    for (const line of LINES) {
+      const chunk = { offset, session_id: SESSION };
+      expect(() => records(`${line}\n`, chunk), line.slice(0, 60)).not.toThrow();
+      offset += Buffer.byteLength(line, "utf8") + 1;
+    }
+    const subagent = LINES.find((l) => l.includes('"subagent.started"')) as string;
+    expect(records(`${subagent}\n`, { offset: 0, session_id: SESSION })).toEqual([]);
+    expect(() => records('{"not":"copilot"}\n', { offset: 0, session_id: SESSION })).toThrow();
+  });
+
   it("keeps every line's byte length, so a chunk normalizes as it does in the whole log", () => {
     const prepared = promptsFromUserMessages(LOG).split("\n");
     expect(prepared.map((l) => Buffer.byteLength(l, "utf8"))).toEqual(

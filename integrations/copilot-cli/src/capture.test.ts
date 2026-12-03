@@ -7,6 +7,7 @@ import {
   COPILOT_CLI_CAPTURE,
   COPILOT_CLI_EVENTS,
   copilotCliInstaller,
+  copilotFolders,
   hookFilePath,
   identifyCopilotLog,
   locateCopilotLog,
@@ -92,6 +93,33 @@ describe("Copilot CLI's logs", () => {
     expect(identifyCopilotLog(LOG, '{"type":"user.message"}\n')).toBeNull();
   });
 
+  it("links a detached session to the one it continues", () => {
+    const start = JSON.parse(head);
+    start.data.detachedFromSpawningParentSessionId = SUBAGENT;
+    expect(identifyCopilotLog(LOG, `${JSON.stringify(start)}\n`)).toMatchObject({
+      session_id: SESSION,
+      parent_session_id: SUBAGENT,
+    });
+  });
+
+  it("reads where a session started, resumed and moved to", () => {
+    const at = (type: string, data: unknown) => JSON.stringify({ type, data, id: type });
+    const lines = [
+      head.trimEnd(),
+      at("session.context_changed", { cwd: "/work/app", branch: "main" }),
+      at("user.message", { content: 'cd "cwd"' }),
+      at("session.resume", { context: { cwd: "/work/other" } }),
+      at("session.context_changed", { cwd: "/work/private" }),
+      '{"cwd": broken',
+    ];
+    expect(copilotFolders(lines.join("\n"))).toEqual([
+      "/work/app",
+      "/work/app",
+      "/work/other",
+      "/work/private",
+    ]);
+  });
+
   it("sweeps only session logs", () => {
     const [sweep] = COPILOT_CLI_CAPTURE.sweep;
     expect(sweep?.match(`${SESSION}/events.jsonl`)).toBe(true);
@@ -166,7 +194,10 @@ describe("Copilot CLI's files", () => {
     writeFileSync(settings, JSON.stringify({ model: "auto", statusLine: theirs }));
     await copilotCliInstaller.install(context);
     const chain = join(home, ".copilot", "seshi-statusline.json");
-    expect(JSON.parse(readFileSync(chain, "utf8"))).toEqual({ statusLine: theirs });
+    expect(JSON.parse(readFileSync(chain, "utf8"))).toEqual({
+      statusLine: theirs,
+      windowsShell: "cmd",
+    });
     expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({
       model: "auto",
       statusLine: {
@@ -188,6 +219,20 @@ describe("Copilot CLI's files", () => {
     expect(existsSync(chain)).toBe(false);
   });
 
+  it("keeps the comments in a settings.json that has them", async () => {
+    const settings = settingsPath(context);
+    const text = '{\n  // my model\n  "model": "auto", // pinned\n}\n';
+    mkdirSync(join(home, ".copilot"));
+    writeFileSync(settings, text);
+    await copilotCliInstaller.install(context);
+    const installed = readFileSync(settings, "utf8");
+    expect(installed).toContain("// my model");
+    expect(installed).toContain("// pinned");
+    expect(await copilotCliInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
+    await copilotCliInstaller.uninstall(context);
+    expect(readFileSync(settings, "utf8")).toBe(text);
+  });
+
   it("says which hooks are missing, and leaves a seshi.json that is not its own", async () => {
     const hooks = hookFilePath(context);
     await copilotCliInstaller.install(context);
@@ -201,6 +246,49 @@ describe("Copilot CLI's files", () => {
     writeFileSync(hooks, JSON.stringify({ version: 1, hooks: { Stop: [{ bash: "./mine.sh" }] } }));
     expect((await copilotCliInstaller.uninstall(context)).changed).not.toContain(hooks);
     expect(existsSync(hooks)).toBe(true);
+  });
+
+  it("keeps hooks someone else put in seshi.json, through install and uninstall", async () => {
+    const hooks = hookFilePath(context);
+    const mine = { type: "command", bash: "./mine.sh", timeoutSec: 5 };
+    mkdirSync(join(home, ".copilot", "hooks"), { recursive: true });
+    writeFileSync(
+      hooks,
+      JSON.stringify({ version: 1, hooks: { Stop: [mine], Notification: [mine] } }),
+    );
+    await copilotCliInstaller.install(context);
+    const written = JSON.parse(readFileSync(hooks, "utf8")).hooks;
+    expect(written.Notification).toEqual([mine]);
+    expect(written.Stop).toHaveLength(2);
+    expect(written.Stop[0]).toEqual(mine);
+    expect(await copilotCliInstaller.status(context)).toMatchObject({ installed: true });
+
+    await copilotCliInstaller.uninstall(context);
+    expect(JSON.parse(readFileSync(hooks, "utf8"))).toEqual({
+      version: 1,
+      hooks: { Stop: [mine], Notification: [mine] },
+    });
+  });
+
+  it("links a detached session's hooks to the one it continues", () => {
+    const dir = join(home, ".copilot", "session-state", SESSION);
+    mkdirSync(dir, { recursive: true });
+    const log = join(dir, "events.jsonl");
+    const start = {
+      type: "session.start",
+      data: { sessionId: SESSION, detachedFromSpawningParentSessionId: SUBAGENT },
+      id: "e01",
+    };
+    writeFileSync(log, `${JSON.stringify(start)}\n`);
+    const at = (event: string, payload: unknown) =>
+      hookHandler(COPILOT_CLI_CAPTURE, event)?.parse(payload, context).captures;
+    expect(at("Stop", { ...base, hook_event_name: "Stop", transcript_path: log })).toEqual([
+      { session_id: SESSION, transcript_path: log, cwd: "/work/app", parent_session_id: SUBAGENT },
+    ]);
+    // SessionEnd names no log: it is found where Copilot keeps it.
+    expect(at("SessionEnd", { ...base, hook_event_name: "SessionEnd" })).toEqual([
+      { session_id: SESSION, cwd: "/work/app", final: true, parent_session_id: SUBAGENT },
+    ]);
   });
 
   it("plans the files install would write, writing nothing", async () => {

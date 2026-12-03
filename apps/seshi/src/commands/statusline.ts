@@ -56,20 +56,18 @@ async function readPayload(
  * when the file is gone or unreadable, the command fails, or it is slower than Claude Code
  * waits. */
 async function chained(file: string, payload: string, platform: NodeJS.Platform) {
-  let command: unknown;
+  let saved: { statusLine?: { command?: unknown }; windowsShell?: unknown } | null;
   try {
-    command = (JSON.parse(readFileSync(file, "utf8")) as { statusLine?: { command?: unknown } })
-      .statusLine?.command;
+    saved = JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return "";
   }
+  const command = saved?.statusLine?.command;
   if (typeof command !== "string" || command.trim() === "") return "";
-  const shell =
-    platform === "win32"
-      ? [process.env.CLAUDE_CODE_GIT_BASH_PATH || "bash", "-c"]
-      : ["/bin/sh", "-c"];
+  const shell = chainShell(command, platform, saved?.windowsShell, process.env);
   try {
-    const proc = Bun.spawn([...shell, command], {
+    const proc = Bun.spawn(shell.argv, {
+      windowsVerbatimArguments: shell.verbatim,
       stdin: new Blob([payload]),
       stdout: "pipe",
       stderr: "ignore",
@@ -81,6 +79,23 @@ async function chained(file: string, payload: string, platform: NodeJS.Platform)
   } catch {
     return "";
   }
+}
+
+/** How to run a chained status line: in the shell its agent ran it in. On Windows that is Git
+ * Bash for Claude Code, and cmd.exe for an agent that saved it with `windowsShell: "cmd"`. */
+export function chainShell(
+  command: string,
+  platform: NodeJS.Platform,
+  windowsShell: unknown,
+  env: Record<string, string | undefined>,
+): { argv: string[]; verbatim: boolean } {
+  if (platform !== "win32") return { argv: ["/bin/sh", "-c", command], verbatim: false };
+  if (windowsShell === "cmd") {
+    // As Node's `shell: true` runs it: cmd.exe drops the outer quotes and runs the rest as typed.
+    const cmd = env.ComSpec || env.COMSPEC || "cmd.exe";
+    return { argv: [cmd, "/d", "/s", "/c", `"${command}"`], verbatim: true };
+  }
+  return { argv: [env.CLAUDE_CODE_GIT_BASH_PATH || "bash", "-c", command], verbatim: false };
 }
 
 /** Another status line's output and seshi's: on one line when the other is one line, else

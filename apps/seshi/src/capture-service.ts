@@ -31,6 +31,7 @@ export const CARRIED_ENV = [
   "XDG_CONFIG_HOME",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
+  "COPILOT_HOME",
 ] as const;
 const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME"]);
 
