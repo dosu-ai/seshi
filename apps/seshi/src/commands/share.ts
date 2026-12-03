@@ -95,6 +95,16 @@ function subagentsOf(
   return found;
 }
 
+function captureOff(agentName: string, sessionId: string): Refused {
+  const agent = printable(agentName);
+  const id = printable(sessionId);
+  return new Refused(
+    EXIT.failure,
+    "capture_off",
+    `Session Capture is off for ${agent} ${id}, so nothing of it is in the session store to share: turn it on first (seshi capture on --session ${id} --agent ${agent})`,
+  );
+}
+
 /** The session the arguments name, else the one this agent runs (or the one seen in this
  * folder), as this machine uploaded it: its format, its upload id (`<id>~<n>` after a capture
  * off and on) and its subagents'. */
@@ -111,9 +121,11 @@ async function targetOf(ctx: CommandContext, args: Args): Promise<Target | strin
       (s) =>
         s.agent === ref.format && (s.session_id === ref.sessionId || uploadId(s) === ref.sessionId),
     );
+    if (captured?.toggle === "off") throw captureOff(captured.agent, captured.session_id);
     return {
       format: ref.format,
-      sessionId: ref.sessionId,
+      // As this machine uploaded it: `<id>~<n>` after a capture off and on.
+      sessionId: captured ? uploadId(captured) : ref.sessionId,
       subagents: [],
       local: captured !== undefined,
       sent: captured?.sent === true,
@@ -134,15 +146,7 @@ async function targetOf(ctx: CommandContext, args: Args): Promise<Target | strin
   );
   if (typeof which === "string") return which;
   const entry = state.sessions[sessionKey(which.agent, which.id)];
-  if (entry?.toggle === "off") {
-    const agent = printable(which.agent);
-    const id = printable(which.id);
-    throw new Refused(
-      EXIT.failure,
-      "capture_off",
-      `Session Capture is off for ${agent} ${id}, so nothing of it is in the session store to share: turn it on first (seshi capture on --session ${id} --agent ${agent})`,
-    );
-  }
+  if (entry?.toggle === "off") throw captureOff(which.agent, which.id);
   const agent = await captureAgent(which.agent);
   const subagents = subagentsOf(state.sessions, which.agent, which.id)
     .filter((s) => s.sent && s.toggle !== "off")

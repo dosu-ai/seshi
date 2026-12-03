@@ -223,9 +223,34 @@ function answerNotes(results: SearchResults, freshness: Freshness = {}): string[
   return notes;
 }
 
-/** The kinds of secret redaction finds in `query`, if any. */
+/** Kinds of secret whose pattern is exact enough to name: a query matching one is a secret, not
+ * a long id or a `token=` snippet that the looser kinds (entropy, credential) also match. */
+const EXACT_SECRET_KINDS = new Set([
+  "private-key",
+  "seshi-token",
+  "aws-access-key",
+  "jwt",
+  "github-token",
+  "gitlab-token",
+  "stripe-key",
+  "anthropic-key",
+  "openai-key",
+  "groq-key",
+  "xai-key",
+  "huggingface-token",
+  "npm-token",
+  "slack-token",
+  "google-api-key",
+  "pulumi-token",
+  "supabase-token",
+]);
+
+/** The exact kinds of secret the built-in redaction finds in `query`, if any. */
 function secretKinds(query: string | undefined): string[] {
-  return query ? Object.keys(redactSecrets(query).counts).sort() : [];
+  if (!query) return [];
+  return Object.keys(redactSecrets(query).counts)
+    .filter((kind) => EXACT_SECRET_KINDS.has(kind))
+    .sort();
 }
 
 function seconds(iso: string): string {
@@ -303,7 +328,7 @@ export function searchLines(
       results.total === 0 ? "No sessions match." : "No more sessions match.",
       ...(secret.length > 0
         ? [
-            `The query looks like a secret (${secret.join(", ")}): seshi removes those before anything is written, so no session or index holds it.`,
+            `The query looks like a secret (${secret.join(", ")}): seshi's built-in redaction removes those before a session is written, so a search for one finds nothing unless your redaction rules turn that kind off.`,
           ]
         : []),
       ...(caughtUp ? [style.muted(`Index caught up ${when(caughtUp)}.`)] : []),

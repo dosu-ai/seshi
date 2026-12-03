@@ -213,6 +213,9 @@ describe("seshi share and unshare", () => {
     const off = await machine.seshi(["share"], { env: { SESHI_SESSION_ID: "s1" } });
     expect(off.code).toBe(1);
     expect(off.err).toContain("Session Capture is off for claude-code s1");
+    const offNamed = await machine.seshi(["share", "claude-code", "s1"]);
+    expect(offNamed.code).toBe(1);
+    expect(offNamed.err).toContain("Session Capture is off for claude-code s1");
     expect(await stored("s1")).toBe("owner");
 
     const fresh = await machine.seshi(["share"], { env: { SESHI_SESSION_ID: "fresh" } });
