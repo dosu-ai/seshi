@@ -428,7 +428,7 @@ describe("the command's pieces", () => {
       lastUploadAt: "2026-11-14T12:00:40.000Z",
     });
     expect(behind[2]).toBe(
-      "This machine's latest upload (2026-11-14 12:00:40) came after that, so it is not searchable yet; the index usually catches up within a minute.",
+      "This machine's latest upload (2026-11-14 12:00:40) came after that, so it may not be searchable yet; the index usually catches up within a minute.",
     );
     expect(
       searchLines({ query: "x", total: 0, results: [], index }, undefined, {

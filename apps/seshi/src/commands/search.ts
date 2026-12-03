@@ -216,7 +216,7 @@ function answerNotes(results: SearchResults, freshness: Freshness = {}): string[
   const uploaded = freshness.lastUploadAt;
   if (caughtUp && uploaded && Date.parse(uploaded) > Date.parse(caughtUp)) {
     notes.push(
-      `This machine's latest upload (${when(uploaded)}:${uploaded.slice(17, 19)}) came after that, so it is not searchable yet; the index usually catches up within a minute.`,
+      `This machine's latest upload (${when(uploaded)}:${uploaded.slice(17, 19)}) came after that, so it may not be searchable yet; the index usually catches up within a minute.`,
     );
   }
   return notes;
@@ -440,7 +440,7 @@ async function inProcess(
       await search.catchUp();
     }
     const results = await search.search(LOCAL_VIEWER, request as SearchRequest);
-    emit(ctx, json, results, () => searchLines(results, style));
+    emit(ctx, json, results, () => searchLines(results, style, freshnessOf(ctx)));
     return EXIT.ok;
   }
   if (mode === "status") {

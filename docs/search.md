@@ -495,7 +495,7 @@ they are never indexed.
 
 `seshi search` says how fresh its answer is: `Index caught up <time>` follows every answer, an
 empty one included, and when this machine stored a session after that time (its capture
-state's newest upload), it adds that the session is not searchable yet.
+state's newest upload), it adds that the session may not be searchable yet (a LanceDB index can still find a few unindexed records).
 
 A pass reads 32 change entries at once and works on 32 sessions at once. Each session reads its
 metadata, then up to 4 of its traces at once. All of those GETs share 32 places, so a pass never
