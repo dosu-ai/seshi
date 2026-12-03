@@ -1,11 +1,6 @@
-/** Hooks in Claude Code's shape, for any agent that has them (F9). Claude Code's hooks get a JSON
- * object on stdin naming the session, its transcript and the folder it runs in; Copilot CLI,
- * Factory Droid, Gemini CLI and Antigravity hand theirs much the same object, under field names
- * and at events that differ a little. An agent describes its hooks once
- * (`ClaudeStyleHooks`: which events, what each is to seshi, which fields) and gets seshi's
- * handlers for them; what goes beyond names (a subagent's own transcript, a file the agent reads
- * `export` lines from, how a call from another agent shows) it gives as functions. Loaded by
- * `seshi hook`, so it imports only this package (X3.3). */
+/** Hooks in Claude Code's shape (F9): a JSON object on stdin naming the session, its transcript
+ * and its folder. Copilot CLI, Factory Droid, Gemini CLI and Antigravity send much the same under
+ * other names. Loaded by `seshi hook`, so it imports only this package (X3.3). */
 
 import {
   type CaptureHost,
@@ -18,41 +13,34 @@ import {
 
 /** What a hook event is to seshi. */
 export type HookEventRole =
-  /** The session started: nothing to upload yet. Where the agent allows it (`envFile`), the
-   * session's id goes to the commands it runs later. */
+  /** The session started: nothing to upload; its id goes to `envFile`, if any. */
   | "start"
-  /** A turn ended, or the conversation is about to be compacted: what the transcript holds so far
-   * is uploaded. */
+  /** A turn ended, or a compaction is about to run: upload the transcript so far. */
   | "turn"
-  /** A subagent finished, in its parent's session: the parent's turn, and the subagent's own
-   * transcript when the payload names it (`subagent`). */
+  /** A subagent finished: the parent's turn, and the subagent's own session (`subagent`). */
   | "subagent"
-  /** The session ended: the rest is uploaded, and the session is final. */
+  /** The session ended: upload the rest and mark it final. */
   | "end";
 
 /** An agent's hooks, where they take Claude Code's shape. */
 export interface ClaudeStyleHooks {
-  /** seshi's name for the agent (`seshi hook <agent> <event>`), in errors and the log. */
+  /** seshi's name for the agent (`seshi hook <agent> <event>`). */
   readonly agent: string;
-  /** Each event seshi handles, under the agent's own name for it, and what it is to seshi. */
+  /** The agent's event names, each with its role. */
   readonly events: Readonly<Record<string, HookEventRole>>;
-  /** The payload's fields for the session id, the transcript's path and the folder; Claude
-   * Code's (`session_id`, `transcript_path`, `cwd`) where unset. */
+  /** Payload field names, where they differ from Claude Code's. */
   readonly fields?: {
     readonly session?: string;
     readonly transcript?: string;
     readonly cwd?: string;
   };
-  /** At a `subagent` event, the subagent's own session, from the payload and its parent's
-   * capture; undefined when the payload names none. */
+  /** The subagent's own session at a `subagent` event, if the payload names one. */
   subagent?(payload: Record<string, unknown>, parent: HookCapture): HookCapture | undefined;
-  /** At a `start` event, a file the agent reads `export` lines from for every command it runs
-   * later in the session (Claude Code's `CLAUDE_ENV_FILE`): seshi writes `SESHI_SESSION_ID` and
-   * `SESHI_AGENT` there, so `seshi capture off --session` knows the session it runs in. */
+  /** A file the agent sources for later commands (Claude Code's `CLAUDE_ENV_FILE`), so
+   * `seshi capture off --session` knows its session. */
   envFile?(host: CaptureHost): string | undefined;
-  /** Which other agent made the call, and how that shows; undefined when it is this agent's.
-   * Agents read each other's hook settings (Devin and Cursor run Claude Code's), and a call
-   * another agent made is ignored (`HookResult.ignored`). */
+  /** Which other agent made the call, if any; its calls are ignored (Devin and Cursor run
+   * Claude Code's hooks). */
   otherAgent?(payload: unknown, env: CaptureHost["env"]): string | undefined;
 }
 
