@@ -179,6 +179,7 @@ mv -f "$dir/.seshi.$$" "$dir/seshi" || { rm -f "$dir/.seshi.$$"; fail "could not
 
 installed=$("$dir/seshi" --version 2>/dev/null) || fail "$dir/seshi was installed but does not run"
 say "Installed $installed to $dir/seshi"
+say "Next: seshi local   (a private sandbox with a sample session; it changes nothing else)"
 
 case ":$PATH:" in
   *":$dir:"*) exit 0 ;;

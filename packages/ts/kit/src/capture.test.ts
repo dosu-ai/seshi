@@ -20,6 +20,7 @@ import {
   hookHandler,
   isSeshiHook,
   isSeshiStatusline,
+  onPath,
   payloadObject,
   readJsonConfig,
   stringField,
@@ -159,5 +160,20 @@ describe("config files", () => {
     // The removal is listed first: writes still go before it.
     expect(() => applyFileChanges([{ path: kept }, { path: blocked, text: "{}" }])).toThrow();
     expect(existsSync(kept)).toBe(true);
+  });
+});
+
+describe("onPath", () => {
+  it("finds a program on the host's PATH", () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-onpath-"));
+    try {
+      writeFileSync(join(dir, "claude"), "");
+      const posixHost = { env: { PATH: `/nowhere:${dir}` }, home: dir, platform: "linux" as const };
+      expect(onPath(posixHost, "claude")).toBe(true);
+      expect(onPath(posixHost, "cursor-agent")).toBe(false);
+      expect(onPath({ ...posixHost, env: {} }, "claude")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

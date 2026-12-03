@@ -128,6 +128,7 @@ param(
       $installed = & $target --version
       if ($LASTEXITCODE -ne 0) { throw "seshi install: $target was installed but does not run" }
       Write-Host "Installed $installed to $target"
+      Write-Host "Next: seshi local   (a private sandbox with a sample session; it changes nothing else)"
 
       Add-ToPath -Dir $InstallDir -NoModifyPath $NoModifyPath
     }

@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
 export interface CaptureHost {
   env: Readonly<Record<string, string | undefined>>;
@@ -241,6 +242,24 @@ export function keptSessionDir(
 export function keptAgentDir(host: CaptureHost, agent: string): string {
   const at = host.platform === "win32" ? win32.join : posix.join;
   return at(captureDir(host), "kept", agent);
+}
+
+/** Whether a program named `name` is on the host's PATH (with Windows' PATHEXT): an agent that
+ * is installed but has never run has no settings folder yet, and is still found. */
+export function onPath(host: CaptureHost, name: string): boolean {
+  const windows = host.platform === "win32";
+  const path = host.env.PATH ?? host.env.Path ?? "";
+  const exts = windows ? (host.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean) : [""];
+  const at = windows ? win32.join : posix.join;
+  for (const dir of path.split(windows ? ";" : ":")) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      try {
+        if (statSync(at(dir, name + ext)).isFile()) return true;
+      } catch {}
+    }
+  }
+  return false;
 }
 
 export function expandTilde(path: string, home: string): string {
