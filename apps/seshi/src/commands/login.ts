@@ -29,7 +29,8 @@ import { USER_AGENT } from "../user-agent";
 import type { CommandContext } from "./index";
 
 const USAGE = `usage: seshi login [--server <url>] [--key <org key>|-] [--token <token>|-] [--user <name>]
-                   [--browser|--device] [--visibility org|owner] [--json]`;
+                   [--browser|--device] [--visibility org|owner] [--json]
+       seshi login --server <url> --proxy-auth [--json]`;
 
 const OPTIONS = {
   server: { type: "string" },
@@ -39,6 +40,7 @@ const OPTIONS = {
   browser: { type: "boolean" },
   device: { type: "boolean" },
   visibility: { type: "string" },
+  "proxy-auth": { type: "boolean" },
 } as const;
 
 interface Values {
@@ -49,6 +51,7 @@ interface Values {
   browser?: boolean;
   device?: boolean;
   visibility?: string;
+  "proxy-auth"?: boolean;
 }
 
 async function secretArg(ctx: CommandContext, value: string, what: string): Promise<string> {
@@ -62,6 +65,7 @@ async function secretArg(ctx: CommandContext, value: string, what: string): Prom
 
 async function identify(server: string, token: string, user?: string): Promise<Identity> {
   try {
+    // An empty token sends none: with --proxy-auth the network's proxy adds it.
     return await new HttpSeshi({
       server,
       token,
@@ -70,7 +74,13 @@ async function identify(server: string, token: string, user?: string): Promise<I
     }).me();
   } catch (err) {
     if (err instanceof ServerError && err.status === 401) {
-      throw new Refused(EXIT.auth, "unauthorized", `${server} does not accept that credential`);
+      throw new Refused(
+        EXIT.auth,
+        "unauthorized",
+        token === ""
+          ? `${server} got no credential it accepts: does the network's proxy add a token for its host? (a Claude Code cloud environment's network secret)`
+          : `${server} does not accept that credential`,
+      );
     }
     throw err;
   }
@@ -183,7 +193,9 @@ function summary(profile: LoginProfile, style: Style): string[] {
       ? "through the IdP"
       : profile.mode === "org_key"
         ? `with the org key, as ${profile.user}`
-        : "with a token";
+        : profile.mode === "proxy"
+          ? "with the token the network's proxy adds"
+          : "with a token";
   const lines = [
     `${style.status("Signed in", "success")} to ${style.link(profile.server)} as ${style.bold(profile.owner ?? "?")} (${profile.role ?? "?"}, ${how}).`,
   ];
@@ -209,8 +221,20 @@ export async function run(ctx: CommandContext): Promise<number> {
   } catch (err) {
     return helpOrUsageError(ctx, json, (err as Error).message, USAGE);
   }
-  const given = [values.key, values.token].filter((v) => v !== undefined).length;
-  if (given > 1) return helpOrUsageError(ctx, json, "give --key or --token, not both", USAGE);
+  const given = [values.key, values.token, values["proxy-auth"] ? true : undefined].filter(
+    (v) => v !== undefined,
+  ).length;
+  if (given > 1) {
+    return helpOrUsageError(ctx, json, "give one of --key, --token or --proxy-auth", USAGE);
+  }
+  if (values["proxy-auth"] && (values.browser || values.device || values.user !== undefined)) {
+    return helpOrUsageError(
+      ctx,
+      json,
+      "--proxy-auth signs in with the proxy's token: no --browser, --device or --user",
+      USAGE,
+    );
+  }
   if (values.browser && values.device) {
     return helpOrUsageError(ctx, json, "give --browser or --device, not both", USAGE);
   }
@@ -252,7 +276,11 @@ export async function run(ctx: CommandContext): Promise<number> {
       throw err;
     }
 
-    const viaIdp = values.token === undefined && values.key === undefined && !!config.oidc;
+    const viaIdp =
+      values.token === undefined &&
+      values.key === undefined &&
+      !values["proxy-auth"] &&
+      !!config.oidc;
     if (values.visibility !== undefined && !viaIdp) {
       throw new Refused(
         EXIT.usage,
@@ -263,7 +291,22 @@ export async function run(ctx: CommandContext): Promise<number> {
     let profile: Omit<LoginProfile, "stored_in">;
     let secrets: Record<string, string>;
     const now = new Date().toISOString();
-    if (values.token !== undefined) {
+    if (values["proxy-auth"]) {
+      // Nothing to keep: the egress proxy adds the token to every request to the server, and
+      // the server says whose it is.
+      const me = await identify(server, "");
+      profile = {
+        server,
+        mode: "proxy",
+        owner: me.owner,
+        ...(me.role ? { role: me.role } : {}),
+        ...(me.scopes ? { scopes: me.scopes } : {}),
+        ...(me.credential_id ? { credential_id: me.credential_id } : {}),
+        ...(me.expires_at ? { token_expires_at: me.expires_at } : {}),
+        signed_in_at: now,
+      };
+      secrets = {};
+    } else if (values.token !== undefined) {
       const token = await secretArg(ctx, values.token, "token");
       const me = await identify(server, token);
       profile = {

@@ -1,0 +1,159 @@
+/** Capturing a repository's Claude Code cloud sessions (claude.ai/code, `claude --cloud`,
+ * routines), which run in a VM no laptop hook reaches and whose files are gone with it.
+ *
+ * Claude Code runs a repository's own `.claude/settings.json` hooks in a cloud session, so
+ * `seshi capture install claude-code --cloud` commits two files to the repository:
+ *
+ * - `.claude/seshi-cloud.sh`, which does nothing unless `CLAUDE_CODE_REMOTE` is `true` (only
+ *   in a cloud session: on a laptop the person's own hooks capture). On SessionStart it installs
+ *   the seshi release that wrote it when the VM has none, and signs in with `--proxy-auth`; on
+ *   every event it hands the payload to `seshi hook claude-code <event>`.
+ * - seshi's hooks in `.claude/settings.json`, each running that script.
+ *
+ * No secret is committed: the token reaches the server as the cloud environment's network
+ * secret, which the environment's proxy adds to each request to the server's host. */
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type FileChange,
+  jsonText,
+  type PlannedFile,
+  plannedText,
+  readJsonConfig,
+} from "@seshi/kit";
+import { AGENT, CLAUDE_CODE_EVENTS } from "./capture";
+
+export const CLOUD_SCRIPT = ".claude/seshi-cloud.sh";
+const SETTINGS = ".claude/settings.json";
+/** SessionStart may install seshi with npm first. */
+const START_TIMEOUT = 180;
+const TIMEOUT = 30;
+
+export interface CloudOptions {
+  /** The repository's root. */
+  repo: string;
+  /** The seshi server, as `normalizeServer` writes it. */
+  server: string;
+  /** The seshi release the script installs on a VM without one. */
+  version: string;
+}
+
+/** A URL that goes into the script as a single-quoted word with nothing to escape. */
+const SAFE_SERVER = /^https?:\/\/[A-Za-z0-9._~:/%-]+$/;
+const SAFE_VERSION = /^[0-9A-Za-z.+-]+$/;
+
+export function cloudScript(server: string, version: string): string {
+  if (!SAFE_SERVER.test(server)) throw new Error(`'${server}' cannot go in the hook script`);
+  if (!SAFE_VERSION.test(version)) throw new Error(`'${version}' is not a seshi version`);
+  return `#!/bin/sh
+# Written by \`seshi capture install ${AGENT} --cloud\`: captures this repository's Claude Code
+# cloud sessions to ${server}. It does nothing outside a cloud session.
+# The cloud environment needs ${new URL(server).host} in its allowed domains and a network secret
+# for that host holding a seshi token (Authorization: Bearer <token>). Nothing secret is here.
+[ "$CLAUDE_CODE_REMOTE" = "true" ] || exit 0
+server='${server}'
+version='${version}'
+event="$1"
+if [ "$event" = SessionStart ]; then
+  payload=$(cat)
+  if ! command -v seshi >/dev/null 2>&1; then
+    npm install -g "@dosu/seshi@$version" >/dev/null 2>&1 ||
+      { echo "seshi: could not install @dosu/seshi@$version" >&2; exit 0; }
+  fi
+  seshi login --server "$server" --proxy-auth >/dev/null 2>&1 ||
+    echo "seshi: $server refused the sign-in; is there a network secret for its host?" >&2
+  printf '%s' "$payload" | seshi hook ${AGENT} SessionStart
+  exit 0
+fi
+command -v seshi >/dev/null 2>&1 || exit 0
+seshi hook ${AGENT} "$event"
+exit 0
+`;
+}
+
+function command(event: string): string {
+  return `sh "$CLAUDE_PROJECT_DIR/${CLOUD_SCRIPT}" ${event}`;
+}
+
+function isOurs(hook: unknown): boolean {
+  if (typeof hook !== "object" || hook === null) return false;
+  const line = (hook as { command?: unknown }).command;
+  return typeof line === "string" && line.includes(CLOUD_SCRIPT);
+}
+
+type Groups = { hooks?: unknown[]; [key: string]: unknown }[];
+
+function hooksTable(path: string, settings: Record<string, unknown>): Record<string, Groups> {
+  const hooks = settings.hooks;
+  if (hooks === undefined) return {};
+  if (typeof hooks !== "object" || hooks === null || Array.isArray(hooks)) {
+    throw new Error(`${path} has a 'hooks' that is not an object`);
+  }
+  return hooks as Record<string, Groups>;
+}
+
+/** The repository's settings with seshi's cloud hooks in them, and the script: what install
+ * writes. */
+export function cloudInstallChanges(options: CloudOptions): FileChange[] {
+  const path = join(options.repo, SETTINGS);
+  const settings = readJsonConfig(path);
+  const table = hooksTable(path, settings);
+  for (const event of CLAUDE_CODE_EVENTS) {
+    const groups = Array.isArray(table[event]) ? (table[event] as Groups) : [];
+    const timeout = event === "SessionStart" ? START_TIMEOUT : TIMEOUT;
+    let found = false;
+    for (const group of groups) {
+      for (const hook of group.hooks ?? []) {
+        if (!isOurs(hook)) continue;
+        Object.assign(hook as object, { type: "command", command: command(event), timeout });
+        found = true;
+      }
+    }
+    if (!found) groups.push({ hooks: [{ type: "command", command: command(event), timeout }] });
+    table[event] = groups;
+  }
+  settings.hooks = table;
+  return [
+    { path: join(options.repo, CLOUD_SCRIPT), text: cloudScript(options.server, options.version) },
+    { path, text: jsonText(settings) },
+  ];
+}
+
+/** What uninstall writes and removes: the script, and seshi's cloud hooks in the settings. */
+export function cloudUninstallChanges(repo: string): FileChange[] {
+  const path = join(repo, SETTINGS);
+  const script = join(repo, CLOUD_SCRIPT);
+  const changes: FileChange[] = existsSync(script) ? [{ path: script }] : [];
+  if (!existsSync(path)) return changes;
+  const settings = readJsonConfig(path);
+  const table = hooksTable(path, settings);
+  let touched = false;
+  for (const event of Object.keys(table)) {
+    const groups = Array.isArray(table[event]) ? (table[event] as Groups) : [];
+    const kept: Groups = [];
+    for (const group of groups) {
+      const hooks = (group.hooks ?? []).filter((h) => !isOurs(h));
+      if (hooks.length !== (group.hooks ?? []).length) touched = true;
+      if (hooks.length > 0 || group.hooks === undefined) kept.push({ ...group, hooks });
+    }
+    if (kept.length > 0) table[event] = kept;
+    else if (groups.length > 0) {
+      delete table[event];
+      touched = true;
+    }
+  }
+  if (!touched) return changes;
+  if (Object.keys(table).length === 0) delete settings.hooks;
+  else settings.hooks = table;
+  return [...changes, { path, text: jsonText(settings) }];
+}
+
+/** `--dry-run`: what install would do to each file. */
+export function cloudInstallPlan(options: CloudOptions): PlannedFile[] {
+  return cloudInstallChanges(options).map((change) =>
+    change.path.endsWith(".sh")
+      ? plannedText(change.path, change.text ?? "", "the script seshi's cloud hooks run")
+      : plannedText(change.path, change.text ?? "", "seshi's cloud hooks"),
+  );
+}

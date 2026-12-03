@@ -157,6 +157,9 @@ export async function credentialFor(
       });
       return { server: profile.server, token: key, user, profile };
     }
+    case "proxy":
+      // No secret here: the egress proxy adds it to each request (`seshi login --proxy-auth`).
+      return { server: profile.server, token: "", profile };
     case "token": {
       const token = await options.logins.secret(profile.server, "token");
       if (!token) throw missing();

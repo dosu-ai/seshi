@@ -122,6 +122,41 @@ capture folder, CLI config and agent folders as the hooks), and `install` names 
 setting it sees, which the service will not (put those in the CLI config), and on Windows a
 moved agent folder, which a Task Scheduler task cannot carry.
 
+## Claude Code cloud sessions
+
+Claude Code's cloud sessions (claude.ai/code, `claude --cloud`, cloud routines) run in a VM that
+no laptop hook reaches, and the VM's files are gone once the session is reclaimed. Claude Code
+runs a repository's own `.claude/settings.json` hooks there (in a session with one repository),
+so seshi's hooks can be committed to the repository:
+
+```sh
+seshi capture install claude-code --cloud --server https://seshi.acme.com   # in the repository
+git add .claude && git commit -m "chore: capture Claude Code cloud sessions"
+```
+
+It writes `.claude/seshi-cloud.sh` and a hook for each of Claude Code's events in
+`.claude/settings.json` that runs it, keeping the repository's own hooks. The script does
+nothing unless `CLAUDE_CODE_REMOTE` is `true`, so on a laptop the person's own hooks capture
+and the committed ones stay out of the way. In a cloud session, SessionStart installs the seshi
+release that wrote the script when the VM has none (`npm install -g @dosu/seshi@<version>`) and
+signs in with `seshi login --proxy-auth`; every event then goes to `seshi hook claude-code`, as on
+a laptop. `seshi capture uninstall claude-code --cloud` removes both.
+
+Nothing secret is committed. In each cloud environment the repository's sessions run in
+(claude.ai/code, the environment's settings):
+
+1. **Network access**: Limited, with the server's host in Allowed domains (or Full).
+2. **Network secret** for the server's host: header `Authorization`, prefix `Bearer`, a seshi
+   token as its value: a device token for the person (`seshi tokens create device --owner
+   alice@acme.com --expires 365d`), or a service token for a shared environment. The
+   environment's proxy adds it to each request to that host; the session never sees it, and
+   `seshi login --proxy-auth` keeps none (an environment variable would be readable by everyone
+   who uses the environment).
+
+Sessions belong to the token's owner. What is not covered: a cloud session with several
+repositories reads its settings from one of them, and threads in Claude's projects load no
+repository hooks at all.
+
 ## Cursor Cloud agents
 
 seshi does not capture Cursor Cloud agents through hooks. A cloud agent's VM writes no transcript
