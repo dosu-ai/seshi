@@ -237,26 +237,36 @@ export interface Freshness {
  * would only say how far apart the two clocks are. */
 export const FRESH_UPLOAD_MS = 10 * 60_000;
 
-/** The newest `uploaded_at` of an upload that stored something new (answered `stored`: not
- * `unchanged` or a duplicate), or undefined. */
+/** When this machine last stored something new in a session (`stored_at`; for state written
+ * before that field, `uploaded_at` of an answer that was `stored`), or undefined. A later
+ * `unchanged` or duplicate answer does not hide it. */
 export function lastUploadOf(state: {
-  sessions: Record<string, { stored?: boolean; last_status?: string; uploaded_at?: string }>;
+  sessions: Record<string, UploadSession>;
 }): string | undefined {
   let newest: string | undefined;
   let newestMs = Number.NEGATIVE_INFINITY;
   for (const s of Object.values(state.sessions)) {
-    if (!s.stored || s.last_status !== "stored" || !s.uploaded_at) continue;
-    const ms = Date.parse(s.uploaded_at);
+    const at = s.stored_at ?? (s.stored && s.last_status === "stored" ? s.uploaded_at : undefined);
+    if (!at) continue;
+    const ms = Date.parse(at);
     if (Number.isNaN(ms) || ms <= newestMs) continue;
-    newest = s.uploaded_at;
+    newest = at;
     newestMs = ms;
   }
   return newest;
 }
 
+/** What `lastUploadOf` reads of one session's capture state. */
+export interface UploadSession {
+  stored?: boolean;
+  stored_at?: string;
+  last_status?: string;
+  uploaded_at?: string;
+}
+
 /** What `freshnessOf` reads: the capture state's uploads and where they went. */
 export interface UploadState {
-  sessions: Record<string, { stored?: boolean; last_status?: string; uploaded_at?: string }>;
+  sessions: Record<string, UploadSession>;
   uploader?: { target?: string };
 }
 

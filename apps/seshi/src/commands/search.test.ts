@@ -447,6 +447,18 @@ describe("the command's pieces", () => {
         },
       }),
     ).toBe("2026-11-14T11:00:00.000Z");
+    // A later unchanged answer keeps the time of the last real store.
+    expect(
+      lastUploadOf({
+        sessions: {
+          e: {
+            stored_at: "2026-11-14T11:30:00.000Z",
+            last_status: "unchanged",
+            uploaded_at: "2026-11-14T11:40:00.000Z",
+          },
+        },
+      }),
+    ).toBe("2026-11-14T11:30:00.000Z");
   });
 
   it("only notes an upload to the store being searched, and only a recent one", () => {
