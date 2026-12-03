@@ -39,8 +39,9 @@ export interface CloudOptions {
   version: string;
 }
 
-/** A URL that goes into the script as a single-quoted word with nothing to escape. */
-const SAFE_SERVER = /^https?:\/\/[A-Za-z0-9._~:/%-]+$/;
+/** A URL that goes into the script as a single-quoted word: anything but a quote, a backslash
+ * or whitespace, which is all a single-quoted word cannot hold as it is. */
+const SAFE_SERVER = /^https?:\/\/[^'\\\s]+$/;
 const SAFE_VERSION = /^[0-9A-Za-z.+-]+$/;
 
 export function cloudScript(server: string, version: string): string {
@@ -55,14 +56,19 @@ export function cloudScript(server: string, version: string): string {
 server='${server}'
 version='${version}'
 event="$1"
+# Every seshi command here uploads to this server, whatever else the VM's CLI config names.
+SESHI_SERVER="$server"
+export SESHI_SERVER
 if [ "$event" = SessionStart ]; then
   payload=$(cat)
   if ! command -v seshi >/dev/null 2>&1; then
     npm install -g "@dosu/seshi@$version" >/dev/null 2>&1 ||
       { echo "seshi: could not install @dosu/seshi@$version" >&2; exit 0; }
   fi
-  seshi login --server "$server" --proxy-auth >/dev/null 2>&1 ||
+  seshi login --server "$server" --proxy-auth >/dev/null 2>&1 || {
     echo "seshi: $server refused the sign-in; is there a network secret for its host?" >&2
+    exit 0
+  }
   printf '%s' "$payload" | seshi hook ${AGENT} SessionStart
   exit 0
 fi
@@ -76,10 +82,11 @@ function command(event: string): string {
   return `sh "$CLAUDE_PROJECT_DIR/${CLOUD_SCRIPT}" ${event}`;
 }
 
+/** seshi's own hook: exactly the command install writes, for one of Claude Code's events. */
 function isOurs(hook: unknown): boolean {
   if (typeof hook !== "object" || hook === null) return false;
   const line = (hook as { command?: unknown }).command;
-  return typeof line === "string" && line.includes(CLOUD_SCRIPT);
+  return CLAUDE_CODE_EVENTS.some((event) => line === command(event));
 }
 
 type Groups = { hooks?: unknown[]; [key: string]: unknown }[];

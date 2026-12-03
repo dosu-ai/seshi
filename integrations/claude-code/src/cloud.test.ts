@@ -82,7 +82,20 @@ describe("seshi's cloud hooks in a repository", () => {
     expect(cloudUninstallChanges(repo)).toEqual([]);
   });
 
+  it("leaves a repository hook that only names the script", () => {
+    mkdirSync(join(repo, ".claude"));
+    const own = { type: "command", command: `echo ${CLOUD_SCRIPT}` };
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: { Stop: [{ hooks: [own] }] } }));
+    install();
+    expect(settings().hooks.Stop[0].hooks).toEqual([own]);
+    applyFileChanges(cloudUninstallChanges(repo));
+    expect(settings()).toEqual({ hooks: { Stop: [{ hooks: [own] }] } });
+  });
+
   it("refuses a server or version that cannot go in the script as it is", () => {
+    expect(cloudScript("https://seshi.acme.com/api(v1)", "1.0.0")).toContain(
+      "server='https://seshi.acme.com/api(v1)'",
+    );
     expect(() => cloudScript("https://x.com/'; rm -rf ~", "1.0.0")).toThrow();
     expect(() => cloudScript(SERVER, "1.0.0; echo")).toThrow();
   });
@@ -98,14 +111,21 @@ describe("the script", () => {
     rmSync(log, { force: true });
     const fake = (name: string) => {
       const file = join(bin, name);
-      writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> '${log}'\ncat > /dev/null\n`);
+      const failLogin = name === "seshi" ? 'case "$1" in login) exit "$FAIL_LOGIN";; esac\n' : "";
+      const lines = [
+        "#!/bin/sh",
+        '[ -n "$SESHI_SERVER" ] && SENT_TO=" (to $SESHI_SERVER)"',
+        `echo "${name} $*$SENT_TO" >> '${log}'`,
+        "cat > /dev/null",
+      ].join("\n");
+      writeFileSync(file, `${lines}\n${failLogin}`);
       chmodSync(file, 0o755);
     };
     if (withSeshi) fake("seshi");
     fake("npm");
     const result = spawnSync("sh", [join(repo, CLOUD_SCRIPT), event], {
       input: '{"session_id":"s1"}',
-      env: { PATH: `${bin}:/usr/bin:/bin`, ...env },
+      env: { PATH: `${bin}:/usr/bin:/bin`, FAIL_LOGIN: "0", ...env },
       encoding: "utf8",
     });
     const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
@@ -118,17 +138,28 @@ describe("the script", () => {
   });
 
   it("signs in through the proxy and hands each event to seshi in a cloud session", () => {
+    const to = ` (to ${SERVER})`;
     expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true" })).toEqual({
       code: 0,
-      calls: [`seshi login --server ${SERVER} --proxy-auth`, "seshi hook claude-code SessionStart"],
+      calls: [
+        `seshi login --server ${SERVER} --proxy-auth${to}`,
+        `seshi hook claude-code SessionStart${to}`,
+      ],
     });
     expect(run("Stop", { CLAUDE_CODE_REMOTE: "true" }).calls).toEqual([
-      "seshi hook claude-code Stop",
+      `seshi hook claude-code Stop${to}`,
     ]);
+  });
+
+  it("captures nothing when the sign-in fails", () => {
+    expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true", FAIL_LOGIN: "1" })).toEqual({
+      code: 0,
+      calls: [`seshi login --server ${SERVER} --proxy-auth (to ${SERVER})`],
+    });
   });
 
   it("installs its own seshi release on a VM without one", () => {
     const { calls } = run("SessionStart", { CLAUDE_CODE_REMOTE: "true" }, false);
-    expect(calls[0]).toBe("npm install -g @dosu/seshi@1.2.3");
+    expect(calls[0]).toBe(`npm install -g @dosu/seshi@1.2.3 (to ${SERVER})`);
   });
 });
