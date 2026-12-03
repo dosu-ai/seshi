@@ -73,7 +73,7 @@ import {
 /** The layout of the tables and `meta`: an index written under another is rebuilt beside it. 2:
  * events' `seq`, `tool_call_id`, `ok` and `chars`, sessions' `event_count`, `llm_calls`, and
  * the role in an event's `id`. 3: `llm_calls`' `cost_usd`. */
-export const LANCE_SCHEMA = "seshi/search-lance/3";
+export const LANCE_SCHEMA = "seshi/search-lance/4";
 
 /** The steps of `commit()`, in order: what a crash test fails before. */
 export const COMMIT_STEPS = [
@@ -376,6 +376,7 @@ const CALL_COUNTS = [
   "output_tokens",
   "cache_read_input_tokens",
   "cache_creation_input_tokens",
+  "cache_creation_1h_input_tokens",
   "reasoning_tokens",
   "total_tokens",
 ] as const satisfies readonly (keyof IndexedLlmCall)[];

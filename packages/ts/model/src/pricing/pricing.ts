@@ -12,7 +12,10 @@ interface Rates {
   input: number;
   output: number;
   cached_input?: number;
+  /** The 5-minute cache write. */
   cache_write?: number;
+  /** The 1-hour cache write. */
+  cache_write_1h?: number;
 }
 
 interface Tier extends Partial<Rates> {
@@ -175,8 +178,9 @@ export function inputHoldsCache(usage: TokenUsage, format?: string, model?: stri
 
 /** What `usage` costs under `prices` at `at` (epoch ms), in USD. `holdsCache` says whether
  * `input_tokens` counts the cache reads and writes (`inputHoldsCache`). Reasoning tokens are part
- * of `output_tokens`, as providers bill them. Cache writes are priced at the 5-minute rate: the
- * trace keeps one count of cache writes, not the 5-minute and 1-hour ones apart. */
+ * of `output_tokens`, as providers bill them. Cache writes are priced at the 5-minute rate except
+ * `cache_creation_1h_input_tokens`, their 1-hour part, at the 1-hour rate; `undefined` when there
+ * are 1-hour writes and the prices have no 1-hour rate. */
 export function usageCost(
   usage: TokenUsage,
   prices: ModelPrices,
@@ -186,6 +190,7 @@ export function usageCost(
   if (usage.input_tokens === undefined && usage.output_tokens === undefined) return undefined;
   const cacheRead = count(usage.cache_read_input_tokens);
   const cacheWrite = count(usage.cache_creation_input_tokens);
+  const cacheWriteHour = Math.min(count(usage.cache_creation_1h_input_tokens), cacheWrite);
   const input = holdsCache
     ? Math.max(0, count(usage.input_tokens) - cacheRead - cacheWrite)
     : count(usage.input_tokens);
@@ -195,10 +200,13 @@ export function usageCost(
   const tier = (period.tiers ?? []).filter((t) => prompt > t.above_input_tokens).at(-1);
   const rate = (key: keyof Rates): number | undefined => tier?.[key] ?? period[key];
   const inputRate = rate("input") as number;
+  const hourRate = rate("cache_write_1h");
+  if (cacheWriteHour > 0 && hourRate === undefined) return undefined;
   const usd =
     input * inputRate +
     cacheRead * (rate("cached_input") ?? inputRate) +
-    cacheWrite * (rate("cache_write") ?? inputRate) +
+    (cacheWrite - cacheWriteHour) * (rate("cache_write") ?? inputRate) +
+    cacheWriteHour * (hourRate ?? 0) +
     count(usage.output_tokens) * (rate("output") as number);
   return usd / 1_000_000;
 }

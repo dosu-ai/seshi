@@ -50,6 +50,7 @@ const USAGE_KEYS = [
   "output_tokens",
   "cache_read_input_tokens",
   "cache_creation_input_tokens",
+  "cache_creation_1h_input_tokens",
   "reasoning_tokens",
   "total_tokens",
 ] as const;
@@ -88,6 +89,10 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
   if (call.usage !== undefined && call.usage !== null) {
     if (typeof call.usage !== "object" || Array.isArray(call.usage)) bad("usage must be an object");
     const usage = call.usage as Record<string, unknown>;
+    for (const key of Object.keys(usage)) {
+      if (!(USAGE_KEYS as readonly string[]).includes(key))
+        bad(`usage.${key} is not a token count`);
+    }
     const counts: NonNullable<LlmCall["usage"]> = {};
     for (const key of USAGE_KEYS) {
       const n = usage[key];
@@ -96,23 +101,6 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
         bad(`usage.${key} must be a whole number ≥ 0`);
       }
       counts[key] = n as number;
-    }
-    // A token count a newer seshi records (the schema's `additionalProperties`, named `…_tokens`):
-    // kept as it is, so the trace reads the same, and left out of every total this version adds.
-    for (const [key, n] of Object.entries(usage)) {
-      if ((USAGE_KEYS as readonly string[]).includes(key) || n === undefined || n === null)
-        continue;
-      if (!key.endsWith("_tokens")) bad(`usage.${key} is not a token count`);
-      if (!Number.isInteger(n) || (n as number) < 0) {
-        bad(`usage.${key} must be a whole number ≥ 0`);
-      }
-      // A plain assignment would send `__proto__` to the prototype setter and lose it.
-      Object.defineProperty(counts, key, {
-        value: n,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
     }
     out.usage = counts;
   }

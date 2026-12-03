@@ -117,30 +117,6 @@ describe("spec/testdata/objects", () => {
     expect(() => continued([[2, 100 + n]])).toThrow(/past the session/);
   });
 
-  it("keeps a token count a newer seshi records, and refuses one that is not a count", () => {
-    const trace = read(join(dir, "trace.claude-code.json")) as Trace;
-    const calls = trace.llm_calls ?? [];
-    const withUsage = (usage: Record<string, unknown>) =>
-      calls.map((c, i) => (i === 0 ? { ...c, usage: { ...c.usage, ...usage } } : c));
-    const parse = (usage: Record<string, unknown>) =>
-      parseTrace(trace.records, {
-        format: trace.format,
-        llm_calls: withUsage(usage) as Trace["llm_calls"],
-      });
-    const newer = { cache_creation_1h_input_tokens: 400 };
-    expect(parse(newer).llm_calls?.[0]?.usage).toMatchObject(newer);
-    check("trace.schema.json", { ...trace, llm_calls: withUsage(newer) });
-    const validate = ajv.getSchema("trace.schema.json");
-    for (const bad of [-1, 1.5, "400"]) {
-      expect(() => parse({ cache_creation_1h_input_tokens: bad })).toThrow(/whole number/);
-      expect(validate?.({ ...trace, llm_calls: withUsage({ later_tokens: bad }) })).toBe(false);
-    }
-    expect(() => parse({ cost: 1 })).toThrow(/not a token count/);
-    expect(validate?.({ ...trace, llm_calls: withUsage({ cost: 1 }) })).toBe(false);
-    const proto = parse(JSON.parse('{"__proto___tokens": 1}')).llm_calls?.[0]?.usage;
-    expect(proto).toMatchObject({ __proto___tokens: 1 });
-  });
-
   it("refuses objects that break the contract", () => {
     const trace = read(join(dir, "trace.claude-code.json"));
     const validate = ajv.getSchema("trace.schema.json");

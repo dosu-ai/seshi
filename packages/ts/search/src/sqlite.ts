@@ -32,7 +32,7 @@ import { indexText, MATCH_END, MATCH_START } from "./snippet";
  * before seshi 0.16 carry the format filled in from the session. 4: sessions gained `labels`. 5:
  * sessions' `repo`, `harness`, `agent_version` and `models`. 6: events' `seq`, `tool_call_id`, `ok`
  * and `chars`, sessions' `event_count`, and the `llm_calls` table. 7: `llm_calls`' `cost_usd`. */
-export const INDEX_SCHEMA = "seshi/search-index/7";
+export const INDEX_SCHEMA = "seshi/search-index/8";
 
 const SNIPPET_TOKENS = 24;
 
@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   output_tokens INTEGER,
   cache_read_input_tokens INTEGER,
   cache_creation_input_tokens INTEGER,
+  cache_creation_1h_input_tokens INTEGER,
   reasoning_tokens INTEGER,
   total_tokens INTEGER,
   cost_usd REAL,
@@ -229,6 +230,7 @@ const CALL_COLUMNS = [
   "output_tokens",
   "cache_read_input_tokens",
   "cache_creation_input_tokens",
+  "cache_creation_1h_input_tokens",
   "reasoning_tokens",
   "total_tokens",
   "cost_usd",

@@ -15,7 +15,14 @@ const MODEL = {
   provider: "acme",
   model: "claude-test-1",
   periods: [
-    { from: "2026-01-01T00:00:00.000Z", input: 2, output: 10, cached_input: 0.2, cache_write: 2.5 },
+    {
+      from: "2026-01-01T00:00:00.000Z",
+      input: 2,
+      output: 10,
+      cached_input: 0.2,
+      cache_write: 2.5,
+      cache_write_1h: 4,
+    },
     {
       from: "2026-06-01T00:00:00.000Z",
       input: 1,
@@ -63,6 +70,26 @@ describe("usageCost", () => {
     );
     // 1,000 × 2 + 20,000 × 0.2 + 3,000 × 2.5 + 500 × 10, per million.
     expect(usd).toBeCloseTo(0.0185, 10);
+  });
+
+  it("prices the 1-hour part of the cache writes at the 1-hour rate", () => {
+    const usage = {
+      input_tokens: 1_000,
+      output_tokens: 500,
+      cache_read_input_tokens: 20_000,
+      cache_creation_input_tokens: 3_000,
+      cache_creation_1h_input_tokens: 1_000,
+    };
+    // 1,000 × 2 + 20,000 × 0.2 + 2,000 × 2.5 + 1,000 × 4 + 500 × 10, per million.
+    expect(usageCost(usage, MODEL, at("2026-02-01T00:00:00Z"))).toBeCloseTo(0.02, 10);
+    // More 1-hour writes than writes cannot be: the writes are all 1-hour ones.
+    const over = { ...usage, cache_creation_1h_input_tokens: 9_000 };
+    // 1,000 × 2 + 20,000 × 0.2 + 3,000 × 4 + 500 × 10, per million.
+    expect(usageCost(over, MODEL, at("2026-02-01T00:00:00Z"))).toBeCloseTo(0.023, 10);
+    // No 1-hour rate (the later period): unpriced rather than guessed.
+    expect(usageCost(usage, MODEL, at("2026-07-01T00:00:00Z"))).toBeUndefined();
+    const fiveMinutes = { ...usage, cache_creation_1h_input_tokens: 0 };
+    expect(usageCost(fiveMinutes, MODEL, at("2026-07-01T00:00:00Z"))).toBeGreaterThan(0);
   });
 
   it("takes cached tokens out of input for a model whose usage counts them in it", () => {
@@ -250,12 +277,18 @@ describe("callCost", () => {
     expect(callCost(fast)).toBeUndefined();
   });
 
-  it("ignores token counts it does not know, as a newer seshi may record", () => {
-    const usage = { input_tokens: 1_000, output_tokens: 100 };
+  it("prices Claude's 1-hour cache writes at the catalogue's 1-hour rate", () => {
     const model = "claude-opus-5-5";
-    const plain = callCost({ id: "c", model, usage });
-    const newer = { ...usage, cache_creation_1h_input_tokens: 400 };
-    expect(callCost({ id: "c", model, usage: newer })).toBe(plain);
+    const period = findPrices(model)?.periods.at(-1);
+    expect(period?.cache_write_1h).toBeGreaterThan(period?.cache_write ?? Infinity);
+    const usage = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 1_000_000 };
+    const hour = { ...usage, cache_creation_1h_input_tokens: 1_000_000 };
+    expect(callCost({ id: "c", model, usage }, "claude-code")).toBeCloseTo(
+      period?.cache_write ?? 0,
+    );
+    expect(callCost({ id: "c", model, usage: hour }, "claude-code")).toBeCloseTo(
+      period?.cache_write_1h ?? 0,
+    );
   });
 });
 

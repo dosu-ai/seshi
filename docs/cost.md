@@ -51,15 +51,17 @@ WHERE c.started_at > now() - INTERVAL 30 DAY GROUP BY ALL ORDER BY usd DESC NULL
   and applied to Anthropic's own rates only. A fast call of a model not listed there, a fast call
   priced at another provider's rates (Google Cloud and Microsoft Foundry set their own), and a
   speed seshi does not know are left unpriced.
+- **Cache writes**: Anthropic bills a write kept for an hour above one kept for five minutes.
+  Claude Code and the Claude Console record the two apart, and a trace keeps
+  `cache_creation_input_tokens` (all writes) and `cache_creation_1h_input_tokens` (the 1-hour
+  part of them). The 1-hour part is priced at Tokedex's `cacheWriteLong` rate, the rest at the
+  5-minute rate; a call with 1-hour writes on prices with no 1-hour rate is left unpriced. Older
+  seshi versions refuse a trace that holds `cache_creation_1h_input_tokens`: upgrade every
+  client and server that reads the bucket.
 
-What it is not: a bill. Cache writes are priced at the 5-minute rate: Claude Code and the Claude
-Console record the 5-minute and 1-hour writes apart, but a trace keeps one count of cache writes
-(`cache_creation_input_tokens`). Readers from this version on keep a token count they do not know
-(a whole number named `…_tokens`) and leave it out of their sums, so a later version can record the 1-hour writes apart without
-older readers refusing its traces; versions before this one do refuse them, so that waits until
-this one is widely installed. Batch and priority discounts are not known, and a model the
-catalogue does not list (older or retired models, such as `claude-sonnet-4-5`) is left unpriced
-rather than guessed.
+What it is not: a bill. Batch and priority discounts are not known, and a model the catalogue
+does not list (older or retired models, such as `claude-sonnet-4-5`) is left unpriced rather than
+guessed.
 
 ## Updating the prices
 

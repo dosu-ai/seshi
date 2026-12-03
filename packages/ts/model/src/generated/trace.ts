@@ -141,15 +141,16 @@ export interface LlmCall {
 /** Consecutive records, `[start, end)`: from record index `start` up to but not including `end`, so `end` > `start`. */
 export type RecordRun = number[];
 
-/** Token counts as the provider reports them. A count not named here (its name ends in `_tokens`) is one a newer seshi records: a reader keeps it and leaves it out of what it adds up. */
+/** Token counts as the provider reports them. */
 export interface TokenUsage {
   input_tokens?: number;
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  /** The part of `cache_creation_input_tokens` written to the cache for an hour (Anthropic's 1-hour TTL), billed at a higher rate than the 5-minute writes that make up the rest. */
+  cache_creation_1h_input_tokens?: number;
   reasoning_tokens?: number;
   total_tokens?: number;
-  [key: string]: number | undefined;
 }
 
 export type EventRole =
@@ -347,11 +348,11 @@ export const JSON_SCHEMA = {
         output_tokens: { type: "integer", minimum: 0 },
         cache_read_input_tokens: { type: "integer", minimum: 0 },
         cache_creation_input_tokens: { type: "integer", minimum: 0 },
+        cache_creation_1h_input_tokens: { type: "integer", minimum: 0 },
         reasoning_tokens: { type: "integer", minimum: 0 },
         total_tokens: { type: "integer", minimum: 0 },
       },
-      propertyNames: { pattern: "_tokens$" },
-      additionalProperties: { type: "integer", minimum: 0 },
+      additionalProperties: false,
     },
     EventRole: {
       enum: ["user", "assistant", "tool_call", "tool_result", "system", "observation", "reasoning"],

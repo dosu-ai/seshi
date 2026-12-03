@@ -244,6 +244,7 @@ CREATE VIEW llm_calls (
   output_tokens               BIGINT,
   cache_read_input_tokens     BIGINT,
   cache_creation_input_tokens BIGINT,
+  cache_creation_1h_input_tokens BIGINT,  -- the part of cache_creation_input_tokens written for an hour
   reasoning_tokens            BIGINT,
   total_tokens                BIGINT,
   cost_usd                    DOUBLE,   -- USD at the prices of the call's start; NULL for a model with no price

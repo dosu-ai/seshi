@@ -1,7 +1,8 @@
 /** What each model call in a Claude Code transcript cost, which `@letta-ai/trajectory` drops.
  *
  * Every assistant line carries the API response it is part of: `requestId`, and in `message`
- * the response `id`, the `model`, `stop_reason` and `usage` (input, output and cache tokens).
+ * the response `id`, the `model`, `stop_reason` and `usage` (input, output and cache tokens, and
+ * in `usage.cache_creation` the cache writes by lifetime, of which the 1-hour ones are kept).
  * Claude Code writes one line per content block, so several lines can share one request; the
  * call is keyed by `requestId` (else the message id, else the line's uuid), and the last line's
  * usage and stop reason, the most complete, win. A speed other than the standard one that the
@@ -31,6 +32,11 @@ function usageOf(value: unknown): TokenUsage | undefined {
   for (const key of USAGE_KEYS) {
     const n = value[key];
     if (typeof n === "number" && Number.isFinite(n) && n >= 0) usage[key] = n;
+  }
+  const byLifetime = value.cache_creation;
+  const hour = isObject(byLifetime) ? byLifetime.ephemeral_1h_input_tokens : undefined;
+  if (typeof hour === "number" && Number.isFinite(hour) && hour >= 0) {
+    usage.cache_creation_1h_input_tokens = hour;
   }
   return Object.keys(usage).length > 0 ? usage : undefined;
 }

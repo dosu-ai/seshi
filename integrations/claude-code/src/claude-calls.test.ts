@@ -25,3 +25,21 @@ describe("claudeCodeCalls", () => {
     expect(calls[0]?.usage).toEqual({ input_tokens: 10, output_tokens: 5 });
   });
 });
+
+describe("claudeCodeCalls cache writes", () => {
+  it("keeps the 1-hour part of the cache writes", () => {
+    const usage = {
+      input_tokens: 10,
+      output_tokens: 5,
+      cache_creation_input_tokens: 700,
+      cache_creation: { ephemeral_5m_input_tokens: 300, ephemeral_1h_input_tokens: 400 },
+    };
+    const { calls } = claudeCodeCalls(line("req_1", usage));
+    expect(calls[0]?.usage).toEqual({
+      input_tokens: 10,
+      output_tokens: 5,
+      cache_creation_input_tokens: 700,
+      cache_creation_1h_input_tokens: 400,
+    });
+  });
+});
