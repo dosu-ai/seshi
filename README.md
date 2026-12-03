@@ -153,13 +153,9 @@ Everything else is in [docs/](docs/README.md).
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
-| Gemini CLI | — | — | — | ✓ |
+| Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
 | Devin | — | — | — | — |
 | Factory Droid | — | — | — | — |
-
-Gemini CLI's session files (the JSONL log it writes since v0.39, and the JSON document before
-it) are read when sent through the HTTP API, an SDK or an S3 source; `seshi upload` takes only
-the agents seshi captures live.
 
 ### Cloud and managed agents
 

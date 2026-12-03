@@ -1,19 +1,10 @@
 import { lettaAdapter } from "@seshi/formats";
 import { defineIntegration, type FormatAdapter } from "@seshi/kit";
 
-/* Gemini CLI's sessions (`~/.gemini/tmp/<project>/chats/session-*.jsonl`).
- *
- * Since v0.39.0 (April 2026) a session is a JSONL log Gemini CLI only appends to: a metadata line
- * (`sessionId`, `projectHash`, `startTime`, …), then each message as a line, written again whole
- * whenever it changes (a tool call's result arrives that way, under the message's `id`), `$set`
- * lines that update the metadata, `$rewindTo` lines that drop a message and everything after it,
- * and, since v0.64.0, `$patch` lines with deltas. Before that, a session was one JSON document,
- * `{sessionId, projectHash, …, messages: [...]}`, which is still read as it is.
- *
- * The log is replayed into that document the way Gemini CLI's own loader does
- * (`createJsonlRecordAccumulator`, packages/core/src/services/chatRecordingService.ts), and the
- * library reads the document. A line means something only with the lines before it, so the
- * format takes whole logs, never chunks. */
+/* Gemini CLI's sessions: since v0.39 an append-only JSONL log, before that one JSON document.
+ * The log is replayed into the document the way Gemini CLI's own loader does
+ * (`createJsonlRecordAccumulator` in its chatRecordingService.ts). A line means something only
+ * with the lines before it, so the format takes whole logs, never chunks. */
 
 type Json = Record<string, unknown>;
 
