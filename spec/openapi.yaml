@@ -592,6 +592,18 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: |
+            `ingest_busy`: the server is taking in as many uploads and OTLP requests as
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow, refused before
+            its body is read or while it is read; send it again after `Retry-After` (1 to 4 s).
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "502": { $ref: "#/components/responses/StorageError" }
 
     get:
@@ -1434,6 +1446,19 @@ paths:
               schema: { $ref: "#/components/schemas/OtlpStatus" }
         "415":
           description: A `Content-Type` other than `application/x-protobuf` or `application/json`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "429":
+          description: |
+            The server is taking in as many uploads and OTLP requests as
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow (`code` 14,
+            unavailable), refused before the body is read or while it is read; exporters retry
+            after `Retry-After` (1 to 4 s).
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OtlpStatus" }
@@ -3266,6 +3291,13 @@ components:
         tool_name: { type: string }
         tool_call_id: { type: string }
         ok: { type: boolean }
+        size:
+          description: On a tool result, its size before normalization cut it (`trace.schema.json#/$defs/ToolResultSize`).
+          type: object
+          required: [chars]
+          properties:
+            chars: { type: integer, minimum: 0, description: Its length in Unicode code points. }
+            bytes: { type: integer, minimum: 0, description: The decoded bytes of its binary parts, when it had any. }
 
     Trace:
       description: "`trace.<content_hash>.json.gz`, decoded: the stored canonical trace, immutable and content-addressed, as in `layout.md`."

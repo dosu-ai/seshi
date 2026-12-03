@@ -88,12 +88,17 @@ export const lanceSection = z
       .describe(
         "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks at the end of a pass and after each page that more of the pass follows. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. It removes no old versions and does not move the next optimize.",
       ),
+    batch_bytes: bytes()
+      .prefault("32MiB")
+      .describe(
+        "About how many bytes of rows one commit of the worker's holds (event text, counted three times for the prefixes indexed with it, and an estimate for the other columns). It ends a commit part way through a feed page once it holds them, so the worker's memory follows this setting rather than how long the backlog's sessions are: a commit is about this much and a quarter more, or, past that, one session when a single session is larger, and up to eight when long sessions follow short ones. Smaller commits cost more compactions (optimize_rows). 0 for no bound: each page (up to 500 feed entries) is one commit.",
+      ),
     scan_rows: z
       .int()
       .min(0)
-      .default(20_000)
+      .optional()
       .describe(
-        "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Past it the search reads the full-text index alone, so it stays fast during a large upload, finds the newest sessions once the worker has indexed them, and says partial: true meanwhile. 0 never scans by the count. Keep it above optimize_rows: below it, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, until the hourly optimize. Every page is decided alone, so a cursor can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says.",
+        "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Unset, it is one fewer than optimize_rows: a search scans every tail too small to start a compaction and finds those sessions at once. From optimize_rows on, a compaction is running or due, and the search reads the full-text index alone: it stays fast, says partial: true, and finds those sessions once the compaction finishes. Under heavy ingest, with optimize_rows or more rows committed for each compaction, most searches during a compaction are partial. 0 never scans by the count. A value that is set is compared with the tail itself, whatever optimize_rows is. At optimize_rows or above, a search scans a tail of up to this many while a compaction indexes it, and is slower for as long as the compaction runs. A bigger tail is still read from the index alone: with scan_rows and optimize_rows both 10000, a 13000-row page is. Below optimize_rows - 1, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, until the hourly optimize. Before it followed optimize_rows, the default was 20000. Setting 20000 restores that cutoff and the bound for a missing full-text index. Unset, optimize_rows 10000 scans up to 9999 rows where that default scanned 20000, and optimize_rows 50000 scans up to 49999 where it stopped at 20000. Every page is decided alone, so a cursor can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says. With a full-text index missing, a search scans the whole table up to this many rows (20000 when unset) and answers 503 past it. Unset, a search also scans up to 20000 rows outside a prefix index that LanceDB skipped while the whole-word index is caught up.",
       ),
     scrub: duration()
       .refine((ms) => ms > 0, "must be above 0")
@@ -113,6 +118,22 @@ export const lanceSection = z
       .min(100)
       .default(100_000)
       .describe("Records a search sorted by recency reads at most."),
+    prefix: z
+      .boolean()
+      .default(true)
+      .describe(
+        "Fill the text_prefix column and build its full-text index, which word* queries read. false leaves the column empty and unindexed, which cuts compaction time, scrub memory and storage; word* then answers 400, while a negated prefix (-word*) still works. Changing it rebuilds the index beside the live one. Set it only once every server runs a release that has it: an older API server answers word* with 503 on an index built without prefixes, and an older worker still running fills them in.",
+      ),
+    index_cache: bytes({ min: 16 * 1024 ** 2 })
+      .prefault("512MiB")
+      .describe(
+        "LanceDB Session index cache capacity in bytes (default 512MiB instead of LanceDB's 6GiB default).",
+      ),
+    metadata_cache: bytes({ min: 4 * 1024 ** 2 })
+      .prefault("128MiB")
+      .describe(
+        "LanceDB Session metadata cache capacity in bytes (default 128MiB instead of LanceDB's 1GiB default).",
+      ),
   })
   .superRefine((section, ctx) => {
     if (section.uri === undefined) {
@@ -226,8 +247,7 @@ export const sqlSection = z
       .describe(
         "How long a statement may run. On SQLite the worker is killed at this time (SQLite has no interrupt) and a new one started.",
       ),
-    memory: bytes()
-      .refine((n) => n >= 16 * 1024 ** 2, "must be at least 16MiB")
+    memory: bytes({ min: 16 * 1024 ** 2 })
       .prefault("1GiB")
       .describe(
         "Memory a statement may use inside the engine: on SQLite its hard_heap_limit, which Bun's own SQLite on Linux holds and macOS's system SQLite ignores; on LanceDB DuckDB's memory_limit, with nothing spilled to disk.",
@@ -238,8 +258,7 @@ export const sqlSection = z
       .max(64)
       .default(2)
       .describe("Threads DuckDB runs a statement on, per worker (LanceDB only; SQLite uses one)."),
-    worker_memory: bytes()
-      .refine((n) => n >= 64 * 1024 ** 2, "must be at least 64MiB")
+    worker_memory: bytes({ min: 64 * 1024 ** 2 })
       .prefault("2GiB")
       .describe(
         "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another.",

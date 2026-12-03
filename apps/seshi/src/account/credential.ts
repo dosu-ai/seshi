@@ -40,8 +40,17 @@ export interface Credential {
   fallback?: string;
 }
 
+/** The org key a managed config hands out (fleet rollout), for its own server only. */
+export interface ManagedOrgKey {
+  server: string;
+  file: string;
+  /** Reads the key; throws when the file is missing or cannot be trusted. */
+  read(): string;
+}
+
 export interface CredentialOptions {
   logins: Logins;
+  managedOrgKey?: ManagedOrgKey;
   env: Record<string, string | undefined>;
   configuredUser?: ConfiguredUser;
   fetch?: Fetch;
@@ -129,7 +138,11 @@ export async function credentialFor(
   purpose: Purpose,
 ): Promise<Credential> {
   const profile = options.logins.get(server);
-  if (!profile) throw new NotSignedIn(server);
+  if (!profile) {
+    const managed = options.managedOrgKey;
+    if (managed && managed.server === server) return managedOrgKeyCredential(options, managed);
+    throw new NotSignedIn(server);
+  }
   const now = (options.now ?? (() => new Date()))();
   const missing = () =>
     new NotSignedIn(profile.server, `the stored credential for ${profile.server} is gone`);
@@ -204,4 +217,41 @@ export async function credentialFor(
       };
     }
   }
+}
+
+/** The org key from the managed config's file, with the username resolved as `seshi login
+ * --key` would: used when the user has not signed in themselves. */
+async function managedOrgKeyCredential(
+  options: CredentialOptions,
+  managed: ManagedOrgKey,
+): Promise<Credential> {
+  let key: string;
+  try {
+    key = managed.read().trim();
+  } catch (err) {
+    throw new NotSignedIn(
+      managed.server,
+      `the managed org key (${managed.file}) cannot be used: ${(err as Error).message}`,
+    );
+  }
+  if (key === "") {
+    throw new NotSignedIn(managed.server, `the managed org key (${managed.file}) is empty`);
+  }
+  const { user } = await resolveUser({
+    env: options.env,
+    ...(options.configuredUser ? { configured: options.configuredUser } : {}),
+    ...(options.gitEmail ? { gitEmail: options.gitEmail } : {}),
+  });
+  return {
+    server: managed.server,
+    token: key,
+    user,
+    profile: {
+      server: managed.server,
+      mode: "org_key",
+      user,
+      stored_in: managed.file,
+      signed_in_at: "",
+    },
+  };
 }

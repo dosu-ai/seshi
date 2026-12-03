@@ -36,7 +36,10 @@
       "text": "a.txt",
       "timestamp": "2026-09-02T00:00:03.000Z",
       "tool_call_id": "toolu_01Usage0001",
-      "tool_name": "Bash"
+      "tool_name": "Bash",
+      "size": {
+        "chars": 5
+      }
     },
     {
       "index": 4,

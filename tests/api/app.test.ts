@@ -157,6 +157,127 @@ describe("request bodies", () => {
     expect(declared.pulled.bytes).toBe(0);
   });
 
+  it("answers 429 ingest_busy with Retry-After past [limits] max_concurrent_ingest, before reading the body", async () => {
+    const gated = createApp({
+      store,
+      storage: { url: store.url },
+      tokens: [{ token: TOKEN, owner: "acme" }],
+      limits: {
+        max_records: 50_000,
+        max_records_bytes: 32 << 20,
+        max_upload_bytes: 64 << 20,
+        max_concurrent_ingest: 1,
+      },
+    });
+    const upload = (body: ReadableStream<Uint8Array>, length: number) =>
+      gated.fetch(
+        new Request("http://seshi.test/v1/sessions", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            "content-type": "application/json",
+            "content-length": String(length),
+          },
+          body,
+          duplex: "half",
+        } as RequestInit),
+      );
+    const bytes = (session: string) =>
+      new TextEncoder().encode(
+        JSON.stringify({ format: "claude-code", session_id: session, transcript: CLAUDE }),
+      );
+    // The first upload holds the one slot while its body is read; it has not arrived yet.
+    const first = bytes("first");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(first.slice(0, 10));
+        await held;
+        controller.enqueue(first.slice(10));
+        controller.close();
+      },
+    });
+    const pending = upload(slow, first.length);
+    await Bun.sleep(20);
+    const second = bytes("second");
+    const waiting = streamed(second);
+    const busy = await upload(waiting.stream, second.length);
+    expect(busy.status).toBe(429);
+    expect(busy.headers.get("retry-after")).toMatch(/^[1-4]$/);
+    expect((await busy.json()).error.code).toBe("ingest_busy");
+    expect(waiting.pulled.bytes).toBe(0);
+    release();
+    expect((await pending).status).toBe(201);
+    // The slot is free again.
+    const again = streamed(second);
+    expect((await upload(again.stream, second.length)).status).toBe(201);
+  });
+
+  it("counts a gzipped upload at its inflated size: one that grows past [limits] max_ingest_bytes behind another is refused 429", async () => {
+    const payload = (session: string) =>
+      new TextEncoder().encode(
+        JSON.stringify({ format: "claude-code", session_id: session, transcript: CLAUDE }),
+      );
+    const first = payload("first");
+    const zipped = Bun.gzipSync(payload("second"));
+    // Room for the second's wire bytes at the door, not for it inflated.
+    expect(zipped.length * 2).toBeLessThan(first.length);
+    const gated = createApp({
+      store,
+      storage: { url: store.url },
+      tokens: [{ token: TOKEN, owner: "acme" }],
+      limits: {
+        max_records: 50_000,
+        max_records_bytes: 32 << 20,
+        max_upload_bytes: 64 << 20,
+        max_concurrent_ingest: 0,
+        max_ingest_bytes: first.length + zipped.length,
+      },
+    });
+    const upload = (body: ReadableStream<Uint8Array>, headers: Record<string, string> = {}) =>
+      gated.fetch(
+        new Request("http://seshi.test/v1/sessions", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            "content-type": "application/json",
+            ...headers,
+          },
+          body,
+          duplex: "half",
+        } as RequestInit),
+      );
+    // The oldest upload holds most of the bytes while its body arrives, with no Content-Length.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(first.slice(0, first.length - 10));
+        await held;
+        controller.enqueue(first.slice(first.length - 10));
+        controller.close();
+      },
+    });
+    const pending = upload(slow);
+    await Bun.sleep(20);
+    // A second, small on the wire, inflates past what is left: refused while it is read.
+    const busy = await upload(streamed(zipped, 16).stream, {
+      "content-encoding": "gzip",
+      "content-length": String(zipped.length),
+    });
+    expect(busy.status).toBe(429);
+    expect(busy.headers.get("retry-after")).toMatch(/^[1-4]$/);
+    expect((await busy.json()).error.code).toBe("ingest_busy");
+    // The oldest goes on growing past the bytes and is stored.
+    release();
+    expect((await pending).status).toBe(201);
+  });
+
   it("inflates a gzipped upload as it arrives: a gzip bomb stops at the cap (413)", async () => {
     // An ordinary gzipped upload, sent chunked, is stored.
     const payload = JSON.stringify({ format: "claude-code", session_id: "gz", transcript: CLAUDE });

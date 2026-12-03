@@ -18,6 +18,9 @@ export interface Job {
   readonly placement: JobPlacement;
   /** How long to wait after a run ends before the next starts. */
   readonly intervalMs: number;
+  /** How long to wait before the next run when this one said more is waiting: the runner's
+   * `moreDelayMs` when absent. */
+  readonly moreDelayMs?: number;
   readonly source?: string;
   /** One run. It should stop early when `signal` aborts. A throw is the run's error. */
   run(signal: AbortSignal): Promise<JobResult | undefined>;
@@ -26,7 +29,8 @@ export interface Job {
   backlog?(): Promise<Record<string, number> | undefined>;
 }
 
-const MORE_DELAY_MS = 10;
+/** The wait before the next run when a run said more is waiting (`worker.more_delay`). */
+export const MORE_DELAY_MS = 1_000;
 
 export const RETRY_BASE_MS = 5_000;
 
@@ -44,6 +48,9 @@ export interface JobRunnerOptions {
   log?: Logger;
   /** The first retry after a failed run (`RETRY_BASE_MS`); tests shorten it. */
   retryBaseMs?: number;
+  /** The wait before the next run of a job that said more is waiting (`MORE_DELAY_MS`): what
+   * paces a backfill, so a long one does not keep the worker busy without a pause. */
+  moreDelayMs?: number;
 }
 
 export class JobRunner {
@@ -59,6 +66,7 @@ export class JobRunner {
   private readonly now: () => Date;
   private readonly log: Logger | undefined;
   private readonly retryBaseMs: number;
+  private readonly moreDelayMs: number;
   private readonly failing = new Map<string, number>();
 
   constructor(options: JobRunnerOptions) {
@@ -66,9 +74,11 @@ export class JobRunner {
     this.now = options.now ?? (() => new Date());
     this.log = options.log;
     this.retryBaseMs = options.retryBaseMs ?? RETRY_BASE_MS;
+    this.moreDelayMs = options.moreDelayMs ?? MORE_DELAY_MS;
   }
 
-  /** How long after a run ends the next starts: at once when it said more is waiting; after
+  /** How long after a run ends the next starts: after the more delay (never past the interval)
+   * when it said more is waiting; after
    * a failure, `retryBaseMs` doubled per failure in a row, never past the interval; otherwise
    * the interval. */
   delayAfter(job: Job, record: JobRecord): number {
@@ -76,7 +86,9 @@ export class JobRunner {
       const n = this.failing.get(job.name) ?? 1;
       return Math.min(job.intervalMs, this.retryBaseMs * 2 ** Math.min(n - 1, 30));
     }
-    if (record.last_outcome === "ok" && this.moreWaiting.has(job.name)) return MORE_DELAY_MS;
+    if (record.last_outcome === "ok" && this.moreWaiting.has(job.name)) {
+      return Math.min(job.intervalMs, job.moreDelayMs ?? this.moreDelayMs);
+    }
     return job.intervalMs;
   }
 

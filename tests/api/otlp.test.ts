@@ -221,6 +221,76 @@ describe("POST /otlp/v1/traces", () => {
     expect(found.total).toBe(1);
   });
 
+  it("answers 429 with Retry-After past [limits] max_concurrent_ingest, before reading the body", async () => {
+    const gated = await bootInstance(
+      '[limits]\nmax_concurrent_ingest = 1\n[[sources]]\nid = "console"\ntype = "otlp"\nfilter = { min_chars = 50 }',
+      { now: () => clock, roles: ["api", "worker"] },
+    );
+    try {
+      const gatedApp = createApp(gated.instance);
+      const ops = (await gated.instance.auth.initAdmin({ owner: "ops" })).admin?.token as string;
+      const minted = await gatedApp.fetch(
+        new Request("http://seshi.test/v1/tokens", {
+          method: "POST",
+          headers: { authorization: `Bearer ${ops}`, "content-type": "application/json" },
+          body: JSON.stringify({ kind: "service", service: "console", scopes: ["sessions:write"] }),
+        }),
+      );
+      const token = ((await minted.json()) as { token: string }).token;
+      const body = new TextEncoder().encode(JSON.stringify(fixture("managed-agents-session")));
+      const post = (stream: ReadableStream<Uint8Array>) =>
+        gatedApp.fetch(
+          new Request("http://seshi.test/otlp/v1/traces", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+              "content-length": String(body.length),
+            },
+            body: stream,
+            duplex: "half",
+          } as RequestInit),
+        );
+      // The first request holds the one slot while its body arrives.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const pending = post(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(body.slice(0, 10));
+            await held;
+            controller.enqueue(body.slice(10));
+            controller.close();
+          },
+        }),
+      );
+      await Bun.sleep(20);
+      let pulled = 0;
+      const refused = await post(
+        new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              pulled++;
+              controller.enqueue(body);
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+      );
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get("retry-after")).toMatch(/^[1-4]$/);
+      expect(await refused.json()).toMatchObject({ code: 14 });
+      expect(pulled).toBe(0);
+      release();
+      expect((await pending).status).toBe(200);
+    } finally {
+      await gated.cleanup();
+    }
+  });
+
   it("takes JSON, keeps a span sent twice once, and drops the SDK's copy of a response", async () => {
     const request = fixture("messages-tool-runner");
     expect((await send(request, { encoding: "json" })).status).toBe(200);

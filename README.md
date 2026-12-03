@@ -61,7 +61,9 @@ npm i -g @dosu/seshi                                                            
 ```
 
 On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex`.
-[docs/install.md](docs/install.md) has the platforms, options and checksums.
+[docs/install.md](docs/install.md) has the platforms, options and checksums. Rolling it out to a
+whole team's machines with an MDM (Jamf, Kandji, Intune, Workspace ONE)? See
+[docs/fleet.md](docs/fleet.md).
 
 ### Try it in under a minute (private local sandbox)
 

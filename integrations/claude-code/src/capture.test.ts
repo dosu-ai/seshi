@@ -72,16 +72,31 @@ describe("Claude Code's hooks (F9.2)", () => {
   });
 
   it("captures a subagent's own transcript as its own session, child of the main one", () => {
-    const { captures } = parse("SubagentStop", payload("SubagentStop"));
+    const transcript = join(home, "subagents", "agent-a1b2c3.jsonl");
+    mkdirSync(join(home, "subagents"));
+    writeFileSync(transcript, "");
+    const body = { ...payload("SubagentStop"), agent_transcript_path: transcript };
+    const { captures } = parse("SubagentStop", body);
     expect(captures[1]).toEqual({
       session_id: "agent-a1b2c3",
-      transcript_path:
-        "/Users/dev/.claude/projects/-Users-dev-code-app/1f2e3d4c-5b6a-4789-9abc-def012345678/subagents/agent-a1b2c3.jsonl",
+      transcript_path: transcript,
       cwd: "/Users/dev/code/app",
       parent_session_id: "1f2e3d4c-5b6a-4789-9abc-def012345678",
       final: true,
     });
     expect(parse("SubagentStop", payload("SubagentStop-older")).captures).toHaveLength(1);
+  });
+
+  it("leaves out a subagent whose transcript Claude Code never wrote, and keeps the main one", () => {
+    // The fixture names a transcript under /Users/dev that is not on this machine.
+    expect(parse("SubagentStop", payload("SubagentStop")).captures).toEqual([
+      {
+        session_id: "1f2e3d4c-5b6a-4789-9abc-def012345678",
+        transcript_path:
+          "/Users/dev/.claude/projects/-Users-dev-code-app/1f2e3d4c-5b6a-4789-9abc-def012345678.jsonl",
+        cwd: "/Users/dev/code/app",
+      },
+    ]);
   });
 
   it("exports the session id on SessionStart for the /session-capture skill, when Claude Code gives a file", () => {

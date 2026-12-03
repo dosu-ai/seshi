@@ -1,3 +1,65 @@
+## [0.45.1](https://github.com/dosu-ai/seshi/compare/v0.45.0...v0.45.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **capture:** skip Claude Code subagents whose transcript was never written ([2793dd6](https://github.com/dosu-ai/seshi/commit/2793dd6a57df537030c0f35848df8635642df5c2))
+
+# [0.45.0](https://github.com/dosu-ai/seshi/compare/v0.44.0...v0.45.0) (2026-12-03)
+
+
+### Features
+
+* roll seshi out to a managed fleet with MDM/UEM ([#132](https://github.com/dosu-ai/seshi/issues/132)) ([c536122](https://github.com/dosu-ai/seshi/commit/c53612262a771fbf48c55c92f9f4fdf5dbc7bf36))
+
+# [0.44.0](https://github.com/dosu-ai/seshi/compare/v0.43.0...v0.44.0) (2026-12-02)
+
+
+### Features
+
+* **search:** bound LanceDB compaction, caches, and optional prefix indexing ([#130](https://github.com/dosu-ai/seshi/issues/130)) ([6130df1](https://github.com/dosu-ai/seshi/commit/6130df1952b2b719883f3c174368a3079970881c))
+
+# [0.43.0](https://github.com/dosu-ai/seshi/compare/v0.42.0...v0.43.0) (2026-12-02)
+
+
+### Features
+
+* **search:** bound LanceDB index commits by bytes (search.lance.batch_bytes) ([#131](https://github.com/dosu-ai/seshi/issues/131)) ([51d22d6](https://github.com/dosu-ai/seshi/commit/51d22d68a1cd0bb1ee4d423e64e260e685ae1215))
+
+# [0.42.0](https://github.com/dosu-ai/seshi/compare/v0.41.1...v0.42.0) (2026-12-02)
+
+
+### Features
+
+* pace backfills and bound ingest memory (more_delay, ingest 429, sliced LanceDB merges) ([#126](https://github.com/dosu-ai/seshi/issues/126)) ([3de967a](https://github.com/dosu-ai/seshi/commit/3de967a789ae7c00af7e622ddf518b53c90be86d))
+* record each tool result's size before normalization cuts it ([#127](https://github.com/dosu-ai/seshi/issues/127)) ([5b3890a](https://github.com/dosu-ai/seshi/commit/5b3890acca72050e4f77fe116030be78b34e762b))
+
+## [0.41.1](https://github.com/dosu-ai/seshi/compare/v0.41.0...v0.41.1) (2026-12-02)
+
+
+### Performance Improvements
+
+* **search:** index 32 sessions at once under a shared 32-read cap ([#121](https://github.com/dosu-ai/seshi/issues/121)) ([500255a](https://github.com/dosu-ai/seshi/commit/500255a6a036af174e4481de5356d36a10c15bd5))
+
+# [0.41.0](https://github.com/dosu-ai/seshi/compare/v0.40.1...v0.41.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **search:** stop LanceDB's meta table piling up versions on idle passes ([#118](https://github.com/dosu-ai/seshi/issues/118)) ([ce5b4c5](https://github.com/dosu-ai/seshi/commit/ce5b4c53c0944b01b835bb615c199c9e621459f9))
+
+
+### Features
+
+* **search:** scan LanceDB's unindexed rows only below optimize_rows ([#120](https://github.com/dosu-ai/seshi/issues/120)) ([b9cd09a](https://github.com/dosu-ai/seshi/commit/b9cd09a1d03c902c45366a187ba22cac934cb9f4))
+
+## [0.40.1](https://github.com/dosu-ai/seshi/compare/v0.40.0...v0.40.1) (2026-12-02)
+
+
+### Performance Improvements
+
+* **search:** read LanceDB search candidates by row id instead of the id column ([#119](https://github.com/dosu-ai/seshi/issues/119)) ([eb13984](https://github.com/dosu-ai/seshi/commit/eb13984ed3fa40b236ca5e722f05588ee791a864))
+
 # [0.40.0](https://github.com/dosu-ai/seshi/compare/v0.39.0...v0.40.0) (2026-12-01)
 
 

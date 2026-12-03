@@ -45,7 +45,10 @@
     "ok": true,
     "role": "tool",
     "timestamp": "2026-10-02T18:00:03.200Z",
-    "tool_call_id": "toolu_01InjectedFixture00000001"
+    "tool_call_id": "toolu_01InjectedFixture00000001",
+    "size": {
+      "chars": 35
+    }
   },
   {
     "content": "KEY is a constant in src/auth.ts, set to 1.",

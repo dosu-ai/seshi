@@ -82,6 +82,11 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     summary: "forget the stored credentials",
     load: () => import("./logout"),
   },
+  managed: {
+    summary:
+      "fleet rollout: an admin installs the managed config (install|uninstall); each user's agents follow it (reconcile|status)",
+    load: () => import("./managed"),
+  },
   mcp: {
     summary:
       "an MCP server for coding agents: list, search and read the sessions you may read (stdio)",

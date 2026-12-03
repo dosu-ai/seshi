@@ -109,7 +109,9 @@ One job runs on every instance with the `api` role instead, worker or not (with
 |---|---|---|
 | `search-index` | `search.interval` (15s) | Reads every owner's change feed into the search index ([search.md](search.md#how-the-index-works)), which also keeps the copy of the feeds `GET /v1/changes/all` serves. With SQLite, each API instance's own; with `search.backend = "lance"`, the one shared index, and only on the worker ([search.md](search.md#a-shared-index-lancedb)) |
 
-A failed run is retried after 5 seconds, doubling per failure in a row up to the job's
+A run that stopped with more to do (a source's backfill page, the indexer's budget) runs
+again after `worker.more_delay` (1s), so a long backfill leaves the worker a pause between
+runs. A failed run is retried after 5 seconds, doubling per failure in a row up to the job's
 interval. A poll whose envelope failed transiently (the bucket) never saves its checkpoint
 past it, so the retry reads it again. A session the assembler could not publish (the bucket
 failed) keeps its marker and is tried again. Each worker job is also a one-shot command for
@@ -379,9 +381,15 @@ after `through` and lands ahead of any cursor issued so far, a new owner's first
 included, and an owner that writes faster than a pass reads holds `through` back without
 stopping it. "Normally" because stamps come from writers' clocks: a writer whose clock runs
 behind can stamp an entry before `through`, behind a cursor, which only the lag-window re-read
-below finds; keep that re-read for every owner, new ones included. `through` trails the bucket
-by up to a minute and a half (the owner list is read again every minute, then a pass every
-`search.interval`).
+below finds; keep that re-read for every owner, new ones included. A new entry shows within
+about a minute and a half (the owner list is read again every minute, then a pass every
+`search.interval`). On a SQLite index `through` trails the bucket by that much at most. A
+LanceDB index writes each move of `through` to its `meta` table, so it moves `through` at once
+only while an entry committed to the index is stamped past it, and otherwise once every 5
+minutes. That holds in a rolling restart too: an entry the outgoing worker committed but
+stopped before showing is shown by the replacement's next pass.
+While no new entry comes in, `through` can stay the same for 5 minutes plus that minute and a
+half, and a reader polling the feed sees the same value that long.
 
 The cursor names a place in that order, not a row of the index, so it works after a restart, a
 rebuild, and on another instance. The contract is otherwise the per-owner feed's: stamps come
@@ -623,7 +631,9 @@ trace over the record caps), `redacted`, `empty` (a blank transcript), `bad_chun
 session that has only started) is `filtered`, not an error. `413 too_large` is a request
 body that, decoded (gunzipped), is larger than any upload can need: twice
 `limits.max_upload_bytes` plus 1 MiB. `502 storage_error` is the bucket failing and is
-retryable.
+retryable. `429 ingest_busy`, with `Retry-After`, is the server taking in as many uploads as
+`limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow: send again after that long
+(the body was refused before it was read, or while it was read).
 
 #### Labels
 

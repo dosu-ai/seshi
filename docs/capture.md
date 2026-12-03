@@ -112,7 +112,8 @@ past day.
 Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
 the agent's PATH; `--command <program>` names it. A Claude Code plugin with the same hooks and
 skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
-managed settings. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
+managed settings. To wire up every agent for every user of a fleet's machines, see
+[fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
 Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
 started is still running, the service's uploader waits for it to stop and then takes over. A
 service does not get your shell's environment: the launchd and systemd entries carry
@@ -669,8 +670,15 @@ seshi upload --since 30d             # backfill the installed agents' recent ses
 retracted the same way. `--since` takes the sessions that started within that time: the installed
 agents' transcript files, and OpenCode's sessions from its own database (see
 [Installing](#installing)). If the background uploader is running it does the work, and this
-command waits for it. A session it adds gets its [labels](#labels) from the environment
+command waits for it, up to two minutes. A session it adds gets its [labels](#labels) from the environment
 `seshi upload` runs in and the folder its transcript names.
+
+Sessions go one at a time, so a backfill of 1,000 sessions takes about a minute against an idle
+server. It prints how many it is uploading on stderr, then each session's outcome at the end.
+When the server is taking in as many uploads as it allows (`429 ingest_busy`, many machines
+backfilling at once, see [config.md](config.md#limits)), it says so, waits the `Retry-After` the
+server gave and goes on, for up to 30 minutes; whatever is still waiting then is left to the
+background uploader and listed as `waiting` or `retrying`.
 
 ```sh
 seshi capture resend --session 1f2e…   # one session (no id: the one this agent runs)

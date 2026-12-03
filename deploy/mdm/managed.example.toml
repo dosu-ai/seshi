@@ -1,0 +1,36 @@
+# seshi's managed config: the CLI config every user on a machine reads, under their own
+# ~/.config/seshi/config.toml. An MDM puts it at
+#   macOS    /Library/Application Support/seshi/managed.toml
+#   Linux    /etc/seshi/managed.toml
+#   Windows  %ProgramData%\seshi\managed.toml
+# with `seshi managed install --config managed.toml`. See docs/fleet.md.
+#
+# Try it first, on your own machine, without installing it:
+#   SESHI_MANAGED_CONFIG=./managed.toml seshi config show --cli --origin
+#   SESHI_MANAGED_CONFIG=./managed.toml seshi managed reconcile --dry-run
+
+# Where sessions go. A user's own server or [serverless] is not used.
+server = "https://seshi.acme.internal"
+
+[capture]
+# The org rule: only repos with a remote matching one of these are captured. Users cannot change it.
+remotes = ["github.com/acme"]
+# Never uploaded. Users may add entries, not remove these; the server's own list applies too.
+exclude = ["acme/legal"]
+# Uploaded with every tool call's input and output redacted.
+# redact_tool_calls = ["acme/research"]
+# On by default; a user can still turn capture off for a session, a folder or everything.
+# enabled = true
+
+# Labels put on every session (defaults: a user's own [labels] win key by key).
+# [labels]
+# team = { env = "ACME_TEAM" }
+
+[managed]
+# The agents each user's seshi wires up, when found on the machine: claude-code, codex, cursor,
+# pi, opencode. Every one seshi captures when left out.
+agents = ["claude-code", "codex", "cursor"]
+# Keep each user's uploader running between sessions (launchd, systemd --user, Task Scheduler).
+service = true
+# With no IdP, the server's org key goes in a file named org-key beside this one (seshi managed
+# install --org-key puts it there). See "Signing in" in docs/fleet.md.

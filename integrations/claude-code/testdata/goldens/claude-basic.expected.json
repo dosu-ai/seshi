@@ -37,7 +37,10 @@
       "text": "export const KEY = 1;\n",
       "timestamp": "2026-09-01T00:00:07.000Z",
       "tool_call_id": "toolu_01AbCdEfGhJkLmNpQr",
-      "tool_name": "Read"
+      "tool_name": "Read",
+      "size": {
+        "chars": 25
+      }
     }
   ],
   "llm_calls": [

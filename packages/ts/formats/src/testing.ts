@@ -10,14 +10,15 @@ export function normalized(adapter: FormatAdapter, transcript: string): Normaliz
 
 type Loose = Record<string, unknown>;
 
-/** The records with each tool call's arguments and each tool result's content taken out: what a
+/** The records with each tool call's arguments and each tool result's content (and so its size)
+ * taken out: what a
  * transcript and its redacted copy must agree on (who said what, which tools ran, their ids,
  * order and failures). */
 export function withoutToolDetail(records: readonly NormalizedRecord[]): Loose[] {
   return records.map((record) => {
     const r = record as unknown as Loose;
     if (r.role === "tool") {
-      const { content: _content, ...rest } = r;
+      const { content: _content, size: _size, ...rest } = r;
       return rest;
     }
     if (Array.isArray(r.tool_calls)) {
