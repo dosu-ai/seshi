@@ -15,6 +15,7 @@ Start with the [README](../README.md) for what it is, the
 | [serverless.md](serverless.md) | Running with no server: each laptop writes the shared bucket; setup, permissions, example policies, switching modes |
 | [search.md](search.md) | `seshi search` and `GET /v1/search`: queries, filters, the index |
 | [agents.md](agents.md) | `seshi mcp`: letting coding agents list, search, read and query your team's sessions |
+| [cost.md](cost.md) | What each model call and session cost: where it shows, how a call is priced, updating the prices |
 
 ## Running a server
 

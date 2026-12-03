@@ -11,6 +11,9 @@
     "./exclude": {
       "bun": "./src/exclude.ts"
     },
+    "./pricing": {
+      "bun": "./src/pricing/pricing.ts"
+    },
     "./labels": {
       "bun": "./src/labels.ts"
     },

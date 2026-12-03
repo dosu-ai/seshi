@@ -4065,7 +4065,7 @@ components:
     SessionHeader:
       type: object
       required:
-        [owner, archive_id, format, session_id, visibility, updated_at, head, traces, events, models, llm_calls, tokens]
+        [owner, archive_id, format, session_id, visibility, updated_at, head, traces, events, models, llm_calls, tokens, cost_usd, unpriced_calls]
       properties:
         owner: { $ref: "#/components/schemas/Owner" }
         archive_id: { type: string, pattern: "^[0-9a-f]{64}$" }
@@ -4098,6 +4098,17 @@ components:
             cache_creation_input_tokens: { type: integer, minimum: 0 }
             reasoning_tokens: { type: integer, minimum: 0 }
             total_tokens: { type: integer, minimum: 0 }
+        cost_usd:
+          type: number
+          minimum: 0
+          description: |
+            What the chain's priced model calls cost, in USD, at the prices in effect when each
+            call started. Derived when read from seshi's price table (from Artificial Analysis's
+            Tokedex catalogue), never stored: a newer seshi may price the same calls differently.
+        unpriced_calls:
+          type: integer
+          minimum: 0
+          description: Calls that record tokens but whose model has no price; `cost_usd` leaves them out.
 
     SearchMatch:
       type: object
