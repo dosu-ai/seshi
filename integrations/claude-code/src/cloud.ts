@@ -56,9 +56,12 @@ export function cloudScript(server: string, version: string): string {
 server='${server}'
 version='${version}'
 event="$1"
-# Every seshi command here uploads to this server, whatever else the VM's CLI config names.
+# Every seshi command here uploads to this server, with a CLI config, capture state, spool and
+# uploader of its own: nothing another seshi on the VM set up reads or sends these sessions.
 SESHI_SERVER="$server"
-export SESHI_SERVER
+XDG_CONFIG_HOME="$HOME/.config/seshi-cloud"
+XDG_STATE_HOME="$HOME/.local/state/seshi-cloud"
+export SESHI_SERVER XDG_CONFIG_HOME XDG_STATE_HOME
 if [ "$event" = SessionStart ]; then
   payload=$(cat)
   if ! command -v seshi >/dev/null 2>&1; then

@@ -115,6 +115,7 @@ describe("the script", () => {
       const lines = [
         "#!/bin/sh",
         '[ -n "$SESHI_SERVER" ] && SENT_TO=" (to $SESHI_SERVER)"',
+        `echo "$XDG_CONFIG_HOME $XDG_STATE_HOME" > '${log}.dirs'`,
         `echo "${name} $*$SENT_TO" >> '${log}'`,
         "cat > /dev/null",
       ].join("\n");
@@ -125,22 +126,30 @@ describe("the script", () => {
     fake("npm");
     const result = spawnSync("sh", [join(repo, CLOUD_SCRIPT), event], {
       input: '{"session_id":"s1"}',
-      env: { PATH: `${bin}:/usr/bin:/bin`, FAIL_LOGIN: "0", ...env },
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: "/home/dev", FAIL_LOGIN: "0", ...env },
       encoding: "utf8",
     });
     const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
-    return { code: result.status, calls };
+    const dirs = existsSync(`${log}.dirs`) ? readFileSync(`${log}.dirs`, "utf8").trim() : "";
+    rmSync(`${log}.dirs`, { force: true });
+    return { code: result.status, calls, dirs };
   }
 
   it("does nothing outside a cloud session", () => {
-    expect(run("Stop", {})).toEqual({ code: 0, calls: [] });
-    expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "false" })).toEqual({ code: 0, calls: [] });
+    expect(run("Stop", {})).toEqual({ code: 0, calls: [], dirs: "" });
+    expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "false" })).toEqual({
+      code: 0,
+      calls: [],
+      dirs: "",
+    });
   });
 
   it("signs in through the proxy and hands each event to seshi in a cloud session", () => {
     const to = ` (to ${SERVER})`;
     expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true" })).toEqual({
       code: 0,
+      // A config, state, spool and uploader of its own: no other seshi on the VM sends these.
+      dirs: "/home/dev/.config/seshi-cloud /home/dev/.local/state/seshi-cloud",
       calls: [
         `seshi login --server ${SERVER} --proxy-auth${to}`,
         `seshi hook claude-code SessionStart${to}`,
@@ -152,7 +161,7 @@ describe("the script", () => {
   });
 
   it("captures nothing when the sign-in fails", () => {
-    expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true", FAIL_LOGIN: "1" })).toEqual({
+    expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true", FAIL_LOGIN: "1" })).toMatchObject({
       code: 0,
       calls: [`seshi login --server ${SERVER} --proxy-auth (to ${SERVER})`],
     });

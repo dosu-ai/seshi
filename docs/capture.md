@@ -140,7 +140,9 @@ nothing unless `CLAUDE_CODE_REMOTE` is `true`, so on a laptop the person's own h
 and the committed ones stay out of the way. In a cloud session, SessionStart installs the seshi
 release that wrote the script when the VM has none (`npm install -g @dosu/seshi@<version>`) and
 signs in with `seshi login --proxy-auth`; every event then goes to `seshi hook claude-code`, as on
-a laptop. `seshi capture uninstall claude-code --cloud` removes both.
+a laptop. The script runs seshi with a CLI config, capture state, spool and uploader of
+its own (`~/.config/seshi-cloud`, `~/.local/state/seshi-cloud`) and `SESHI_SERVER` set, so no
+other seshi set up on the VM reads or sends these sessions; a sign-in that fails captures nothing. `seshi capture uninstall claude-code --cloud` removes both.
 
 Nothing secret is committed. In each cloud environment the repository's sessions run in
 (claude.ai/code, the environment's settings):
