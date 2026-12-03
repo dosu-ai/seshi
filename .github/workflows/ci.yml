@@ -244,7 +244,7 @@ jobs:
       - name: Remove the smoke containers
         if: always()
         run: docker rm -f -v seshi-smoke seshi-lance seshi-sql || true
-      # The Docker kit (deploy/docker/) in each variant, on the image just built: the file
+      # The Docker kit (deploy/compose/) in each variant, on the image just built: the file
       # store, the bundled bucket, Caddy in front, and the LanceDB backend.
       - name: The Docker kit, every variant, with this image
         run: sh scripts/docker-kit-smoke.sh

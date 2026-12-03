@@ -245,7 +245,7 @@ longer behind busy workers ([search.md](search.md#sql-on-a-lancedb-index) works 
 long as clients send `Content-Encoding: gzip`, which every route accepts.
 
 To run the image on one host, use the Docker kit in
-[`deploy/docker/`](../deploy/docker/README.md): a Compose file that runs the image a release
+[`deploy/compose/`](../deploy/compose/README.md): a Compose file that runs the image a release
 pins, with a file store on a volume, an add-on for a bundled S3-compatible bucket (RustFS), and
 an add-on that puts Caddy in front with automatic HTTPS. The image runs there as uid 1000 with a
 read-only root filesystem: `/data`, `/tmp` (`noexec`), and `/var/tmp/seshi` (`TMPDIR`, `exec`

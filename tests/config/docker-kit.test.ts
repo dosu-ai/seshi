@@ -1,4 +1,4 @@
-/** The Docker kit (deploy/docker/) against the config schema: its .env.example names only
+/** The Docker kit (deploy/compose/) against the config schema: its .env.example names only
  * settings and boots unedited, its own variables never look like settings (the server refuses
  * an unknown SESHI_* name, and the container reads the same .env), and its defaults stay
  * hardened and pinned. scripts/docker-kit-smoke.sh boots it for real. */
@@ -15,7 +15,7 @@ import {
 } from "@seshi/config";
 import { describe, expect, it } from "vitest";
 
-const kit = join(import.meta.dirname, "..", "..", "deploy", "docker");
+const kit = join(import.meta.dirname, "..", "..", "deploy", "compose");
 const read = (name: string) => readFileSync(join(kit, name), "utf8");
 const COMPOSE_FILES = ["compose.yaml", "compose.bucket.yaml", "compose.tls.yaml"];
 
@@ -50,7 +50,7 @@ const setEnv = Object.fromEntries(
   settings.filter((m) => m[1] === undefined).map((m) => [m[2], m[3]]),
 );
 
-describe("deploy/docker/.env.example", () => {
+describe("deploy/compose/.env.example", () => {
   it("names only settings, set or commented out", () => {
     const shape = shapeOf(serverConfigSchema);
     expect(settings.length).toBeGreaterThan(5);
@@ -86,7 +86,7 @@ describe("deploy/docker/.env.example", () => {
   });
 });
 
-describe("deploy/docker compose files", () => {
+describe("deploy/compose compose files", () => {
   it("set only settings (and TMPDIR) in the seshi service's environment", () => {
     const shape = shapeOf(serverConfigSchema);
     for (const file of COMPOSE_FILES) {

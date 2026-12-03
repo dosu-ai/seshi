@@ -62,7 +62,7 @@ describe("release.config.js", () => {
       "packages/ts/model/package.json",
       "integrations/cursor/extension/package.json",
       "packages/py/client/src/seshi/_version.py",
-      "deploy/docker/compose.yaml",
+      "deploy/compose/compose.yaml",
       "bun.lock",
       "CHANGELOG.md",
     ]);

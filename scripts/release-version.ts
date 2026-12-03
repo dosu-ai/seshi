@@ -2,7 +2,7 @@
  * one version; `VERSION` reads it) and that workspace's entry in bun.lock, which `bun install`
  * leaves alone on a version-only change (release.config.js), the Python client's `__version__`
  * (packages/py/client, whose pyproject.toml reads it), and the image tag the Docker kit pins
- * (deploy/docker/compose.yaml), so a checkout of the release's tag runs that release's image.
+ * (deploy/compose/compose.yaml), so a checkout of the release's tag runs that release's image.
  * Exported for its test. */
 
 import { join } from "node:path";
@@ -20,7 +20,7 @@ export function syncPythonVersion(source: string, version: string): string {
 }
 
 /** The Docker kit's compose file: one `${KIT_IMAGE_TAG:-X.Y.Z}` default. */
-export const KIT_COMPOSE_FILE = "deploy/docker/compose.yaml";
+export const KIT_COMPOSE_FILE = "deploy/compose/compose.yaml";
 
 const KIT_PIN = /(\$\{KIT_IMAGE_TAG:-)[^}]+(\})/g;
 
