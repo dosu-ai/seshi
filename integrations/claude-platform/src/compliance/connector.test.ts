@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { ComplianceApiError, type RemoteSession } from "./api";
 import {
   claudeComplianceConnector,
+  messageHash,
   plan,
   readClaudeComplianceConfig,
   readClaudeComplianceCursor,
@@ -88,6 +89,7 @@ class FakeContext {
   stored = new Map<string, string>();
   filterUnder = 0;
   cursor: Cursor | null = null;
+  now = NOW;
 
   constructor(
     readonly api: FakeApi,
@@ -134,7 +136,7 @@ class FakeContext {
         error: (m) => this.logs.push(m),
       },
       signal: new AbortController().signal,
-      now: () => NOW,
+      now: () => this.now,
     };
   }
 }
@@ -290,7 +292,73 @@ describe("the claude-compliance poller", () => {
     const brokenCtx = new FakeContext(broken);
     await connector.run(brokenCtx.context());
     expect(brokenCtx.submitted).toHaveLength(0);
-    expect(readClaudeComplianceCursor(brokenCtx.cursor).sessions.cse_1).toBeUndefined();
+    // Backed off: not read again for five minutes, so it never holds up the other sessions.
+    expect(readClaudeComplianceCursor(brokenCtx.cursor).sessions.cse_1).toMatchObject({
+      bytes: 0,
+      fails: 1,
+      retry: "2026-12-03T12:05:00.000Z",
+    });
+    const calls = broken.calls.length;
+    await connector.run(brokenCtx.context());
+    expect(broken.calls.length - calls).toBe(1); // the list, not the transcript
+    broken.messages.set("cse_1", [text("m1", "user", "a"), text("m2", "assistant", "b")]);
+    brokenCtx.now = new Date("2026-12-03T12:06:00Z");
+    await connector.run(brokenCtx.context());
+    expect(brokenCtx.submitted).toHaveLength(1);
+    const entry = readClaudeComplianceCursor(brokenCtx.cursor).sessions.cse_1;
+    expect(entry?.fails).toBeUndefined();
+    expect(entry?.retry).toBeUndefined();
+  });
+
+  it("keeps a refused session due, logs why, and backs off", async () => {
+    const api = new FakeApi();
+    api.session("cse_1", "t1", [text("m1", "user", "a"), text("m2", "assistant", "b")]);
+    const ctx = new FakeContext(api);
+    const submit = ctx.context().submit;
+    const refusing = {
+      ...ctx.context(),
+      submit: async (): Promise<SubmitOutcome> => ({
+        status: "failed",
+        code: "too_large",
+        message: "big",
+        record: "r",
+      }),
+    };
+    await connector.run(refusing);
+    expect(ctx.logs.some((l) => l.includes("too_large"))).toBe(true);
+    const entry = readClaudeComplianceCursor(ctx.cursor).sessions.cse_1;
+    expect(entry?.updated).toBeUndefined();
+    expect(entry?.fails).toBe(1);
+    ctx.now = new Date("2026-12-03T12:06:00Z");
+    await connector.run({ ...ctx.context(), submit });
+    expect(ctx.stored.get("cse_1")?.trim().split("\n")).toHaveLength(2);
+  });
+
+  it("gives every replace a key of its own, so a second reprocess is not answered by the first", async () => {
+    const api = new FakeApi();
+    api.session("cse_1", "t1", [text("m1", "user", "a"), text("m2", "assistant", "b")]);
+    const ctx = new FakeContext(api);
+    await connector.run(ctx.context());
+    for (let i = 0; i < 2; i++) {
+      ctx.cursor = rewindClaudeCompliance(ctx.cursor);
+      await connector.run(ctx.context());
+    }
+    const keys = ctx.submitted.map((e) => e.idempotency_key);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(3);
+    expect(ctx.submitted.slice(1).every((e) => e.replace === true)).toBe(true);
+  });
+
+  it("sends the session whole when its last stored message changed since", async () => {
+    const api = new FakeApi();
+    api.session("cse_1", "t1", [text("m1", "user", "a"), text("m2", "assistant", "b")]);
+    const ctx = new FakeContext(api);
+    await connector.run(ctx.context());
+    api.session("cse_1", "t2", [text("m1", "user", "a"), text("m2", "assistant", "b, and more")]);
+    await connector.run(ctx.context());
+    const last = ctx.submitted.at(-1) as Envelope;
+    expect(last.replace).toBe(true);
+    expect(ctx.stored.get("cse_1")).toContain("b, and more");
   });
 
   it("prunes sessions created before the window", async () => {
@@ -318,6 +386,16 @@ describe("its pieces", () => {
     expect(() => readClaudeComplianceConfig({ api_key: "k", max_sessions: 0 })).toThrow();
   });
 
+  it("caps the API's retry-after and never follows a page that names itself", async () => {
+    const api = new FakeApi();
+    api.queued.push(new Response("{}", { status: 429, headers: { "retry-after": "3600" } }));
+    await expect(connector.run(new FakeContext(api).context())).rejects.toThrow(/retry after 3600/);
+    const looping = new FakeApi();
+    looping.queued.push(Response.json({ data: [], next_page: "p" }));
+    looping.queued.push(Response.json({ data: [], next_page: "p" }));
+    await expect(connector.run(new FakeContext(looping).context())).rejects.toThrow(/page p again/);
+  });
+
   it("refuses a checkpoint it did not write, and rewinds to replace everything", () => {
     expect(() => readClaudeComplianceCursor({ v: 2 })).toThrow();
     const rewound = readClaudeComplianceCursor(
@@ -335,6 +413,12 @@ describe("its pieces", () => {
       messages: [messages[1]],
     });
     expect(plan({ bytes: 9, last: "gone" }, messages)).toMatchObject({ offset: 0, replace: true });
+    const hash = messageHash(messages[0] as ComplianceMessage);
+    expect(plan({ bytes: 9, last: "a", hash }, messages)).toMatchObject({ replace: false });
+    expect(plan({ bytes: 9, last: "a", hash: "other" }, messages)).toMatchObject({
+      offset: 0,
+      replace: true,
+    });
   });
 
   it("names the person and where the session ran, never as its owner", () => {
@@ -354,5 +438,21 @@ describe("its pieces", () => {
       "claude.agent": "cagt_1",
     });
     expect(sessionClaims({ id: "cse_y" })).toBeUndefined();
+    // A Tag session names its starter even when the API gives it a user too.
+    expect(
+      sessionClaims({
+        ...agentOwned,
+        user: { id: "user_bot", email_address: null },
+      }),
+    ).toEqual({ email: "lead@example.com", account_ids: { anthropic: "user_9" } });
+    // Any other session is its user's, each field falling back to the starter's.
+    expect(
+      sessionClaims({
+        id: "cse_z",
+        product_surface: "claude_projects",
+        user: { id: "user_1", email_address: null },
+        started_by_user: { id: "user_2", email_address: "s@example.com" },
+      }),
+    ).toEqual({ email: "s@example.com", account_ids: { anthropic: "user_1" } });
   });
 });

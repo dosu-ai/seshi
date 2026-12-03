@@ -11,6 +11,7 @@
  * The checkpoint keeps, per session: the `updated_at` it last read, the last message stored, the
  * log's length, and when the session was created (entries older than `lookback` leave it). */
 
+import { createHash } from "node:crypto";
 import {
   abortableSleep,
   apiUrlOverride,
@@ -47,10 +48,25 @@ interface SessionEntry {
   created?: string;
   /** The last message stored. */
   last?: string;
+  /** A hash of the last message as it was stored: when the API's copy differs (it was still
+   * being written), the session is sent whole again. */
+  hash?: string;
   /** Bytes of the session's log: where the next message's line is appended. */
   bytes: number;
   /** The stored session is not what the checkpoint says: the next read sends it whole. */
   replace?: boolean;
+  /** How many times the session was replaced, so each replace has a key of its own. */
+  gen?: number;
+  /** Reads or stores that failed in a row, and when to try again (backing off). */
+  fails?: number;
+  retry?: string;
+}
+
+const BACKOFF_FIRST = 5 * 60_000;
+
+/** A message's hash, to tell whether the stored copy is still the API's. */
+export function messageHash(message: ComplianceMessage): string {
+  return createHash("sha256").update(JSON.stringify(message)).digest("hex").slice(0, 32);
 }
 
 export interface ClaudeComplianceCursor {
@@ -120,6 +136,10 @@ export function readClaudeComplianceCursor(raw: Cursor | null): ClaudeCompliance
     if (typeof value.created === "string") entry.created = value.created;
     if (typeof value.last === "string") entry.last = value.last;
     if (value.replace === true) entry.replace = true;
+    if (typeof value.hash === "string") entry.hash = value.hash;
+    if (typeof value.gen === "number" && value.gen >= 0) entry.gen = value.gen;
+    if (typeof value.fails === "number" && value.fails > 0) entry.fails = value.fails;
+    if (typeof value.retry === "string") entry.retry = value.retry;
     sessions[id] = entry;
   }
   return { v: 1, sessions };
@@ -135,18 +155,32 @@ export function rewindClaudeCompliance(cursor: Cursor | null): Cursor {
   }
   for (const entry of Object.values(current.sessions)) {
     delete entry.updated;
+    delete entry.fails;
+    delete entry.retry;
     if (entry.bytes > 0) entry.replace = true;
   }
   return current as unknown as Cursor;
 }
 
-/** Who the session belongs to in Claude, as claims; the owner stays `svc:<id>` (X5.4). */
+/** Who the session belongs to in Claude, as claims; the owner stays `svc:<id>` (X5.4). A Claude
+ * Tag session (or an agent's) is the person who started it; any other is its user. Each field
+ * falls back to the other person when the first has none. */
 export function sessionClaims(session: RemoteSession): Claims | undefined {
-  const person = session.user ?? session.started_by_user ?? undefined;
+  const tag = session.product_surface === "claude_tag" || Boolean(session.agent_id);
+  const people = (
+    tag ? [session.started_by_user, session.user] : [session.user, session.started_by_user]
+  ).filter((p) => p !== null && p !== undefined);
+  const pick = (field: "email_address" | "id") => {
+    for (const p of people) {
+      const value = p?.[field];
+      if (typeof value === "string" && value.trim() !== "") return value.trim();
+    }
+    return "";
+  };
   const claims: Claims = {};
-  const email = typeof person?.email_address === "string" ? person.email_address.trim() : "";
+  const email = pick("email_address");
   if (email !== "" && email.length <= 320) claims.email = email;
-  const id = typeof person?.id === "string" ? person.id : "";
+  const id = pick("id");
   if (id !== "" && id.length <= 256) claims.account_ids = { anthropic: id };
   return Object.keys(claims).length > 0 ? claims : undefined;
 }
@@ -169,9 +203,18 @@ export function plan(
 ): { messages: readonly ComplianceMessage[]; offset: number; replace: boolean } {
   if (entry && !entry.replace && entry.bytes > 0 && entry.last !== undefined) {
     const at = messages.findIndex((m) => m.id === entry.last);
-    if (at >= 0) return { messages: messages.slice(at + 1), offset: entry.bytes, replace: false };
+    const same = at >= 0 && (entry.hash === undefined || entry.hash === messageHash(messages[at]));
+    if (same) return { messages: messages.slice(at + 1), offset: entry.bytes, replace: false };
   }
   return { messages, offset: 0, replace: (entry?.bytes ?? 0) > 0 || entry?.replace === true };
+}
+
+/** A failed read or store: try the session again later, waiting longer each time (5 min,
+ * doubling, at most a day), so a session that keeps failing never holds up the others. */
+function backOff(entry: SessionEntry, now: number): SessionEntry {
+  const fails = (entry.fails ?? 0) + 1;
+  const wait = Math.min(BACKOFF_FIRST * 2 ** Math.min(fails - 1, 20), DAY);
+  return { ...entry, fails, retry: new Date(now + wait).toISOString() };
 }
 
 interface Tally {
@@ -226,6 +269,7 @@ export function claudeComplianceConnector(
         .filter((s) => s.status !== "pending")
         .filter((s) => {
           const known = cursor.sessions[s.id];
+          if (known?.retry !== undefined && Date.parse(known.retry) > now) return false;
           return !known || known.updated === undefined || known.updated !== s.updated_at;
         })
         .sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
@@ -246,10 +290,18 @@ export function claudeComplianceConnector(
           if (err instanceof ComplianceApiError && (err.status === 401 || err.status === 403)) {
             throw err;
           }
-          ctx.log.error(`session ${session.id}: ${(err as Error).message}; read again next poll`);
+          const entry = backOff(known ?? { bytes: 0 }, now);
+          if (session.created_at) entry.created = session.created_at;
+          ctx.log.error(
+            `session ${session.id}: ${(err as Error).message}; read again after ${entry.retry}`,
+          );
+          cursor.sessions[session.id] = entry;
+          await ctx.checkpoint.write(cursor as unknown as Cursor);
           continue;
         }
         const entry: SessionEntry = known ? { ...known } : { bytes: 0 };
+        delete entry.fails;
+        delete entry.retry;
         if (session.created_at) entry.created = session.created_at;
         if (messages === undefined || messages.length === 0) {
           // Pending, deleted since it was listed, or nothing said yet: read it when it changes.
@@ -260,7 +312,8 @@ export function claudeComplianceConnector(
           continue;
         }
         const send = plan(known, messages);
-        const lastId = (messages.at(-1) as ComplianceMessage).id;
+        const lastMessage = messages.at(-1) as ComplianceMessage;
+        const lastId = lastMessage.id;
         if (send.messages.length === 0) {
           tally.skipped++;
           if (session.updated_at) entry.updated = session.updated_at;
@@ -268,6 +321,9 @@ export function claudeComplianceConnector(
           await ctx.checkpoint.write(cursor as unknown as Cursor);
           continue;
         }
+        // Each replace is a new key: an earlier one with the same last message (an earlier
+        // reprocess, a recovery) must not answer for it.
+        if (send.replace) entry.gen = (entry.gen ?? 0) + 1;
         const text = send.messages.map((m) => messageLine(session.id, m)).join("");
         const claims = sessionClaims(session);
         const labels = sessionLabels(session);
@@ -283,7 +339,7 @@ export function claudeComplianceConnector(
           ...serviceEnvelopeIdentity(id),
           ...(claims ? { claims } : {}),
           ...(labels ? { labels } : {}),
-          idempotency_key: `claude-compliance:${where}${send.replace ? "~replace" : ""}`,
+          idempotency_key: `claude-compliance:${where}${send.replace ? `~replace${entry.gen}` : ""}`,
           provenance: { cursor: where },
           received_at: ctx.now().toISOString(),
         };
@@ -296,19 +352,30 @@ export function claudeComplianceConnector(
           cursor.sessions[session.id] = {
             bytes: 0,
             replace: true,
+            ...(entry.gen !== undefined ? { gen: entry.gen } : {}),
             ...(entry.created ? { created: entry.created } : {}),
           };
           await ctx.checkpoint.write(cursor as unknown as Cursor);
           continue;
         }
-        if (session.updated_at) entry.updated = session.updated_at;
         if (outcome.status === "failed") {
+          // Refused: keep what is stored and read the session again later.
           tally.refused++;
-        } else if (outcome.status === "filtered") {
+          const failed = backOff(entry, now);
+          ctx.log.error(
+            `session ${session.id}: refused (${outcome.code}${"message" in outcome && outcome.message ? `: ${outcome.message}` : ""}); sent again after ${failed.retry}`,
+          );
+          cursor.sessions[session.id] = failed;
+          await ctx.checkpoint.write(cursor as unknown as Cursor);
+          continue;
+        }
+        if (session.updated_at) entry.updated = session.updated_at;
+        if (outcome.status === "filtered") {
           // Nothing kept yet (too short, X4.10): the whole transcript goes again when it grows.
           tally.filtered++;
           entry.bytes = 0;
           delete entry.last;
+          delete entry.hash;
           delete entry.replace;
         } else {
           tally.stored++;
@@ -316,6 +383,7 @@ export function claudeComplianceConnector(
           entry.bytes =
             typeof total === "number" ? total : send.offset + Buffer.byteLength(text, "utf8");
           entry.last = lastId;
+          entry.hash = messageHash(lastMessage);
           delete entry.replace;
         }
         cursor.sessions[session.id] = entry;

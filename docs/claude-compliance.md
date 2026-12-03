@@ -58,7 +58,8 @@ Each poll:
    saves the checkpoint.
 
 When the last message stored is no longer in the transcript (the API marks a compaction by
-rewriting what follows it), the whole transcript is sent again and replaces the session. A
+rewriting what follows it), or has changed since it was stored (it was still being written), the
+whole transcript is sent again and replaces the session. A
 session the session filter kept nothing of (too short) is sent whole again once it changes.
 
 A session created before `lookback` is not listed any more, so what it gains after that is not
@@ -66,13 +67,16 @@ read. Raise `lookback` for long-lived threads; every poll lists the whole window
 costs more list requests.
 
 The checkpoint (`sources/<id>/checkpoint.json`) keeps, per session, the `updated_at` it last
-read, the last message stored, the session's log length and when the session was created;
+read, the last message stored and its hash, the session's log length, when the session was
+created, and any failures in a row;
 entries older than `lookback` leave it. `seshi reprocess --source <id> --since …` reads every
 session in the window again and replaces what is stored.
 
 A `429` (the Compliance API's rate limits, or a busy transcript read) is retried after its
-`retry-after`, as is a `5xx`. A key the API refuses (`401`, `403`) fails the poll. A transcript
-that cannot be read (a page too large, say) is logged and read again next poll.
+`retry-after` (a wait over a minute fails the poll instead), as is a `5xx`. A key the API refuses
+(`401`, `403`) fails the poll. A transcript that cannot be read (a page too large, say), or that
+the server refuses, is logged and tried again later: after 5 minutes, then twice as long each
+time, at most a day, so it never holds up the other sessions.
 
 ## What a session holds
 

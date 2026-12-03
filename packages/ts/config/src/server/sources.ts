@@ -240,6 +240,7 @@ export const claudeComplianceSource = z
       ),
     interval: duration().prefault("5m").describe("How often it polls."),
     lookback: duration()
+      .refine((ms) => ms > 0, "a duration longer than 0")
       .prefault("30d")
       .describe(
         "Sessions created this long ago or less are listed every poll and read when they change; older ones are not read again.",

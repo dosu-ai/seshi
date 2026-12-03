@@ -115,6 +115,46 @@ describe("claude-compliance-api", () => {
     expect(parts.map((r) => r.role)).toEqual(whole.map((r) => r.role));
   });
 
+  it("keeps a placeholder as an observation even without truncated", () => {
+    const records = normalizeCompliance(
+      log([
+        {
+          id: "m1",
+          role: "user",
+          created_at: "2026-12-03T10:00:00Z",
+          content: [{ type: "text", text: "[image content not shown]" }],
+        },
+      ]),
+      { partial: true },
+    );
+    expect(records).toEqual([
+      {
+        role: "observation",
+        content: "[image content not shown]",
+        timestamp: "2026-12-03T10:00:00Z",
+      },
+    ]);
+  });
+
+  it("dates an untimed message at a chunk's start by the chunk's first time, never 1970", () => {
+    const records = normalizeCompliance(
+      log([
+        { id: "m1", role: "user", content: [{ type: "text", text: "a" }] },
+        {
+          id: "m2",
+          role: "assistant",
+          created_at: "2026-12-03T10:00:05Z",
+          content: [{ type: "text", text: "b" }],
+        },
+      ]),
+      { partial: true },
+    );
+    expect(records.map((r) => (r as { timestamp?: string }).timestamp)).toEqual([
+      "2026-12-03T10:00:05Z",
+      "2026-12-03T10:00:05Z",
+    ]);
+  });
+
   it("refuses a line that is not a message, and a log with no reply yet", () => {
     expect(() => normalizeCompliance('{"type":"other"}\n')).toThrow(/not a Compliance API message/);
     expect(() => normalizeCompliance(log(SESSION.slice(1, 2)))).toThrow(/no reply/);

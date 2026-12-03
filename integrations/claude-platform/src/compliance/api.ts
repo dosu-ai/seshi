@@ -79,7 +79,14 @@ export class ComplianceApi {
       const text = await response.text().catch(() => "");
       const retryable = response.status === 429 || response.status >= 500;
       if (retryable && attempt < attempts) {
+        // The API's own wait, but never more than a minute: a longer one fails this poll.
         const after = Number(response.headers.get("retry-after"));
+        if (Number.isFinite(after) && after > MAX_RETRY_AFTER_S) {
+          throw new ComplianceApiError(
+            response.status,
+            `${path}: ${response.status}, retry after ${after}s`,
+          );
+        }
         await this.options.sleep(
           Number.isFinite(after) && after > 0 ? after * 1000 : wait,
           this.options.signal,
@@ -115,8 +122,7 @@ export class ComplianceApi {
         if (isObject(item) && typeof item.id === "string")
           sessions.push(item as unknown as RemoteSession);
       }
-      page =
-        typeof body.next_page === "string" && body.next_page !== "" ? body.next_page : undefined;
+      page = nextPage(body, page);
     } while (page);
     return sessions;
   }
@@ -148,11 +154,20 @@ export class ComplianceApi {
           messages.push(item as unknown as ComplianceMessage);
         }
       }
-      page =
-        typeof body.next_page === "string" && body.next_page !== "" ? body.next_page : undefined;
+      page = nextPage(body, page);
     } while (page);
     return messages;
   }
+}
+
+const MAX_RETRY_AFTER_S = 60;
+
+/** The page after this one; a page that names itself again is the last, never a loop. */
+function nextPage(body: Record<string, unknown>, current: string | undefined): string | undefined {
+  const next = body.next_page;
+  if (typeof next !== "string" || next === "") return undefined;
+  if (next === current) throw new ComplianceApiError(200, `the API named page ${next} again`);
+  return next;
 }
 
 /** The API's error message, never more than a line of it. */

@@ -121,7 +121,8 @@ export function resultText(block: ComplianceBlock): string {
 }
 
 /** A text block that only says the API did not return something (`[image content not shown]`,
- * `[system prompt content not shown]`): kept as an observation, not as what someone said. */
+ * `[system prompt content not shown]`): kept as an observation, not as what someone said, whether
+ * or not the block says `truncated`. */
 const PLACEHOLDER = /^\[[^\]\n]* not shown\]$/;
 
 function messageRecords(message: ComplianceMessage, last: { at: string }): NormalizedRecord[] {
@@ -147,7 +148,7 @@ function messageRecords(message: ComplianceMessage, last: { at: string }): Norma
   for (const block of message.content) {
     if (!isObject(block)) continue;
     if (block.type === "text" && typeof block.text === "string") {
-      if (block.truncated === true && PLACEHOLDER.test(block.text.trim())) {
+      if (PLACEHOLDER.test(block.text.trim())) {
         settle();
         records.push({ role: "observation", content: block.text, timestamp } as ObservationRecord);
       } else words.push(block.text);
@@ -187,7 +188,10 @@ export function normalizeCompliance(
   options: { partial?: boolean } = {},
 ): NormalizedRecord[] {
   const lines = parseLines(transcript);
-  const last = { at: new Date(0).toISOString() };
+  // A message without a time takes the one before it; one at the start of a chunk takes the
+  // chunk's first time, so an appended chunk never dates a message before the stored log.
+  const first = lines.find((l) => typeof l.message.created_at === "string")?.message.created_at;
+  const last = { at: (first as string | undefined) ?? new Date(0).toISOString() };
   const records: NormalizedRecord[] = [];
   for (const line of lines) records.push(...messageRecords(line.message, last));
   if (!options.partial) {
