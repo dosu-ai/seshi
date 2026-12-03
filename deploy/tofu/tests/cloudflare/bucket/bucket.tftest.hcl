@@ -1,6 +1,6 @@
 mock_provider "cloudflare" {
   override_data {
-    target = data.cloudflare_api_token_permission_groups_list.bucket_write[0]
+    target = data.cloudflare_api_token_permission_groups_list.bucket_write
     values = {
       result = [{ id = "2efd5506f9c8494dacb1fa10a3e7d5b6", name = "Workers R2 Storage Bucket Item Write" }]
     }
