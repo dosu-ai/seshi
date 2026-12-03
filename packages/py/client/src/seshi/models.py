@@ -625,6 +625,9 @@ class LlmCall(Response):
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None
     error: str | None = None
+    input: list[list[int]] | None = None
+    """The records the model was sent, as ``[start, end)`` runs of record indexes in the
+    session's whole list of records (the meta record is 0), in the order it was sent them."""
 
 
 class TraceMetadata(Response):

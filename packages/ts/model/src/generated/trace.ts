@@ -132,7 +132,12 @@ export interface LlmCall {
   };
   /** The error the call ended with, if it failed. */
   error?: string;
+  /** The records the model was sent, in the order it was sent them, as half-open `[start, end)` runs of record indexes: positions in the session's whole list of records, the meta record being 0 (the numbering `continuation.from_record` counts in), so a continuation's calls can name records an earlier trace holds. A record the call was sent again (a chat request repeats the conversation so far) is named, not copied. Absent when the source does not say what each call was sent. */
+  input?: RecordRun[];
 }
+
+/** Consecutive records, `[start, end)`: from record index `start` up to but not including `end`, so `end` > `start`. */
+export type RecordRun = number[];
 
 /** Token counts as the provider reports them. */
 export interface TokenUsage {
@@ -325,10 +330,12 @@ export const JSON_SCHEMA = {
           additionalProperties: { type: ["string", "number", "boolean", "null"] },
         },
         error: { type: "string" },
+        input: { type: "array", items: { $ref: "#/$defs/RecordRun" } },
       },
       required: ["id"],
       additionalProperties: false,
     },
+    RecordRun: { type: "array", items: { type: "integer", minimum: 0 }, minItems: 2, maxItems: 2 },
     TokenUsage: {
       type: "object",
       properties: {
