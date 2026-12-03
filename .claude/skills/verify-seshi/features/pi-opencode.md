@@ -101,7 +101,7 @@ Each agent command runs in the run's environment and its app folder:
 
 ## Gotchas
 
-- The server filters sessions under 2,000 characters (`filtered` in `state.json`, nothing in
+- The server filters sessions under 500 characters (`filtered` in `state.json`, nothing in
   `sessions ls`): the fake model's replies are long for that reason. Do not shorten them.
 - Piping `pi -p` into `head` makes pi crash with EPIPE on its own output; capture is not at fault.
   Let it write in full.

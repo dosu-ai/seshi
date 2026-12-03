@@ -12,7 +12,7 @@ export interface FilterRules {
 
 export const DEFAULT_FILTER: Readonly<FilterRules> = Object.freeze({
   enabled: true,
-  min_chars: 2000,
+  min_chars: 500,
   require_user: true,
   require_reply: true,
 });
