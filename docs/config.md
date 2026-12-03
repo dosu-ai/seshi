@@ -594,6 +594,9 @@ skipped. An object's `x-amz-meta-seshi-<field>` metadata (`-` for `_`) wins over
 | `search.lance.scrub` | `"24h"` | How often, at most, the worker rewrites the tables so deleted, retracted and redacted text leaves the bucket (F10.12): until then it is hidden from search but still in the index's files. `seshi search --scrub` asks for one on the worker's next pass |
 | `search.lance.max_scored_rows` | `10000` | Records a relevance search scores at most. Past it, `total` is a lower bound: the response says `capped: true` and `seshi search` "at least N" |
 | `search.lance.max_recent_rows` | `100000` | Records a `sort = recent` search reads at most; past it, it searches the last day, week or month |
+| `search.lance.prefix` | `true` | Fill `text_prefix` and build its full-text index for `word*` queries. `false` leaves the column empty and unindexed, which cuts compaction time, scrub memory and bucket storage; `word*` then answers `400 bad_query`, and a negated prefix (`-word*`) still works. Changing it rebuilds the index beside the live one. Change it only once every server runs a release that has it ([search.md](search.md#a-shared-index-lancedb)) |
+| `search.lance.index_cache` | `"512MiB"` | Capacity of the shared LanceDB `Session` index cache in bytes (16 MiB minimum), bounding LanceDB's default 6 GiB cache on both API and worker processes |
+| `search.lance.metadata_cache` | `"128MiB"` | Capacity of the shared LanceDB `Session` metadata cache in bytes (4 MiB minimum), bounding LanceDB's default 1 GiB cache on both API and worker processes |
 | `search.sql.workers` | `2` (`1` on a serverless laptop) | Worker processes that run `sql` statements (`POST /v1/sql`, `seshi sql`; [search.md](search.md#sql)), one at a time each, started with the first statement (on a LanceDB index, one after another as the server starts) |
 | `search.sql.timeout` | `"15s"` | How long a statement may run. On SQLite the worker running it is killed at this time and a new one started (SQLite has no interrupt); on DuckDB the statement is interrupted, and the worker killed 5 s later if it has not stopped: `sql_timeout` |
 | `search.sql.memory` | `"1GiB"` | Memory a statement may use inside the engine. SQLite: `hard_heap_limit`, held where Bun carries its own SQLite (Linux, the image), ignored by macOS's system SQLite. DuckDB: `memory_limit`, with nothing spilled to disk. Past it: `sql_memory` |
@@ -833,10 +836,26 @@ resolved once, when the session is first seen, and kept: see
 ```
 
 `SESHI_SESSION_ID`, `SESHI_AGENT` and `SESHI_NO_UPLOADER` are capture's own variables, not
-settings; both loaders pass over them (with `SESHI_CONFIG`). Claude Code sets the first two for
+settings; both loaders pass over them (with `SESHI_CONFIG` and `SESHI_MANAGED_CONFIG`). Claude Code sets the first two for
 every command it runs in a captured session, so the `/session-capture` skill can name the session.
 They also pass over `SESHI_TOKEN`, a name scripts use for the token they pipe to
 `seshi login --token -`: seshi never reads a token from the environment itself.
+
+### The managed config (fleet rollout)
+
+An IT admin can give every user on a machine the same settings with a managed config, a second
+file in this format that an MDM puts in a folder only administrators write:
+`/Library/Application Support/seshi/managed.toml` (macOS), `/etc/seshi/managed.toml` (Linux),
+`%ProgramData%\seshi\managed.toml` (Windows); `SESHI_MANAGED_CONFIG` names another, to try one.
+It is read with the user's own file: its `server`, `[serverless]` and `capture.remotes` win over
+the user's; its `capture.exclude`, `capture.redact_tool_calls`, `[[capture.paths]]` and
+`[[labels.paths]]` are added to the user's; everything else is a default the user's file may
+change. `SESHI_*` and `--set` still go over both. A `[managed]` table, which only it may hold,
+says which agents each user gets and whether the uploader runs as a service. For a server
+without an IdP, the org key goes in a file named `org-key` beside it. On macOS and Linux, seshi uses it only when root (or the user
+reading it) owns it and no one else can write it, and stops with an error when it is there but
+cannot be read. On Windows seshi does not check its ACL when reading it: `seshi managed install`
+makes its folder Administrators' own, users reading only. See [fleet.md](fleet.md).
 
 `seshi login --server <url>` writes `server` here, and `--user` writes `user`; everything else
 in the file is left as written. The credentials themselves are never in this file: they go in

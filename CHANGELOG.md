@@ -1,3 +1,24 @@
+## [0.45.1](https://github.com/dosu-ai/seshi/compare/v0.45.0...v0.45.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **capture:** skip Claude Code subagents whose transcript was never written ([2793dd6](https://github.com/dosu-ai/seshi/commit/2793dd6a57df537030c0f35848df8635642df5c2))
+
+# [0.45.0](https://github.com/dosu-ai/seshi/compare/v0.44.0...v0.45.0) (2026-12-03)
+
+
+### Features
+
+* roll seshi out to a managed fleet with MDM/UEM ([#132](https://github.com/dosu-ai/seshi/issues/132)) ([c536122](https://github.com/dosu-ai/seshi/commit/c53612262a771fbf48c55c92f9f4fdf5dbc7bf36))
+
+# [0.44.0](https://github.com/dosu-ai/seshi/compare/v0.43.0...v0.44.0) (2026-12-02)
+
+
+### Features
+
+* **search:** bound LanceDB compaction, caches, and optional prefix indexing ([#130](https://github.com/dosu-ai/seshi/issues/130)) ([6130df1](https://github.com/dosu-ai/seshi/commit/6130df1952b2b719883f3c174368a3079970881c))
+
 # [0.43.0](https://github.com/dosu-ai/seshi/compare/v0.42.0...v0.43.0) (2026-12-02)
 
 

@@ -2525,6 +2525,43 @@
               "type": "integer",
               "minimum": 100,
               "maximum": 9007199254740991
+            },
+            "prefix": {
+              "default": true,
+              "description": "Fill the text_prefix column and build its full-text index, which word* queries read. false leaves the column empty and unindexed, which cuts compaction time, scrub memory and storage; word* then answers 400, while a negated prefix (-word*) still works. Changing it rebuilds the index beside the live one. Set it only once every server runs a release that has it: an older API server answers word* with 503 on an index built without prefixes, and an older worker still running fills them in.",
+              "type": "boolean"
+            },
+            "index_cache": {
+              "description": "LanceDB Session index cache capacity in bytes (default 512MiB instead of LanceDB's 6GiB default).",
+              "default": "512MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 16777216,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "metadata_cache": {
+              "description": "LanceDB Session metadata cache capacity in bytes (default 128MiB instead of LanceDB's 1GiB default).",
+              "default": "128MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 4194304,
+                  "maximum": 9007199254740991
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -2567,7 +2604,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 16777216,
                   "maximum": 9007199254740991
                 }
               ]
@@ -2590,7 +2627,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 67108864,
                   "maximum": 9007199254740991
                 }
               ]
