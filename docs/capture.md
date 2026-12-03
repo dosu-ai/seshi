@@ -29,6 +29,10 @@ seshi capture install pi opencode
 seshi capture install --service  # also keep the uploader running between sessions
 ```
 
+An agent is found by its settings folder (`~/.claude`, `~/.codex`, …). Claude Code is also found
+by `claude` on the PATH, so one installed but never started gets its hooks too; `install`
+creates its settings file.
+
 | Agent | What `install` writes | Events (F9.2) |
 |---|---|---|
 | Claude Code | hooks, the status line and the `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (`CLAUDE_CONFIG_DIR` moves them) | SessionStart, Stop, SubagentStop, PreCompact, SessionEnd |

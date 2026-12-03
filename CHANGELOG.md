@@ -1,3 +1,11 @@
+# [0.48.0](https://github.com/dosu-ai/seshi/compare/v0.47.0...v0.48.0) (2026-12-03)
+
+
+### Features
+
+* **auth:** sign in with Google Workspace or GitHub ([#144](https://github.com/dosu-ai/seshi/issues/144)) ([ea89be9](https://github.com/dosu-ai/seshi/commit/ea89be97cb9bda30d1795d60479d5521e09c7c9b))
+* offer an opt-in backfill at the end of setup so past sessions are searchable at once ([#143](https://github.com/dosu-ai/seshi/issues/143)) ([261fdad](https://github.com/dosu-ai/seshi/commit/261fdad0a886d37eb16210327650a58e7f081460))
+
 # [0.47.0](https://github.com/dosu-ai/seshi/compare/v0.46.0...v0.47.0) (2026-12-03)
 
 
