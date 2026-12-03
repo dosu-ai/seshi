@@ -12,7 +12,8 @@ ask, explain in a sentence, run the commands and read their results.
 ## Ground rules
 
 1. **Never let a secret pass through your context.** The org key, an admin token, a bucket's
-   secret key, a session-signing key and an IdP client secret are secrets. Anything you print,
+   secret key, a session-signing key, an IdP client secret and an invite link (and the
+   `seshi-invite-*.txt` files that hold them) are secrets. Anything you print,
    read or put on a command line lands in this session's transcript, which seshi itself may
    later upload. So:
    - Never `cat`, `echo`, `grep` or otherwise read a file that holds a secret, and never put a
@@ -91,8 +92,9 @@ Ask these together, offering the choices:
      [3b](#3b-just-me).
    - *A team, and I'm the admin*: ask question 2.
    - *Joining a team someone already set up*: ask whether the admin sent an invite link (a
-     command with `--join`, or a link ending in `/join#seshi_…`), otherwise for the server URL
-     or the bucket URL, then [3e](#3e-joining-a-team).
+     command with `--join`, or a link ending in `/join#seshi_…`), and say to answer yes or no
+     without pasting it: it is a secret. Otherwise ask for the server URL or the bucket URL.
+     Then [3e](#3e-joining-a-team).
 2. **For a team: a server, or serverless?** Explain in a sentence each, and recommend a server:
    - *Server* (recommended): one server holds the bucket's keys; laptops hold only a revocable
      seshi credential. It adds sign-in through the company's identity provider, redaction a
@@ -293,7 +295,8 @@ seshi healthcheck --url https://<server>/healthz --json    # {ok, url, version}
 seshi doctor --config seshi.toml --json                    # the server's own checks, where its config is
 ```
 
-**The admin's own laptop.** Sign in as in [3e](#3e-joining-a-team), through the IdP. Without an
+**The admin's own laptop.** Sign in as in [3e](#3e-joining-a-team), through the IdP (the
+"without an invite" paragraph: the admin has no invite). Without an
 IdP, sign in with the admin token from the file, piped:
 
 ```sh
@@ -303,12 +306,20 @@ jq -r '.admin.token // error("no admin token in this file")' secrets/admin-init.
 **Inviting members.** For each member, `seshi invite <username>` prints a single-use link (7 days
 by default, `--expires` up to 30d) and the one command that installs seshi, signs them in, hooks up
 their agents and offers to make their past sessions searchable. With an IdP, `seshi invite
---email <their address>` (or no argument, for anyone the IdP signs in). Without an IdP the link is
-as good as a password until it is used, so keep it out of your context like the org key: ask the
-person to run `seshi invite` in their own terminal, or write it to a file only they can read,
-through a `.new` name so a failed run leaves nothing behind
-(`( umask 077; set -C; f=~/seshi-invite-<username>.txt; seshi invite <username> > "$f.new" && mv "$f.new" "$f" || rm -f "$f.new" )`)
-and tell them where it is. They send each member their own command, directly. `seshi tokens ls --kind invite
+--email <their address>` (or no argument, for anyone the IdP signs in). Either way the link is
+as good as a password until it is used (with an IdP, for anyone it lets in), so keep it out of
+your context like the org key: ask the person to run `seshi invite` in their own terminal, or
+write it to a file only they can read, never over one saved before:
+
+```sh
+f=~/seshi-invite-<username>.txt
+test -s "$f" && echo "already saved" || ( umask 077; set -C
+  if seshi invite <username> > "$f.new"
+  then mv "$f.new" "$f" || { echo "the invite is in $f.new"; exit 1; }
+  else rm -f "$f.new"; exit 1; fi )
+```
+
+Tell them where the file is. They send each member their own command, directly. `seshi tokens ls --kind invite
 --all` shows which were used. Invites replace handing out the org key; once everyone has joined,
 the admin can turn it off with `auth.org_key.enabled = false` ([config.md](https://github.com/dosu-ai/seshi/blob/main/docs/config.md)).
 Then [4](#4-wire-in-the-agents).
@@ -316,13 +327,17 @@ Then [4](#4-wire-in-the-agents).
 ## 3e. Joining a team
 
 **With an invite link** (the usual way to join a server): the command the admin sent installs
-seshi, signs in, runs `seshi capture install` and asks before sending any past sessions. Treat the
+seshi, signs in, runs `seshi capture install` (which changes each agent's settings, so say so
+first; where seshi is installed already, `seshi join --no-capture '<link>'` leaves that to
+[4](#4-wire-in-the-agents) and its preview) and asks before sending any past sessions. Treat the
 link as a secret: ask the person to paste the whole command into their own terminal (not into
 this chat) and tell you when it finishes. If seshi is already installed, `seshi join '<link>'`
 does the same. It asks its own questions (the sign-in, then whether to send the last 30 days),
 so it needs their terminal; `--no-backfill` skips the question. Afterwards check with
-`seshi whoami --json` and `seshi capture status --json`. The agents are already wired in: from
-[4](#4-wire-in-the-agents) only offer the status line and MCP, then [5](#5-check-it-works). A link that was already used or has
+`seshi whoami --json` and `seshi capture status --json`. If the status shows their agents wired
+in, from [4](#4-wire-in-the-agents) only offer the status line and MCP, then
+[5](#5-check-it-works); if not (`join` says so when capture failed), do [4](#4-wire-in-the-agents)
+in full. A link that was already used or has
 expired is refused: ask the admin for a new one.
 
 **A server with an IdP, without an invite:**
