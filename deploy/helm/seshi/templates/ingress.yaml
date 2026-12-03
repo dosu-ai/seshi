@@ -1,0 +1,37 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "seshi.fullname" . | quote }}
+  labels:
+    {{- include "seshi.labels" . | nindent 4 }}
+  {{- with include "seshi.ingressAnnotations" . }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with coalesce .Values.ingress.className (ternary "alb" "" (eq (.Values.loadBalancer | default dict).preset "aws-alb")) }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.hosts }}
+    - {{- with .host }}
+      host: {{ . | quote }}
+      {{- end }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path | quote }}
+            pathType: {{ .pathType | default "Prefix" }}
+            backend:
+              service:
+                name: {{ include "seshi.fullname" $ | quote }}
+                port:
+                  name: http
+          {{- end }}
+    {{- end }}
+{{- end }}
