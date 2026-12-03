@@ -1,3 +1,10 @@
+# [0.52.0](https://github.com/dosu-ai/seshi/compare/v0.51.0...v0.52.0) (2026-12-03)
+
+
+### Features
+
+* one-line team invite links (seshi invite, seshi join) ([#145](https://github.com/dosu-ai/seshi/issues/145)) ([7d75419](https://github.com/dosu-ai/seshi/commit/7d75419f2885683a491370ffb22dbeb79422fc60))
+
 # [0.51.0](https://github.com/dosu-ai/seshi/compare/v0.50.0...v0.51.0) (2026-12-03)
 
 
