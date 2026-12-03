@@ -105,9 +105,9 @@ this way.
    request repeats the conversation so far; the SDK and the API both report a request), and
    publishes the session through the pipeline: the session filter, model review if configured,
    and the write. Each LLM call keeps what its span was sent as `input` (runs of record
-   indexes, [spec/layout.md](../spec/layout.md)), so what the model saw on a call can be rebuilt
-   exactly, even after the agent compacted or edited its history and the session holds the
-   messages it dropped. The session belongs to `svc:<source-id>` with `owner_basis: service`.
+   indexes, [spec/layout.md](../spec/layout.md)), so what the model saw on a call can be rebuilt,
+   even after the agent compacted or edited its history and the session holds the messages it
+   dropped (resent reasoning the spans never reported is the one thing it cannot name). The session belongs to `svc:<source-id>` with `owner_basis: service`.
 4. **Late spans** wake the session again: once quiet, it is published again, as a continuation
    when it grew at the end, or as a replacement when a span landed earlier on.
 

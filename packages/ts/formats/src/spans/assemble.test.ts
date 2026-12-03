@@ -154,6 +154,54 @@ describe("assembleSpanParts", () => {
     ]);
   });
 
+  it("names resent reasoning as the record it repeats", () => {
+    const thinking = (content: string, sec = 0): NormalizedRecord => ({
+      role: "reasoning",
+      content,
+      timestamp: at(sec),
+    });
+    const { records, llm_calls } = assemble([
+      part("c1", 0, 2, {
+        input: [user("q1")],
+        output: [thinking("r1", 2), said("a1", 2)],
+        llm_call: { id: "c1" },
+      }),
+      part("c2", 3, 5, {
+        input: [user("q1"), thinking("r1"), said("a1"), user("q2")],
+        output: [said("a2", 5)],
+        llm_call: { id: "c2" },
+      }),
+    ]);
+    expect(roles(records)).toEqual([
+      "meta:",
+      "user:q1",
+      "reasoning:r1",
+      "assistant:a1",
+      "user:q2",
+      "assistant:a2",
+    ]);
+    expect(llm_calls.find((c) => c.id === "c2")?.input).toEqual([[1, 5]]);
+  });
+
+  it("names no input for calls merged into one", () => {
+    const { llm_calls } = assemble([
+      part("turn", 0, 10, { input: [user("q")], output: [said("a", 10)] }),
+      part("c1", 1, 2, {
+        parent_span_id: "turn",
+        input: [user("q")],
+        llm_call: { ...usage(1), id: "c1" },
+      }),
+      part("c2", 3, 4, {
+        parent_span_id: "turn",
+        input: [user("q"), user("more")],
+        llm_call: { ...usage(2), id: "c2" },
+      }),
+    ]);
+    expect(llm_calls).toHaveLength(1);
+    expect(llm_calls[0]?.usage).toEqual({ input_tokens: 3 });
+    expect(llm_calls[0]?.input).toBeUndefined();
+  });
+
   it("names no input for a call whose span carried none", () => {
     const { llm_calls } = assemble([
       part("c1", 0, 2, { output: [said("a1", 2)], llm_call: { id: "c1" } }),

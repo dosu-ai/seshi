@@ -103,6 +103,18 @@ describe("spec/testdata/objects", () => {
     for (const bad of [[[2, 2]], [[-1, 1]], [[1]], [[1, 2, 3]], [["1", 2]], "1-2"]) {
       expect(() => parse(bad)).toThrow(/input/);
     }
+    const n = trace.records.length;
+    expect(parse([[0, n]]).llm_calls?.[0]?.input).toEqual([[0, n]]);
+    expect(() => parse([[0, n + 1]])).toThrow(/past the session/);
+    // A continuation's calls may name what earlier traces hold, up to its own last record.
+    const continued = (input: unknown) =>
+      parseTrace(trace.records, {
+        format: trace.format,
+        metadata: { continuation: { from_record: 100, prefix_sha256: "0".repeat(64) } },
+        llm_calls: calls.map((c, i) => (i === 0 ? { ...c, input } : c)) as Trace["llm_calls"],
+      });
+    expect(continued([[2, 99 + n]]).llm_calls?.[0]?.input).toEqual([[2, 99 + n]]);
+    expect(() => continued([[2, 100 + n]])).toThrow(/past the session/);
   });
 
   it("refuses objects that break the contract", () => {

@@ -128,8 +128,24 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
   return out;
 }
 
-function checkLlmCalls(input: readonly unknown[], records: readonly TraceRecord[]): LlmCall[] {
+function checkLlmCalls(
+  input: readonly unknown[],
+  records: readonly TraceRecord[],
+  continuation: Continuation | undefined,
+): LlmCall[] {
   const calls = input.map(checkLlmCall);
+  // Runs count in the session's whole list of records: a continuation's own records, past its
+  // meta record, start at `from_record`.
+  const extent = continuation ? continuation.from_record + records.length - 1 : records.length;
+  for (const call of calls) {
+    for (const [, end] of call.input ?? []) {
+      if ((end as number) > extent) {
+        throw new TrajectoryError(
+          `llm call ${call.id}: input names records up to ${end}, past the session's ${extent}`,
+        );
+      }
+    }
+  }
   const ids = new Set<string>();
   for (const call of calls) {
     if (ids.has(call.id)) throw new TrajectoryError(`llm call ${call.id} appears twice`);
@@ -219,9 +235,9 @@ export function parseTrace(input: unknown, options: ParseOptions = {}): Trace {
   const meta: TraceMetaRecord = first;
   const given = options.llm_calls === undefined ? [] : stripNul(options.llm_calls);
   if (!Array.isArray(given)) throw new TrajectoryError("llm_calls must be an array");
-  const llmCalls = checkLlmCalls(given, records);
-  const events = eventsOf(records);
   const continuation = options.metadata?.continuation;
+  const llmCalls = checkLlmCalls(given, records, continuation);
+  const events = eventsOf(records);
   const problem = continuation ? null : conversationError(meta.source, events);
   if (problem) throw new TrajectoryError(problem);
 

@@ -34,21 +34,30 @@ export function newInput(
   history: readonly NormalizedRecord[],
   input: readonly NormalizedRecord[],
 ): NormalizedRecord[] {
-  const kept = history.filter(compared);
-  return matchInput({ keys: kept.map(keyOf), records: kept }, input).fresh;
+  const past: History = { keys: [], records: [], skipped: [], pending: [] };
+  remember(past, history);
+  return matchInput(past, input).fresh;
 }
 
-/** What a thread's spans have said so far, in order: each record's key, and the record itself
- * as it will be published. */
+/** What a thread's spans have said so far, in order: each compared record's key, and the record
+ * itself as it will be published; `skipped[i]` holds the records left out of the comparison
+ * (reasoning) said just before `records[i]`, and `pending` those said since the last one. */
 interface History {
   keys: string[];
   records: NormalizedRecord[];
+  skipped: NormalizedRecord[][];
+  pending: NormalizedRecord[];
 }
+
+const sameText = (a: NormalizedRecord, b: NormalizedRecord) =>
+  a.role === b.role &&
+  (a as { content?: unknown }).content === (b as { content?: unknown }).content;
 
 /** An input matched against the history: the records past the longest tail of the history the
  * input starts with (`fresh`), and, for each record of the input, the published record it is
- * (the history's for the part matched, the input's own for the fresh part; undefined for a
- * record the match skipped, such as reasoning). */
+ * (the history's for the part matched, reasoning included where the history holds the same
+ * text at that place, and the input's own for the fresh part; undefined for a record of the
+ * matched part the history does not hold). */
 function matchInput(
   history: History,
   input: readonly NormalizedRecord[],
@@ -71,7 +80,18 @@ function matchInput(
       const from = (positions[j - 1] as number) + 1;
       const seen: (NormalizedRecord | undefined)[] = new Array(from).fill(undefined);
       for (let k = 0; k < j; k++) {
-        seen[positions[k] as number] = history.records[h.length - j + k];
+        const at = h.length - j + k;
+        const position = positions[k] as number;
+        seen[position] = history.records[at];
+        // Records the comparison skipped, between the previous compared record and this one,
+        // are the ones the history holds at the same place, matched in order by their text.
+        const said = history.skipped[at] ?? [];
+        let next = 0;
+        for (let i = k === 0 ? 0 : (positions[k - 1] as number) + 1; i < position; i++) {
+          const record = input[i] as NormalizedRecord;
+          while (next < said.length && !sameText(said[next] as NormalizedRecord, record)) next++;
+          if (next < said.length) seen[i] = said[next++];
+        }
       }
       const fresh = input.slice(from);
       return { fresh, seen: [...seen, ...fresh] };
@@ -82,9 +102,15 @@ function matchInput(
 
 function remember(history: History, records: readonly NormalizedRecord[]): void {
   for (const record of records) {
-    if (!compared(record)) continue;
+    if (record.role === "meta") continue;
+    if (!compared(record)) {
+      history.pending.push(record);
+      continue;
+    }
     history.keys.push(keyOf(record));
     history.records.push(record);
+    history.skipped.push(history.pending);
+    history.pending = [];
   }
 }
 
@@ -179,7 +205,7 @@ export function assembleSpanParts(
 
   for (const part of parts) {
     const thread = part.thread ?? "";
-    const history = histories.get(thread) ?? { keys: [], records: [] };
+    const history = histories.get(thread) ?? { keys: [], records: [], skipped: [], pending: [] };
     histories.set(thread, history);
     if (part.input) {
       const kept: NormalizedRecord[] = [];
@@ -310,7 +336,9 @@ export function assembleSpanParts(
     const extra = turnCalls.slice(assistant.length);
     if (extra.length > 0) {
       const last = shares[shares.length - 1] as LlmCall;
-      let merged: LlmCall = { ...last };
+      // Several calls stand as one here, so no one call's input is theirs.
+      const { input: _input, ...single } = last;
+      let merged: LlmCall = single;
       for (const call of extra) {
         merged = {
           ...merged,
