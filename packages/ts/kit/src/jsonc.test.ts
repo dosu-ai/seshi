@@ -90,6 +90,34 @@ describe("JSON with comments", () => {
     expect(() => parseJsonc('{"model": "auto" /* open')).toThrow("not closed");
   });
 
+  it("refuses a comma with no value before it, as Copilot does", () => {
+    for (const text of ["{,}", "[,]", '{"a": 1,,}', '{"a": [,]}']) {
+      expect(() => parseJsonc(text), text).toThrow();
+    }
+    expect(parseJsonc('{"a": [1,],}')).toEqual({ a: [1] });
+  });
+
+  it("gives back an object with no keys as it was, install after install", () => {
+    const status = { statusLine: { type: "command", command: "seshi statusline" } };
+    for (const text of [
+      "{}",
+      "{}\n",
+      "{\n  // mine\n}\n",
+      "{ // mine\n}\n",
+      "{\r\n  /* mine */\r\n}\r\n",
+    ]) {
+      let out = text;
+      for (let cycle = 1; cycle <= 3; cycle++) {
+        const installed = editJsonc(out, status);
+        expect(parseJsonc(installed)).toEqual(status);
+        out = editJsonc(installed, {});
+        expect(out, `${JSON.stringify(text)}, cycle ${cycle}`).toBe(text);
+      }
+    }
+    // Nothing but space between the braces is not kept: it becomes `{}`, and stays so.
+    expect(editJsonc(editJsonc("{\n}\n", status), {})).toBe("{}\n");
+  });
+
   it("stays valid JSONC for any keys kept, removed, changed or added, wherever comments are", () => {
     // Seeded, so a failure repeats.
     let seed = 7;
@@ -139,6 +167,47 @@ describe("JSON with comments", () => {
         updated,
       );
       expect(out.startsWith(bom)).toBe(true);
+    }
+  });
+
+  it("gives back any file as it was when a key it added is removed", () => {
+    // Seeded, so a failure repeats.
+    let seed = 11;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const pick = <T>(items: readonly T[]) => items[Math.floor(random() * items.length)] as T;
+    const comments = [
+      "",
+      " // a, b",
+      " /* c, } */",
+      " /* d,\n e */",
+      "\n  // f,",
+      "\n  /* g\n , */",
+    ];
+    const blocks = ["", " /* c, } */", " /* d,\n e */", "\n  /* g\n , */"];
+    const values = ['"x, } // y"', "1", '[1, {"k": [2]}]', "true"];
+    const status = { statusLine: { type: "command", command: "seshi statusline" } };
+    for (let round = 0; round < 400; round++) {
+      // No keys at all too.
+      const keys = ["model", "theme", "url"].slice(0, Math.floor(random() * 4));
+      const flat = random() < 0.25;
+      const lines = keys.map((key, n) => {
+        const comma = n < keys.length - 1 || random() < 0.5 ? "," : "";
+        return flat
+          ? `"${key}": ${pick(values)}${comma}`
+          : `  "${key}": ${pick(values)}${pick(blocks)}${comma}${pick(comments)}`;
+      });
+      const raw = flat
+        ? `{${lines.join(" ")}}`
+        : `{${pick(comments)}\n${lines.map((line) => `${line}\n`).join("")}}\n`;
+      const text = raw.replaceAll("\n", pick(["\n", "\r\n", "\r"]));
+      // Space alone between the braces becomes `{}`.
+      if (/^\{\s+\}\s*$/.test(text)) continue;
+      const all = parseJsonc(text) as Record<string, unknown>;
+      const installed = editJsonc(text, { ...all, ...status });
+      expect(editJsonc(installed, all), JSON.stringify(text)).toBe(text);
     }
   });
 

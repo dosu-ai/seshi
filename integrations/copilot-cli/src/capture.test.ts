@@ -216,6 +216,15 @@ describe("Copilot CLI's files", () => {
     expect(readFileSync(settings, "utf8")).toBe(text);
   });
 
+  it("writes nothing when settings.json is not one Copilot reads", async () => {
+    const settings = settingsPath(context);
+    mkdirSync(join(home, ".copilot"));
+    writeFileSync(settings, "{,}\n");
+    await expect(copilotCliInstaller.install(context)).rejects.toThrow();
+    expect(existsSync(hookFilePath(context))).toBe(false);
+    expect(readFileSync(settings, "utf8")).toBe("{,}\n");
+  });
+
   it("says which hooks are missing, and leaves a seshi.json that is not its own", async () => {
     const hooks = hookFilePath(context);
     await copilotCliInstaller.install(context);

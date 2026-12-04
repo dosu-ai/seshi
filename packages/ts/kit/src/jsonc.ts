@@ -67,6 +67,7 @@ const significant = (t: Token) => t.kind !== "space" && t.kind !== "comment";
 export function parseJsonc(text: string): unknown {
   const all = tokens(text);
   let plain = "";
+  let before = "";
   all.forEach((t, n) => {
     if (t.kind === "comment") return;
     const part = text.slice(t.start, t.end);
@@ -74,7 +75,11 @@ export function parseJsonc(text: string): unknown {
       plain += part.replace("﻿", "");
       return;
     }
-    if (part === ",") {
+    // A trailing comma goes: one after a value, before the bracket that closes it. One with no
+    // value before it (`{,}`) stays, for JSON.parse to refuse as Copilot does.
+    const trailing = part === "," && before !== "{" && before !== "[" && before !== ",";
+    before = part;
+    if (trailing) {
       const next = all.slice(n + 1).find(significant);
       const close = next ? text.slice(next.start, next.end) : "";
       if (close === "}" || close === "]") return;
@@ -235,11 +240,11 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
     .map((key) => `${JSON.stringify(key)}: ${value(updated[key])}`);
   const end = trailing ? "," : "";
   if (added.length > 0 && !last) {
-    edits.push({
-      start: open.end,
-      end: open.end,
-      text: `${eol}${indent}${added.join(`,${eol}${indent}`)}${end}${eol}`,
-    });
+    // After the brace and the comments on its line, on lines of their own, so removing them
+    // gives back the file as it was. In `{}`, the closing brace goes on a line of its own.
+    const place = insertAt(text, all, open.end);
+    const keys = `${eol}${indent}${added.join(`,${eol}${indent}`)}${end}`;
+    edits.push({ start: place.at, end: place.at, text: place.newline ? keys : `${keys}${eol}` });
   } else if (added.length > 0 && last) {
     // After the last kept key's line, so a comment on it stays with it; the new keys end as the
     // file's last key did, so removing them gives back the file as it was.
@@ -265,6 +270,14 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
   let out = text;
   for (const edit of edits.sort((a, b) => b.start - a.start || b.end - a.end)) {
     out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+  }
+  // Every key gone and nothing but space left between the braces: `{}`, as it was before keys
+  // were added to it.
+  if (list.length > 0 && kept.length === 0 && added.length === 0) {
+    const left = members(out, tokens(out));
+    if (/^\s*$/.test(out.slice(left.open.end, left.close.start))) {
+      out = out.slice(0, left.open.end) + out.slice(left.close.start);
+    }
   }
   return out;
 }
