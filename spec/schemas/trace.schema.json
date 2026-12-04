@@ -233,6 +233,11 @@
         "output_tokens": { "type": "integer", "minimum": 0 },
         "cache_read_input_tokens": { "type": "integer", "minimum": 0 },
         "cache_creation_input_tokens": { "type": "integer", "minimum": 0 },
+        "cache_creation_1h_input_tokens": {
+          "description": "The part of `cache_creation_input_tokens` written to the cache for an hour (Anthropic's 1-hour TTL), billed at a higher rate than the 5-minute writes that make up the rest.",
+          "type": "integer",
+          "minimum": 0
+        },
         "reasoning_tokens": { "type": "integer", "minimum": 0 },
         "total_tokens": { "type": "integer", "minimum": 0 }
       },

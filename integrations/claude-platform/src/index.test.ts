@@ -155,7 +155,11 @@ describe("anthropicAttributes", () => {
     expect(part.llm_call).toMatchObject({
       stop_reason: "max_tokens",
       request_id: "req_1",
-      usage: { input_tokens: 10, cache_creation_input_tokens: 7 },
+      usage: {
+        input_tokens: 10,
+        cache_creation_input_tokens: 7,
+        cache_creation_1h_input_tokens: 4,
+      },
       parameters: {
         thinking: "enabled",
         thinking_budget_tokens: 2048,

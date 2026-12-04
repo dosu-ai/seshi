@@ -280,6 +280,7 @@ export function indexedCalls(
       output_tokens: count(usage.output_tokens),
       cache_read_input_tokens: count(usage.cache_read_input_tokens),
       cache_creation_input_tokens: count(usage.cache_creation_input_tokens),
+      cache_creation_1h_input_tokens: count(usage.cache_creation_1h_input_tokens),
       reasoning_tokens: count(usage.reasoning_tokens),
       total_tokens: count(usage.total_tokens),
       cost_usd: callCost(call, format),
