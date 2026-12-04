@@ -287,6 +287,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       ...warnings.map((w) => `warning: ${w}`),
       "",
       "Next: seshi capture install, then check everything with: seshi doctor",
+      ...(values.admin ? ["", ...memberLines(url, values)] : []),
     ]);
     return EXIT.ok;
   } catch (err) {
@@ -294,6 +295,30 @@ export async function run(ctx: CommandContext): Promise<number> {
       return failWith(ctx, json, new Refused(EXIT.config, "config", err.message));
     return failWith(ctx, json, err);
   }
+}
+
+/** What an admin hands each member: the same bucket, their own key and owner name. */
+export function memberLines(
+  url: string,
+  values: { region?: string; endpoint?: string; "account-id"?: string; "account-name"?: string },
+): string[] {
+  const flags = [
+    ...(values.region ? [`--region ${shellWord(values.region)}`] : []),
+    ...(values.endpoint ? [`--endpoint ${shellWord(values.endpoint)}`] : []),
+    ...(values["account-id"] ? [`--account-id ${shellWord(values["account-id"])}`] : []),
+    ...(values["account-name"] ? [`--account-name ${shellWord(values["account-name"])}`] : []),
+  ];
+  return [
+    "Each member, with their own bucket key (docs/serverless.md has example IAM policies):",
+    `  seshi init --serverless --url ${shellWord(url)}${flags.length > 0 ? ` ${flags.join(" ")}` : ""} --owner <their name>`,
+    "  seshi capture install",
+  ];
+}
+
+/** `value` as one word a POSIX shell reads back unchanged: as is when it is plain, else in
+ * single quotes. */
+export function shellWord(value: string): string {
+  return /^[A-Za-z0-9@%_+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 /** Whether the key is refused a listing of every owner's folder: a key limited to its own

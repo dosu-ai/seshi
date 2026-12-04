@@ -9,6 +9,7 @@ import {
   type EventRole,
   type Trace,
 } from "@seshi/model";
+import { callCost, pricedModels } from "@seshi/model/pricing";
 import { StoreSeshi, setVisibility, tombstone } from "@seshi/pipeline";
 import {
   appendChange,
@@ -1558,5 +1559,16 @@ describe("indexedCalls", () => {
       { content_hash: "h", call_id: "b" },
     ]);
     expect(indexedCalls("h", undefined)).toEqual([]);
+  });
+
+  it("keeps the cost of a call whose model has a price", () => {
+    const call = {
+      id: "a",
+      model: pricedModels()[0] as string,
+      usage: { input_tokens: 1_000, output_tokens: 100 },
+    };
+    const [row] = indexedCalls("h", [call]);
+    expect(row?.cost_usd).toBeGreaterThan(0);
+    expect(row?.cost_usd).toBe(callCost(call));
   });
 });

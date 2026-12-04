@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "@seshi/api";
@@ -7,6 +7,7 @@ import { buildInstance } from "@seshi/instance";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildFormats } from "../integrations";
 import { main } from "../main";
+import { nextLines } from "./admin";
 
 let dir: string;
 beforeEach(() => {
@@ -63,6 +64,41 @@ describe("seshi admin init (X5.12)", () => {
     expect(await (await me(orgKey as string, "bob")).json()).toMatchObject({ owner: "bob" });
   });
 
+  it("writes the tokens to --secrets-to instead of printing them, and keeps the admin token on a rotation", async () => {
+    const file = join(dir, "secrets.json");
+    const url = `file://${file}`;
+    const first = await seshi(["admin", "init", "--json", "--secrets-to", url]);
+    expect(first.code).toBe(0);
+    expect(tokensIn(first.out)).toHaveLength(0);
+    const document = JSON.parse(first.out);
+    expect(document.secrets_written).toBe(url);
+    expect(document.admin.token).toBeUndefined();
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(tokensIn(saved.admin_token)).toHaveLength(1);
+    expect(saved.admin_id).toBe(document.admin.id);
+    const rotated = await seshi(["admin", "init", "--rotate-org-key", "--secrets-to", url]);
+    expect(rotated.code).toBe(0);
+    expect(tokensIn(rotated.out)).toHaveLength(0);
+    expect(rotated.out).toContain(`written to ${url}`);
+    const after = JSON.parse(readFileSync(file, "utf8"));
+    expect(after.admin_token).toBe(saved.admin_token);
+    expect(after.org_key).not.toBe(saved.org_key);
+  });
+
+  it("checks --secrets-to before making any token", async () => {
+    const bad = await seshi([
+      "admin",
+      "init",
+      "--secrets-to",
+      `file://${join(dir, "no", "s.json")}`,
+    ]);
+    expect(bad.code).not.toBe(0);
+    expect(existsSync(join(dir, "bucket", "tokens"))).toBe(false);
+    expect((await seshi(["admin", "init", "--secrets-to", "vault://x"])).err).toContain(
+      "not a target",
+    );
+  });
+
   it("prints the tokens as one JSON document with --json (F8.1)", async () => {
     const first = await seshi(["admin", "init", "--json", "--owner", "ops"]);
     expect(first.code).toBe(0);
@@ -101,6 +137,68 @@ describe("seshi admin init (X5.12)", () => {
     expect(result.code).toBe(0);
     expect(tokensIn(result.out)).toHaveLength(1);
     expect(result.out).not.toContain("org key");
+  });
+
+  it("says how to start with no server config, and writes a starter one with --store", async () => {
+    const none = await seshi(["admin", "init"], { SESHI_STORE__URL: "" });
+    expect(none.code).toBe(3);
+    expect(none.err).toContain("no server config found");
+    expect(none.err).toContain("seshi admin init --store");
+
+    const file = join(dir, "seshi.toml");
+    const url = `file://${join(dir, "bucket")}`;
+    const first = await seshi(["admin", "init", "--store", url, "--config", file], {
+      SESHI_STORE__URL: "",
+    });
+    expect(first.code).toBe(0);
+    expect(readFileSync(file, "utf8")).toContain(`[store]\nurl = "${url}"`);
+    expect(first.out).toContain(`wrote a starter server config: ${file}`);
+    expect(first.out).toContain(`1. Start the server: seshi serve --config ${file}`);
+    expect(first.out).toContain("seshi login --server https://<your server> --token -");
+    expect(first.out).toContain("seshi login --server https://<your server> --key -");
+    expect(first.out).toContain("visible to the whole org by default");
+    expect(tokensIn(first.out)).toHaveLength(2);
+
+    const again = await seshi(["admin", "init", "--store", url, "--config", file], {
+      SESHI_STORE__URL: "",
+    });
+    expect(again.code).toBe(2);
+    expect(again.err).toContain("already exists");
+
+    const bad = join(dir, "bad.toml");
+    const refused = await seshi(["admin", "init", "--store", "nope://x", "--config", bad], {
+      SESHI_STORE__URL: "",
+    });
+    expect(refused.code).not.toBe(0);
+    expect(existsSync(bad)).toBe(false);
+
+    // A second server config for a bucket that already has an admin is kept.
+    const second = join(dir, "second.toml");
+    const exists = await seshi(["admin", "init", "--store", url, "--config", second], {
+      SESHI_STORE__URL: "",
+    });
+    expect(exists.code).not.toBe(0);
+    expect(existsSync(second)).toBe(true);
+
+    const both = await seshi(["admin", "init", "--store", url, "--config", join(dir, "c.toml")], {
+      SESHI_STORE__URL: "file:///elsewhere",
+    });
+    expect(both.code).toBe(2);
+    expect(both.err).toContain("leave out SESHI_STORE__URL");
+
+    const nowhere = await seshi(
+      ["admin", "init", "--store", url, "--config", join(dir, "no", "such", "seshi.toml")],
+      { SESHI_STORE__URL: "" },
+    );
+    expect(nowhere.code).toBe(3);
+    expect(nowhere.err).toContain("could not write");
+  });
+
+  it("leaves out starting the server on a rerun", () => {
+    expect(nextLines("s.toml", true, true).join("\n")).toContain("1. Start the server");
+    const rerun = nextLines("s.toml", false, true, false).join("\n");
+    expect(rerun).not.toContain("Start the server");
+    expect(rerun).toContain("1. On each member's machine");
   });
 
   it("explains its usage and stops on a bad config", async () => {

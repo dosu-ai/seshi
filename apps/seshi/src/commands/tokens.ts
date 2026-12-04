@@ -16,7 +16,7 @@ const USAGE = `usage: seshi tokens ls [--owner <id>] [--kind <kind>] [--all]
        seshi tokens revoke --owner <id> [--kind <kind>]
        (each also takes --server <url> and --json)`;
 
-const KINDS: readonly TokenKind[] = ["org", "admin", "device", "service"];
+const KINDS: readonly TokenKind[] = ["org", "admin", "device", "service", "invite"];
 const SCOPES: readonly Scope[] = [
   "sessions:write",
   "sessions:read",
@@ -192,6 +192,11 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (sub === "create") {
       if (positionals.length !== 1) throw new UsageError("tokens create takes one kind");
       kind = kindOf(positionals[0]);
+      if (kind === "invite") {
+        throw new UsageError(
+          "make an invite with seshi invite <owner>: it prints the link to send",
+        );
+      }
     } else if (sub === "revoke") {
       if (positionals.length > 1) throw new UsageError("tokens revoke takes one token id");
     } else if (positionals.length > 0) {

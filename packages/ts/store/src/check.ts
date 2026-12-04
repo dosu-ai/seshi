@@ -18,7 +18,7 @@ import {
   LAYOUT_KEY,
   parseChangeKey,
 } from "./layout";
-import { TOKEN_SCHEMA } from "./objects";
+import { TOKEN_KINDS, TOKEN_SCHEMA } from "./objects";
 import { listOwners } from "./owners";
 import { decodeMetadata, decodeTrace } from "./publish";
 import { SPAN_SCHEMA, type SpanRecord, storedHashes } from "./spans";
@@ -175,7 +175,7 @@ const MESSAGE_NAME = /^([0-9a-f]{64})\.json$/;
 const TOKEN_NAME = /^([A-Za-z0-9_-]{8,64})\.json$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const STUB_FORBIDDEN = ["source", "project", "branch", "claims", "provenance", "redaction"];
-const TOKEN_KINDS = new Set(["org", "admin", "device", "service"]);
+const TOKEN_KIND_SET = new Set<string>(TOKEN_KINDS);
 const CONCURRENCY = 16;
 const MAX_LISTED_PER_FINDING = 3;
 
@@ -396,7 +396,7 @@ class Check {
             t.id === id &&
             typeof t.hash === "string" &&
             /^sha256:[0-9a-f]{64}$/.test(t.hash) &&
-            TOKEN_KINDS.has(t.kind as string) &&
+            TOKEN_KIND_SET.has(t.kind as string) &&
             typeof t.owner === "string" &&
             Array.isArray(t.scopes) &&
             typeof t.created_at === "string" &&
