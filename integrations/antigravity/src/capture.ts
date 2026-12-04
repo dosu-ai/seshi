@@ -85,14 +85,15 @@ function withAgyFacts(capture: HookCapture, payload: unknown, host: CaptureHost)
     : [];
   const root = object.rootConversationId;
   const sub = typeof root === "string" && root !== "" && root !== capture.session_id;
-  const parent = sub
-    ? ((path ? summaryOf(path, capture.session_id)?.parent : undefined) ?? root)
-    : undefined;
+  const known = sub && path ? summaryOf(path, capture.session_id)?.parent : undefined;
+  const parent = sub ? (known ?? root) : undefined;
   return {
     ...capture,
     ...(path ? { transcript_path: path } : {}),
     ...(workspaces.some((w) => w !== capture.cwd) ? { folders: workspaces } : {}),
     ...(parent ? { parent_session_id: parent } : {}),
+    // The root, until the summaries say whose subagent it is (a nested one's own parent).
+    ...(sub && !known ? { parent_stand_in: true } : {}),
   };
 }
 

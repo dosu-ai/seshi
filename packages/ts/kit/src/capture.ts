@@ -16,6 +16,9 @@ export interface HookCapture {
    * it was seen in, so one in an excluded repo keeps it out. */
   folders?: string[];
   parent_session_id?: string;
+  /** `parent_session_id` is the root of the session's tree, standing in for its own parent,
+   * which the agent has not said yet (an Antigravity subagent's, until its summaries do). */
+  parent_stand_in?: boolean;
   final?: boolean;
   /** What the hook payload says of the harness's version and the session's model, for an agent
    * whose transcript says neither (Cursor's): kept for the session and sent with its uploads as

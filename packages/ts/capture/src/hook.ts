@@ -151,6 +151,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
             ...(capture.folders?.length ? { folders: capture.folders } : {}),
             ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
             ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+            ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
             ...(decision.excluded
               ? {
                   excluded: {
@@ -185,6 +186,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         ...(capture.cwd ? { cwd: capture.cwd } : {}),
         ...(capture.folders?.length ? { folders: capture.folders } : {}),
         ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+        ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
         ...(capture.final ? { final: true } : {}),
         ...(commit ? { commit } : {}),
         ...(capture.harness_version ? { harness_version: capture.harness_version } : {}),
@@ -303,6 +305,7 @@ function respoolPausedSession(
       ...(capture.folders?.length ? { folders: capture.folders } : {}),
       ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
       ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+      ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
     },
     now,
   );

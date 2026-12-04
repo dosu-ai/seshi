@@ -1554,6 +1554,67 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
   });
 });
 
+describe("a subagent whose root stands in for its parent", () => {
+  /** A hook's capture of subagent `id`, its root standing in for its parent unless `parent`. */
+  const hookedUnder = (id: string, parent?: string) =>
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: id,
+      transcript_path: transcript(id),
+      cwd: dir,
+      parent_session_id: parent ?? "root",
+      ...(parent ? {} : { parent_stand_in: true as const }),
+    });
+  beforeEach(async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      st.sessions["fake:root"] = { agent: "fake", session_id: "root", first_seen: "x" };
+    });
+    writeFileSync(transcript("kid"), line("one", "kid") + line("two", "kid"));
+  });
+
+  it("waits for its own parent while another session under that root has capture off", async () => {
+    await updateState(paths, (st) => {
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+    expect(session("kid")).toMatchObject({ parent_session_id: "root", parent_stand_in: true });
+    // Its own parent, once known, is the one capture is off for.
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+    expect(session("kid").parent_session_id).toBe("mid");
+    expect(session("kid")).not.toHaveProperty("parent_stand_in");
+  });
+
+  it("is sent at once when nothing under that root has capture off", async () => {
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["kid"]);
+  });
+
+  it("keeps a parent it knows when a later hook has only the root", async () => {
+    hookedUnder("kid", "mid");
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(session("kid").parent_session_id).toBe("mid");
+    expect(session("kid")).not.toHaveProperty("parent_stand_in");
+  });
+});
+
 describe("a pause stops sessions where they are (F9.5, revised 15 Nov 2026)", () => {
   const pause = () =>
     updateState(paths, (s) => {

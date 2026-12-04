@@ -22,6 +22,9 @@ export interface SessionState {
   cwd?: string;
   folders?: string[];
   parent_session_id?: string;
+  /** `parent_session_id` is the root of its tree standing in for its own parent, not known yet
+   * (`HookCapture.parent_stand_in`): `waitsForParent` says when that holds it. */
+  parent_stand_in?: true;
   /** What the agent's hooks last said of its version and model (Cursor's), sent as hints. */
   harness_version?: string;
   model?: string;
@@ -328,6 +331,31 @@ export function otherFolders(
   }
   if (cwd !== undefined) all.delete(cwd);
   return [...all];
+}
+
+/** Whether a session whose parent is its tree's root standing in (`parent_stand_in`) waits for
+ * its own: while another session under that root has capture turned off, its own parent may be
+ * that one, whose toggle covers it. Otherwise the root decides as its own parent would. */
+export function waitsForParent(state: CaptureState, agent: string, session: SessionState): boolean {
+  const root = session.parent_session_id;
+  if (!session.parent_stand_in || root === undefined) return false;
+  const under = (other: SessionState) => {
+    const visited = new Set<string>();
+    let parent = other.parent_session_id;
+    while (parent !== undefined && !visited.has(parent)) {
+      if (parent === root) return true;
+      visited.add(parent);
+      parent = state.sessions[sessionKey(agent, parent)]?.parent_session_id;
+    }
+    return false;
+  };
+  return Object.values(state.sessions).some(
+    (other) =>
+      other.agent === agent &&
+      other.session_id !== session.session_id &&
+      other.toggle === "off" &&
+      under(other),
+  );
 }
 
 /** Add `cwd` to the folders `session` was seen in, and make it the current one. */

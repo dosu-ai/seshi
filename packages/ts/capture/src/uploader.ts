@@ -49,6 +49,7 @@ import {
   updateState,
   uploadedOffset,
   uploadId,
+  waitsForParent,
 } from "./state";
 import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
 import type { HeldUploaderLock } from "./uploader-lock";
@@ -672,6 +673,9 @@ export class Uploader {
         this.log(`${key}: stopped by a pause at ${offset} bytes`);
       }
       if (!decision.capture && decision.frozen === undefined) continue;
+      // Its parent is the root standing in for one not known yet, and another session under
+      // that root has capture off: its own parent may be that one. Held until it is known.
+      if (waitsForParent(state, agent.name, session)) continue;
       if (session.labels === undefined) {
         // No hook resolved its labels (a session from before labels, or one only seen paused):
         // they come from this process's environment and its folder, and stay.
@@ -753,7 +757,16 @@ export class Uploader {
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
         if (entry.cwd) seenIn(session, entry.cwd);
-        if (entry.parent_session_id) session.parent_session_id = entry.parent_session_id;
+        // A root standing in for a parent not known yet never replaces one that is known.
+        const standIn = entry.parent_stand_in === true;
+        if (
+          entry.parent_session_id &&
+          !(standIn && session.parent_session_id && !session.parent_stand_in)
+        ) {
+          session.parent_session_id = entry.parent_session_id;
+          if (standIn) session.parent_stand_in = true;
+          else delete session.parent_stand_in;
+        }
         if (entry.kind === "capture" && entry.final) session.final = true;
         // A hook found an entry of the exclude list deciding it: off for good.
         if (entry.kind === "seen" && entry.excluded) {
@@ -901,7 +914,10 @@ export class Uploader {
             if (cwd) session.cwd = cwd;
           }
         }
-        if (info.parent_session_id) session.parent_session_id = info.parent_session_id;
+        if (info.parent_session_id) {
+          session.parent_session_id = info.parent_session_id;
+          delete session.parent_stand_in;
+        }
       }
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;

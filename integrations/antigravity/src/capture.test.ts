@@ -51,7 +51,7 @@ describe("Antigravity's hooks", () => {
     });
   });
 
-  it("links a subagent's conversation to its parent, and expands a ~ path", () => {
+  it("links a subagent's conversation to its root, standing in until its own parent is known, and expands a ~ path", () => {
     const sub = {
       ...base,
       conversationId: SUB,
@@ -64,6 +64,7 @@ describe("Antigravity's hooks", () => {
         transcript_path: join("/Users/dev", ".gemini", "x.jsonl"),
         cwd: "/work/app",
         parent_session_id: CONV,
+        parent_stand_in: true,
       },
     ]);
   });
@@ -193,7 +194,8 @@ describe("Antigravity's hooks, with its files", () => {
       transcriptPath: logOf("grandchild"),
       hookEventName: "Stop",
     };
-    expect(at("Stop", stop).captures[0]?.parent_session_id).toBe(SUB);
+    expect(at("Stop", stop).captures[0]).toMatchObject({ parent_session_id: SUB });
+    expect(at("Stop", stop).captures[0]).not.toHaveProperty("parent_stand_in");
   });
 
   it("carries out /session-capture sent while a turn runs, and only then", () => {
