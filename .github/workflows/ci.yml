@@ -517,7 +517,8 @@ jobs:
   # The release train: every Wednesday (the weekly schedule above), or by hand with
   # `gh workflow run ci.yml --ref main -f release=true` (or "Run workflow" in the Actions tab,
   # with the release box ticked). Pushes to main run the gates and release nothing. A run with
-  # no Conventional Commit since the last release releases nothing (release.config.js). The
+  # no release-triggering commit (feat, fix, perf, breaking) since the last release releases
+  # nothing (release.config.js). The
   # version is chosen from all the commits since the last tag, every target is
   # cross-compiled, and a vX.Y.Z tag and a GitHub release with the archives, the install
   # scripts and SHA256SUMS are cut. The jobs after it publish the npm packages and the image
@@ -576,6 +577,17 @@ jobs:
         run: bunx semantic-release
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+      # semantic-release releases nothing, and exits 0, when main has moved past the commit this
+      # run checked out and gated. Before the train, the push that moved it started a release of
+      # its own; now nothing would, so fail where it shows instead of skipping the week.
+      - name: Fail if main moved while the gates ran
+        if: steps.release.outputs.released != 'true'
+        run: |
+          git fetch --quiet origin main
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
+            echo "::error::main moved past $(git rev-parse --short HEAD) while the gates ran, so nothing was released. Release again: gh workflow run ci.yml --ref main -f release=true"
+            exit 1
+          fi
 
   image:
     needs: release
