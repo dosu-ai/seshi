@@ -710,8 +710,9 @@ export class Uploader {
         : (agent.compose?.path(session.session_id, this.host) ?? path);
       if (from === undefined) continue;
       const measured = this.sizeOf(from);
-      // No more than its history was read to: a line written since waits for the next pass.
-      const read = session.folders_read;
+      // No more than its history was read to, as this decision read it: a line written since
+      // waits for the next pass, as does a newer read another process saved meanwhile.
+      const read = history.session.folders_read;
       const checked =
         agent.folders && from === path ? (read?.path === path ? read.offset : 0) : undefined;
       const size =

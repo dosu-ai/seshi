@@ -1804,6 +1804,48 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(sent()).toBe(readFileSync(path, "utf8"));
     });
 
+    it("keeps to what its decision read before its first piece, too", async () => {
+      const path = transcript("first");
+      write(path, [
+        { id: "first", cwd: join(dir, "app") },
+        { id: "first", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("first");
+      const up = listed({ agents: [moving] });
+      // As its labels are saved, after it was judged: a line is written, and another process
+      // (a `seshi upload` waiting for the lock) saves its read of the log with that line in it.
+      type Save = (
+        key: string,
+        step: (s: SessionState) => void,
+      ) => Promise<SessionState | undefined>;
+      const holder = up as unknown as { save: Save };
+      const save = holder.save.bind(up);
+      let saved = false;
+      vi.spyOn(holder, "save").mockImplementation(async (key, step) => {
+        const probe = { agent: "fake", session_id: "first", first_seen: "x" } as SessionState;
+        step(probe);
+        if (!saved && probe.labels !== undefined) {
+          saved = true;
+          append(path, { id: "first", text: "late" });
+          const now = readFileSync(path);
+          await updateState(paths, (st) => {
+            const s = st.sessions[key];
+            if (!s?.folders_read) return;
+            const hash = createHash("sha256").update(now).digest("hex");
+            s.folders_read = { ...s.folders_read, offset: now.length, hash };
+          });
+        }
+        return save(key, step);
+      });
+      await up.pass();
+      expect(saved).toBe(true);
+      expect(sent()).toContain('"one"');
+      expect(sent()).not.toContain('"late"');
+    });
+
     it("writes nothing to the state for a held session whose transcript says nothing new", async () => {
       const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, enabled: false } };
       write(transcript("held"), [
