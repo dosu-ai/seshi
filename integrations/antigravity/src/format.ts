@@ -93,27 +93,27 @@ function argsText(args: unknown): string {
 /** The id of a call's result: the step that answers it. A turn's calls are answered by the result
  * steps after it, in order, so the call at position `k` of the turn at step `p` is answered by
  * the `k`-th result after `p`. Another step can come between (a notice, an approval): the
- * results are counted past it. Results beyond this piece of the log follow on from the last step
- * in it, as if nothing else came between. */
+ * results are counted past it. */
 const resultId = (step: number) => `step-${step}`;
+
+/** The id of a call no result answers (its turn cut short by the next one): of its own turn,
+ * so it is the same whether the log is read whole or in pieces, and never another call's. */
+const unansweredId = (turn: number, k: number) => `step-${turn}-unanswered-${k}`;
 
 /** The id of a call that started a subagent, of the result saying so, and of the subagent's
  * report: its conversation, which the result and the report both name. The report can come many
  * pieces of the log later; named by the conversation, it is paired with its call in any of them. */
 const subagentId = (conversation: string) => `subagent-${conversation}`;
 
-/** The steps that answer the `count` calls of `rows[at]`, as `resultId` says. */
+/** The steps that answer the `count` calls of `rows[at]`, as `resultId` says: fewer when the
+ * next turn comes first. */
 function answeringSteps(rows: Json[], at: number, count: number): number[] {
   const out: number[] = [];
-  let next = (rows[at]?.step_index as number) + 1;
   for (let j = at + 1; j < rows.length && out.length < count; j++) {
     const row = rows[j] as Json;
-    const index = row.step_index as number;
     if (row.type === "PLANNER_RESPONSE" || row.type === "USER_INPUT") break;
-    if (row.type === "GENERIC") out.push(index);
-    next = index + 1;
+    if (row.type === "GENERIC") out.push(row.step_index as number);
   }
-  while (out.length < count) out.push(next++);
   return out;
 }
 
@@ -231,7 +231,7 @@ function stepRecords(step: Json, context: Context): NormalizedRecord[] {
           role: "assistant",
           content: null,
           tool_calls: requested.map((c, k) => ({
-            id: context.answers.get(index)?.[k] ?? resultId(index + 1 + k),
+            id: context.answers.get(index)?.[k] ?? unansweredId(index, k),
             name: text(c.name) || "tool",
             args: argsText(c.args),
           })),
@@ -269,7 +269,12 @@ export function normalizeAntigravity(
   rows.forEach((row, at) => {
     const requested = Array.isArray(row.tool_calls) ? row.tool_calls.length : 0;
     if (row.type === "PLANNER_RESPONSE" && requested > 0) {
-      answers.set(row.step_index as number, answeringSteps(rows, at, requested).map(answeredAt));
+      const turn = row.step_index as number;
+      const answered = answeringSteps(rows, at, requested).map(answeredAt);
+      answers.set(
+        turn,
+        Array.from({ length: requested }, (_, k) => answered[k] ?? unansweredId(turn, k)),
+      );
     }
   });
   const context: Context = { calls, answers };

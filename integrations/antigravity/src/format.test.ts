@@ -154,7 +154,31 @@ describe("Antigravity's step log", () => {
       row(10, "PLANNER_RESPONSE", { content: "Done." }),
     ];
     // And the recorded session: a subagent's report, many steps after the call that started it.
-    for (const lines of [approved, between, LINES]) {
+    // A turn cut short before all its calls were answered, then a subagent started later.
+    const launch = `Created the following subagent: {"conversationId": "${CHILD.slice("subagent-".length)}"}`;
+    const interrupted = [
+      request,
+      row(1, "PLANNER_RESPONSE", { tool_calls: [call("a"), call("b"), call("c"), call("d")] }),
+      row(2, "GENERIC", { content: "a" }),
+      row(3, "USER_INPUT", {
+        source: "USER_EXPLICIT",
+        content: "<USER_REQUEST>\nStop\n</USER_REQUEST>",
+      }),
+      row(4, "PLANNER_RESPONSE", { tool_calls: [call("invoke_subagent")] }),
+      row(5, "GENERIC", { content: launch }),
+      row(6, "PLANNER_RESPONSE", { content: "Done." }),
+    ];
+    const ids = normalize(`${interrupted.join("\n")}\n`, { offset: 0, session_id: "s" })
+      .records.flatMap((r) => ("tool_calls" in r ? r.tool_calls : []))
+      .map((c) => c.id);
+    expect(ids).toEqual([
+      "step-2",
+      "step-1-unanswered-1",
+      "step-1-unanswered-2",
+      "step-1-unanswered-3",
+      CHILD,
+    ]);
+    for (const lines of [approved, between, interrupted, LINES]) {
       const log = `${lines.join("\n")}\n`;
       const whole = normalize(log, { offset: 0, session_id: "s" }).records;
       for (let k = 1; k < lines.length; k++) {
