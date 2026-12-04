@@ -3,7 +3,8 @@
  * to (`CaptureAgent.folders`), the parent its transcript names when nothing recorded one, and its
  * parents, read from their logs where the state has no record of them. */
 
-import { statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { readFolders } from "./folders";
 import { placeOf } from "./place";
@@ -59,17 +60,37 @@ export function sessionHistory(
     const log = known?.path ?? agent.locate?.(parent, host);
     // No record and no log: it is judged by what is known of it.
     if (!known && !log) break;
-    let entry: SessionState = known ?? recordOf(agent, parent, log as string);
+    // A parent's own parent, from its log when nothing recorded it, before following it.
+    let entry: SessionState = known
+      ? log
+        ? withLogFacts(agent, known, log)
+        : known
+      : recordOf(agent, parent, log as string);
     if (log) {
       const read = scanned(agent, entry, log);
       if (read === undefined) return { session: self, state: view, parents, unreadable: true };
-      if (known && read !== known) parents.set(key, read);
       entry = read;
     }
+    if (known && entry !== known) parents.set(key, entry);
     view.sessions[key] = entry;
     parent = entry.parent_session_id;
   }
   return { session: self, state: view, parents, unreadable: false };
+}
+
+/** `known`, the state's entry, with the folder and parent a find names where it lacks them (a
+ * session with no log to read, such as one in OpenCode's database). */
+export function withFound(
+  known: SessionState,
+  found: { cwd?: string; parent_session_id?: string },
+): SessionState {
+  return {
+    ...known,
+    ...(!known.cwd && found.cwd ? { cwd: found.cwd } : {}),
+    ...(!known.parent_session_id && found.parent_session_id
+      ? { parent_session_id: found.parent_session_id }
+      : {}),
+  };
 }
 
 /** What `decide` judges `history`'s session by, besides the rules. */
@@ -134,7 +155,11 @@ function scanned(agent: CaptureAgent, entry: SessionState, path: string): Sessio
     return (err as NodeJS.ErrnoException).code === "ENOENT" ? entry : undefined;
   }
   const done = entry.folders_read;
-  const same = done?.path === path && done.ino === stat.ino && done.offset <= stat.size;
+  const same =
+    done?.path === path &&
+    done.ino === stat.ino &&
+    done.offset <= stat.size &&
+    (done.head === undefined || sameBytes(path, done));
   const from = same ? done.offset : 0;
   const found = readFolders(agent, path, from, stat.size);
   if (!found) return undefined;
@@ -144,6 +169,38 @@ function scanned(agent: CaptureAgent, entry: SessionState, path: string): Sessio
     ...(entry.folders ? { folders: [...entry.folders] } : {}),
   };
   for (const folder of found.folders) seenIn(next, folder);
-  next.folders_read = { path, offset: found.offset, ino: stat.ino };
+  next.folders_read = {
+    path,
+    offset: found.offset,
+    ino: stat.ino,
+    ...fingerprint(path, found.offset),
+  };
   return next;
+}
+
+const PRINT_BYTES = 4096;
+
+/** sha256 of `path`'s first bytes and of the bytes just before `offset`. */
+function fingerprint(path: string, offset: number): { head?: string; seam?: string } {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const hash = (at: number, length: number) => {
+      const buffer = Buffer.alloc(length);
+      const read = readSync(fd as number, buffer, 0, length, at);
+      return createHash("sha256").update(buffer.subarray(0, read)).digest("hex");
+    };
+    const length = Math.min(PRINT_BYTES, offset);
+    return { head: hash(0, length), seam: hash(offset - length, length) };
+  } catch {
+    return {};
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** The file still has the bytes `done` read, where it read them: not rewritten in place. */
+function sameBytes(path: string, done: NonNullable<SessionState["folders_read"]>): boolean {
+  const now = fingerprint(path, done.offset);
+  return now.head === done.head && now.seam === done.seam;
 }

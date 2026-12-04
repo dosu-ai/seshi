@@ -658,7 +658,7 @@ export class Uploader {
       // parents', read now, from the state as it is (an earlier session may have changed it).
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path);
       if (history.unreadable) continue;
-      session = await this.keepHistory(key, history);
+      session = await this.keepHistory(key, history, session);
       const place = placeOf(session.cwd);
       const decision = this.judged(snapshot, history, agent);
       if (decision.excluded) {
@@ -803,6 +803,8 @@ export class Uploader {
     const state = readState(this.paths);
     const additions: SessionState[] = [];
     const paths = new Map<string, string>();
+    // What finds' histories learned of parents the state knows (a parent link read from a log).
+    const parents = new Map<string, SessionState>();
     for (const agent of this.agents.values()) {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
@@ -844,6 +846,7 @@ export class Uploader {
           found.keep ? undefined : found.path,
         );
         if (history.unreadable) continue;
+        for (const [key, found] of history.parents) parents.set(key, found);
         const { cwd, folders, folders_read, parent_session_id } = history.session;
         const learned = {
           ...(cwd ? { cwd } : {}),
@@ -905,6 +908,10 @@ export class Uploader {
       for (const [key, path] of paths) {
         const session = st.sessions[key];
         if (session) session.path = path;
+      }
+      for (const [key, found] of parents) {
+        const session = st.sessions[key];
+        if (session) keepHistory(session, found);
       }
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;
@@ -1064,11 +1071,18 @@ export class Uploader {
     );
   }
 
-  /** Save what `history` found: the session's folders and parent, and its parents' folders. */
-  private async keepHistory(key: string, history: History): Promise<SessionState> {
+  /** Save what `history` found: the session's folders and parent, and its parents'. Nothing is
+   * written when it found nothing new (the same entry back), as for a session held pass after
+   * pass. */
+  private async keepHistory(
+    key: string,
+    history: History,
+    session: SessionState,
+  ): Promise<SessionState> {
     for (const [parent, found] of history.parents) {
       await this.save(parent, (s) => keepHistory(s, found));
     }
+    if (history.session === session) return session;
     return (await this.save(key, (s) => keepHistory(s, history.session))) ?? history.session;
   }
 

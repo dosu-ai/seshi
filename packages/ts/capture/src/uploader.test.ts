@@ -28,7 +28,8 @@ import {
   type Upload,
   VERSION,
 } from "@seshi/model";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withFound } from "./history";
 import { type CaptureRulesAnswer, readOrgRules } from "./org-rules";
 import { type CapturePaths, capturePaths } from "./paths";
 import { DEFAULT_RULES, decide } from "./rules";
@@ -1567,6 +1568,87 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(session("opted")).toMatchObject({ cwd: join(dir, "other") });
     });
 
+    it("follows a known parent's own parent from its log, when nothing recorded it", async () => {
+      write(transcript("mid"), [{ id: "mid", cwd: join(dir, "app"), parent: "gp" }]);
+      const size = readFileSync(transcript("mid")).length;
+      await updateState(paths, (st) => {
+        st.sessions["fake:gp"] = {
+          agent: "fake",
+          session_id: "gp",
+          first_seen: "x",
+          toggle: "off",
+        };
+        // A hook saw the parent, all of it was sent, but not whose subagent it is: nothing of
+        // its own brings the uploader to read its log.
+        st.sessions["fake:mid"] = {
+          agent: "fake",
+          session_id: "mid",
+          first_seen: "x",
+          path: transcript("mid"),
+          sent_path: transcript("mid"),
+          stored: true,
+          file_offset: size,
+          server_offset: size,
+        };
+      });
+      write(transcript("kid"), [
+        { id: "kid", cwd: join(dir, "app"), parent: "mid" },
+        { id: "kid", text: "what came down from gp" },
+      ]);
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(uploaded()).toEqual([]);
+      expect(session("mid").parent_session_id).toBe("gp");
+    });
+
+    it("reads a line longer than a read at a time whole, not past it", async () => {
+      write(transcript("long"), [
+        { id: "long", cwd: join(dir, "app") },
+        { id: "long", moved: join(dir, "clients"), pad: "x".repeat(1_500_000) },
+        { id: "long", text: "one" },
+      ]);
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(session("long").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(uploaded()).toEqual([]);
+    });
+
+    it("reads a transcript rewritten in place from its start", async () => {
+      const path = transcript("rewritten");
+      write(path, [
+        { id: "rewritten", cwd: join(dir, "app") },
+        { id: "rewritten", text: "one" },
+      ]);
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true });
+      expect(uploaded()).toEqual(["rewritten"]);
+      // The same file, truncated and written again, longer, saying early on that it moved.
+      write(path, [
+        { id: "rewritten", cwd: join(dir, "app") },
+        { id: "rewritten", moved: join(dir, "clients") },
+        { id: "rewritten", text: "one, and more" },
+      ]);
+      await up.pass({ sweep: true });
+      expect(session("rewritten").excluded).toMatchObject({ entry: join(dir, "clients") });
+    });
+
+    it("writes nothing to the state for a held session whose transcript says nothing new", async () => {
+      const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, enabled: false } };
+      write(transcript("held"), [
+        { id: "held", cwd: join(dir, "app") },
+        { id: "held", text: "one" },
+      ]);
+      // A hook reported it; the rules hold it, pass after pass.
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("held");
+      const up = uploader({ agents: [moving], rules: async () => rules });
+      await up.pass();
+      expect(session("held").folders_read).toBeDefined();
+      const saves = vi.spyOn(up as unknown as { save: () => unknown }, "save");
+      await up.pass();
+      expect(saves).not.toHaveBeenCalled();
+    });
+
     it("reads a transcript that moved to another file from its start", async () => {
       write(transcript("s1"), [
         { id: "s1", cwd: join(dir, "app") },
@@ -1606,6 +1688,15 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     await listed().pass();
     expect(session("kid").parent_session_id).toBe("mom");
     expect(server.uploads).toEqual([]);
+  });
+
+  it("fills what a state entry lacks from a find with no log to read", () => {
+    const known: SessionState = { agent: "fake", session_id: "s1", first_seen: "x" };
+    expect(withFound(known, { cwd: "/w/app", parent_session_id: "p" })).toMatchObject({
+      cwd: "/w/app",
+      parent_session_id: "p",
+    });
+    expect(withFound({ ...known, cwd: "/w/other" }, { cwd: "/w/app" }).cwd).toBe("/w/other");
   });
 
   it("adds the parent a known session's transcript names", async () => {

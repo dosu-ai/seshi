@@ -24,6 +24,7 @@ import {
   sessionWord,
   sweepAgent,
   updateState,
+  withFound,
 } from "@seshi/capture";
 import { parseDuration } from "@seshi/config";
 import type { CaptureAgent, TranscriptInfo } from "@seshi/kit";
@@ -430,6 +431,8 @@ async function upload(
   const state = readState(paths);
   const keys = new Map<string, string>();
   const additions: SessionState[] = [];
+  // What candidates' histories learned of parents the state knows (a parent link read from a log).
+  const parents = new Map<string, SessionState>();
   const stopped: { session: SessionState; offset: number }[] = [];
   const seen = new Set<string>();
   let overLimit = 0;
@@ -450,19 +453,24 @@ async function upload(
       agent,
       host,
       state,
-      known ?? {
-        agent: agent.name,
-        session_id: info.session_id,
-        ...(info.cwd ? { cwd: info.cwd } : {}),
-        ...(info.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
-        first_seen: now.toISOString(),
-      },
+      // What the find says (OpenCode's database for a session with no log to read) fills what
+      // the state's entry lacks.
+      known
+        ? withFound(known, info)
+        : {
+            agent: agent.name,
+            session_id: info.session_id,
+            ...(info.cwd ? { cwd: info.cwd } : {}),
+            ...(info.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
+            first_seen: now.toISOString(),
+          },
       keep ? undefined : path,
     );
     if (history.unreadable) {
       outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
       continue;
     }
+    if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;
     const place = placeOf(cwd);
     const decision = decide(
@@ -571,6 +579,10 @@ async function upload(
       const session = st.sessions[key] ?? seen;
       freeze(session, now.toISOString(), offset);
       st.sessions[key] = session;
+    }
+    for (const [key, found] of parents) {
+      const session = st.sessions[key];
+      if (session) keepHistory(session, found);
     }
     for (const addition of additions) {
       const key = sessionKey(addition.agent, addition.session_id);

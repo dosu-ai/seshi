@@ -12,9 +12,9 @@ export interface FoldersRead {
   offset: number;
 }
 
-/** What `agent.folders` finds in `path` from byte `from` up to `size`; undefined when the agent
- * reads none or the file cannot be read. A line longer than a piece is passed over: none that
- * names a folder is that long. */
+/** What `agent.folders` finds in `path` from byte `from` up to `size`, whole lines only; undefined
+ * when the agent reads none or the file cannot be read. A line longer than a piece is read whole
+ * (the piece grows to hold it), never passed over unread. */
 export function readFolders(
   agent: CaptureAgent,
   path: string,
@@ -27,7 +27,7 @@ export function readFolders(
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
-    const buffer = Buffer.alloc(PIECE_BYTES);
+    let buffer = Buffer.alloc(PIECE_BYTES);
     while (offset < size) {
       const got = readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
       const end = buffer.subarray(0, got).lastIndexOf(10);
@@ -35,8 +35,10 @@ export function readFolders(
         folders.push(...agent.folders(buffer.subarray(0, end + 1).toString("utf8")));
         offset += end + 1;
       } else if (got === buffer.length) {
-        offset += got;
+        // One line longer than the piece: read it again in a piece twice as long.
+        buffer = Buffer.alloc(buffer.length * 2);
       } else {
+        // A line not finished yet: read when it is.
         break;
       }
     }
