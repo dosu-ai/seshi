@@ -555,25 +555,24 @@ describe("the upload protocol", () => {
     const mark = '"text":"end"}\n';
     const cutting: CaptureAgent = {
       ...agent,
-      chunkOf: (text) => {
-        const at = text.lastIndexOf(mark);
+      chunkOf: (text, first) => {
+        const at = first ? text.indexOf(mark) : text.lastIndexOf(mark);
         return at === -1 ? "" : text.slice(0, at + mark.length);
       },
     };
-    const options = { agents: [cutting], maxChunkBytes: Buffer.byteLength(line("two")) + 1 };
+    const long = line("x".repeat(250));
+    const options = { agents: [cutting], maxChunkBytes: Buffer.byteLength(long) - 10 };
     writeFileSync(transcript(), line("one") + line("end"));
     hooked();
     await uploader(options).pass();
     expect(session().stored).toBe(true);
-    // A piece the cap would end at the first line, where it may not be cut: it goes as far as
-    // the first place it may, not the last.
-    appendFileSync(
-      transcript(),
-      line("two") + line("three") + line("end") + line("four") + line("five") + line("end"),
-    );
+    // A piece the cap would end before its first line ends, where it may not be cut: it goes as
+    // far as the first place it may, not a later one close by.
+    const short = (text: string) => `${JSON.stringify({ text })}\n`;
+    appendFileSync(transcript(), long + short("end") + short("x") + short("end") + long);
     hooked();
     await uploader(options).pass();
-    expect(server.uploads[1]?.transcript).toBe(line("two") + line("three") + line("end"));
+    expect(server.uploads[1]?.transcript).toBe(long + short("end"));
   });
 
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
@@ -1718,6 +1717,30 @@ describe("a subagent whose root stands in for its parent", () => {
     hookedUnder("kid", "mid");
     await uploader().pass();
     expect(server.uploads).toEqual([]);
+  });
+
+  it("does not wait on a session under the parent it knows", async () => {
+    await updateState(paths, (st) => {
+      // Its parent is known; that one's is the root standing in. Under that parent too, a
+      // session with capture off, which cannot be the parent's parent.
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        parent_stand_in: true,
+      };
+      st.sessions["fake:sibling"] = {
+        agent: "fake",
+        session_id: "sibling",
+        first_seen: "x",
+        parent_session_id: "mid",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["kid"]);
   });
 
   it("is sent at once when nothing under that root has capture off", async () => {

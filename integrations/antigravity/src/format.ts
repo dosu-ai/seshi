@@ -119,9 +119,9 @@ function answeringSteps(rows: Json[], at: number, count: number): number[] {
 
 /** The part of `text`, whole lines of a step log past what was sent, that one upload may take:
  * up to where no call waits for its answers, or to just before the next model or user step,
- * where `answeringSteps` stops pairing. Cut between a call and its answers, a piece would name
+ * where `answeringSteps` stops pairing: the last such place, or with `first` the first. Cut between a call and its answers, a piece would name
  * them by guess, and a notice at the start of the next piece makes the guess wrong. */
-export function antigravityChunk(text: string): string {
+export function antigravityChunk(text: string, first = false): string {
   let safe = 0;
   let pending = 0;
   let at = 0;
@@ -135,12 +135,14 @@ export function antigravityChunk(text: string): string {
     const step = isObject(row) ? row : {};
     if (step.type === "PLANNER_RESPONSE" || step.type === "USER_INPUT") {
       safe = at;
+      if (first && safe > 0) break;
       pending = Array.isArray(step.tool_calls) ? step.tool_calls.length : 0;
     } else if (step.type === "GENERIC" && pending > 0) {
       pending--;
     }
     at = end + 1;
     if (pending === 0) safe = at;
+    if (first && safe > 0) break;
   }
   return text.slice(0, safe);
 }

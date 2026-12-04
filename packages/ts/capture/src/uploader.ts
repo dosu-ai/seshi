@@ -1277,21 +1277,14 @@ export class Uploader {
     }
     // Only as far as the agent's log may be cut (Antigravity's: past a turn's answers), whole
     // or not: the next piece goes on from where this one ends.
-    const upTo = (last: number) => {
+    const upTo = (last: number, first?: boolean) => {
       const text = bytes.subarray(0, last + 1).toString("utf8");
-      return agent.chunkOf ? agent.chunkOf(text) : text;
+      return agent.chunkOf ? agent.chunkOf(text, first) : text;
     };
     let kept = upTo(cut);
     // Nowhere it may be cut within the cap (a turn's answers longer than it): the first place
-    // past it that it may be, looking twice as far each time, not the last.
-    for (let reach = this.maxChunkBytes; kept === "" && cut < full; ) {
-      reach *= 2;
-      const further = reach > full ? full : bytes.lastIndexOf(0x0a, reach - 1);
-      if (further > cut) {
-        cut = further;
-        kept = upTo(cut);
-      }
-    }
+    // past it that it may be, not the last.
+    if (kept === "" && cut < full) kept = upTo(full, true);
     if (kept === "") return null;
     return { text: kept, end: start + Buffer.byteLength(kept) };
   }

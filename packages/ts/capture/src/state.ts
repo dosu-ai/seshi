@@ -337,8 +337,8 @@ export function otherFolders(
  * Where a session's parent is its tree's root standing in (`parent_stand_in`), its own parent
  * may be another session under that root that passes down what the root does not (capture
  * turned off, a pause that stopped it, an exclusion, a folder the root was not in). Otherwise the
- * root decides as its own parent would. The sessions on the chain itself are left out: a session
- * never waits on its own folders. */
+ * root decides as its own parent would. The sessions on the chain itself are left out, and those
+ * under the link that stands in: neither can be the parent it is missing. */
 export function waitsForParent(state: CaptureState, agent: string, session: SessionState): boolean {
   const chain: SessionState[] = [];
   const onChain = new Set<string>();
@@ -361,23 +361,22 @@ export function waitsForParent(state: CaptureState, agent: string, session: Sess
       (other.frozen !== undefined && top?.frozen === undefined) ||
       (other.excluded !== undefined && top?.excluded === undefined) ||
       folders(other).some((folder) => !roots.has(folder));
-    const under = (other: SessionState) => {
-      const visited = new Set<string>();
+    /** The sessions above `other`, as far as the state knows them. */
+    const above = (other: SessionState) => {
+      const ids = new Set<string>();
       let parent = other.parent_session_id;
-      while (parent !== undefined && !visited.has(parent)) {
-        if (parent === root) return true;
-        visited.add(parent);
+      while (parent !== undefined && !ids.has(parent)) {
+        ids.add(parent);
         parent = state.sessions[sessionKey(agent, parent)]?.parent_session_id;
       }
-      return false;
+      return ids;
     };
-    return Object.values(state.sessions).some(
-      (other) =>
-        other.agent === agent &&
-        !onChain.has(other.session_id) &&
-        passesDown(other) &&
-        under(other),
-    );
+    return Object.values(state.sessions).some((other) => {
+      if (other.agent !== agent || onChain.has(other.session_id) || !passesDown(other))
+        return false;
+      const ids = above(other);
+      return ids.has(root) && !ids.has(link.session_id);
+    });
   };
   return chain.some(standsIn);
 }

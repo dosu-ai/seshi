@@ -178,6 +178,11 @@ describe("Antigravity's step log", () => {
       "step-1-unanswered-3",
       CHILD,
     ]);
+    // Asked for the first place it may be cut: past the first batch's answers, not the last.
+    const piece = between.slice(1);
+    expect(antigravityChunk(`${piece.join("\n")}\n`, true)).toBe(
+      `${piece.slice(0, 6).join("\n")}\n`,
+    );
     for (const lines of [approved, between, interrupted, LINES]) {
       const log = `${lines.join("\n")}\n`;
       const whole = normalize(log, { offset: 0, session_id: "s" }).records;
