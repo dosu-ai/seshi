@@ -40,7 +40,7 @@ services:
       SESHI_STORE__CREDENTIALS__SERVICE_ACCOUNT_KEY__ENV: ""
 
   bucket:
-    image: rustfs/rustfs:1.0.5@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
     environment:
       RUSTFS_ACCESS_KEY: ${KIT_BUCKET_ACCESS_KEY:?set KIT_BUCKET_ACCESS_KEY in .env}
       RUSTFS_SECRET_KEY: ${KIT_BUCKET_SECRET_KEY:?set KIT_BUCKET_SECRET_KEY in .env}
@@ -56,7 +56,7 @@ services:
       options: { max-size: 20m, max-file: "5" }
 
   bucket-init:
-    image: amazon/aws-cli:2.41.2@sha256:7a77ccb39e3272191adbf905c50db8c127db88fd79454911a41a6b1c0e419e9b
+    image: amazon/aws-cli:2.42.7@sha256:ada60c30ec4b9883051944b5bdc75a4cf3f7efd848b5e106a70bb4bdef373aa0
     depends_on: [bucket]
     environment:
       AWS_ACCESS_KEY_ID: ${KIT_BUCKET_ACCESS_KEY:?set KIT_BUCKET_ACCESS_KEY in .env}
