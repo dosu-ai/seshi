@@ -75,7 +75,7 @@ run "one_worker_behind_tls" {
     error_message = "admin init writes the tokens to the secret"
   }
   assert {
-    condition     = jsondecode(aws_iam_role_policy.execution_secrets[0].policy).Statement[0].Resource == ["arn:aws:secretsmanager:us-east-1:123456789012:secret:oidc-XyZ123*"]
+    condition     = jsondecode(aws_iam_role_policy.execution_secrets[0].policy).Statement[0].Resource == ["arn:aws:secretsmanager:us-east-1:123456789012:secret:oidc-XyZ123"]
     error_message = "the execution role reads only the secrets it is given"
   }
   assert {

@@ -12,8 +12,8 @@ variable "prefix" {
   type        = string
   default     = "seshi"
   validation {
-    condition     = var.prefix == "" || can(regex("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$", var.prefix))
-    error_message = "The prefix is a path with no leading or trailing slash."
+    condition     = var.prefix == "" || (can(regex("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$", var.prefix)) && !anytrue([for s in split("/", var.prefix) : contains([".", ".."], s)]))
+    error_message = "The prefix is a path with no leading or trailing slash and no . or .. segments."
   }
 }
 

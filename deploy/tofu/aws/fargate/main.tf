@@ -81,7 +81,7 @@ resource "aws_iam_role_policy_attachment" "execution" {
 }
 
 resource "aws_iam_role_policy" "execution_secrets" {
-  count = length(local.secret_arns) > 0 ? 1 : 0
+  count = length(var.secrets) > 0 ? 1 : 0
   name  = "secrets"
   role  = aws_iam_role.execution.id
   policy = jsonencode({
@@ -90,7 +90,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
       [{
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue", "ssm:GetParameters"]
-        Resource = [for arn in local.secret_arns : can(regex(":secretsmanager:", arn)) ? "${arn}*" : arn]
+        Resource = local.secret_arns
       }],
       length(var.secrets_kms_key_arns) == 0 ? [] : [{
         Effect   = "Allow"

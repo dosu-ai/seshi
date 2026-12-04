@@ -16,7 +16,7 @@ output "init_commands" {
   description = "What each member runs on their laptop, with their key in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY. The first admin runs theirs before anyone else."
   value = {
     for name, m in var.members : name => join(" ", compact([
-      "seshi init --serverless --url ${local.store_url} --region ${data.aws_region.current.region}",
+      "seshi init --serverless --url ${local.store_url} --region ${coalesce(var.bucket_region, data.aws_region.current.region)}",
       m.access == "admin" ? "--admin" : "",
       "--owner ${name}",
     ]))

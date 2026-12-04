@@ -74,3 +74,22 @@ run "bad_name" {
   }
   expect_failures = [var.name]
 }
+
+run "dot_segment_prefix" {
+  command = plan
+  variables {
+    prefix = "a/../b"
+  }
+  expect_failures = [var.prefix]
+}
+
+run "dotted_prefix_is_fine" {
+  command = plan
+  variables {
+    prefix = "v1.2/data"
+  }
+  assert {
+    condition     = output.store_url == "s3://${var.name}/v1.2/data"
+    error_message = "dots inside a segment are allowed"
+  }
+}

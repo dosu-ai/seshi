@@ -7,6 +7,16 @@ variable "prefix" {
   description = "The folder seshi uses in the bucket (the bucket module's `prefix`)."
   type        = string
   default     = "seshi"
+  validation {
+    condition     = var.prefix == "" || (can(regex("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$", var.prefix)) && !anytrue([for s in split("/", var.prefix) : contains([".", ".."], s)]))
+    error_message = "The prefix is a path with no leading or trailing slash and no . or .. segments."
+  }
+}
+
+variable "bucket_region" {
+  description = "The bucket's region, for the init commands. Null: this provider's region."
+  type        = string
+  default     = null
 }
 
 variable "kms_key_arn" {

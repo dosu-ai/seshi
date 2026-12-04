@@ -114,4 +114,4 @@ A module at a release tag runs that release's image by default. The examples in
 `terraform.tfvars` from its `terraform.tfvars.example`, and run `tofu init && tofu apply`. Each
 module's variables and outputs are described in its `variables.tf` and `outputs.tf`.
 `deploy/tofu/tests/check.sh` runs `tofu fmt`, `validate` and `tofu test` (with mock providers) on
-every module and example. CI runs it too.
+every module, and `validate` on every example. CI runs it too.
