@@ -24,7 +24,7 @@ from any other branch, and nothing is published by hand.
 2. **`release`** runs semantic-release. It picks the version from the commits, writes it into
    `packages/ts/model/package.json`, `bun.lock`, the Python client's
    `packages/py/client/src/seshi/_version.py` and the image tag the Docker kit pins in
-   `deploy/docker/compose.yaml` (`scripts/release-version.ts`),
+   `deploy/compose/compose.yaml` (`scripts/release-version.ts`),
    cross-compiles every target with `scripts/release/build.ts` into `dist/release/`, commits the
    version, pushes the tag, and publishes the GitHub release with these assets:
 

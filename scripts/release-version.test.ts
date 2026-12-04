@@ -54,7 +54,7 @@ describe("setVersion", () => {
     writeFileSync(join(root, "bun.lock"), LOCK);
     mkdirSync(join(root, "packages/py/client/src/seshi"), { recursive: true });
     writeFileSync(join(root, PYTHON_VERSION_FILE), '"""The release."""\n\n__version__ = "0.9.0"\n');
-    mkdirSync(join(root, "deploy/docker"), { recursive: true });
+    mkdirSync(join(root, "deploy/compose"), { recursive: true });
     writeFileSync(join(root, KIT_COMPOSE_FILE), KIT);
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
