@@ -1773,6 +1773,37 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       }
     });
 
+    it("keeps to what its decision read, piece after piece, whatever is saved meanwhile", async () => {
+      const path = transcript("pieces");
+      write(path, [
+        { id: "pieces", cwd: join(dir, "app") },
+        { id: "pieces", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("pieces");
+      await listed({ agents: [moving] }).pass();
+      for (let i = 0; i < 6; i++) append(path, { id: "pieces", text: `more ${i}` });
+      hooked("pieces");
+      // Pieces of a line or two. After the first, another process (a `seshi upload` waiting for
+      // the uploader's lock) saves an older read of the log.
+      const sink: SessionSink = Object.create(server);
+      let calls = 0;
+      sink.ingest = async (upload, options) => {
+        if (calls++ === 0) {
+          await updateState(paths, (st) => {
+            const s = st.sessions["fake:pieces"];
+            if (s?.folders_read) s.folders_read = { ...s.folders_read, offset: 5, hash: "older" };
+          });
+        }
+        return server.ingest(upload, options);
+      };
+      await listed({ agents: [moving], maxChunkBytes: 120, sink: async () => sink }).pass();
+      expect(calls).toBeGreaterThan(1);
+      expect(sent()).toBe(readFileSync(path, "utf8"));
+    });
+
     it("writes nothing to the state for a held session whose transcript says nothing new", async () => {
       const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, enabled: false } };
       write(transcript("held"), [

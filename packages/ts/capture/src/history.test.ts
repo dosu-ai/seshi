@@ -112,6 +112,22 @@ describe("sessionHistory", () => {
     expect(history.parents.get("fake:mom")?.folders_read?.path).toBe(logOf("mom"));
   });
 
+  it("judges a session by the folder a known parent's log says it started in", () => {
+    write(logOf("mid"), [{ id: "mid", cwd: "/opening", parent: "gp" }]);
+    const state = emptyState();
+    state.sessions["fake:mid"] = entry("mid", {
+      cwd: "/current",
+      parent_session_id: "gp",
+      path: logOf("mid"),
+    });
+    const kid = entry("kid", { cwd: "/app", parent_session_id: "mid" });
+    const history = sessionHistory(agent, host, state, kid, undefined);
+    expect(history.state.sessions["fake:mid"]).toMatchObject({
+      cwd: "/current",
+      folders: ["/current", "/opening"],
+    });
+  });
+
   it("follows a parent's own parent named on a first line longer than a read at a time", () => {
     // As a Codex rollout's session_meta can be, with a long AGENTS.md in it.
     write(logOf("mid"), [{ id: "mid", cwd: "/app", parent: "gp", pad: "x".repeat(200_000) }]);
@@ -191,6 +207,16 @@ describe("scannedBytes", () => {
       expect(got === "changed" ? got : got.toString("utf8")).toBe(
         `${JSON.stringify({ id: "s1", text: "one" })}\n`,
       );
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  it("gives nothing past what the check covered", () => {
+    writeFileSync(logOf("s1"), `${before}${JSON.stringify({ id: "s1", text: "more" })}\n`);
+    const fd = openSync(logOf("s1"), "r");
+    try {
+      expect(scannedBytes(fd, { offset, hash }, 0, offset + 5)).toBe("changed");
     } finally {
       closeSync(fd);
     }

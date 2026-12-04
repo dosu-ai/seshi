@@ -88,9 +88,10 @@ export function sessionHistory(
       known?.path;
     // No record and no log: it is judged by what is known of it.
     if (!known && !log) break;
-    // A parent's own parent, from its log when nothing recorded it, before following it.
+    // A parent's own parent, from its log when nothing recorded it, before following it; and the
+    // folder it started in, beside the one the state has (`withFound`).
     let entry: SessionState = known ?? { agent: agent.name, session_id: parent, first_seen: "" };
-    if (log && (entry.cwd === undefined || entry.parent_session_id === undefined)) {
+    if (log) {
       const info = identifySafely(agent, log, readHead(log));
       if (info?.session_id === parent) entry = withFound(entry, info);
       else if (entry.parent_session_id === undefined && existsSync(log)) {
@@ -245,7 +246,9 @@ export function scannedBytes(
   start: number,
   end: number,
 ): Buffer | "changed" {
-  const length = Math.max(log.offset, end);
+  // Nothing past what the check covers: those bytes were never judged.
+  if (end > log.offset) return "changed";
+  const length = log.offset;
   const all = Buffer.alloc(length);
   let read = 0;
   while (read < length) {

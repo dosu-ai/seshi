@@ -722,6 +722,7 @@ export class Uploader {
         from,
         redactToolCalls: decision.redact_tool_calls !== undefined,
         parentLogs: history.parentLogs,
+        scanned: agent.folders && from === path && read?.path === path ? read : undefined,
       });
       summary.uploaded += outcome.uploaded;
       if (outcome.uploaded > 0) succeeded = true;
@@ -1412,11 +1413,19 @@ export class Uploader {
     place: Place,
     path: string,
     size: number,
-    how: { from?: string; redactToolCalls?: boolean; parentLogs?: readonly LogRead[] } = {},
+    how: {
+      from?: string;
+      redactToolCalls?: boolean;
+      parentLogs?: readonly LogRead[];
+      /** What of the log the decision read (`folders_read`), for every piece and retry: not the
+       * state's, which another process can save meanwhile. */
+      scanned?: NonNullable<SessionState["folders_read"]>;
+    } = {},
   ): Promise<SyncOutcome> {
     const from = how.from ?? path;
     const redactToolCalls = how.redactToolCalls === true;
     const parentLogs = how.parentLogs ?? [];
+    const scanned = how.scanned;
     let uploaded = 0;
     let retry: Retry = { replace: false, forceWhole: false, recoveries: 0 };
     let rebuilding = false;
@@ -1433,7 +1442,7 @@ export class Uploader {
       const prepared = await this.prepare(
         key,
         agent,
-        { path, from, redactToolCalls, parentLogs },
+        { path, from, redactToolCalls, parentLogs, scanned },
         size,
         session,
         retry,
@@ -1467,7 +1476,14 @@ export class Uploader {
       from,
       redactToolCalls,
       parentLogs,
-    }: { path: string; from: string; redactToolCalls: boolean; parentLogs: readonly LogRead[] },
+      scanned,
+    }: {
+      path: string;
+      from: string;
+      redactToolCalls: boolean;
+      parentLogs: readonly LogRead[];
+      scanned: NonNullable<SessionState["folders_read"]> | undefined;
+    },
     size: number,
     session: SessionState,
     retry: Retry,
@@ -1497,12 +1513,8 @@ export class Uploader {
     // A parent's log that changed since it was read for this session: the next pass reads it
     // again and judges the session by what it says now.
     if (parentLogs.some((log) => !unchangedLog(log))) return { stop: {} };
-    // Only from the file its history was read from, as it was read: the next pass reads it
-    // again first.
-    const scanned =
-      agent.folders && from === path && session.folders_read?.path === path
-        ? session.folders_read
-        : undefined;
+    // Only from the file its history was read from, as it was read for this decision: the next
+    // pass reads it again first.
     const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent.encoding, whole, scanned);
     if (!piece || piece === "changed") return { stop: {} };
     // What goes up names only folders the session was judged by. Bytes rewritten in place since
