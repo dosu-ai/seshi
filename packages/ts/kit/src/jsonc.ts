@@ -1,0 +1,274 @@
+/** JSON with comments, trailing commas and a leading byte-order mark, as Copilot CLI's
+ * `settings.json` allows: read, and written by changing only the top-level keys that differ.
+ * The text is split into tokens, and only whole tokens are removed, so the rest of the file
+ * (comments, layout) stays as it was. */
+
+import type { PlannedFile } from "./capture";
+import { jsonText, plannedText, readTextFile, writeChangedFile } from "./files";
+
+type Kind = "space" | "comment" | "string" | "punct" | "literal";
+
+interface Token {
+  kind: Kind;
+  start: number;
+  end: number;
+}
+
+const PUNCT = "{}[]:,";
+
+function tokens(text: string): Token[] {
+  const out: Token[] = [];
+  let i = 0;
+  // A byte-order mark, as Windows tools write one: kept, read as space.
+  if (text.startsWith("﻿")) {
+    out.push({ kind: "space", start: 0, end: 1 });
+    i = 1;
+  }
+  while (i < text.length) {
+    const c = text[i] as string;
+    let end: number;
+    let kind: Kind;
+    if (/\s/.test(c)) {
+      end = i;
+      while (end < text.length && /\s/.test(text[end] as string)) end++;
+      kind = "space";
+    } else if (c === '"') {
+      end = i + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      end = Math.min(end + 1, text.length);
+      kind = "string";
+    } else if (c === "/" && text[i + 1] === "/") {
+      end = text.indexOf("\n", i);
+      if (end === -1) end = text.length;
+      kind = "comment";
+    } else if (c === "/" && text[i + 1] === "*") {
+      end = text.indexOf("*/", i + 2);
+      end = end === -1 ? text.length : end + 2;
+      kind = "comment";
+    } else if (PUNCT.includes(c)) {
+      end = i + 1;
+      kind = "punct";
+    } else {
+      end = i;
+      while (end < text.length && !/[\s{}[\]:,"/]/.test(text[end] as string)) end++;
+      if (end === i) end = i + 1;
+      kind = "literal";
+    }
+    out.push({ kind, start: i, end });
+    i = end;
+  }
+  return out;
+}
+
+const significant = (t: Token) => t.kind !== "space" && t.kind !== "comment";
+
+export function parseJsonc(text: string): unknown {
+  const all = tokens(text);
+  let plain = "";
+  all.forEach((t, n) => {
+    if (t.kind === "comment") return;
+    const part = text.slice(t.start, t.end);
+    if (t.kind === "space") {
+      plain += part.replace("﻿", "");
+      return;
+    }
+    if (part === ",") {
+      const next = all.slice(n + 1).find(significant);
+      const close = next ? text.slice(next.start, next.end) : "";
+      if (close === "}" || close === "]") return;
+    }
+    plain += part;
+  });
+  return JSON.parse(plain);
+}
+
+interface Member {
+  key: string;
+  keyStart: number;
+  valueStart: number;
+  valueEnd: number;
+  /** The comma after it, trailing or not. */
+  comma?: Token;
+}
+
+/** The top-level object's members, and its braces. */
+function members(text: string, all: Token[]): { open: Token; close: Token; list: Member[] } {
+  const sig = all.filter(significant);
+  const at = (n: number) => sig[n] as Token;
+  const word = (n: number) => (n < sig.length ? text.slice(at(n).start, at(n).end) : "");
+  if (word(0) !== "{") throw new Error("not a JSON object");
+  const list: Member[] = [];
+  let n = 1;
+  while (n < sig.length && word(n) !== "}") {
+    const key = JSON.parse(word(n)) as string;
+    const keyStart = at(n).start;
+    n += 2; // the key and its colon
+    const valueStart = at(n).start;
+    let depth = 0;
+    do {
+      const w = word(n);
+      if (w === "{" || w === "[") depth++;
+      if (w === "}" || w === "]") depth--;
+      n++;
+    } while (depth > 0 && n < sig.length);
+    const member: Member = { key, keyStart, valueStart, valueEnd: at(n - 1).end };
+    if (word(n) === ",") {
+      member.comma = at(n);
+      n++;
+    }
+    list.push(member);
+  }
+  return { open: at(0), close: at(n), list };
+}
+
+/** Where removing a member stops: past its comma, a comment on its line and the line's end. */
+function removalEnd(text: string, all: Token[], from: number, wholeLine: boolean): number {
+  let end = from;
+  for (const t of all) {
+    if (t.start < end) continue;
+    const part = text.slice(t.start, t.end);
+    if (t.kind === "comment" && !part.includes("\n")) {
+      end = t.end;
+      continue;
+    }
+    if (t.kind === "space") {
+      const newline = part.indexOf("\n");
+      if (newline === -1) {
+        end = t.end;
+        continue;
+      }
+      if (wholeLine) end = t.start + newline + 1;
+    }
+    break;
+  }
+  return end;
+}
+
+/** Where keys added after a member go: the end of its line, past the comments on it (one that
+ * runs on to other lines included); or right after it, in an object on one line. */
+function insertAt(text: string, all: Token[], from: number): { at: number; newline: boolean } {
+  for (const t of all) {
+    if (t.start < from) continue;
+    if (t.kind === "comment") continue;
+    const newline = t.kind === "space" ? text.slice(t.start, t.end).indexOf("\n") : -1;
+    if (newline !== -1) return { at: t.start + newline, newline: true };
+    if (t.kind !== "space") break;
+  }
+  return { at: from, newline: false };
+}
+
+/** `text`, a JSONC object, holding `updated`: each top-level key that differs replaced, added or
+ * removed, everything else as it was. */
+export function editJsonc(text: string, updated: Record<string, unknown>): string {
+  const before = parseJsonc(text) as Record<string, unknown>;
+  const all = tokens(text);
+  const { open, list } = members(text, all);
+  const lineStart = (at: number) => text.lastIndexOf("\n", at - 1) + 1;
+  const aloneFrom = (at: number) => {
+    const start = lineStart(at);
+    return start > open.start && /^[ \t]*$/.test(text.slice(start, at)) ? start : undefined;
+  };
+  const first = list[0];
+  const firstLine = first ? aloneFrom(first.keyStart) : undefined;
+  const indent = first && firstLine !== undefined ? text.slice(firstLine, first.keyStart) : "  ";
+  const value = (v: unknown) => JSON.stringify(v, null, 2).split("\n").join(`\n${indent}`);
+  const edits: { start: number; end: number; text: string }[] = [];
+
+  for (const m of list) {
+    if (!Object.hasOwn(updated, m.key)) {
+      // The member, its own comma, and a comment after it on its line: whole tokens only.
+      // Its line too when nothing else is on it: then the line's indent and break go with it.
+      const alone = aloneFrom(m.keyStart);
+      const end = removalEnd(text, all, m.comma?.end ?? m.valueEnd, alone !== undefined);
+      const whole = alone !== undefined && text[end - 1] === "\n";
+      edits.push({ start: whole ? alone : m.keyStart, end, text: "" });
+    } else if (JSON.stringify(before[m.key]) !== JSON.stringify(updated[m.key])) {
+      edits.push({ start: m.valueStart, end: m.valueEnd, text: value(updated[m.key]) });
+    }
+  }
+
+  const added = Object.keys(updated)
+    .filter((key) => !Object.hasOwn(before, key))
+    .map((key) => `${JSON.stringify(key)}: ${value(updated[key])}`);
+  if (added.length > 0) {
+    const kept = list.filter((m) => Object.hasOwn(updated, m.key));
+    const last = kept[kept.length - 1];
+    if (!last) {
+      edits.push({
+        start: open.end,
+        end: open.end,
+        text: `\n${indent}${added.join(`,\n${indent}`)}\n`,
+      });
+    } else {
+      // After the last kept member's line, so a comment on it stays with it.
+      const after = last.comma?.end ?? last.valueEnd;
+      const place = insertAt(text, all, after);
+      const comma = last.comma ? "" : ",";
+      const body = place.newline
+        ? `\n${indent}${added.join(`,\n${indent}`)}`
+        : ` ${added.join(", ")}`;
+      // The comma after its value, then the new keys: one edit when both are at one place.
+      if (comma && last.valueEnd < place.at) {
+        edits.push({ start: last.valueEnd, end: last.valueEnd, text: comma });
+        edits.push({ start: place.at, end: place.at, text: body });
+      } else {
+        edits.push({ start: place.at, end: place.at, text: comma + body });
+      }
+    }
+  }
+
+  // From the end; at one place, a removal before what is added there.
+  let out = text;
+  for (const edit of edits.sort((a, b) => b.start - a.start || b.end - a.end)) {
+    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+  }
+  return out;
+}
+
+/** `readJsonConfig` for a file that may hold comments, trailing commas and a byte-order mark. */
+export function readJsoncConfig(path: string): Record<string, unknown> {
+  const text = readTextFile(path);
+  if (text === undefined || onlyComments(text)) return {};
+  let parsed: unknown;
+  try {
+    parsed = parseJsonc(text);
+  } catch (err) {
+    throw new Error(
+      `${path} is not valid JSON (${(err as Error).message}); fix it or move it aside, then run again`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${path} does not hold a JSON object; fix it or move it aside, then run again`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function onlyComments(text: string): boolean {
+  return tokens(text).every((t) => !significant(t));
+}
+
+/** What to write to `path` for `value`: the file's own text edited when it holds comments,
+ * trailing commas or a byte-order mark, else `value` as `writeJsonConfig` writes it. */
+export function jsoncConfigText(path: string, value: Record<string, unknown>): string {
+  const text = readTextFile(path);
+  if (text === undefined || text.trim() === "") return jsonText(value);
+  try {
+    JSON.parse(text);
+    return jsonText(value);
+  } catch {
+    // Only comments: kept, the settings after them.
+    return onlyComments(text) ? `${text.trimEnd()}\n${jsonText(value)}` : editJsonc(text, value);
+  }
+}
+
+export function writeJsoncConfig(path: string, value: Record<string, unknown>): boolean {
+  return writeChangedFile(path, jsoncConfigText(path, value));
+}
+
+export function plannedJsonc(
+  path: string,
+  value: Record<string, unknown>,
+  summary: string,
+): PlannedFile {
+  return plannedText(path, jsoncConfigText(path, value), summary);
+}
