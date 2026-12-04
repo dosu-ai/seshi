@@ -243,12 +243,12 @@ describe("Copilot CLI's files", () => {
     const dir = join(home, ".copilot", "session-state", SESSION);
     mkdirSync(dir, { recursive: true });
     const log = join(dir, "events.jsonl");
-    // A long first line, as a session started with much context writes.
+    // A first line longer than 64 KiB, as a session started with much context writes.
     const start = {
       type: "session.start",
       data: {
         sessionId: SESSION,
-        context: { cwd: "/work/app", note: "x".repeat(40_000) },
+        context: { cwd: "/work/app", note: "x".repeat(100_000) },
         detachedFromSpawningParentSessionId: SUBAGENT,
       },
       id: "e01",
