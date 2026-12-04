@@ -35,9 +35,11 @@ describe("Antigravity's step log", () => {
       ["step-10", "invoke_subagent"],
     ]);
     const results = records.filter((r) => r.role === "tool");
-    expect(results.map((r) => ("tool_call_id" in r ? r.tool_call_id : ""))).toEqual(
-      calls.map((c) => c.id),
-    );
+    // The subagent's report comes back to the call that started it, after its start.
+    expect(results.map((r) => ("tool_call_id" in r ? r.tool_call_id : ""))).toEqual([
+      ...calls.map((c) => c.id),
+      "step-10",
+    ]);
   });
 
   it("decodes arguments written as JSON text, and drops the timing lines from results", () => {
@@ -59,7 +61,33 @@ describe("Antigravity's step log", () => {
       source: "antigravity",
       model: "gemini-verify",
     });
-    expect(of("system", records)).toHaveLength(2);
+    expect(of("system", records)).toHaveLength(1);
+  });
+
+  it("takes a subagent's report as what the call that started it came back with", () => {
+    const report = records.find(
+      (r) => r.role === "tool" && (text(r) as string).includes("years_between divides"),
+    );
+    // Step 10 said which subagent the call at step 8 started.
+    expect(report).toMatchObject({ role: "tool", tool_call_id: "step-10" });
+    // Alone, as a chunk without the start: a result of its own, still a tool's output.
+    const alone = normalize(`${LINES.find((l) => l.includes("sender="))}\n`, {
+      offset: 999,
+      session_id: "s",
+    }).records;
+    expect(alone).toMatchObject([{ role: "tool", tool_call_id: "step-11" }]);
+  });
+
+  it("marks a step failed only when it failed, not while it still runs", () => {
+    const at = (status: string) =>
+      normalizeAntigravity(
+        JSON.stringify({ step_index: 4, source: "MODEL", type: "GENERIC", status, content: "x" }),
+        { partial: true },
+      ).records[0];
+    expect(at("RUNNING")).not.toHaveProperty("ok");
+    expect(at("DONE")).not.toHaveProperty("ok");
+    expect(at("ERROR")).toMatchObject({ ok: false });
+    expect(at("CANCELED")).toMatchObject({ ok: false });
   });
 
   it("normalizes chunk by chunk as it does whole, wherever the log is cut", () => {

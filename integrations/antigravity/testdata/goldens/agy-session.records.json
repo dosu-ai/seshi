@@ -100,8 +100,9 @@
     "timestamp": "2026-11-20T10:05:06Z"
   },
   {
-    "role": "system",
-    "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the subagent: years_between divides days by 365.",
+    "role": "tool",
+    "tool_call_id": "step-10",
+    "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-20T10:05:12Z sender=7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d priority=MESSAGE_PRIORITY_HIGH content=years_between divides days by 365.\n</SYSTEM_MESSAGE>",
     "timestamp": "2026-11-20T10:05:12Z"
   },
   {

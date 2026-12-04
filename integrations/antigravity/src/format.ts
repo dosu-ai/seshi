@@ -95,28 +95,56 @@ function argsText(args: unknown): string {
  * both by that step pairs them, chunk boundaries or not. */
 const resultId = (step: number) => `step-${step}`;
 
-function stepRecords(step: Json, calls: LlmCall[]): NormalizedRecord[] {
+/** A step's status that means it failed for good; `RUNNING` (a background command, which
+ * reports later) is not one. */
+const failed = (status: unknown) =>
+  typeof status === "string" && /ERROR|FAIL|CANCEL|ABORT/i.test(status);
+
+/** The conversation that sent a system message (`sender=<id>` in it): a subagent's report, or
+ * agy itself (`sender=system`). */
+function sender(content: string): string | undefined {
+  const match = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27,})\b/i.exec(content);
+  return match?.[1];
+}
+
+/** The subagent a tool's result says it started (`Created the following subagent: {…}`). */
+function startedSubagent(content: string): string | undefined {
+  if (!content.includes("Created the following subagent")) return undefined;
+  return /"conversationId":\s*"([^"]+)"/.exec(content)?.[1];
+}
+
+interface Context {
+  calls: LlmCall[];
+  /** The call that started each subagent, by its conversation. */
+  subagents: Map<string, string>;
+}
+
+function stepRecords(step: Json, context: Context): NormalizedRecord[] {
+  const { calls } = context;
   const index = step.step_index as number;
   const timestamp = text(step.created_at) ?? "";
   const content = text(step.content) ?? "";
   switch (step.type) {
     case "USER_INPUT":
       return [{ role: "user", content: request(content), timestamp } as UserRecord];
-    case "SYSTEM_MESSAGE":
+    case "SYSTEM_MESSAGE": {
       // A subagent's log opens with its parent's instruction: its user turn, not the person's.
-      return [
-        index === 0
-          ? ({ role: "user", content, timestamp, synthetic: true } as UserRecord)
-          : ({ role: "system", content, timestamp } as SystemRecord),
-      ];
+      if (index === 0) return [{ role: "user", content, timestamp, synthetic: true } as UserRecord];
+      // A subagent's report is what the call that started it came back with: a tool's output,
+      // redacted as one. Its call, when this piece of the log has it; else a result of its own.
+      const from = sender(content);
+      if (from) {
+        const call = context.subagents.get(from) ?? resultId(index);
+        return [{ role: "tool", tool_call_id: call, content, timestamp } as ToolResultRecord];
+      }
+      return [{ role: "system", content, timestamp } as SystemRecord];
+    }
     case "GENERIC": {
       const result = { role: "tool", tool_call_id: resultId(index), content: output(content) };
+      const child = startedSubagent(content);
+      if (child) context.subagents.set(child, resultId(index));
       return [
-        {
-          ...result,
-          ...(step.status !== "DONE" ? { ok: false } : {}),
-          timestamp,
-        } as ToolResultRecord,
+        { ...result, ...(failed(step.status) ? { ok: false } : {}), timestamp } as ToolResultRecord,
       ];
     }
     case "PLANNER_RESPONSE": {
@@ -175,7 +203,8 @@ export function normalizeAntigravity(
 ): NormalizedTranscript {
   const records: NormalizedRecord[] = [];
   const calls: LlmCall[] = [];
-  for (const step of steps(transcript)) records.push(...stepRecords(step, calls));
+  const context: Context = { calls, subagents: new Map() };
+  for (const step of steps(transcript)) records.push(...stepRecords(step, context));
   const used = new Set(records.map((r) => (r as { llm_call?: string }).llm_call));
   const llm_calls = calls.filter((c) => used.has(c.id));
   if (!options.partial) {

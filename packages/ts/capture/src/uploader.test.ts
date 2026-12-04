@@ -200,10 +200,17 @@ const agent: CaptureAgent = {
   identify: (_path, head) => {
     const first = head.split("\n")[0];
     if (!first) return null;
-    const row = JSON.parse(first) as { id: string; cwd?: string; at?: string; parent?: string };
+    const row = JSON.parse(first) as {
+      id: string;
+      cwd?: string;
+      at?: string;
+      parent?: string;
+      folders?: string[];
+    };
     return {
       session_id: row.id,
       ...(row.cwd ? { cwd: row.cwd } : {}),
+      ...(row.folders ? { folders: row.folders } : {}),
       ...(row.at ? { started_at: row.at } : {}),
       ...(row.parent ? { parent_session_id: row.parent } : {}),
     };
@@ -1385,6 +1392,52 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     local = [];
     await listed().pass({ sweep: true });
     expect(server.uploads).toEqual([]);
+  });
+
+  it("judges a swept session by every folder its find names, and keeps them", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    local = [join(dir, "clients")];
+    for (const name of ["app", "clients", "other"]) mkdirSync(join(dir, name));
+    const write = (id: string, also: string) =>
+      writeFileSync(
+        transcript(id),
+        `${JSON.stringify({ id, cwd: join(dir, "app"), folders: [join(dir, "app"), join(dir, also)] })}\n${line("two", id)}`,
+      );
+    write("mounts-clients", "clients");
+    write("mounts-other", "other");
+    await listed().pass({ sweep: true });
+    expect(session("mounts-clients").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(uploaded()).toEqual(["mounts-other"]);
+    expect(session("mounts-other")).toMatchObject({
+      cwd: join(dir, "app"),
+      folders: [join(dir, "other"), join(dir, "app")],
+    });
+  });
+
+  it("takes the parent and folders a known session's find names over what a hook said", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // A hook named the root as its parent; the find names its own parent, and a second folder.
+      st.sessions["fake:kid"] = {
+        agent: "fake",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        parent_session_id: "root",
+      };
+    });
+    writeFileSync(
+      transcript("kid"),
+      `${JSON.stringify({ id: "kid", cwd: dir, parent: "mid", folders: [dir, join(dir, "b")] })}\n`,
+    );
+    await listed().pass({ sweep: true });
+    expect(session("kid")).toMatchObject({
+      parent_session_id: "mid",
+      cwd: dir,
+      folders: [dir, join(dir, "b")],
+    });
   });
 
   it("settles a session the server refuses as excluded, and sends it no more", async () => {

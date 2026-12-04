@@ -422,6 +422,46 @@ describe("secret commands", () => {
     expect(out.withheld).toEqual({ b1: "secret-output" });
   });
 
+  it("Antigravity: a step's calls, by name in any case, and the steps that answer them", () => {
+    // agy writes each argument as JSON text again, and pairs results by step, not by id.
+    const turn = {
+      step_index: 4,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [
+        { name: "read_file", args: { Path: '"/repo/.env"' } },
+        { name: "run_command", args: { CommandLine: '"gh auth token"' } },
+        { name: "read_file", args: { Path: '"/repo/README.md"' } },
+      ],
+    };
+    const answer = (step: number, content: string) => ({
+      step_index: step,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      content,
+    });
+    const first = redactSensitive(
+      jsonl(turn, answer(5, "DB_PASSWORD=hunter2")),
+      "jsonl",
+      sensitiveRules(),
+    );
+    const [, file] = rows(first.text);
+    expect(file.content).toBe(R);
+    expect(first.withheld).toEqual({ "step-5": "sensitive-file", "step-6": "secret-output" });
+    // The other answers come in the next piece.
+    const second = redactSensitive(
+      jsonl(answer(6, "gho_abc"), answer(7, "# Readme")),
+      "jsonl",
+      sensitiveRules(),
+      first.withheld,
+    );
+    const [token, readme] = rows(second.text);
+    expect(token.content).toBe(S);
+    expect(readme.content).toBe("# Readme");
+  });
+
   it("Codex: a command array with the secret command in its script", () => {
     const out = redactSensitive(
       jsonl(

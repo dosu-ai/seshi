@@ -99,13 +99,23 @@ describe("Antigravity's logs", () => {
       session_id: CONV,
       started_at: "2026-11-20T10:00:00Z",
     });
+    // The log agy's hooks name, beside the one the sweep finds.
     expect(
       identifyAntigravityLog(
         brain(CONV).replace("transcript.jsonl", "transcript_full.jsonl"),
         head,
       ),
+    ).toMatchObject({ session_id: CONV });
+    expect(
+      identifyAntigravityLog(brain(CONV).replace("transcript.jsonl", "notes.jsonl"), head),
     ).toBeNull();
     expect(identifyAntigravityLog(brain(CONV), '{"type":"user"}\n')).toBeNull();
+    // An opening step longer than the head read is known by the start of its line.
+    const long = `{"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-20T10:00:00Z", "content": "${"x".repeat(70_000)}`;
+    expect(identifyAntigravityLog(brain(CONV), long.slice(0, 64 * 1024))).toEqual({
+      session_id: CONV,
+      started_at: "2026-11-20T10:00:00Z",
+    });
   });
 
   it("sweeps the CLI's, app's and IDE's conversations, and only their logs", () => {
@@ -117,6 +127,103 @@ describe("Antigravity's logs", () => {
     const [cli] = ANTIGRAVITY_CAPTURE.sweep;
     expect(cli?.match(`${CONV}/.system_generated/logs/transcript.jsonl`)).toBe(true);
     expect(cli?.match(`${CONV}/.system_generated/logs/transcript_full.jsonl`)).toBe(false);
+  });
+});
+
+describe("Antigravity's hooks, with its files", () => {
+  let home: string;
+  let host_: CaptureHost;
+  const logOf = (id: string, name = "transcript.jsonl") =>
+    join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", name);
+  const steps = (id: string, rows: object[]) => {
+    const log = logOf(id);
+    mkdirSync(dirname(log), { recursive: true });
+    const text = rows.map((r) => `${JSON.stringify(r)}\n`).join("");
+    writeFileSync(log, text);
+    writeFileSync(logOf(id, "transcript_full.jsonl"), text);
+    return log;
+  };
+  const at = (event: string, payload: unknown) => {
+    const handler = hookHandler(ANTIGRAVITY_CAPTURE, event);
+    if (!handler) throw new Error(`no ${event} hook`);
+    return handler.parse(payload, host_);
+  };
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "seshi-agy-hooks-"));
+    host_ = { env: {}, home, platform: "darwin" };
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  it("reads the step log the sweep reads, and judges every workspace it mounted", () => {
+    const log = steps(CONV, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE" },
+    ]);
+    const stop = {
+      ...base,
+      transcriptPath: logOf(CONV, "transcript_full.jsonl"),
+      workspacePaths: ["/work/app", "/work/clients"],
+      hookEventName: "Stop",
+    };
+    expect(at("Stop", stop).captures).toEqual([
+      {
+        session_id: CONV,
+        transcript_path: log,
+        cwd: "/work/app",
+        folders: ["/work/app", "/work/clients"],
+      },
+    ]);
+  });
+
+  it("names a nested subagent's own parent, from the surface's summaries", () => {
+    const surface = join(home, ".gemini", "antigravity-cli");
+    mkdirSync(surface, { recursive: true });
+    const summaries = new Database(join(surface, "conversation_summaries.db"));
+    summaries.run(
+      "CREATE TABLE conversation_summaries (conversation_id text, workspace_uris text NOT NULL, parent_conversation_id text NOT NULL DEFAULT '')",
+    );
+    // The grandchild's own parent is the subagent, not the root its hook names.
+    summaries.run("INSERT INTO conversation_summaries VALUES (?, ?, ?)", ["grandchild", "[]", SUB]);
+    summaries.close();
+    steps("grandchild", [
+      { step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE" },
+    ]);
+    const stop = {
+      ...base,
+      conversationId: "grandchild",
+      transcriptPath: logOf("grandchild"),
+      hookEventName: "Stop",
+    };
+    expect(at("Stop", stop).captures[0]?.parent_session_id).toBe(SUB);
+  });
+
+  it("carries out /session-capture sent while a turn runs, and only then", () => {
+    const user = (i: number, text: string) => ({
+      step_index: i,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>`,
+    });
+    const tool = (i: number) => ({
+      step_index: i,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+    });
+    const pre = (steps_: number) => ({
+      ...base,
+      transcriptPath: logOf(CONV, "transcript_full.jsonl"),
+      hookEventName: "PreInvocation",
+      invocationNum: 3,
+      initialNumSteps: steps_,
+      lastUserInput: "/session-capture off",
+    });
+    // Sent mid-turn: the step before this call is the person's.
+    steps(CONV, [user(0, "Fix it"), tool(1), user(2, "/session-capture off")]);
+    expect(at("PreInvocation", pre(3))).toMatchObject({ request: { action: "off" } });
+    // Later calls of a turn the command was already answered in: left alone.
+    steps(CONV, [user(0, "/session-capture off"), tool(1), tool(2)]);
+    expect(at("PreInvocation", pre(3))).toEqual({ captures: [] });
   });
 });
 
@@ -142,18 +249,25 @@ describe("Antigravity's files", () => {
       "CREATE TABLE conversation_summaries (conversation_id text, workspace_uris text NOT NULL, parent_conversation_id text NOT NULL DEFAULT '')",
     );
     const work = join(home, "work");
-    const uris = JSON.stringify([pathToFileURL(work).href]);
+    const clients = join(home, "clients");
+    const uris = JSON.stringify([pathToFileURL(work).href, pathToFileURL(clients).href]);
+    // agy still running: the row is in its write-ahead log, not yet in the database file.
+    db.run("PRAGMA wal_autocheckpoint = 0");
     db.run("INSERT INTO conversation_summaries VALUES (?, ?, ?)", [SUB, uris, CONV]);
-    db.close();
-    const head = `${JSON.stringify({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: "t0" })}\n`;
-    expect(identifyAntigravityLog(log, head)).toEqual({
-      session_id: SUB,
-      cwd: work,
-      started_at: "t0",
-      parent_session_id: CONV,
-    });
-    const other = log.replace(SUB, CONV);
-    expect(identifyAntigravityLog(other, head)).toEqual({ session_id: CONV, started_at: "t0" });
+    try {
+      const head = `${JSON.stringify({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: "t0" })}\n`;
+      expect(identifyAntigravityLog(log, head)).toEqual({
+        session_id: SUB,
+        cwd: work,
+        folders: [work, clients],
+        started_at: "t0",
+        parent_session_id: CONV,
+      });
+      const other = log.replace(SUB, CONV);
+      expect(identifyAntigravityLog(other, head)).toEqual({ session_id: CONV, started_at: "t0" });
+    } finally {
+      db.close();
+    }
   });
 
   it("finds a log under any surface", () => {
@@ -171,6 +285,35 @@ describe("Antigravity's files", () => {
     expect(locateAntigravityLog(CONV, context)).toBe(join(dir, "transcript.jsonl"));
     expect(locateAntigravityLog(SUB, context)).toBeUndefined();
     expect(locateAntigravityLog("../x", context)).toBeUndefined();
+  });
+
+  it("keeps a handler you put in its group, and a status line you turned off", async () => {
+    const hooks = hooksPath(context);
+    const settings = settingsPath(context);
+    const mine = { type: "command", command: "my-audit", timeout: 5 };
+    mkdirSync(join(home, ".gemini", "config"), { recursive: true });
+    writeFileSync(hooks, JSON.stringify({ seshi: { Stop: [mine], PostToolUse: [mine] } }));
+    mkdirSync(dirname(settings), { recursive: true });
+    const off = { type: "command", command: "my-line", enabled: false };
+    writeFileSync(settings, JSON.stringify({ statusLine: off }));
+    await antigravityInstaller.install(context);
+    const group = JSON.parse(readFileSync(hooks, "utf8")).seshi;
+    expect(group.PostToolUse).toEqual([mine]);
+    expect(group.Stop[0]).toEqual(mine);
+    expect(group.Stop).toHaveLength(2);
+    // Turned off, it stays off, seshi's with it; kept for uninstall, with the shell agy uses.
+    expect(JSON.parse(readFileSync(settings, "utf8")).statusLine).toMatchObject({ enabled: false });
+    const chain = join(dirname(settings), "seshi-statusline.json");
+    expect(JSON.parse(readFileSync(chain, "utf8"))).toEqual({
+      statusLine: off,
+      windowsShell: "cmd",
+    });
+
+    await antigravityInstaller.uninstall(context);
+    expect(JSON.parse(readFileSync(hooks, "utf8"))).toEqual({
+      seshi: { Stop: [mine], PostToolUse: [mine] },
+    });
+    expect(JSON.parse(readFileSync(settings, "utf8")).statusLine).toEqual(off);
   });
 
   it("adds its own hook group beside yours, a status line and the skill, and removes them", async () => {

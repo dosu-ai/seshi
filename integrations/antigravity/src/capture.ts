@@ -4,7 +4,7 @@
  * get camelCase fields (`conversationId`, `transcriptPath`) and have no session end. Loaded by
  * `seshi hook`, so it imports only `@seshi/kit` and `node:` (X3.3). */
 
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   applyFileChanges,
@@ -63,17 +63,76 @@ const [STOP] = claudeStyleHooks({
   fields: { session: "conversationId", transcript: "transcriptPath", cwd: "cwd" },
 });
 
-/** A subagent's conversation names its parent's as `rootConversationId`. */
-function withParent(capture: HookCapture, payload: unknown, host: CaptureHost): HookCapture {
-  const root = isObject(payload) ? payload.rootConversationId : undefined;
-  const path = capture.transcript_path;
+/** The step log seshi reads: `transcript.jsonl`, which the sweep finds too. agy's hooks name
+ * `transcript_full.jsonl` beside it. */
+function stepLog(path: string): string {
+  if (basename(path) !== "transcript_full.jsonl") return path;
+  const log = join(dirname(path), "transcript.jsonl");
+  return existsSync(log) ? log : path;
+}
+
+/** The capture with what agy's payload says beyond Claude Code's fields: the step log seshi
+ * reads, every workspace the conversation mounted (`workspacePaths`), and for a subagent its
+ * parent. The payload names only the root (`rootConversationId`); a nested subagent's own parent
+ * comes from the surface's summaries, the root standing in when they don't say yet. */
+function withAgyFacts(capture: HookCapture, payload: unknown, host: CaptureHost): HookCapture {
+  const object = isObject(payload) ? payload : {};
+  const path = capture.transcript_path
+    ? stepLog(expandTilde(capture.transcript_path, host.home))
+    : undefined;
+  const workspaces = Array.isArray(object.workspacePaths)
+    ? object.workspacePaths.filter((w): w is string => typeof w === "string" && w !== "")
+    : [];
+  const root = object.rootConversationId;
+  const sub = typeof root === "string" && root !== "" && root !== capture.session_id;
+  const parent = sub
+    ? ((path ? summaryOf(path, capture.session_id)?.parent : undefined) ?? root)
+    : undefined;
   return {
     ...capture,
-    ...(path ? { transcript_path: expandTilde(path, host.home) } : {}),
-    ...(typeof root === "string" && root !== "" && root !== capture.session_id
-      ? { parent_session_id: root }
-      : {}),
+    ...(path ? { transcript_path: path } : {}),
+    ...(workspaces.some((w) => w !== capture.cwd) ? { folders: workspaces } : {}),
+    ...(parent ? { parent_session_id: parent } : {}),
   };
+}
+
+/** Whether the step just before this model call is one the person sent: a turn's first call, or
+ * one agy makes after a message sent while the turn ran (its last step, `initialNumSteps - 1`,
+ * is that message). */
+function userSpokeLast(object: Record<string, unknown>, host: CaptureHost): boolean {
+  if (object.invocationNum === 0) return true;
+  const steps = object.initialNumSteps;
+  const path = stringField(object, "transcriptPath");
+  if (typeof steps !== "number" || steps < 1 || !path) return false;
+  const last = lastStep(stepLog(expandTilde(path, host.home)), steps - 1);
+  return last?.type === "USER_INPUT";
+}
+
+/** Step `index` of a log, read from its end; undefined when it is not there. */
+function lastStep(path: string, index: number): Record<string, unknown> | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const size = statSync(path).size;
+    const length = Math.min(size, 256 * 1024);
+    const buffer = Buffer.alloc(length);
+    readSync(fd, buffer, 0, length, size - length);
+    const lines = buffer.toString("utf8").split("\n").reverse();
+    for (const line of lines) {
+      if (!line.trim().startsWith("{")) continue;
+      try {
+        const row: unknown = JSON.parse(line);
+        if (isObject(row) && row.step_index === index) return row;
+      } catch {
+        // The first line read may be cut.
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 export const ANTIGRAVITY_HOOKS: readonly HookHandler[] = [
@@ -82,12 +141,13 @@ export const ANTIGRAVITY_HOOKS: readonly HookHandler[] = [
     event: "Stop",
     parse(payload, host) {
       const result = (STOP as HookHandler).parse(payload, host);
-      return { ...result, captures: result.captures.map((c) => withParent(c, payload, host)) };
+      return { ...result, captures: result.captures.map((c) => withAgyFacts(c, payload, host)) };
     },
   },
   {
-    // Before each model call. On a turn's first, `/session-capture off|on|status|share|unshare`
-    // is carried out here and the turn ends with seshi's answer: the model never sees it.
+    // Before each model call. When the person just spoke (a turn's first call, or a message sent
+    // while it ran), `/session-capture off|on|status|share|unshare` is carried out here and the
+    // turn ends with seshi's answer: the model never sees it.
     event: "PreInvocation",
     reply: (message) => ({
       injectSteps: [{ errorMessage: { userMessage: message } }],
@@ -95,13 +155,13 @@ export const ANTIGRAVITY_HOOKS: readonly HookHandler[] = [
     }),
     parse(payload, host) {
       const object = payloadObject(payload, AGENT);
-      if (object.invocationNum !== 0) return { captures: [] };
+      if (!userSpokeLast(object, host)) return { captures: [] };
       const asked = captureCommandPrompt(stringField(object, "lastUserInput") ?? "");
       if (!asked) return { captures: [] };
       const session = stringField(object, "conversationId");
       if (!session) throw new Error(`${AGENT}: PreInvocation has no conversationId`);
       const cwd = stringField(object, "cwd");
-      const which = withParent({ session_id: session, ...(cwd ? { cwd } : {}) }, payload, host);
+      const which = withAgyFacts({ session_id: session, ...(cwd ? { cwd } : {}) }, payload, host);
       return asked === "status"
         ? { captures: [], announce: which }
         : { captures: [], request: { action: asked, session: which } };
@@ -109,36 +169,57 @@ export const ANTIGRAVITY_HOOKS: readonly HookHandler[] = [
   },
 ];
 
-/** Which conversation a step log is: its folder, `brain/<conversation>/.system_generated/logs`. */
+/** The first step's own fields, read from the start of its line: what is enough to know a log
+ * by when that line is longer than the head read (a long opening prompt). */
+function firstStep(line: string): Record<string, unknown> | undefined {
+  try {
+    const row: unknown = JSON.parse(line);
+    return isObject(row) ? row : undefined;
+  } catch {
+    const index = /"step_index":\s*(\d+)/.exec(line);
+    const type = /"type":\s*"([A-Z_]+)"/.exec(line);
+    if (!index || !type || !line.trimStart().startsWith("{")) return undefined;
+    const created = /"created_at":\s*"([^"]+)"/.exec(line);
+    return {
+      step_index: Number(index[1]),
+      type: type[1],
+      ...(created ? { created_at: created[1] } : {}),
+    };
+  }
+}
+
+/** Which conversation a step log is: its folder, `brain/<conversation>/.system_generated/logs`.
+ * The hooks' `transcript_full.jsonl` is known too; the sweep finds `transcript.jsonl`. */
 export function identifyAntigravityLog(path: string, head: string): TranscriptInfo | null {
-  if (basename(path) !== "transcript.jsonl") return null;
+  const name = basename(path);
+  if (name !== "transcript.jsonl" && name !== "transcript_full.jsonl") return null;
   const logs = dirname(path);
   const generated = dirname(logs);
   if (basename(logs) !== "logs" || basename(generated) !== ".system_generated") return null;
   const first = head.split("\n").find((line) => line.trim() !== "");
-  let row: unknown;
-  try {
-    row = first ? JSON.parse(first) : undefined;
-  } catch {
-    return null;
-  }
-  if (!isObject(row) || typeof row.step_index !== "number" || typeof row.type !== "string") {
-    return null;
-  }
+  const row = first ? firstStep(first) : undefined;
+  if (!row || typeof row.step_index !== "number" || typeof row.type !== "string") return null;
   const started = row.created_at;
   const id = basename(dirname(generated));
-  // `<surface>/brain/<id>/.system_generated/logs`: the surface keeps where each conversation ran.
-  const surface = dirname(dirname(dirname(generated)));
-  const summary = summariesOf(join(surface, "conversation_summaries.db")).get(id);
+  const summary = summaryOf(path, id);
   return {
     session_id: id,
     ...(summary?.cwd ? { cwd: summary.cwd } : {}),
+    ...(summary?.folders && summary.folders.length > 1 ? { folders: summary.folders } : {}),
     ...(typeof started === "string" ? { started_at: started } : {}),
     ...(summary?.parent ? { parent_session_id: summary.parent } : {}),
   };
 }
 
-/** `./summaries`, loaded the first time a sweep asks: it opens SQLite, which hooks never need. */
+/** What the surface's summaries say of conversation `id`, whose step log is `path`
+ * (`<surface>/brain/<id>/.system_generated/logs/…`). */
+function summaryOf(path: string, id: string): Summary | undefined {
+  const surface = dirname(dirname(dirname(dirname(dirname(path)))));
+  return summariesOf(join(surface, "conversation_summaries.db")).get(id);
+}
+
+/** `./summaries`, loaded the first time it is asked: it opens SQLite, which most hooks never
+ * need (a subagent's Stop does, for its parent). */
 function summariesOf(path: string): Map<string, Summary> {
   const { conversationSummaries } = require("./summaries") as typeof import("./summaries");
   return conversationSummaries(path);
@@ -175,14 +256,33 @@ function skillsDir(host: CaptureHost): string {
 
 const GROUP = "seshi";
 
-function ourGroup(context: InstallContext): Record<string, unknown> {
+const isOurs = (entry: unknown, own: string) =>
+  isObject(entry) && isSeshiHook(entry.command, AGENT, own);
+
+/** The `seshi` group's handlers that are not seshi's, by event, leaving out events with none. */
+function othersIn(config: Record<string, unknown>, own: string): Record<string, unknown> {
+  const group = isObject(config[GROUP]) ? config[GROUP] : {};
+  const others: Record<string, unknown> = {};
+  for (const [event, entries] of Object.entries(group)) {
+    const kept = Array.isArray(entries) ? entries.filter((e) => !isOurs(e, own)) : entries;
+    if (!Array.isArray(kept) || kept.length > 0) others[event] = kept;
+  }
+  return others;
+}
+
+/** The `seshi` group with seshi's hooks in it, beside any handler someone else put there. */
+function ourGroup(
+  config: Record<string, unknown>,
+  context: InstallContext,
+): Record<string, unknown> {
   const own = commandLine(context.command);
-  return Object.fromEntries(
-    ANTIGRAVITY_EVENTS.map((event) => [
-      event,
-      [{ type: "command", command: `${own} hook ${AGENT} ${event}`, timeout: 30 }],
-    ]),
-  );
+  const group = othersIn(config, own);
+  for (const event of ANTIGRAVITY_EVENTS) {
+    const ours = { type: "command", command: `${own} hook ${AGENT} ${event}`, timeout: 30 };
+    const others = group[event];
+    group[event] = [...(Array.isArray(others) ? others : []), ours];
+  }
+  return group;
 }
 
 /** The events whose hooks in the `seshi` group are seshi's. */
@@ -204,6 +304,8 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
     label: "Antigravity CLI",
     chain: join(geminiDir(host), "antigravity-cli", "seshi-statusline.json"),
     args: ["--agent", AGENT],
+    // agy runs it with `cmd /c` on Windows.
+    windowsShell: "cmd",
   };
 }
 
@@ -221,7 +323,10 @@ function planUninstall(context: InstallContext): FileChange[] {
   if (existsSync(hooks)) {
     const config = readJsonConfig(hooks);
     if (ourEvents(config, context).length > 0) {
-      delete config[GROUP];
+      // seshi's handlers only: the group stays while someone else's are in it.
+      const others = othersIn(config, commandLine(context.command));
+      if (Object.keys(others).length > 0) config[GROUP] = others;
+      else delete config[GROUP];
       changes.push(
         Object.keys(config).length > 0 ? { path: hooks, text: jsonText(config) } : { path: hooks },
       );
@@ -245,7 +350,7 @@ export const antigravityInstaller: Installer = {
     const hooks = hooksPath(context);
     const config = readJsonConfig(hooks);
     const status = statusLineSettings(context);
-    const hooked = writeJsonConfig(hooks, { ...config, [GROUP]: ourGroup(context) });
+    const hooked = writeJsonConfig(hooks, { ...config, [GROUP]: ourGroup(config, context) });
     const chained =
       status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
     const lined = writeJsonConfig(status.path, status.settings);
@@ -263,15 +368,12 @@ export const antigravityInstaller: Installer = {
 
   async plan(context: InstallContext): Promise<InstallPlan> {
     const hooks = hooksPath(context);
+    const config = readJsonConfig(hooks);
     const status = statusLineSettings(context);
     const skill = planSkill(skillsDir(context), context.command);
     return {
       files: [
-        plannedJson(
-          hooks,
-          { ...readJsonConfig(hooks), [GROUP]: ourGroup(context) },
-          "seshi's hooks",
-        ),
+        plannedJson(hooks, { ...config, [GROUP]: ourGroup(config, context) }, "seshi's hooks"),
         plannedJson(status.path, status.settings, "seshi's status line"),
         ...(status.chain
           ? [

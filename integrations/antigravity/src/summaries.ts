@@ -1,61 +1,87 @@
-/** Where each Antigravity conversation ran, and its parent's id, from the surface's
- * `conversation_summaries.db`: the step log names neither. Read only for a sweep, never by a
- * hook, so `capture.ts` loads this module lazily. */
+/** Where each Antigravity conversation ran (every workspace it mounted), and its parent's id,
+ * from the surface's `conversation_summaries.db`: the step log names neither. Loaded lazily by
+ * `capture.ts`, so a hook that never needs it never opens SQLite. */
 
 import { constants, Database } from "bun:sqlite";
 import { statSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export interface Summary {
+  /** Its first workspace. */
   cwd?: string;
+  /** Every workspace it mounted, the first included. */
+  folders?: string[];
   parent?: string;
 }
 
-const cache = new Map<string, { mtimeMs: number; rows: Map<string, Summary> }>();
+const cache = new Map<string, { stamp: string; rows: Map<string, Summary> }>();
 
-/** The summaries in `path`, by conversation id; none when it cannot be read. Opened immutable:
- * agy keeps it in WAL mode, which a read-only open cannot join. `SQLITE_OPEN_URI` because Bun's
- * own SQLite, on Linux and Windows, reads a `file:` name as a plain path without it. */
-export function conversationSummaries(path: string): Map<string, Summary> {
-  let mtimeMs: number;
+const QUERY =
+  "SELECT conversation_id AS id, workspace_uris AS uris, parent_conversation_id AS parent FROM conversation_summaries";
+
+/** What changes when agy writes: the database and its write-ahead log. */
+function stampOf(path: string): string | undefined {
   try {
-    mtimeMs = statSync(path).mtimeMs;
-  } catch {
-    return new Map();
-  }
-  const hit = cache.get(path);
-  if (hit?.mtimeMs === mtimeMs) return hit.rows;
-  const rows = new Map<string, Summary>();
-  try {
-    const db = new Database(
-      `${pathToFileURL(path).href}?immutable=1`,
-      constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI,
-    );
+    const db = statSync(path);
+    let wal = "";
     try {
-      const all = db
-        .query<{ id: string; uris: string; parent: string }, []>(
-          "SELECT conversation_id AS id, workspace_uris AS uris, parent_conversation_id AS parent FROM conversation_summaries",
-        )
-        .all();
-      for (const row of all) rows.set(row.id, summaryOf(row.uris, row.parent));
-    } finally {
-      db.close();
+      const log = statSync(`${path}-wal`);
+      wal = `${log.mtimeMs}:${log.size}`;
+    } catch {
+      // No write-ahead log: agy is not running, or checkpointed.
     }
+    return `${db.mtimeMs}:${db.size}:${wal}`;
   } catch {
-    // An older or newer schema: no summaries, as for a missing file.
+    return undefined;
   }
-  cache.set(path, { mtimeMs, rows });
+}
+
+/** The summaries in `path`, by conversation id; none when it cannot be read. Read only, with
+ * what agy wrote to its write-ahead log while running; immutable, as it is on disk, when a
+ * read-only connection cannot open it (no `-shm` it may create). `SQLITE_OPEN_URI` because
+ * Bun's own SQLite, on Linux and Windows, reads a `file:` name as a plain path without it. */
+export function conversationSummaries(path: string): Map<string, Summary> {
+  const stamp = stampOf(path);
+  if (stamp === undefined) return new Map();
+  const hit = cache.get(path);
+  if (hit?.stamp === stamp) return hit.rows;
+  const rows = new Map<string, Summary>();
+  const url = pathToFileURL(path).href;
+  for (const mode of ["mode=ro", "immutable=1"]) {
+    try {
+      const db = new Database(
+        `${url}?${mode}`,
+        constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI,
+      );
+      try {
+        const all = db.query<{ id: string; uris: string; parent: string }, []>(QUERY).all();
+        for (const row of all) rows.set(row.id, summaryOf(row.uris, row.parent));
+      } finally {
+        db.close();
+      }
+      break;
+    } catch {
+      // The next way of opening it; or, for an older or newer schema, no summaries.
+      rows.clear();
+    }
+  }
+  cache.set(path, { stamp, rows });
   return rows;
 }
 
 function summaryOf(uris: string, parent: string): Summary {
-  let cwd: string | undefined;
+  const folders: string[] = [];
   try {
     const list: unknown = JSON.parse(uris);
-    const first = Array.isArray(list) ? list.find((u) => typeof u === "string") : undefined;
-    if (typeof first === "string" && first.startsWith("file:")) cwd = fileURLToPath(first);
+    for (const uri of Array.isArray(list) ? list : []) {
+      if (typeof uri === "string" && uri.startsWith("file:")) folders.push(fileURLToPath(uri));
+    }
   } catch {
     // No folder.
   }
-  return { ...(cwd ? { cwd } : {}), ...(parent ? { parent } : {}) };
+  const [cwd] = folders;
+  return {
+    ...(cwd ? { cwd, folders } : {}),
+    ...(parent ? { parent } : {}),
+  };
 }

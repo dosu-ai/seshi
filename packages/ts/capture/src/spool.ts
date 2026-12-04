@@ -18,6 +18,7 @@ export type SpoolEntry =
       session_id: string;
       transcript_path?: string;
       cwd?: string;
+      folders?: string[];
       parent_session_id?: string;
       final?: boolean;
       /** The commit `HEAD` named when the hook fired: what the session's lines up to here were
@@ -35,6 +36,7 @@ export type SpoolEntry =
       agent: string;
       session_id: string;
       cwd: string;
+      folders?: string[];
       transcript_path?: string;
       parent_session_id?: string;
       /** The exclude-list entry that kept the session off, and the hook's reason: the session is
@@ -48,6 +50,7 @@ export type SpoolEntry =
       agent: string;
       session_id: string;
       cwd?: string;
+      folders?: string[];
       transcript_path?: string;
       parent_session_id?: string;
     }

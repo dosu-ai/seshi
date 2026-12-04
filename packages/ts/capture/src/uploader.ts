@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
-import { type CaptureAgent, type CaptureHost, keptAgentDir } from "@seshi/kit";
+import { type CaptureAgent, type CaptureHost, keptAgentDir, type TranscriptInfo } from "@seshi/kit";
 import {
   type Claims,
   Forbidden,
@@ -257,6 +257,15 @@ function visibilityClaim(
   return config?.visibility === "owner" || session.visibility === "owner"
     ? { visibility: "owner" }
     : {};
+}
+
+/** Every folder a find names, its `cwd` last, as the state keeps them. */
+function foldersOf(info: TranscriptInfo): string[] {
+  const all = [
+    ...(info.folders ?? []).filter((f) => f !== info.cwd),
+    ...(info.cwd ? [info.cwd] : []),
+  ];
+  return [...new Set(all)];
 }
 
 function mustSendWhole(
@@ -742,6 +751,7 @@ export class Uploader {
           first_seen: entry.at,
         };
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
+        for (const folder of entry.folders ?? []) seenIn(session, folder);
         if (entry.cwd) seenIn(session, entry.cwd);
         if (entry.parent_session_id) session.parent_session_id = entry.parent_session_id;
         if (entry.kind === "capture" && entry.final) session.final = true;
@@ -782,6 +792,7 @@ export class Uploader {
     const state = readState(this.paths);
     const additions: SessionState[] = [];
     const paths = new Map<string, string>();
+    const learned = new Map<string, TranscriptInfo>();
     for (const agent of this.agents.values()) {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
@@ -803,6 +814,9 @@ export class Uploader {
             }
           }
           if (known.path !== found.path) paths.set(key, found.path);
+          // What its find says of its parent and folders (Antigravity's summaries), which a hook
+          // could not tell: its immediate parent where the hook named the root, its workspaces.
+          learned.set(key, found.info);
           continue;
         }
         const started = new Date(found.startedMs).toISOString();
@@ -812,13 +826,16 @@ export class Uploader {
             ...(snapshot.error ? { rulesError: snapshot.error } : {}),
             place: placeOf(found.info.cwd),
             ...stateFacts(state, agent.name, undefined, now, found.info.parent_session_id),
-            seen: otherFolders(
-              state,
-              agent.name,
-              undefined,
-              found.info.cwd,
-              found.info.parent_session_id,
-            ).map(placeOf),
+            seen: [
+              ...otherFolders(
+                state,
+                agent.name,
+                undefined,
+                found.info.cwd,
+                found.info.parent_session_id,
+              ),
+              ...(found.info.folders ?? []).filter((f) => f !== found.info.cwd),
+            ].map(placeOf),
             started,
           },
           this.host.platform,
@@ -833,6 +850,7 @@ export class Uploader {
             session_id: found.info.session_id,
             ...(found.keep ? {} : { path: found.path }),
             ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+            ...(found.info.folders?.length ? { folders: foldersOf(found.info) } : {}),
             first_seen: at,
             last_seen: new Date(found.mtimeMs).toISOString(),
             started_at: started,
@@ -848,6 +866,7 @@ export class Uploader {
           session_id: found.info.session_id,
           path: found.path,
           ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+          ...(found.info.folders?.length ? { folders: foldersOf(found.info) } : {}),
           // No hook saw it: its labels come from this process's environment and its folder.
           labels: this.resolveLabels(snapshot, placeOf(found.info.cwd)),
           labels_by: "uploader",
@@ -871,6 +890,18 @@ export class Uploader {
       for (const [key, path] of paths) {
         const session = st.sessions[key];
         if (session) session.path = path;
+      }
+      for (const [key, info] of learned) {
+        const session = st.sessions[key];
+        if (!session) continue;
+        for (const folder of info.folders ?? []) {
+          if (!(session.folders ?? []).includes(folder)) {
+            const cwd = session.cwd;
+            seenIn(session, folder);
+            if (cwd) session.cwd = cwd;
+          }
+        }
+        if (info.parent_session_id) session.parent_session_id = info.parent_session_id;
       }
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;

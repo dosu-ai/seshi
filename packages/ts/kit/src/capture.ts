@@ -12,6 +12,9 @@ export interface HookCapture {
    * session (Cursor's first prompt); the uploader then finds it with `locate`. */
   transcript_path?: string;
   cwd?: string;
+  /** Other folders the session works in at once (Antigravity's workspaces): judged as folders
+   * it was seen in, so one in an excluded repo keeps it out. */
+  folders?: string[];
   parent_session_id?: string;
   final?: boolean;
   /** What the hook payload says of the harness's version and the session's model, for an agent
@@ -117,6 +120,8 @@ export interface TranscriptInfo {
   session_id: string;
   /** Where the agent ran; unknown for agents whose transcript does not say (Cursor). */
   cwd?: string;
+  /** Other folders it worked in at once, as `HookCapture.folders`. */
+  folders?: string[];
   started_at?: string;
   parent_session_id?: string;
 }
