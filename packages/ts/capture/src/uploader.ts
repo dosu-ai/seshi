@@ -321,9 +321,9 @@ export function fileCheck(path: string, end: number): SentCheck | undefined {
 }
 
 /** The file at the session's path is not the one its sent bytes came from. A file shorter than
- * what was sent is sent whole anyway (`limit < offset`); one not written since is the same:
- * both its times unchanged, since a copy can set its modified time back but not its changed
- * time. */
+ * what was sent is sent whole anyway (`limit < offset`); one whose modified and changed times
+ * are both as they were is taken to be the same. A copy that keeps the modified time (`cp -p`, a
+ * restore) still gets a changed time of its own, so its bytes are compared. */
 function replacedSince(session: SessionState, from: string, offset: number): boolean {
   const sent = session.sent_check;
   if (!sent || offset === 0 || sent.end > offset) return false;
@@ -1267,8 +1267,9 @@ export class Uploader {
     await this.save(key, this.refusedStep(code, text, size));
   }
 
-  /** `sent`: the check of what the server has, when this piece goes on from it; `"replaced"`
-   * when the file opened is not the one those bytes came from. */
+  /** `sent`: the check of what the server has, when this piece goes on from it, and whatever is
+   * sent of a `paused` session (whose server copy is kept); `"replaced"` when the file opened is
+   * not the one those bytes came from. */
   private piece(
     path: string,
     start: number,
@@ -1276,6 +1277,7 @@ export class Uploader {
     encoding: "jsonl" | "json",
     whole: boolean,
     sent?: SentCheck,
+    paused = false,
   ): { text: string; end: number; check?: SentCheck } | null | "replaced" {
     const length = size - start;
     if (length <= 0) return null;
@@ -1284,8 +1286,10 @@ export class Uploader {
     let read = 0;
     try {
       // Checked on the file it reads, not the path again: another file can take its place
-      // between the check that the session was pending and this read.
-      if (!whole && sent && start > 0 && sent.end <= start) {
+      // between the check that the session was pending and this read. A paused session's whole
+      // rebuild too, so it never replaces the server's copy with another file.
+      const goesOn = !whole && start > 0;
+      if (sent && (goesOn ? sent.end <= start : paused)) {
         const now = fdCheck(fd, sent.end);
         if (now.head !== sent.head || now.seam !== sent.seam) return "replaced";
       }
@@ -1483,6 +1487,7 @@ export class Uploader {
       agent.encoding,
       whole,
       session.sent_check,
+      session.frozen !== undefined && session.sent_path === path,
     );
     // Another file took its place since it was found pending: the next pass sends it whole.
     if (!piece || piece === "replaced") return { stop: {} };
