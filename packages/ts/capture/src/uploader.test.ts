@@ -576,6 +576,35 @@ describe("the upload protocol", () => {
     expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos"));
   });
 
+  it("appends nothing from a file that took the transcript's place after it was found pending", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    // Found pending as the same file; another takes its place just before its bytes are read.
+    const replacement = line("uno") + line("dos") + line("tres") + line("cuatro");
+    let swap = true;
+    const swapping: CaptureAgent = {
+      ...agent,
+      identify: (path, head) => {
+        if (swap) {
+          swap = false;
+          const next = `${transcript()}.next`;
+          writeFileSync(next, replacement);
+          renameSync(next, transcript());
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await uploader({ agents: [swapping] }).pass();
+    expect(swap).toBe(false);
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two"));
+    await uploader({ agents: [swapping] }).pass();
+    expect(server.sessions.get("s1")?.text).toBe(replacement);
+    expect(server.uploads.at(-1)).toMatchObject({ offset: 0, replace: true });
+  });
+
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
     // Found by the scenario explorer (33): a chunk landed but its answer was lost; the retry was
     // told the server's offset, which is the transcript's end, so nothing more went and no
@@ -1673,6 +1702,21 @@ describe("a pause stops sessions where they are (F9.5, revised 15 Nov 2026)", ()
       readFileSync(moved).subarray(0, cut).toString("utf8"),
     );
     expect(Buffer.byteLength(server.sessions.get("s1")?.text ?? "")).toBeLessThanOrEqual(cut);
+  });
+
+  it("keeps what the server has when another file takes a paused session's place", async () => {
+    writeFileSync(transcript(), head);
+    hooked();
+    await uploader().pass();
+    await pauseNow();
+    // Another file in its place, longer: its first lines are not the ones the server has.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    hooked();
+    await uploader().pass({ sweep: true });
+    expect(server.uploads).toHaveLength(1);
+    expect(server.sessions.get("s1")?.text).toBe(head);
   });
 
   it("keeps a session started during a pause off, by hook, by sweep or first seen after it", async () => {

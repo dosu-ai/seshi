@@ -1114,7 +1114,12 @@ export class Uploader {
     if (session.rebuild && this.rebuildDue(session.rebuild)) return limit > 0;
     if (!session.stored) return limit > 0 && session.held_at_size !== limit;
     const offset = session.file_offset ?? 0;
-    return limit !== offset || (from !== undefined && replacedSince(session, from, offset));
+    const replaced = from !== undefined && replacedSince(session, from, offset);
+    // A pause stopped it: the server keeps what it has, and another file at its path is not
+    // sent, not even up to where the pause stopped it. (A transcript that moved to another path
+    // is sent as before.)
+    if (replaced && session.frozen && session.sent_path === session.path) return false;
+    return limit !== offset || replaced;
   }
 
   private async startOf(
@@ -1262,19 +1267,28 @@ export class Uploader {
     await this.save(key, this.refusedStep(code, text, size));
   }
 
+  /** `sent`: the check of what the server has, when this piece goes on from it; `"replaced"`
+   * when the file opened is not the one those bytes came from. */
   private piece(
     path: string,
     start: number,
     size: number,
     encoding: "jsonl" | "json",
     whole: boolean,
-  ): { text: string; end: number; check?: SentCheck } | null {
+    sent?: SentCheck,
+  ): { text: string; end: number; check?: SentCheck } | null | "replaced" {
     const length = size - start;
     if (length <= 0) return null;
     const buffer = Buffer.alloc(length);
     const fd = openSync(path, "r");
     let read = 0;
     try {
+      // Checked on the file it reads, not the path again: another file can take its place
+      // between the check that the session was pending and this read.
+      if (!whole && sent && start > 0 && sent.end <= start) {
+        const now = fdCheck(fd, sent.end);
+        if (now.head !== sent.head || now.seam !== sent.seam) return "replaced";
+      }
       while (read < length) {
         const n = readSync(fd, buffer, read, length - read, start + read);
         if (n === 0) break;
@@ -1441,6 +1455,10 @@ export class Uploader {
     const limit = sendLimit(session, size);
     const replaceAgain = session.stored === true && session.replace_next === true;
     const rebuild = rebuilding ? session.rebuild : undefined;
+    // Paused, and another file at its path: nothing of it is sent (see `pending`).
+    if (session.frozen && session.sent_path === path && replacedSince(session, from, fileOffset)) {
+      return { stop: {} };
+    }
     const whole =
       retry.forceWhole ||
       replaceAgain ||
@@ -1458,8 +1476,16 @@ export class Uploader {
       await this.refuse(key, "tool_calls_not_redactable", why, size);
       return { stop: { failed: true } };
     }
-    const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent.encoding, whole);
-    if (!piece) return { stop: {} };
+    const piece = this.piece(
+      from,
+      whole ? 0 : fileOffset,
+      limit,
+      agent.encoding,
+      whole,
+      session.sent_check,
+    );
+    // Another file took its place since it was found pending: the next pass sends it whole.
+    if (!piece || piece === "replaced") return { stop: {} };
     let secret = session.secret;
     if (!secret || !session.sent) {
       secret ??= newSecret();
