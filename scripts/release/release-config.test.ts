@@ -63,6 +63,7 @@ describe("release.config.js", () => {
       "integrations/cursor/extension/package.json",
       "packages/py/client/src/seshi/_version.py",
       "deploy/compose/compose.yaml",
+      "deploy/tofu/**/*.tf",
       "bun.lock",
       "CHANGELOG.md",
     ]);

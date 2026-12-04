@@ -203,6 +203,10 @@ keeps the labels it was first stored with.
 
 ## Deploying
 
+[deploy/README.md](../deploy/README.md) compares the ways to run seshi (serverless, Fargate, EKS,
+any Kubernetes, one VM, or Dosu-hosted) and links the OpenTofu modules, the Helm chart and the
+Docker Compose kit for each.
+
 Every release is published as a container image, `ghcr.io/dosu-ai/seshi:<version>`, built
 from `apps/seshi/Dockerfile` in this repository (`docker build -f apps/seshi/Dockerfile .` from the
 root). The image is the compiled `seshi` binary (X2.2) on a slim Debian base, in its server

@@ -4,7 +4,7 @@
  *
  * 1. prepare: scripts/release-version.ts writes it into packages/ts/model/package.json (the
  *    repository's one version: what traces record as their normalizer, what /healthz and
- *    `seshi --version` report), bun.lock, the Python client's `__version__` and the image tag deploy/compose/compose.yaml pins; scripts/release/build.ts cross-compiles `seshi`
+ *    `seshi --version` report), bun.lock, the Python client's `__version__` and the image tag deploy/compose/compose.yaml pins and the OpenTofu release pins in deploy/tofu; scripts/release/build.ts cross-compiles `seshi`
  *    for every target (scripts/release/targets.ts) into dist/release/: one archive per target,
  *    install.sh, install.ps1, the Cursor extension's .vsix and SHA256SUMS. @semantic-release/git commits the version files.
  * 2. The tag `vX.Y.Z` is pushed, and the GitHub release is published with those assets. The
@@ -54,6 +54,7 @@ export default {
           "integrations/cursor/extension/package.json",
           "packages/py/client/src/seshi/_version.py",
           "deploy/compose/compose.yaml",
+          "deploy/tofu/**/*.tf",
           "bun.lock",
           "CHANGELOG.md",
         ],
