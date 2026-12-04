@@ -40,7 +40,7 @@ variable "chart_version" {
 variable "image_tag" {
   description = "The seshi release to run. Defaults to the release this module was tagged with; null runs the chart's appVersion."
   type        = string
-  default     = "0.52.1" # seshi-release
+  default     = "0.55.0" # seshi-release
 }
 
 variable "ip_family" {
