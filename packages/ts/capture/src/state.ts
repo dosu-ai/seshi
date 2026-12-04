@@ -73,6 +73,10 @@ export interface SessionState {
   /** The transcript those offsets are positions in. A session whose path changes since (a
    * later hook naming another file) is sent whole again, never chunked from another file. */
   sent_path?: string;
+  /** sha256 of the transcript's first bytes and of the bytes just before `end`, the end of the
+   * last piece sent: a file that no longer has them (another file put at the same path) is sent
+   * whole again, never continued from another file's offset. */
+  sent_check?: { head: string; seam: string; end: number };
   /** Whether every byte sent kept its length, so a server offset is also a file offset. */
   aligned?: boolean;
   shipped?: ShippedPrefix;

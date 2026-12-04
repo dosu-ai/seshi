@@ -262,13 +262,52 @@ function visibilityClaim(
 function mustSendWhole(
   session: SessionState,
   path: string,
+  from: string,
   limit: number,
   agent: CaptureAgent,
 ): boolean {
   const transcriptMoved = session.sent_path !== undefined && session.sent_path !== path;
+  const offset = session.file_offset ?? 0;
   return (
-    transcriptMoved || !session.stored || limit < (session.file_offset ?? 0) || !agent.chunkable
+    transcriptMoved ||
+    !session.stored ||
+    limit < offset ||
+    !agent.chunkable ||
+    replacedSince(session, from, offset)
   );
+}
+
+const CHECK_BYTES = 4096;
+
+/** The check `sent_check` keeps of `path` up to `end`; undefined when it cannot be read. */
+export function fileCheck(
+  path: string,
+  end: number,
+): { head: string; seam: string; end: number } | undefined {
+  const hash = (fd: number, at: number, length: number) => {
+    const buffer = Buffer.alloc(length);
+    const read = readSync(fd, buffer, 0, length, at);
+    return createHash("sha256").update(buffer.subarray(0, read)).digest("hex");
+  };
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const length = Math.min(CHECK_BYTES, end);
+    return { head: hash(fd, 0, length), seam: hash(fd, end - length, length), end };
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** The file at the session's path is not the one its sent bytes came from. A file shorter than
+ * what was sent is sent whole anyway (`limit < offset`). */
+function replacedSince(session: SessionState, from: string, offset: number): boolean {
+  const sent = session.sent_check;
+  if (!sent || offset === 0 || sent.end > offset) return false;
+  const now = fileCheck(from, sent.end);
+  return now !== undefined && (now.head !== sent.head || now.seam !== sent.seam);
 }
 
 function whyNotSessionTranscript(
@@ -323,6 +362,8 @@ interface Attempt {
   replacing: boolean;
   rebuild: Rebuild | undefined;
   piece: { text: string; end: number };
+  /** `sent_check` of the file the piece came from, up to its end. */
+  check: { head: string; seam: string; end: number } | undefined;
   secret: string;
   /** The org redacts this session's tool calls (`capture.redact_tool_calls`): the agent's pass
    * runs on the piece before pre-redaction. */
@@ -1370,7 +1411,7 @@ export class Uploader {
       retry.forceWhole ||
       replaceAgain ||
       rebuild !== undefined ||
-      mustSendWhole(session, path, limit, agent);
+      mustSendWhole(session, path, from, limit, agent);
     const replacing = retry.replace || replaceAgain;
     if (!whole && fileOffset >= limit) return { stop: {} };
     const notTranscript = whyNotSessionTranscript(agent, path, session);
@@ -1391,7 +1432,17 @@ export class Uploader {
       if (!(await this.keepSecretUnlessTurnedOff(key, secret))) return { stop: {} };
     }
     return {
-      attempt: { session, limit, whole, replacing, rebuild, piece, secret, redactToolCalls },
+      attempt: {
+        session,
+        limit,
+        whole,
+        replacing,
+        rebuild,
+        piece,
+        check: agent.chunkable ? fileCheck(from, piece.end) : undefined,
+        secret,
+        redactToolCalls,
+      },
     };
   }
 
@@ -1458,6 +1509,8 @@ export class Uploader {
           if (stored && s.frozen && s.frozen.offset < piece.end) s.frozen.offset = piece.end;
           if (stored) {
             s.sent_path = path;
+            if (attempt.check) s.sent_check = attempt.check;
+            else delete s.sent_check;
             s.file_offset = piece.end;
             s.server_offset = result.bytes_total;
             s.aligned = (whole ? true : s.aligned !== false) && keptLength;
@@ -1472,6 +1525,7 @@ export class Uploader {
             s.server_offset = 0;
             s.held_at_size = limit;
             delete s.sent_path;
+            delete s.sent_check;
             delete s.shipped;
             delete s.carried;
             delete s.replace_next;
@@ -1588,6 +1642,7 @@ export class Uploader {
         "server_offset",
         "aligned",
         "sent_path",
+        "sent_check",
         "shipped",
         "carried",
         "held_at_size",

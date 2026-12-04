@@ -521,6 +521,24 @@ describe("the upload protocol", () => {
     expect(server.uploads[1]?.transcript).toBe(line("three"));
   });
 
+  it("sends a transcript whole again when another file takes its place at the same path", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    // Another file, longer, written in its place: not a continuation of what was sent.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    hooked();
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos") + line("tres"));
+    expect(server.uploads.at(-1)).toMatchObject({ offset: 0, replace: true });
+    // Growing after that is a continuation again.
+    appendFileSync(transcript(), line("cuatro"));
+    await uploader().pass();
+    expect(server.uploads.at(-1)?.offset).toBeGreaterThan(0);
+  });
+
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
     // Found by the scenario explorer (33): a chunk landed but its answer was lost; the retry was
     // told the server's offset, which is the transcript's end, so nothing more went and no
