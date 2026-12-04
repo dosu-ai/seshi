@@ -551,6 +551,27 @@ describe("the upload protocol", () => {
     );
   });
 
+  it("goes past the cap when an agent's log may not be cut within it", async () => {
+    const mark = '"text":"end"}\n';
+    const cutting: CaptureAgent = {
+      ...agent,
+      chunkOf: (text) => {
+        const at = text.lastIndexOf(mark);
+        return at === -1 ? "" : text.slice(0, at + mark.length);
+      },
+    };
+    const options = { agents: [cutting], maxChunkBytes: Buffer.byteLength(line("two")) + 1 };
+    writeFileSync(transcript(), line("one") + line("end"));
+    hooked();
+    await uploader(options).pass();
+    expect(session().stored).toBe(true);
+    // A piece the cap would end at the first line, where it may not be cut.
+    appendFileSync(transcript(), line("two") + line("three") + line("end") + line("four"));
+    hooked();
+    await uploader(options).pass();
+    expect(server.uploads.at(-1)?.transcript).toBe(line("two") + line("three") + line("end"));
+  });
+
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
     // Found by the scenario explorer (33): a chunk landed but its answer was lost; the retry was
     // told the server's offset, which is the transcript's end, so nothing more went and no
@@ -1622,6 +1643,29 @@ describe("a subagent whose root stands in for its parent", () => {
     expect(session("kid").parent_session_id).toBe("mid");
     expect(session("kid")).not.toHaveProperty("parent_stand_in");
   });
+
+  it.each([
+    ["paused", { frozen: { at: "x", offset: 0 } }],
+    ["kept out", { excluded: { at: "x", message: "excluded", entry: "/secret" } }],
+    ["in a folder the root was not", { cwd: "/elsewhere" }],
+  ] as const)(
+    "waits for its own parent while another session under that root was %s",
+    async (_, more) => {
+      await updateState(paths, (st) => {
+        st.sessions["fake:mid"] = {
+          agent: "fake",
+          session_id: "mid",
+          first_seen: "x",
+          parent_session_id: "root",
+          ...more,
+        };
+      });
+      hookedUnder("kid");
+      await uploader().pass();
+      expect(server.uploads).toEqual([]);
+      expect(session("kid")).toMatchObject({ parent_stand_in: true });
+    },
+  );
 
   it("is sent at once when nothing under that root has capture off", async () => {
     hookedUnder("kid");

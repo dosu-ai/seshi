@@ -334,11 +334,23 @@ export function otherFolders(
 }
 
 /** Whether a session whose parent is its tree's root standing in (`parent_stand_in`) waits for
- * its own: while another session under that root has capture turned off, its own parent may be
- * that one, whose toggle covers it. Otherwise the root decides as its own parent would. */
+ * its own: while another session under that root would pass down what the root does not (capture
+ * turned off, a pause that stopped it, an exclusion, a folder the root was not in), its own
+ * parent may be that one. Otherwise the root decides as its own parent would. */
 export function waitsForParent(state: CaptureState, agent: string, session: SessionState): boolean {
   const root = session.parent_session_id;
   if (!session.parent_stand_in || root === undefined) return false;
+  const top = state.sessions[sessionKey(agent, root)];
+  const folders = (s: SessionState | undefined) => [
+    ...(s?.folders ?? []),
+    ...(s?.cwd ? [s.cwd] : []),
+  ];
+  const roots = new Set(folders(top));
+  const passesDown = (other: SessionState) =>
+    other.toggle === "off" ||
+    (other.frozen !== undefined && top?.frozen === undefined) ||
+    (other.excluded !== undefined && top?.excluded === undefined) ||
+    folders(other).some((folder) => !roots.has(folder));
   const under = (other: SessionState) => {
     const visited = new Set<string>();
     let parent = other.parent_session_id;
@@ -353,7 +365,7 @@ export function waitsForParent(state: CaptureState, agent: string, session: Sess
     (other) =>
       other.agent === agent &&
       other.session_id !== session.session_id &&
-      other.toggle === "off" &&
+      passesDown(other) &&
       under(other),
   );
 }

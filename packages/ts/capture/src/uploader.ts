@@ -1267,16 +1267,23 @@ export class Uploader {
       }
       return { text, end: start + read };
     }
-    let cut = bytes.lastIndexOf(0x0a);
-    if (cut === -1) return null;
+    const full = bytes.lastIndexOf(0x0a);
+    if (full === -1) return null;
+    let cut = full;
     if (!whole && cut + 1 > this.maxChunkBytes) {
       const capped = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
       cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
     }
-    const text = bytes.subarray(0, cut + 1).toString("utf8");
     // Only as far as the agent's log may be cut (Antigravity's: past a turn's answers), whole
     // or not: the next piece goes on from where this one ends.
-    const kept = agent.chunkOf ? agent.chunkOf(text) : text;
+    const upTo = (last: number) => {
+      const text = bytes.subarray(0, last + 1).toString("utf8");
+      return agent.chunkOf ? agent.chunkOf(text) : text;
+    };
+    let kept = upTo(cut);
+    // Nowhere it may be cut within the cap (a turn's answers longer than it): past the cap, as
+    // far as it may be.
+    if (kept === "" && cut < full) kept = upTo(full);
     if (kept === "") return null;
     return { text: kept, end: start + Buffer.byteLength(kept) };
   }
