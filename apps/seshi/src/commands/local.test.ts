@@ -288,6 +288,19 @@ describe("seshi local", () => {
     expect(passthroughProblem("redact", ["--json"])).toContain("redact test");
   });
 
+  it("gives the sandbox no agent folder override, Copilot's included", () => {
+    const env = sandboxEnv(
+      { CODEX_HOME: "/c", COPILOT_HOME: "/p", CLAUDE_CONFIG_DIR: "/k", PATH: "/bin" },
+      sandboxLayout(sandboxDir),
+    );
+    expect([env.CODEX_HOME, env.COPILOT_HOME, env.CLAUDE_CONFIG_DIR]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(env.PATH).toBe("/bin");
+  });
+
   it("starts an isolated sandbox, keeps SQLite inside the sandbox, stores & redacts the sample, and serves Explore", async () => {
     const env = baseEnv({
       SESHI_SERVER: "https://team.example.invalid",

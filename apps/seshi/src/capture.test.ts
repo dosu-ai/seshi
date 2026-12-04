@@ -809,6 +809,19 @@ describe("seshi capture's arguments", () => {
       resolveSession({ positionals: [], session: true, agent }, state, fromClaude, "/", now);
     expect(asked("copilot-cli")).toEqual({ agent: "copilot-cli", id: "cp-3" });
     expect(asked("claude-code")).toEqual({ agent: "claude-code", id: "s9" });
+    // Asked about "this session" with no agent named, it asks which rather than guess.
+    expect(resolveSession({ positionals: [], session: true }, state, fromClaude, "/", now)).toBe(
+      "this shell sees sessions of claude-code and copilot-cli (one runs inside the other): pass --agent claude-code or --agent copilot-cli",
+    );
+    expect(
+      resolveSession(
+        { positionals: [], session: true },
+        state,
+        { ...inCodex, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" },
+        "/",
+        now,
+      ),
+    ).toContain("pass --agent");
     expect(resolveSession({ positionals: [], session: "zz" }, state, {}, "/", now)).toEqual({
       agent: "claude-code",
       id: "zz",
