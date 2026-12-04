@@ -33,7 +33,7 @@
 set -eu
 
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
-DOCKER_DIR=$(cd "$KIT_DIR/../docker" && pwd)
+DOCKER_DIR=$(cd "$KIT_DIR/../compose" && pwd)
 ENV_FILE="$KIT_DIR/examples/claude.sbxenv.yaml"
 BOX_PREFIX=seshi-claude-demo
 # The label on everything the run's Compose project makes; its value is the run id.

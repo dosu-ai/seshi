@@ -98,7 +98,7 @@ screen, and stays in `run.env`, so `reset` can run again once you have looked, a
 what is still listed. `run.env` and the run's folder go once nothing on it is left. Without a
 `run.env`, `reset` removes nothing and says so. So
 the demo never touches your real seshi server, a Compose project or sandbox it did not make
-(even one named `seshi-demo`), `deploy/docker/.env`, your `seshi-claude` sandbox, your `sbx`
+(even one named `seshi-demo`), `deploy/compose/.env`, your `seshi-claude` sandbox, your `sbx`
 sign-in, Claude's sign-in, or your own seshi login, and it stores no `seshi` secret in `sbx`.
 `DEMO_PORT`, `DEMO_PROJECT` and `DEMO_STATE` move the demo to another port, project prefix and
 state folder. One `demo.sh` or `demo.sh reset` at a time changes a state folder: each holds

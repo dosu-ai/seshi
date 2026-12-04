@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the Docker Sandboxes kit (deploy/sandbox/seshi-sandbox-kit) through its real build
 # frontend, lays it over a stand-in agent image the way a sandbox composes a mixin, and checks
-# it the way a sandbox would run it, against the Docker kit's server (deploy/docker/):
+# it the way a sandbox would run it, against the Docker kit's server (deploy/compose/):
 #
 # - the kit builds for linux/amd64 and linux/arm64 (either as a published KIT_IMAGE or as a
 #   local multi-platform OCI layout) and every Linux platform manifest carries a kit descriptor
@@ -40,7 +40,7 @@
 #   sh scripts/sandbox-kit-smoke.sh
 #
 # Env: KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG pick the server image (default: the one
-# deploy/docker/compose.yaml pins). SESHI_IMAGE, when set, is an image whose
+# deploy/compose/compose.yaml pins). SESHI_IMAGE, when set, is an image whose
 # /usr/local/bin/seshi replaces the kit's (CI tests this checkout's seshi with it). KIT_IMAGE,
 # when set, is a kit image to test instead of building one (verify-sandbox-kit pulls the
 # published kit). EXPECT_VERSION, when set, is the version `seshi --version` must report
@@ -62,7 +62,7 @@ OWNER=sandbox-smoke@example.com
 EXPECTED_VERSION=${EXPECT_VERSION:-$(jq -r .version "$ROOT/packages/ts/model/package.json")}
 DESCRIPTOR_FILE="$ROOT/deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml"
 
-cp "$ROOT"/deploy/docker/compose.yaml "$ROOT/deploy/docker/.env.example" "$WORK/"
+cp "$ROOT"/deploy/compose/compose.yaml "$ROOT/deploy/compose/.env.example" "$WORK/"
 cd "$WORK"
 cp .env.example .env
 {
@@ -517,8 +517,8 @@ as_agent HOME=/tmp/moved seshi-sandbox status >/dev/null || fail "status failed 
 
 echo "== a listener that is not a seshi server is not taken for one"
 CADDY_IMAGE=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(caddy:[^[:space:]]*\)$/\1/p' \
-  "$ROOT/deploy/docker/compose.tls.yaml")
-[ -n "$CADDY_IMAGE" ] || fail "no Caddy image in deploy/docker/compose.tls.yaml"
+  "$ROOT/deploy/compose/compose.tls.yaml")
+[ -n "$CADDY_IMAGE" ] || fail "no Caddy image in deploy/compose/compose.tls.yaml"
 docker run -d --name "$BOX-fake" --network "${PROJECT}_default" --network-alias fake \
   "$CADDY_IMAGE" caddy respond --listen :7300 --body '{}' >/dev/null
 i=0

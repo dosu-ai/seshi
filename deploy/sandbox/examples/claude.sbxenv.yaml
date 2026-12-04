@@ -1,5 +1,5 @@
 # A Claude Code sandbox whose sessions go to a seshi server. With the server kit
-# (deploy/docker/) running on this machine, create it, sign it in with a device token, and run
+# (deploy/compose/) running on this machine, create it, sign it in with a device token, and run
 # it (from sbx 0.55 a token stored on the host reaches only an HTTPS server):
 #
 #   sbx env run --detach deploy/sandbox/examples/claude.sbxenv.yaml

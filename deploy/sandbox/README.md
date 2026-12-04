@@ -17,7 +17,7 @@ silicon, Windows 11, or Ubuntu 24.04 with KVM. `sbx` brings its own runtime, so 
 needs nothing else. Building the kit from this folder (`--kit ./deploy/sandbox/seshi-sandbox-kit`)
 uses your Docker's Buildx, with a builder that can export OCI images
 ([Building and testing it](#building-and-testing-it)). You also need a seshi server.
-[deploy/docker/](../docker/README.md) runs one.
+[deploy/compose/](../compose/README.md) runs one.
 
 The `sbx` version decides where the upload token can live:
 
@@ -121,7 +121,7 @@ sbx run claude --kit ./deploy/sandbox/seshi-sandbox-kit \
 
 The proxy checks the server's certificate against the **host's** trust store, then presents a
 certificate of its own to the sandbox. So the server needs a certificate the host trusts, such
-as the public one Caddy gets in [deploy/docker/](../docker/README.md#https). A server on this
+as the public one Caddy gets in [deploy/compose/](../compose/README.md#https). A server on this
 machine cannot use this path on 0.55: Caddy's own CA (`KIT_SITE_ADDRESS=localhost`) is not in
 the host's trust store, and for `host.docker.internal` the proxy presents a certificate for
 `localhost`, which seshi in the sandbox rejects. `sbx` 0.54 also puts the token on plain-HTTP
@@ -269,7 +269,7 @@ reaches the hosts that policy allows for development, such as package registries
   (or the server's custom port). Always include the port in `host` so both the network allow rule
   and credential injection are scoped to that port. The kit refuses plain `http://` for anything
   but `host.docker.internal`, because a token would cross the network in the clear.
-  [deploy/docker/](../docker/README.md#https) puts Caddy in front of the server for HTTPS.
+  [deploy/compose/](../compose/README.md#https) puts Caddy in front of the server for HTTPS.
 
 Write rules for `localhost:<port>`, never `host.docker.internal`: the proxy matches the address
 after it rewrites it, so a rule on `host.docker.internal` is listed but not applied
