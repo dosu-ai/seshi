@@ -84,17 +84,25 @@ function detachedFrom(start: unknown): string | undefined {
   return typeof parent === "string" && parent !== "" ? parent : undefined;
 }
 
-/** The first line of a log, parsed; undefined when it cannot be read. Read as far as the sweep
- * reads a log's head; past that, the sweep's own read finds no more. */
+/** The most read of a log's first line: as far as the sweep reads to finish one (`readHead`). */
+const FIRST_LINE_BYTES = 1024 * 1024;
+
+/** The first line of a log, parsed; undefined when it cannot be read. A `session.start` with
+ * much context in it is longer than a first read: read on until the line ends. */
 function firstEvent(path: string): unknown {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
-    const buffer = Buffer.alloc(64 * 1024);
-    const read = readSync(fd, buffer, 0, buffer.length, 0);
-    const text = buffer.subarray(0, read).toString("utf8");
-    const end = text.indexOf("\n");
-    return end === -1 ? undefined : JSON.parse(text.slice(0, end));
+    let buffer = Buffer.alloc(64 * 1024);
+    let read = readSync(fd, buffer, 0, buffer.length, 0);
+    while (read === buffer.length && buffer.length < FIRST_LINE_BYTES && !buffer.includes(0x0a)) {
+      const longer = Buffer.alloc(Math.min(buffer.length * 2, FIRST_LINE_BYTES));
+      buffer.copy(longer);
+      buffer = longer;
+      read += readSync(fd, buffer, read, buffer.length - read, read);
+    }
+    const end = buffer.subarray(0, read).indexOf(0x0a);
+    return end === -1 ? undefined : JSON.parse(buffer.subarray(0, end).toString("utf8"));
   } catch {
     return undefined;
   } finally {
