@@ -99,6 +99,24 @@ describe("sessionHistory", () => {
     expect(history.parents.get("fake:mom")?.folders_read?.path).toBe(logOf("mom"));
   });
 
+  it("follows a parent's own parent named on a first line longer than a read at a time", () => {
+    // As a Codex rollout's session_meta can be, with a long AGENTS.md in it.
+    write(logOf("mid"), [{ id: "mid", cwd: "/app", parent: "gp", pad: "x".repeat(200_000) }]);
+    const kid = entry("kid", { cwd: "/app", parent_session_id: "mid" });
+    const history = sessionHistory(agent, host, emptyState(), kid, undefined);
+    expect(history.unreadable).toBe(false);
+    expect(history.state.sessions["fake:mid"]?.parent_session_id).toBe("gp");
+  });
+
+  it("decides nothing while a parent's log does not say whose it is", () => {
+    const kid = entry("kid", { cwd: "/app", parent_session_id: "mid" });
+    // Nothing written yet, then a first line not finished.
+    for (const text of ["", '{"id":"mid","parent":"g']) {
+      writeFileSync(logOf("mid"), text);
+      expect(sessionHistory(agent, host, emptyState(), kid, undefined).unreadable, text).toBe(true);
+    }
+  });
+
   it("keeps the identity of the file whose folders it read, when another took its place as it was opened", () => {
     const path = logOf("s1");
     write(path, [{ id: "s1", cwd: "/app" }]);

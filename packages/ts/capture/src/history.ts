@@ -65,11 +65,16 @@ export function sessionHistory(
     // No record and no log: it is judged by what is known of it.
     if (!known && !log) break;
     // A parent's own parent, from its log when nothing recorded it, before following it.
-    let entry: SessionState = known
-      ? log
-        ? withLogFacts(agent, known, log)
-        : known
-      : recordOf(agent, parent, log as string);
+    let entry: SessionState = known ?? { agent: agent.name, session_id: parent, first_seen: "" };
+    if (log && (entry.cwd === undefined || entry.parent_session_id === undefined)) {
+      const info = identifySafely(agent, log, readHead(log));
+      if (info?.session_id === parent) entry = withFound(entry, info);
+      else if (entry.parent_session_id === undefined && existsSync(log)) {
+        // Its log is there but does not say whose it is (nothing written yet, a first line
+        // longer than is read): its own parent is not known, so nothing is decided until it is.
+        return { session: self, state: view, parents, unreadable: true };
+      }
+    }
     if (log) {
       const read = scanned(agent, entry, log);
       if (read === undefined) return { session: self, state: view, parents, unreadable: true };
@@ -82,19 +87,18 @@ export function sessionHistory(
   return { session: self, state: view, parents, unreadable: false };
 }
 
-/** `known`, the state's entry, with the folder and parent a find names where it lacks them (a
- * session with no log to read, such as one in OpenCode's database). */
+/** `known`, the state's entry, with the folder and parent a find or its log names where it lacks
+ * them (a session with no log to read, such as one in OpenCode's database); `known` itself when
+ * that adds nothing. */
 export function withFound(
   known: SessionState,
   found: { cwd?: string; parent_session_id?: string },
 ): SessionState {
-  return {
-    ...known,
-    ...(!known.cwd && found.cwd ? { cwd: found.cwd } : {}),
-    ...(!known.parent_session_id && found.parent_session_id
-      ? { parent_session_id: found.parent_session_id }
-      : {}),
-  };
+  const cwd = known.cwd || found.cwd;
+  const parent = known.parent_session_id || found.parent_session_id;
+  return cwd === known.cwd && parent === known.parent_session_id
+    ? known
+    : { ...known, ...(cwd ? { cwd } : {}), ...(parent ? { parent_session_id: parent } : {}) };
 }
 
 /** What `decide` judges `history`'s session by, besides the rules. */
@@ -128,24 +132,7 @@ export function keepHistory(into: SessionState, found: SessionState): void {
 function withLogFacts(agent: CaptureAgent, session: SessionState, path: string): SessionState {
   if (session.cwd !== undefined && session.parent_session_id !== undefined) return session;
   const info = identifySafely(agent, path, readHead(path));
-  if (info?.session_id !== session.session_id) return session;
-  const cwd = session.cwd ?? info.cwd;
-  const parent = session.parent_session_id ?? info.parent_session_id;
-  return cwd === session.cwd && parent === session.parent_session_id
-    ? session
-    : { ...session, ...(cwd ? { cwd } : {}), ...(parent ? { parent_session_id: parent } : {}) };
-}
-
-/** A parent the state has no record of, as its log names it. */
-function recordOf(agent: CaptureAgent, id: string, log: string): SessionState {
-  const info = identifySafely(agent, log, readHead(log));
-  return {
-    agent: agent.name,
-    session_id: id,
-    first_seen: "",
-    ...(info?.cwd ? { cwd: info.cwd } : {}),
-    ...(info?.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
-  };
+  return info?.session_id === session.session_id ? withFound(session, info) : session;
 }
 
 /** `entry` with the folders `path` names past what was read of it (`folders_read`): read again
