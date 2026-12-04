@@ -707,7 +707,10 @@ describe("the status line (F9.4, B1.6)", () => {
     expect(machine.spawned).toEqual([]);
     await daemon();
     expect(await stored()).toBeNull();
-    expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({ folders: [project] });
+    // The folder the hook saw it in, and the one its transcript says it started in.
+    expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({
+      folders: [project, "/repo/app"],
+    });
     const why = JSON.parse(
       (await machine.seshi(["statusline", "--json"], { stdin: JSON.stringify({ cwd: project }) }))
         .out,

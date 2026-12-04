@@ -113,17 +113,24 @@ export function sessionHistory(
 }
 
 /** `known`, the state's entry, with the folder and parent a find or its log names where it lacks
- * them (a session with no log to read, such as one in OpenCode's database); `known` itself when
- * that adds nothing. */
+ * them (a session with no log to read, such as one in OpenCode's database). A folder it names
+ * besides the one the entry has (where its log says it started) is one it was in too: it is
+ * judged by both, and stays in the one it has now. `known` itself when that adds nothing. */
 export function withFound(
   known: SessionState,
   found: { cwd?: string; parent_session_id?: string },
 ): SessionState {
   const cwd = known.cwd || found.cwd;
   const parent = known.parent_session_id || found.parent_session_id;
-  return cwd === known.cwd && parent === known.parent_session_id
-    ? known
-    : { ...known, ...(cwd ? { cwd } : {}), ...(parent ? { parent_session_id: parent } : {}) };
+  const was = known.folders ?? (known.cwd ? [known.cwd] : []);
+  const other = known.cwd && found.cwd && !was.includes(found.cwd) ? found.cwd : undefined;
+  if (cwd === known.cwd && parent === known.parent_session_id && !other) return known;
+  return {
+    ...known,
+    ...(cwd ? { cwd } : {}),
+    ...(parent ? { parent_session_id: parent } : {}),
+    ...(other ? { folders: [...was, other] } : {}),
+  };
 }
 
 /** What `decide` judges `history`'s session by, besides the rules. */
@@ -152,10 +159,10 @@ export function keepHistory(into: SessionState, found: SessionState): void {
   }
 }
 
-/** `session` with the folder and parent its transcript names where nothing recorded them (a
- * hook that ran before it could read them, an entry from before they were kept). */
+/** `session` with the folder and parent its transcript names (`withFound`): where nothing
+ * recorded them (a hook that ran before it could read them, an entry from before they were kept),
+ * and the folder it started in when seshi first saw it in another. */
 function withLogFacts(agent: CaptureAgent, session: SessionState, path: string): SessionState {
-  if (session.cwd !== undefined && session.parent_session_id !== undefined) return session;
   const info = identifySafely(agent, path, readHead(path));
   return info?.session_id === session.session_id ? withFound(session, info) : session;
 }

@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keepHistory, type ScanCache, scannedBytes, sessionHistory } from "./history";
+import { keepHistory, type ScanCache, scannedBytes, sessionHistory, withFound } from "./history";
 import { emptyState, type SessionState } from "./state";
 
 /** Run once, just before the next file is opened. */
@@ -204,6 +204,17 @@ describe("scannedBytes", () => {
     } finally {
       closeSync(fd);
     }
+  });
+});
+
+describe("withFound", () => {
+  it("adds the folder a find names to those it was in, and keeps the one it is in now", () => {
+    expect(withFound(entry("s1", { cwd: "/b" }), { cwd: "/a" })).toMatchObject({
+      cwd: "/b",
+      folders: ["/b", "/a"],
+    });
+    const known = entry("s1", { cwd: "/b", folders: ["/a", "/b"], parent_session_id: "p" });
+    expect(withFound(known, { cwd: "/a", parent_session_id: "q" })).toBe(known);
   });
 });
 

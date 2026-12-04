@@ -925,12 +925,15 @@ describe("the rules apply to the uploader too (F9.3)", () => {
         new Date(spooled++),
       );
 
+    // Lines as the agent writes them, saying the folder each was written in.
+    const lineIn = (cwd: string, text: string, id = "s1") =>
+      `${JSON.stringify({ id, cwd, text })}\n`;
     // Started in A and uploaded, then it works in B: the uploader stops sending its new bytes.
-    writeFileSync(transcript("s1"), line("one") + line("two"));
+    writeFileSync(transcript("s1"), lineIn(a, "one") + lineIn(a, "two"));
     entry("capture", "s1", a);
     await uploader().pass();
     expect(server.uploads).toHaveLength(1);
-    appendFileSync(transcript("s1"), line("secret B work"));
+    appendFileSync(transcript("s1"), lineIn(b, "secret B work"));
     entry("seen", "s1", b);
     const pass = await uploader().pass();
     expect(server.uploads).toHaveLength(1);
@@ -938,7 +941,7 @@ describe("the rules apply to the uploader too (F9.3)", () => {
     expect(session("s1")).toMatchObject({ cwd: b, folders: [a, b] });
 
     // Started in B (skipped), then a hook in A: the whole log, B's work in it, is not sent.
-    writeFileSync(transcript("s2"), line("secret B work", "s2") + line("two", "s2"));
+    writeFileSync(transcript("s2"), lineIn(b, "secret B work", "s2") + lineIn(a, "two", "s2"));
     entry("seen", "s2", b);
     entry("capture", "s2", a);
     await uploader().pass();
@@ -1386,6 +1389,30 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     });
     local = [];
     await listed().pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("judges a session by the folder its log says it started in, beside the one it has", async () => {
+    local = [join(dir, "clients")];
+    mkdirSync(join(dir, "clients"));
+    // It started in clients; seshi first saw it somewhere else, after it moved.
+    writeFileSync(
+      transcript("s1"),
+      `${JSON.stringify({ id: "s1", cwd: join(dir, "clients") })}\n${line("two")}`,
+    );
+    await updateState(paths, (st) => {
+      st.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        first_seen: "x",
+        path: transcript("s1"),
+        cwd: dir,
+        parent_session_id: "none",
+      };
+    });
+    hooked("s1");
+    await listed().pass();
+    expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
     expect(server.uploads).toEqual([]);
   });
 
