@@ -79,6 +79,8 @@ export interface SessionTokens {
   output_tokens: number;
   cache_read_input_tokens: number;
   cache_creation_input_tokens: number;
+  /** The part of `cache_creation_input_tokens` written for an hour. */
+  cache_creation_1h_input_tokens: number;
   reasoning_tokens: number;
   total_tokens: number;
 }

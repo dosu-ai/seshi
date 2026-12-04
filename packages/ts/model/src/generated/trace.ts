@@ -147,6 +147,8 @@ export interface TokenUsage {
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  /** The part of `cache_creation_input_tokens` written to the cache for an hour (Anthropic's 1-hour TTL), billed at a higher rate than the 5-minute writes that make up the rest. */
+  cache_creation_1h_input_tokens?: number;
   reasoning_tokens?: number;
   total_tokens?: number;
 }
@@ -346,6 +348,7 @@ export const JSON_SCHEMA = {
         output_tokens: { type: "integer", minimum: 0 },
         cache_read_input_tokens: { type: "integer", minimum: 0 },
         cache_creation_input_tokens: { type: "integer", minimum: 0 },
+        cache_creation_1h_input_tokens: { type: "integer", minimum: 0 },
         reasoning_tokens: { type: "integer", minimum: 0 },
         total_tokens: { type: "integer", minimum: 0 },
       },

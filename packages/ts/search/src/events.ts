@@ -58,6 +58,7 @@ const NO_TOKENS: SessionTokens = {
   output_tokens: 0,
   cache_read_input_tokens: 0,
   cache_creation_input_tokens: 0,
+  cache_creation_1h_input_tokens: 0,
   reasoning_tokens: 0,
   total_tokens: 0,
 };
