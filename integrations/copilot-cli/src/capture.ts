@@ -122,6 +122,32 @@ export const COPILOT_CLI_HOOKS: readonly HookHandler[] = SHARED.map((handler) =>
   },
 }));
 
+/** The folders a Copilot log names, in order: where its session started (`session.start`), where
+ * it was resumed (`session.resume`) and each folder it moved to (`session.context_changed`). A
+ * session is judged by every one of them, so one that visited an excluded folder stays out. */
+export function copilotFolders(text: string): string[] {
+  const folders: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes('"cwd"')) continue;
+    let row: unknown;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObject(row) || !isObject(row.data)) continue;
+    const where =
+      row.type === "session.context_changed"
+        ? row.data
+        : row.type === "session.start" || row.type === "session.resume"
+          ? row.data.context
+          : undefined;
+    const cwd = isObject(where) ? where.cwd : undefined;
+    if (typeof cwd === "string" && cwd !== "") folders.push(cwd);
+  }
+  return folders;
+}
+
 /** Which session a Copilot log is, from its first line (`session.start`). */
 export function identifyCopilotLog(path: string, head: string): TranscriptInfo | null {
   if (basename(path) !== "events.jsonl") return null;
