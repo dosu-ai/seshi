@@ -15,6 +15,15 @@ export interface Problem {
   word?: string;
 }
 
+/** sha256 of a transcript's first bytes and of those just before `end`, and its modified time
+ * when they were read (`mtime`, which spares reading them again while it is the same). */
+export interface SentCheck {
+  head: string;
+  seam: string;
+  end: number;
+  mtime?: number;
+}
+
 export interface SessionState {
   agent: string;
   session_id: string;
@@ -76,7 +85,7 @@ export interface SessionState {
   /** sha256 of the transcript's first bytes and of the bytes just before `end`, the end of the
    * last piece sent: a file that no longer has them (another file put at the same path) is sent
    * whole again, never continued from another file's offset. */
-  sent_check?: { head: string; seam: string; end: number };
+  sent_check?: SentCheck;
   /** Whether every byte sent kept its length, so a server offset is also a file offset. */
   aligned?: boolean;
   shipped?: ShippedPrefix;

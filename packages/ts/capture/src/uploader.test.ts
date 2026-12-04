@@ -539,6 +539,23 @@ describe("the upload protocol", () => {
     expect(server.uploads.at(-1)?.offset).toBeGreaterThan(0);
   });
 
+  it("sends a transcript whole again when a file of the same size takes its place", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    // As long as what was sent, so nothing looks new by its size.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos"));
+    expect(readFileSync(next).length).toBe(readFileSync(transcript()).length);
+    renameSync(next, transcript());
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos"));
+    // Untouched since, it is not read again.
+    const before = server.uploads.length;
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(before);
+  });
+
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
     // Found by the scenario explorer (33): a chunk landed but its answer was lost; the retry was
     // told the server's offset, which is the transcript's end, so nothing more went and no

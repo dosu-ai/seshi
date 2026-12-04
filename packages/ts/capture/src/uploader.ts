@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
 import { type CaptureAgent, type CaptureHost, keptAgentDir } from "@seshi/kit";
@@ -40,6 +49,7 @@ import {
   otherFolders,
   pauseWindows,
   readState,
+  type SentCheck,
   type SessionState,
   seenIn,
   sendLimit,
@@ -279,21 +289,28 @@ function mustSendWhole(
 
 const CHECK_BYTES = 4096;
 
-/** The check `sent_check` keeps of `path` up to `end`; undefined when it cannot be read. */
-export function fileCheck(
-  path: string,
-  end: number,
-): { head: string; seam: string; end: number } | undefined {
-  const hash = (fd: number, at: number, length: number) => {
+/** The check `sent_check` keeps of the open file `fd` up to `end`. */
+function fdCheck(fd: number, end: number): SentCheck {
+  const hash = (at: number, length: number) => {
     const buffer = Buffer.alloc(length);
     const read = readSync(fd, buffer, 0, length, at);
     return createHash("sha256").update(buffer.subarray(0, read)).digest("hex");
   };
+  const length = Math.min(CHECK_BYTES, end);
+  return {
+    head: hash(0, length),
+    seam: hash(end - length, length),
+    end,
+    mtime: fstatSync(fd).mtimeMs,
+  };
+}
+
+/** The check `sent_check` keeps of `path` up to `end`; undefined when it cannot be read. */
+export function fileCheck(path: string, end: number): SentCheck | undefined {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
-    const length = Math.min(CHECK_BYTES, end);
-    return { head: hash(fd, 0, length), seam: hash(fd, end - length, length), end };
+    return fdCheck(fd, end);
   } catch {
     return undefined;
   } finally {
@@ -302,10 +319,17 @@ export function fileCheck(
 }
 
 /** The file at the session's path is not the one its sent bytes came from. A file shorter than
- * what was sent is sent whole anyway (`limit < offset`). */
+ * what was sent is sent whole anyway (`limit < offset`); one not modified since is the same. */
 function replacedSince(session: SessionState, from: string, offset: number): boolean {
   const sent = session.sent_check;
   if (!sent || offset === 0 || sent.end > offset) return false;
+  if (sent.mtime !== undefined) {
+    try {
+      if (statSync(from).mtimeMs === sent.mtime) return false;
+    } catch {
+      return false;
+    }
+  }
   const now = fileCheck(from, sent.end);
   return now !== undefined && (now.head !== sent.head || now.seam !== sent.seam);
 }
@@ -363,7 +387,7 @@ interface Attempt {
   rebuild: Rebuild | undefined;
   piece: { text: string; end: number };
   /** `sent_check` of the file the piece came from, up to its end. */
-  check: { head: string; seam: string; end: number } | undefined;
+  check: SentCheck | undefined;
   secret: string;
   /** The org redacts this session's tool calls (`capture.redact_tool_calls`): the agent's pass
    * runs on the piece before pre-redaction. */
@@ -665,7 +689,7 @@ export class Uploader {
         : undefined;
       if (!agent.compose || composed) {
         const size = this.sizeOf(composed ?? path);
-        if (size === undefined || !this.pending(session, size)) continue;
+        if (size === undefined || !this.pending(session, size, composed ?? path)) continue;
       }
       // The server's capture rules, fetched (when due) before the first upload of the pass: a
       // server that serves a list gets nothing this machine holds no copy of it for.
@@ -720,7 +744,7 @@ export class Uploader {
         : (agent.compose?.path(session.session_id, this.host) ?? path);
       if (from === undefined) continue;
       const size = this.sizeOf(from);
-      if (size === undefined || !this.pending(session, size)) continue;
+      if (size === undefined || !this.pending(session, size, from)) continue;
       if (!this.stillHeld()) break;
       const outcome = await this.sync(key, agent, place, path, size, {
         from,
@@ -1076,13 +1100,16 @@ export class Uploader {
     return !session.next_attempt_at || Date.parse(session.next_attempt_at) <= this.now().getTime();
   }
 
-  private pending(session: SessionState, size: number): boolean {
+  /** `from`: the file the bytes come from, to tell a file of the same size that took the
+   * transcript's place (sent whole again). */
+  private pending(session: SessionState, size: number, from?: string): boolean {
     if (size === 0) return false;
     if (session.error?.permanent && session.error.size === size) return false;
     const limit = sendLimit(session, size);
     if (session.rebuild && this.rebuildDue(session.rebuild)) return limit > 0;
     if (!session.stored) return limit > 0 && session.held_at_size !== limit;
-    return limit !== (session.file_offset ?? 0);
+    const offset = session.file_offset ?? 0;
+    return limit !== offset || (from !== undefined && replacedSince(session, from, offset));
   }
 
   private async startOf(
@@ -1170,14 +1197,14 @@ export class Uploader {
       if (this.off(state, session) || !session.path) continue;
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
-      if (size === undefined || !this.pending(session, size)) continue;
+      if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
       const decision = this.decision(snapshot, session, placeOf(session.cwd), state);
       if (!decision.capture && decision.frozen === undefined) continue;
       const judged =
         decision.frozen !== undefined && !session.frozen
           ? { ...session, frozen: { at: "", offset: decision.frozen } }
           : session;
-      if (this.pending(judged, size)) count(session);
+      if (this.pending(judged, size, composed ?? session.path)) count(session);
     }
     return { queued, retrying };
   }
@@ -1236,7 +1263,7 @@ export class Uploader {
     size: number,
     encoding: "jsonl" | "json",
     whole: boolean,
-  ): { text: string; end: number } | null {
+  ): { text: string; end: number; check?: SentCheck } | null {
     const length = size - start;
     if (length <= 0) return null;
     const buffer = Buffer.alloc(length);
@@ -1248,26 +1275,28 @@ export class Uploader {
         if (n === 0) break;
         read += n;
       }
+      const bytes = buffer.subarray(0, read);
+      if (encoding === "json") {
+        const text = bytes.toString("utf8");
+        try {
+          JSON.parse(text);
+        } catch {
+          return null;
+        }
+        return { text, end: start + read };
+      }
+      let cut = bytes.lastIndexOf(0x0a);
+      if (cut === -1) return null;
+      if (!whole && cut + 1 > this.maxChunkBytes) {
+        const capped = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
+        cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
+      }
+      const end = start + cut + 1;
+      // The check of the bytes sent, read from the file they came from, not the path again.
+      return { text: bytes.subarray(0, cut + 1).toString("utf8"), end, check: fdCheck(fd, end) };
     } finally {
       closeSync(fd);
     }
-    const bytes = buffer.subarray(0, read);
-    if (encoding === "json") {
-      const text = bytes.toString("utf8");
-      try {
-        JSON.parse(text);
-      } catch {
-        return null;
-      }
-      return { text, end: start + read };
-    }
-    let cut = bytes.lastIndexOf(0x0a);
-    if (cut === -1) return null;
-    if (!whole && cut + 1 > this.maxChunkBytes) {
-      const capped = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
-      cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
-    }
-    return { text: bytes.subarray(0, cut + 1).toString("utf8"), end: start + cut + 1 };
   }
 
   /** A session's labels, resolved by the uploader: with its own environment, for a session no
@@ -1439,7 +1468,7 @@ export class Uploader {
         replacing,
         rebuild,
         piece,
-        check: agent.chunkable ? fileCheck(from, piece.end) : undefined,
+        check: agent.chunkable ? piece.check : undefined,
         secret,
         redactToolCalls,
       },
