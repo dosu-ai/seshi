@@ -4,14 +4,25 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The process-mode scenarios (scenarios-process below), the real-agent test (agent) and the
-  # sql fuzzer (sql-fuzz), nightly or by hand.
+  # Two schedules, told apart by github.event.schedule in the jobs' conditions:
+  # - Nightly (17 3 * * *): the process-mode scenarios (scenarios-process below), the
+  #   real-agent test (agent) and the sql fuzzer (sql-fuzz), and nothing else.
+  # - Weekly (0 16 * * 3, Wednesdays 16:00 UTC): the release train. The gates run on main's
+  #   head, then `release` cuts a release from every Conventional Commit since the last tag.
+  # The two crons are repeated verbatim in those conditions; change them together.
   schedule:
     - cron: "17 3 * * *"
-  # By hand: the scenarios, and, with pypi_version, the pypi job for a release already cut
-  # (a release from before that job existed, or one whose upload failed).
+    - cron: "0 16 * * 3"
+  # By hand: with release, a release from main now, between trains; without it, the
+  # scenarios, the agent test and the sql fuzzer. With pypi_version, the pypi job for a
+  # release already cut (a release from before that job existed, or one whose upload failed).
   workflow_dispatch:
     inputs:
+      release:
+        description: "Cut a release from main now (main only; the nightly-only jobs are skipped)"
+        type: boolean
+        required: false
+        default: false
       pypi_version:
         description: "Publish this release's Python client (X.Y.Z, tag vX.Y.Z) to PyPI"
         required: false
@@ -28,12 +39,13 @@ permissions:
 
 jobs:
   test:
-    # The nightly schedule runs only scenarios-process; pushes, pull requests and a run by hand
-    # run the rest (so do test-windows, docker, binaries and darwin-cross).
+    # The nightly schedule runs only scenarios-process, agent and sql-fuzz; pushes, pull
+    # requests, the weekly release train and a run by hand run the rest (so do test-windows,
+    # docker, binaries and darwin-cross). github.event.schedule is empty for any other event.
     # Every job a pull request runs times out at a few times its slowest run, so a runner that
     # hangs (a macOS one has, in bun install) fails in minutes instead of holding the check for
     # GitHub's default of 6 hours.
-    if: github.event_name != 'schedule'
+    if: github.event.schedule != '17 3 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -117,7 +129,7 @@ jobs:
   # tests, which hold it to spec/openapi.yaml and run it against a seshi server started from
   # this checkout (bun run apps/seshi/src/main.ts serve, on a folder store).
   python-client:
-    if: github.event_name != 'schedule'
+    if: github.event.schedule != '17 3 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -151,7 +163,7 @@ jobs:
   # stay on Linux (the test job). Line endings are kept as committed: transcripts, hook payloads
   # and the plugin's files are compared byte for byte.
   test-windows:
-    if: github.event_name != 'schedule'
+    if: github.event.schedule != '17 3 * * *'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -170,7 +182,7 @@ jobs:
       - run: bun run test:laptop
 
   docker:
-    if: github.event_name != 'schedule'
+    if: github.event.schedule != '17 3 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -259,7 +271,7 @@ jobs:
   # pack, capture install (hooks must name the binary's path), logout. Then the install script
   # installs it from a local copy of the release, as a person would.
   binaries:
-    if: github.event_name != 'schedule'
+    if: github.event.schedule != '17 3 * * *'
     strategy:
       fail-fast: false
       matrix:
@@ -379,7 +391,7 @@ jobs:
   # therefore re-signs both darwin binaries ad hoc (scripts/release/macho-sign.ts). These build
   # the darwin targets the way the release job does and check the result on a Mac.
   darwin-cross:
-    if: github.event_name != 'schedule'
+    if: github.event.schedule != '17 3 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -421,7 +433,7 @@ jobs:
   # serve, uploaders, hooks and capture commands as separate processes, a TCP fault proxy,
   # process kills and races. Slow and on free ports, so not in `bun run test`: nightly, or by hand.
   scenarios-process:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event.schedule == '17 3 * * *' || (github.event_name == 'workflow_dispatch' && !inputs.release)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -440,7 +452,7 @@ jobs:
   # Code, headless, given four tasks over a fixture seshi serve. It needs a model key, so it runs
   # nightly and by hand, never on pull requests, and says so rather than failing without one.
   agent:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event.schedule == '17 3 * * *' || (github.event_name == 'workflow_dispatch' && !inputs.release)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -470,7 +482,7 @@ jobs:
   # each run, printed and kept with every finding in the report so a run can be repeated
   # (SESHI_SQL_FUZZ_SEED).
   sql-fuzz:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event.schedule == '17 3 * * *' || (github.event_name == 'workflow_dispatch' && !inputs.release)
     runs-on: ubuntu-latest
     # About 12 minutes for DuckDB's 2,000 statements on a laptop; a runner may take three times
     # that. Lower the DuckDB count in its test if a run comes near the limit.
@@ -502,8 +514,11 @@ jobs:
           path: ${{ runner.temp }}/sql-fuzz
           if-no-files-found: ignore
 
-  # Every push to main with a Conventional Commit since the last release is a release
-  # (release.config.js): the version is chosen from the commits, every target is
+  # The release train: every Wednesday (the weekly schedule above), or by hand with
+  # `gh workflow run ci.yml --ref main -f release=true` (or "Run workflow" in the Actions tab,
+  # with the release box ticked). Pushes to main run the gates and release nothing. A run with
+  # no Conventional Commit since the last release releases nothing (release.config.js). The
+  # version is chosen from all the commits since the last tag, every target is
   # cross-compiled, and a vX.Y.Z tag and a GitHub release with the archives, the install
   # scripts and SHA256SUMS are cut. The jobs after it publish the npm packages and the image
   # from that release's own assets, then install it on every platform.
@@ -513,7 +528,14 @@ jobs:
   # requests, and that app is the ruleset's one bypass actor.
   release:
     needs: [test, test-windows, python-client, docker, binaries, darwin-cross-check]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 16 * * 3' ||
+      (github.event_name == 'workflow_dispatch' && inputs.release)) }}
+    # One release at a time: a run by hand during the train's run waits for it, then finds
+    # nothing new to release.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -685,7 +707,8 @@ jobs:
   # (`gh workflow run ci.yml --ref main -f pypi_version=X.Y.Z`), it publishes that release.
   pypi:
     needs: release
-    # The release is skipped on a run by hand; !cancelled() lets this job run without it.
+    # The release is skipped on a run by hand without release; !cancelled() lets this job run
+    # without it.
     if: >-
       ${{ !cancelled() && (needs.release.outputs.released == 'true' ||
       (github.event_name == 'workflow_dispatch' && inputs.pypi_version != '')) }}
