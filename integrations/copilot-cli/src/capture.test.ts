@@ -7,6 +7,7 @@ import {
   COPILOT_CLI_CAPTURE,
   COPILOT_CLI_EVENTS,
   copilotCliInstaller,
+  copilotFolders,
   hookFilePath,
   identifyCopilotLog,
   locateCopilotLog,
@@ -90,6 +91,26 @@ describe("Copilot CLI's logs", () => {
     expect(identifyCopilotLog(LOG.replace(SESSION, "other"), head)).toBeNull();
     expect(identifyCopilotLog(LOG.replace("events.jsonl", "x.jsonl"), head)).toBeNull();
     expect(identifyCopilotLog(LOG, '{"type":"user.message"}\n')).toBeNull();
+  });
+
+  it("reads every folder a log names: where it started, was resumed and moved to", () => {
+    const event = (type: string, data: object) => JSON.stringify({ type, data, id: "e" });
+    const log = [
+      event("session.start", { sessionId: SESSION, context: { cwd: "/work/app" } }),
+      event("session.context_changed", { cwd: "/work/clients", branch: "main" }),
+      // Words that name a folder are not one.
+      event("user.message", { content: '{"cwd": "/work/secret"}' }),
+      event("session.context_changed", { branch: "next" }),
+      "{ not json",
+      event("session.resume", { context: { cwd: "/work/app" } }),
+    ].join("\n");
+    expect(copilotFolders(log)).toEqual(["/work/app", "/work/clients", "/work/app"]);
+    // The recorded session: started, then told its folder, then resumed, all in /work/app.
+    const recorded = readFileSync(
+      join(import.meta.dirname, "../testdata/transcripts/copilot-log.copilot-cli.jsonl"),
+      "utf8",
+    );
+    expect(copilotFolders(recorded)).toEqual(["/work/app", "/work/app", "/work/app"]);
   });
 
   it("links a detached session to the one it continues", () => {
