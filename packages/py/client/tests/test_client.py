@@ -154,6 +154,7 @@ TOKENS = dict.fromkeys(
         "output_tokens",
         "cache_read_input_tokens",
         "cache_creation_input_tokens",
+        "cache_creation_1h_input_tokens",
         "reasoning_tokens",
         "total_tokens",
     ],

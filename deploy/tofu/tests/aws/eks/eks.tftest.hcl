@@ -64,6 +64,53 @@ run "ingress" {
     condition     = output.url == "https://seshi.acme.com"
     error_message = "the URL is HTTPS"
   }
+  assert {
+    condition     = yamldecode(helm_release.seshi.values[1]).ingress.annotations == {}
+    error_message = "an IPv4 ALB by default"
+  }
+}
+
+run "ipv6_ingress" {
+  command = plan
+  variables {
+    hostname        = "seshi.acme.com"
+    certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/c"
+    ip_family       = "ipv6"
+  }
+  assert {
+    condition     = yamldecode(helm_release.seshi.values[1]).ingress.annotations["alb.ingress.kubernetes.io/ip-address-type"] == "dualstack"
+    error_message = "IPv6 pods need a dualstack ALB"
+  }
+}
+
+run "secret_name_default" {
+  command = plan
+  assert {
+    condition     = strcontains(output.read_tokens_command, "get secret seshi-initial-admin ")
+    error_message = "the release named seshi keeps its name"
+  }
+}
+
+run "secret_name_long_release" {
+  command = plan
+  variables {
+    release_name = "a-very-long-release-name-that-goes-past-the-limit-x"
+  }
+  assert {
+    condition     = strcontains(output.read_tokens_command, "get secret a-very-long-release-name-that-goes-past-${substr(sha256("a-very-long-release-name-that-goes-past-the-limit-x-seshi"), 0, 8)}-initial-admin ")
+    error_message = "a long name is cut and hashed as the chart does"
+  }
+}
+
+run "secret_name_override" {
+  command = plan
+  variables {
+    values = ["bootstrap:\n  secretName: my-admin\n"]
+  }
+  assert {
+    condition     = strcontains(output.read_tokens_command, "get secret my-admin ")
+    error_message = "bootstrap.secretName wins"
+  }
 }
 
 run "hostname_without_certificate" {

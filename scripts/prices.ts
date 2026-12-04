@@ -34,6 +34,7 @@ interface CatalogueRates {
   output?: Decimal;
   cachedInput?: Decimal;
   cacheWrite?: Decimal;
+  cacheWriteLong?: Decimal;
   tiers?: (CatalogueRates & { aboveInputTokens: number })[];
 }
 
@@ -54,12 +55,14 @@ interface Catalogue {
 }
 
 /** Prices in USD per million tokens. A rate the provider does not charge separately (no cache
- * write price, say) is left out. */
+ * write price, say) is left out. `cache_write` is the 5-minute write, `cache_write_1h` the
+ * 1-hour one (Tokedex's `cacheWriteLong`). */
 export interface Rates {
   input: number;
   output: number;
   cached_input?: number;
   cache_write?: number;
+  cache_write_1h?: number;
 }
 
 /** The rates from `from` on (from the start when the catalogue does not know when they took
@@ -100,6 +103,7 @@ function ratesOf(r: CatalogueRates): Partial<Rates> {
   set("output", r.output);
   set("cached_input", r.cachedInput);
   set("cache_write", r.cacheWrite);
+  set("cache_write_1h", r.cacheWriteLong);
   return out;
 }
 

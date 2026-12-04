@@ -37,6 +37,8 @@ locals {
     ingress = {
       enabled = true
       hosts   = [{ host = var.hostname, paths = [{ path = "/", pathType = "Prefix" }] }]
+      # IPv6 pods are reachable only from a dualstack ALB.
+      annotations = var.ip_family == "ipv6" ? { "alb.ingress.kubernetes.io/ip-address-type" = "dualstack" } : {}
     }
   }
 }

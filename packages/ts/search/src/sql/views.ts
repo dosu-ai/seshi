@@ -155,6 +155,7 @@ export const SQL_VIEWS: readonly SqlView[] = [
       big("output_tokens"),
       big("cache_read_input_tokens"),
       big("cache_creation_input_tokens"),
+      big("cache_creation_1h_input_tokens"),
       big("reasoning_tokens"),
       big("total_tokens"),
       {

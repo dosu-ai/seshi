@@ -54,3 +54,22 @@ run "bad_owner" {
   }
   expect_failures = [var.members]
 }
+
+run "bucket_region" {
+  command = plan
+  variables {
+    bucket_region = "eu-west-1"
+  }
+  assert {
+    condition     = output.init_commands["alice"] == "seshi init --serverless --url s3://acme-seshi/seshi --region eu-west-1 --owner alice"
+    error_message = "init commands use the bucket's region"
+  }
+}
+
+run "slash_prefix" {
+  command = plan
+  variables {
+    prefix = "team/"
+  }
+  expect_failures = [var.prefix]
+}
