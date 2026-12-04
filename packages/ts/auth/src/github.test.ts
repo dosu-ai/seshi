@@ -108,6 +108,23 @@ function auth(github: Partial<GithubSettings> = {}, requests?: string[]): Auth {
 }
 
 describe("sign-in with GitHub", () => {
+  it("redeems an invite with a GitHub sign-in, for the person it names", async () => {
+    const a = auth();
+    const by = (await a.initAdmin({ owner: "ops" })).admin as { token: string };
+    const admin = await a.authenticate(by.token);
+    const forBob = await a.issue({ kind: "invite", owner: "bob" }, admin);
+    const machine = { id: "laptop" };
+    await expect(
+      a.redeemInvite({ invite: forBob.token, machine, github_token: "ann" }),
+    ).rejects.toThrow("this invite is for bob");
+    const bob = await a.redeemInvite({ invite: forBob.token, machine, github_token: "bob" });
+    expect(bob).toMatchObject({ owner: "bob", role: "member" });
+    expect(bob.session_token).toBeDefined();
+    await expect(
+      a.redeemInvite({ invite: forBob.token, machine, github_token: "bob" }),
+    ).rejects.toThrow("used");
+  });
+
   it("signs in an active member of the org, admin through the admin team", async () => {
     const a = auth();
     const ann = await a.exchange({ github_token: "ann", machine: { id: "laptop" } });

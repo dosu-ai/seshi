@@ -2,8 +2,10 @@
  * one version; `VERSION` reads it) and that workspace's entry in bun.lock, which `bun install`
  * leaves alone on a version-only change (release.config.js), the Python client's `__version__`
  * (packages/py/client, whose pyproject.toml reads it), and the image tag the Docker kit pins
- * (deploy/docker/compose.yaml), so a checkout of the release's tag runs that release's image.
- * Exported for its test. */
+ * (deploy/compose/compose.yaml), so a checkout of the release's tag runs that release's image, and
+ * the OpenTofu pins in deploy/tofu: each example's module sources (`?ref=vX.Y.Z`) and each module's
+ * default image tag (a `"X.Y.Z" # seshi-release` default), so a module at a tag runs that tag's
+ * image and an example uses the modules of the release it came with. Exported for its test. */
 
 import { join } from "node:path";
 
@@ -20,7 +22,7 @@ export function syncPythonVersion(source: string, version: string): string {
 }
 
 /** The Docker kit's compose file: one `${KIT_IMAGE_TAG:-X.Y.Z}` default. */
-export const KIT_COMPOSE_FILE = "deploy/docker/compose.yaml";
+export const KIT_COMPOSE_FILE = "deploy/compose/compose.yaml";
 
 const KIT_PIN = /(\$\{KIT_IMAGE_TAG:-)[^}]+(\})/g;
 
@@ -30,6 +32,19 @@ export function syncKitImage(source: string, version: string): string {
     throw new Error(`${KIT_COMPOSE_FILE}: ${pins.length} KIT_IMAGE_TAG pins, expected exactly one`);
   }
   return source.replace(KIT_PIN, `$1${version}$2`);
+}
+
+/** The OpenTofu files that pin a release: module sources and default image tags. */
+export const TOFU_DIR = "deploy/tofu";
+
+const TOFU_REF = /(\/\/deploy\/tofu\/[a-z0-9/_-]+\?ref=v)[0-9A-Za-z.-]+/g;
+const TOFU_DEFAULT = /"[^"\n]*"(\s*# seshi-release)/g;
+
+/** Rewrites a .tf file's release pins; the number of pins it held. */
+export function syncTofuPins(source: string, version: string): { text: string; pins: number } {
+  const pins = (source.match(TOFU_REF) ?? []).length + (source.match(TOFU_DEFAULT) ?? []).length;
+  const text = source.replace(TOFU_REF, `$1${version}`).replace(TOFU_DEFAULT, `"${version}"$1`);
+  return { text, pins };
 }
 
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
@@ -74,6 +89,16 @@ export async function setVersion(root: string, version: string): Promise<void> {
   const kitSynced = syncKitImage(kit, version);
   if (kitSynced !== kit) await Bun.write(kitPath, kitSynced);
   console.log(`${KIT_COMPOSE_FILE}: ${version}`);
+  let pins = 0;
+  for await (const file of new Bun.Glob(`${TOFU_DIR}/**/*.tf`).scan({ cwd: root })) {
+    const path = join(root, file);
+    const source = await Bun.file(path).text();
+    const synced = syncTofuPins(source, version);
+    pins += synced.pins;
+    if (synced.text !== source) await Bun.write(path, synced.text);
+  }
+  if (pins === 0) throw new Error(`${TOFU_DIR}: no release pins (?ref=v… or # seshi-release)`);
+  console.log(`${TOFU_DIR}: ${pins} pins at ${version}`);
 }
 
 if (import.meta.main) {

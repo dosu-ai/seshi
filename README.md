@@ -65,6 +65,16 @@ On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/insta
 whole team's machines with an MDM (Jamf, Kandji, Intune, Workspace ONE)? See
 [docs/fleet.md](docs/fleet.md).
 
+### Let your coding agent set it up
+
+Ask your agent to do it. It asks a few questions (just you or a team, server or serverless, where
+sessions are stored, how people sign in), runs the commands, and keeps you in the loop for
+sign-in and for every change to your agents' settings, without secrets passing through it.
+
+- **Claude Code**: `/plugin install seshi --marketplace dosu-ai/seshi`, then `/seshi:setup`.
+- **Codex, Cursor or any other agent**: *"Follow
+  https://github.com/dosu-ai/seshi/blob/main/docs/agent-setup.md to set up seshi."*
+
 ### Try it in under a minute (private local sandbox)
 
 Start a private, loopback-only sandbox with a synthetic session that runs through the real
@@ -113,21 +123,27 @@ Seshi credential. It adds identity-provider sign-in, redaction a laptop cannot s
 search index, and the OpenTelemetry, Datadog and S3 sources.
 
 ```sh
-# on the server, with a seshi.toml naming the bucket ([store] url = "s3://acme-sessions/seshi")
+# on the server: writes a starter seshi.toml naming the bucket, then prints the first admin
+# token, the org key (once each) and the commands for you and each member
+seshi admin init --store s3://acme-sessions/seshi --region us-east-1
 seshi config check --config seshi.toml   # every problem at once, with where each value came from
-seshi admin init --config seshi.toml     # prints the first admin token and the org key, once each
 seshi serve                              # listens on :7200; put TLS in front
 ```
 
 ```sh
-# on each laptop
-seshi login --server https://seshi.acme.com   # the org key, or sign in through your IdP
-seshi capture install
+# an admin, for each teammate: prints a single-use link and the one command to send them
+seshi invite alice
+```
+
+```sh
+# each teammate runs the command they were sent: it installs seshi, signs them in and hooks
+# up their agents; past sessions are uploaded only if they say yes
+curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh -s -- --join 'https://seshi.acme.com/join#seshi_…'
 ```
 
 The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
-[deploy/docker/](deploy/docker/README.md) runs it with Docker Compose, and the Helm chart
-[`oci://ghcr.io/dosu-ai/charts/seshi`](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi)
+[deploy/compose/](deploy/compose/README.md) runs it with Docker Compose, and the Helm chart
+[`oci://ghcr.io/dosu-ai/charts/seshi`](deploy/helm/seshi)
 runs it on Kubernetes.
 
 **2. Serverless.** Nothing to run: each laptop runs the pipeline and writes its own folder of a
@@ -136,7 +152,7 @@ shared bucket with its own key. Use it when the team trusts its laptops
 
 ```sh
 seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --admin   # an admin, once
-seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1           # each member
+seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --owner alice   # each member, with their own key
 seshi capture install
 ```
 

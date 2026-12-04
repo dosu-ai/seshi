@@ -1,5 +1,5 @@
 #!/bin/sh
-# Boots the Docker kit (deploy/docker/) in each of its variants and checks it the way a user
+# Boots the Docker kit (deploy/compose/) in each of its variants and checks it the way a user
 # would: health, an upload, a read, search, the worker, the hardening, and that the store
 # survives a recreate. CI's docker job runs it against the image it just built; verify-kit runs
 # it against the published image after a release.
@@ -20,7 +20,7 @@ RUN="$$-$(openssl rand -hex 4)"
 PROJECT=""
 BASE=""
 
-cp "$ROOT"/deploy/docker/compose*.yaml "$ROOT/deploy/docker/.env.example" "$WORK/"
+cp "$ROOT"/deploy/compose/compose*.yaml "$ROOT/deploy/compose/.env.example" "$WORK/"
 cd "$WORK"
 
 TOKEN=$(openssl rand -hex 24)

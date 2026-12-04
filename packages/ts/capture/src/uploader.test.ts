@@ -1820,6 +1820,7 @@ describe("retraction (F9.7)", () => {
     hooked();
     await uploader().pass();
     const secret = session().secret;
+    expect(session().stored_at).toBeDefined();
     await turnOff();
     const pass = await uploader().pass();
     expect(pass.retracted).toBe(1);
@@ -1827,6 +1828,7 @@ describe("retraction (F9.7)", () => {
     expect(server.sessions.get("s1")?.gone).toBe(true);
     expect(session()).toMatchObject({ retract: "done", generation: 1, last_status: "retracted" });
     expect(session().secret).toBeUndefined();
+    expect(session().stored_at).toBeUndefined();
 
     await updateState(paths, (s) => {
       (s.sessions["fake:s1"] as SessionState).toggle = "on";

@@ -175,6 +175,17 @@ export function resolveSession(
     id = env.CODEX_THREAD_ID;
     agent = "codex";
   }
+  // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
+  const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;
+  if (id && slash > 0) {
+    const prefix = id.slice(0, slash);
+    const bare = id.slice(slash + 1);
+    const known = Object.values(state.sessions).some((s) => s.session_id === id);
+    if (bare && !known && Object.hasOwn(CAPTURE_AGENTS, prefix) && (!agent || agent === prefix)) {
+      id = bare;
+      agent = prefix;
+    }
+  }
   if (id && !agent) {
     const agents = new Set(
       Object.values(state.sessions)
@@ -565,6 +576,9 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
     : undefined;
   const account = accountOrNone(ctx);
   const target = account && isServerless(account.cli) ? "serverless" : account?.cli.server;
+  // A file:// bucket (`seshi local capture`'s, say) is a folder on this machine: no team reads it.
+  const solo =
+    target === "serverless" && account?.cli.serverless?.url?.startsWith("file://") === true;
   const style = await styleFor(ctx, { json, ...(account ? { theme: account.cli.theme } : {}) });
   emit(
     ctx,
@@ -594,10 +608,15 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
       target
         ? `Sessions from now on are uploaded to ${target === "serverless" ? "the bucket in [serverless], directly" : target}.`
         : `Not signed in yet: run ${style.bold("seshi login --server <url>")}; sessions wait until then.`,
+      ...(target && !solo ? [style.muted(TEAM_VISIBILITY_NOTE)] : []),
     ],
   );
   return failed.length > 0 || (service && service.problems.length > 0) ? EXIT.failure : EXIT.ok;
 }
+
+/** What `capture install` says about who reads new sessions (X5.10: org unless changed). */
+export const TEAM_VISIBILITY_NOTE =
+  'Your team can read new sessions unless your admin changed default_visibility. To keep one private: /session-capture unshare in the session, or visibility = "owner" in a repo\'s .seshi/config.toml.';
 
 async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
   const agents = await namedAgents(ctx, json, args.positionals);

@@ -26,6 +26,7 @@ import {
   detachStatusLine,
   expandTilde,
   type FileChange,
+  type HookEventRole,
   type HookHandler,
   type InstallContext,
   type Installer,
@@ -101,16 +102,21 @@ export function otherAgent(
   return undefined;
 }
 
+/** Claude Code's hook events and what each is to seshi. */
+const EVENTS = {
+  SessionStart: "start",
+  Stop: "turn",
+  SubagentStop: "subagent",
+  PreCompact: "turn",
+  SessionEnd: "end",
+} as const satisfies Record<string, HookEventRole>;
+
+export type ClaudeCodeEvent = keyof typeof EVENTS;
+
 /** Claude Code's hooks: the shape other agents copy (`claudeStyleHooks`), in its own names. */
 const HOOKS: ClaudeStyleHooks = {
   agent: AGENT,
-  events: {
-    SessionStart: "start",
-    Stop: "turn",
-    SubagentStop: "subagent",
-    PreCompact: "turn",
-    SessionEnd: "end",
-  },
+  events: EVENTS,
   envFile: (host) => host.env.CLAUDE_ENV_FILE,
   /** Recent versions name the subagent and its own transcript at SubagentStop. */
   subagent(payload, parent) {
@@ -130,8 +136,9 @@ const HOOKS: ClaudeStyleHooks = {
   otherAgent,
 };
 
-/** The events install hooks Claude Code for, in order. */
-export const CLAUDE_CODE_EVENTS: readonly string[] = Object.keys(HOOKS.events);
+/** The events install hooks Claude Code for, in order: checked against `EVENTS`, so a renamed
+ * event is a compile error where it is compared. */
+export const CLAUDE_CODE_EVENTS = Object.keys(EVENTS) as readonly ClaudeCodeEvent[];
 
 export const CLAUDE_CODE_HOOKS: readonly HookHandler[] = claudeStyleHooks(HOOKS);
 

@@ -1,3 +1,62 @@
+# [0.55.0](https://github.com/dosu-ai/seshi/compare/v0.54.0...v0.55.0) (2026-12-04)
+
+
+### Features
+
+* **deploy:** OpenTofu modules for AWS (bucket, members, Fargate, EKS) and a deploy guide ([#159](https://github.com/dosu-ai/seshi/issues/159)) ([c60b891](https://github.com/dosu-ai/seshi/commit/c60b891dd4ae5af9f4fd62c8ba89c80892dff5dd))
+
+# [0.54.0](https://github.com/dosu-ai/seshi/compare/v0.53.0...v0.54.0) (2026-12-04)
+
+
+### Features
+
+* **pricing:** price 1-hour cache writes and Claude fast mode ([#161](https://github.com/dosu-ai/seshi/issues/161)) ([e31a9d7](https://github.com/dosu-ai/seshi/commit/e31a9d7a924818f81d0bf7101013ad21bb07a914))
+
+# [0.53.0](https://github.com/dosu-ai/seshi/compare/v0.52.1...v0.53.0) (2026-12-03)
+
+
+### Features
+
+* **cli:** admin init --secrets-to writes tokens to a file or AWS Secrets Manager ([#156](https://github.com/dosu-ai/seshi/issues/156)) ([a4179f7](https://github.com/dosu-ai/seshi/commit/a4179f78cf579d67882f3ac9e142e1476190abcb))
+* **deploy:** move the Helm chart into deploy/helm as its source of truth ([#157](https://github.com/dosu-ai/seshi/issues/157)) ([b9569b3](https://github.com/dosu-ai/seshi/commit/b9569b3e77a5f2d16dfa62ea3dd8068fec31aeb5))
+
+## [0.52.1](https://github.com/dosu-ai/seshi/compare/v0.52.0...v0.52.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **cli:** group seshi --help, accept claude-code/<id> in share --session, explain a secret search ([#152](https://github.com/dosu-ai/seshi/issues/152)) ([5ed6276](https://github.com/dosu-ai/seshi/commit/5ed62769b2da837cb60f6708be9dabea12af6efe))
+
+# [0.52.0](https://github.com/dosu-ai/seshi/compare/v0.51.0...v0.52.0) (2026-12-03)
+
+
+### Features
+
+* one-line team invite links (seshi invite, seshi join) ([#145](https://github.com/dosu-ai/seshi/issues/145)) ([7d75419](https://github.com/dosu-ai/seshi/commit/7d75419f2885683a491370ffb22dbeb79422fc60))
+
+# [0.51.0](https://github.com/dosu-ai/seshi/compare/v0.50.0...v0.51.0) (2026-12-03)
+
+
+### Features
+
+* **admin:** start a server from one command, and say what comes next ([#149](https://github.com/dosu-ai/seshi/issues/149)) ([375d7f6](https://github.com/dosu-ai/seshi/commit/375d7f60d96ea288c109156d379f7129e4f344a6))
+* **plugin:** /seshi:setup, a guide agents follow to set seshi up ([#142](https://github.com/dosu-ai/seshi/issues/142)) ([7d77692](https://github.com/dosu-ai/seshi/commit/7d77692975d5a452121ea3ff4912387ebe69a7fd))
+* **search:** say how fresh the index is, and when your latest upload is not in it yet ([#148](https://github.com/dosu-ai/seshi/issues/148)) ([85694e4](https://github.com/dosu-ai/seshi/commit/85694e4a91b2af19d321ff0fa049a3a36f106220))
+
+# [0.50.0](https://github.com/dosu-ai/seshi/compare/v0.49.0...v0.50.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **capture:** ignore Claude Code hook calls from other agents ([7c0a31b](https://github.com/dosu-ai/seshi/commit/7c0a31ba59036a680fd4c344751c3962e0cfee21))
+* **capture:** reopen a running uploader when the sign-in changes ([#146](https://github.com/dosu-ai/seshi/issues/146)) ([1fb3e46](https://github.com/dosu-ai/seshi/commit/1fb3e46ecac25a41555ee192a9b57bf8f988b67a))
+* **gemini-cli:** read the JSONL session log Gemini CLI writes since v0.39 ([a091191](https://github.com/dosu-ai/seshi/commit/a091191ea26fb33aec8b5bad1645a388da4d4e7f))
+
+
+### Features
+
+* price each model call and session from the Tokedex catalogue ([#151](https://github.com/dosu-ai/seshi/issues/151)) ([3fce26c](https://github.com/dosu-ai/seshi/commit/3fce26c439a81e6494885d15335fe91490b21064))
+
 # [0.49.0](https://github.com/dosu-ai/seshi/compare/v0.48.0...v0.49.0) (2026-12-03)
 
 

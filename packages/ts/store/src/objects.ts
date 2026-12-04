@@ -6,7 +6,10 @@ import type { Store } from "./store";
 
 export const TOKEN_SCHEMA = "seshi/token/1" as const;
 
-export type TokenKind = "org" | "admin" | "device" | "service";
+export type TokenKind = "org" | "admin" | "device" | "service" | "invite";
+
+/** Every token kind, in the order the API names them. */
+export const TOKEN_KINDS: readonly TokenKind[] = ["org", "admin", "device", "service", "invite"];
 
 /** One seshi token (X5.9), stored by id and never in clear: `hash` is what the server compares
  * a presented token's hash with (`sha256:<hex>` of the whole token, `@seshi/auth`). */
@@ -30,6 +33,8 @@ export interface TokenRecord {
   expires_at: string | null;
   revoked: boolean;
   revoked_at?: string;
+  /** An invite's redemption: it is single-use, so a redeemed invite is also revoked. */
+  redeemed?: { at: string; owner: string; machine?: { id: string; name?: string } };
   [key: string]: unknown;
 }
 

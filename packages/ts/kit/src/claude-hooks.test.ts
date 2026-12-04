@@ -22,6 +22,13 @@ const payload = {
 };
 
 describe("claudeStyleHooks", () => {
+  it("refuses a role it doesn't know when the handlers are made, not at a hook's first call", () => {
+    const events = { Stop: "turn", Done: "finish" } as unknown as Record<string, "turn">;
+    expect(() => claudeStyleHooks({ agent: "x", events })).toThrow(
+      'x: Done has no hook role "finish" (start, turn, subagent or end)',
+    );
+  });
+
   const hooks = claudeStyleHooks({
     agent: "some-agent",
     events: { SessionStart: "start", Stop: "turn", SubagentStop: "subagent", SessionEnd: "end" },

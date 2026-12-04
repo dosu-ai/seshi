@@ -117,6 +117,14 @@ describe("Claude Code's hooks (F9.2)", () => {
   });
 });
 
+describe("Claude Code's events", () => {
+  it("are named as a type, so a misspelt one doesn't compile where it is compared", () => {
+    // @ts-expect-error: not one of Claude Code's events
+    expect(CLAUDE_CODE_EVENTS.some((event) => event === "SessionStarted")).toBe(false);
+    expect(CLAUDE_CODE_EVENTS[0]).toBe("SessionStart");
+  });
+});
+
 describe("Claude Code's hooks run by other agents", () => {
   const SESSION = "1f2e3d4c-5b6a-4789-9abc-def012345678";
   const CLAUDE_PATH = `/Users/dev/.claude/projects/-Users-dev-code-app/${SESSION}.jsonl`;
@@ -474,5 +482,16 @@ describe("the installer (F9.6)", () => {
     expect(
       JSON.parse(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf8")).name,
     ).toBe("seshi");
+  });
+
+  it("ships the setup guide as the plugin's /seshi:setup skill, word for word", () => {
+    const skill = readFileSync(
+      join(import.meta.dirname, "../plugin/skills/setup/SKILL.md"),
+      "utf8",
+    );
+    const guide = readFileSync(join(import.meta.dirname, "../../../docs/agent-setup.md"), "utf8");
+    const body = skill.replace(/^---\n[\s\S]*?\n---\n/, "");
+    expect(body).not.toBe(skill);
+    expect(body).toBe(guide);
   });
 });

@@ -57,7 +57,7 @@ Scope = Literal[
     "tokens:admin",
     "sql",
 ]
-TokenKind = Literal["org", "admin", "device", "service"]
+TokenKind = Literal["org", "admin", "device", "service", "invite"]
 OwnerBasis = Literal["verified", "claimed", "service"]
 CallerKind = Literal["person", "device", "service", "admin", "static", "local"]
 SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
@@ -181,7 +181,10 @@ class TokenRequest(Request):
 
     kind: TokenKind
     owner: str | None = None
-    """A person's owner id, for `admin` and `device`."""
+    """A person's owner id, for `admin` and `device`; for `invite`, the only owner who may
+    redeem it (needed on a server without an IdP)."""
+    email: str | None = None
+    """For `invite` on a server with an IdP: the only email that may redeem it."""
     service: str | None = None
     """For `service`: its name, or the configured source it writes for."""
     scopes: list[Scope] | None = None
@@ -206,6 +209,8 @@ class TokenInfo(Response):
     expires_at: str | None
     revoked: bool
     revoked_at: str | None = None
+    redeemed: dict[str, Any] | None = None
+    """An invite's redemption: who used it, on which machine, and when."""
     label: str | None = None
     created_by: dict[str, Any] | None = None
     machine: dict[str, Any] | None = None
@@ -625,6 +630,7 @@ class TokenUsage(Response):
     output_tokens: int | None = None
     cache_read_input_tokens: int | None = None
     cache_creation_input_tokens: int | None = None
+    cache_creation_1h_input_tokens: int | None = None
     reasoning_tokens: int | None = None
     total_tokens: int | None = None
 
@@ -1259,6 +1265,8 @@ class TokenTotals(Response):
     output_tokens: int
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
+    cache_creation_1h_input_tokens: int = 0
+    """Absent from servers before this field: 0."""
     reasoning_tokens: int
     total_tokens: int
 
@@ -1289,6 +1297,10 @@ class SessionHeader(Response):
     models: list[str]
     llm_calls: int
     tokens: TokenTotals
+    cost_usd: float
+    """What the priced model calls cost in USD, at the prices in effect when each started."""
+    unpriced_calls: int
+    """Calls that record tokens but whose model has no price: `cost_usd` leaves them out."""
 
 
 class SessionEvent(Response):

@@ -25,7 +25,7 @@ import { EXIT } from "../cli/exit";
 import { buildFormats, INTEGRATIONS } from "../integrations";
 import { main } from "../main";
 import { healthUrl, listenSetting } from "./healthcheck";
-import { COMMANDS } from "./index";
+import { COMMANDS, HELP_GROUPS } from "./index";
 
 let dir: string;
 let bucket: string;
@@ -116,6 +116,8 @@ describe("the command groups (F8.1)", () => {
         "healthcheck",
         "hook",
         "init",
+        "invite",
+        "join",
         "local",
         "login",
         "logout",
@@ -141,6 +143,12 @@ describe("the command groups (F8.1)", () => {
         "workers",
       ].sort(),
     );
+  });
+
+  it("lists each help section's commands once, and only commands that exist", () => {
+    const grouped = HELP_GROUPS.flatMap((g) => g.commands);
+    expect(new Set(grouped).size).toBe(grouped.length);
+    for (const name of grouped) expect(Object.hasOwn(COMMANDS, name), name).toBe(true);
   });
 
   it("keeps the exit codes stable", () => {

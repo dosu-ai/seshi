@@ -331,7 +331,7 @@ machine that uploaded it:
 seshi share                         # this session (from inside the agent: /session-capture share)
 seshi unshare                       # make it yours alone again
 seshi share --session <id> --agent codex
-seshi share claude-code <id>        # any session of yours, by its stored name
+seshi share claude-code <id>        # any session of yours, by its stored name (or claude-code/<id>)
 ```
 
 With no session named, `share` finds it as `capture off --session` does, and acts on it as this
@@ -340,7 +340,8 @@ It needs no sign-in beyond the one the uploader uses: the device token a laptop 
 share and unshare its owner's own sessions, and still reads no session or trace: a share
 answers with only that session's metadata (X5.10). A session not
 uploaded yet (before its first turn ends) or turned off has nothing on the server to share, and
-`share` says so. It is `seshi sessions visibility <format> <id> org|owner` underneath; an admin
+`share` says so, for a session named on the command line too. `--session` takes the id alone
+or as `sessions ls` prints it (`claude-code/<id>`). It is `seshi sessions visibility <format> <id> org|owner` underneath; an admin
 shares anyone's with `--owner <id>`.
 
 Inside an agent, `/session-capture share` and `/session-capture unshare` (`$session-capture …`
@@ -543,7 +544,12 @@ running and stops after five idle minutes; one runs per machine. While uploads o
 wait to retry (the server is down, the network is out), it is not idle: it keeps running and
 retrying for up to 30 minutes after its last successful upload or retraction, then stops; what
 is left waits, with its place kept, for the next hook to start it again (or for the service,
-`--service`). For each session it sends:
+`--service`). A running uploader follows a sign-in: when `seshi login`, `seshi logout`,
+`seshi init` or `seshi capture install` changes the CLI config, the logins or the credentials
+file, it reopens within a few seconds with what they say now, so sessions held while nothing
+was signed in go to the new target without a restart. Its own session renewals do not
+count as a change, and a config it cannot read (a typo, a file caught mid-write) leaves it on
+the settings it has, with the reason in the uploader log, until the next change. For each session it sends:
 
 - the whole log until the server holds a trace of it (a short session the session filter skips
   stays on the machine and is sent whole again once it grows; one whose first upload model

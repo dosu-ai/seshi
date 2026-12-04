@@ -7,6 +7,7 @@ import {
   type SessionMetadata,
   type Trace,
 } from "@seshi/model";
+import { callCost } from "@seshi/model/pricing";
 import {
   changeStamp,
   decodeJson,
@@ -256,10 +257,12 @@ function count(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : undefined;
 }
 
-/** A trace's model calls as the index keeps them: `usage` flattened, times in epoch ms. */
+/** A trace's model calls as the index keeps them: `usage` flattened, times in epoch ms, and
+ * priced as the trace's `format` counts its tokens. */
 export function indexedCalls(
   hash: string,
   calls: readonly LlmCall[] | undefined,
+  format?: string,
 ): IndexedLlmCall[] {
   const out: IndexedLlmCall[] = [];
   const seen = new Set<string>();
@@ -277,8 +280,10 @@ export function indexedCalls(
       output_tokens: count(usage.output_tokens),
       cache_read_input_tokens: count(usage.cache_read_input_tokens),
       cache_creation_input_tokens: count(usage.cache_creation_input_tokens),
+      cache_creation_1h_input_tokens: count(usage.cache_creation_1h_input_tokens),
       reasoning_tokens: count(usage.reasoning_tokens),
       total_tokens: count(usage.total_tokens),
+      cost_usd: callCost(call, format),
       stop_reason: typeof call.stop_reason === "string" ? call.stop_reason : undefined,
       error: typeof call.error === "string" ? call.error : undefined,
     };
@@ -1001,7 +1006,7 @@ export class Indexer {
         trace: facts,
         events: searchableEvents(hash, trace, this.roles, this.maxChars),
         count: trace.events.length,
-        llm_calls: indexedCalls(hash, trace.llm_calls),
+        llm_calls: indexedCalls(hash, trace.llm_calls, trace.format),
       };
     } catch {
       return null;

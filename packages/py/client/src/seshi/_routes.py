@@ -133,6 +133,8 @@ ROUTES: dict[str, Route] = {
 }
 
 UNCOVERED: dict[str, str] = {
+    "redeemInvite": "joining a team is seshi join's: it signs in and installs capture on a laptop",
+    "joinPage": "the HTML page an invite link opens in a browser",
     "exportTrace": (
         "the trace getTrace returns, with Content-Disposition for a browser download; use get_trace"
     ),

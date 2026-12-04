@@ -68,8 +68,8 @@ interface Target {
   sessionId: string;
   /** Its subagents' sessions, as this machine uploaded them. */
   subagents: string[];
-  /** This agent's session, found in this machine's capture state rather than named. */
-  current: boolean;
+  /** This machine's capture state has it: this agent's session, or a named one it captured. */
+  local: boolean;
   /** This machine's capture state says it was uploaded. */
   sent: boolean;
 }
@@ -95,6 +95,16 @@ function subagentsOf(
   return found;
 }
 
+function captureOff(agentName: string, sessionId: string): Refused {
+  const agent = printable(agentName);
+  const id = printable(sessionId);
+  return new Refused(
+    EXIT.failure,
+    "capture_off",
+    `Session Capture is off for ${agent} ${id}, so nothing of it is in the session store to share: turn it on first (seshi capture on --session ${id} --agent ${agent})`,
+  );
+}
+
 /** The session the arguments name, else the one this agent runs (or the one seen in this
  * folder), as this machine uploaded it: its format, its upload id (`<id>~<n>` after a capture
  * off and on) and its subagents'. */
@@ -107,12 +117,18 @@ async function targetOf(ctx: CommandContext, args: Args): Promise<Target | strin
       return (err as Error).message;
     }
     if (ref.rest.length > 0) return "name one session: <format> <session-id>";
+    const captured = Object.values(readState(pathsOf(ctx).paths).sessions).find(
+      (s) =>
+        s.agent === ref.format && (s.session_id === ref.sessionId || uploadId(s) === ref.sessionId),
+    );
+    if (captured?.toggle === "off") throw captureOff(captured.agent, captured.session_id);
     return {
       format: ref.format,
-      sessionId: ref.sessionId,
+      // As this machine uploaded it: `<id>~<n>` after a capture off and on.
+      sessionId: captured ? uploadId(captured) : ref.sessionId,
       subagents: [],
-      current: false,
-      sent: false,
+      local: captured !== undefined,
+      sent: captured?.sent === true,
     };
   }
   const { paths } = pathsOf(ctx);
@@ -130,15 +146,7 @@ async function targetOf(ctx: CommandContext, args: Args): Promise<Target | strin
   );
   if (typeof which === "string") return which;
   const entry = state.sessions[sessionKey(which.agent, which.id)];
-  if (entry?.toggle === "off") {
-    const agent = printable(which.agent);
-    const id = printable(which.id);
-    throw new Refused(
-      EXIT.failure,
-      "capture_off",
-      `Session Capture is off for ${agent} ${id}, so nothing of it is in the session store to share: turn it on first (seshi capture on --session ${id} --agent ${agent})`,
-    );
-  }
+  if (entry?.toggle === "off") throw captureOff(which.agent, which.id);
   const agent = await captureAgent(which.agent);
   const subagents = subagentsOf(state.sessions, which.agent, which.id)
     .filter((s) => s.sent && s.toggle !== "off")
@@ -147,7 +155,7 @@ async function targetOf(ctx: CommandContext, args: Args): Promise<Target | strin
     format: agent?.format ?? which.agent,
     sessionId: entry ? uploadId(entry) : which.id,
     subagents,
-    current: true,
+    local: true,
     sent: entry?.sent === true,
   };
 }
@@ -180,13 +188,13 @@ async function changeSubagents(
 /** What a refusal of the session itself means, said for this command. */
 function refusal(err: unknown, target: Target): unknown {
   const name = printable(`${target.format}/${target.sessionId}`);
-  if (target.current && err instanceof Refused && err.code === "not_found") {
+  if (target.local && err instanceof Refused && err.code === "not_found") {
     return new Refused(
       EXIT.notFound,
       "not_found",
       target.sent
         ? `${name} is not in the session store this CLI reads, though this machine uploaded it: the CLI may be signed in as someone other than the uploader, or to another server (seshi whoami, seshi capture status --session)`
-        : `${name} is not in the session store yet: seshi uploads it as it runs, so try again after its next turn (seshi capture status --session shows why not)`,
+        : `${name} is queued on this machine and not in the session store yet: seshi uploads it as it runs, so try again after its next turn (seshi capture status --session shows why not)`,
     );
   }
   if (err instanceof ServerError && err.status === 403 && /sessions:read scope/.test(err.message)) {
