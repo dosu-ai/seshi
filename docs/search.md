@@ -493,6 +493,16 @@ owners is read again every minute). The setting schedules the indexer. It promis
 pass behind a large upload takes longer. Sessions model review dropped never reach the feed, so
 they are never indexed.
 
+`seshi search` says how fresh its answer is: `Index caught up <time>` follows every answer, an
+empty one included, once the index has caught up at least once. When this machine stored
+something new in the same server or bucket after that time, in the last 10 minutes (its capture
+state's newest upload there), it adds that the session may not be searchable yet (a LanceDB
+index can still find a few unindexed records). The upload's time is this machine's clock and
+the index's is the server's, so a clock that is minutes off can show or hide the note wrongly.  A
+query that is plainly a secret (an AWS access key, a provider or seshi token, a JWT, a private
+key) finds nothing, and the empty answer says why: the built-in redaction removes those before a
+session is written, unless the redaction rules turn that kind off.
+
 A pass reads 32 change entries at once and works on 32 sessions at once. Each session reads its
 metadata, then up to 4 of its traces at once. All of those GETs share 32 places, so a pass never
 has more than 32 requests to the bucket in flight. That is the most a pass could have when it

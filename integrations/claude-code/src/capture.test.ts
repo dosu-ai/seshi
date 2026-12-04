@@ -483,4 +483,15 @@ describe("the installer (F9.6)", () => {
       JSON.parse(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf8")).name,
     ).toBe("seshi");
   });
+
+  it("ships the setup guide as the plugin's /seshi:setup skill, word for word", () => {
+    const skill = readFileSync(
+      join(import.meta.dirname, "../plugin/skills/setup/SKILL.md"),
+      "utf8",
+    );
+    const guide = readFileSync(join(import.meta.dirname, "../../../docs/agent-setup.md"), "utf8");
+    const body = skill.replace(/^---\n[\s\S]*?\n---\n/, "");
+    expect(body).not.toBe(skill);
+    expect(body).toBe(guide);
+  });
 });

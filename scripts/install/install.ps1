@@ -28,13 +28,17 @@ Leave the user PATH alone.
 
 .PARAMETER BaseUrl
 Where releases are (a mirror); https://github.com/dosu-ai/seshi/releases by default.
+
+.PARAMETER Join
+Then join a team with the invite link an admin sent (seshi invite): runs seshi join <link>.
 #>
 [CmdletBinding()]
 param(
   [string]$Version = "",
   [string]$InstallDir = "",
   [switch]$NoModifyPath,
-  [string]$BaseUrl = "https://github.com/dosu-ai/seshi/releases"
+  [string]$BaseUrl = "https://github.com/dosu-ai/seshi/releases",
+  [string]$Join = ""
 )
 
 # Everything runs in a child scope: `irm … | iex` evaluates this text in the caller's own
@@ -131,9 +135,10 @@ param(
       # By name only when this session finds it: Add-ToPath takes effect in a new terminal.
       $onPath = ($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $InstallDir.TrimEnd('\')
       $runSeshi = if ($onPath) { 'seshi' } else { "& '$target'" }
-      Write-Host "Next: $runSeshi local   (a private sandbox with a sample session; it changes nothing else)"
+      if (-not $Join) { Write-Host "Next: $runSeshi local   (a private sandbox with a sample session; it changes nothing else)" }
 
       Add-ToPath -Dir $InstallDir -NoModifyPath $NoModifyPath
+      return $target
     }
     finally {
       Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -178,5 +183,9 @@ param(
     Write-Host "Added $Dir to your user PATH. Open a new terminal to use seshi there."
   }
 
-  Install-Seshi -Version $Version -InstallDir $InstallDir -NoModifyPath $NoModifyPath.IsPresent -BaseUrl $BaseUrl
+  $seshi = Install-Seshi -Version $Version -InstallDir $InstallDir -NoModifyPath $NoModifyPath.IsPresent -BaseUrl $BaseUrl | Select-Object -Last 1
+  if ($Join) {
+    Write-Host ""
+    & $seshi join $Join
+  }
 }

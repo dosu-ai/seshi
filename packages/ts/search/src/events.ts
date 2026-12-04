@@ -20,6 +20,7 @@ import {
   type SessionTokens,
   type TraceEvent,
 } from "@seshi/model";
+import { callCost } from "@seshi/model/pricing";
 import { decodeTrace, getBytes, keys, type Store } from "@seshi/store";
 import { currentTraces } from "./indexer";
 
@@ -45,6 +46,9 @@ export interface ReadTrace {
   models: string[];
   calls: number;
   tokens: SessionTokens;
+  /** What the priced calls cost, and the calls with tokens but no price. */
+  cost_usd: number;
+  unpriced_calls: number;
   /** Characters of event text: what the cache counts it as. */
   chars: number;
 }
@@ -54,6 +58,7 @@ const NO_TOKENS: SessionTokens = {
   output_tokens: 0,
   cache_read_input_tokens: 0,
   cache_creation_input_tokens: 0,
+  cache_creation_1h_input_tokens: 0,
   reasoning_tokens: 0,
   total_tokens: 0,
 };
@@ -68,6 +73,22 @@ function tokensOf(calls: readonly LlmCall[]): SessionTokens {
     }
   }
   return sum;
+}
+
+function costOf(
+  calls: readonly LlmCall[],
+  format: string | undefined,
+): { cost_usd: number; unpriced_calls: number } {
+  let cost_usd = 0;
+  let unpriced_calls = 0;
+  for (const call of calls) {
+    const usd = callCost(call, format);
+    if (usd !== undefined) cost_usd += usd;
+    else if (call.usage?.input_tokens !== undefined || call.usage?.output_tokens !== undefined) {
+      unpriced_calls += 1;
+    }
+  }
+  return { cost_usd, unpriced_calls };
 }
 
 /** Decoded traces, kept a while: traces are immutable under their hash, so a long session read
@@ -157,6 +178,7 @@ async function loadTrace(
     models: calls.map((c) => c.model).filter((m): m is string => typeof m === "string"),
     calls: calls.length,
     tokens: tokensOf(calls),
+    ...costOf(calls, trace.format),
   };
 }
 
@@ -292,6 +314,8 @@ function headerOf(metadata: SessionMetadata, traces: readonly ReadTrace[]): Sess
     models,
     llm_calls: traces.reduce((n, t) => n + t.calls, 0),
     tokens,
+    cost_usd: traces.reduce((n, t) => n + t.cost_usd, 0),
+    unpriced_calls: traces.reduce((n, t) => n + t.unpriced_calls, 0),
   };
 }
 

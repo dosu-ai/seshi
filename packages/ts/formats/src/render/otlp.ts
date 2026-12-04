@@ -71,6 +71,11 @@ function usageAttributes(call: LlmCall | undefined): [string, Scalar][] {
     ["gen_ai.usage.output_tokens", usage.output_tokens],
     ["gen_ai.usage.cache_read.input_tokens", usage.cache_read_input_tokens],
     ["gen_ai.usage.cache_creation.input_tokens", usage.cache_creation_input_tokens],
+    // No GenAI convention names the 1-hour part: Anthropic's own attribute, which seshi reads back.
+    [
+      "anthropic.usage.cache_creation.ephemeral_1h_input_tokens",
+      usage.cache_creation_1h_input_tokens,
+    ],
     ["gen_ai.usage.reasoning_tokens", usage.reasoning_tokens],
   ];
 }

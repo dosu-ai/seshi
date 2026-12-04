@@ -41,15 +41,15 @@ Install `seshi` ([install.md](install.md)), write a config, check it, set up the
 credentials, and start it:
 
 ```sh
-cat > seshi.toml <<'TOML'
-[store]
-url = "s3://acme-sessions/seshi"      # or r2://bucket/prefix, or file:///var/lib/seshi
-region = "us-east-1"
-TOML
+# writes ./seshi.toml naming the bucket (or r2://bucket/prefix, or file:///var/lib/seshi), then
+# prints the first admin token and the org key, once, and the next commands
+seshi admin init --store s3://acme-sessions/seshi --region us-east-1
 seshi config check --config seshi.toml   # every problem at once, with where each value came from
-seshi admin init --config seshi.toml     # prints the first admin token and the org key, once
 seshi serve                              # http://localhost:7200
 ```
+
+With a config of your own already, `seshi admin init --config seshi.toml` instead. With no
+config at all and no `--store`, `admin init` says so and stops.
 
 The config is `./seshi.toml` (read unasked by `seshi serve` only: every other command needs
 `--config` or `SESHI_CONFIG` for it), `/etc/seshi/seshi.toml`, or the file `--config` names, with
@@ -203,6 +203,10 @@ keeps the labels it was first stored with.
 
 ## Deploying
 
+[deploy/README.md](../deploy/README.md) compares the ways to run seshi (serverless, Fargate, EKS,
+any Kubernetes, one VM, or Dosu-hosted) and links the OpenTofu modules, the Helm chart and the
+Docker Compose kit for each.
+
 Every release is published as a container image, `ghcr.io/dosu-ai/seshi:<version>`, built
 from `apps/seshi/Dockerfile` in this repository (`docker build -f apps/seshi/Dockerfile .` from the
 root). The image is the compiled `seshi` binary (X2.2) on a slim Debian base, in its server
@@ -245,14 +249,14 @@ longer behind busy workers ([search.md](search.md#sql-on-a-lancedb-index) works 
 long as clients send `Content-Encoding: gzip`, which every route accepts.
 
 To run the image on one host, use the Docker kit in
-[`deploy/docker/`](../deploy/docker/README.md): a Compose file that runs the image a release
+[`deploy/compose/`](../deploy/compose/README.md): a Compose file that runs the image a release
 pins, with a file store on a volume, an add-on for a bundled S3-compatible bucket (RustFS), and
 an add-on that puts Caddy in front with automatic HTTPS. The image runs there as uid 1000 with a
 read-only root filesystem: `/data`, `/tmp` (`noexec`), and `/var/tmp/seshi` (`TMPDIR`, `exec`
 for native addons) are the only paths it writes.
 
 On Kubernetes, use the Helm chart `oci://ghcr.io/dosu-ai/charts/seshi`; its
-[README](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi) says how to install it.
+[README](../deploy/helm/seshi/README.md) says how to install it.
 
 Each cloud's own object storage holds the bucket:
 
@@ -278,15 +282,30 @@ deletes, so the storage test reports conditional deletes as not supported there.
 
 Run `seshi admin init` once, where the config and the bucket keys are. It writes straight to
 the bucket and prints, once each, the first admin token and (with `auth.org_key.enabled`) the
-org key. Run again it refuses; `--force` makes another admin token, `--rotate-org-key`
-revokes the org key and makes a new one. After that, admins manage tokens with `seshi tokens`
-([cli.md](cli.md)) or over the API (`/v1/tokens`). Members sign in with `seshi login`: the org
-key with `--key`, or through the IdP ([cli.md](cli.md#signing-in-f82)).
+org key, then the next steps: how to start the server, the admin's own `seshi login --token -`,
+and each member's `seshi login --key -` and `seshi capture install`. `--store <url>` (with
+`--region`) first writes a starter config naming the bucket, at `--config` or `./seshi.toml`,
+and refuses one that is already there. Run again it refuses; `--force` makes another admin token, `--rotate-org-key`
+revokes the org key and makes a new one. On a platform where the command's output lands in a
+log (a one-off ECS task, a Render job), `--secrets-to <url>` writes the tokens there instead of
+printing them, as one JSON object (`admin_token`, `admin_id`, `admin_owner`, `org_key`,
+`org_key_id`) merged into what the target already holds, so a `--rotate-org-key` keeps the admin
+token: `file:///path` (mode 0600) or `aws-sm://<secret name or ARN>[?region=r]` (AWS Secrets
+Manager; the secret must exist, and the caller needs `secretsmanager:GetSecretValue` and
+`PutSecretValue` on it). The target is checked before any token is made. After that, admins manage tokens with `seshi tokens`
+([cli.md](cli.md)) or over the API (`/v1/tokens`). Members join with an invite: `seshi invite
+alice` prints a single-use link and one command that installs seshi, signs Alice in and hooks
+up their agents ([cli.md](cli.md#joining-with-an-invite)). Without an IdP, that gives each member
+their own revocable token for the owner the admin named, instead of a shared org key that lets
+anyone state any username; once everyone has joined, `auth.org_key.enabled = false` turns the
+org key off. Members can still sign in with `seshi login`: the org key with `--key`, or through
+the IdP ([cli.md](cli.md#signing-in-f82)).
 
 | Credential | Who holds it | What it can do |
 |---|---|---|
 | Org key (no IdP) | Every member's CLI and uploader, with `X-Seshi-User: <username>` | Write as that username (lowercased; owner basis `claimed`); read and search org-wide. No deletes; never writes to, replaces or changes the visibility of a session whose owner was verified; replaces a session it wrote only with that session's retraction secret |
-| IdP ID token, or GitHub token | The CLI, briefly (GitHub's is kept to renew) | Nothing but `POST /v1/auth/exchange` |
+| IdP ID token, or GitHub token | The CLI, briefly (GitHub's is kept to renew) | Nothing but `POST /v1/auth/exchange` and redeeming an invite |
+| Invite | A person who has not joined yet | Nothing but `POST /v1/auth/invites/redeem`, once. 7 days unless the admin says otherwise (at most 30). Without an IdP or GitHub it names its owner, and redeeming it gives a device token for them that also has `sessions:read` and `search` and does not expire; with one, it signs in as usual, and an invite that names an owner or email takes only that person |
 | Session token | The CLI, after sign-in | Read, search; delete the person's own sessions within 10 minutes of being issued. One hour; signed, not stored. An admin's (IdP group `admin_group`, GitHub team `admin_team`, or an email in `admins`) can do everything |
 | Device token | The uploader on a laptop | Write the person's own sessions; read, list, export and search them (private ones too), and share or unshare them (`seshi share`), all by being their owner: it has no `sessions:read` or `search`, so it reads no one else's session, even an `org` one. 90 days; signing in again from the machine renews it |
 | Admin token | Admins | Everything, including deletes and token management |
@@ -296,8 +315,9 @@ key with `--key`, or through the IdP ([cli.md](cli.md#signing-in-f82)).
 Every seshi token is `seshi_<id>_<secret>`, stored as a hash at `tokens/<id>.json`, revocable,
 and cached by the server for 30 seconds: a revoked token stops at once on the instance that
 revoked it and within 30 seconds on any other. `POST /v1/tokens/revoke {owner}` revokes all of
-a person's tokens at once (X5.11); their sessions stay. Without an IdP the only cut-off is
-rotating the org key, which every member then sets again.
+a person's tokens at once (X5.11); their sessions stay. Without an IdP, a member who joined
+with an invite is cut off the same way; for the org key the only cut-off is rotating it, which
+every member then sets again.
 
 ### Sign-in without Okta or Entra: Google or GitHub
 
@@ -380,7 +400,8 @@ owner's feed at once (`GET /v1/changes/all`) is only for callers that read every
 tokens and admins: anyone else gets `403`, never a filtered feed.
 
 Without an IdP anyone with the org key can state any username, so `owner` visibility keeps
-nothing from another member; `seshi config check` says so.
+nothing from another member; `seshi config check` says so. Members who joined with an invite
+cannot, but the org key stays a way around it until it is turned off.
 
 A service token writes as its source's service account, `svc:<source-id>`, whichever route it
 uses: what it posts to `POST /v1/sessions` is filed under its own source, not `upload`, so that

@@ -426,7 +426,7 @@ describe("LanceIndex", () => {
     expect(await index.state()).toMatchObject({ generation: gen, sessions: 1 });
     expect((await index.state()).stale_schema).toBeUndefined();
     expect(await names(index, "schema")).toEqual(["s3"]);
-    expect(LANCE_SCHEMA).toBe("seshi/search-lance/2");
+    expect(LANCE_SCHEMA).toBe("seshi/search-lance/4");
   });
 
   it("starts answering from another scope only once it has caught up", async () => {

@@ -24,6 +24,11 @@ export const CREDENTIAL_SCOPES = {
   member_session: ["sessions:read", "search", "sessions:delete"],
   admin: [...SCOPES],
   device: ["sessions:write"],
+  /** A member's device token from an invite on a server without an IdP: what the org key
+   * gave, bound to the one owner the admin named. */
+  invited: ["sessions:write", "sessions:read", "search"],
+  /** An invite is not a credential: it is only redeemed. */
+  invite: [],
   service_read: ["sessions:read", "search"],
   service_write: ["sessions:write"],
   static: ["sessions:write", "sessions:read", "sessions:delete", "search"],

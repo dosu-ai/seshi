@@ -3,7 +3,7 @@
 import { VERSION } from "@seshi/model";
 import { EXIT } from "./cli/exit";
 import { readStdin } from "./cli/stdin";
-import { COMMANDS, type CommandContext, type CommandSpec } from "./commands/index";
+import { COMMANDS, type CommandContext, type CommandSpec, HELP_GROUPS } from "./commands/index";
 
 export interface MainOptions {
   env?: Record<string, string | undefined>;
@@ -35,13 +35,21 @@ function usage(commands: Readonly<Record<string, CommandSpec>>): string {
     .filter((name) => !commands[name]?.hidden)
     .sort();
   const width = Math.max(...names.map((name) => name.length), "--version".length);
-  const lines = names.map((name) => `  ${name.padEnd(width)}  ${commands[name].summary}`);
+  const line = (name: string) => `  ${name.padEnd(width)}  ${commands[name]?.summary}`;
+  const grouped = new Set<string>();
+  const sections: string[] = [];
+  for (const group of HELP_GROUPS) {
+    const listed = group.commands.filter((name) => names.includes(name));
+    if (listed.length === 0) continue;
+    for (const name of listed) grouped.add(name);
+    sections.push(`${group.title}:`, ...listed.map(line), "");
+  }
+  const rest = names.filter((name) => !grouped.has(name));
+  if (rest.length > 0) sections.push("advanced:", ...rest.map(line), "");
   return [
     "usage: seshi <command> [options]",
     "",
-    "commands:",
-    ...lines,
-    "",
+    ...sections,
     `  ${"--version".padEnd(width)}  print the version`,
     `  ${"--help".padEnd(width)}  show this help`,
     "",

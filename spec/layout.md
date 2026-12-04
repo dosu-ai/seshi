@@ -354,12 +354,14 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
 (`objects.ts`, `records.ts`) rather than JSON Schemas:
 
 - `tokens/<id>.json` (`seshi/token/1`): one seshi token (X5.9). `kind` is `org`, `admin`,
-  `device` or `service`; `owner` is the person's owner ID, `svc:<id>`, or `*` for the org key
-  (its caller states one); `hash` is `sha256:<hex>` of the whole token `seshi_<id>_<secret>`,
+  `device`, `service` or `invite`; `owner` is the person's owner ID, `svc:<id>`, or `*` for the
+  org key (its caller states one) and for an invite that names no one; `hash` is `sha256:<hex>` of the whole token `seshi_<id>_<secret>`,
   never the token itself; `scopes`, `visibility` (the default for what it writes),
   `owner_basis`, `created_at`, `expires_at` (null: never), `revoked`/`revoked_at`, and
   `label`, `created_by`, `machine` (a device token's machine) and `claims` (what the IdP
-  verified). Session tokens are signed by the server and not stored.
+  verified, or the email an invite is for). An invite is single-use: redeeming it revokes it
+  with `If-Match` and records `redeemed` (`at`, `owner`, `machine`). Session tokens are signed
+  by the server and not stored.
 - `sources/<id>/checkpoint.json` (`seshi/checkpoint/1`): the source id, when it was saved,
   and the poller's own `cursor` object. A `datadog` source's cursor is `{ v: 1, until?,
   window?: { from, to, page? }, seen? }`: the end of the last window read in full, the window

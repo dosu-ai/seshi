@@ -1,0 +1,47 @@
+name: tofu
+
+# The OpenTofu modules and examples in deploy/tofu: fmt, validate, and tofu test with mock
+# providers (deploy/tofu/tests/check.sh). No cloud account is used.
+on:
+  push:
+    branches: [main]
+    paths: ["deploy/tofu/**", ".github/workflows/tofu.yml"]
+  pull_request:
+    paths: ["deploy/tofu/**", ".github/workflows/tofu.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TOFU_VERSION: 1.11.1
+      TOFU_SHA256: bbfaf9baff1e5baf2775a4a9e7ba9e3c0152841f29f4ee7cf4610feb48f2db1c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install OpenTofu
+        run: |
+          curl -fsSLo /tmp/tofu.zip \
+            "https://github.com/opentofu/opentofu/releases/download/v$TOFU_VERSION/tofu_${TOFU_VERSION}_linux_amd64.zip"
+          echo "$TOFU_SHA256  /tmp/tofu.zip" | sha256sum -c -
+          sudo unzip -q -o /tmp/tofu.zip tofu -d /usr/local/bin
+          tofu version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: tofu-providers-${{ hashFiles('deploy/tofu/**/versions.tf', 'deploy/tofu/examples/**/main.tf') }}
+          restore-keys: tofu-providers-
+      - name: fmt, validate, test
+        run: |
+          mkdir -p ~/.terraform.d/plugin-cache
+          export TF_PLUGIN_CACHE_DIR="$HOME/.terraform.d/plugin-cache"
+          deploy/tofu/tests/check.sh

@@ -42,6 +42,8 @@ import type {
   OwnersPage,
   RecordKind,
   RecordsPage,
+  RedeemRequest,
+  RedeemResult,
   ReloadReport,
   ReviewDecision,
   RuntimeConfigStatus,
@@ -287,6 +289,19 @@ export async function exchangeIdToken(
   const { status, body } = await send(transport, "POST", "/v1/auth/exchange", { body: request });
   if (status !== 200) refuse(status, body);
   return body as ExchangeResult;
+}
+
+/** `POST /v1/auth/invites/redeem`: use up an invite and sign in on this machine. Needs no
+ * credential; an invite that is not live is `ServerError` 401, the wrong person 403. */
+export async function redeemInvite(
+  transport: TransportOptions,
+  request: RedeemRequest,
+): Promise<RedeemResult> {
+  const { status, body } = await send(transport, "POST", "/v1/auth/invites/redeem", {
+    body: request,
+  });
+  if (status !== 200) refuse(status, body);
+  return body as RedeemResult;
 }
 
 /** The server's API over `fetch`. Every refusal the server maps to a status comes back as the

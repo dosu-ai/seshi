@@ -1444,9 +1444,14 @@ export class Uploader {
     return {
       saves: [
         (s) => {
+          // A state written before stored_at existed keeps its last store time.
+          if (!s.stored_at && s.stored && s.last_status === "stored" && s.uploaded_at) {
+            s.stored_at = s.uploaded_at;
+          }
           s.stored = stored;
           s.last_status = result.status;
           s.uploaded_at = now;
+          if (result.status === "stored") s.stored_at = now;
           delete s.error;
           delete s.failures;
           delete s.next_attempt_at;
@@ -1592,6 +1597,7 @@ export class Uploader {
         "error",
         "failures",
         "next_attempt_at",
+        "stored_at",
       ] as const) {
         delete s[field];
       }
