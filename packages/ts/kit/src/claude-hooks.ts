@@ -44,7 +44,9 @@ export interface ClaudeStyleHooks {
   otherAgent?(payload: unknown, env: CaptureHost["env"]): string | undefined;
 }
 
-/** seshi's handlers for `hooks`, one per event, in the order `events` gives them. */
+/** seshi's handlers for `hooks`, one per event, in the order `events` gives them (an object's key
+ * order: event names are never number-like). A role that isn't one throws here, not at the
+ * hook's first call. */
 export function claudeStyleHooks(hooks: ClaudeStyleHooks): HookHandler[] {
   const { agent } = hooks;
   const session = hooks.fields?.session ?? "session_id";
@@ -85,13 +87,21 @@ export function claudeStyleHooks(hooks: ClaudeStyleHooks): HookHandler[] {
     end: (payload) => ({ captures: [capture(payload, true)] }),
   };
 
-  return Object.entries(hooks.events).map(([event, role]) => ({
-    event,
-    parse(payload, host) {
-      const other = hooks.otherAgent?.(payload, host.env);
-      if (other)
-        return { captures: [], ignored: `${agent} ${event}: ignored a call from ${other}` };
-      return roles[role](payload, host);
-    },
-  }));
+  return Object.entries(hooks.events).map(([event, role]) => {
+    const handle = Object.hasOwn(roles, role) ? roles[role] : undefined;
+    if (!handle) {
+      throw new Error(
+        `${agent}: ${event} has no hook role "${String(role)}" (start, turn, subagent or end)`,
+      );
+    }
+    return {
+      event,
+      parse(payload: unknown, host: CaptureHost) {
+        const other = hooks.otherAgent?.(payload, host.env);
+        if (other)
+          return { captures: [], ignored: `${agent} ${event}: ignored a call from ${other}` };
+        return handle(payload, host);
+      },
+    };
+  });
 }
