@@ -50,8 +50,9 @@ describe("JSON with comments", () => {
   "theme": "dark"
 }
 `);
+    // The keys after it all gone, and the file had no trailing comma: neither does the result.
     expect(editJsonc(text, { model: "auto" })).toBe(`{
-  "model": "auto", // pinned
+  "model": "auto" // pinned
   /* The theme,
      dark at night */
 }
@@ -68,6 +69,25 @@ describe("JSON with comments", () => {
     );
     expect(parseJsonc(editJsonc("{ // empty\n}", { a: 1 }))).toEqual({ a: 1 });
     expect(editJsonc('{"a": 1}', { a: 1, b: 2 })).toBe('{"a": 1, "b": 2}');
+  });
+
+  it("gives back the file as it was when a key it added is removed, in either comma style", () => {
+    const status = { statusLine: { type: "command", command: "seshi statusline" } };
+    for (const text of [
+      '{\n  "model": "auto" // pinned\n}\n',
+      '{\n  "model": "auto", // pinned\n}\n',
+      '{"model":"auto" /* keep me */}',
+      '{"model":"auto", /* keep me */}',
+      '{\r  // mine\r  "model": "auto"\r}\r',
+    ]) {
+      const installed = editJsonc(text, { ...(parseJsonc(text) as object), ...status });
+      expect(parseJsonc(installed)).toEqual({ model: "auto", ...status });
+      expect(editJsonc(installed, { model: "auto" }), text).toBe(text);
+    }
+  });
+
+  it("refuses a comment that is never closed", () => {
+    expect(() => parseJsonc('{"model": "auto" /* open')).toThrow("not closed");
   });
 
   it("stays valid JSONC for any keys kept, removed, changed or added, wherever comments are", () => {
@@ -101,9 +121,11 @@ describe("JSON with comments", () => {
           : `  "${key}": ${pick(values)}${pick(blocks)}${comma}${pick(comments)}`;
       });
       const bom = random() < 0.2 ? "\uFEFF" : "";
-      const text = flat
+      const raw = flat
         ? `${bom}{${lines.join(" ")}}`
         : `${bom}{${pick(comments)}\n${lines.join("\n")}\n}\n`;
+      // Line breaks as \n, \r\n or a carriage return alone, all of which Copilot reads.
+      const text = raw.replaceAll("\n", pick(["\n", "\r\n", "\r"]));
       const all = parseJsonc(text) as Record<string, unknown>;
       const updated: Record<string, unknown> = {};
       for (const key of keys) {

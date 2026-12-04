@@ -38,12 +38,14 @@ function tokens(text: string): Token[] {
       end = Math.min(end + 1, text.length);
       kind = "string";
     } else if (c === "/" && text[i + 1] === "/") {
-      end = text.indexOf("\n", i);
-      if (end === -1) end = text.length;
+      // To the line's end: a line feed, or a carriage return alone, as Copilot reads it.
+      end = i + 2;
+      while (end < text.length && text[end] !== "\n" && text[end] !== "\r") end++;
       kind = "comment";
     } else if (c === "/" && text[i + 1] === "*") {
       end = text.indexOf("*/", i + 2);
-      end = end === -1 ? text.length : end + 2;
+      if (end === -1) throw new SyntaxError("a /* comment is not closed");
+      end += 2;
       kind = "comment";
     } else if (PUNCT.includes(c)) {
       end = i + 1;
@@ -127,17 +129,17 @@ function removalEnd(text: string, all: Token[], from: number, wholeLine: boolean
   for (const t of all) {
     if (t.start < end) continue;
     const part = text.slice(t.start, t.end);
-    if (t.kind === "comment" && !part.includes("\n")) {
+    if (t.kind === "comment" && !/[\r\n]/.test(part)) {
       end = t.end;
       continue;
     }
     if (t.kind === "space") {
-      const newline = part.indexOf("\n");
-      if (newline === -1) {
+      const newline = lineBreak(part);
+      if (!newline) {
         end = t.end;
         continue;
       }
-      if (wholeLine) end = t.start + newline + 1;
+      if (wholeLine) end = t.start + newline.index + newline.length;
     }
     break;
   }
@@ -145,16 +147,33 @@ function removalEnd(text: string, all: Token[], from: number, wholeLine: boolean
 }
 
 /** Where keys added after a member go: the end of its line, past the comments on it (one that
- * runs on to other lines included); or right after it, in an object on one line. */
+ * runs on to other lines included); or, in an object on one line, past its comments. */
 function insertAt(text: string, all: Token[], from: number): { at: number; newline: boolean } {
+  let at = from;
   for (const t of all) {
     if (t.start < from) continue;
-    if (t.kind === "comment") continue;
-    const newline = t.kind === "space" ? text.slice(t.start, t.end).indexOf("\n") : -1;
-    if (newline !== -1) return { at: t.start + newline, newline: true };
+    if (t.kind === "comment") {
+      at = t.end;
+      continue;
+    }
+    const newline = t.kind === "space" ? lineBreak(text.slice(t.start, t.end)) : undefined;
+    if (newline) return { at: t.start + newline.index, newline: true };
     if (t.kind !== "space") break;
   }
-  return { at: from, newline: false };
+  return { at, newline: false };
+}
+
+/** The first line break in `text`: \r\n, \n or a carriage return alone. */
+function lineBreak(text: string): { index: number; length: number } | undefined {
+  const found = /\r\n|\r|\n/.exec(text);
+  return found ? { index: found.index, length: found[0].length } : undefined;
+}
+
+/** `at`, moved back over the spaces before it on its line. */
+function spaceBefore(text: string, at: number): number {
+  let start = at;
+  while (start > 0 && (text[start - 1] === " " || text[start - 1] === "\t")) start--;
+  return start;
 }
 
 /** `text`, a JSONC object, holding `updated`: each top-level key that differs replaced, added or
@@ -163,7 +182,10 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
   const before = parseJsonc(text) as Record<string, unknown>;
   const all = tokens(text);
   const { open, list } = members(text, all);
-  const lineStart = (at: number) => text.lastIndexOf("\n", at - 1) + 1;
+  const lineStart = (at: number) =>
+    Math.max(text.lastIndexOf("\n", at - 1), text.lastIndexOf("\r", at - 1)) + 1;
+  // New lines as the file breaks its own: \r\n, \n or a carriage return alone.
+  const eol = /\r\n/.test(text) ? "\r\n" : /\n/.test(text) ? "\n" : /\r/.test(text) ? "\r" : "\n";
   const aloneFrom = (at: number) => {
     const start = lineStart(at);
     return start > open.start && /^[ \t]*$/.test(text.slice(start, at)) ? start : undefined;
@@ -171,50 +193,72 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
   const first = list[0];
   const firstLine = first ? aloneFrom(first.keyStart) : undefined;
   const indent = first && firstLine !== undefined ? text.slice(firstLine, first.keyStart) : "  ";
-  const value = (v: unknown) => JSON.stringify(v, null, 2).split("\n").join(`\n${indent}`);
+  const value = (v: unknown) => JSON.stringify(v, null, 2).split("\n").join(`${eol}${indent}`);
   const edits: { start: number; end: number; text: string }[] = [];
 
+  // The file's own style at its end: a trailing comma after its last key, or none.
+  const trailing = list[list.length - 1]?.comma !== undefined;
+  const kept = list.filter((m) => Object.hasOwn(updated, m.key));
+  const last = kept[kept.length - 1];
+
+  const removed: { start: number; end: number }[] = [];
   for (const m of list) {
     if (!Object.hasOwn(updated, m.key)) {
       // The member, its own comma, and a comment after it on its line: whole tokens only.
       // Its line too when nothing else is on it: then the line's indent and break go with it.
       const alone = aloneFrom(m.keyStart);
       const end = removalEnd(text, all, m.comma?.end ?? m.valueEnd, alone !== undefined);
-      const whole = alone !== undefined && text[end - 1] === "\n";
-      edits.push({ start: whole ? alone : m.keyStart, end, text: "" });
+      const whole = alone !== undefined && /[\r\n]/.test(text[end - 1] ?? "");
+      // On a line it shares, the last key takes the space before it too.
+      const next = all.find((t) => t.start >= end && significant(t));
+      const closes = next !== undefined && text[next.start] === "}";
+      const start = whole
+        ? (alone as number)
+        : alone === undefined && closes
+          ? spaceBefore(text, m.keyStart)
+          : m.keyStart;
+      removed.push({ start, end });
     } else if (JSON.stringify(before[m.key]) !== JSON.stringify(updated[m.key])) {
       edits.push({ start: m.valueStart, end: m.valueEnd, text: value(updated[m.key]) });
     }
   }
 
+  // Removals that meet are one.
+  for (const range of removed.sort((a, b) => a.start - b.start)) {
+    const prior = edits.findLast((e) => e.text === "" && e.end >= range.start);
+    if (prior) prior.end = Math.max(prior.end, range.end);
+    else edits.push({ ...range, text: "" });
+  }
+
   const added = Object.keys(updated)
     .filter((key) => !Object.hasOwn(before, key))
     .map((key) => `${JSON.stringify(key)}: ${value(updated[key])}`);
-  if (added.length > 0) {
-    const kept = list.filter((m) => Object.hasOwn(updated, m.key));
-    const last = kept[kept.length - 1];
-    if (!last) {
-      edits.push({
-        start: open.end,
-        end: open.end,
-        text: `\n${indent}${added.join(`,\n${indent}`)}\n`,
-      });
+  const end = trailing ? "," : "";
+  if (added.length > 0 && !last) {
+    edits.push({
+      start: open.end,
+      end: open.end,
+      text: `${eol}${indent}${added.join(`,${eol}${indent}`)}${end}${eol}`,
+    });
+  } else if (added.length > 0 && last) {
+    // After the last kept key's line, so a comment on it stays with it; the new keys end as the
+    // file's last key did, so removing them gives back the file as it was.
+    const place = insertAt(text, all, last.comma?.end ?? last.valueEnd);
+    const comma = last.comma ? "" : ",";
+    const body = place.newline
+      ? `${eol}${indent}${added.join(`,${eol}${indent}`)}${end}`
+      : ` ${added.join(", ")}${end}`;
+    // The comma after its value, then the new keys: one edit when both are at one place.
+    if (comma && last.valueEnd < place.at) {
+      edits.push({ start: last.valueEnd, end: last.valueEnd, text: comma });
+      edits.push({ start: place.at, end: place.at, text: body });
     } else {
-      // After the last kept member's line, so a comment on it stays with it.
-      const after = last.comma?.end ?? last.valueEnd;
-      const place = insertAt(text, all, after);
-      const comma = last.comma ? "" : ",";
-      const body = place.newline
-        ? `\n${indent}${added.join(`,\n${indent}`)}`
-        : ` ${added.join(", ")}`;
-      // The comma after its value, then the new keys: one edit when both are at one place.
-      if (comma && last.valueEnd < place.at) {
-        edits.push({ start: last.valueEnd, end: last.valueEnd, text: comma });
-        edits.push({ start: place.at, end: place.at, text: body });
-      } else {
-        edits.push({ start: place.at, end: place.at, text: comma + body });
-      }
+      edits.push({ start: place.at, end: place.at, text: comma + body });
     }
+  } else if (last?.comma && last !== list[list.length - 1] && !trailing) {
+    // The keys after the last kept one are gone, and the file had no trailing comma: its comma
+    // (the one install added) goes too.
+    edits.push({ start: last.comma.start, end: last.comma.end, text: "" });
   }
 
   // From the end; at one place, a removal before what is added there.
