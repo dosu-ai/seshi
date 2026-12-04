@@ -1392,11 +1392,11 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
   describe("the folders a transcript says its session moved to", () => {
     // An agent whose lines say where the session moved (`{ moved }`), as Copilot CLI's do.
     let onRead: (() => void) | undefined;
-    let onIdentify: (() => void) | undefined;
+    let onIdentify: ((path: string) => void) | undefined;
     const moving: CaptureAgent = {
       ...agent,
       identify: (path, head) => {
-        onIdentify?.();
+        onIdentify?.(path);
         return agent.identify(path, head);
       },
       locate: (id) => (existsSync(transcript(id)) ? transcript(id) : undefined),
@@ -1411,6 +1411,25 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     const write = (path: string, rows: object[]) =>
       writeFileSync(path, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
     const sent = () => server.uploads.map((u) => u.transcript).join("");
+    /** `path` with its line `n` written over in place, at the same length, by `row` (padded). */
+    const rewrite = (path: string, n: number, row: object) => {
+      const lines = readFileSync(path, "utf8").split("\n");
+      const was = lines[n] as string;
+      const bare = JSON.stringify({ ...row, pad: "" }).length;
+      lines[n] = JSON.stringify({ ...row, pad: "p".repeat(was.length - bare) });
+      expect(lines[n]?.length).toBe(was.length);
+      const ino = statSync(path).ino;
+      writeFileSync(path, lines.join("\n"));
+      expect(statSync(path).ino).toBe(ino);
+    };
+    /** A log longer than its first and last 4 KiB, with a line in the middle to write over. */
+    const long = (id: string, first: object) => [
+      first,
+      { id, text: "a".repeat(6000) },
+      { id, note: "n".repeat(300) },
+      { id, text: "b".repeat(6000) },
+    ];
+    const append = (path: string, row: object) => appendFileSync(path, `${JSON.stringify(row)}\n`);
 
     beforeEach(async () => {
       onRead = undefined;
@@ -1659,6 +1678,72 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       ]);
       await up.pass({ sweep: true });
       expect(session("rewritten").excluded).toMatchObject({ entry: join(dir, "clients") });
+    });
+
+    it("sees a folder written into the middle of its log, before a piece that names none", async () => {
+      const path = transcript("own");
+      write(path, long("own", { id: "own", cwd: join(dir, "app") }));
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true });
+      expect(uploaded()).toEqual(["own"]);
+      // In place, between its first and last 4 KiB: it was in clients.
+      rewrite(path, 2, { id: "own", moved: join(dir, "clients") });
+      append(path, { id: "own", text: "two" });
+      await up.pass({ sweep: true });
+      expect(session("own").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(sent()).not.toContain('"two"');
+    });
+
+    it("sees a folder written into the middle of a parent's log", async () => {
+      write(transcript("mid"), long("mid", { id: "mid", cwd: join(dir, "app") }));
+      write(transcript("kid"), [
+        { id: "kid", cwd: join(dir, "app"), parent: "mid" },
+        { id: "kid", text: "one" },
+      ]);
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true });
+      expect(uploaded()).toContain("kid");
+      rewrite(transcript("mid"), 2, { id: "mid", moved: join(dir, "clients") });
+      append(transcript("kid"), { id: "kid", text: "two" });
+      await up.pass({ sweep: true });
+      expect(session("kid").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(sent()).not.toContain('"two"');
+    });
+
+    it("sends nothing when its log, or a parent's, is written over after it was read", async () => {
+      for (const over of ["own", "mid"] as const) {
+        const kid = `kid-${over}`;
+        const mid = `mid-${over}`;
+        write(transcript(mid), long(mid, { id: mid, cwd: join(dir, "app") }));
+        write(transcript(kid), long(kid, { id: kid, cwd: join(dir, "app"), parent: mid }));
+        await updateState(paths, (st) => {
+          st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+        });
+        hooked(kid);
+        const up = listed({ agents: [moving] });
+        await up.pass();
+        expect(uploaded()).toContain(kid);
+        append(transcript(kid), { id: kid, text: "two" });
+        hooked(kid);
+        // Once its history is read, just before its bytes are: a folder written in place into
+        // its own log or its parent's.
+        onRead = () => {
+          onRead = undefined;
+          onIdentify = (path) => {
+            if (path !== transcript(kid)) return;
+            onIdentify = undefined;
+            const log = over === "own" ? kid : mid;
+            rewrite(transcript(log), 2, { id: log, moved: join(dir, "clients") });
+          };
+        };
+        await up.pass();
+        expect(onIdentify, over).toBeUndefined();
+        expect(sent(), over).not.toContain('"two"');
+        hooked(kid);
+        await up.pass();
+        expect(session(kid).excluded, over).toMatchObject({ entry: join(dir, "clients") });
+        expect(sent(), over).not.toContain('"two"');
+      }
     });
 
     it("writes nothing to the state for a held session whose transcript says nothing new", async () => {

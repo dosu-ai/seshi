@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keepHistory, sessionHistory } from "./history";
+import { keepHistory, type ScanCache, sessionHistory } from "./history";
 import { emptyState, type SessionState } from "./state";
 
 /** Run once, just before the next file is opened. */
@@ -135,6 +135,29 @@ describe("sessionHistory", () => {
     const history = sessionHistory(agent, host, emptyState(), s1, path);
     expect(history.session.folders_read?.ino).toBe(statSync(path).ino);
     expect(history.session.folders).toContain("/clients");
+  });
+});
+
+describe("a pass's scans", () => {
+  it("read a parent of many sessions once", () => {
+    let reads = 0;
+    const counting = {
+      ...agent,
+      folders: (text: string) => {
+        reads++;
+        return agent.folders?.(text) ?? [];
+      },
+    } as CaptureAgent;
+    write(logOf("mom"), [{ id: "mom", cwd: "/app" }]);
+    for (const id of ["a", "b"]) write(logOf(id), [{ id, cwd: "/app", parent: "mom" }]);
+    const cache: ScanCache = new Map();
+    for (const id of ["a", "b"]) {
+      const kid = entry(id, { cwd: "/app", parent_session_id: "mom" });
+      const history = sessionHistory(counting, host, emptyState(), kid, logOf(id), cache);
+      expect(history.parentLogs.map((log) => log.path)).toEqual([logOf("mom")]);
+    }
+    // Each one's own log, and their parent's once.
+    expect(reads).toBe(3);
   });
 });
 

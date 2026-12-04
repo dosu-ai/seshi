@@ -15,6 +15,7 @@ import {
   readHead,
   readState,
   resolveLabels,
+  type ScanCache,
   type SessionState,
   StateUnreadable,
   sendLimit,
@@ -442,6 +443,7 @@ async function upload(
   const agentCounts: Record<string, number> = {};
   let fromMs: number | undefined;
   let toMs: number | undefined;
+  const scans: ScanCache = new Map();
   for (const { path, agent, info, activeMs, keep } of candidates) {
     const key = sessionKey(agent.name, info.session_id);
     if (seen.has(key)) continue;
@@ -465,6 +467,7 @@ async function upload(
             first_seen: now.toISOString(),
           },
       keep ? undefined : path,
+      scans,
     );
     if (history.unreadable) {
       outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });

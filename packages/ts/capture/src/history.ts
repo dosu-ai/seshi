@@ -31,7 +31,22 @@ export interface History {
   parents: Map<string, SessionState>;
   /** A transcript it needs could not be read now: decide nothing of it until it can be. */
   unreadable: boolean;
+  /** Its parents' logs as they were read for it: an upload of it goes ahead only while they
+   * still are (`unchangedLog`). Its own is its `folders_read`. */
+  parentLogs: LogRead[];
 }
+
+/** A log as a scan read it: the file, how far, and the sha256 of all it read. */
+export interface LogRead {
+  path: string;
+  offset: number;
+  ino: number;
+  hash: string;
+}
+
+/** Logs read in one pass, by file and its size and times: a parent of many sessions is read once
+ * a pass, not once for each. */
+export type ScanCache = Map<string, { folders: string[]; offset: number; hash: string }>;
 
 /** `session`'s history. `session` is the state's entry, or one made for a session the state has
  * no record of (a sweep's or `seshi upload`'s find); `path` is its transcript, when it has one
@@ -42,13 +57,22 @@ export function sessionHistory(
   state: CaptureState,
   session: SessionState,
   path: string | undefined,
+  cache?: ScanCache,
 ): History {
   const view: CaptureState = { ...state, sessions: { ...state.sessions } };
   const parents = new Map<string, SessionState>();
+  const parentLogs: LogRead[] = [];
+  const unreadable = (at: SessionState): History => ({
+    session: at,
+    state: view,
+    parents,
+    unreadable: true,
+    parentLogs,
+  });
   let self = path ? withLogFacts(agent, session, path) : session;
-  const own = path ? scanned(agent, self, path) : self;
-  if (own === undefined) return { session: self, state: view, parents, unreadable: true };
-  self = own;
+  const own = path ? scanned(agent, self, path, cache) : { entry: self };
+  if (own === undefined) return unreadable(self);
+  self = own.entry;
   view.sessions[sessionKey(agent.name, self.session_id)] = self;
 
   const visited = new Set([self.session_id]);
@@ -72,19 +96,20 @@ export function sessionHistory(
       else if (entry.parent_session_id === undefined && existsSync(log)) {
         // Its log is there but does not say whose it is (nothing written yet, a first line
         // longer than is read): its own parent is not known, so nothing is decided until it is.
-        return { session: self, state: view, parents, unreadable: true };
+        return unreadable(self);
       }
     }
     if (log) {
-      const read = scanned(agent, entry, log);
-      if (read === undefined) return { session: self, state: view, parents, unreadable: true };
-      entry = read;
+      const read = scanned(agent, entry, log, cache);
+      if (read === undefined) return unreadable(self);
+      entry = read.entry;
+      if (read.log) parentLogs.push(read.log);
     }
     if (known && entry !== known) parents.set(key, entry);
     view.sessions[key] = entry;
     parent = entry.parent_session_id;
   }
-  return { session: self, state: view, parents, unreadable: false };
+  return { session: self, state: view, parents, unreadable: false, parentLogs };
 }
 
 /** `known`, the state's entry, with the folder and parent a find or its log names where it lacks
@@ -135,38 +160,55 @@ function withLogFacts(agent: CaptureAgent, session: SessionState, path: string):
   return info?.session_id === session.session_id ? withFound(session, info) : session;
 }
 
-/** `entry` with the folders `path` names past what was read of it (`folders_read`): read again
- * from the start when it is another file than the one read (a new path, a replaced file, a
- * shorter one). Undefined when it cannot be read; `entry` itself when it is gone or names
- * nothing new. All of it from one open file, so the file whose folders were read is the one
- * whose identity is kept. */
-function scanned(agent: CaptureAgent, entry: SessionState, path: string): SessionState | undefined {
-  if (!agent.folders) return entry;
+/** `entry` with the folders `path` names, read from its start every time: a scan that went on
+ * from where the last one stopped would miss a folder written in place into what it had read
+ * (a few milliseconds for a log of megabytes). Undefined when it cannot be read; `entry` itself,
+ * and no `log`, when it is gone; `entry` itself when it names nothing new. All of it from one
+ * open file, so the file whose folders were read is the one whose identity is kept. */
+function scanned(
+  agent: CaptureAgent,
+  entry: SessionState,
+  path: string,
+  cache?: ScanCache,
+): { entry: SessionState; log?: LogRead } | undefined {
+  if (!agent.folders) return { entry };
   let fd: number;
   try {
     fd = openSync(path, "r");
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ENOENT" ? entry : undefined;
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? { entry } : undefined;
   }
   try {
-    const { ino, size } = fstatSync(fd);
+    const stat = fstatSync(fd);
+    const key = [path, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join("\0");
+    let found = cache?.get(key);
+    if (!found) {
+      const hash = createHash("sha256");
+      const read = readFolders(agent, fd, 0, stat.size, hash);
+      if (!read) return undefined;
+      found = { ...read, hash: hash.digest("hex") };
+      cache?.set(key, found);
+    }
+    const log: LogRead = { path, offset: found.offset, ino: stat.ino, hash: found.hash };
     const done = entry.folders_read;
-    const same =
+    const known = entry.folders ?? (entry.cwd ? [entry.cwd] : []);
+    if (
       done?.path === path &&
-      done.ino === ino &&
-      done.offset <= size &&
-      (done.head === undefined || sameBytes(fd, done));
-    const from = same ? done.offset : 0;
-    const found = readFolders(agent, fd, from, size);
-    if (!found) return undefined;
-    if (same && found.offset === from && found.folders.length === 0) return entry;
+      done.ino === log.ino &&
+      done.offset === log.offset &&
+      done.hash === log.hash &&
+      found.folders.every((folder) => known.includes(folder))
+    ) {
+      return { entry, log };
+    }
     const next: SessionState = {
       ...entry,
       ...(entry.folders ? { folders: [...entry.folders] } : {}),
     };
+    // In the order the log names them: the last is where it is now.
     for (const folder of found.folders) seenIn(next, folder);
-    next.folders_read = { path, offset: found.offset, ino, ...fingerprint(fd, found.offset) };
-    return next;
+    next.folders_read = log;
+    return { entry: next, log };
   } catch {
     return undefined;
   } finally {
@@ -174,25 +216,28 @@ function scanned(agent: CaptureAgent, entry: SessionState, path: string): Sessio
   }
 }
 
-const PRINT_BYTES = 4096;
-
-/** sha256 of the open file `fd`'s first bytes and of the bytes just before `offset`. */
-function fingerprint(fd: number, offset: number): { head?: string; seam?: string } {
+/** Whether `log`'s file still has the bytes a scan read, where it read them. */
+export function unchangedLog(log: LogRead): boolean {
+  let fd: number | undefined;
   try {
-    const hash = (at: number, length: number) => {
-      const buffer = Buffer.alloc(length);
-      const read = readSync(fd, buffer, 0, length, at);
-      return createHash("sha256").update(buffer.subarray(0, read)).digest("hex");
-    };
-    const length = Math.min(PRINT_BYTES, offset);
-    return { head: hash(0, length), seam: hash(offset - length, length) };
+    fd = openSync(log.path, "r");
+    return fstatSync(fd).ino === log.ino && hashOf(fd, log.offset) === log.hash;
   } catch {
-    return {};
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
-/** The file still has the bytes `done` read, where it read them: not rewritten in place. */
-function sameBytes(fd: number, done: NonNullable<SessionState["folders_read"]>): boolean {
-  const now = fingerprint(fd, done.offset);
-  return now.head === done.head && now.seam === done.seam;
+/** sha256 of the open file `fd`'s first `length` bytes (fewer when it is shorter). */
+export function hashOf(fd: number, length: number): string {
+  const hash = createHash("sha256");
+  const buffer = Buffer.alloc(Math.max(1, Math.min(length, 1024 * 1024)));
+  for (let at = 0; at < length; ) {
+    const n = readSync(fd, buffer, 0, Math.min(buffer.length, length - at), at);
+    if (n === 0) break;
+    hash.update(buffer.subarray(0, n));
+    at += n;
+  }
+  return hash.digest("hex");
 }

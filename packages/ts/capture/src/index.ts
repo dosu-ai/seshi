@@ -11,6 +11,7 @@ export {
   type History,
   historyFacts,
   keepHistory,
+  type ScanCache,
   sessionHistory,
   withFound,
 } from "./history";

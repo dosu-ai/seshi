@@ -25,7 +25,16 @@ import {
   VERSION,
 } from "@seshi/model";
 import { appendLog } from "./files";
-import { type History, historyFacts, keepHistory, sessionHistory } from "./history";
+import {
+  type History,
+  hashOf,
+  historyFacts,
+  keepHistory,
+  type LogRead,
+  type ScanCache,
+  sessionHistory,
+  unchangedLog,
+} from "./history";
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
@@ -625,6 +634,7 @@ export class Uploader {
     let succeeded = false;
     let snapshot = initial;
     let orgChecked = false;
+    const scans: ScanCache = new Map();
     for (const key of keys) {
       if (summary.signIn) break;
       let session = state.sessions[key];
@@ -662,7 +672,7 @@ export class Uploader {
       session = await this.startOf(key, session, agent, path, state);
       // Judged by its whole history: the folders its transcript says it moved to, and its
       // parents', read now, from the state as it is (an earlier session may have changed it).
-      const history = sessionHistory(agent, this.host, readState(this.paths), session, path);
+      const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
       if (history.unreadable) continue;
       session = await this.keepHistory(key, history, session);
       const place = placeOf(session.cwd);
@@ -711,6 +721,7 @@ export class Uploader {
       const outcome = await this.sync(key, agent, place, path, size, {
         from,
         redactToolCalls: decision.redact_tool_calls !== undefined,
+        parentLogs: history.parentLogs,
       });
       summary.uploaded += outcome.uploaded;
       if (outcome.uploaded > 0) succeeded = true;
@@ -811,6 +822,7 @@ export class Uploader {
     const paths = new Map<string, string>();
     // What finds' histories learned of parents the state knows (a parent link read from a log).
     const parents = new Map<string, SessionState>();
+    const scans: ScanCache = new Map();
     for (const agent of this.agents.values()) {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
@@ -850,6 +862,7 @@ export class Uploader {
             started_at: started,
           },
           found.keep ? undefined : found.path,
+          scans,
         );
         if (history.unreadable) continue;
         for (const [key, found] of history.parents) parents.set(key, found);
@@ -1262,14 +1275,15 @@ export class Uploader {
     await this.save(key, this.refusedStep(code, text, size));
   }
 
-  /** `ino`: the file whose history was read; `"changed"` when `path` is another file now. */
+  /** `scanned`: the file whose history was read, and what was read of it; `"changed"` when
+   * `path` is another file now, or that part of it is not as it was read. */
   private piece(
     path: string,
     start: number,
     size: number,
     encoding: "jsonl" | "json",
     whole: boolean,
-    ino?: number,
+    scanned?: NonNullable<SessionState["folders_read"]>,
   ): { text: string; end: number } | null | "changed" {
     const length = size - start;
     if (length <= 0) return null;
@@ -1277,7 +1291,10 @@ export class Uploader {
     const fd = openSync(path, "r");
     let read = 0;
     try {
-      if (ino !== undefined && fstatSync(fd).ino !== ino) return "changed";
+      if (scanned?.ino !== undefined && fstatSync(fd).ino !== scanned.ino) return "changed";
+      if (scanned?.hash !== undefined && hashOf(fd, scanned.offset) !== scanned.hash) {
+        return "changed";
+      }
       while (read < length) {
         const n = readSync(fd, buffer, read, length - read, start + read);
         if (n === 0) break;
@@ -1383,10 +1400,11 @@ export class Uploader {
     place: Place,
     path: string,
     size: number,
-    how: { from?: string; redactToolCalls?: boolean } = {},
+    how: { from?: string; redactToolCalls?: boolean; parentLogs?: readonly LogRead[] } = {},
   ): Promise<SyncOutcome> {
     const from = how.from ?? path;
     const redactToolCalls = how.redactToolCalls === true;
+    const parentLogs = how.parentLogs ?? [];
     let uploaded = 0;
     let retry: Retry = { replace: false, forceWhole: false, recoveries: 0 };
     let rebuilding = false;
@@ -1403,7 +1421,7 @@ export class Uploader {
       const prepared = await this.prepare(
         key,
         agent,
-        { path, from, redactToolCalls },
+        { path, from, redactToolCalls, parentLogs },
         size,
         session,
         retry,
@@ -1432,7 +1450,12 @@ export class Uploader {
   private async prepare(
     key: string,
     agent: CaptureAgent,
-    { path, from, redactToolCalls }: { path: string; from: string; redactToolCalls: boolean },
+    {
+      path,
+      from,
+      redactToolCalls,
+      parentLogs,
+    }: { path: string; from: string; redactToolCalls: boolean; parentLogs: readonly LogRead[] },
     size: number,
     session: SessionState,
     retry: Retry,
@@ -1459,10 +1482,14 @@ export class Uploader {
       await this.refuse(key, "tool_calls_not_redactable", why, size);
       return { stop: { failed: true } };
     }
-    // Only from the file its history was read from: the next pass reads another one first.
+    // A parent's log that changed since it was read for this session: the next pass reads it
+    // again and judges the session by what it says now.
+    if (parentLogs.some((log) => !unchangedLog(log))) return { stop: {} };
+    // Only from the file its history was read from, as it was read: the next pass reads it
+    // again first.
     const scanned =
       agent.folders && from === path && session.folders_read?.path === path
-        ? session.folders_read.ino
+        ? session.folders_read
         : undefined;
     const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent.encoding, whole, scanned);
     if (!piece || piece === "changed") return { stop: {} };
