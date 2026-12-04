@@ -86,10 +86,14 @@ describe("usageCost", () => {
     const over = { ...usage, cache_creation_1h_input_tokens: 9_000 };
     // 1,000 × 2 + 20,000 × 0.2 + 3,000 × 4 + 500 × 10, per million.
     expect(usageCost(over, MODEL, at("2026-02-01T00:00:00Z"))).toBeCloseTo(0.023, 10);
-    // No 1-hour rate (the later period): unpriced rather than guessed.
-    expect(usageCost(usage, MODEL, at("2026-07-01T00:00:00Z"))).toBeUndefined();
+    // No 1-hour rate (the later period): a Claude model's is twice its input rate,
+    // 1,000 × 1 + 20,000 × 0.1 + 2,000 × 1.25 + 1,000 × 2 + 500 × 5, per million.
+    expect(usageCost(usage, MODEL, at("2026-07-01T00:00:00Z"))).toBeCloseTo(0.01, 10);
+    // and any other model's is not known.
+    const other = { ...MODEL, model: "acme-test-1" };
+    expect(usageCost(usage, other, at("2026-07-01T00:00:00Z"))).toBeUndefined();
     const fiveMinutes = { ...usage, cache_creation_1h_input_tokens: 0 };
-    expect(usageCost(fiveMinutes, MODEL, at("2026-07-01T00:00:00Z"))).toBeGreaterThan(0);
+    expect(usageCost(fiveMinutes, other, at("2026-07-01T00:00:00Z"))).toBeGreaterThan(0);
   });
 
   it("takes cached tokens out of input for a model whose usage counts them in it", () => {
@@ -261,6 +265,13 @@ describe("callCost", () => {
     expect(
       callCost({ id: "c", model: opus, usage, parameters: { speed: "turbo" } }),
     ).toBeUndefined();
+  });
+
+  it("leaves a fast call through another provider unpriced, whatever rates it falls back to", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    const call = { id: "c", model: "claude-opus-5-5", usage, parameters: { speed: "fast" } };
+    expect(callCost({ ...call, provider: "anthropic" })).toBeGreaterThan(0);
+    expect(callCost({ ...call, provider: "vertex_ai" })).toBeUndefined();
   });
 
   it("applies the fast-mode multiple to Anthropic's own rates only", () => {

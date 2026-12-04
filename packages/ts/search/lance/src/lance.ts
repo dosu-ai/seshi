@@ -72,7 +72,8 @@ import {
 
 /** The layout of the tables and `meta`: an index written under another is rebuilt beside it. 2:
  * events' `seq`, `tool_call_id`, `ok` and `chars`, sessions' `event_count`, `llm_calls`, and
- * the role in an event's `id`. 3: `llm_calls`' `cost_usd`. */
+ * the role in an event's `id`. 3: `llm_calls`' `cost_usd`. 4: `llm_calls`'
+ * `cache_creation_1h_input_tokens`. */
 export const LANCE_SCHEMA = "seshi/search-lance/4";
 
 /** The steps of `commit()`, in order: what a crash test fails before. */

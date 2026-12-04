@@ -26,6 +26,17 @@ describe("claudeCodeCalls", () => {
   });
 });
 
+describe("claudeCodeCalls speed", () => {
+  it("takes the speed of the request's last line that reports one", () => {
+    const fast = line("req_1", { input_tokens: 10, output_tokens: 1, speed: "fast" });
+    const standard = line("req_1", { input_tokens: 10, output_tokens: 5, speed: "standard" });
+    expect(claudeCodeCalls([fast, standard].join("\n")).calls[0]?.parameters).toBeUndefined();
+    expect(claudeCodeCalls([standard, fast].join("\n")).calls[0]?.parameters).toEqual({
+      speed: "fast",
+    });
+  });
+});
+
 describe("claudeCodeCalls cache writes", () => {
   it("keeps the 1-hour part of the cache writes", () => {
     const usage = {

@@ -31,7 +31,8 @@ import { indexText, MATCH_END, MATCH_START } from "./snippet";
  * feeds. 3: sessions' `agent` column is `format`, and the feed's copies of entries written
  * before seshi 0.16 carry the format filled in from the session. 4: sessions gained `labels`. 5:
  * sessions' `repo`, `harness`, `agent_version` and `models`. 6: events' `seq`, `tool_call_id`, `ok`
- * and `chars`, sessions' `event_count`, and the `llm_calls` table. 7: `llm_calls`' `cost_usd`. */
+ * and `chars`, sessions' `event_count`, and the `llm_calls` table. 7: `llm_calls`' `cost_usd`.
+ * 8: `llm_calls`' `cache_creation_1h_input_tokens`. */
 export const INDEX_SCHEMA = "seshi/search-index/8";
 
 const SNIPPET_TOKENS = 24;

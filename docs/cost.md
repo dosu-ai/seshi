@@ -55,7 +55,9 @@ WHERE c.started_at > now() - INTERVAL 30 DAY GROUP BY ALL ORDER BY usd DESC NULL
   Claude Code and the Claude Console record the two apart, and a trace keeps
   `cache_creation_input_tokens` (all writes) and `cache_creation_1h_input_tokens` (the 1-hour
   part of them). The 1-hour part is priced at Tokedex's `cacheWriteLong` rate, the rest at the
-  5-minute rate; a call with 1-hour writes on prices with no 1-hour rate is left unpriced. Older
+  5-minute rate. Where the catalogue has no 1-hour rate for a Claude model (some Bedrock and
+  Azure entries), it is Anthropic's rule for every Claude model, twice the input rate; any other
+  model with 1-hour writes and no such rate is left unpriced. Older
   seshi versions refuse a trace that holds `cache_creation_1h_input_tokens`: upgrade every
   client and server that reads the bucket.
 

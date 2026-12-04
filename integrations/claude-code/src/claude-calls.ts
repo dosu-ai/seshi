@@ -68,8 +68,14 @@ export function claudeCodeCalls(transcript: string): SourceCalls {
     if (usage) call.usage = usage;
     // Fast mode (`speed: "fast"` on the request) is billed at a premium; the API says which
     // speed served the call in `usage.speed`. The standard speed is left unsaid, as it was before.
+    // Like the usage, the last line that reports one wins.
     const speed = isObject(message.usage) ? text(message.usage.speed) : undefined;
     if (speed && speed !== "standard") call.parameters = { ...call.parameters, speed };
+    else if (speed === "standard" && call.parameters?.speed !== undefined) {
+      const { speed: _fast, ...rest } = call.parameters;
+      if (Object.keys(rest).length > 0) call.parameters = rest;
+      else delete call.parameters;
+    }
     calls.set(id, call);
     sites.push({ timestamp: row.timestamp, call: id });
   }

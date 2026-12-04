@@ -176,11 +176,17 @@ export function inputHoldsCache(usage: TokenUsage, format?: string, model?: stri
   return !(model !== undefined && modelKey(model).startsWith("claude"));
 }
 
+/** A Claude 1-hour cache write's price, as a multiple of the input rate
+ * (https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching). */
+const CLAUDE_HOUR_WRITE = 2;
+
 /** What `usage` costs under `prices` at `at` (epoch ms), in USD. `holdsCache` says whether
  * `input_tokens` counts the cache reads and writes (`inputHoldsCache`). Reasoning tokens are part
  * of `output_tokens`, as providers bill them. Cache writes are priced at the 5-minute rate except
- * `cache_creation_1h_input_tokens`, their 1-hour part, at the 1-hour rate; `undefined` when there
- * are 1-hour writes and the prices have no 1-hour rate. */
+ * `cache_creation_1h_input_tokens`, their 1-hour part, at the 1-hour rate. Where the catalogue
+ * has no 1-hour rate for a Claude model, it is Anthropic's rule for every Claude model and
+ * platform: twice the input rate. Other models with 1-hour writes and no such rate are
+ * `undefined`. */
 export function usageCost(
   usage: TokenUsage,
   prices: ModelPrices,
@@ -200,7 +206,9 @@ export function usageCost(
   const tier = (period.tiers ?? []).filter((t) => prompt > t.above_input_tokens).at(-1);
   const rate = (key: keyof Rates): number | undefined => tier?.[key] ?? period[key];
   const inputRate = rate("input") as number;
-  const hourRate = rate("cache_write_1h");
+  const hourRate =
+    rate("cache_write_1h") ??
+    (modelKey(prices.model).startsWith("claude") ? CLAUDE_HOUR_WRITE * inputRate : undefined);
   if (cacheWriteHour > 0 && hourRate === undefined) return undefined;
   const usd =
     input * inputRate +
@@ -230,6 +238,10 @@ export function speedMultiplier(call: LlmCall, prices: ModelPrices): number | un
   const speed = call.parameters?.speed;
   if (speed === undefined || speed === null || speed === "standard") return 1;
   if (speed !== "fast" || prices.provider !== "anthropic") return undefined;
+  // A call through another provider priced at Anthropic's rates only because the table has none
+  // of that provider's.
+  const provider = providerKey(call.provider);
+  if (provider !== undefined && provider !== "anthropic") return undefined;
   if (typeof call.model !== "string") return undefined;
   return FAST_MODE_MULTIPLIERS[modelKey(call.model)];
 }
