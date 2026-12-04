@@ -6,6 +6,8 @@ export {
   withLock,
   writePrivateFile,
 } from "./files";
+export { type FoldersRead, readFolders } from "./folders";
+export { type History, historyFacts, keepHistory, sessionHistory } from "./history";
 export {
   forgetHandedTranscript,
   type HookOutcome,
