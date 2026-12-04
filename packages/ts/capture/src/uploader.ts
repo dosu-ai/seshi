@@ -1111,14 +1111,14 @@ export class Uploader {
     if (size === 0) return false;
     if (session.error?.permanent && session.error.size === size) return false;
     const limit = sendLimit(session, size);
-    if (session.rebuild && this.rebuildDue(session.rebuild)) return limit > 0;
-    if (!session.stored) return limit > 0 && session.held_at_size !== limit;
     const offset = session.file_offset ?? 0;
     const replaced = from !== undefined && replacedSince(session, from, offset);
     // A pause stopped it: the server keeps what it has, and another file at its path is not
-    // sent, not even up to where the pause stopped it. (A transcript that moved to another path
-    // is sent as before.)
+    // sent, not even up to where the pause stopped it, nor rebuilt from. (A transcript that
+    // moved to another path is sent as before.)
     if (replaced && session.frozen && session.sent_path === session.path) return false;
+    if (session.rebuild && this.rebuildDue(session.rebuild)) return limit > 0;
+    if (!session.stored) return limit > 0 && session.held_at_size !== limit;
     return limit !== offset || replaced;
   }
 

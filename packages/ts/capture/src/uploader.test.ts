@@ -1719,6 +1719,21 @@ describe("a pause stops sessions where they are (F9.5, revised 15 Nov 2026)", ()
     expect(server.sessions.get("s1")?.text).toBe(head);
   });
 
+  it("counts no work for a paused session whose file was replaced, a rebuild due or not", async () => {
+    writeFileSync(transcript(), head);
+    hooked();
+    await uploader().pass();
+    await pauseNow();
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    await updateState(paths, (s) => {
+      (s.sessions["fake:s1"] as SessionState).rebuild = { at: clock.toISOString(), key: "k1" };
+    });
+    expect(await uploader().pass()).toMatchObject({ uploaded: 0, queued: 0 });
+    expect(server.uploads).toHaveLength(1);
+  });
+
   it("keeps a session started during a pause off, by hook, by sweep or first seen after it", async () => {
     await updateState(paths, (s) => {
       s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
