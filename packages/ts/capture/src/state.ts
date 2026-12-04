@@ -15,13 +15,15 @@ export interface Problem {
   word?: string;
 }
 
-/** sha256 of a transcript's first bytes and of those just before `end`, and its modified time
- * when they were read (`mtime`, which spares reading them again while it is the same). */
+/** sha256 of a transcript's first bytes and of those just before `end`, and its modified and
+ * changed times when they were read (`mtime`, `ctime`: while both are the same, the bytes are not
+ * read again). */
 export interface SentCheck {
   head: string;
   seam: string;
   end: number;
   mtime?: number;
+  ctime?: number;
 }
 
 export interface SessionState {

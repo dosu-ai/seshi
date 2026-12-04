@@ -8,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -554,6 +555,25 @@ describe("the upload protocol", () => {
     const before = server.uploads.length;
     await uploader().pass();
     expect(server.uploads).toHaveLength(before);
+  });
+
+  it("sends a transcript whole again when a copy that keeps the sent file's modified time takes its place", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    // A whole second, so the copy can be given the very same modified time.
+    const at = new Date("2026-10-31T00:00:00Z");
+    utimesSync(transcript(), at, at);
+    hooked();
+    await uploader().pass();
+    // Past the file system's clock tick, so the copy's changed time is its own.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // As `cp -p` or a restore from a backup leaves it: the same size and modified time.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos"));
+    utimesSync(next, at, at);
+    renameSync(next, transcript());
+    expect(statSync(transcript()).mtimeMs).toBe(at.getTime());
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos"));
   });
 
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {

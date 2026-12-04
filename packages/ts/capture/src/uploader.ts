@@ -297,11 +297,13 @@ function fdCheck(fd: number, end: number): SentCheck {
     return createHash("sha256").update(buffer.subarray(0, read)).digest("hex");
   };
   const length = Math.min(CHECK_BYTES, end);
+  const { mtimeMs, ctimeMs } = fstatSync(fd);
   return {
     head: hash(0, length),
     seam: hash(end - length, length),
     end,
-    mtime: fstatSync(fd).mtimeMs,
+    mtime: mtimeMs,
+    ctime: ctimeMs,
   };
 }
 
@@ -319,13 +321,16 @@ export function fileCheck(path: string, end: number): SentCheck | undefined {
 }
 
 /** The file at the session's path is not the one its sent bytes came from. A file shorter than
- * what was sent is sent whole anyway (`limit < offset`); one not modified since is the same. */
+ * what was sent is sent whole anyway (`limit < offset`); one not written since is the same:
+ * both its times unchanged, since a copy can set its modified time back but not its changed
+ * time. */
 function replacedSince(session: SessionState, from: string, offset: number): boolean {
   const sent = session.sent_check;
   if (!sent || offset === 0 || sent.end > offset) return false;
-  if (sent.mtime !== undefined) {
+  if (sent.mtime !== undefined && sent.ctime !== undefined) {
     try {
-      if (statSync(from).mtimeMs === sent.mtime) return false;
+      const { mtimeMs, ctimeMs } = statSync(from);
+      if (mtimeMs === sent.mtime && ctimeMs === sent.ctime) return false;
     } catch {
       return false;
     }
