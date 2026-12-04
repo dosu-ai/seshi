@@ -185,6 +185,10 @@ export interface CaptureAgent {
   readonly format: string;
   readonly encoding: "jsonl" | "json";
   readonly chunkable: boolean;
+  /** For an agent whose log may not be cut at any line (Antigravity's, whose calls and results
+   * are paired by position): the part of `text`, whole lines of the log past what was sent,
+   * that one upload may take. Empty to send nothing yet. */
+  chunkOf?(text: string): string;
   readonly hooks: readonly HookHandler[];
   readonly sweep: readonly SweepPath[];
   identify(path: string, head: string): TranscriptInfo | null;

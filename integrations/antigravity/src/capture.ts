@@ -41,6 +41,7 @@ import {
   writeJsonConfig,
 } from "@seshi/kit";
 
+import { antigravityChunk } from "./format";
 import type { Summary } from "./summaries";
 
 export const AGENT = "antigravity";
@@ -436,6 +437,7 @@ export const ANTIGRAVITY_CAPTURE: CaptureAgent = {
   format: AGENT,
   encoding: "jsonl",
   chunkable: true,
+  chunkOf: antigravityChunk,
   hooks: ANTIGRAVITY_HOOKS,
   sweep: SURFACES.map((surface) => ({
     root: `~/.gemini/${surface}/brain`,

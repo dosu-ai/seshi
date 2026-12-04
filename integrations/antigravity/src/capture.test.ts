@@ -14,6 +14,7 @@ import {
   locateAntigravityLog,
   settingsPath,
 } from "./capture";
+import { antigravityChunk } from "./format";
 
 const CONV = "44a90ab8-1027-4e06-87ad-da49ff6d3da7";
 const SUB = "f808e16e-5b52-4f51-aba3-47e98d552e53";
@@ -39,6 +40,10 @@ const base = {
 };
 
 describe("Antigravity's hooks", () => {
+  it("cuts its log for upload only past a turn's answers", () => {
+    expect(ANTIGRAVITY_CAPTURE.chunkOf).toBe(antigravityChunk);
+  });
+
   it("uploads the conversation's log when a turn stops", () => {
     const stop = {
       ...base,

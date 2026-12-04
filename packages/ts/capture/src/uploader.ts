@@ -1240,7 +1240,7 @@ export class Uploader {
     path: string,
     start: number,
     size: number,
-    encoding: "jsonl" | "json",
+    agent: Pick<CaptureAgent, "encoding" | "chunkOf">,
     whole: boolean,
   ): { text: string; end: number } | null {
     const length = size - start;
@@ -1258,7 +1258,7 @@ export class Uploader {
       closeSync(fd);
     }
     const bytes = buffer.subarray(0, read);
-    if (encoding === "json") {
+    if (agent.encoding === "json") {
       const text = bytes.toString("utf8");
       try {
         JSON.parse(text);
@@ -1273,7 +1273,12 @@ export class Uploader {
       const capped = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
       cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
     }
-    return { text: bytes.subarray(0, cut + 1).toString("utf8"), end: start + cut + 1 };
+    const text = bytes.subarray(0, cut + 1).toString("utf8");
+    // Only as far as the agent's log may be cut (Antigravity's: past a turn's answers), whole
+    // or not: the next piece goes on from where this one ends.
+    const kept = agent.chunkOf ? agent.chunkOf(text) : text;
+    if (kept === "") return null;
+    return { text: kept, end: start + Buffer.byteLength(kept) };
   }
 
   /** A session's labels, resolved by the uploader: with its own environment, for a session no
@@ -1430,7 +1435,7 @@ export class Uploader {
       await this.refuse(key, "tool_calls_not_redactable", why, size);
       return { stop: { failed: true } };
     }
-    const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent.encoding, whole);
+    const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent, whole);
     if (!piece) return { stop: {} };
     let secret = session.secret;
     if (!secret || !session.sent) {

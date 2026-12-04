@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { NormalizedRecord, NormalizedTranscript } from "@seshi/model";
 import { describe, expect, it } from "vitest";
-import { ANTIGRAVITY_FORMAT, normalizeAntigravity } from "./index";
+import { ANTIGRAVITY_FORMAT, antigravityChunk, normalizeAntigravity } from "./index";
 
 const LOG = readFileSync(
   join(import.meta.dirname, "../testdata/transcripts/agy-session.antigravity.jsonl"),
@@ -129,6 +129,58 @@ describe("Antigravity's step log", () => {
     const notice = { ...sub[0], content: "[Message] sender=system content=Restarted." };
     const opened = normalizeAntigravity(JSON.stringify(notice), { partial: true });
     expect(opened.records[0]).toMatchObject({ role: "system" });
+  });
+
+  it("is cut for upload only where it normalizes chunk by chunk as it does whole", () => {
+    const row = (step: number, type: string, more: object = {}) =>
+      JSON.stringify({ step_index: step, source: "MODEL", type, status: "DONE", ...more });
+    const request = row(0, "USER_INPUT", {
+      source: "USER_EXPLICIT",
+      content: "<USER_REQUEST>\nGo\n</USER_REQUEST>",
+    });
+    const call = (name: string) => ({ name, args: { Path: `"/${name}"` } });
+    const notice = (step: number) =>
+      row(step, "SYSTEM_MESSAGE", { source: "SYSTEM", content: "Allowed." });
+    // A turn's calls answered past an approval; and past notices between the answers.
+    const approved = [
+      request,
+      row(1, "PLANNER_RESPONSE", { tool_calls: [call("a"), call("b")] }),
+      notice(2),
+      row(3, "GENERIC", { content: "a" }),
+      row(4, "GENERIC", { content: "b" }),
+      row(5, "PLANNER_RESPONSE", { content: "Done." }),
+    ];
+    const between = [
+      request,
+      row(1, "PLANNER_RESPONSE", { tool_calls: [call("a"), call("b"), call("c")] }),
+      row(2, "GENERIC", { content: "a" }),
+      notice(3),
+      row(4, "GENERIC", { content: "b" }),
+      notice(5),
+      row(6, "GENERIC", { content: "c" }),
+      row(7, "PLANNER_RESPONSE", { tool_calls: [call("d")] }),
+      notice(8),
+      row(9, "GENERIC", { content: "d" }),
+      row(10, "PLANNER_RESPONSE", { content: "Done." }),
+    ];
+    // (A subagent's report is not among them: it can come long after the call that started it,
+    // and a piece without that call names it a result of its own.)
+    for (const lines of [approved, between]) {
+      const log = `${lines.join("\n")}\n`;
+      const whole = normalize(log, { offset: 0, session_id: "s" }).records;
+      for (let k = 1; k < lines.length; k++) {
+        // What an upload takes of the log when it is `k` lines long; then the rest of it.
+        const first = antigravityChunk(`${lines.slice(0, k).join("\n")}\n`);
+        const rest = log.slice(first.length);
+        expect(
+          [
+            ...(first ? normalize(first, { offset: 0, session_id: "s" }).records : []),
+            ...normalize(rest, { offset: first.length, session_id: "s" }).records,
+          ],
+          `${k} lines`,
+        ).toEqual(whole);
+      }
+    }
   });
 
   it("pairs a call with its result past a step that comes between them", () => {

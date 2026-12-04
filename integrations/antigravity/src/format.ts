@@ -112,6 +112,34 @@ function answeringSteps(rows: Json[], at: number, count: number): number[] {
   return out;
 }
 
+/** The part of `text`, whole lines of a step log past what was sent, that one upload may take:
+ * up to where no call waits for its answers, or to just before the next model or user step,
+ * where `answeringSteps` stops pairing. Cut between a call and its answers, a piece would name
+ * them by guess, and a notice at the start of the next piece makes the guess wrong. */
+export function antigravityChunk(text: string): string {
+  let safe = 0;
+  let pending = 0;
+  let at = 0;
+  for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", at)) {
+    let row: unknown;
+    try {
+      row = JSON.parse(text.slice(at, end));
+    } catch {
+      row = undefined;
+    }
+    const step = isObject(row) ? row : {};
+    if (step.type === "PLANNER_RESPONSE" || step.type === "USER_INPUT") {
+      safe = at;
+      pending = Array.isArray(step.tool_calls) ? step.tool_calls.length : 0;
+    } else if (step.type === "GENERIC" && pending > 0) {
+      pending--;
+    }
+    at = end + 1;
+    if (pending === 0) safe = at;
+  }
+  return text.slice(0, safe);
+}
+
 /** A step's status that means it failed for good; `RUNNING` (a background command, which
  * reports later) is not one. */
 const failed = (status: unknown) =>

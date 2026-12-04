@@ -528,6 +528,29 @@ describe("the upload protocol", () => {
     expect(server.uploads[1]?.transcript).toBe(line("three"));
   });
 
+  it("sends no further than an agent's log may be cut, whole or not", async () => {
+    // An agent whose pieces may end only after a line that says so.
+    const mark = '"text":"end"}\n';
+    const cutting: CaptureAgent = {
+      ...agent,
+      chunkOf: (text) => {
+        const at = text.lastIndexOf(mark);
+        return at === -1 ? "" : text.slice(0, at + mark.length);
+      },
+    };
+    writeFileSync(transcript(), line("one") + line("end") + line("two"));
+    hooked();
+    await uploader({ agents: [cutting] }).pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("end"));
+    appendFileSync(transcript(), line("end"));
+    hooked();
+    await uploader({ agents: [cutting] }).pass();
+    expect(server.uploads.at(-1)?.transcript).toBe(line("two") + line("end"));
+    expect(server.sessions.get("s1")?.text).toBe(
+      line("one") + line("end") + line("two") + line("end"),
+    );
+  });
+
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
     // Found by the scenario explorer (33): a chunk landed but its answer was lost; the retry was
     // told the server's offset, which is the transcript's end, so nothing more went and no
