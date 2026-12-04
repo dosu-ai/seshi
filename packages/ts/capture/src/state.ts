@@ -333,41 +333,53 @@ export function otherFolders(
   return [...all];
 }
 
-/** Whether a session whose parent is its tree's root standing in (`parent_stand_in`) waits for
- * its own: while another session under that root would pass down what the root does not (capture
- * turned off, a pause that stopped it, an exclusion, a folder the root was not in), its own
- * parent may be that one. Otherwise the root decides as its own parent would. */
+/** Whether a session waits for a parent not known yet: its own, or one further up its chain.
+ * Where a session's parent is its tree's root standing in (`parent_stand_in`), its own parent
+ * may be another session under that root that passes down what the root does not (capture
+ * turned off, a pause that stopped it, an exclusion, a folder the root was not in). Otherwise the
+ * root decides as its own parent would. The sessions on the chain itself are left out: a session
+ * never waits on its own folders. */
 export function waitsForParent(state: CaptureState, agent: string, session: SessionState): boolean {
-  const root = session.parent_session_id;
-  if (!session.parent_stand_in || root === undefined) return false;
-  const top = state.sessions[sessionKey(agent, root)];
+  const chain: SessionState[] = [];
+  const onChain = new Set<string>();
+  for (let at: SessionState | undefined = session; at && !onChain.has(at.session_id); ) {
+    onChain.add(at.session_id);
+    chain.push(at);
+    at = at.parent_session_id ? state.sessions[sessionKey(agent, at.parent_session_id)] : undefined;
+  }
   const folders = (s: SessionState | undefined) => [
     ...(s?.folders ?? []),
     ...(s?.cwd ? [s.cwd] : []),
   ];
-  const roots = new Set(folders(top));
-  const passesDown = (other: SessionState) =>
-    other.toggle === "off" ||
-    (other.frozen !== undefined && top?.frozen === undefined) ||
-    (other.excluded !== undefined && top?.excluded === undefined) ||
-    folders(other).some((folder) => !roots.has(folder));
-  const under = (other: SessionState) => {
-    const visited = new Set<string>();
-    let parent = other.parent_session_id;
-    while (parent !== undefined && !visited.has(parent)) {
-      if (parent === root) return true;
-      visited.add(parent);
-      parent = state.sessions[sessionKey(agent, parent)]?.parent_session_id;
-    }
-    return false;
+  const standsIn = (link: SessionState) => {
+    const root = link.parent_session_id;
+    if (!link.parent_stand_in || root === undefined) return false;
+    const top = state.sessions[sessionKey(agent, root)];
+    const roots = new Set(folders(top));
+    const passesDown = (other: SessionState) =>
+      other.toggle === "off" ||
+      (other.frozen !== undefined && top?.frozen === undefined) ||
+      (other.excluded !== undefined && top?.excluded === undefined) ||
+      folders(other).some((folder) => !roots.has(folder));
+    const under = (other: SessionState) => {
+      const visited = new Set<string>();
+      let parent = other.parent_session_id;
+      while (parent !== undefined && !visited.has(parent)) {
+        if (parent === root) return true;
+        visited.add(parent);
+        parent = state.sessions[sessionKey(agent, parent)]?.parent_session_id;
+      }
+      return false;
+    };
+    return Object.values(state.sessions).some(
+      (other) =>
+        other.agent === agent &&
+        !onChain.has(other.session_id) &&
+        passesDown(other) &&
+        under(other),
+    );
   };
-  return Object.values(state.sessions).some(
-    (other) =>
-      other.agent === agent &&
-      other.session_id !== session.session_id &&
-      passesDown(other) &&
-      under(other),
-  );
+  return chain.some(standsIn);
 }
 
 /** Add `cwd` to the folders `session` was seen in, and make it the current one. */

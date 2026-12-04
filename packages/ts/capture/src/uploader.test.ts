@@ -565,11 +565,15 @@ describe("the upload protocol", () => {
     hooked();
     await uploader(options).pass();
     expect(session().stored).toBe(true);
-    // A piece the cap would end at the first line, where it may not be cut.
-    appendFileSync(transcript(), line("two") + line("three") + line("end") + line("four"));
+    // A piece the cap would end at the first line, where it may not be cut: it goes as far as
+    // the first place it may, not the last.
+    appendFileSync(
+      transcript(),
+      line("two") + line("three") + line("end") + line("four") + line("five") + line("end"),
+    );
     hooked();
     await uploader(options).pass();
-    expect(server.uploads.at(-1)?.transcript).toBe(line("two") + line("three") + line("end"));
+    expect(server.uploads[1]?.transcript).toBe(line("two") + line("three") + line("end"));
   });
 
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
@@ -974,12 +978,15 @@ describe("the rules apply to the uploader too (F9.3)", () => {
         new Date(spooled++),
       );
 
+    // Lines as the agent writes them, saying the folder each was written in.
+    const lineIn = (cwd: string, text: string, id = "s1") =>
+      `${JSON.stringify({ id, cwd, text })}\n`;
     // Started in A and uploaded, then it works in B: the uploader stops sending its new bytes.
-    writeFileSync(transcript("s1"), line("one") + line("two"));
+    writeFileSync(transcript("s1"), lineIn(a, "one") + lineIn(a, "two"));
     entry("capture", "s1", a);
     await uploader().pass();
     expect(server.uploads).toHaveLength(1);
-    appendFileSync(transcript("s1"), line("secret B work"));
+    appendFileSync(transcript("s1"), lineIn(b, "secret B work"));
     entry("seen", "s1", b);
     const pass = await uploader().pass();
     expect(server.uploads).toHaveLength(1);
@@ -987,7 +994,7 @@ describe("the rules apply to the uploader too (F9.3)", () => {
     expect(session("s1")).toMatchObject({ cwd: b, folders: [a, b] });
 
     // Started in B (skipped), then a hook in A: the whole log, B's work in it, is not sent.
-    writeFileSync(transcript("s2"), line("secret B work", "s2") + line("two", "s2"));
+    writeFileSync(transcript("s2"), lineIn(b, "secret B work", "s2") + lineIn(a, "two", "s2"));
     entry("seen", "s2", b);
     entry("capture", "s2", a);
     await uploader().pass();
@@ -1438,6 +1445,29 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  it("judges a known session by the folder a sweep finds it in, a single one too", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      st.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        first_seen: "x",
+        path: transcript("s1"),
+        cwd: dir,
+      };
+    });
+    local = [join(dir, "clients")];
+    mkdirSync(join(dir, "clients"));
+    // Its find says it worked in clients alone (as one workspace in agy's summaries).
+    writeFileSync(
+      transcript("s1"),
+      `${JSON.stringify({ id: "s1", cwd: join(dir, "clients") })}\n${line("two")}`,
+    );
+    await listed().pass({ sweep: true });
+    expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(server.uploads).toEqual([]);
+  });
+
   it("judges a swept session by every folder its find names, and keeps them", async () => {
     await updateState(paths, (st) => {
       st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
@@ -1666,6 +1696,29 @@ describe("a subagent whose root stands in for its parent", () => {
       expect(session("kid")).toMatchObject({ parent_stand_in: true });
     },
   );
+
+  it("waits while a parent further up stands in, and another under that root has capture off", async () => {
+    await updateState(paths, (st) => {
+      // Its own parent is known; that one's is the root standing in.
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        parent_stand_in: true,
+      };
+      st.sessions["fake:other"] = {
+        agent: "fake",
+        session_id: "other",
+        first_seen: "x",
+        parent_session_id: "root",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+  });
 
   it("is sent at once when nothing under that root has capture off", async () => {
     hookedUnder("kid");

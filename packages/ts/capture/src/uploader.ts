@@ -907,8 +907,9 @@ export class Uploader {
       for (const [key, info] of learned) {
         const session = st.sessions[key];
         if (!session) continue;
-        for (const folder of info.folders ?? []) {
-          if (!(session.folders ?? []).includes(folder)) {
+        // Its workspaces: several in `folders`, a single one in `cwd`.
+        for (const folder of [...(info.folders ?? []), ...(info.cwd ? [info.cwd] : [])]) {
+          if (!(session.folders ?? (session.cwd ? [session.cwd] : [])).includes(folder)) {
             const cwd = session.cwd;
             seenIn(session, folder);
             if (cwd) session.cwd = cwd;
@@ -1281,9 +1282,16 @@ export class Uploader {
       return agent.chunkOf ? agent.chunkOf(text) : text;
     };
     let kept = upTo(cut);
-    // Nowhere it may be cut within the cap (a turn's answers longer than it): past the cap, as
-    // far as it may be.
-    if (kept === "" && cut < full) kept = upTo(full);
+    // Nowhere it may be cut within the cap (a turn's answers longer than it): the first place
+    // past it that it may be, looking twice as far each time, not the last.
+    for (let reach = this.maxChunkBytes; kept === "" && cut < full; ) {
+      reach *= 2;
+      const further = reach > full ? full : bytes.lastIndexOf(0x0a, reach - 1);
+      if (further > cut) {
+        cut = further;
+        kept = upTo(cut);
+      }
+    }
     if (kept === "") return null;
     return { text: kept, end: start + Buffer.byteLength(kept) };
   }
