@@ -33,12 +33,17 @@ function refineCall(call: LlmCall, view: SpanView): LlmCall {
     const request = attrs.first("anthropic.request.id");
     if (request) out.request_id = request;
   }
-  if (out.usage && out.usage.cache_creation_input_tokens === undefined) {
+  if (out.usage) {
     const five = attrs.count("anthropic.usage.cache_creation.ephemeral_5m_input_tokens");
     const hour = attrs.count("anthropic.usage.cache_creation.ephemeral_1h_input_tokens");
-    if (five !== undefined || hour !== undefined) {
+    if (
+      out.usage.cache_creation_input_tokens === undefined &&
+      (five !== undefined || hour !== undefined)
+    ) {
       out.usage = { ...out.usage, cache_creation_input_tokens: (five ?? 0) + (hour ?? 0) };
     }
+    // The 1-hour writes, a part of the cache writes billed at a higher rate.
+    if (hour !== undefined) out.usage = { ...out.usage, cache_creation_1h_input_tokens: hour };
   }
   const parameters = { ...out.parameters };
   const thinking = attrs.string("anthropic.thinking.type");

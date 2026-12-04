@@ -81,8 +81,12 @@ export interface IndexedLlmCall {
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  cache_creation_1h_input_tokens?: number;
   reasoning_tokens?: number;
   total_tokens?: number;
+  /** USD, from `@seshi/model/pricing` when the index wrote the row; absent for a model with no
+   * price. */
+  cost_usd?: number;
   stop_reason?: string;
   error?: string;
 }

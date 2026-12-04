@@ -96,6 +96,9 @@ export interface SessionState {
    * rebuild model review dropped, say) does not send the session again. */
   rebuilt_for?: string;
   uploaded_at?: string;
+  /** When an answer last stored something new (`stored`); later `unchanged` or `filtered`
+   * answers leave it as it was. */
+  stored_at?: string;
   /** The last answer's status (`stored`, `filtered`, `unchanged`, …). */
   last_status?: string;
   /** The org's exclude list kept the session on this machine, for good: an entry decided it

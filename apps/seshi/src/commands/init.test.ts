@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EXIT } from "../cli/exit";
 import { Cancelled, type Terminal } from "../cli/terminal";
 import { main } from "../main";
+import { memberLines, shellWord } from "./init";
 
 const homes: string[] = [];
 afterEach(() => {
@@ -34,5 +35,18 @@ describe("seshi init --serverless", () => {
       expect(err.join("\n"), url).toContain("cancelled");
       expect(err.join("\n"), url).not.toContain("GOOGLE_APPLICATION_CREDENTIALS");
     }
+  });
+});
+
+describe("the member command an admin hands out", () => {
+  it("quotes values a shell would split", () => {
+    const [, line] = memberLines("s3://b/team", {
+      region: "us-east-1",
+      "account-name": "Acme Prod",
+    });
+    expect(line).toBe(
+      "  seshi init --serverless --url s3://b/team --region us-east-1 --account-name 'Acme Prod' --owner <their name>",
+    );
+    expect(shellWord("it's")).toBe(`'it'\\''s'`);
   });
 });

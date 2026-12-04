@@ -7,6 +7,10 @@ plugin marketplace or managed settings instead of each person running the instal
 - `hooks/hooks.json`: `seshi hook claude-code <event>` on SessionStart, Stop, SubagentStop,
   PreCompact and SessionEnd. `seshi` must be on the PATH Claude Code runs hooks with.
 - `skills/session-capture/SKILL.md`: `/session-capture off|on|status|share|unshare` for the current session.
+- `skills/setup/SKILL.md`: `/seshi:setup`, which walks the person through setting seshi up
+  (a sandbox, one laptop, a team's server or serverless bucket, or joining a team). Its body is
+  [`docs/agent-setup.md`](../../../docs/agent-setup.md) word for word, the same guide other
+  agents follow; `src/capture.test.ts` keeps the two equal, so edit the doc and copy it here.
 - `hooks/register.tsx`: the Session Capture chip and `/session-capture` for the Claude desktop
   app's Code tab, which has no status line (F9.4). See below.
 - The status line is not part of a plugin; add `"statusLine": {"type": "command", "command":

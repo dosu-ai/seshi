@@ -33,6 +33,7 @@ const TEXT = { sqlite: "TEXT", duckdb: "VARCHAR" } as const;
 const INT = { sqlite: "INTEGER", duckdb: "INTEGER" } as const;
 const BIG = { sqlite: "INTEGER", duckdb: "BIGINT" } as const;
 const TIME = { sqlite: "TEXT", duckdb: "TIMESTAMPTZ" } as const;
+const REAL = { sqlite: "REAL", duckdb: "DOUBLE" } as const;
 
 /** A text column, read the same way on both engines unless `duckdb` says otherwise. */
 const text = (name: string, sqlite: string, comment?: string, duckdb = sqlite): SqlColumn => ({
@@ -154,8 +155,16 @@ export const SQL_VIEWS: readonly SqlView[] = [
       big("output_tokens"),
       big("cache_read_input_tokens"),
       big("cache_creation_input_tokens"),
+      big("cache_creation_1h_input_tokens"),
       big("reasoning_tokens"),
       big("total_tokens"),
+      {
+        name: "cost_usd",
+        type: REAL,
+        sqlite: "c.cost_usd",
+        duckdb: "c.cost_usd",
+        comment: "USD at the prices of the call's start; NULL for a model with no price",
+      },
       text("stop_reason", "c.stop_reason"),
       text("error", "c.error"),
     ],

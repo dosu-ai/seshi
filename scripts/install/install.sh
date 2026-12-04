@@ -11,6 +11,7 @@
 #   --dir <folder>      where to put seshi ($XDG_BIN_HOME, else ~/.local/bin)
 #   --no-modify-path    never edit a shell startup file
 #   --base-url <url>    where releases are (a mirror; https://github.com/<repo>/releases)
+#   --join <link>       then join a team with the invite link an admin sent (seshi invite)
 #
 # Settings are flags rather than SESHI_* variables on purpose: seshi refuses SESHI_* names it
 # does not know, so an exported installer variable would break every seshi command.
@@ -25,6 +26,7 @@ version=""
 dir=""
 base_url="https://github.com/$REPOSITORY/releases"
 modify_path=1
+join=""
 
 say() {
   printf '%s\n' "$*"
@@ -38,11 +40,13 @@ fail() {
 usage() {
   cat <<'EOF'
 usage: install.sh [--version <X.Y.Z>] [--dir <folder>] [--no-modify-path] [--base-url <url>]
+                  [--join <invite link>]
 
   --version <X.Y.Z>   a release (the latest by default)
   --dir <folder>      where to put seshi ($XDG_BIN_HOME, else ~/.local/bin)
   --no-modify-path    never edit a shell startup file
   --base-url <url>    where releases are (default https://github.com/dosu-ai/seshi/releases)
+  --join <link>       then join a team with an invite link (runs: seshi join <link>)
 EOF
 }
 
@@ -59,6 +63,8 @@ while [ $# -gt 0 ]; do
     --base-url) need_value "$1" $#; base_url=$2; shift 2 ;;
     --base-url=*) base_url=${1#*=}; shift ;;
     --no-modify-path) modify_path=0; shift ;;
+    --join) need_value "$1" $#; join=$2; shift 2 ;;
+    --join=*) join=${1#*=}; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown option: $1 (see --help)" ;;
   esac
@@ -184,50 +190,64 @@ case ":$PATH:" in
   *":$dir:"*) run_seshi=seshi ;;
   *) run_seshi="$dir/seshi" ;;
 esac
-say "Next: $run_seshi local   (a private sandbox with a sample session; it changes nothing else)"
+[ -n "$join" ] || say "Next: $run_seshi local   (a private sandbox with a sample session; it changes nothing else)"
 
-case ":$PATH:" in
-  *":$dir:"*) exit 0 ;;
-esac
+add_to_path() {
+  case ":$PATH:" in
+    *":$dir:"*) return 0 ;;
+  esac
 
-if [ "$modify_path" = 0 ]; then
-  say "$dir is not on your PATH; add it to run seshi by name."
-  exit 0
-fi
-case "$dir" in
-  *[\"\$\`\\]*)
-    say "$dir is not on your PATH; add it yourself (its name has characters this script will not write into a startup file)."
-    exit 0
-    ;;
-esac
+  if [ "$modify_path" = 0 ]; then
+    say "$dir is not on your PATH; add it to run seshi by name."
+    return 0
+  fi
+  case "$dir" in
+    *[\"\$\`\\]*)
+      say "$dir is not on your PATH; add it yourself (its name has characters this script will not write into a startup file)."
+      return 0
+      ;;
+  esac
 
-shell_name=$(basename "${SHELL:-sh}")
-case "$shell_name" in
-  zsh)
-    rc="${ZDOTDIR:-$HOME}/.zshrc"
-    line="export PATH=\"$dir:\$PATH\""
-    ;;
-  bash)
-    if [ "$os" = darwin ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi
-    line="export PATH=\"$dir:\$PATH\""
-    ;;
-  fish)
-    rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
-    line="fish_add_path \"$dir\""
-    ;;
-  *)
-    rc="$HOME/.profile"
-    line="export PATH=\"$dir:\$PATH\""
-    ;;
-esac
+  shell_name=$(basename "${SHELL:-sh}")
+  case "$shell_name" in
+    zsh)
+      rc="${ZDOTDIR:-$HOME}/.zshrc"
+      line="export PATH=\"$dir:\$PATH\""
+      ;;
+    bash)
+      if [ "$os" = darwin ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi
+      line="export PATH=\"$dir:\$PATH\""
+      ;;
+    fish)
+      rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
+      line="fish_add_path \"$dir\""
+      ;;
+    *)
+      rc="$HOME/.profile"
+      line="export PATH=\"$dir:\$PATH\""
+      ;;
+  esac
 
-if [ -f "$rc" ] && grep -qxF "$line" "$rc"; then
-  say "$rc already adds $dir to PATH; open a new shell to use seshi."
-  exit 0
-fi
-mkdir -p "$(dirname "$rc")"
-printf '\n# seshi\n%s\n' "$line" >>"$rc" || {
-  say "$dir is not on your PATH, and $rc could not be changed; add it yourself."
-  exit 0
+  if [ -f "$rc" ] && grep -qxF "$line" "$rc"; then
+    say "$rc already adds $dir to PATH; open a new shell to use seshi."
+    return 0
+  fi
+  mkdir -p "$(dirname "$rc")"
+  printf '\n# seshi\n%s\n' "$line" >>"$rc" || {
+    say "$dir is not on your PATH, and $rc could not be changed; add it yourself."
+    return 0
+  }
+  say "Added $dir to PATH in $rc. Open a new shell, or run: $line"
 }
-say "Added $dir to PATH in $rc. Open a new shell, or run: $line"
+
+add_to_path
+
+if [ -n "$join" ]; then
+  say ""
+  # Piped into sh, standard input is the script: seshi join asks its questions on the terminal.
+  if (: </dev/tty) 2>/dev/null; then
+    "$dir/seshi" join "$join" </dev/tty
+  else
+    "$dir/seshi" join "$join"
+  fi
+fi

@@ -79,6 +79,8 @@ export interface SessionTokens {
   output_tokens: number;
   cache_read_input_tokens: number;
   cache_creation_input_tokens: number;
+  /** The part of `cache_creation_input_tokens` written for an hour. */
+  cache_creation_1h_input_tokens: number;
   reasoning_tokens: number;
   total_tokens: number;
 }
@@ -109,6 +111,11 @@ export interface SessionHeader {
   models: string[];
   llm_calls: number;
   tokens: SessionTokens;
+  /** What the priced calls cost in USD, at the prices `@seshi/model/pricing` holds: derived when
+   * read, never stored. */
+  cost_usd: number;
+  /** Calls that record tokens but whose model has no price: `cost_usd` leaves them out. */
+  unpriced_calls: number;
 }
 
 export interface SessionEvents {

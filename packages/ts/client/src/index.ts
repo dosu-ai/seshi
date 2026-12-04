@@ -40,6 +40,7 @@ export {
   type OwnerOption,
   PreconditionFailed,
   RETRACT_HEADER,
+  redeemInvite,
   ServerError,
   type TransportOptions,
 } from "./http";
@@ -52,6 +53,8 @@ export type {
   OwnersPage,
   RecordKind,
   RecordsPage,
+  RedeemRequest,
+  RedeemResult,
   ReloadReport,
   ReviewDecision,
   RuntimeConfigStatus,

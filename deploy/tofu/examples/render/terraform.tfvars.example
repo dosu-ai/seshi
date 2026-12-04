@@ -1,0 +1,3 @@
+cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+bucket_name           = "acme-seshi"
+custom_domain         = "seshi.acme.com"

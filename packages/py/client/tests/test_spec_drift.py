@@ -107,6 +107,8 @@ NOT_MODELLED: dict[str, str] = {
     "IngestResult": "Stored | NotWritten",
     "Record": "its variants are trace.schema.json's records, which the models follow",
     "OtlpExportResponse": "otlpTraces is not a client call",
+    "RedeemRequest": "redeemInvite is not a client call (seshi join's)",
+    "RedeemResult": "redeemInvite is not a client call (seshi join's)",
     "OtlpStatus": "otlpTraces is not a client call",
 }
 
