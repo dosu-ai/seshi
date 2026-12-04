@@ -273,9 +273,7 @@ One decision function judges every session, the same for hooks, the sweep, the s
    remote matches); and a repo's own committed `.seshi/config.toml` with `capture = false`. They hold for every folder a session was seen
    in: a session that worked in an excluded repo and then moved into a captured one (a nested
    repo, `--add-dir`) carries that work in its transcript, so it is not uploaded, and nothing
-   more of a captured session is sent once it works in an excluded repo. Its folders are the ones
-   its hooks reported, and for Copilot CLI also each one its log says it resumed or moved to, so a
-   session the sweep found is judged by more than where it started. A subagent is judged
+   more of a captured session is sent once it works in an excluded repo. A subagent is judged
    by its parent's folders too (and the parent's parent's): what the parent did in an excluded
    repo reaches the subagent through its task, so it is not uploaded, wherever it runs. What
    it uploaded before stays (rule changes do not retract). A session an entry of the exclude

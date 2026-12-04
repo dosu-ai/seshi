@@ -26,21 +26,17 @@ import {
   type InstallStatus,
   installSkill,
   isSeshiHook,
-  jsoncConfigText,
   jsonText,
   onPath,
   plannedJson,
-  plannedJsonc,
   planSkill,
   readJsonConfig,
-  readJsoncConfig,
   removeSkill,
   type StatusLineTarget,
   skillStatus,
   statusLineNotes,
   type TranscriptInfo,
   writeJsonConfig,
-  writeJsoncConfig,
 } from "@seshi/kit";
 
 export const AGENT = "copilot-cli";
@@ -143,31 +139,6 @@ export function identifyCopilotLog(path: string, head: string): TranscriptInfo |
   };
 }
 
-/** The folders part of a Copilot log says the session was in: where it started or resumed, and
- * each change of folder (`session.context_changed`). */
-export function copilotFolders(text: string): string[] {
-  const folders: string[] = [];
-  for (const line of text.split("\n")) {
-    if (!line.includes('"cwd"')) continue;
-    let row: unknown;
-    try {
-      row = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isObject(row) || !isObject(row.data)) continue;
-    const { type, data } = row;
-    const cwd =
-      type === "session.context_changed"
-        ? data.cwd
-        : (type === "session.start" || type === "session.resume") && isObject(data.context)
-          ? data.context.cwd
-          : undefined;
-    if (typeof cwd === "string" && cwd !== "") folders.push(cwd);
-  }
-  return folders;
-}
-
 export function locateCopilotLog(sessionId: string, host: CaptureHost): string | undefined {
   if (!/^[\w.-]+$/.test(sessionId)) return undefined;
   const file = join(copilotHome(host), "session-state", sessionId, "events.jsonl");
@@ -220,8 +191,7 @@ function ourEvents(config: Record<string, unknown>, context: InstallContext): st
   });
 }
 
-/** Copilot's user settings, whose `statusLine` takes Claude Code's shape. Copilot allows
- * comments and trailing commas in it: seshi changes only its `statusLine`. */
+/** Copilot's user settings, whose `statusLine` takes Claude Code's shape. */
 export function settingsPath(host: CaptureHost): string {
   return join(copilotHome(host), "settings.json");
 }
@@ -244,7 +214,7 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
  * never written. */
 function statusLineSettings(context: InstallContext) {
   const path = settingsPath(context);
-  const settings = readJsoncConfig(path);
+  const settings = readJsonConfig(path);
   const target = statusTarget(context);
   return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
 }
@@ -266,9 +236,9 @@ function planUninstall(context: InstallContext): FileChange[] {
   }
   const path = settingsPath(context);
   if (existsSync(path)) {
-    const settings = readJsoncConfig(path);
+    const settings = readJsonConfig(path);
     const status = detachStatusLine(settings, statusTarget(context));
-    if (status.touched) changes.push({ path, text: jsoncConfigText(path, settings) });
+    if (status.touched) changes.push({ path, text: jsonText(settings) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
   return changes;
@@ -283,7 +253,7 @@ export const copilotCliInstaller: Installer = {
     const hooked = writeJsonConfig(hooks, hookFile(readJsonConfig(hooks), context));
     const chained =
       status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
-    const lined = writeJsoncConfig(status.path, status.settings);
+    const lined = writeJsonConfig(status.path, status.settings);
     const skill = installSkill(skillsDir(context), context.command);
     return {
       changed: [
@@ -306,7 +276,7 @@ export const copilotCliInstaller: Installer = {
           hookFile(readJsonConfig(hookFilePath(context)), context),
           "seshi's hooks",
         ),
-        plannedJsonc(status.path, status.settings, "seshi's status line"),
+        plannedJson(status.path, status.settings, "seshi's status line"),
         ...(status.chain
           ? [
               plannedJson(
@@ -344,7 +314,7 @@ export const copilotCliInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
         ...(existsSync(settings)
-          ? statusLineNotes(readJsoncConfig(settings), statusTarget(context), AGENT)
+          ? statusLineNotes(readJsonConfig(settings), statusTarget(context), AGENT)
           : []),
         ...skill.notes,
       ],
@@ -367,7 +337,6 @@ export const COPILOT_CLI_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyCopilotLog,
-  folders: copilotFolders,
   locate: locateCopilotLog,
   installer: copilotCliInstaller,
 };

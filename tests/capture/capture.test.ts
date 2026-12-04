@@ -1145,50 +1145,6 @@ describe("seshi upload (F8.1)", () => {
     expect((await machine.seshi(["upload", "--since", "1d", "--limit", "0"])).code).toBe(2);
   });
 
-  /** A Copilot CLI log in `project`, `ageDays` old, that moves to `moved` when given. */
-  const copilotLog = (id: string, ageDays: number, moved?: string) => {
-    const at = "2026-11-20T10:00:00.000Z";
-    const rows = [
-      { type: "session.start", data: { sessionId: id, startTime: at, context: { cwd: project } } },
-      { type: "user.message", data: { content: "hi" } },
-      ...(moved ? [{ type: "session.context_changed", data: { cwd: moved } }] : []),
-      { type: "assistant.message", data: { content: "hello", messageId: "m1" } },
-    ];
-    const log = join(machine.dir, ".copilot", "session-state", id, "events.jsonl");
-    mkdirSync(join(log, ".."), { recursive: true });
-    writeFileSync(
-      log,
-      rows.map((r, i) => `${JSON.stringify({ ...r, id: `e${i}`, timestamp: at })}\n`).join(""),
-    );
-    const when = new Date(Date.now() - ageDays * 86_400_000);
-    utimesSync(log, when, when);
-  };
-  const backfillPreview = async () => {
-    const run = await machine.seshi([
-      "upload",
-      ...["--since", "3650d", "--agent", "copilot-cli", "--limit", "1", "--dry-run", "--json"],
-    ]);
-    expect(run.code, run.err).toBe(0);
-    return JSON.parse(run.out).preview;
-  };
-
-  it("leaves out of --limit a session whose log says it moved into an excluded folder", async () => {
-    machine.cliConfig(
-      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = ["~/code/private"]\n`,
-    );
-    copilotLog("moved-0000-4000-8000-000000000001", 1, join(machine.dir, "code", "private"));
-    copilotLog("stays-0000-4000-8000-000000000002", 2);
-    expect(await backfillPreview()).toMatchObject({ sessions: 1, over_limit: 0 });
-  });
-
-  it("judges a backfilled session's folder rules by where its log says it moved", async () => {
-    machine.cliConfig(
-      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nenabled = false\n\n[[capture.paths]]\npath = "~/code/optin"\ncapture = true\n`,
-    );
-    copilotLog("optin-0000-4000-8000-000000000003", 1, join(machine.dir, "code", "optin"));
-    expect(await backfillPreview()).toMatchObject({ sessions: 1 });
-  });
-
   it("keeps --private for a session a hook recorded but did not send yet", async () => {
     // As a hook's spool entry leaves it once taken in: known, with nothing sent.
     mkdirSync(stateDir(), { recursive: true });

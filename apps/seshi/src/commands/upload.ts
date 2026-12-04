@@ -11,7 +11,6 @@ import {
   identifySafely,
   otherFolders,
   placeOf,
-  readFolders,
   readHead,
   readState,
   resolveLabels,
@@ -445,19 +444,8 @@ async function upload(
     if (seen.has(key)) continue;
     seen.add(key);
     const known = state.sessions[key];
-    // Judged as the uploader judges it: in the last folder its transcript says it moved to, and
-    // by every one it was in.
-    const size = agent.folders ? statSync(path, { throwIfNoEntry: false })?.size : undefined;
-    const moved = size === undefined ? [] : (readFolders(agent, path, 0, size)?.folders ?? []);
-    const started = info.cwd ?? known?.cwd;
-    const cwd = moved[moved.length - 1] ?? started;
+    const cwd = info.cwd ?? known?.cwd;
     const place = placeOf(cwd);
-    const judgedBy = new Set([
-      ...otherFolders(state, agent.name, known, cwd, info.parent_session_id),
-      ...(started ? [started] : []),
-      ...moved,
-    ]);
-    if (cwd !== undefined) judgedBy.delete(cwd);
     const decision = decide(
       {
         rules: snapshot.rules,
@@ -465,7 +453,7 @@ async function upload(
         place,
         ...stateFacts(state, agent.name, known, now, info.parent_session_id),
         ...(info.started_at ? { started: info.started_at } : {}),
-        seen: [...judgedBy].map(placeOf),
+        seen: otherFolders(state, agent.name, known, cwd, info.parent_session_id).map(placeOf),
       },
       host.platform,
     );

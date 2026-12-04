@@ -7,7 +7,6 @@ import {
   COPILOT_CLI_CAPTURE,
   COPILOT_CLI_EVENTS,
   copilotCliInstaller,
-  copilotFolders,
   hookFilePath,
   identifyCopilotLog,
   locateCopilotLog,
@@ -100,24 +99,6 @@ describe("Copilot CLI's logs", () => {
       session_id: SESSION,
       parent_session_id: SUBAGENT,
     });
-  });
-
-  it("reads where a session started, resumed and moved to", () => {
-    const at = (type: string, data: unknown) => JSON.stringify({ type, data, id: type });
-    const lines = [
-      head.trimEnd(),
-      at("session.context_changed", { cwd: "/work/app", branch: "main" }),
-      at("user.message", { content: 'cd "cwd"' }),
-      at("session.resume", { context: { cwd: "/work/other" } }),
-      at("session.context_changed", { cwd: "/work/private" }),
-      '{"cwd": broken',
-    ];
-    expect(copilotFolders(lines.join("\n"))).toEqual([
-      "/work/app",
-      "/work/app",
-      "/work/other",
-      "/work/private",
-    ]);
   });
 
   it("sweeps only session logs", () => {
@@ -219,20 +200,6 @@ describe("Copilot CLI's files", () => {
       statusLine: theirs,
     });
     expect(existsSync(chain)).toBe(false);
-  });
-
-  it("keeps the comments in a settings.json that has them", async () => {
-    const settings = settingsPath(context);
-    const text = '{\n  // my model\n  "model": "auto", // pinned\n}\n';
-    mkdirSync(join(home, ".copilot"));
-    writeFileSync(settings, text);
-    await copilotCliInstaller.install(context);
-    const installed = readFileSync(settings, "utf8");
-    expect(installed).toContain("// my model");
-    expect(installed).toContain("// pinned");
-    expect(await copilotCliInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
-    await copilotCliInstaller.uninstall(context);
-    expect(readFileSync(settings, "utf8")).toBe(text);
   });
 
   it("says which hooks are missing, and leaves a seshi.json that is not its own", async () => {
