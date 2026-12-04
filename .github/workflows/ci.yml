@@ -18,15 +18,15 @@ on:
   # release already cut (a release from before that job existed, or one whose upload failed).
   workflow_dispatch:
     inputs:
+      pypi_version:
+        description: "Publish this release's Python client (X.Y.Z, tag vX.Y.Z) to PyPI"
+        required: false
+        default: ""
       release:
         description: "Cut a release from main now (main only; the nightly-only jobs are skipped)"
         type: boolean
         required: false
         default: false
-      pypi_version:
-        description: "Publish this release's Python client (X.Y.Z, tag vX.Y.Z) to PyPI"
-        required: false
-        default: ""
 
 # Every job's GITHUB_TOKEN can read the repository and nothing more, unless the job grants
 # itself more: release, image, npm and pypi do, each only what it uses. Checkouts keep no
