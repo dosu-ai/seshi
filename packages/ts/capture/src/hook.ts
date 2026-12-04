@@ -184,7 +184,6 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         ...(path ? { transcript_path: path } : {}),
         ...(capture.cwd ? { cwd: capture.cwd } : {}),
         ...(capture.folders?.length ? { folders: capture.folders } : {}),
-        ...(capture.folders?.length ? { folders: capture.folders } : {}),
         ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
         ...(capture.final ? { final: true } : {}),
         ...(commit ? { commit } : {}),

@@ -6,6 +6,7 @@
  * started: the Machine records what would have been spawned, and the test runs the uploader's
  * passes itself (`seshi daemon --once`). */
 
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -19,6 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { HttpSeshi } from "@seshi/client";
 import {
   addOpencodeTurn,
@@ -1084,6 +1086,39 @@ describe("seshi upload (F8.1)", () => {
     await machine.seshi(["upload", file], { env: { DOSU_PROJECT: "github.com/acme/other" } });
     expect(state().sessions[`claude-code:${SESSION}`].labels).toEqual(labels);
     expect((await stored())?.labels).toEqual(labels);
+  });
+
+  it("judges an Antigravity session by every workspace it mounted, not the first alone", async () => {
+    machine.cliConfig(
+      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = ["~/clients"]\n`,
+    );
+    const clients = join(machine.dir, "clients");
+    mkdirSync(clients);
+    const id = "5d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6";
+    const surface = join(machine.dir, ".gemini", "antigravity-cli");
+    const log = join(surface, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(join(log, ".."), { recursive: true });
+    // agy's summaries name each workspace the conversation mounted; the excluded one second.
+    const db = new Database(join(surface, "conversation_summaries.db"));
+    db.run(
+      "CREATE TABLE conversation_summaries (conversation_id text, workspace_uris text NOT NULL, parent_conversation_id text NOT NULL DEFAULT '')",
+    );
+    const uris = JSON.stringify([pathToFileURL(project).href, pathToFileURL(clients).href]);
+    db.run("INSERT INTO conversation_summaries VALUES (?, ?, ?)", [id, uris, ""]);
+    db.close();
+    const step = (step_index: number, type: string, more: object) =>
+      `${JSON.stringify({ step_index, source: "MODEL", type, status: "DONE", created_at: "2026-11-20T10:00:00Z", ...more })}\n`;
+    writeFileSync(
+      log,
+      step(0, "USER_INPUT", { content: "<USER_REQUEST>\nhi\n</USER_REQUEST>" }) +
+        step(1, "PLANNER_RESPONSE", { model: "gemini", content: "Hello." }),
+    );
+    const run = await machine.seshi(["upload", log, "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions).toEqual([
+      expect.objectContaining({ key: `antigravity:${id}`, result: "skipped" }),
+    ]);
+    expect(await stored(id)).toBeNull();
   });
 
   it("backfills on purpose with --since, and skips what is not a transcript", async () => {

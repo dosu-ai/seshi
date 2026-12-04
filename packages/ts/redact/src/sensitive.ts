@@ -409,12 +409,12 @@ class Pass {
     if (typeof value.step_index === "number") {
       const step = value.step_index;
       const at = `step-${step}`;
-      if (Object.hasOwn(this.withheld, at)) {
-        if (value.type === "GENERIC" && "content" in value) {
-          return { ...value, content: blank(value.content, `[redacted:${this.withheld[at]}]`) };
-        }
-        // Not a result (a notice, an approval): the results still to come are one step later.
-        if (value.type !== "GENERIC") this.shiftFrom(step);
+      if (value.type !== "GENERIC") {
+        // Not a result (a notice, an approval): every result still to come is one step later,
+        // whether or not this step is where one was due.
+        this.shiftFrom(step);
+      } else if (Object.hasOwn(this.withheld, at) && "content" in value) {
+        return { ...value, content: blank(value.content, `[redacted:${this.withheld[at]}]`) };
       }
       if (Array.isArray(value.tool_calls)) {
         value.tool_calls.forEach((call, k) => {

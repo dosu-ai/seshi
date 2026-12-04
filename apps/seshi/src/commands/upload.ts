@@ -446,6 +446,10 @@ async function upload(
     const known = state.sessions[key];
     const cwd = info.cwd ?? known?.cwd;
     const place = placeOf(cwd);
+    // Judged by every folder it was in: the state's, and those its find names besides (each
+    // workspace an Antigravity conversation mounted).
+    const folders = [...new Set([...(known?.folders ?? []), ...(info.folders ?? [])])];
+    const judged = folders.length > 0 ? { ...known, folders } : known;
     const decision = decide(
       {
         rules: snapshot.rules,
@@ -453,7 +457,7 @@ async function upload(
         place,
         ...stateFacts(state, agent.name, known, now, info.parent_session_id),
         ...(info.started_at ? { started: info.started_at } : {}),
-        seen: otherFolders(state, agent.name, known, cwd, info.parent_session_id).map(placeOf),
+        seen: otherFolders(state, agent.name, judged, cwd, info.parent_session_id).map(placeOf),
       },
       host.platform,
     );
@@ -524,6 +528,7 @@ async function upload(
         ? { visibility: "owner" as const }
         : {}),
       ...(info.cwd ? { cwd: info.cwd } : {}),
+      ...(info.folders?.length ? { folders: info.folders } : {}),
       ...(info.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
       first_seen: now.toISOString(),
       last_seen: now.toISOString(),
@@ -565,7 +570,10 @@ async function upload(
       if (addition.visibility && !session.stored && !session.sent) {
         session.visibility = addition.visibility;
       }
-      if (addition.cwd) seenIn(session, addition.cwd);
+      // The other folders its find names, then its own, which stays the current one.
+      const cwd = addition.cwd ?? session.cwd;
+      for (const folder of addition.folders ?? []) seenIn(session, folder);
+      if (cwd) seenIn(session, cwd);
       delete session.error;
       delete session.next_attempt_at;
       delete session.failures;

@@ -494,6 +494,38 @@ describe("secret commands", () => {
     expect(withheld.content).toBe(R);
   });
 
+  it("Antigravity: counts past a notice that comes before an ordinary call's answer", () => {
+    const turn = {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      tool_calls: [
+        { name: "read_file", args: { Path: '"/repo/README.md"' } },
+        { name: "read_file", args: { Path: '"/repo/.env"' } },
+      ],
+    };
+    const approval = {
+      step_index: 2,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      content: "Allowed.",
+    };
+    const answer = (step: number, content: string) => ({
+      step_index: step,
+      source: "MODEL",
+      type: "GENERIC",
+      content,
+    });
+    const out = redactSensitive(
+      jsonl(turn, approval, answer(3, "# Readme"), answer(4, "DB_PASSWORD=hunter2")),
+      "jsonl",
+      sensitiveRules(),
+    );
+    const [, , readme, env] = rows(out.text);
+    expect(readme.content).toBe("# Readme");
+    expect(env.content).toBe(R);
+  });
+
   it("Codex: a command array with the secret command in its script", () => {
     const out = redactSensitive(
       jsonl(
