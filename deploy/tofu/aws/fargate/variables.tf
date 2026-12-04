@@ -23,7 +23,7 @@ variable "image" {
 variable "image_tag" {
   description = "The seshi release to run. Defaults to the release this module was tagged with."
   type        = string
-  default     = "0.52.1" # seshi-release
+  default     = "0.55.0" # seshi-release
 }
 
 variable "vpc_id" {
