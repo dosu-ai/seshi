@@ -105,6 +105,8 @@ describe("JSON with comments", () => {
       "{\n  // mine\n}\n",
       "{ // mine\n}\n",
       "{\r\n  /* mine */\r\n}\r\n",
+      "{ /* mine */ }",
+      "{/* mine */}\n",
     ]) {
       let out = text;
       for (let cycle = 1; cycle <= 3; cycle++) {
@@ -199,8 +201,10 @@ describe("JSON with comments", () => {
           ? `"${key}": ${pick(values)}${comma}`
           : `  "${key}": ${pick(values)}${pick(blocks)}${comma}${pick(comments)}`;
       });
+      // On one line: a space before its closing brace or not, and only a comment in it or not.
+      const inside = keys.length > 0 ? lines.join(" ") : pick(["", " /* c */", "/* c */"]);
       const raw = flat
-        ? `{${lines.join(" ")}}`
+        ? `{${inside}${pick(["", " "])}}`
         : `{${pick(comments)}\n${lines.map((line) => `${line}\n`).join("")}}\n`;
       const text = raw.replaceAll("\n", pick(["\n", "\r\n", "\r"]));
       // Space alone between the braces becomes `{}`.

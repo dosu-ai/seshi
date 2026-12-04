@@ -186,7 +186,7 @@ function spaceBefore(text: string, at: number): number {
 export function editJsonc(text: string, updated: Record<string, unknown>): string {
   const before = parseJsonc(text) as Record<string, unknown>;
   const all = tokens(text);
-  const { open, list } = members(text, all);
+  const { open, close, list } = members(text, all);
   const lineStart = (at: number) =>
     Math.max(text.lastIndexOf("\n", at - 1), text.lastIndexOf("\r", at - 1)) + 1;
   // New lines as the file breaks its own: \r\n, \n or a carriage return alone.
@@ -212,9 +212,10 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
       // The member, its own comma, and a comment after it on its line: whole tokens only.
       // Its line too when nothing else is on it: then the line's indent and break go with it.
       const alone = aloneFrom(m.keyStart);
-      const end = removalEnd(text, all, m.comma?.end ?? m.valueEnd, alone !== undefined);
+      let end = removalEnd(text, all, m.comma?.end ?? m.valueEnd, alone !== undefined);
       const whole = alone !== undefined && /[\r\n]/.test(text[end - 1] ?? "");
-      // On a line it shares, the last key takes the space before it too.
+      // On a line it shares, the last key takes the space before it too, and leaves the space
+      // before the brace.
       const next = all.find((t) => t.start >= end && significant(t));
       const closes = next !== undefined && text[next.start] === "}";
       const start = whole
@@ -222,6 +223,8 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
         : alone === undefined && closes
           ? spaceBefore(text, m.keyStart)
           : m.keyStart;
+      if (!whole && start < m.keyStart)
+        end = Math.max(spaceBefore(text, end), m.comma?.end ?? m.valueEnd);
       removed.push({ start, end });
     } else if (JSON.stringify(before[m.key]) !== JSON.stringify(updated[m.key])) {
       edits.push({ start: m.valueStart, end: m.valueEnd, text: value(updated[m.key]) });
@@ -244,7 +247,16 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
     // gives back the file as it was. In `{}`, the closing brace goes on a line of its own.
     const place = insertAt(text, all, open.end);
     const keys = `${eol}${indent}${added.join(`,${eol}${indent}`)}${end}`;
-    edits.push({ start: place.at, end: place.at, text: place.newline ? keys : `${keys}${eol}` });
+    // An object on one line with comments in it (`{ /* c */ }`) keeps them on that line: the
+    // keys go there too, as they do in one with keys.
+    const commented = all.some(
+      (t) => t.kind === "comment" && t.start > open.start && t.start < close.start,
+    );
+    edits.push({
+      start: place.at,
+      end: place.at,
+      text: place.newline ? keys : commented ? ` ${added.join(", ")}${end}` : `${keys}${eol}`,
+    });
   } else if (added.length > 0 && last) {
     // After the last kept key's line, so a comment on it stays with it; the new keys end as the
     // file's last key did, so removing them gives back the file as it was.
