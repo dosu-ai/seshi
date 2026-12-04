@@ -102,7 +102,9 @@ describe("Antigravity's step log", () => {
     }
   });
 
-  it("takes a subagent's opening instruction as its synthetic user turn", () => {
+  it("takes a subagent's opening instruction, sent by its parent, as its synthetic user turn", () => {
+    const instruction =
+      "<SYSTEM_MESSAGE>\n[Message] timestamp=t0 sender=44a90ab8-1027-4e06-87ad-da49ff6d3da7 priority=MESSAGE_PRIORITY_HIGH content=List the helpers.\n</SYSTEM_MESSAGE>";
     const sub = [
       {
         step_index: 0,
@@ -110,7 +112,7 @@ describe("Antigravity's step log", () => {
         type: "SYSTEM_MESSAGE",
         status: "DONE",
         created_at: "t0",
-        content: "List the helpers.",
+        content: instruction,
       },
       {
         step_index: 1,
@@ -122,11 +124,42 @@ describe("Antigravity's step log", () => {
       },
     ];
     const out = normalizeAntigravity(sub.map((s) => JSON.stringify(s)).join("\n"));
-    expect(out.records[1]).toMatchObject({
-      role: "user",
-      content: "List the helpers.",
-      synthetic: true,
-    });
+    expect(out.records[1]).toMatchObject({ role: "user", content: instruction, synthetic: true });
+    // A notice from agy opening a log stays a system message.
+    const notice = { ...sub[0], content: "[Message] sender=system content=Restarted." };
+    const opened = normalizeAntigravity(JSON.stringify(notice), { partial: true });
+    expect(opened.records[0]).toMatchObject({ role: "system" });
+  });
+
+  it("pairs a call with its result past a step that comes between them", () => {
+    const row = (step: number, type: string, more: object = {}) =>
+      JSON.stringify({ step_index: step, source: "MODEL", type, status: "DONE", ...more });
+    const log = [
+      row(0, "USER_INPUT", {
+        source: "USER_EXPLICIT",
+        content: "<USER_REQUEST>\nGo\n</USER_REQUEST>",
+      }),
+      row(1, "PLANNER_RESPONSE", {
+        tool_calls: [
+          { name: "read_file", args: { Path: '"/a"' } },
+          { name: "run_command", args: { CommandLine: '"ls"' } },
+        ],
+      }),
+      row(2, "SYSTEM_MESSAGE", { source: "SYSTEM", content: "Mode changed." }),
+      row(3, "GENERIC", { content: "contents of a" }),
+      row(4, "GENERIC", { content: "listing" }),
+      row(5, "PLANNER_RESPONSE", { content: "Done." }),
+    ].join("\n");
+    const out = normalizeAntigravity(log).records;
+    const calls = out.flatMap((r) => ("tool_calls" in r ? r.tool_calls : []));
+    expect(calls.map((c) => [c.name, c.id])).toEqual([
+      ["read_file", "step-3"],
+      ["run_command", "step-4"],
+    ]);
+    expect(out.filter((r) => r.role === "tool").map((r) => [r.tool_call_id, text(r)])).toEqual([
+      ["step-3", "contents of a"],
+      ["step-4", "listing"],
+    ]);
   });
 
   it("marks a step that did not finish as failed, and refuses a log with no turn yet", () => {

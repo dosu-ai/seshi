@@ -100,7 +100,10 @@ function withAgyFacts(capture: HookCapture, payload: unknown, host: CaptureHost)
  * one agy makes after a message sent while the turn ran (its last step, `initialNumSteps - 1`,
  * is that message). */
 function userSpokeLast(object: Record<string, unknown>, host: CaptureHost): boolean {
-  if (object.invocationNum === 0) return true;
+  // A turn's first call; also when the field is missing or not a number (the app and IDE may
+  // send it otherwise): better to answer the command than let the model take it.
+  const call = Number(object.invocationNum ?? 0);
+  if (!Number.isFinite(call) || call === 0) return true;
   const steps = object.initialNumSteps;
   const path = stringField(object, "transcriptPath");
   if (typeof steps !== "number" || steps < 1 || !path) return false;
@@ -309,6 +312,12 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
   };
 }
 
+/** The agy CLI is here: its folder, or `agy` on the PATH. Only it shows a status line; the app
+ * and IDE share the hooks but not its settings. */
+function hasCli(host: CaptureHost): boolean {
+  return existsSync(join(geminiDir(host), "antigravity-cli")) || onPath(host, "agy");
+}
+
 function statusLineSettings(context: InstallContext) {
   const path = settingsPath(context);
   const settings = readJsonConfig(path);
@@ -349,11 +358,12 @@ export const antigravityInstaller: Installer = {
   async install(context: InstallContext): Promise<InstallReport> {
     const hooks = hooksPath(context);
     const config = readJsonConfig(hooks);
-    const status = statusLineSettings(context);
     const hooked = writeJsonConfig(hooks, { ...config, [GROUP]: ourGroup(config, context) });
+    // Without the CLI, no settings file of its own is made (which would make it look installed).
+    const status = hasCli(context) ? statusLineSettings(context) : undefined;
     const chained =
-      status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
-    const lined = writeJsonConfig(status.path, status.settings);
+      status?.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
+    const lined = status !== undefined && writeJsonConfig(status.path, status.settings);
     const skill = installSkill(skillsDir(context), context.command);
     return {
       changed: [
@@ -362,20 +372,20 @@ export const antigravityInstaller: Installer = {
         ...(chained ? [status.target.chain] : []),
         ...skill.changed,
       ],
-      notes: [...status.notes, ...skill.notes],
+      notes: [...(status?.notes ?? []), ...skill.notes],
     };
   },
 
   async plan(context: InstallContext): Promise<InstallPlan> {
     const hooks = hooksPath(context);
     const config = readJsonConfig(hooks);
-    const status = statusLineSettings(context);
+    const status = hasCli(context) ? statusLineSettings(context) : undefined;
     const skill = planSkill(skillsDir(context), context.command);
     return {
       files: [
         plannedJson(hooks, { ...config, [GROUP]: ourGroup(config, context) }, "seshi's hooks"),
-        plannedJson(status.path, status.settings, "seshi's status line"),
-        ...(status.chain
+        ...(status ? [plannedJson(status.path, status.settings, "seshi's status line")] : []),
+        ...(status?.chain
           ? [
               plannedJson(
                 status.target.chain,
@@ -386,7 +396,7 @@ export const antigravityInstaller: Installer = {
           : []),
         ...skill.files,
       ],
-      notes: [...status.notes, ...skill.notes],
+      notes: [...(status?.notes ?? []), ...skill.notes],
     };
   },
 

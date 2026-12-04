@@ -462,6 +462,38 @@ describe("secret commands", () => {
     expect(readme.content).toBe("# Readme");
   });
 
+  it("Antigravity: counts the answering steps past one that comes between, across pieces", () => {
+    const turn = {
+      step_index: 4,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [{ name: "read_file", args: { Path: '"/repo/.env"' } }],
+    };
+    const notice = {
+      step_index: 5,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      content: "Mode changed.",
+    };
+    const answer = {
+      step_index: 6,
+      source: "MODEL",
+      type: "GENERIC",
+      content: "DB_PASSWORD=hunter2",
+    };
+    const first = redactSensitive(jsonl(turn), "jsonl", sensitiveRules());
+    const second = redactSensitive(
+      jsonl(notice, answer),
+      "jsonl",
+      sensitiveRules(),
+      first.withheld,
+    );
+    const [kept, withheld] = rows(second.text);
+    expect(kept.content).toBe("Mode changed.");
+    expect(withheld.content).toBe(R);
+  });
+
   it("Codex: a command array with the secret command in its script", () => {
     const out = redactSensitive(
       jsonl(

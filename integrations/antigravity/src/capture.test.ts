@@ -224,6 +224,9 @@ describe("Antigravity's hooks, with its files", () => {
     // Later calls of a turn the command was already answered in: left alone.
     steps(CONV, [user(0, "/session-capture off"), tool(1), tool(2)]);
     expect(at("PreInvocation", pre(3))).toEqual({ captures: [] });
+    // A payload with no call number is taken as a turn's first call.
+    const { invocationNum: _, ...unnumbered } = pre(3);
+    expect(at("PreInvocation", unnumbered)).toMatchObject({ request: { action: "off" } });
   });
 });
 
@@ -323,6 +326,8 @@ describe("Antigravity's files", () => {
     mkdirSync(join(home, ".gemini", "config"), { recursive: true });
     writeFileSync(hooks, JSON.stringify(yours));
     expect(antigravityInstaller.detect(context)).toBe(false);
+    // The CLI is here: it gets the status line.
+    mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
 
     expect((await antigravityInstaller.install(context)).changed).toEqual([
       hooks,
@@ -352,14 +357,15 @@ describe("Antigravity's files", () => {
   });
 
   it("removes the hooks file it made alone, and plans what install writes, writing nothing", async () => {
+    // Only the app or IDE: the hooks and skill, and no CLI settings that would make it look there.
     const plan = await antigravityInstaller.plan?.(context);
     expect(plan?.files.map((f) => [f.path, f.action])).toEqual([
       [hooksPath(context), "create"],
-      [settingsPath(context), "create"],
       [skill(), "create"],
     ]);
     expect(existsSync(join(home, ".gemini"))).toBe(false);
     await antigravityInstaller.install(context);
+    expect(existsSync(join(home, ".gemini", "antigravity-cli"))).toBe(false);
     await antigravityInstaller.uninstall(context);
     expect(existsSync(hooksPath(context))).toBe(false);
   });

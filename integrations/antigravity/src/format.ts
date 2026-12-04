@@ -90,10 +90,27 @@ function argsText(args: unknown): string {
   return JSON.stringify(out);
 }
 
-/** The id of a call's result. A turn's calls are answered by the steps right after it, in order,
- * so the call at position `k` of the turn at step `p` is answered by step `p + 1 + k`: naming
- * both by that step pairs them, chunk boundaries or not. */
+/** The id of a call's result: the step that answers it. A turn's calls are answered by the result
+ * steps after it, in order, so the call at position `k` of the turn at step `p` is answered by
+ * the `k`-th result after `p`. Another step can come between (a notice, an approval): the
+ * results are counted past it. Results beyond this piece of the log follow on from the last step
+ * in it, as if nothing else came between. */
 const resultId = (step: number) => `step-${step}`;
+
+/** The steps that answer the `count` calls of `rows[at]`, as `resultId` says. */
+function answeringSteps(rows: Json[], at: number, count: number): number[] {
+  const out: number[] = [];
+  let next = (rows[at]?.step_index as number) + 1;
+  for (let j = at + 1; j < rows.length && out.length < count; j++) {
+    const row = rows[j] as Json;
+    const index = row.step_index as number;
+    if (row.type === "PLANNER_RESPONSE" || row.type === "USER_INPUT") break;
+    if (row.type === "GENERIC") out.push(index);
+    next = index + 1;
+  }
+  while (out.length < count) out.push(next++);
+  return out;
+}
 
 /** A step's status that means it failed for good; `RUNNING` (a background command, which
  * reports later) is not one. */
@@ -115,6 +132,8 @@ function startedSubagent(content: string): string | undefined {
 
 interface Context {
   calls: LlmCall[];
+  /** The step that answers each call, by the step that made it. */
+  answers: Map<number, number[]>;
   /** The call that started each subagent, by its conversation. */
   subagents: Map<string, string>;
 }
@@ -128,11 +147,14 @@ function stepRecords(step: Json, context: Context): NormalizedRecord[] {
     case "USER_INPUT":
       return [{ role: "user", content: request(content), timestamp } as UserRecord];
     case "SYSTEM_MESSAGE": {
-      // A subagent's log opens with its parent's instruction: its user turn, not the person's.
-      if (index === 0) return [{ role: "user", content, timestamp, synthetic: true } as UserRecord];
+      const from = sender(content);
+      // A subagent's log opens with its parent's instruction (sent by the parent): its user turn,
+      // not the person's. A notice from agy itself stays a system message.
+      if (index === 0 && from) {
+        return [{ role: "user", content, timestamp, synthetic: true } as UserRecord];
+      }
       // A subagent's report is what the call that started it came back with: a tool's output,
       // redacted as one. Its call, when this piece of the log has it; else a result of its own.
-      const from = sender(content);
       if (from) {
         const call = context.subagents.get(from) ?? resultId(index);
         return [{ role: "tool", tool_call_id: call, content, timestamp } as ToolResultRecord];
@@ -177,7 +199,7 @@ function stepRecords(step: Json, context: Context): NormalizedRecord[] {
           role: "assistant",
           content: null,
           tool_calls: requested.map((c, k) => ({
-            id: resultId(index + 1 + k),
+            id: resultId(context.answers.get(index)?.[k] ?? index + 1 + k),
             name: text(c.name) || "tool",
             args: argsText(c.args),
           })),
@@ -203,8 +225,16 @@ export function normalizeAntigravity(
 ): NormalizedTranscript {
   const records: NormalizedRecord[] = [];
   const calls: LlmCall[] = [];
-  const context: Context = { calls, subagents: new Map() };
-  for (const step of steps(transcript)) records.push(...stepRecords(step, context));
+  const rows = steps(transcript);
+  const answers = new Map<number, number[]>();
+  rows.forEach((row, at) => {
+    const requested = Array.isArray(row.tool_calls) ? row.tool_calls.length : 0;
+    if (row.type === "PLANNER_RESPONSE" && requested > 0) {
+      answers.set(row.step_index as number, answeringSteps(rows, at, requested));
+    }
+  });
+  const context: Context = { calls, answers, subagents: new Map() };
+  for (const step of rows) records.push(...stepRecords(step, context));
   const used = new Set(records.map((r) => (r as { llm_call?: string }).llm_call));
   const llm_calls = calls.filter((c) => used.has(c.id));
   if (!options.partial) {

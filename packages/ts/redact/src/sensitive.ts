@@ -404,17 +404,23 @@ class Pass {
     if (!isObject(value)) return value;
 
     // Antigravity's steps carry no call ids: the call at position `k` of step `p` is answered by
-    // step `p + 1 + k`, which may come in a later piece (`carried`).
+    // the `k`-th result step after it (`p + 1 + k` when nothing comes between), which may come
+    // in a later piece (`carried`).
     if (typeof value.step_index === "number") {
-      const at = `step-${value.step_index}`;
-      if (Object.hasOwn(this.withheld, at) && "content" in value) {
-        return { ...value, content: blank(value.content, `[redacted:${this.withheld[at]}]`) };
+      const step = value.step_index;
+      const at = `step-${step}`;
+      if (Object.hasOwn(this.withheld, at)) {
+        if (value.type === "GENERIC" && "content" in value) {
+          return { ...value, content: blank(value.content, `[redacted:${this.withheld[at]}]`) };
+        }
+        // Not a result (a notice, an approval): the results still to come are one step later.
+        if (value.type !== "GENERIC") this.shiftFrom(step);
       }
       if (Array.isArray(value.tool_calls)) {
         value.tool_calls.forEach((call, k) => {
           const input = isObject(call) ? inputOf(call) : null;
           const kind = input ? this.classify(parsedInput(input.holder[input.key])) : null;
-          if (kind) this.withheld[`step-${(value.step_index as number) + 1 + k}`] = kind;
+          if (kind) this.withheld[`step-${step + 1 + k}`] = kind;
         });
       }
     }
@@ -458,6 +464,19 @@ class Pass {
       if (marker) next.toolUseResult = blank(next.toolUseResult, marker);
     }
     return next;
+  }
+
+  /** Antigravity's withheld results from step `from` on, moved one step later. */
+  private shiftFrom(from: number): void {
+    const steps = Object.keys(this.withheld)
+      .map((key) => /^step-(\d+)$/.exec(key))
+      .filter((m): m is RegExpExecArray => m !== null && Number(m[1]) >= from)
+      .map((m) => Number(m[1]))
+      .sort((a, b) => b - a);
+    for (const n of steps) {
+      this.withheld[`step-${n + 1}`] = this.withheld[`step-${n}`] as WithheldKind;
+      delete this.withheld[`step-${n}`];
+    }
   }
 
   private blankedMarkerIn(row: JsonObject): string | null {
