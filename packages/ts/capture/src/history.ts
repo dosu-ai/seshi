@@ -4,7 +4,7 @@
  * parents, read from their logs where the state has no record of them. */
 
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { readFolders } from "./folders";
 import { placeOf } from "./place";
@@ -57,7 +57,11 @@ export function sessionHistory(
     visited.add(parent);
     const key = sessionKey(agent.name, parent);
     const known = state.sessions[key];
-    const log = known?.path ?? agent.locate?.(parent, host);
+    // Its log where it is now: a recorded path the file has since moved from is no record of it.
+    const log =
+      (known?.path && existsSync(known.path) ? known.path : undefined) ??
+      agent.locate?.(parent, host) ??
+      known?.path;
     // No record and no log: it is judged by what is known of it.
     if (!known && !log) break;
     // A parent's own parent, from its log when nothing recorded it, before following it.
@@ -107,10 +111,12 @@ export function historyFacts(
   };
 }
 
-/** Write what `history` found of a session into `into`, its entry in the state. */
+/** Write what `history` found of a session into `into`, its entry in the state. `found` can be
+ * `into` itself (a session new to the state), so its folder is taken before the loop moves it. */
 export function keepHistory(into: SessionState, found: SessionState): void {
+  const cwd = found.cwd;
   for (const folder of found.folders ?? []) seenIn(into, folder);
-  if (found.cwd && (found.folders !== undefined || into.cwd === undefined)) seenIn(into, found.cwd);
+  if (cwd && (found.folders !== undefined || into.cwd === undefined)) seenIn(into, cwd);
   if (found.folders_read) into.folders_read = found.folders_read;
   if (found.parent_session_id && into.parent_session_id === undefined) {
     into.parent_session_id = found.parent_session_id;
@@ -145,62 +151,61 @@ function recordOf(agent: CaptureAgent, id: string, log: string): SessionState {
 /** `entry` with the folders `path` names past what was read of it (`folders_read`): read again
  * from the start when it is another file than the one read (a new path, a replaced file, a
  * shorter one). Undefined when it cannot be read; `entry` itself when it is gone or names
- * nothing new. */
+ * nothing new. All of it from one open file, so the file whose folders were read is the one
+ * whose identity is kept. */
 function scanned(agent: CaptureAgent, entry: SessionState, path: string): SessionState | undefined {
   if (!agent.folders) return entry;
-  let stat: import("node:fs").Stats;
+  let fd: number;
   try {
-    stat = statSync(path);
+    fd = openSync(path, "r");
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ENOENT" ? entry : undefined;
   }
-  const done = entry.folders_read;
-  const same =
-    done?.path === path &&
-    done.ino === stat.ino &&
-    done.offset <= stat.size &&
-    (done.head === undefined || sameBytes(path, done));
-  const from = same ? done.offset : 0;
-  const found = readFolders(agent, path, from, stat.size);
-  if (!found) return undefined;
-  if (same && found.offset === from && found.folders.length === 0) return entry;
-  const next: SessionState = {
-    ...entry,
-    ...(entry.folders ? { folders: [...entry.folders] } : {}),
-  };
-  for (const folder of found.folders) seenIn(next, folder);
-  next.folders_read = {
-    path,
-    offset: found.offset,
-    ino: stat.ino,
-    ...fingerprint(path, found.offset),
-  };
-  return next;
+  try {
+    const { ino, size } = fstatSync(fd);
+    const done = entry.folders_read;
+    const same =
+      done?.path === path &&
+      done.ino === ino &&
+      done.offset <= size &&
+      (done.head === undefined || sameBytes(fd, done));
+    const from = same ? done.offset : 0;
+    const found = readFolders(agent, fd, from, size);
+    if (!found) return undefined;
+    if (same && found.offset === from && found.folders.length === 0) return entry;
+    const next: SessionState = {
+      ...entry,
+      ...(entry.folders ? { folders: [...entry.folders] } : {}),
+    };
+    for (const folder of found.folders) seenIn(next, folder);
+    next.folders_read = { path, offset: found.offset, ino, ...fingerprint(fd, found.offset) };
+    return next;
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 const PRINT_BYTES = 4096;
 
-/** sha256 of `path`'s first bytes and of the bytes just before `offset`. */
-function fingerprint(path: string, offset: number): { head?: string; seam?: string } {
-  let fd: number | undefined;
+/** sha256 of the open file `fd`'s first bytes and of the bytes just before `offset`. */
+function fingerprint(fd: number, offset: number): { head?: string; seam?: string } {
   try {
-    fd = openSync(path, "r");
     const hash = (at: number, length: number) => {
       const buffer = Buffer.alloc(length);
-      const read = readSync(fd as number, buffer, 0, length, at);
+      const read = readSync(fd, buffer, 0, length, at);
       return createHash("sha256").update(buffer.subarray(0, read)).digest("hex");
     };
     const length = Math.min(PRINT_BYTES, offset);
     return { head: hash(0, length), seam: hash(offset - length, length) };
   } catch {
     return {};
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
 }
 
 /** The file still has the bytes `done` read, where it read them: not rewritten in place. */
-function sameBytes(path: string, done: NonNullable<SessionState["folders_read"]>): boolean {
-  const now = fingerprint(path, done.offset);
+function sameBytes(fd: number, done: NonNullable<SessionState["folders_read"]>): boolean {
+  const now = fingerprint(fd, done.offset);
   return now.head === done.head && now.seam === done.seam;
 }

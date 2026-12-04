@@ -1,0 +1,136 @@
+/** A session's history: what its transcript and its parents' logs say of where it has been. Its
+ * own file, since it wraps `openSync` to swap a transcript as it is opened. */
+
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CaptureAgent, CaptureHost } from "@seshi/kit";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keepHistory, sessionHistory } from "./history";
+import { emptyState, type SessionState } from "./state";
+
+/** Run once, just before the next file is opened. */
+let onOpen: ((path: string) => void) | undefined;
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    openSync: (...args: Parameters<typeof fs.openSync>) => {
+      const run = onOpen;
+      onOpen = undefined;
+      run?.(String(args[0]));
+      return fs.openSync(...args);
+    },
+  };
+});
+
+let dir: string;
+let host: CaptureHost;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "seshi-history-"));
+  host = { env: {}, home: dir, platform: process.platform };
+  onOpen = undefined;
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const logOf = (id: string) => join(dir, `${id}.jsonl`);
+const write = (path: string, rows: object[]) =>
+  writeFileSync(path, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+
+/** An agent whose first line names the session and whose `{ moved }` lines say where it went. */
+const agent = {
+  name: "fake",
+  identify: (_path: string, head: string) => {
+    const first = head.split("\n")[0];
+    if (!first) return null;
+    const row = JSON.parse(first) as { id: string; cwd?: string; parent?: string };
+    return {
+      session_id: row.id,
+      ...(row.cwd ? { cwd: row.cwd } : {}),
+      ...(row.parent ? { parent_session_id: row.parent } : {}),
+    };
+  },
+  locate: (id: string) => {
+    const path = logOf(id);
+    try {
+      statSync(path);
+      return path;
+    } catch {
+      return undefined;
+    }
+  },
+  folders: (text: string) =>
+    text
+      .split("\n")
+      .filter((l) => l.includes('"moved"'))
+      .map((l) => (JSON.parse(l) as { moved: string }).moved),
+} as unknown as CaptureAgent;
+
+const entry = (id: string, more: Partial<SessionState> = {}): SessionState => ({
+  agent: "fake",
+  session_id: id,
+  first_seen: "x",
+  ...more,
+});
+
+describe("sessionHistory", () => {
+  it("reads a parent's log where it is now, when the file it was recorded at has moved", () => {
+    write(logOf("mom"), [
+      { id: "mom", cwd: "/app" },
+      { id: "mom", moved: "/clients" },
+    ]);
+    const state = emptyState();
+    state.sessions["fake:mom"] = entry("mom", {
+      cwd: "/app",
+      path: join(dir, "before", "mom.jsonl"),
+    });
+    const kid = entry("kid", { cwd: "/app", parent_session_id: "mom" });
+    const history = sessionHistory(agent, host, state, kid, undefined);
+    expect(history.state.sessions["fake:mom"]?.folders).toContain("/clients");
+    expect(history.parents.get("fake:mom")?.folders_read?.path).toBe(logOf("mom"));
+  });
+
+  it("keeps the identity of the file whose folders it read, when another took its place as it was opened", () => {
+    const path = logOf("s1");
+    write(path, [{ id: "s1", cwd: "/app" }]);
+    // The first file stays on disk under another name, so its inode is not handed to another.
+    mkdirSync(join(dir, "kept"));
+    onOpen = (opened) => {
+      if (opened !== path) return;
+      linkSync(path, join(dir, "kept", "s1.jsonl"));
+      write(`${path}.next`, [
+        { id: "s1", cwd: "/app" },
+        { id: "s1", moved: "/clients" },
+      ]);
+      renameSync(`${path}.next`, path);
+    };
+    const s1 = entry("s1", { cwd: "/app", parent_session_id: "none" });
+    const history = sessionHistory(agent, host, emptyState(), s1, path);
+    expect(history.session.folders_read?.ino).toBe(statSync(path).ino);
+    expect(history.session.folders).toContain("/clients");
+  });
+});
+
+describe("keepHistory", () => {
+  it("keeps a session's current folder when what was found of it is its own entry", () => {
+    // In /app, then /other, then back in /app.
+    const s1 = entry("s1", { cwd: "/app", folders: ["/app", "/other"] });
+    keepHistory(s1, s1);
+    expect(s1).toMatchObject({ cwd: "/app", folders: ["/app", "/other"] });
+  });
+
+  it("moves a session to the folder found of it", () => {
+    const into = entry("s1", { cwd: "/app" });
+    keepHistory(into, entry("s1", { cwd: "/other", folders: ["/app", "/other"] }));
+    expect(into).toMatchObject({ cwd: "/other", folders: ["/app", "/other"] });
+  });
+});
