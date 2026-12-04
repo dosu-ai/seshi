@@ -151,7 +151,7 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
       "llm_call": "call_1",
       "tool_calls": [{ "id": "toolu_…", "name": "Read", "args": "{\"file_path\":…}" }] },
     { "role": "tool", "tool_call_id": "toolu_…", "content": "…", "ok": true, "timestamp": "…",
-      "duration_ms": 31, "withheld": "sensitive-file" }
+      "duration_ms": 31, "withheld": "sensitive-file", "size": { "chars": 41250 } }
   ],
   "events": [
     { "index": 0, "role": "user", "text": "…", "timestamp": "…" },
@@ -178,11 +178,24 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
 
 Records may carry `id` (the record's id in its source), `llm_call` (the call in `llm_calls`
 that produced it), and on tool results `withheld` (`sensitive-file` or `secret-output` from the
-rules, `review` when model review withheld it) and `duration_ms`; the meta record may carry
+rules, `review` when model review withheld it), `duration_ms` and `size` (the result's size
+before normalization cut it to 2,500 characters: `chars`, its length in code points, and
+`bytes`, the decoded size of its binary parts when the source says; absent on a withheld
+result; a tool result event carries it too); the meta record may carry
 `agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
-seshi to leave out there; their text is not stored, so the record's content is empty). Every
-`llm_call` must name an entry of `llm_calls`. `events[i].index` is
+seshi to leave out there; their text is not stored, so the record's content is empty) and
+`compaction` (`true`: the summary the agent put in place of the conversation before it when it
+compacted its context; from there on the model was sent the summary and what follows it). Every
+`llm_call` must name an entry of `llm_calls`. An LLM call may carry `input`: the records the
+model was sent, in the order it was sent them, as `[start, end)` runs of record indexes in the
+session's whole list of records (the meta record is 0, the numbering `continuation.from_record`
+counts in), so a continuation's calls can name records an earlier trace holds. Set where the
+source says what each call was sent (OTLP chat spans); it names a record the call was sent again
+rather than copying it, so what a call saw can be rebuilt after the agent compacted or edited its
+history. One exception: a reasoning record the call was sent again that the session does not hold
+at that place (the provider resent thinking the spans never reported) is not named. A call that
+stands for several (a turn with more calls than replies) has none. `events[i].index` is
 stable for the object's lifetime; anything that addresses a span of a session does so by event
 index range.
 
@@ -341,12 +354,14 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
 (`objects.ts`, `records.ts`) rather than JSON Schemas:
 
 - `tokens/<id>.json` (`seshi/token/1`): one seshi token (X5.9). `kind` is `org`, `admin`,
-  `device` or `service`; `owner` is the person's owner ID, `svc:<id>`, or `*` for the org key
-  (its caller states one); `hash` is `sha256:<hex>` of the whole token `seshi_<id>_<secret>`,
+  `device`, `service` or `invite`; `owner` is the person's owner ID, `svc:<id>`, or `*` for the
+  org key (its caller states one) and for an invite that names no one; `hash` is `sha256:<hex>` of the whole token `seshi_<id>_<secret>`,
   never the token itself; `scopes`, `visibility` (the default for what it writes),
   `owner_basis`, `created_at`, `expires_at` (null: never), `revoked`/`revoked_at`, and
   `label`, `created_by`, `machine` (a device token's machine) and `claims` (what the IdP
-  verified). Session tokens are signed by the server and not stored.
+  verified, or the email an invite is for). An invite is single-use: redeeming it revokes it
+  with `If-Match` and records `redeemed` (`at`, `owner`, `machine`). Session tokens are signed
+  by the server and not stored.
 - `sources/<id>/checkpoint.json` (`seshi/checkpoint/1`): the source id, when it was saved,
   and the poller's own `cursor` object. A `datadog` source's cursor is `{ v: 1, until?,
   window?: { from, to, page? }, seen? }`: the end of the last window read in full, the window

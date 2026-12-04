@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   type AuthConfig,
   authConfig,
+  type ExchangeResult,
   exchangeIdToken,
   HttpSeshi,
   ServerError,
@@ -10,6 +11,7 @@ import {
 import type { Identity } from "@seshi/model";
 import { type Account, fallbackWarning, openAccount, serverOf } from "../account/account";
 import { writeCliKeyIfValid } from "../account/cli-file";
+import { githubDeviceFlow } from "../account/github";
 import type { LoginProfile } from "../account/logins";
 import {
   browserFlow,
@@ -29,7 +31,8 @@ import { USER_AGENT } from "../user-agent";
 import type { CommandContext } from "./index";
 
 const USAGE = `usage: seshi login [--server <url>] [--key <org key>|-] [--token <token>|-] [--user <name>]
-                   [--browser|--device] [--visibility org|owner] [--json]`;
+                   [--browser|--device] [--visibility org|owner] [--json]
+       seshi login --server <url> --proxy-auth [--json]`;
 
 const OPTIONS = {
   server: { type: "string" },
@@ -39,6 +42,7 @@ const OPTIONS = {
   browser: { type: "boolean" },
   device: { type: "boolean" },
   visibility: { type: "string" },
+  "proxy-auth": { type: "boolean" },
 } as const;
 
 interface Values {
@@ -49,6 +53,7 @@ interface Values {
   browser?: boolean;
   device?: boolean;
   visibility?: string;
+  "proxy-auth"?: boolean;
 }
 
 async function secretArg(ctx: CommandContext, value: string, what: string): Promise<string> {
@@ -62,6 +67,7 @@ async function secretArg(ctx: CommandContext, value: string, what: string): Prom
 
 async function identify(server: string, token: string, user?: string): Promise<Identity> {
   try {
+    // An empty token sends none: with --proxy-auth the network's proxy adds it.
     return await new HttpSeshi({
       server,
       token,
@@ -70,22 +76,68 @@ async function identify(server: string, token: string, user?: string): Promise<I
     }).me();
   } catch (err) {
     if (err instanceof ServerError && err.status === 401) {
-      throw new Refused(EXIT.auth, "unauthorized", `${server} does not accept that credential`);
+      throw new Refused(
+        EXIT.auth,
+        "unauthorized",
+        token === ""
+          ? `${server} got no credential it accepts: does the network's proxy add a token for its host? (a Claude Code cloud environment's network secret)`
+          : `${server} does not accept that credential`,
+      );
     }
     throw err;
   }
 }
 
-async function idpSignIn(
+/** What signing in through the server's IdP, or GitHub, proves: the fields to send to
+ * `POST /v1/auth/exchange` (or anything that takes the same sign-in), the secret that renews the
+ * sign-in, and where to renew it. Runs the device or browser flow with the person. */
+export interface SignInProof {
+  exchange: { id_token: string; nonce?: string } | { github_token: string };
+  /** An IdP refresh token, or the GitHub token itself. */
+  refresh?: string;
+  renewal: Pick<LoginProfile, "oidc" | "github">;
+}
+
+export async function signInProof(
   ctx: CommandContext,
-  account: Account,
-  server: string,
   config: AuthConfig,
-  values: Values,
+  values: Pick<Values, "browser" | "device">,
   style: Style,
-): Promise<{ profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> }> {
-  const oidc = config.oidc as NonNullable<AuthConfig["oidc"]>;
+): Promise<SignInProof> {
   const fetchImpl = (input: string, init?: RequestInit) => globalThis.fetch(input, init);
+  const promptCode = (code: DeviceCode) => {
+    ctx.stderr(
+      `To sign in, open ${style.link(printable(code.verification_uri))} and enter the code ${style.bold(printable(code.user_code))}`,
+    );
+    if (code.verification_uri_complete) {
+      ctx.stderr(`  or open ${style.link(printable(code.verification_uri_complete))}`);
+    }
+    ctx.stderr(style.progress("Waiting for you to sign in…"));
+  };
+  if (config.github) {
+    if (values.browser) {
+      throw new Refused(
+        EXIT.usage,
+        "usage",
+        "GitHub sign-in uses the device flow (a code to enter in any browser): leave out --browser",
+      );
+    }
+    const github = config.github;
+    const tokens = await githubDeviceFlow({
+      url: github.url,
+      clientId: github.client_id,
+      scopes: github.scopes,
+      fetch: fetchImpl,
+      prompt: promptCode,
+    });
+    return {
+      exchange: { github_token: tokens.access_token },
+      refresh: tokens.access_token,
+      renewal: { github: { url: github.url, client_id: github.client_id } },
+    };
+  }
+  const oidc = config.oidc as NonNullable<AuthConfig["oidc"]>;
+  const secret = oidc.client_secret ? { clientSecret: oidc.client_secret } : {};
   const discovery = await discover(oidc.issuer, fetchImpl);
   const scopes = signInScopes(oidc.scopes, discovery);
   const useBrowser =
@@ -100,6 +152,7 @@ async function idpSignIn(
     const signedIn = await browserFlow({
       discovery,
       clientId: oidc.client_id,
+      ...secret,
       scopes,
       fetch: fetchImpl,
       open: async (url) => (terminal ? terminal.openUrl(url) : false),
@@ -115,25 +168,42 @@ async function idpSignIn(
     tokens = await deviceFlow({
       discovery,
       clientId: oidc.client_id,
+      ...secret,
       scopes,
       fetch: fetchImpl,
-      prompt: (code: DeviceCode) => {
-        ctx.stderr(
-          `To sign in, open ${style.link(printable(code.verification_uri))} and enter the code ${style.bold(printable(code.user_code))}`,
-        );
-        if (code.verification_uri_complete) {
-          ctx.stderr(`  or open ${style.link(printable(code.verification_uri_complete))}`);
-        }
-        ctx.stderr(style.progress("Waiting for you to sign in…"));
-      },
+      prompt: promptCode,
     });
   }
+  return {
+    exchange: { id_token: tokens.id_token, ...(nonce ? { nonce } : {}) },
+    ...(tokens.refresh_token ? { refresh: tokens.refresh_token } : {}),
+    renewal: {
+      oidc: {
+        issuer: oidc.issuer,
+        client_id: oidc.client_id,
+        ...(oidc.client_secret ? { client_secret: oidc.client_secret } : {}),
+        token_endpoint: discovery.token_endpoint,
+        flow,
+      },
+    },
+  };
+}
+
+async function idpSignIn(
+  ctx: CommandContext,
+  account: Account,
+  server: string,
+  config: AuthConfig,
+  values: Values,
+  style: Style,
+): Promise<{ profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> }> {
+  const fetchImpl = (input: string, init?: RequestInit) => globalThis.fetch(input, init);
+  const proof = await signInProof(ctx, config, values, style);
   const machineName = hostname().slice(0, 128);
   const exchanged = await exchangeIdToken(
     { server, fetch: fetchImpl },
     {
-      id_token: tokens.id_token,
-      ...(nonce ? { nonce } : {}),
+      ...proof.exchange,
       machine: { id: account.logins.machineId(), ...(machineName ? { name: machineName } : {}) },
       ...(values.visibility ? { visibility: values.visibility as "org" | "owner" } : {}),
     },
@@ -143,6 +213,20 @@ async function idpSignIn(
     }
     throw err;
   });
+  return signInLogin(server, config, proof, exchanged);
+}
+
+/** The login a sign-in leaves (an exchange, or an invite's redemption): the profile to file
+ * and the secrets to keep. */
+export function signInLogin(
+  server: string,
+  config: AuthConfig,
+  proof: SignInProof,
+  exchanged: Pick<ExchangeResult, "owner" | "role" | "scopes" | "session_token" | "expires_at"> & {
+    device_token?: { token: string; id: string; expires_at: string | null };
+  },
+): { profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> } {
+  const device = exchanged.device_token;
   const now = new Date().toISOString();
   return {
     profile: {
@@ -151,39 +235,31 @@ async function idpSignIn(
       owner: exchanged.owner,
       role: exchanged.role,
       scopes: exchanged.scopes,
-      oidc: {
-        issuer: oidc.issuer,
-        client_id: oidc.client_id,
-        token_endpoint: discovery.token_endpoint,
-        flow,
-      },
+      ...proof.renewal,
       session: { issued_at: now, expires_at: exchanged.expires_at },
       delete_fresh_seconds: config.delete_fresh_seconds,
-      ...(exchanged.device_token
-        ? {
-            device: {
-              id: exchanged.device_token.id,
-              expires_at: exchanged.device_token.expires_at,
-            },
-          }
-        : {}),
+      ...(device?.expires_at ? { device: { id: device.id, expires_at: device.expires_at } } : {}),
       signed_in_at: now,
     },
     secrets: {
       session: exchanged.session_token,
-      ...(tokens.refresh_token ? { refresh: tokens.refresh_token } : {}),
-      ...(exchanged.device_token ? { device: exchanged.device_token.token } : {}),
+      ...(proof.refresh ? { refresh: proof.refresh } : {}),
+      ...(device ? { device: device.token } : {}),
     },
   };
 }
 
-function summary(profile: LoginProfile, style: Style): string[] {
+export function summary(profile: LoginProfile, style: Style): string[] {
   const how =
     profile.mode === "oidc"
-      ? "through the IdP"
+      ? profile.github
+        ? "with GitHub"
+        : "through the IdP"
       : profile.mode === "org_key"
         ? `with the org key, as ${profile.user}`
-        : "with a token";
+        : profile.mode === "proxy"
+          ? "with the token the network's proxy adds"
+          : "with a token";
   const lines = [
     `${style.status("Signed in", "success")} to ${style.link(profile.server)} as ${style.bold(profile.owner ?? "?")} (${profile.role ?? "?"}, ${how}).`,
   ];
@@ -209,8 +285,26 @@ export async function run(ctx: CommandContext): Promise<number> {
   } catch (err) {
     return helpOrUsageError(ctx, json, (err as Error).message, USAGE);
   }
-  const given = [values.key, values.token].filter((v) => v !== undefined).length;
-  if (given > 1) return helpOrUsageError(ctx, json, "give --key or --token, not both", USAGE);
+  const given = [values.key, values.token, values["proxy-auth"] ? true : undefined].filter(
+    (v) => v !== undefined,
+  ).length;
+  if (given > 1) {
+    return helpOrUsageError(ctx, json, "give one of --key, --token or --proxy-auth", USAGE);
+  }
+  if (
+    values["proxy-auth"] &&
+    (values.browser ||
+      values.device ||
+      values.user !== undefined ||
+      values.visibility !== undefined)
+  ) {
+    return helpOrUsageError(
+      ctx,
+      json,
+      "--proxy-auth signs in with the proxy's token: no --browser, --device, --user or --visibility",
+      USAGE,
+    );
+  }
   if (values.browser && values.device) {
     return helpOrUsageError(ctx, json, "give --browser or --device, not both", USAGE);
   }
@@ -252,7 +346,11 @@ export async function run(ctx: CommandContext): Promise<number> {
       throw err;
     }
 
-    const viaIdp = values.token === undefined && values.key === undefined && !!config.oidc;
+    const viaIdp =
+      values.token === undefined &&
+      values.key === undefined &&
+      !values["proxy-auth"] &&
+      !!(config.oidc || config.github);
     if (values.visibility !== undefined && !viaIdp) {
       throw new Refused(
         EXIT.usage,
@@ -263,7 +361,22 @@ export async function run(ctx: CommandContext): Promise<number> {
     let profile: Omit<LoginProfile, "stored_in">;
     let secrets: Record<string, string>;
     const now = new Date().toISOString();
-    if (values.token !== undefined) {
+    if (values["proxy-auth"]) {
+      // Nothing to keep: the egress proxy adds the token to every request to the server, and
+      // the server says whose it is.
+      const me = await identify(server, "");
+      profile = {
+        server,
+        mode: "proxy",
+        owner: me.owner,
+        ...(me.role ? { role: me.role } : {}),
+        ...(me.scopes ? { scopes: me.scopes } : {}),
+        ...(me.credential_id ? { credential_id: me.credential_id } : {}),
+        ...(me.expires_at ? { token_expires_at: me.expires_at } : {}),
+        signed_in_at: now,
+      };
+      secrets = {};
+    } else if (values.token !== undefined) {
       const token = await secretArg(ctx, values.token, "token");
       const me = await identify(server, token);
       profile = {
@@ -277,12 +390,12 @@ export async function run(ctx: CommandContext): Promise<number> {
         signed_in_at: now,
       };
       secrets = { token };
-    } else if (values.key !== undefined || (!config.oidc && config.org_key)) {
+    } else if (values.key !== undefined || (!config.oidc && !config.github && config.org_key)) {
       if (!config.org_key) {
         throw new Refused(
           EXIT.auth,
           "no_org_key",
-          `${server} does not take the org key; sign in through its IdP: seshi login`,
+          `${server} does not take the org key; sign in through its ${config.github ? "GitHub" : "IdP"}: seshi login`,
         );
       }
       let key: string;
@@ -322,7 +435,7 @@ export async function run(ctx: CommandContext): Promise<number> {
           `seshi: warning: stating the OS user name '${user}'; set it with --user or SESHI_USER`,
         );
       }
-    } else if (config.oidc) {
+    } else if (config.oidc || config.github) {
       ({ profile, secrets } = await idpSignIn(ctx, account, server, config, values, style));
     } else {
       throw new Refused(
@@ -357,7 +470,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       },
       () => {
         const lines = summary(saved, style);
-        if (saved.mode === "oidc" && secrets.refresh === undefined) {
+        if (saved.mode === "oidc" && !saved.github && secrets.refresh === undefined) {
           lines.push(
             "The IdP gave no refresh token: sign in again when the session ends (1 hour).",
           );

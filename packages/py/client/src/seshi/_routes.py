@@ -133,6 +133,8 @@ ROUTES: dict[str, Route] = {
 }
 
 UNCOVERED: dict[str, str] = {
+    "redeemInvite": "joining a team is seshi join's: it signs in and installs capture on a laptop",
+    "joinPage": "the HTML page an invite link opens in a browser",
     "exportTrace": (
         "the trace getTrace returns, with Content-Disposition for a browser download; use get_trace"
     ),
@@ -140,5 +142,6 @@ UNCOVERED: dict[str, str] = {
         "the trace getTraceByArchive returns, for a browser download; use get_trace_by_archive"
     ),
     "otlpTraces": "where OTLP exporters (a Claude Console destination) push spans; not a client's",
+    "ready": "the readiness probe of a platform that routes traffic (Kubernetes); use health",
 }
 """Routes in the spec this client leaves out on purpose, and why."""

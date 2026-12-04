@@ -8,12 +8,15 @@ Start with the [README](../README.md) for what it is, the
 
 | Page | For |
 |---|---|
+| [agent-setup.md](agent-setup.md) | Instructions a coding agent follows to set seshi up with you, for one laptop or a team (`/seshi:setup` in Claude Code's plugin) |
 | [install.md](install.md) | Installing `seshi`: the install scripts, npm, release archives, checksums, platforms |
+| [fleet.md](fleet.md) | Rolling seshi out to every developer machine with an MDM/UEM (Jamf, Kandji, Intune, Workspace ONE): the managed config, sign-in, compliance checks |
 | [capture.md](capture.md) | Capturing sessions from Claude Code, Codex, Cursor, pi and OpenCode: hooks, the uploader, the status line, turning capture off, retraction |
 | [cli.md](cli.md) | Every command, its flags and exit codes; signing in; serverless mode |
 | [serverless.md](serverless.md) | Running with no server: each laptop writes the shared bucket; setup, permissions, example policies, switching modes |
 | [search.md](search.md) | `seshi search` and `GET /v1/search`: queries, filters, the index |
 | [agents.md](agents.md) | `seshi mcp`: letting coding agents list, search, read and query your team's sessions |
+| [cost.md](cost.md) | What each model call and session cost: where it shows, how a call is priced, updating the prices |
 
 ## Running a server
 
@@ -22,7 +25,7 @@ Start with the [README](../README.md) for what it is, the
 | [architecture.svg](architecture.svg) | One diagram of the whole system: laptop capture, the server, the bucket and its readers |
 | [server.md](server.md) | Running `seshi serve`: roles and background jobs, sources, deploying, who may call it and who sees what, the HTTP API |
 | [config.md](config.md) | Every setting, for the server (`seshi.toml`, `SESHI_*`) and for the CLI |
-| [../deploy/docker/](../deploy/docker/README.md) | The Docker kit: the server's image with Docker Compose, with a volume or a bucket, and HTTPS through Caddy |
+| [../deploy/compose/](../deploy/compose/README.md) | The Docker kit: the server's image with Docker Compose, with a volume or a bucket, and HTTPS through Caddy |
 | [../deploy/sandbox/](../deploy/sandbox/README.md) | The Docker Sandboxes kit: captures Claude Code and Codex running in `sbx` sandboxes, with a demo |
 | [redaction.md](redaction.md) | The built-in rules, writing your own rule packs, trying them, applying them to stored sessions |
 | [model-review.md](model-review.md) | The optional model stage that drops or redacts what regular expressions miss |
@@ -30,6 +33,7 @@ Start with the [README](../README.md) for what it is, the
 | [datadog.md](datadog.md) | Polling Datadog LLM Observability for Datadog Trajectory's sessions |
 | [s3-sync.md](s3-sync.md) | Polling a bucket other systems write transcripts to |
 | [cursor-cloud.md](cursor-cloud.md) | Polling Cursor's Cloud Agents API for Cursor Cloud agents' sessions |
+| [claude-compliance.md](claude-compliance.md) | Polling Anthropic's Compliance API for Claude's cloud sessions: project threads, Cowork in the cloud, Claude Tag |
 | [../SECURITY.md](../SECURITY.md) | What seshi protects and what it does not, and how to report a vulnerability |
 
 ## Building on it

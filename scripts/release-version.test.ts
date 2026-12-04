@@ -11,6 +11,7 @@ import {
   syncLock,
   syncPythonVersion,
   syncSandboxKitVersion,
+  syncTofuPins,
   VERSIONED,
 } from "./release-version";
 
@@ -28,6 +29,8 @@ const SANDBOX_KIT = `args:
   host:
     default: "localhost:7200"
 `;
+
+const TOFU = 'variable "image_tag" {\n  default = "0.9.0" # seshi-release\n}\n';
 
 const LOCK = `{
   "workspaces": {
@@ -67,10 +70,12 @@ describe("setVersion", () => {
     writeFileSync(join(root, "bun.lock"), LOCK);
     mkdirSync(join(root, "packages/py/client/src/seshi"), { recursive: true });
     writeFileSync(join(root, PYTHON_VERSION_FILE), '"""The release."""\n\n__version__ = "0.9.0"\n');
-    mkdirSync(join(root, "deploy/docker"), { recursive: true });
+    mkdirSync(join(root, "deploy/compose"), { recursive: true });
     writeFileSync(join(root, KIT_COMPOSE_FILE), KIT);
     mkdirSync(join(root, "deploy/sandbox/seshi-sandbox-kit"), { recursive: true });
     writeFileSync(join(root, SANDBOX_KIT_FILE), SANDBOX_KIT);
+    mkdirSync(join(root, "deploy/tofu/aws/fargate"), { recursive: true });
+    writeFileSync(join(root, "deploy/tofu/aws/fargate/variables.tf"), TOFU);
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -89,6 +94,9 @@ describe("setVersion", () => {
     expect(readFileSync(join(root, KIT_COMPOSE_FILE), "utf8")).toBe(KIT.replace("0.9.0", "1.0.0"));
     expect(readFileSync(join(root, SANDBOX_KIT_FILE), "utf8")).toBe(
       SANDBOX_KIT.replace("0.9.0", "1.0.0").replace("0\\.9\\.0", "1\\.0\\.0"),
+    );
+    expect(readFileSync(join(root, "deploy/tofu/aws/fargate/variables.tf"), "utf8")).toBe(
+      TOFU.replace("0.9.0", "1.0.0"),
     );
   });
 
@@ -116,6 +124,27 @@ describe("setVersion", () => {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: Compose variable syntax, meant literally
       syncKitImage("image: ghcr.io/dosu-ai/seshi:${IMAGE_TAG:-0.9.0}\n", "1.0.0"),
     ).toThrow(/0 KIT_IMAGE_TAG pins/);
+  });
+
+  it("moves the OpenTofu pins to the release: example module refs and module image defaults", () => {
+    const example = [
+      'source = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/bucket?ref=v0.9.0"',
+      'source = "git::https://github.com/acme/other.git//modules/x?ref=v0.9.0"',
+      'default = "0.9.0" # seshi-release',
+      'default = "0.11.0"',
+      "",
+    ].join("\n");
+    const synced = syncTofuPins(example, "1.2.3");
+    expect(synced.pins).toBe(2);
+    expect(synced.text).toBe(
+      [
+        'source = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/bucket?ref=v1.2.3"',
+        'source = "git::https://github.com/acme/other.git//modules/x?ref=v0.9.0"',
+        'default = "1.2.3" # seshi-release',
+        'default = "0.11.0"',
+        "",
+      ].join("\n"),
+    );
   });
 
   it("names the Docker Sandboxes kit's descriptor, which installs the same version", () => {

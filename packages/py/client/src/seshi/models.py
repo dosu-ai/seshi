@@ -56,10 +56,10 @@ Scope = Literal[
     "tokens:admin",
     "sql",
 ]
-TokenKind = Literal["org", "admin", "device", "service"]
+TokenKind = Literal["org", "admin", "device", "service", "invite"]
 OwnerBasis = Literal["verified", "claimed", "service"]
 CallerKind = Literal["person", "device", "service", "admin", "static", "local"]
-SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud"]
+SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
 RenderFormat = Literal["seshi", "letta", "otlp", "atif"]
 """How a trace is returned: `seshi` (`Trace`), `letta` (`LettaTrace`), `otlp` (`OtlpTrace`) or
 `atif` (`AtifDocument`)."""
@@ -114,7 +114,16 @@ class Health(Response):
 class OidcConfig(Response):
     issuer: str
     client_id: str
+    client_secret: str | None = None
+    """An installed app's secret the IdP wants from the CLI too (Google); not confidential."""
     audience: str
+    scopes: list[str]
+
+
+class GithubConfig(Response):
+    client_id: str
+    url: str
+    """Where to sign in: https://github.com or a GitHub Enterprise Server."""
     scopes: list[str]
 
 
@@ -126,6 +135,8 @@ class AuthConfig(Response):
     """The org key is accepted (X5.12)."""
     oidc: OidcConfig | None
     """The IdP to sign in through, or None without one."""
+    github: GithubConfig | None = None
+    """Sign-in with GitHub's device flow, or None without it."""
     session_token_seconds: int
     delete_fresh_seconds: int
     """How recent a session token must be to delete (X5.3)."""
@@ -137,9 +148,11 @@ class Machine(Request):
 
 
 class ExchangeRequest(Request):
-    """`POST /v1/auth/exchange`'s body."""
+    """`POST /v1/auth/exchange`'s body: `id_token`, or `github_token` on a server that signs in
+    with GitHub."""
 
-    id_token: str
+    id_token: str | None = None
+    github_token: str | None = None
     nonce: str | None = None
     machine: Machine | None = None
     """The first sign-in from this machine, or a renewal of its device token (X5.2)."""
@@ -167,7 +180,10 @@ class TokenRequest(Request):
 
     kind: TokenKind
     owner: str | None = None
-    """A person's owner id, for `admin` and `device`."""
+    """A person's owner id, for `admin` and `device`; for `invite`, the only owner who may
+    redeem it (needed on a server without an IdP)."""
+    email: str | None = None
+    """For `invite` on a server with an IdP: the only email that may redeem it."""
     service: str | None = None
     """For `service`: its name, or the configured source it writes for."""
     scopes: list[Scope] | None = None
@@ -192,6 +208,8 @@ class TokenInfo(Response):
     expires_at: str | None
     revoked: bool
     revoked_at: str | None = None
+    redeemed: dict[str, Any] | None = None
+    """An invite's redemption: who used it, on which machine, and when."""
     label: str | None = None
     created_by: dict[str, Any] | None = None
     machine: dict[str, Any] | None = None
@@ -549,6 +567,8 @@ class TextRecord(Response):
     llm_call: str | None = None
     synthetic: bool | None = None
     omitted: int | None = None
+    compaction: bool | None = None
+    """User records only: the summary that replaced the conversation before it."""
 
 
 class AssistantRecord(Response):
@@ -560,6 +580,17 @@ class AssistantRecord(Response):
     llm_call: str | None = None
 
 
+class ToolResultSize(Response):
+    """How big a tool's result was before normalization cut it to fit (`content` keeps about
+    2,500 characters, its start and end): what the agent's context took in."""
+
+    chars: int
+    """Its length in Unicode code points before normalization's cut and a capture hook's (Cursor
+    keeps 32,000 characters); a binary part counts as its placeholder, `[image]`."""
+    bytes: int | None = None
+    """The decoded bytes of its binary parts (images, documents), when it had any."""
+
+
 class ToolResultRecord(Response):
     role: Literal["tool"]
     tool_call_id: str
@@ -569,6 +600,9 @@ class ToolResultRecord(Response):
     id: str | None = None
     withheld: Open[Literal["sensitive-file", "secret-output", "review"]] | None = None
     duration_ms: float | None = None
+    size: ToolResultSize | None = None
+    """Its size before every cut; absent on a withheld result and on traces normalized before
+    seshi recorded it."""
 
 
 TraceRecord = Annotated[
@@ -586,6 +620,8 @@ class TraceEvent(Response):
     tool_name: str | None = None
     tool_call_id: str | None = None
     ok: bool | None = None
+    size: ToolResultSize | None = None
+    """On a tool result: its size before the cut."""
 
 
 class TokenUsage(Response):
@@ -593,6 +629,7 @@ class TokenUsage(Response):
     output_tokens: int | None = None
     cache_read_input_tokens: int | None = None
     cache_creation_input_tokens: int | None = None
+    cache_creation_1h_input_tokens: int | None = None
     reasoning_tokens: int | None = None
     total_tokens: int | None = None
 
@@ -609,6 +646,9 @@ class LlmCall(Response):
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None
     error: str | None = None
+    input: list[list[int]] | None = None
+    """The records the model was sent, as ``[start, end)`` runs of record indexes in the
+    session's whole list of records (the meta record is 0), in the order it was sent them."""
 
 
 class TraceMetadata(Response):
@@ -644,6 +684,64 @@ class Trace(Response):
     metadata: TraceMetadata
     llm_calls: list[LlmCall] | None = None
     provenance: Provenance | None = None
+
+    def call_usage(self) -> list[CallUsage]:
+        """Token usage per model call that recorded any, in `llm_calls` order, each with the
+        tool calls its answer made: what to bill and what to tie to the trace's events. `id` is
+        the provider's request id when the source names one (Claude Code's: the same in every
+        trace of the session that repeats the call, so a session can sum over distinct ids), else
+        the call's id in this trace, which another trace of the session need not share (Codex's
+        is a byte offset in the rollout). To sum a session whose calls have no request id, sum
+        its traces that do not overlap, such as one whole upload and the continuations after it.
+        """
+        tools: dict[str, list[str]] = {}
+        first_seen: dict[str, str] = {}
+        for record in self.records:
+            if not isinstance(record, AssistantRecord | TextRecord) or record.llm_call is None:
+                continue
+            first_seen.setdefault(record.llm_call, record.timestamp)
+            if isinstance(record, AssistantRecord) and record.tool_calls:
+                tools.setdefault(record.llm_call, []).extend(c.id for c in record.tool_calls)
+        return [
+            CallUsage(
+                id=call.request_id or call.id,
+                model=call.model,
+                timestamp=call.started_at or first_seen.get(call.id),
+                usage=call.usage,
+                tool_call_ids=tools.get(call.id, []),
+            )
+            for call in self.llm_calls or []
+            if call.usage is not None
+        ]
+
+    def usage_totals(self) -> TokenUsage | None:
+        """Token counts summed over this trace's model calls; None when none recorded usage.
+        Overlapping traces of one session repeat calls: see `call_usage` before summing them."""
+        usages = [entry.usage for entry in self.call_usage()]
+        if not usages:
+            return None
+        fields = TokenUsage.model_fields
+        return TokenUsage(
+            **{
+                name: sum(getattr(u, name) or 0 for u in usages)
+                for name in fields
+                if any(getattr(u, name) is not None for u in usages)
+            }
+        )
+
+
+class CallUsage(BaseModel):
+    """One model call's token usage, as `Trace.call_usage` gives it."""
+
+    id: str
+    """The provider's request id when the source names one, else the call's id in this trace
+    (not stable across traces of the session)."""
+    model: str | None = None
+    timestamp: str | None = None
+    """When the call started, else the timestamp of the first record it produced."""
+    usage: TokenUsage
+    tool_call_ids: list[str] = []
+    """The tool calls the call's answer made."""
 
 
 class LettaTrace(Response):
@@ -1004,9 +1102,15 @@ class SearchResults(Response):
     total: int
     capped: bool | None = None
     """True when the index stopped counting at its cap: at least `total` sessions match."""
+    partial: bool | None = None
+    """True when this page left out the records committed since the index last indexed:
+    sessions uploaded or replaced in the last minutes may be missing. It is said for each page
+    alone."""
     results: list[SearchResult]
     cursor: str | None = None
-    """Pass as `cursor` for the next page; absent on the last."""
+    """Pass as `cursor` for the next page; absent on the last. It is an offset into the matches
+    as they are when that page is read, so a page can repeat or skip a session when the matches
+    change in between."""
     index: SearchIndexState
 
 
@@ -1160,6 +1264,8 @@ class TokenTotals(Response):
     output_tokens: int
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
+    cache_creation_1h_input_tokens: int = 0
+    """Absent from servers before this field: 0."""
     reasoning_tokens: int
     total_tokens: int
 
@@ -1190,6 +1296,10 @@ class SessionHeader(Response):
     models: list[str]
     llm_calls: int
     tokens: TokenTotals
+    cost_usd: float
+    """What the priced model calls cost in USD, at the prices in effect when each started."""
+    unpriced_calls: int
+    """Calls that record tokens but whose model has no price: `cost_usd` leaves them out."""
 
 
 class SessionEvent(Response):

@@ -26,6 +26,7 @@ export {
   type SessionUpdate,
 } from "./backend";
 export {
+  type LanceLogger,
   type LanceOpener,
   type LanceSettings,
   lanceBackend,

@@ -1,0 +1,67 @@
+{{ include "seshi.image" . }} is starting as {{ include "seshi.fullname" . }} in {{ .Release.Namespace }}.
+{{- if ((.Values.cloud | default dict).aws | default dict).enabled }}
+
+ACK is provisioning the S3 bucket, IAM role and Pod Identity association for {{ include "seshi.fullname" . }}
+using EKS Pod Identity ({{ include "seshi.podIdentity" . }}){{ if eq (include "seshi.podIdentity" .) "ipv4" }}; set store.credentials.podIdentity=ipv6 on IPv6 clusters{{ end }}.
+The server and bootstrap pods wait for credentials and IAM to propagate. Watch ACK progress with:
+
+  kubectl -n {{ .Release.Namespace }} get buckets.s3.services.k8s.aws/{{ include "seshi.fullname" . }} roles.iam.services.k8s.aws/{{ include "seshi.fullname" . }} podidentityassociations.eks.services.k8s.aws/{{ include "seshi.fullname" . }}
+{{- end }}
+
+{{- $hpa := .Values.api.autoscaling | default dict }}
+{{- if $hpa.enabled }}
+It runs {{ $hpa.minReplicas }} to {{ $hpa.maxReplicas }} autoscaled API pods (deploy/{{ include "seshi.fullname" . }}) and one worker pod (deploy/{{ include "seshi.suffixed" (dict "root" . "suffix" "worker") }}).
+{{- else if gt (int .Values.api.replicas) 1 }}
+It runs {{ .Values.api.replicas }} API pods (deploy/{{ include "seshi.fullname" . }}) and one worker pod (deploy/{{ include "seshi.suffixed" (dict "root" . "suffix" "worker") }}).
+{{- end }}
+
+In the cluster it answers at http://{{ include "seshi.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}.
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+{{- if .host }}
+Ingress URL http{{ if or $.Values.ingress.tls (include "seshi.albCertificate" $) }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- end }}
+{{- else }}
+From here: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "seshi.fullname" . }} 7200:{{ .Values.service.port }}
+{{- end }}
+{{- $orgKey := dig "auth" "org_key" "enabled" true (.Values.config | default dict) }}
+{{- if and .Values.bootstrap.enabled (not (include "seshi.folderStore" .)) }}
+
+The {{ include "seshi.bootstrapStatusName" . }} Job saves the store's first admin token
+{{- if $orgKey }} and the org key{{ end }} in the Secret {{ include "seshi.bootstrapSecretName" . }}:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "seshi.bootstrapSecretName" . }} -o jsonpath='{.data.admin-token}' | base64 -d
+{{- if $orgKey }}
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "seshi.bootstrapSecretName" . }} -o jsonpath='{.data.org-key}' | base64 -d
+
+Members sign in with `seshi login --server <url> --key <org key>`.
+{{- end }}
+
+If the store already had an admin, the Secret is not written and the ConfigMap
+{{ include "seshi.bootstrapStatusName" . }} says already-initialized (or the Secret holds only a new org key). Move the tokens somewhere safe and
+delete the Secret when you like; seshi does not read it.
+{{- else }}
+
+Make the store's first admin token{{ if $orgKey }} and org key{{ end }} once, in the server pod:
+
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "seshi.fullname" . }} -- seshi admin init --json --set {{ include "seshi.shellQuote" (printf "store.url=%s" .Values.store.url) }}
+
+A second `admin init` exits 6: the store already has an admin.
+{{- end }}
+{{- /* config.search may be null; search.enabled: false must stay false. */}}
+{{- $search := index (.Values.config | default dict) "search" | default dict }}
+{{- $searchEnabled := ternary true (index $search "enabled") (kindIs "invalid" (index $search "enabled")) }}
+{{- $searchBackend := toString (index $search "backend" | default "sqlite") }}
+{{- if and (not (include "seshi.useDataClaim" .)) $searchEnabled (ne $searchBackend "lance") }}
+
+The search index is on an emptyDir. It rebuilds after each restart.
+{{- if eq (include "seshi.finalReadinessPath" (dict "root" . "server" true)) "/readyz" }}
+API pods wait for the index before entering the Service.
+{{- else }}
+Search requests can return 503 index_building during the rebuild.
+{{- end }}
+{{- if not (include "seshi.splitRoles" .) }}
+Enable persistence to keep the index across pod replacements.
+{{- end }}
+{{- end }}

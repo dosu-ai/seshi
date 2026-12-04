@@ -33,6 +33,8 @@ export class IdTokenError extends Error {
 
 export interface OidcVerifierOptions {
   issuer: string;
+  /** The `iss` values an ID token may carry; `issuer` alone when unset. */
+  issuers?: string[];
   audience: string;
   fetch?: Fetch;
   keys?: JWTVerifyGetKey;
@@ -84,7 +86,7 @@ export class OidcVerifier {
     let payload: JWTPayload;
     try {
       ({ payload } = await jwtVerify(idToken, await this.keySet(), {
-        issuer: this.options.issuer,
+        issuer: this.options.issuers ?? this.options.issuer,
         audience: this.options.audience,
         algorithms: ALGORITHMS,
         currentDate: this.now(),

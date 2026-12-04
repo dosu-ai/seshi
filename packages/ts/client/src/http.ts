@@ -42,6 +42,8 @@ import type {
   OwnersPage,
   RecordKind,
   RecordsPage,
+  RedeemRequest,
+  RedeemResult,
   ReloadReport,
   ReviewDecision,
   RuntimeConfigStatus,
@@ -69,6 +71,8 @@ export interface TransportOptions {
 }
 
 export interface HttpClientOptions extends TransportOptions {
+  /** Sent as `Authorization: Bearer <token>`. Empty sends no `Authorization` header, for a
+   * network whose egress proxy adds the credential itself (Claude Code's cloud environments). */
   token: string;
   /** With the org key (X5.12): the username to write as, sent as `X-Seshi-User`. The CLI
    * resolves it from SESHI_USER, the CLI config's `user`, git's user.email, then the OS user
@@ -96,6 +100,9 @@ export class ServerError extends Error {
     message: string,
     /** Where a refused `sql` statement went wrong (`sql_refused`): a 0-based offset into it. */
     readonly at?: number,
+    /** How long the server asked to wait before trying again (`Retry-After`), in ms: on a 429
+     * or 503, such as `ingest_busy` when it is taking in all the uploads it allows. */
+    readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = "ServerError";
@@ -212,7 +219,16 @@ function errorCode(body: unknown): string | undefined {
   return (body as ErrorBody | null)?.error?.code;
 }
 
-function refuse(status: number, body: unknown, offset = 0): never {
+/** `Retry-After` in ms, from its seconds or its HTTP date; undefined without a usable one. */
+export function retryAfterMs(headers: Headers | undefined, now = Date.now()): number | undefined {
+  const value = headers?.get("retry-after")?.trim();
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
+
+function refuse(status: number, body: unknown, offset = 0, headers?: Headers): never {
   const error = (body as ErrorBody | null)?.error ?? {};
   const code = error.code ?? "unknown";
   const message = error.message ?? `HTTP ${status}`;
@@ -224,7 +240,13 @@ function refuse(status: number, body: unknown, offset = 0): never {
   if (status === 403 && code === "excluded") throw new SessionExcluded(message);
   if (status === 422) throw new SessionRejected(code, message);
   if (status === 502) throw new StoreError(message);
-  throw new ServerError(status, code, message, typeof error.at === "number" ? error.at : undefined);
+  throw new ServerError(
+    status,
+    code,
+    message,
+    typeof error.at === "number" ? error.at : undefined,
+    retryAfterMs(headers),
+  );
 }
 
 /** A runtime config write's refusal: 412 and 422 as their own errors, the rest as `refuse`. */
@@ -269,6 +291,19 @@ export async function exchangeIdToken(
   return body as ExchangeResult;
 }
 
+/** `POST /v1/auth/invites/redeem`: use up an invite and sign in on this machine. Needs no
+ * credential; an invite that is not live is `ServerError` 401, the wrong person 403. */
+export async function redeemInvite(
+  transport: TransportOptions,
+  request: RedeemRequest,
+): Promise<RedeemResult> {
+  const { status, body } = await send(transport, "POST", "/v1/auth/invites/redeem", {
+    body: request,
+  });
+  if (status !== 200) refuse(status, body);
+  return body as RedeemResult;
+}
+
 /** The server's API over `fetch`. Every refusal the server maps to a status comes back as the
  * error the pipeline would have thrown. */
 export class HttpSeshi implements Seshi {
@@ -297,7 +332,8 @@ export class HttpSeshi implements Seshi {
       gzipFrom: this.gzipFrom,
       headers: {
         ...options.headers,
-        authorization: `Bearer ${this.token}`,
+        // An empty token sends no credential: an egress proxy adds it (`seshi login --proxy-auth`).
+        ...(this.token !== "" ? { authorization: `Bearer ${this.token}` } : {}),
         ...(this.user !== undefined ? { "x-seshi-user": this.user } : {}),
       },
     });
@@ -306,13 +342,13 @@ export class HttpSeshi implements Seshi {
   /** `POST /v1/sessions`. With `retractSecret` (for a `replace` with the org key) the secret
    * goes in `X-Seshi-Retract`, never the body. */
   async ingest(upload: Upload, options: IngestOptions = {}): Promise<StoreSessionResult> {
-    const { status, body } = await this.request("POST", "/v1/sessions", {
+    const { status, body, headers } = await this.request("POST", "/v1/sessions", {
       body: upload,
       ...(options.retractSecret !== undefined
         ? { headers: { [RETRACT_HEADER]: options.retractSecret } }
         : {}),
     });
-    if (status !== 200 && status !== 201) refuse(status, body, upload.offset ?? 0);
+    if (status !== 200 && status !== 201) refuse(status, body, upload.offset ?? 0, headers);
     return body as StoreSessionResult;
   }
 

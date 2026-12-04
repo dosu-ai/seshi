@@ -32,6 +32,14 @@ describe("seshi", () => {
     expect(help.code).toBe(0);
     expect(help.out).toContain("usage: seshi <command>");
     expect(help.out).toMatch(/serve\s+run the server/);
+    // Grouped: what a new user runs first, then team, admin, and the rest.
+    const sections = ["getting started:", "team:", "admin:", "advanced:"].map((s) =>
+      help.out.indexOf(`\n${s}\n`),
+    );
+    expect(sections.every((at) => at > 0)).toBe(true);
+    expect([...sections].sort((a, b) => a - b)).toEqual(sections);
+    expect(help.out.indexOf("  local ")).toBeLessThan(sections[1] as number);
+    expect(help.out.indexOf("  hook ")).toBeGreaterThan(sections[3] as number);
     const none = await run([]);
     expect(none.code).toBe(2);
     expect(none.err).toContain("usage: seshi <command>");

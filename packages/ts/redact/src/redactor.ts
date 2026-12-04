@@ -1,4 +1,9 @@
-import type { LlmCall, NormalizedRecord, RedactionSummary } from "@seshi/model";
+import {
+  type LlmCall,
+  type NormalizedRecord,
+  type RedactionSummary,
+  resizedToolResult,
+} from "@seshi/model";
 import type { AppliesTo } from "./pack";
 import { bump, type Counts, compileRuleSet, type RuleSet } from "./ruleset";
 import { classifyCall, trimSensitiveInput, type WithheldCalls } from "./sensitive";
@@ -103,7 +108,10 @@ export function ruleRedactor(rules: RuleSet = compileRuleSet()): Redactor {
       const withheld: WithheldCalls = { ...carried };
       const counts: Counts = {};
       const out = records.map((record) =>
-        redactRecord(withholdCalls(record, rules, withheld, counts), rules, counts),
+        resizedToolResult(
+          record,
+          redactRecord(withholdCalls(record, rules, withheld, counts), rules, counts),
+        ),
       );
       return { records: out, withheld, summary: { rule_set, counts } };
     },

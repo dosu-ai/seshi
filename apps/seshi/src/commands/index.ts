@@ -28,6 +28,20 @@ export interface CommandSpec {
   hidden?: boolean;
 }
 
+/** The sections of `seshi --help`, in order. A command not named here is listed under
+ * "advanced". */
+export const HELP_GROUPS: readonly { title: string; commands: readonly string[] }[] = [
+  {
+    title: "getting started",
+    commands: ["local", "login", "capture", "search", "sessions", "explore", "doctor", "whoami"],
+  },
+  {
+    title: "team",
+    commands: ["share", "unshare", "init", "logout", "tokens", "mcp", "statusline"],
+  },
+  { title: "admin", commands: ["admin", "serve", "config", "managed", "store", "workers"] },
+];
+
 export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   admin: {
     summary:
@@ -69,6 +83,15 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     summary: "set this machine up to write a shared bucket directly, with no server (--serverless)",
     load: () => import("./init"),
   },
+  invite: {
+    summary:
+      "make a single-use invite link: one command installs seshi, signs a teammate in and hooks up their agents",
+    load: () => import("./invite"),
+  },
+  join: {
+    summary: "join your team's seshi server with an invite link (sign in, then capture install)",
+    load: () => import("./join"),
+  },
   local: {
     summary:
       "start a private local sandbox with a redacted sample session (or: local <cmd>, local capture, local reset)",
@@ -81,6 +104,11 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   logout: {
     summary: "forget the stored credentials",
     load: () => import("./logout"),
+  },
+  managed: {
+    summary:
+      "fleet rollout: an admin installs the managed config (install|uninstall); each user's agents follow it (reconcile|status)",
+    load: () => import("./managed"),
   },
   mcp: {
     summary:

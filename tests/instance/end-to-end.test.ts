@@ -180,11 +180,12 @@ describe("many instances in one process (X1.2)", () => {
 });
 
 describe("an instance without the api role", () => {
-  it("answers /healthz and nothing else", async () => {
+  it("answers /healthz, /readyz and nothing else", async () => {
     const worker = await bootInstance(`[auth.tokens]\nacme = "${TOKEN}"\n`, { roles: ["worker"] });
     try {
       const app = createApp(worker.instance);
       expect((await app.fetch(new Request("http://seshi.test/healthz"))).status).toBe(200);
+      expect((await app.fetch(new Request("http://seshi.test/readyz"))).status).toBe(200);
       const me = await app.fetch(
         new Request("http://seshi.test/v1/me", { headers: { authorization: `Bearer ${TOKEN}` } }),
       );

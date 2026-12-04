@@ -14,7 +14,8 @@ info:
     the JSON Schemas in `schemas/`, which these components reference. A reader can read the
     bucket, or ask for a trace rendered as Letta, OTLP or ATIF (`GET …/trace?format=`).
 
-    Every request but `/healthz`, `/v1/auth/config` and `/v1/auth/exchange` carries
+    Every request but `/healthz`, `/readyz`, `/join`, `/v1/auth/config`, `/v1/auth/exchange` and
+    `/v1/auth/invites/redeem` carries
     `Authorization: Bearer <token>` (X5): the org key with the caller's username in
     `X-Seshi-User`, a session, device, admin or service token, or a static token from config.
     The credential names the caller's owner ID and carries scopes (`sessions:write`,
@@ -77,6 +78,46 @@ paths:
                     description: The server's release.
               example: { ok: true, version: "0.1.1" }
 
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness.
+      operationId: ready
+      security: []
+      responses:
+        "200":
+          description: The server is ready to serve requests (and its search index is ready, when search is enabled on an API instance).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, version]
+                properties:
+                  ok: { const: true }
+                  version:
+                    type: string
+                    description: The server's release.
+              example: { ok: true, version: "0.32.0" }
+        "503":
+          description: The search index is still building or unavailable.
+          headers:
+            Retry-After:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, version, reason]
+                properties:
+                  ok: { const: false }
+                  version:
+                    type: string
+                    description: The server's release.
+                  reason:
+                    type: string
+                    description: Why the instance is not ready (e.g. index_building or index_unavailable).
+              example: { ok: false, version: "0.32.0", reason: "index_building" }
+
   /v1/auth/config:
     get:
       tags: [auth]
@@ -96,15 +137,19 @@ paths:
   /v1/auth/exchange:
     post:
       tags: [auth]
-      summary: Exchange an IdP ID token for seshi tokens.
+      summary: Exchange an IdP ID token, or a GitHub token, for seshi tokens.
       operationId: exchange
       description: |
-        Checks the ID token against the IdP's published keys: signature, issuer, audience
-        (`auth.oidc.audience`, else the client id), expiry, and `nonce` when either side has
-        one (X5.2). Answers a session token (one hour) and, when the request names a
-        `machine`, a device token for it (90 days); a device token earlier issued for that
-        machine is revoked. The owner ID is the ID token's `owner_claim` (X5.8); the role is
-        admin for members of `admin_group` or emails on `admins` (X5.3).
+        With `auth.oidc`, takes `id_token` and checks it against the IdP's published keys:
+        signature, issuer, audience (`auth.oidc.audience`, else the client id), expiry,
+        `nonce` when either side has one (X5.2), and with `hosted_domains` the `hd` claim
+        (Google Workspace). With `auth.github`, takes `github_token` and asks GitHub whose it is,
+        that they are an active member of one of `orgs`, and, with the app's client secret,
+        that the token was issued to the server's app. Answers a session token (one hour) and,
+        when the request names a `machine`, a device token for it (90 days); a device token
+        earlier issued for that machine is revoked. The owner ID is the ID token's
+        `owner_claim`, or the GitHub login lowercased (or user id) (X5.8); the role is admin for
+        members of `admin_group` or `admin_team`, or emails on `admins` (X5.3).
       security: []
       requestBody:
         required: true
@@ -128,6 +173,60 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/auth/invites/redeem:
+    post:
+      tags: [auth]
+      summary: Use up an invite and sign in on one machine.
+      operationId: redeemInvite
+      description: |
+        An invite (`POST /v1/tokens {kind: invite}`) is single-use and expires (7 days unless
+        the admin says otherwise, at most 30); it is never a credential itself. On a server
+        without an IdP the invite names its owner, and the answer is a device token for them
+        that uploads, reads and searches and does not expire (revoke it to take it back). On a
+        server with an IdP the request carries the same sign-in as `/v1/auth/exchange`, the
+        answer is the same, and an invite that names an owner or an email takes only that
+        person; the wrong person does not use it up. Two redemptions at once: one wins.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RedeemRequest" }
+      responses:
+        "200":
+          description: The seshi tokens, each shown once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RedeemResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: "`unauthorized`: the invite was used, revoked or expired, or the ID token does not check out."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: "`forbidden`: the invite is for someone else than who signed in."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /join:
+    get:
+      tags: [auth]
+      summary: The page an invite link opens.
+      operationId: joinPage
+      description: |
+        An invite link is `<server>/join#<invite>`. The invite is in the fragment, which a
+        browser never sends, so this page is the same for everyone: it shows the one command
+        that installs seshi and runs `seshi join` with the link.
+      security: []
+      responses:
+        "200":
+          description: The page.
+          content:
+            text/html:
+              schema: { type: string }
 
   /v1/me:
     get:
@@ -436,7 +535,7 @@ paths:
         The transcript is normalized, redacted and judged in memory; only the trace is
         written, never the transcript (X6.3).
 
-        - The session's first trace is judged by the session filter: under 2000 characters of
+        - The session's first trace is judged by the session filter: under 500 characters (the default `[filter] min_chars`) of
           conversation, or no user turn, or nothing answering it, is `filtered`. Nothing is
           stored, and the answer's `bytes_total` is 0: send the whole log again once it grows.
         - Until the session has a trace, the server takes only the whole log (`offset` 0). A
@@ -549,6 +648,18 @@ paths:
             Nothing is stored. `code` is one of `unsupported_agent`, `too_large`, `empty`,
             `bad_chunk`, `redacted` (the session was tombstoned), `normalize_<code>` or
             `invalid`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: |
+            `ingest_busy`: the server is taking in as many uploads and OTLP requests as
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow, refused before
+            its body is read or while it is read; send it again after `Retry-After` (1 to 4 s).
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1043,7 +1154,9 @@ paths:
         "503":
           description: |
             `index_building`: this instance's index has not read every owner's feed yet (it was
-            just started, or wiped). `Retry-After` says when to ask again.
+            just started, or wiped), and did not within `search.ready_wait` (30 s), which the
+            request waited first, or 16 requests were already waiting. `Retry-After` says when
+            to ask again.
           headers:
             Retry-After:
               description: Seconds to wait.
@@ -1395,6 +1508,19 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "429":
+          description: |
+            The server is taking in as many uploads and OTLP requests as
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow (`code` 14,
+            unavailable), refused before the body is read or while it is read; exporters retry
+            after `Retry-After` (1 to 4 s).
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
         "503":
           description: The bucket failed. Exporters retry; spans already stored are kept once.
           content:
@@ -1423,7 +1549,10 @@ paths:
 
         Every instance that serves search keeps its own index, built from the change feed
         (F10.2, F10.3), so a session appears within the indexer's interval of being stored.
-        A new or wiped instance answers `503` until its index has caught up.
+        On a new or wiped instance a search waits for the index to catch up, up to
+        `search.ready_wait` (30 s by default, at most 1 minute), and is answered then. It is
+        answered `503 index_building` if the index has not caught up by its deadline, or at
+        once if 16 requests are already waiting.
 
         `q` takes words (all must appear in one record), `"a phrase"`, `word*` (a prefix), `a OR b`, and
         `-word` or `NOT word` (excluded). Case and accents are ignored; punctuation separates
@@ -1539,7 +1668,13 @@ paths:
         "503":
           description: |
             `index_building`: this instance's index has not caught up with the change feed yet
-            (it was just started, or wiped). `Retry-After` says when to ask again.
+            (it was just started, or wiped), and did not within `search.ready_wait` (30 s), which
+            the request waited first, or 16 requests were already waiting. `Retry-After` says
+            when to ask again.
+
+            `index_unavailable`: the index cannot be read. With the LanceDB backend that
+            includes a full-text index the query needs that is missing from a table of more
+            than `search.lance.scan_rows` records, which `seshi search --rebuild` repairs.
           headers:
             Retry-After:
               description: Seconds to wait.
@@ -2386,7 +2521,7 @@ components:
 
     TokenKind:
       type: string
-      enum: [org, admin, device, service]
+      enum: [org, admin, device, service, invite]
 
     AuthConfig:
       type: object
@@ -2405,7 +2540,26 @@ components:
               properties:
                 issuer: { type: string }
                 client_id: { type: string }
+                client_secret:
+                  type: string
+                  description: >-
+                    An installed app's secret that the IdP wants from the CLI too (Google). Not
+                    confidential: anyone may read it here.
                 audience: { type: string }
+                scopes:
+                  type: array
+                  items: { type: string }
+        github:
+          description: Sign-in with GitHub's device flow, or null without it (absent from servers before it).
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [client_id, url, scopes]
+              properties:
+                client_id: { type: string }
+                url:
+                  type: string
+                  description: Where to sign in, https://github.com or a GitHub Enterprise Server.
                 scopes:
                   type: array
                   items: { type: string }
@@ -2416,11 +2570,14 @@ components:
 
     ExchangeRequest:
       type: object
-      required: [id_token]
+      description: One of `id_token` or `github_token`, whichever way the server signs in.
       properties:
         id_token:
           type: string
           description: The IdP's ID token, fresh from sign-in.
+        github_token:
+          type: string
+          description: A GitHub access token from the device flow with the server's app.
         nonce:
           type: string
           description: The nonce the CLI put in its sign-in request.
@@ -2454,6 +2611,50 @@ components:
             id: { type: string }
             expires_at: { type: string, format: date-time }
 
+    RedeemRequest:
+      type: object
+      required: [invite, machine]
+      properties:
+        invite: { type: string, description: "The invite, from the link's fragment." }
+        machine:
+          type: object
+          required: [id]
+          properties:
+            id: { type: string, pattern: "^[A-Za-z0-9._:-]{1,128}$" }
+            name: { type: string }
+        id_token:
+          type: string
+          description: With an IdP, the ID token from signing in, as for `/v1/auth/exchange`.
+        github_token:
+          type: string
+          description: With GitHub sign-in, the GitHub token, as for `/v1/auth/exchange`.
+        nonce: { type: string }
+        visibility: { $ref: "#/components/schemas/Visibility" }
+
+    RedeemResult:
+      type: object
+      required: [owner, role, scopes, device_token]
+      properties:
+        owner: { $ref: "#/components/schemas/Owner" }
+        role: { type: string, enum: [member, admin] }
+        scopes:
+          type: array
+          items: { $ref: "#/components/schemas/Scope" }
+        session_token:
+          type: string
+          description: With an IdP, as from `/v1/auth/exchange`.
+        expires_at: { type: string, format: date-time }
+        device_token:
+          type: object
+          required: [token, id, expires_at]
+          properties:
+            token: { type: string, description: Shown once. }
+            id: { type: string }
+            expires_at:
+              type: [string, "null"]
+              format: date-time
+              description: Null without an IdP.
+
     TokenRequest:
       type: object
       required: [kind]
@@ -2461,7 +2662,12 @@ components:
         kind: { $ref: "#/components/schemas/TokenKind" }
         owner:
           type: string
-          description: The person, for `admin` and `device`.
+          description: |
+            The person, for `admin` and `device`; for `invite`, the only owner who may redeem
+            it (needed without an IdP).
+        email:
+          type: string
+          description: For `invite` on a server with an IdP, the only email that may redeem it.
         service:
           type: string
           description: For `service`, the account `svc:<service>`; a configured source's id to write.
@@ -2492,6 +2698,9 @@ components:
         expires_at: { type: [string, "null"], format: date-time }
         revoked: { type: boolean }
         revoked_at: { type: string, format: date-time }
+        redeemed:
+          type: object
+          description: An invite's redemption (who, on which machine, when).
         label: { type: string }
         created_by: { type: object }
         machine: { type: object }
@@ -3215,6 +3424,13 @@ components:
         tool_name: { type: string }
         tool_call_id: { type: string }
         ok: { type: boolean }
+        size:
+          description: On a tool result, its size before normalization cut it (`trace.schema.json#/$defs/ToolResultSize`).
+          type: object
+          required: [chars]
+          properties:
+            chars: { type: integer, minimum: 0, description: Its length in Unicode code points. }
+            bytes: { type: integer, minimum: 0, description: The decoded bytes of its binary parts, when it had any. }
 
     Trace:
       description: "`trace.<content_hash>.json.gz`, decoded: the stored canonical trace, immutable and content-addressed, as in `layout.md`."
@@ -3704,12 +3920,25 @@ components:
             The index stopped counting at its cap (the LanceDB backend's
             `search.lance.max_scored_rows`): at least `total` sessions match. Absent when
             `total` is exact.
+        partial:
+          type: boolean
+          enum: [true]
+          description: |
+            This page left out the records committed since the index last indexed, instead of
+            scanning them (the LanceDB backend past `search.lance.scan_rows`). Sessions
+            uploaded or replaced in the last minutes may be missing, and `total` does not count
+            them. It is said for each page alone: one page of a search can have it and the next
+            not. Absent when nothing was left out.
         results:
           type: array
           items: { $ref: "#/components/schemas/SearchResult" }
         cursor:
           type: string
-          description: Pass as `cursor` for the next page; absent on the last.
+          description: |
+            Pass as `cursor` for the next page; absent on the last. It is an offset into the
+            matches as they are when that page is read. A page can repeat or skip a session
+            when the matches change between two pages: new uploads, a compaction, or a page
+            read another way than the one before (`partial` on one and not the other).
         index:
           type: object
           required: [ready_at, sessions]
@@ -3836,7 +4065,7 @@ components:
     SessionHeader:
       type: object
       required:
-        [owner, archive_id, format, session_id, visibility, updated_at, head, traces, events, models, llm_calls, tokens]
+        [owner, archive_id, format, session_id, visibility, updated_at, head, traces, events, models, llm_calls, tokens, cost_usd, unpriced_calls]
       properties:
         owner: { $ref: "#/components/schemas/Owner" }
         archive_id: { type: string, pattern: "^[0-9a-f]{64}$" }
@@ -3861,14 +4090,38 @@ components:
           type: object
           description: Token counts summed over the chain's model calls.
           required:
-            [input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, reasoning_tokens, total_tokens]
+            [
+              input_tokens,
+              output_tokens,
+              cache_read_input_tokens,
+              cache_creation_input_tokens,
+              reasoning_tokens,
+              total_tokens,
+            ]
           properties:
             input_tokens: { type: integer, minimum: 0 }
             output_tokens: { type: integer, minimum: 0 }
             cache_read_input_tokens: { type: integer, minimum: 0 }
             cache_creation_input_tokens: { type: integer, minimum: 0 }
+            cache_creation_1h_input_tokens:
+              type: integer
+              minimum: 0
+              description: >-
+                The part of cache_creation_input_tokens written to the cache for an hour. Servers
+                before this field leave it out; read it as 0.
             reasoning_tokens: { type: integer, minimum: 0 }
             total_tokens: { type: integer, minimum: 0 }
+        cost_usd:
+          type: number
+          minimum: 0
+          description: |
+            What the chain's priced model calls cost, in USD, at the prices in effect when each
+            call started. Derived when read from seshi's price table (from Artificial Analysis's
+            Tokedex catalogue), never stored: a newer seshi may price the same calls differently.
+        unpriced_calls:
+          type: integer
+          minimum: 0
+          description: Calls that record tokens but whose model has no price; `cost_usd` leaves them out.
 
     SearchMatch:
       type: object

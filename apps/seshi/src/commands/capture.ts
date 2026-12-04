@@ -59,7 +59,9 @@ import type { CommandContext } from "./index";
 
 const USAGE = [
   "usage: seshi capture install [<agent>…] [--service] [--command <program>] [--dry-run]",
+  "       seshi capture install claude-code --cloud [--server <url>] [--repo <folder>] [--dry-run]",
   "       seshi capture uninstall [<agent>…] [--service] [--command <program>]",
+  "       seshi capture uninstall claude-code --cloud [--repo <folder>]",
   "       seshi capture status [--session [<id>]] [--agent <agent>]",
   "       seshi capture pause [<duration>]",
   "       seshi capture resume",
@@ -77,6 +79,10 @@ interface Args {
   command?: string;
   all?: boolean;
   "dry-run"?: boolean;
+  /** Install in a repository, for its Claude Code cloud sessions (`capture-cloud.ts`). */
+  cloud?: boolean;
+  server?: string;
+  repo?: string;
 }
 
 /** The flags, by hand: `--session` takes an optional value, which `parseArgs` cannot. */
@@ -115,6 +121,21 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
       case "--service":
         args.service = true;
         break;
+      case "--cloud":
+        args.cloud = true;
+        break;
+      case "--server": {
+        const v = value();
+        if (!v) return "--server needs a URL";
+        args.server = v;
+        break;
+      }
+      case "--repo": {
+        const v = value();
+        if (!v) return "--repo needs a folder";
+        args.repo = v;
+        break;
+      }
       case "--all":
         args.all = true;
         break;
@@ -153,6 +174,17 @@ export function resolveSession(
   if (args.session === true && !id && env.CODEX_THREAD_ID && (!agent || agent === "codex")) {
     id = env.CODEX_THREAD_ID;
     agent = "codex";
+  }
+  // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
+  const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;
+  if (id && slash > 0) {
+    const prefix = id.slice(0, slash);
+    const bare = id.slice(slash + 1);
+    const known = Object.values(state.sessions).some((s) => s.session_id === id);
+    if (bare && !known && Object.hasOwn(CAPTURE_AGENTS, prefix) && (!agent || agent === prefix)) {
+      id = bare;
+      agent = prefix;
+    }
   }
   if (id && !agent) {
     const agents = new Set(
@@ -202,7 +234,25 @@ export async function run(ctx: CommandContext): Promise<number> {
   if (parsed["dry-run"] && sub !== "install") {
     return helpOrUsageError(ctx, json, "--dry-run goes only with install", USAGE);
   }
+  if ((parsed.server !== undefined || parsed.repo !== undefined) && !parsed.cloud) {
+    return helpOrUsageError(ctx, json, "--server and --repo go only with --cloud", USAGE);
+  }
+  if (parsed.cloud && sub !== "install" && sub !== "uninstall") {
+    return helpOrUsageError(ctx, json, "--cloud goes only with install and uninstall", USAGE);
+  }
+  if (parsed.cloud && (parsed.service || parsed.command !== undefined || parsed.all)) {
+    return helpOrUsageError(ctx, json, "--cloud takes no --service, --command or --all", USAGE);
+  }
+  if (parsed.cloud && sub === "uninstall" && parsed.server !== undefined) {
+    return helpOrUsageError(ctx, json, "--server goes only with install --cloud", USAGE);
+  }
   try {
+    if (parsed.cloud) {
+      const cloud = await import("./capture-cloud");
+      return sub === "install"
+        ? await cloud.installCloud(ctx, json, parsed)
+        : await cloud.uninstallCloud(ctx, json, parsed);
+    }
     switch (sub) {
       case "install":
         return await install(ctx, json, parsed);
@@ -251,7 +301,7 @@ async function namedAgents(
   return names.length > 0 ? agents.filter((a) => names.includes(a.name)) : agents;
 }
 
-function serviceContext(ctx: CommandContext, command: readonly string[]) {
+export function serviceContext(ctx: CommandContext, command: readonly string[]) {
   const { host, paths } = pathsOf(ctx);
   return {
     home: host.home,
@@ -265,7 +315,7 @@ function serviceContext(ctx: CommandContext, command: readonly string[]) {
 
 /** The program a service entry runs: an absolute path, since service managers have a bare
  * PATH. */
-function serviceCommand(hook: readonly string[]): string[] {
+export function serviceCommand(hook: readonly string[]): string[] {
   if (hook.length === 1 && hook[0] === "seshi" && !isCompiled()) {
     return [Bun.which("seshi") ?? "seshi"];
   }
@@ -460,20 +510,22 @@ async function installPreview(
   return failed.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
-async function install(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
-  const agents = await namedAgents(ctx, json, args.positionals);
-  if (typeof agents === "number") return agents;
-  const command = args.command ? splitWords(args.command) : hookCommand();
-  if (args["dry-run"]) return installPreview(ctx, json, args, agents, command);
+export interface InstallOutcome {
+  results: { agent: string; changed: string[]; notes: string[] }[];
+  failed: { agent: string; error: string; blocked?: true }[];
+}
+
+/** Install the agents of `plan` (read by `planCaptureInstall`, its state readable): those it
+ * cannot read or that are blocked are reported as failed and left alone; the agents installed
+ * are recorded in the state. */
+export async function applyInstallPlan(
+  ctx: CommandContext,
+  plan: CaptureInstallPlan,
+  agents: readonly CaptureAgent[],
+): Promise<InstallOutcome> {
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
-  // Every agent's config and the state are read before anything is written, as a dry run reads
-  // them: an agent that cannot be read, or is blocked, is reported and left as it is, and the
-  // others install; a state that cannot be read stops install here.
-  const plan = await planCaptureInstall(ctx, { agents: args.positionals, command });
-  if (plan.agents.length === 0) return noAgent(ctx, json, agents);
-  if (plan.stateError !== undefined) return fail(ctx, json, EXIT.config, "state", plan.stateError);
-  warnNpxCache(ctx, command);
+  const command = plan.command;
   const results: { agent: string; changed: string[]; notes: string[] }[] = [];
   const left = notInstallable(plan);
   const failed: { agent: string; error: string; blocked?: true }[] = left.map((a) =>
@@ -503,11 +555,30 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
       return added.length > 0;
     });
   }
+  return { results, failed };
+}
+
+async function install(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
+  const agents = await namedAgents(ctx, json, args.positionals);
+  if (typeof agents === "number") return agents;
+  const command = args.command ? splitWords(args.command) : hookCommand();
+  if (args["dry-run"]) return installPreview(ctx, json, args, agents, command);
+  // Every agent's config and the state are read before anything is written, as a dry run reads
+  // them: an agent that cannot be read, or is blocked, is reported and left as it is, and the
+  // others install; a state that cannot be read stops install here.
+  const plan = await planCaptureInstall(ctx, { agents: args.positionals, command });
+  if (plan.agents.length === 0) return noAgent(ctx, json, agents);
+  if (plan.stateError !== undefined) return fail(ctx, json, EXIT.config, "state", plan.stateError);
+  warnNpxCache(ctx, command);
+  const { results, failed } = await applyInstallPlan(ctx, plan, agents);
   const service = args.service
     ? await installService(serviceContext(ctx, serviceCommand(command)))
     : undefined;
   const account = accountOrNone(ctx);
   const target = account && isServerless(account.cli) ? "serverless" : account?.cli.server;
+  // A file:// bucket (`seshi local capture`'s, say) is a folder on this machine: no team reads it.
+  const solo =
+    target === "serverless" && account?.cli.serverless?.url?.startsWith("file://") === true;
   const style = await styleFor(ctx, { json, ...(account ? { theme: account.cli.theme } : {}) });
   emit(
     ctx,
@@ -537,10 +608,15 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
       target
         ? `Sessions from now on are uploaded to ${target === "serverless" ? "the bucket in [serverless], directly" : target}.`
         : `Not signed in yet: run ${style.bold("seshi login --server <url>")}; sessions wait until then.`,
+      ...(target && !solo ? [style.muted(TEAM_VISIBILITY_NOTE)] : []),
     ],
   );
   return failed.length > 0 || (service && service.problems.length > 0) ? EXIT.failure : EXIT.ok;
 }
+
+/** What `capture install` says about who reads new sessions (X5.10: org unless changed). */
+export const TEAM_VISIBILITY_NOTE =
+  'Your team can read new sessions unless your admin changed default_visibility. To keep one private: /session-capture unshare in the session, or visibility = "owner" in a repo\'s .seshi/config.toml.';
 
 async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
   const agents = await namedAgents(ctx, json, args.positionals);

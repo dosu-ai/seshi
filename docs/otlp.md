@@ -57,6 +57,9 @@ A request body may be up to 64 MiB as sent (`limits.max_otlp_bytes`) and, when g
 256 MiB once inflated (`limits.max_otlp_inflated_bytes`) (F4.1). A larger request is answered
 `413` with a message naming the key it is over, and none of its spans are stored; inflating
 stops at the cap, so a small body that would inflate to far more costs no more than the cap.
+While the server takes in as many requests as `limits.max_concurrent_ingest` and
+`limits.max_ingest_bytes` allow, a request is answered `429 ingest_busy` with `Retry-After`;
+OpenTelemetry exporters retry a 429 on their own.
 
 Keep batches small: a few hundred spans or a few MiB per request. A span with full content
 carries the whole conversation so far, so a batch of a long session's spans grows quickly, and
@@ -101,7 +104,10 @@ this way.
    one-trace request). The assembler orders the spans, keeps each thing said once (a chat
    request repeats the conversation so far; the SDK and the API both report a request), and
    publishes the session through the pipeline: the session filter, model review if configured,
-   and the write. The session belongs to `svc:<source-id>` with `owner_basis: service`.
+   and the write. Each LLM call keeps what its span was sent as `input` (runs of record
+   indexes, [spec/layout.md](../spec/layout.md)), so what the model saw on a call can be rebuilt,
+   even after the agent compacted or edited its history and the session holds the messages it
+   dropped (resent reasoning the spans never reported is the one thing it cannot name). The session belongs to `svc:<source-id>` with `owner_basis: service`.
 4. **Late spans** wake the session again: once quiet, it is published again, as a continuation
    when it grew at the end, or as a replacement when a span landed earlier on.
 

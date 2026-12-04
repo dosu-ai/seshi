@@ -47,6 +47,12 @@ export {
   toLetta,
   toOtlp,
 } from "./render";
+export {
+  base64Bytes,
+  type SourceToolSize,
+  type SourceToolSizes,
+  withToolSizes,
+} from "./sizes";
 export { assembleSpanParts, newInput } from "./spans/assemble";
 export { Attributes, durationMs, isoFromNanos, type Plain, plainValue } from "./spans/attributes";
 export {

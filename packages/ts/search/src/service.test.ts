@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type IndexOptions, type IndexStore, IndexUnavailable, type OpenIndex } from "./backend";
 import { MEMORY_INDEX } from "./paths";
 import { SearchQueryError } from "./query";
+import { MAX_WAITING, READY_POLL_MS } from "./ready-wait";
 import { checkRequest, MAX_LIMIT, SearchService, SearchUnavailable } from "./service";
 import { fts5Match, sqliteIndex } from "./sqlite";
 import { LOCAL_VIEWER, type Viewer } from "./viewer";
@@ -144,6 +145,141 @@ describe("SearchService", () => {
     expect(rebuilt).toMatchObject({ caught_up: true, entries: 1, indexed: 1 });
     expect((await second.search(LOCAL_VIEWER, { q: "persistent" })).total).toBe(1);
     await second.close();
+  });
+});
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("SearchService: waiting for the index to be built", () => {
+  /** A service that waits up to `readyWaitMs`, counting how often its index is asked whether
+   * it is ready. */
+  function waiting(readyWaitMs: number, indexer?: { pageSize: number; budget: number }) {
+    const asked = { ready: 0 };
+    const search = new SearchService({
+      store,
+      deployment: "d",
+      settings: { events: ["user", "assistant"] },
+      feed: true,
+      readyWaitMs,
+      ...(indexer ? { indexer } : {}),
+      open: async (options) => {
+        const index = await sqliteIndex({ path: MEMORY_INDEX })(options);
+        const ready = index.ready?.bind(index) as () => Promise<boolean>;
+        index.ready = () => {
+          asked.ready++;
+          return ready();
+        };
+        return index;
+      },
+    });
+    return { search, asked };
+  }
+
+  it("answers a search, a listing and the feed sent while it builds, once it has caught up", async () => {
+    await write("alice", "s1", "kubernetes upgrade");
+    const { search } = waiting(10_000);
+    const found = search.search(LOCAL_VIEWER, { q: "kubernetes" });
+    const listed = search.listSessions(LOCAL_VIEWER, { since: "2000-01-01T00:00:00Z" });
+    const feed = search.changes();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await search.catchUp();
+    expect((await found).total).toBe(1);
+    expect((await listed).sessions.map((s) => s.session_id)).toEqual(["s1"]);
+    expect((await feed).entries).toHaveLength(1);
+    await search.close();
+  });
+
+  it("answers a held feed read once every owner's feed has been read, before search is ready", async () => {
+    await write("alice", "a", "first upgrade");
+    await write("alice", "b", "second upgrade");
+    // A pass that stops at its budget with entries still to read: the feed's copy is read
+    // through what it has, which /v1/changes/all serves, but the index has not caught up.
+    const { search } = waiting(10_000, { pageSize: 1, budget: 1 });
+    const outcome = (p: Promise<unknown>) =>
+      p.then(
+        () => "answered",
+        (err: unknown) => (err instanceof SearchUnavailable ? "refused" : err),
+      );
+    const feed = outcome(search.changes());
+    const found = outcome(search.search(LOCAL_VIEWER, { q: "upgrade" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await search.run();
+    expect(await search.ready()).toBe(false);
+    expect(await search.changes()).toMatchObject({ entries: [{ owner: "alice" }] });
+    // Within a poll: the held one is answered as a new one is, not refused at its deadline.
+    expect(await Promise.race([feed, sleep(2 * READY_POLL_MS).then(() => "still held")])).toBe(
+      "answered",
+    );
+    await search.catchUp();
+    expect(await found).toBe("answered");
+    await search.close();
+  });
+
+  it("answers a search when the index catches up between two polls, inside a short wait", async () => {
+    await write("alice", "s1", "kubernetes upgrade");
+    const { search, asked } = waiting(200);
+    const found = search.search(LOCAL_VIEWER, { q: "kubernetes" });
+    await sleep(30);
+    await search.catchUp();
+    // The next poll would come 250 ms on, past the deadline; one last look comes before it.
+    expect((await found).total).toBe(1);
+    expect(asked.ready).toBe(1);
+    await search.close();
+  });
+
+  it("refuses with index_building once the wait passes, and at once without one", async () => {
+    await write("alice", "s1", "kubernetes upgrade");
+    const { search } = waiting(300);
+    const started = Date.now();
+    const refused = search.search(LOCAL_VIEWER, { q: "kubernetes" });
+    await expect(refused).rejects.toBeInstanceOf(SearchUnavailable);
+    await expect(refused).rejects.toMatchObject({ code: "index_building" });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(290);
+    await search.close();
+
+    const atOnce = service();
+    const t = Date.now();
+    await expect(atOnce.search(LOCAL_VIEWER, { q: "kubernetes" })).rejects.toBeInstanceOf(
+      SearchUnavailable,
+    );
+    expect(Date.now() - t).toBeLessThan(250);
+    await atOnce.close();
+  });
+
+  it("stops waiting when the request goes away, or the service closes", async () => {
+    const { search } = waiting(60_000);
+    const gone = new AbortController();
+    const abandoned = search.search(LOCAL_VIEWER, { q: "x" }, { signal: gone.signal });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gone.abort();
+    await expect(abandoned).rejects.toBeInstanceOf(SearchUnavailable);
+
+    const pending = search.search(LOCAL_VIEWER, { q: "x" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const started = Date.now();
+    await search.close();
+    await expect(pending).rejects.toBeInstanceOf(SearchUnavailable);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("asks the index once per poll however many requests wait, and lets only so many wait", async () => {
+    await write("alice", "s1", "kubernetes upgrade");
+    const { search, asked } = waiting(10_000);
+    const searches = Array.from({ length: MAX_WAITING + 4 }, () =>
+      search.search(LOCAL_VIEWER, { q: "kubernetes" }).then(
+        (r) => r.total,
+        (err: unknown) => err,
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 3 * READY_POLL_MS + 100));
+    await search.catchUp();
+    const outcomes = await Promise.all(searches);
+    expect(outcomes.filter((o) => o === 1)).toHaveLength(MAX_WAITING);
+    expect(outcomes.filter((o) => o instanceof SearchUnavailable)).toHaveLength(4);
+    // One look per poll (about 5 in that time), not one per request.
+    expect(asked.ready).toBeGreaterThanOrEqual(2);
+    expect(asked.ready).toBeLessThanOrEqual(8);
+    await search.close();
   });
 });
 

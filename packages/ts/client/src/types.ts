@@ -9,7 +9,7 @@ export type Scope =
   | "tokens:admin"
   | "sql";
 
-export type TokenKind = "org" | "admin" | "device" | "service";
+export type TokenKind = "org" | "admin" | "device" | "service" | "invite";
 
 /** `GET /v1/auth/config`: which ways in the server takes (X5.7). */
 export interface AuthConfig {
@@ -17,15 +17,26 @@ export interface AuthConfig {
   /** The org key is accepted (X5.12). */
   org_key: boolean;
   /** The IdP to sign in through, or null without one. */
-  oidc: { issuer: string; client_id: string; audience: string; scopes: string[] } | null;
+  oidc: {
+    issuer: string;
+    client_id: string;
+    /** An installed app's secret the IdP wants from the CLI too (Google); not confidential. */
+    client_secret?: string;
+    audience: string;
+    scopes: string[];
+  } | null;
+  /** Sign-in with GitHub's device flow, or null (absent from servers before it). */
+  github?: { client_id: string; url: string; scopes: string[] } | null;
   session_token_seconds: number;
   /** How recent a session token must be to delete (X5.3). */
   delete_fresh_seconds: number;
 }
 
-/** `POST /v1/auth/exchange`'s body. */
+/** `POST /v1/auth/exchange`'s body: an IdP's `id_token`, or a `github_token` on a server that
+ * signs in with GitHub. */
 export interface ExchangeRequest {
-  id_token: string;
+  id_token?: string;
+  github_token?: string;
   nonce?: string;
   /** The first sign-in from this machine, or a renewal of its device token (X5.2). */
   machine?: { id: string; name?: string };
@@ -42,11 +53,36 @@ export interface ExchangeResult {
   device_token?: { token: string; id: string; expires_at: string };
 }
 
+/** `POST /v1/auth/invites/redeem`'s body. */
+export interface RedeemRequest {
+  invite: string;
+  machine: { id: string; name?: string };
+  /** On a server with a sign-in: the sign-in, as an exchange takes it. */
+  id_token?: string;
+  github_token?: string;
+  nonce?: string;
+  visibility?: Visibility;
+}
+
+/** An exchange's answer with an IdP; without one, a device token that also reads and searches
+ * and does not expire. */
+export interface RedeemResult {
+  owner: string;
+  role: "member" | "admin";
+  scopes: Scope[];
+  session_token?: string;
+  expires_at?: string;
+  device_token: { token: string; id: string; expires_at: string | null };
+}
+
 /** `POST /v1/tokens`' body (X5.9). */
 export interface TokenRequest {
   kind: TokenKind;
-  /** A person's owner id, for `admin` and `device`. */
+  /** A person's owner id, for `admin` and `device`, and for an `invite` the one owner who may
+   * redeem it (needed on a server without an IdP). */
   owner?: string;
+  /** For an `invite` on a server with an IdP: the only email that may redeem it. */
+  email?: string;
   /** For `service`: its name, or the configured source it writes for. */
   service?: string;
   scopes?: Scope[];
@@ -70,6 +106,8 @@ export interface TokenInfo {
   expires_at: string | null;
   revoked: boolean;
   revoked_at?: string;
+  /** An invite's redemption. */
+  redeemed?: { at: string; owner: string; machine?: { id: string; name?: string } };
   label?: string;
   created_by?: { kind: string; principal: string; credential_id?: string };
   machine?: { id: string; name?: string };

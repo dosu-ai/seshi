@@ -29,6 +29,10 @@ seshi capture install pi opencode
 seshi capture install --service  # also keep the uploader running between sessions
 ```
 
+An agent is found by its settings folder (`~/.claude`, `~/.codex`, …). Claude Code is also found
+by `claude` on the PATH, so one installed but never started gets its hooks too; `install`
+creates its settings file.
+
 | Agent | What `install` writes | Events (F9.2) |
 |---|---|---|
 | Claude Code | hooks, the status line and the `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (`CLAUDE_CONFIG_DIR` moves them) | SessionStart, Stop, SubagentStop, PreCompact, SessionEnd |
@@ -36,6 +40,10 @@ seshi capture install --service  # also keep the uploader running between sessio
 | Cursor (IDE and CLI) | hooks in `~/.cursor/hooks.json`, the Cursor CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-cursor-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-cursor)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
 | pi | the extension `~/.pi/agent/extensions/seshi.ts` (`PI_CODING_AGENT_DIR` moves it) | agent_end (Stop), session_shutdown (SessionEnd, not on `/reload`); `/session-capture` (off, on, status, share, unshare), a command of its own; plus the sweep of `~/.pi/agent/sessions`, or of the folder `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi's settings names |
 | OpenCode (1.x and 2.x) | the plugin `~/.config/opencode/plugins/seshi.js`, the TUI plugin `~/.config/opencode/seshi/tui.js` with its entry in `tui.json`'s `plugin` list (1.x) and the folder's in `cli.json`'s `plugins` list (2.x), and the `/session-capture` command `~/.config/opencode/command/session-capture.md` (`XDG_CONFIG_HOME` moves them) | 1.x: session.idle (Stop), with the whole session. 2.x: the `experimental.idle` hook, or the end of a run that failed or was interrupted (Stop), naming the session. session.created (SessionStart) for the notice; `/session-capture` (off, on, status, share, unshare) |
+
+Devin, Cursor, Grok Build and Copilot can run Claude Code's hooks too, for sessions of their
+own. seshi ignores those calls, so they are not filed as Claude Code's, and says why in
+`capture.log` (`claude-code Stop: ignored a call from Devin (DEVIN_PROJECT_DIR is set)`).
 
 pi and OpenCode run no shell hooks: they load code at start-up, so seshi installs a file each
 loads, written whole (and rewritten by the next `install`, so edits do not last) and removed by
@@ -112,7 +120,8 @@ past day.
 Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
 the agent's PATH; `--command <program>` names it. A Claude Code plugin with the same hooks and
 skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
-managed settings. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
+managed settings. To wire up every agent for every user of a fleet's machines, see
+[fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
 Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
 started is still running, the service's uploader waits for it to stop and then takes over. A
 service does not get your shell's environment: the launchd and systemd entries carry
@@ -120,6 +129,45 @@ service does not get your shell's environment: the launchd and systemd entries c
 capture folder, CLI config and agent folders as the hooks), and `install` names any `SESHI_*`
 setting it sees, which the service will not (put those in the CLI config), and on Windows a
 moved agent folder, which a Task Scheduler task cannot carry.
+
+## Claude Code cloud sessions
+
+Claude Code's cloud sessions (claude.ai/code, `claude --cloud`, cloud routines) run in a VM that
+no laptop hook reaches, and the VM's files are gone once the session is reclaimed. Claude Code
+runs a repository's own `.claude/settings.json` hooks there (in a session with one repository),
+so seshi's hooks can be committed to the repository:
+
+```sh
+seshi capture install claude-code --cloud --server https://seshi.acme.com   # in the repository
+git add .claude && git commit -m "chore: capture Claude Code cloud sessions"
+```
+
+It writes `.claude/seshi-cloud.sh` and a hook for each of Claude Code's events in
+`.claude/settings.json` that runs it, keeping the repository's own hooks. The script does
+nothing unless `CLAUDE_CODE_REMOTE` is `true`, so on a laptop the person's own hooks capture
+and the committed ones stay out of the way. In a cloud session, SessionStart installs the seshi
+release that wrote the script when the VM has none (`npm install -g @dosu/seshi@<version>`) and
+signs in with `seshi login --proxy-auth`; every event then goes to `seshi hook claude-code`, as on
+a laptop. The script runs seshi with a CLI config, capture state, spool and uploader of
+its own for its server (`~/.config/seshi-cloud-<host>-<hash>`, `~/.local/state/seshi-cloud-<host>-<hash>`, the hash of the whole server URL) and
+`SESHI_SERVER` set, so no other seshi the script set up on the VM, for this server or another,
+reads or sends these sessions. A sign-in that fails captures nothing, neither SessionStart nor
+the session's later events. `seshi capture uninstall claude-code --cloud` removes both.
+
+Nothing secret is committed. In each cloud environment the repository's sessions run in
+(claude.ai/code, the environment's settings):
+
+1. **Network access**: Limited, with the server's host in Allowed domains (or Full).
+2. **Network secret** for the server's host: header `Authorization`, prefix `Bearer`, a seshi
+   token as its value: a device token for the person (`seshi tokens create device --owner
+   alice@acme.com --expires 365d`), or a service token for a shared environment. The
+   environment's proxy adds it to each request to that host; the session never sees it, and
+   `seshi login --proxy-auth` keeps none (an environment variable would be readable by everyone
+   who uses the environment).
+
+Sessions belong to the token's owner. What is not covered: a session with several repositories in an
+Anthropic-hosted environment loads no repository's hooks, and neither do threads in Claude's
+projects ([Settings in cloud sessions](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)).
 
 ## Cursor Cloud agents
 
@@ -282,7 +330,7 @@ machine that uploaded it:
 seshi share                         # this session (from inside the agent: /session-capture share)
 seshi unshare                       # make it yours alone again
 seshi share --session <id> --agent codex
-seshi share claude-code <id>        # any session of yours, by its stored name
+seshi share claude-code <id>        # any session of yours, by its stored name (or claude-code/<id>)
 ```
 
 With no session named, `share` finds it as `capture off --session` does, and acts on it as this
@@ -291,7 +339,8 @@ It needs no sign-in beyond the one the uploader uses: the device token a laptop 
 share and unshare its owner's own sessions, and still reads no session or trace: a share
 answers with only that session's metadata (X5.10). A session not
 uploaded yet (before its first turn ends) or turned off has nothing on the server to share, and
-`share` says so. It is `seshi sessions visibility <format> <id> org|owner` underneath; an admin
+`share` says so, for a session named on the command line too. `--session` takes the id alone
+or as `sessions ls` prints it (`claude-code/<id>`). It is `seshi sessions visibility <format> <id> org|owner` underneath; an admin
 shares anyone's with `--owner <id>`.
 
 Inside an agent, `/session-capture share` and `/session-capture unshare` (`$session-capture …`
@@ -494,7 +543,12 @@ running and stops after five idle minutes; one runs per machine. While uploads o
 wait to retry (the server is down, the network is out), it is not idle: it keeps running and
 retrying for up to 30 minutes after its last successful upload or retraction, then stops; what
 is left waits, with its place kept, for the next hook to start it again (or for the service,
-`--service`). For each session it sends:
+`--service`). A running uploader follows a sign-in: when `seshi login`, `seshi logout`,
+`seshi init` or `seshi capture install` changes the CLI config, the logins or the credentials
+file, it reopens within a few seconds with what they say now, so sessions held while nothing
+was signed in go to the new target without a restart. Its own session renewals do not
+count as a change, and a config it cannot read (a typo, a file caught mid-write) leaves it on
+the settings it has, with the reason in the uploader log, until the next change. For each session it sends:
 
 - the whole log until the server holds a trace of it (a short session the session filter skips
   stays on the machine and is sent whole again once it grows; one whose first upload model
@@ -662,15 +716,34 @@ again.
 ```sh
 seshi upload ~/.claude/projects/-code-app/1f2e….jsonl
 seshi upload ~/exports/              # every transcript in a folder
-seshi upload --since 30d             # backfill the installed agents' recent sessions
+seshi upload --since 30d --dry-run   # count what a backfill would send: sessions, repos, dates
+seshi upload --since 30d --private   # backfill the installed agents' recent sessions, owner-only
 ```
 
 `seshi upload` goes through the same rules, state and uploader as hooks, so what it sends can be
 retracted the same way. `--since` takes the sessions that started within that time: the installed
 agents' transcript files, and OpenCode's sessions from its own database (see
 [Installing](#installing)). If the background uploader is running it does the work, and this
-command waits for it. A session it adds gets its [labels](#labels) from the environment
+command waits for it, up to two minutes. A session it adds gets its [labels](#labels) from the environment
 `seshi upload` runs in and the folder its transcript names.
+
+Sessions go one at a time, so a backfill of 1,000 sessions takes about a minute against an idle
+server. It prints how many it is uploading on stderr, then each session's outcome at the end.
+It sends the most recently active first, in batches of ten with a progress line between them;
+`--limit <n>` stops after the `n` newest not stored yet. Ctrl-C stops it after the batch being
+sent: what was sent stays, and the sessions it added but did not send are forgotten, so the
+background uploader does not send them later. `--private` stores the sessions it adds owner-only
+(`seshi share` shows one to the team later); `--dry-run` reads the transcripts here, sends
+nothing and changes no state.
+
+`seshi local capture --yes` ends with this as an opt-in: on a terminal it shows the dry run for
+the last 30 days and asks before sending (at most 200 sessions, owner-only), then shows
+`seshi sessions recent` and a search over what it sent. `--backfill <duration>` does it without
+asking (scripts), `--no-backfill` skips it; without a terminal it only says how to do it later.
+When the server is taking in as many uploads as it allows (`429 ingest_busy`, many machines
+backfilling at once, see [config.md](config.md#limits)), it says so, waits the `Retry-After` the
+server gave and goes on, for up to 30 minutes; whatever is still waiting then is left to the
+background uploader and listed as `waiting` or `retrying`.
 
 ```sh
 seshi capture resend --session 1f2e…   # one session (no id: the one this agent runs)

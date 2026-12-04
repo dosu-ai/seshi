@@ -65,7 +65,8 @@ describe("release.config.js", () => {
       "packages/ts/model/package.json",
       "integrations/cursor/extension/package.json",
       "packages/py/client/src/seshi/_version.py",
-      "deploy/docker/compose.yaml",
+      "deploy/compose/compose.yaml",
+      "deploy/tofu/**/*.tf",
       "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml",
       "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.dockerfile",
       "bun.lock",
@@ -108,6 +109,34 @@ describe("ci.yml", () => {
     expect(job).toContain("uv build packages/py/client --out-dir dist/py");
     expect(job).toContain("uv publish --trusted-publishing always");
     expect(job).not.toMatch(/PYPI_TOKEN|password:/);
+  });
+
+  it("releases on the weekly train and by hand, never on a push to main", () => {
+    const job = CI.slice(CI.indexOf("\n  release:"), CI.indexOf("\n  image:"));
+    // The nightly run and the Wednesday train are told apart by their crons.
+    expect(CI).toContain('- cron: "17 3 * * *"');
+    expect(CI).toContain('- cron: "0 16 * * 3"');
+    expect(CI).toMatch(/ {6}release:\n {8}description: [^\n]+\n {8}type: boolean/);
+    expect(job).toContain("github.ref == 'refs/heads/main'");
+    expect(job).toContain("github.event.schedule == '0 16 * * 3'");
+    expect(job).toContain("github.event_name == 'workflow_dispatch' && inputs.release");
+    expect(job).not.toContain("github.event_name == 'push'");
+    expect(job).toContain("group: release");
+    // The gates the release needs run on the train, not only on pushes and pull requests.
+    for (const gate of [
+      "test",
+      "python-client",
+      "test-windows",
+      "docker",
+      "binaries",
+      "darwin-cross",
+    ]) {
+      const at = CI.indexOf(`\n  ${gate}:\n`);
+      expect(at, gate).toBeGreaterThan(-1);
+      expect(CI.slice(at, CI.indexOf("\n    runs-on:", at)), gate).toContain(
+        "if: github.event.schedule != '17 3 * * *'",
+      );
+    }
   });
 
   it("runs the Python client's checks and tests, against a server from this checkout", () => {

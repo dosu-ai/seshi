@@ -1,12 +1,13 @@
-/** Every push to main that carries a Conventional Commit is a release (F8.4, X3.8).
- * semantic-release reads the commits since the last `vX.Y.Z` tag and picks the next version;
- * then, in this order:
+/** Releases run as a weekly train, Wednesdays, and by hand (ci.yml's `release` job), not on every
+ * push to main (F8.4, X3.8). Each run that finds a release-triggering commit (feat, fix, perf,
+ * or a breaking change) since the last tag is a release: semantic-release reads the commits since the last `vX.Y.Z` tag and picks the next
+ * version; then, in this order:
  *
  * 1. prepare: scripts/release-version.ts writes it into packages/ts/model/package.json (the
  *    repository's one version: what traces record as their normalizer, what /healthz and
  *    `seshi --version` report), bun.lock, the Python client's `__version__`, the image tag
- *    deploy/docker/compose.yaml pins and the seshi release the Docker Sandboxes kit
- *    (deploy/sandbox/) installs; scripts/release/build.ts cross-compiles `seshi`
+ *    deploy/compose/compose.yaml pins, the OpenTofu release pins in deploy/tofu and the seshi
+ *    release the Docker Sandboxes kit (deploy/sandbox/) installs; scripts/release/build.ts cross-compiles `seshi`
  *    for every target (scripts/release/targets.ts) into dist/release/: one archive per target,
  *    install.sh, install.ps1, the Cursor extension's .vsix and SHA256SUMS. @semantic-release/git commits the version files.
  * 2. The tag `vX.Y.Z` is pushed, and the GitHub release is published with those assets. The
@@ -57,7 +58,8 @@ export default {
           "packages/ts/model/package.json",
           "integrations/cursor/extension/package.json",
           "packages/py/client/src/seshi/_version.py",
-          "deploy/docker/compose.yaml",
+          "deploy/compose/compose.yaml",
+          "deploy/tofu/**/*.tf",
           "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml",
           "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.dockerfile",
           "bun.lock",

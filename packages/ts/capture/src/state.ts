@@ -36,6 +36,9 @@ export interface SessionState {
    * session, or no hook resolved them). A hook's labels replace those until the session is first
    * sent; absent, a hook resolved them, or `seshi upload` did. */
   labels_by?: "uploader";
+  /** `seshi upload --private` (the setup backfill) added the session: it is stored owner-only,
+   * as a repo's `visibility = "owner"` keeps its sessions (X5.10). Only ever narrows. */
+  visibility?: "owner";
   first_seen: string;
   last_seen?: string;
   /** The agent said the session ended. */
@@ -93,6 +96,9 @@ export interface SessionState {
    * rebuild model review dropped, say) does not send the session again. */
   rebuilt_for?: string;
   uploaded_at?: string;
+  /** When an answer last stored something new (`stored`); later `unchanged` or `filtered`
+   * answers leave it as it was. */
+  stored_at?: string;
   /** The last answer's status (`stored`, `filtered`, `unchanged`, …). */
   last_status?: string;
   /** The org's exclude list kept the session on this machine, for good: an entry decided it

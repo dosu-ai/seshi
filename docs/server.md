@@ -41,15 +41,15 @@ Install `seshi` ([install.md](install.md)), write a config, check it, set up the
 credentials, and start it:
 
 ```sh
-cat > seshi.toml <<'TOML'
-[store]
-url = "s3://acme-sessions/seshi"      # or r2://bucket/prefix, or file:///var/lib/seshi
-region = "us-east-1"
-TOML
+# writes ./seshi.toml naming the bucket (or r2://bucket/prefix, or file:///var/lib/seshi), then
+# prints the first admin token and the org key, once, and the next commands
+seshi admin init --store s3://acme-sessions/seshi --region us-east-1
 seshi config check --config seshi.toml   # every problem at once, with where each value came from
-seshi admin init --config seshi.toml     # prints the first admin token and the org key, once
 seshi serve                              # http://localhost:7200
 ```
+
+With a config of your own already, `seshi admin init --config seshi.toml` instead. With no
+config at all and no `--store`, `admin init` says so and stops.
 
 The config is `./seshi.toml` (read unasked by `seshi serve` only: every other command needs
 `--config` or `SESHI_CONFIG` for it), `/etc/seshi/seshi.toml`, or the file `--config` names, with
@@ -72,7 +72,8 @@ The settings most servers need ([config.md](config.md) has all of them):
 | Setting | Env | Purpose |
 |---|---|---|
 | `auth.tokens.<name>` | `SESHI_AUTH__TOKENS__<NAME>` | Static tokens, for one person and development: each is everything for its owner (`SESHI_AUTH__TOKENS__ALICE=…`, 16+ characters, `openssl rand -hex 24`). For a team, use `seshi admin init` and the org key or an IdP instead |
-| `auth.oidc.*`, `auth.session_keys.*` | `SESHI_AUTH__OIDC__ISSUER`, `…__CLIENT_ID`, `SESHI_AUTH__SESSION_KEYS__K1` | Sign-in through your IdP (X5.2) and the key session tokens are signed with (32+ characters) |
+| `auth.oidc.*`, `auth.session_keys.*` | `SESHI_AUTH__OIDC__ISSUER`, `…__CLIENT_ID`, `SESHI_AUTH__SESSION_KEYS__K1` | Sign-in through your IdP (X5.2), Google included, and the key session tokens are signed with (32+ characters) |
+| `auth.github.*` | `SESHI_AUTH__GITHUB__CLIENT_ID`, `…__CLIENT_SECRET`, `…__ORGS` | Sign-in with GitHub instead, for a team without an IdP ([below](#sign-in-without-okta-or-entra-google-or-github)) |
 | `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | Default `true`: members holding the org key write as the username they state (X5.12) |
 | `store.url` | `SESHI_STORE__URL` | Required: `r2://bucket/prefix`, `s3://bucket/prefix`, `az://container/prefix` (Azure Blob Storage), `gs://bucket/prefix` (Google Cloud Storage), or `file:///path` |
 | `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | The bucket's keys and where it is. Unset, the standard `AWS_*` / `S3_*` (and `R2_*` for `r2://`) variables apply, then for `s3://` an ECS task's or EC2 instance's role; for `az://`, `AZURE_STORAGE_*`, then workload identity ([config.md](config.md#azure-blob-storage-az)); for `gs://`, Application Default Credentials ([config.md](config.md#google-cloud-storage-gs)) |
@@ -89,7 +90,8 @@ HTTP API, and `worker` runs the background jobs. The default runs both in one pr
 what one container wants. Any number of instances can run `--roles api`; exactly one should run
 the worker (X7.2). A second worker by mistake corrupts nothing (X7.3: checkpoints are saved
 with `If-Match`, so the run that loses is discarded and anything it submitted is deduplicated),
-and status says when it sees two. An instance without `api` answers `/healthz` only.
+and status says when it sees two. An instance without `api` answers `/healthz` and `/readyz`
+only.
 
 The worker's jobs:
 
@@ -108,7 +110,9 @@ One job runs on every instance with the `api` role instead, worker or not (with
 |---|---|---|
 | `search-index` | `search.interval` (15s) | Reads every owner's change feed into the search index ([search.md](search.md#how-the-index-works)), which also keeps the copy of the feeds `GET /v1/changes/all` serves. With SQLite, each API instance's own; with `search.backend = "lance"`, the one shared index, and only on the worker ([search.md](search.md#a-shared-index-lancedb)) |
 
-A failed run is retried after 5 seconds, doubling per failure in a row up to the job's
+A run that stopped with more to do (a source's backfill page, the indexer's budget) runs
+again after `worker.more_delay` (1s), so a long backfill leaves the worker a pause between
+runs. A failed run is retried after 5 seconds, doubling per failure in a row up to the job's
 interval. A poll whose envelope failed transiently (the bucket) never saves its checkpoint
 past it, so the retry reads it again. A session the assembler could not publish (the bucket
 failed) keeps its marker and is tried again. Each worker job is also a one-shot command for
@@ -199,6 +203,10 @@ keeps the labels it was first stored with.
 
 ## Deploying
 
+[deploy/README.md](../deploy/README.md) compares the ways to run seshi (serverless, Fargate, EKS,
+any Kubernetes, one VM, or Dosu-hosted) and links the OpenTofu modules, the Helm chart and the
+Docker Compose kit for each.
+
 Every release is published as a container image, `ghcr.io/dosu-ai/seshi:<version>`, built
 from `apps/seshi/Dockerfile` in this repository (`docker build -f apps/seshi/Dockerfile .` from the
 root). The image is the compiled `seshi` binary (X2.2) on a slim Debian base, in its server
@@ -210,8 +218,25 @@ to its GitHub release (`seshi-server-linux-*`, `--build-arg BINARY=prebuilt`,
 LanceDB index ([search.md](search.md#sql-on-a-lancedb-index)); it is about 400 MB larger, so
 the default image leaves it out (`--build-arg VARIANT=sql` builds it). Outside a container, install the same binary ([install.md](install.md)) and
 run `seshi serve`. The image's entry point is `seshi` and its command `serve`. It listens on `server.listen` (default
-`:7200`), reports `/healthz` for liveness (the image's health check is `seshi healthcheck`),
-and needs only the settings above, from env or a mounted `/etc/seshi/seshi.toml`: there is no
+`:7200`), reports `/healthz` for liveness (the image's health check is `seshi healthcheck`)
+and `/readyz` for readiness: `503` until an API instance's search index has caught up once,
+and while it cannot be read. Which one a load balancer's readiness check should ask depends on
+how many API instances there are. While an instance builds its index, a search sent to it
+waits for the build, up to `search.ready_wait` (30 s by default, at most 1 minute), and gets
+`503 index_building` if the build is not done by then; past 16 waiting, the rest get it at once
+([search.md](search.md#how-the-index-works)). With several instances, ask `/readyz`: with the
+SQLite index each instance builds its own file when it starts, and a load balancer that asks
+`/readyz` sends requests only to instances that have built theirs. That keeps uploads available
+only while another instance is still ready: when every instance builds at once (the first start, or a restart of all of
+them), none is in rotation, and uploads are refused along with searches until one is done. With
+one instance (both roles, or one API instance), ask `/healthz`: `/readyz` would take the only
+instance out of rotation while it builds, where `/healthz` keeps uploads coming and lets
+searches wait for the build. Liveness asks `/healthz` either way: `/readyz` failing is no
+reason to restart. On `SIGTERM` an API instance stops taking connections, gives
+requests in flight `server.shutdown_grace` (5 s) to finish, closes the connections still open,
+then takes up to 10 s to stop its jobs and close the index; keep the platform's grace period (Kubernetes'
+`terminationGracePeriodSeconds`) above both. A second `SIGTERM` exits at once. It needs
+only the settings above, from env or a mounted `/etc/seshi/seshi.toml`: there is no
 database, no volume (unless the store is `file://`), and no state outside the bucket. API
 instances scale to many alike; the worker role wants one instance that stays up (a minimum of
 one, not scaled to zero), or run its jobs from cron with `seshi sync run <id>` for each
@@ -224,14 +249,14 @@ longer behind busy workers ([search.md](search.md#sql-on-a-lancedb-index) works 
 long as clients send `Content-Encoding: gzip`, which every route accepts.
 
 To run the image on one host, use the Docker kit in
-[`deploy/docker/`](../deploy/docker/README.md): a Compose file that runs the image a release
+[`deploy/compose/`](../deploy/compose/README.md): a Compose file that runs the image a release
 pins, with a file store on a volume, an add-on for a bundled S3-compatible bucket (RustFS), and
 an add-on that puts Caddy in front with automatic HTTPS. The image runs there as uid 1000 with a
 read-only root filesystem: `/data`, `/tmp` (`noexec`), and `/var/tmp/seshi` (`TMPDIR`, `exec`
 for native addons) are the only paths it writes.
 
 On Kubernetes, use the Helm chart `oci://ghcr.io/dosu-ai/charts/seshi`; its
-[README](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi) says how to install it.
+[README](../deploy/helm/seshi/README.md) says how to install it.
 
 Each cloud's own object storage holds the bucket:
 
@@ -257,16 +282,31 @@ deletes, so the storage test reports conditional deletes as not supported there.
 
 Run `seshi admin init` once, where the config and the bucket keys are. It writes straight to
 the bucket and prints, once each, the first admin token and (with `auth.org_key.enabled`) the
-org key. Run again it refuses; `--force` makes another admin token, `--rotate-org-key`
-revokes the org key and makes a new one. After that, admins manage tokens with `seshi tokens`
-([cli.md](cli.md)) or over the API (`/v1/tokens`). Members sign in with `seshi login`: the org
-key with `--key`, or through the IdP ([cli.md](cli.md#signing-in-f82)).
+org key, then the next steps: how to start the server, the admin's own `seshi login --token -`,
+and each member's `seshi login --key -` and `seshi capture install`. `--store <url>` (with
+`--region`) first writes a starter config naming the bucket, at `--config` or `./seshi.toml`,
+and refuses one that is already there. Run again it refuses; `--force` makes another admin token, `--rotate-org-key`
+revokes the org key and makes a new one. On a platform where the command's output lands in a
+log (a one-off ECS task, a Render job), `--secrets-to <url>` writes the tokens there instead of
+printing them, as one JSON object (`admin_token`, `admin_id`, `admin_owner`, `org_key`,
+`org_key_id`) merged into what the target already holds, so a `--rotate-org-key` keeps the admin
+token: `file:///path` (mode 0600) or `aws-sm://<secret name or ARN>[?region=r]` (AWS Secrets
+Manager; the secret must exist, and the caller needs `secretsmanager:GetSecretValue` and
+`PutSecretValue` on it). The target is checked before any token is made. After that, admins manage tokens with `seshi tokens`
+([cli.md](cli.md)) or over the API (`/v1/tokens`). Members join with an invite: `seshi invite
+alice` prints a single-use link and one command that installs seshi, signs Alice in and hooks
+up their agents ([cli.md](cli.md#joining-with-an-invite)). Without an IdP, that gives each member
+their own revocable token for the owner the admin named, instead of a shared org key that lets
+anyone state any username; once everyone has joined, `auth.org_key.enabled = false` turns the
+org key off. Members can still sign in with `seshi login`: the org key with `--key`, or through
+the IdP ([cli.md](cli.md#signing-in-f82)).
 
 | Credential | Who holds it | What it can do |
 |---|---|---|
 | Org key (no IdP) | Every member's CLI and uploader, with `X-Seshi-User: <username>` | Write as that username (lowercased; owner basis `claimed`); read and search org-wide. No deletes; never writes to, replaces or changes the visibility of a session whose owner was verified; replaces a session it wrote only with that session's retraction secret |
-| IdP ID token | The CLI, briefly | Nothing but `POST /v1/auth/exchange` |
-| Session token | The CLI, after sign-in | Read, search; delete the person's own sessions within 10 minutes of being issued. One hour; signed, not stored. An admin's (IdP group `admin_group` or an email in `admins`) can do everything |
+| IdP ID token, or GitHub token | The CLI, briefly (GitHub's is kept to renew) | Nothing but `POST /v1/auth/exchange` and redeeming an invite |
+| Invite | A person who has not joined yet | Nothing but `POST /v1/auth/invites/redeem`, once. 7 days unless the admin says otherwise (at most 30). Without an IdP or GitHub it names its owner, and redeeming it gives a device token for them that also has `sessions:read` and `search` and does not expire; with one, it signs in as usual, and an invite that names an owner or email takes only that person |
+| Session token | The CLI, after sign-in | Read, search; delete the person's own sessions within 10 minutes of being issued. One hour; signed, not stored. An admin's (IdP group `admin_group`, GitHub team `admin_team`, or an email in `admins`) can do everything |
 | Device token | The uploader on a laptop | Write the person's own sessions; read, list, export and search them (private ones too), and share or unshare them (`seshi share`), all by being their owner: it has no `sessions:read` or `search`, so it reads no one else's session, even an `org` one. 90 days; signing in again from the machine renews it |
 | Admin token | Admins | Everything, including deletes and token management |
 | Service token | A reader, or an OTLP destination | Read and search org-wide, and `sql` when created with `--scope sql`, or write as `svc:<source-id>` (and read only what it wrote there); never changes a session's visibility (its source's `visibility` decides it) |
@@ -275,8 +315,60 @@ key with `--key`, or through the IdP ([cli.md](cli.md#signing-in-f82)).
 Every seshi token is `seshi_<id>_<secret>`, stored as a hash at `tokens/<id>.json`, revocable,
 and cached by the server for 30 seconds: a revoked token stops at once on the instance that
 revoked it and within 30 seconds on any other. `POST /v1/tokens/revoke {owner}` revokes all of
-a person's tokens at once (X5.11); their sessions stay. Without an IdP the only cut-off is
-rotating the org key, which every member then sets again.
+a person's tokens at once (X5.11); their sessions stay. Without an IdP, a member who joined
+with an invite is cut off the same way; for the org key the only cut-off is rotating it, which
+every member then sets again.
+
+### Sign-in without Okta or Entra: Google or GitHub
+
+Without an IdP, a team falls back to the org key, and anyone holding it can state any
+username: owners are claimed, not proven, and `owner` visibility keeps nothing private. A team
+that has Google Workspace or a GitHub organization can sign in with it instead; the Workspace
+domain or the organization is the team boundary. Either needs a key in `auth.session_keys`
+(`openssl rand -hex 32`). Set one of `auth.oidc` and `auth.github`. Once everyone has signed
+in, set `auth.org_key.enabled = false`.
+
+**Google Workspace.** In the Google Cloud console, under APIs & Services, Credentials, create
+an OAuth client ID of type **TVs and Limited Input devices**: `seshi login` uses the device
+flow, which Google allows only for that type. (A **Desktop app** client works only with
+`seshi login --browser`, every time: Google refuses the device flow for it.) Google wants the
+client secret even from an installed app and does not treat it as confidential; the server
+hands it to the CLI.
+
+```toml
+[auth.oidc]
+issuer = "https://accounts.google.com"
+client_id = "1234-abc.apps.googleusercontent.com"
+client_secret = "GOCSPX-…"
+hosted_domains = ["acme.com"]   # only acme.com Workspace accounts; required with Google
+owner_claim = "email"           # owner IDs are emails, as org-key usernames usually are
+
+[auth]
+admins = ["ops@acme.com"]       # Google's ID tokens carry no groups
+```
+
+**GitHub.** In the organization's settings, under Developer settings, OAuth Apps, create an
+app (any homepage and callback URL; seshi uses neither) and tick **Enable Device Flow**.
+Generate a client secret for the server. An app the organization owns is allowed to see its
+members; one owned elsewhere needs the organization's approval when it restricts third-party
+access. `seshi login` asks GitHub for `read:org` only.
+
+```toml
+[auth.github]
+client_id = "Ov23li…"
+client_secret = { env = "GITHUB_CLIENT_SECRET" }
+orgs = ["acme"]                  # active members of acme may sign in
+admin_team = "acme/seshi-admins" # its members are admins
+# owner = "id"                   # the numeric user id instead of the login
+# url = "https://github.acme.internal"   # GitHub Enterprise Server
+```
+
+The server asks GitHub about the person at every sign-in and every hourly renewal, so removing
+someone from the organization (or the admin team) ends their reads and searches within the
+hour. The device token their machine uploads with is not checked with GitHub and lasts its 90
+days: revoke their tokens (`seshi tokens revoke --owner`) to stop it at once. A GitHub rate
+limit is not taken for leaving: the renewal fails and is tried again later. A managed config needs nothing more:
+it names the server, and the server tells the CLI how to sign in ([fleet.md](fleet.md)).
 
 ## Who sees what
 
@@ -308,7 +400,8 @@ owner's feed at once (`GET /v1/changes/all`) is only for callers that read every
 tokens and admins: anyone else gets `403`, never a filtered feed.
 
 Without an IdP anyone with the org key can state any username, so `owner` visibility keeps
-nothing from another member; `seshi config check` says so.
+nothing from another member; `seshi config check` says so. Members who joined with an invite
+cannot, but the org key stays a way around it until it is turned off.
 
 A service token writes as its source's service account, `svc:<source-id>`, whichever route it
 uses: what it posts to `POST /v1/sessions` is filed under its own source, not `upload`, so that
@@ -350,7 +443,8 @@ after its entry), so every entry served has one.
 It is served from this instance's search index, which keeps a copy of every entry it reads, so a
 poll is one SQLite range read and no bucket request, however many owners there are. Search must
 be on (`404 search_disabled` otherwise), and until the index has read every owner's feed once
-the route answers `503 index_building` with `Retry-After`.
+the route waits for it, up to `search.ready_wait`, then answers `503 index_building` with
+`Retry-After`.
 
 A page holds only entries stamped no later than its `through`: the least of how far each
 owner's feed has been read (a feed read to its end, up to when it was listed; one a pass
@@ -360,9 +454,15 @@ after `through` and lands ahead of any cursor issued so far, a new owner's first
 included, and an owner that writes faster than a pass reads holds `through` back without
 stopping it. "Normally" because stamps come from writers' clocks: a writer whose clock runs
 behind can stamp an entry before `through`, behind a cursor, which only the lag-window re-read
-below finds; keep that re-read for every owner, new ones included. `through` trails the bucket
-by up to a minute and a half (the owner list is read again every minute, then a pass every
-`search.interval`).
+below finds; keep that re-read for every owner, new ones included. A new entry shows within
+about a minute and a half (the owner list is read again every minute, then a pass every
+`search.interval`). On a SQLite index `through` trails the bucket by that much at most. A
+LanceDB index writes each move of `through` to its `meta` table, so it moves `through` at once
+only while an entry committed to the index is stamped past it, and otherwise once every 5
+minutes. That holds in a rolling restart too: an entry the outgoing worker committed but
+stopped before showing is shown by the replacement's next pass.
+While no new entry comes in, `through` can stay the same for 5 minutes plus that minute and a
+half, and a reader polling the feed sees the same value that long.
 
 The cursor names a place in that order, not a row of the index, so it works after a restart, a
 rebuild, and on another instance. The contract is otherwise the per-owner feed's: stamps come
@@ -380,7 +480,7 @@ cannot drift apart. What follows is the same API in prose.
 
 All bodies are JSON unless a route says otherwise. Errors are `{ "error": { "code", "message" } }`.
 Request bodies may be `Content-Encoding: gzip` (any other encoding is a `415`). Every route but `/healthz`,
-`/v1/auth/config` and `/v1/auth/exchange` wants `Authorization: Bearer <token>` (and
+`/readyz`, `/v1/auth/config` and `/v1/auth/exchange` wants `Authorization: Bearer <token>` (and
 `X-Seshi-User` with the org key): `401 unauthorized` without a credential the server accepts,
 `403 forbidden` for a call the credential's scopes or the session's owner and visibility do not
 allow. The org key without `X-Seshi-User` gets `403` on a route it cannot use with any username
@@ -389,6 +489,7 @@ allow. The org key without `X-Seshi-User` gets `403` on a route it cannot use wi
 | | |
 |---|---|
 | `GET /healthz` | `{ok, version}`, no auth |
+| `GET /readyz` | `{ok, version}` once this instance can serve: always without search or the `api` role, and otherwise once the search index has caught up once and can be read. `503` `{ok: false, version, reason}` with `Retry-After` before then (`index_building`) or while it cannot be read (`index_unavailable`). No auth |
 | `GET /v1/auth/config` | Which ways in the server takes (X5.7): `org_key`, `oidc` (`issuer`, `client_id`, `audience`, `scopes`) or null, and token lifetimes. No auth |
 | `POST /v1/auth/exchange` | `{id_token, nonce?, machine?: {id, name?}, visibility?}`: an IdP ID token for a session token, and with `machine` a device token for it (earlier device tokens for that machine are revoked). `401` for an ID token that does not check out, `404 no_idp` without an IdP. No bearer |
 | `GET /v1/me` | `{owner, storage, kind, role, scopes, owner_basis, credential_id, visibility?, expires_at?}`: who the credential is, and which bucket this server writes, so a client can point a reader at it. Never a secret |
@@ -494,7 +595,7 @@ before any other redaction runs.
    text field, and the sensitive-call rules on tool calls (a call that reads `.env` or runs
    `gh auth token` is kept; what it returned is withheld). See
    [redaction.md](redaction.md).
-3. **Worth a trace?** The session filter judges a session's first trace only. Under 2000
+3. **Worth a trace?** The session filter judges a session's first trace only. Under 500
    characters of conversation (or no user turn, or nothing answering it) is a greeting, not an
    investigation: `200 { "status": "filtered", … }`, and nothing of the session is stored. The
    answer's `bytes_total` is 0, so the next upload is the whole log again, judged again.
@@ -603,7 +704,9 @@ trace over the record caps), `redacted`, `empty` (a blank transcript), `bad_chun
 session that has only started) is `filtered`, not an error. `413 too_large` is a request
 body that, decoded (gunzipped), is larger than any upload can need: twice
 `limits.max_upload_bytes` plus 1 MiB. `502 storage_error` is the bucket failing and is
-retryable.
+retryable. `429 ingest_busy`, with `Retry-After`, is the server taking in as many uploads as
+`limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow: send again after that long
+(the body was refused before it was read, or while it was read).
 
 #### Labels
 

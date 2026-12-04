@@ -15,6 +15,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -31,11 +32,15 @@ import { getSession } from "@seshi/pipeline";
 import { compileRuleSet, validatePack } from "@seshi/redact";
 import { archiveId, ensureLayout, FsStore, keys, readChanges } from "@seshi/store";
 import { credentialFor } from "seshi/account";
+import { INTEGRATIONS } from "seshi/integrations";
+import { main } from "seshi/main";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Machine, startServer, type TestServer } from "../tooling/cli";
 import { transcript } from "../tooling/testdata";
 
 const OWNER = "alice@acme.com";
+/** Sessions `seshi upload` sends between cancel checks (its BATCH). */
+const BATCH = 10;
 const SESSION = "1f2e3d4c-5b6a-4789-9abc-def012345678";
 
 /** A Claude Code transcript long enough to pass the session filter. */
@@ -190,6 +195,31 @@ describe("hooks and the uploader (F9.1)", () => {
     await hook();
     await daemon();
     expect((await stored())?.status).toBe("stored");
+  });
+
+  it("stores a subagent's transcript, and records nothing for one Claude Code never wrote", async () => {
+    // Claude Code stops helper subagents of its own and names transcripts it never writes;
+    // recorded, each was a session doctor called lost until the sweep forgot it.
+    const subagents = join(file.replace(/\.jsonl$/, ""), "subagents");
+    const written = join(subagents, "agent-abc.jsonl");
+    mkdirSync(subagents, { recursive: true });
+    writeFileSync(written, HEAD);
+    const unwritten = join(subagents, "agent-def.jsonl");
+    expect(
+      (await hook("SubagentStop", { agent_id: "abc", agent_transcript_path: written })).code,
+    ).toBe(0);
+    expect(
+      (await hook("SubagentStop", { agent_id: "def", agent_transcript_path: unwritten })).code,
+    ).toBe(0);
+    // What the hooks queued: the daemon's sweep would forget a recorded agent-def anyway.
+    const spool = join(stateDir(), "spool");
+    const queued = readdirSync(spool)
+      .filter((n) => n.endsWith(".json"))
+      .map((n) => JSON.parse(readFileSync(join(spool, n), "utf8")).session_id);
+    expect(queued.sort()).toEqual([SESSION, SESSION, "agent-abc"].sort());
+    await daemon();
+    expect((await stored("agent-abc"))?.status).toBe("stored");
+    expect(await stored("agent-def")).toBeNull();
   });
 
   it("does not start a second uploader, and says sign in without a credential", async () => {
@@ -371,6 +401,37 @@ describe("hooks and the uploader (F9.1)", () => {
       `export SESHI_SESSION_ID='${SESSION}'\nexport SESHI_AGENT='claude-code'\n`,
     );
     expect(spooled()).toBe(0);
+  });
+
+  it("ignores Claude Code hooks that Devin runs, logs why, and still captures Claude Code's", async () => {
+    // Devin reads ~/.claude/settings.json by default and runs seshi's Claude Code hooks for its own
+    // sessions, with DEVIN_PROJECT_DIR set and no transcript path.
+    const env = { DEVIN_PROJECT_DIR: project };
+    const devin = await machine.seshi(["hook", "claude-code", "Stop"], {
+      stdin: JSON.stringify({ hook_event_name: "Stop", session_id: "devin-1", prompt_id: "p1" }),
+      env,
+    });
+    expect(devin).toEqual({ code: 0, out: "", err: "" });
+    expect(spooled()).toBe(0);
+    expect(machine.spawned).toEqual([]);
+    expect(readFileSync(join(stateDir(), "capture.log"), "utf8")).toContain(
+      "claude-code Stop: ignored a call from Devin",
+    );
+    // A Claude Code session started from Devin's shell inherits the variable and is still captured.
+    const claude = await machine.seshi(["hook", "claude-code", "Stop"], {
+      stdin: JSON.stringify({
+        session_id: SESSION,
+        transcript_path: file,
+        cwd: project,
+        hook_event_name: "Stop",
+      }),
+      env,
+    });
+    expect(claude.code).toBe(0);
+    expect(spooled()).toBe(1);
+    await daemon();
+    expect((await stored())?.status).toBe("stored");
+    expect(Object.keys(state().sessions)).toEqual([`claude-code:${SESSION}`]);
   });
 });
 
@@ -1038,6 +1099,103 @@ describe("seshi upload (F8.1)", () => {
     expect((await stored())?.status).toBe("stored");
     expect((await machine.seshi(["upload"])).code).toBe(2);
     expect((await machine.seshi(["upload", "--since", "lots"])).code).toBe(2);
+  });
+
+  it("previews a backfill with --dry-run, sending and recording nothing", async () => {
+    const run = await machine.seshi(["upload", "--since", "3650d", "--dry-run", "--json"]);
+    expect(run.code, run.err).toBe(0);
+    const doc = JSON.parse(run.out);
+    expect(doc.dry_run).toBe(true);
+    expect(doc.preview).toMatchObject({
+      sessions: 1,
+      over_limit: 0,
+      already_stored: 0,
+      agents: { "claude-code": 1 },
+    });
+    expect(doc.preview.repos).toHaveLength(1);
+    expect(doc.preview.from).toBeDefined();
+    expect(existsSync(join(stateDir(), "state.json"))).toBe(false);
+    expect(await stored()).toBeNull();
+    const text = await machine.seshi(["upload", "--since", "3650d", "--dry-run"]);
+    expect(text.out).toContain("Would send 1 session");
+  });
+
+  it("stores a backfill owner-only with --private, newest first up to --limit", async () => {
+    const older = "2a2e3d4c-5b6a-4789-9abc-def012345678";
+    const olderFile = join(file, "..", `${older}.jsonl`);
+    writeFileSync(olderFile, HEAD);
+    const past = new Date(Date.now() - 3 * 86_400_000);
+    utimesSync(olderFile, past, past);
+    const preview = JSON.parse(
+      (await machine.seshi(["upload", "--since", "3650d", "--limit", "1", "--dry-run", "--json"]))
+        .out,
+    );
+    expect(preview.preview).toMatchObject({ sessions: 1, over_limit: 1 });
+    const run = await machine.seshi(["upload", "--since", "3650d", "--limit", "1", "--private"]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain("Left out 1 less recently active");
+    expect(await stored()).toMatchObject({ status: "stored", visibility: "owner" });
+    expect(await stored(older)).toBeNull();
+    expect(state().sessions[`claude-code:${SESSION}`].visibility).toBe("owner");
+    // A plain upload leaves the server's default.
+    const plain = await machine.seshi(["upload", olderFile]);
+    expect(plain.code, plain.err).toBe(0);
+    expect((await stored(older))?.visibility).toBe("org");
+    expect((await machine.seshi(["upload", "--since", "1d", "--limit", "0"])).code).toBe(2);
+  });
+
+  it("keeps --private for a session a hook recorded but did not send yet", async () => {
+    // As a hook's spool entry leaves it once taken in: known, with nothing sent.
+    mkdirSync(stateDir(), { recursive: true });
+    const key = `claude-code:${SESSION}`;
+    writeFileSync(
+      join(stateDir(), "state.json"),
+      JSON.stringify({
+        schema: "seshi/capture-state/1",
+        agents: {},
+        sessions: {
+          [key]: {
+            agent: "claude-code",
+            session_id: SESSION,
+            path: file,
+            first_seen: new Date().toISOString(),
+          },
+        },
+      }),
+    );
+    const run = await machine.seshi(["upload", "--since", "3650d", "--private"]);
+    expect(run.code, run.err).toBe(0);
+    expect(await stored()).toMatchObject({ status: "stored", visibility: "owner" });
+  });
+
+  it("cancels on Ctrl-C after the batch being sent, forgetting the sessions not sent", async () => {
+    const ids = Array.from(
+      { length: BATCH + 2 },
+      (_, i) => `${String(i).padStart(8, "0")}-5b6a-4789-9abc-def012345678`,
+    );
+    for (const id of ids) writeFileSync(join(file, "..", `${id}.jsonl`), HEAD);
+    const out: string[] = [];
+    const code = await main(["upload", "--since", "3650d", "--agent", "claude-code"], {
+      env: machine.env,
+      stdout: (line) => out.push(line),
+      stderr: (line) => {
+        // Ctrl-C once the first batch is sent: the handler `seshi upload` added is the newest.
+        if (line.startsWith(`seshi: ${BATCH} of `))
+          (process.listeners("SIGINT").at(-1) as () => void)();
+      },
+      integrations: async () => INTEGRATIONS,
+      secrets: machine.secrets,
+      spawn: async () => {},
+      exec: async () => ({ code: 0, output: "" }),
+    });
+    expect(code).toBe(130);
+    const text = out.join("\n");
+    expect(text).toContain(`Collected ${BATCH} sessions`);
+    expect(text).toContain("Cancelled: 3 sessions not sent and forgotten");
+    const left = Object.values(state().sessions) as { stored?: boolean }[];
+    expect(left).toHaveLength(BATCH);
+    expect(left.every((s) => s.stored)).toBe(true);
+    expect(process.listeners("SIGINT").length).toBeLessThanOrEqual(1);
   });
 
   it("stops a session it is handed during a pause, as a hook would", async () => {

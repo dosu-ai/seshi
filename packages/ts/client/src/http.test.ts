@@ -1,7 +1,7 @@
 import { gunzipSync } from "node:zlib";
 import { OffsetMismatch, SessionRejected, StoreError, VERSION } from "@seshi/model";
 import { describe, expect, it } from "vitest";
-import { HttpSeshi, ServerError } from "./http";
+import { HttpSeshi, retryAfterMs, ServerError } from "./http";
 
 interface Seen {
   url: string;
@@ -45,6 +45,25 @@ describe("HttpSeshi", () => {
     expect(seen[0]?.url).toBe("https://seshi.example.com/v1/me");
     expect(seen[0]?.headers.authorization).toBe("Bearer tok");
     expect(seen[0]?.headers["user-agent"]).toBe(`@dosu/seshi-client/${VERSION}`);
+  });
+
+  it("sends no Authorization with an empty token, for a proxy that adds it", async () => {
+    const seen: Seen[] = [];
+    const db = new HttpSeshi({
+      server: "https://seshi.example.com",
+      token: "",
+      fetch: async (url, init) => {
+        seen.push({
+          url,
+          method: init?.method ?? "GET",
+          headers: init?.headers as Record<string, string>,
+          body: undefined,
+        });
+        return new Response(JSON.stringify({ owner: "acme" }), { status: 200 });
+      },
+    });
+    expect(await db.me()).toEqual({ owner: "acme" });
+    expect(seen[0]?.headers).not.toHaveProperty("authorization");
   });
 
   it("fetches the org's redaction rules", async () => {
@@ -124,6 +143,25 @@ describe("HttpSeshi", () => {
       code: "unauthorized",
     });
     await expect(client(500, "<html>proxy</html>").db.me()).rejects.toBeInstanceOf(ServerError);
+  });
+
+  it("carries a busy server's Retry-After on the upload's refusal", async () => {
+    const { db } = client(
+      429,
+      { error: { code: "ingest_busy", message: "busy" } },
+      { headers: { "retry-after": "2" } },
+    );
+    const err = await db
+      .ingest({ format: "claude-code", session_id: "s", transcript: "x" })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServerError);
+    expect(err).toMatchObject({ status: 429, code: "ingest_busy", retryAfterMs: 2000 });
+    const at = Date.parse("2026-12-01T00:00:00Z");
+    expect(retryAfterMs(new Headers({ "retry-after": "Tue, 01 Dec 2026 00:00:05 GMT" }), at)).toBe(
+      5000,
+    );
+    expect(retryAfterMs(new Headers({ "retry-after": "soon" }))).toBeUndefined();
+    expect(retryAfterMs(new Headers())).toBeUndefined();
   });
 
   it("is null for a session that is not there", async () => {

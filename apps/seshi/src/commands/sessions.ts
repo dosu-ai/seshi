@@ -472,7 +472,7 @@ async function read(
     throw new UsageError("--hash is export's: read takes a search match's seq as --around");
   }
   const events = await backend.sessionEvents(ref, request);
-  emit(ctx, json, events, () => eventsLines(events));
+  emit(ctx, json, events, () => eventsLines(events, "typed"));
   return EXIT.ok;
 }
 

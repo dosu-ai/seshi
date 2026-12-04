@@ -81,8 +81,12 @@ export interface IndexedLlmCall {
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  cache_creation_1h_input_tokens?: number;
   reasoning_tokens?: number;
   total_tokens?: number;
+  /** USD, from `@seshi/model/pricing` when the index wrote the row; absent for a model with no
+   * price. */
+  cost_usd?: number;
   stop_reason?: string;
   error?: string;
 }
@@ -161,6 +165,10 @@ export interface BackendResults {
   hits: BackendHit[];
   /** The backend stopped at its cap of scored records, so `total` is a lower bound (LanceDB). */
   capped?: boolean;
+  /** The backend left out the records committed since it last indexed, instead of scanning
+   * them (LanceDB past `scan_rows`): sessions uploaded or replaced since may be missing. It
+   * describes this page alone: the backend decides again for each page. */
+  partial?: boolean;
 }
 
 /** Where a listing of sessions is: the last session given, by the order listings use
@@ -251,6 +259,10 @@ export interface IndexReader {
   location(): string;
   /** One read; the backend may cache it for a few seconds. */
   state(): Promise<IndexState>;
+  /** Whether the live generation has caught up once and can be read: what a readiness probe
+   * asks, every few seconds on every instance, so it reads as little as it can (no counts).
+   * Throws `IndexUnavailable` when the index cannot be read. `state().ready_at` when absent. */
+  ready?(): Promise<boolean>;
   query(query: BackendQuery): Promise<BackendResults>;
   /** Sessions the viewer may see that match the filters, not removed, newest first by
    * `updated_at`: at most `limit`, after `after`. */
@@ -297,6 +309,11 @@ export interface IndexWriter {
    * gathers while a generation is being built, because each commit is a table version: a first
    * build one page per commit takes hours. */
   batchRecords?(generation: string): Promise<number>;
+  /** About how many bytes of rows (text, and an estimate for the other columns) one commit to
+   * `generation` may hold; 0, or absent, for no bound by bytes. With it the indexer commits
+   * part way through a page once it holds them, so a page of long sessions is not one commit
+   * holding all of them. */
+  batchBytes?(generation: string): Promise<number>;
   /** Every owner's feed has been read after `through`, and an owner not listed then had
    * written nothing: the cross-owner feed may serve entries up to it. Never moves back. */
   readThrough(generation: string, through: string): Promise<void>;
@@ -309,6 +326,14 @@ export interface IndexWriter {
   reset(): Promise<string>;
   /** Housekeeping after a pass; nothing for SQLite. */
   maintain(signal: AbortSignal): Promise<void>;
+  /** The compaction `maintain` would run when due, alone: for a pass stopped at its budget,
+   * which does not call `maintain`. Absent for SQLite. */
+  compact?(signal: AbortSignal): Promise<void>;
+  /** Called after a commit that more of the pass follows, for the upkeep that cannot wait for
+   * the pass to end, which on a busy feed is ten pages later. Not called after the commit that
+   * `maintain` or `compact` follows, nor once `signal` has aborted. It never fails the pass. A
+   * failure is the backend's to log and to try again. Absent for SQLite. */
+  afterCommit?(signal: AbortSignal): Promise<void>;
   /** Ask the indexer to scrub on its next pass, so deleted text leaves the storage now rather
    * than at the next scheduled scrub (`seshi search --scrub`). Absent for a backend that
    * deletes text when it commits (SQLite). */

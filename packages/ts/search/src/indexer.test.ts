@@ -9,6 +9,7 @@ import {
   type EventRole,
   type Trace,
 } from "@seshi/model";
+import { callCost, pricedModels } from "@seshi/model/pricing";
 import { StoreSeshi, setVisibility, tombstone } from "@seshi/pipeline";
 import {
   appendChange,
@@ -30,6 +31,8 @@ import {
   currentTraces,
   Indexer,
   indexedCalls,
+  MAX_BYTES_STEP,
+  READS_AT_ONCE,
   searchableEvents,
   tracesFrom,
 } from "./indexer";
@@ -117,12 +120,19 @@ function setup(options: { lagMs?: number; pageSize?: number; budget?: number } =
 
 /** An indexer reading pages of two entries, whose index asks for `records` per commit (0: one
  * page per commit), and the sessions each commit names, as `owner:sessions`. */
-function gathering(records: number, reading: Store = store, budget?: number) {
+function gathering(
+  records: number,
+  reading: Store = store,
+  budget?: number,
+  bytes = 0,
+  pageSize = 2,
+) {
   const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
   const commits: string[] = [];
   const writer = new Proxy(index, {
     get(target, prop) {
       if (prop === "batchRecords") return async () => records;
+      if (prop === "batchBytes") return async () => bytes;
       if (prop === "commit") {
         return (page: PageCommit) => {
           commits.push(`${page.owner}:${page.updates.length + page.removals.length}`);
@@ -139,7 +149,7 @@ function gathering(records: number, reading: Store = store, budget?: number) {
     events: EVENTS,
     now: () => clock,
     ownerRefreshMs: 0,
-    pageSize: 2,
+    pageSize,
     ...(budget !== undefined ? { budget } : {}),
   });
   return { index, indexer, commits, find: finder(index) };
@@ -186,6 +196,71 @@ async function continued(n: number): Promise<string> {
     ).bytes_total;
   }
   return archiveId("alice", "trajectory", "s0");
+}
+
+/** `n` sessions of alice's, `s0`..., each of `traces` traces: one entry each. */
+async function sessions(n: number, traces: number): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    let at = (
+      await db().ingest({ format: "trajectory", session_id: `s${i}`, transcript: log(`w${i}`) })
+    ).bytes_total;
+    for (let t = 1; t < traces; t++) {
+      at = (
+        await db().ingest({
+          format: "trajectory",
+          session_id: `s${i}`,
+          transcript: line({ role: "user", content: `w${i} part${t}`, timestamp: ts }),
+          offset: at,
+        })
+      ).bytes_total;
+    }
+  }
+}
+
+type ReadKind = "entry" | "metadata" | "trace";
+
+/** `store`, each `get` taking 5 ms and then running `before` (which may throw, or wait),
+ * counting the reads in flight of each kind and in all, and the most there were at once. */
+function metered(before: (key: string) => void | Promise<void> = () => {}) {
+  const kind = (key: string): ReadKind =>
+    key.includes("/changes/") ? "entry" : key.endsWith("/metadata.json") ? "metadata" : "trace";
+  const zero = () => ({ entry: 0, metadata: 0, trace: 0, all: 0 });
+  const now = zero();
+  const state = {
+    peak: zero(),
+    count: { entry: 0, metadata: 0, trace: 0 },
+    started: 0,
+    get inFlight() {
+      return now.all;
+    },
+    reset() {
+      state.peak = zero();
+      state.count = { entry: 0, metadata: 0, trace: 0 };
+    },
+    store: new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop !== "get") return Reflect.get(target, prop, receiver);
+        return async (key: string) => {
+          const k = kind(key);
+          state.started++;
+          state.count[k]++;
+          now[k]++;
+          now.all++;
+          state.peak[k] = Math.max(state.peak[k], now[k]);
+          state.peak.all = Math.max(state.peak.all, now.all);
+          try {
+            await new Promise((done) => setTimeout(done, 5));
+            await before(key);
+            return await target.get(key);
+          } finally {
+            now[k]--;
+            now.all--;
+          }
+        };
+      },
+    }) as Store,
+  };
+  return state;
 }
 
 /** When `index` last caught up, as `behind()` takes it. */
@@ -826,6 +901,39 @@ describe("the indexer (F10.2)", () => {
     expect((await index.state()).sessions).toBe(7);
   });
 
+  it("compacts when a pass stops at its budget, and leaves the rest of the upkeep to one that finishes", async () => {
+    for (let i = 0; i < 7; i++) {
+      await db().ingest({ format: "trajectory", session_id: `s${i}`, transcript: log(`t${i}`) });
+    }
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const upkeep: string[] = [];
+    const writer = new Proxy(index, {
+      get(target, prop) {
+        if (prop === "compact" || prop === "maintain") {
+          return async () => {
+            upkeep.push(prop);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const indexer = new Indexer({
+      store,
+      index: writer,
+      events: EVENTS,
+      now: () => clock,
+      ownerRefreshMs: 0,
+      pageSize: 2,
+      budget: 3,
+    });
+    expect(await indexer.run()).toMatchObject({ more: true });
+    expect(upkeep).toEqual(["compact"]);
+    expect((await indexer.catchUp()).caught_up).toBe(true);
+    expect(upkeep.at(-1)).toBe("maintain");
+    expect(upkeep.filter((u) => u === "maintain")).toHaveLength(1);
+  });
+
   it("adds a continuation written by a clock behind the one that wrote the session", async () => {
     // Two API instances (or a laptop in local mode) stamp updated_at with clocks that
     // disagree: the continuation's metadata says it is older than what it extends.
@@ -973,6 +1081,96 @@ describe("the indexer (F10.2)", () => {
     expect(warnings.some((w) => w.includes("unreadable change entry"))).toBe(true);
   });
 
+  it("reads 32 change entries and plans 32 sessions at once, with at most 32 reads in flight", async () => {
+    await sessions(40, 4);
+    const reads = metered();
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
+    // 160 entries, then 40 sessions: 32 metadata reads, then their 128 trace reads, 32 at once.
+    expect(reads.peak).toEqual({ entry: 32, metadata: 32, trace: 32, all: READS_AT_ONCE });
+    expect(reads.count.trace).toBe(160);
+  });
+
+  it("plans the sessions a commit refused 32 at once, within the same 32 reads", async () => {
+    await sessions(40, 4);
+    const reads = metered();
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    let refuse = true;
+    const writer = new Proxy(index, {
+      get(target, prop) {
+        if (prop === "commit") {
+          return async (page: PageCommit) => {
+            const result = await target.commit(page);
+            if (!refuse || page.updates.length === 0) return result;
+            refuse = false;
+            reads.reset();
+            return { ...result, refused: page.updates.map((u) => u.session.archive_id) };
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const indexer = new Indexer({
+      store: reads.store,
+      index: writer,
+      events: EVENTS,
+      now: () => clock,
+    });
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
+    expect(refuse).toBe(false);
+    // The refused sessions' traces were read for the first plan, so only metadata is read again.
+    expect(reads.peak).toEqual({ entry: 0, metadata: 32, trace: 0, all: 32 });
+    expect(reads.count.metadata).toBe(40);
+  });
+
+  it("lets every read in flight settle before a failed pass rejects, and starts none after", async () => {
+    await sessions(40, 4);
+    let fail = true;
+    const reads = metered((key) => {
+      if (fail && key.includes("/trace.")) {
+        fail = false;
+        throw new StoreError("read: 503 SlowDown");
+      }
+    });
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
+    await expect(indexer.run()).rejects.toThrow("503 SlowDown");
+    expect(reads.inFlight).toBe(0);
+    const started = reads.started;
+    await new Promise((done) => setTimeout(done, 30));
+    expect(reads.started).toBe(started);
+    // The next pass starts from a quiet store, and indexes everything within the same cap.
+    reads.reset();
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
+    expect(reads.peak.all).toBe(READS_AT_ONCE);
+  });
+
+  it("starts no read anywhere in the pass once one fails, and rejects with that first failure", async () => {
+    await sessions(40, 8);
+    let failedAt: number | undefined;
+    let later = 0;
+    const reads = metered(async (key) => {
+      if (!key.includes("/trace.")) return;
+      if (failedAt === undefined) {
+        failedAt = reads.started;
+        throw new StoreError("read: 503 SlowDown");
+      }
+      // A sibling in flight answers after the failure, and fails differently: it is let finish,
+      // and its failure is not the one reported.
+      await new Promise((done) => setTimeout(done, 50));
+      later++;
+      throw new StoreError("a later failure");
+    });
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
+    await expect(indexer.run()).rejects.toThrow("503 SlowDown");
+    expect(later).toBeGreaterThan(0);
+    expect(reads.started).toBe(failedAt);
+    expect(reads.inFlight).toBe(0);
+  });
+
   it("stops at once when aborted, without marking the index ready", async () => {
     await db().ingest({ format: "trajectory", session_id: "s1", transcript: log("alpha") });
     const { index, indexer } = setup();
@@ -1063,6 +1261,90 @@ describe("the indexer (F10.2)", () => {
       ["alice/s8"],
       ["bob/b1"],
     ]);
+  });
+
+  it("with a bound on bytes, commits part of a page of long sessions once it holds them", async () => {
+    // Small sessions: each page is still its own commit, searchable at once.
+    for (let i = 0; i < 6; i++) {
+      await db().ingest({
+        format: "trajectory",
+        session_id: `small${i}`,
+        transcript: log(`s${i}`),
+      });
+    }
+    const small = gathering(0, store, undefined, 1 << 20);
+    await small.indexer.catchUp();
+    expect(small.commits).toEqual(["alice:2", "alice:2", "alice:2"]);
+    expect(await small.find("s5")).toEqual(["alice/small5"]);
+
+    // Long sessions, past the bytes two at a time: one page of 64 entries is read one entry at
+    // a time (each is more than a quarter of the bytes) and committed once the batch reaches
+    // the bytes, so no commit holds more than one session past them, and all are found.
+    for (let i = 0; i < 40; i++) {
+      await db("bob").ingest({
+        format: "trajectory",
+        session_id: `long${i}`,
+        transcript: log(`long${i} ${"word ".repeat(1000)}`),
+      });
+    }
+    const long = gathering(0, store, undefined, 40_000, 64);
+    await long.indexer.catchUp();
+    const bob = long.commits.filter((c) => c.startsWith("bob:")).map((c) => Number(c.slice(4)));
+    expect(bob).toEqual(Array.from({ length: 20 }, () => 2));
+    for (const i of [0, 17, 39]) expect(await long.find(`long${i}`)).toEqual([`bob/long${i}`]);
+    // Read again, nothing is planned twice: every entry was marked read with its commit.
+    const before = long.commits.length;
+    await long.indexer.catchUp();
+    expect(long.commits.slice(before).filter((c) => c !== "bob:0" && c !== "alice:0")).toEqual([]);
+  });
+
+  it("with a bound on bytes, stops a pass at its budget part way through a page", async () => {
+    // One page of 10 long sessions, committed two at a time: a budget of 4 entries ends the
+    // pass after two commits, mid-page, and the next pass reads on from there.
+    for (let i = 0; i < 10; i++) {
+      await db("bob").ingest({
+        format: "trajectory",
+        session_id: `long${i}`,
+        transcript: log(`long${i} ${"word ".repeat(1000)}`),
+      });
+    }
+    const { indexer, commits, find } = gathering(0, store, 4, 40_000, 64);
+    expect(await indexer.run()).toMatchObject({ more: true, caught_up: false });
+    expect(commits).toEqual(["bob:2", "bob:2"]);
+    expect((await indexer.catchUp()).caught_up).toBe(true);
+    for (let i = 0; i < 10; i++) expect(await find(`long${i}`)).toEqual([`bob/long${i}`]);
+  });
+
+  it("with a bound on bytes, reads long sessions that follow short ones a few at a time", async () => {
+    // Twenty short sessions grow the step to its most (MAX_BYTES_STEP), then long ones follow
+    // on the same page: no commit holds more than that many of them.
+    for (let i = 0; i < 20; i++) {
+      await db("carol").ingest({
+        format: "trajectory",
+        session_id: `tiny${i}`,
+        transcript: log(`t${i}`),
+      });
+    }
+    for (let i = 0; i < 24; i++) {
+      await db("carol").ingest({
+        format: "trajectory",
+        session_id: `big${i}`,
+        transcript: log(`big${i} ${"word ".repeat(20_000)}`),
+      });
+    }
+    const mixed = gathering(0, store, undefined, 400_000, 64);
+    await mixed.indexer.catchUp();
+    const carol = mixed.commits
+      .filter((c) => c.startsWith("carol:"))
+      .map((c) => Number(c.slice(6)));
+    expect(carol.reduce((n, c) => n + c, 0)).toBe(44);
+    // Each long session is about a fifth of the bytes (its text cut at 32 KB, counted three
+    // times). The commit they start in holds the short sessions and at most MAX_BYTES_STEP
+    // long ones; the step then shrinks to one, and each later commit holds about five.
+    expect(carol[0]).toBeLessThanOrEqual(20 + MAX_BYTES_STEP);
+    expect(carol[0]).toBeGreaterThan(20);
+    expect(carol.slice(1).every((c) => c <= 5)).toBe(true);
+    expect(await mixed.find("big23")).toEqual(["carol/big23"]);
   });
 
   it("plans a session named again on a later page of a gathered commit from its metadata then", async () => {
@@ -1277,5 +1559,16 @@ describe("indexedCalls", () => {
       { content_hash: "h", call_id: "b" },
     ]);
     expect(indexedCalls("h", undefined)).toEqual([]);
+  });
+
+  it("keeps the cost of a call whose model has a price", () => {
+    const call = {
+      id: "a",
+      model: pricedModels()[0] as string,
+      usage: { input_tokens: 1_000, output_tokens: 100 },
+    };
+    const [row] = indexedCalls("h", [call]);
+    expect(row?.cost_usd).toBeGreaterThan(0);
+    expect(row?.cost_usd).toBe(callCost(call));
   });
 });

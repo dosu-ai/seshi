@@ -10,7 +10,7 @@ import type {
   ToolResultRecord,
   UserRecord,
 } from "@letta-ai/trajectory";
-import type { TraceRecord } from "../generated/trace";
+import type { ToolResultSize, TraceRecord } from "../generated/trace";
 
 export type {
   AssistantMessageRecord,
@@ -88,8 +88,9 @@ function nonEmptyOptional(
 
 const WITHHELD = new Set(["sensitive-file", "secret-output", "review"]);
 
-/** A user record's labels for content the agent or a plugin added to the turn: `synthetic`, and
- * `omitted`, the items left out there at their integrator's request. */
+/** A user record's labels for content the agent or a plugin added to the turn: `synthetic`,
+ * `omitted`, the items left out there at their integrator's request, and `compaction`, a summary
+ * that replaced the conversation before it. */
 function injected(index: number, record: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const synthetic = record.synthetic;
@@ -103,6 +104,11 @@ function injected(index: number, record: Record<string, unknown>): Record<string
       fail(index, "omitted must be an integer ≥ 1");
     }
     out.omitted = omitted;
+  }
+  const compaction = record.compaction;
+  if (compaction !== undefined && compaction !== null) {
+    if (compaction !== true) fail(index, "compaction must be true");
+    out.compaction = true;
   }
   return out;
 }
@@ -140,7 +146,26 @@ function extensions(
     }
     out.duration_ms = duration;
   }
+  const size = record.size;
+  if (size !== undefined && size !== null) out.size = toolResultSize(index, size);
   return out;
+}
+
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** A tool result's `size`: `chars`, and `bytes` when it had binary parts. */
+function toolResultSize(index: number, value: unknown): ToolResultSize {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail(index, "size must be an object");
+  }
+  const { chars, bytes, ...rest } = value as Record<string, unknown>;
+  const extra = Object.keys(rest)[0];
+  if (extra !== undefined) fail(index, `size has an unknown field ${JSON.stringify(extra)}`);
+  if (!isCount(chars)) fail(index, "size.chars must be an integer ≥ 0");
+  if (bytes === undefined || bytes === null) return { chars };
+  if (!isCount(bytes)) fail(index, "size.bytes must be an integer ≥ 0");
+  return { chars, bytes };
 }
 
 function validateRecord(index: number, value: unknown, extended: boolean): NormalizedRecord {

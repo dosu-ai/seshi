@@ -72,16 +72,31 @@ describe("Claude Code's hooks (F9.2)", () => {
   });
 
   it("captures a subagent's own transcript as its own session, child of the main one", () => {
-    const { captures } = parse("SubagentStop", payload("SubagentStop"));
+    const transcript = join(home, "subagents", "agent-a1b2c3.jsonl");
+    mkdirSync(join(home, "subagents"));
+    writeFileSync(transcript, "");
+    const body = { ...payload("SubagentStop"), agent_transcript_path: transcript };
+    const { captures } = parse("SubagentStop", body);
     expect(captures[1]).toEqual({
       session_id: "agent-a1b2c3",
-      transcript_path:
-        "/Users/dev/.claude/projects/-Users-dev-code-app/1f2e3d4c-5b6a-4789-9abc-def012345678/subagents/agent-a1b2c3.jsonl",
+      transcript_path: transcript,
       cwd: "/Users/dev/code/app",
       parent_session_id: "1f2e3d4c-5b6a-4789-9abc-def012345678",
       final: true,
     });
     expect(parse("SubagentStop", payload("SubagentStop-older")).captures).toHaveLength(1);
+  });
+
+  it("leaves out a subagent whose transcript Claude Code never wrote, and keeps the main one", () => {
+    // The fixture names a transcript under /Users/dev that is not on this machine.
+    expect(parse("SubagentStop", payload("SubagentStop")).captures).toEqual([
+      {
+        session_id: "1f2e3d4c-5b6a-4789-9abc-def012345678",
+        transcript_path:
+          "/Users/dev/.claude/projects/-Users-dev-code-app/1f2e3d4c-5b6a-4789-9abc-def012345678.jsonl",
+        cwd: "/Users/dev/code/app",
+      },
+    ]);
   });
 
   it("exports the session id on SessionStart for the /session-capture skill, when Claude Code gives a file", () => {
@@ -99,6 +114,84 @@ describe("Claude Code's hooks (F9.2)", () => {
   it("refuses a payload with no session", () => {
     expect(() => parse("Stop", {})).toThrow("no session_id");
     expect(() => parse("Stop", [])).toThrow("not a JSON object");
+  });
+});
+
+describe("Claude Code's hooks run by other agents", () => {
+  const SESSION = "1f2e3d4c-5b6a-4789-9abc-def012345678";
+  const CLAUDE_PATH = `/Users/dev/.claude/projects/-Users-dev-code-app/${SESSION}.jsonl`;
+  const devin = { ...host, env: { DEVIN_PROJECT_DIR: "/Users/dev/code/app" } };
+
+  it("ignores Devin, which reads ~/.claude/settings.json and sends no transcript", () => {
+    const body = { hook_event_name: "Stop", session_id: "devin-1", prompt_id: "p1" };
+    for (const event of ["Stop", "PreCompact", "SessionEnd", "SubagentStop"]) {
+      const result = parse(event, { ...body, hook_event_name: event }, devin);
+      expect(result.captures).toEqual([]);
+      expect(result.ignored).toContain("Devin");
+    }
+    // Nor does it write Claude Code's env file for Devin's session.
+    const withFile = { ...devin, env: { ...devin.env, CLAUDE_ENV_FILE: "/tmp/env" } };
+    expect(
+      parse("SessionStart", { hook_event_name: "SessionStart", session_id: "devin-1" }, withFile),
+    ).toMatchObject({ captures: [], ignored: expect.stringContaining("Devin") });
+  });
+
+  it("ignores Grok Build, Cursor, and payloads that name the session sessionId", () => {
+    const grok = { ...host, env: { GROK_HOOK_EVENT: "Stop", GROK_SESSION_ID: "g1" } };
+    expect(parse("Stop", { session_id: "g1", hook_event_name: "Stop" }, grok).ignored).toContain(
+      "Grok Build",
+    );
+    const cursorStop = JSON.parse(
+      readFileSync(join(HOOKS, "../../../cursor/testdata/hooks/stop.json"), "utf8"),
+    );
+    expect(parse("Stop", cursorStop).ignored).toContain("cursor_version");
+    expect(parse("Stop", { sessionId: "s1", hookEventName: "Stop", cwd: "/w" }).ignored).toContain(
+      "sessionId",
+    );
+  });
+
+  it("ignores a transcript in another agent's folders, such as Copilot's", () => {
+    const copilot = {
+      hook_event_name: "Stop",
+      session_id: "c1",
+      transcript_path: "/Users/dev/.copilot/session-state/c1/events.jsonl",
+      cwd: "/Users/dev/code/app",
+    };
+    const result = parse("Stop", copilot);
+    expect(result.captures).toEqual([]);
+    expect(result.ignored).toContain(
+      "Copilot (its transcript /Users/dev/.copilot/session-state/c1",
+    );
+    // COPILOT_HOME moved, Cursor's own folder, and the other agents' homes.
+    for (const [path, who] of [
+      ["/srv/copilot-home/session-state/c1/events.jsonl", "Copilot"],
+      ["/Users/dev/.cursor/projects/app/agent-transcripts/c1/c1.jsonl", "Cursor"],
+      ["/Users/dev/.gemini/tmp/app/chats/session-2026-12-01T10-00-c1.jsonl", "Gemini CLI"],
+      ["/Users/dev/.factory/sessions/-Users-dev-app/c1.jsonl", "Factory Droid"],
+      ["/Users/dev/.grok/sessions/c1/updates.jsonl", "Grok Build"],
+    ]) {
+      expect(parse("Stop", { ...copilot, transcript_path: path }).ignored).toContain(who);
+    }
+  });
+
+  it("keeps Claude Code's own sessions, wherever it is started from", () => {
+    const stop = { hook_event_name: "Stop", session_id: SESSION, transcript_path: CLAUDE_PATH };
+    // A Claude Code session started from Devin's shell inherits DEVIN_PROJECT_DIR.
+    expect(parse("Stop", stop, devin)).toEqual({
+      captures: [{ session_id: SESSION, transcript_path: CLAUDE_PATH }],
+    });
+    // `claude --print` sends no transcript path; CLAUDE_CONFIG_DIR moves the folder; Windows.
+    expect(parse("Stop", { hook_event_name: "Stop", session_id: SESSION }).captures).toHaveLength(
+      1,
+    );
+    // A path in no agent's folders stays Claude Code's: the sweep would never find it there.
+    for (const path of [
+      `/opt/claude-config/projects/-srv-app/${SESSION}.jsonl`,
+      `C:\\Users\\dev\\.claude\\projects\\C--code-app\\${SESSION}.jsonl`,
+      "/tmp/seshi-hook-budget/session.jsonl",
+    ]) {
+      expect(parse("Stop", { ...stop, transcript_path: path }).ignored).toBeUndefined();
+    }
   });
 });
 
@@ -381,5 +474,16 @@ describe("the installer (F9.6)", () => {
     expect(
       JSON.parse(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf8")).name,
     ).toBe("seshi");
+  });
+
+  it("ships the setup guide as the plugin's /seshi:setup skill, word for word", () => {
+    const skill = readFileSync(
+      join(import.meta.dirname, "../plugin/skills/setup/SKILL.md"),
+      "utf8",
+    );
+    const guide = readFileSync(join(import.meta.dirname, "../../../docs/agent-setup.md"), "utf8");
+    const body = skill.replace(/^---\n[\s\S]*?\n---\n/, "");
+    expect(body).not.toBe(skill);
+    expect(body).toBe(guide);
   });
 });

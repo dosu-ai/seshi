@@ -61,7 +61,19 @@ npm i -g @dosu/seshi                                                            
 ```
 
 On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex`.
-[docs/install.md](docs/install.md) has the platforms, options and checksums.
+[docs/install.md](docs/install.md) has the platforms, options and checksums. Rolling it out to a
+whole team's machines with an MDM (Jamf, Kandji, Intune, Workspace ONE)? See
+[docs/fleet.md](docs/fleet.md).
+
+### Let your coding agent set it up
+
+Ask your agent to do it. It asks a few questions (just you or a team, server or serverless, where
+sessions are stored, how people sign in), runs the commands, and keeps you in the loop for
+sign-in and for every change to your agents' settings, without secrets passing through it.
+
+- **Claude Code**: `/plugin install seshi --marketplace dosu-ai/seshi`, then `/seshi:setup`.
+- **Codex, Cursor or any other agent**: *"Follow
+  https://github.com/dosu-ai/seshi/blob/main/docs/agent-setup.md to set up seshi."*
 
 ### Try it in under a minute (private local sandbox)
 
@@ -80,14 +92,16 @@ seshi local capture                                                  # preview r
 
 When you are ready to capture real sessions into a local folder or your own bucket without a server,
 run `seshi local capture --yes` (which writes a separate local store at `~/.local/share/seshi/store`,
-or keeps the bucket you already configured once it checks seshi can write there)
-or configure a bucket explicitly:
+or keeps the bucket you already configured once it checks seshi can write there). It then offers
+to make your past sessions searchable at once: it counts the last 30 days on your machine, sends
+nothing unless you say yes, stores them private to you, and shows them with a search when done
+(`--backfill 30d` in scripts, `--no-backfill` to skip). Or configure a bucket explicitly:
 
 ```sh
 seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id), az://container/prefix (with --account-name), gs://bucket/prefix
 seshi capture install --dry-run    # preview agent hook changes first
 seshi capture install              # hooks into every agent found on this machine
-seshi upload --since 30d           # the last 30 days of those agents' sessions
+seshi upload --since 30d --dry-run # count the last 30 days of those agents' sessions, then drop --dry-run
 seshi sessions ls
 seshi search flaky checkout test
 ```
@@ -109,21 +123,27 @@ Seshi credential. It adds identity-provider sign-in, redaction a laptop cannot s
 search index, and the OpenTelemetry, Datadog and S3 sources.
 
 ```sh
-# on the server, with a seshi.toml naming the bucket ([store] url = "s3://acme-sessions/seshi")
+# on the server: writes a starter seshi.toml naming the bucket, then prints the first admin
+# token, the org key (once each) and the commands for you and each member
+seshi admin init --store s3://acme-sessions/seshi --region us-east-1
 seshi config check --config seshi.toml   # every problem at once, with where each value came from
-seshi admin init --config seshi.toml     # prints the first admin token and the org key, once each
 seshi serve                              # listens on :7200; put TLS in front
 ```
 
 ```sh
-# on each laptop
-seshi login --server https://seshi.acme.com   # the org key, or sign in through your IdP
-seshi capture install
+# an admin, for each teammate: prints a single-use link and the one command to send them
+seshi invite alice
+```
+
+```sh
+# each teammate runs the command they were sent: it installs seshi, signs them in and hooks
+# up their agents; past sessions are uploaded only if they say yes
+curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh -s -- --join 'https://seshi.acme.com/join#seshi_…'
 ```
 
 The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
-[deploy/docker/](deploy/docker/README.md) runs it with Docker Compose, and the Helm chart
-[`oci://ghcr.io/dosu-ai/charts/seshi`](https://github.com/dosu-ai/helm-charts/tree/main/charts/seshi)
+[deploy/compose/](deploy/compose/README.md) runs it with Docker Compose, and the Helm chart
+[`oci://ghcr.io/dosu-ai/charts/seshi`](deploy/helm/seshi)
 runs it on Kubernetes. For agents that run in Docker Sandboxes,
 [deploy/sandbox/](deploy/sandbox/README.md) is a kit that captures them there.
 
@@ -133,7 +153,7 @@ shared bucket with its own key. Use it when the team trusts its laptops
 
 ```sh
 seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --admin   # an admin, once
-seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1           # each member
+seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --owner alice   # each member, with their own key
 seshi capture install
 ```
 
@@ -154,7 +174,7 @@ Everything else is in [docs/](docs/README.md).
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
-| Gemini CLI | — | — | — | ✓ |
+| Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
 | Devin | — | — | — | — |
 | Factory Droid | — | — | — | — |
 
@@ -165,15 +185,15 @@ Everything else is in [docs/](docs/README.md).
 | Claude Managed Agents, and Messages API calls | ✓ | A Claude Console [OpenTelemetry destination](docs/otlp.md) |
 | Claude Code, Codex or Cursor CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
-| Cursor Cloud Agents | — | Through Cursor's Cloud Agents API (F7), not built yet ([capture.md](docs/capture.md#cursor-cloud-agents)) |
+| Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
 | Codex cloud, GitHub Copilot coding agent | — | |
 
 A new agent is an [integration](integrations).
 
 ## Roadmap
 
-- [ ] Cursor Cloud Agents through Cursor's API (F7)
-- [ ] Tool results in Cursor transcripts (from `postToolUse`)
+- [x] Cursor Cloud Agents through Cursor's API (F7, [docs](docs/cursor-cloud.md))
+- [x] Tool results in Cursor transcripts (from `postToolUse`)
 - [ ] Devin Cloud sync: a source that pulls Devin cloud sessions through Devin's API
 - [x] A Python SDK for the seshi API ([`packages/py/client`](packages/py/client), [docs](docs/client.md#python-seshi))
 - [ ] Publishing the Cursor status bar extension on Open VSX (it is built and attached to each

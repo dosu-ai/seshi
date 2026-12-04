@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   applyFileChanges,
@@ -20,6 +20,7 @@ import {
   hookHandler,
   isSeshiHook,
   isSeshiStatusline,
+  onPath,
   payloadObject,
   readJsonConfig,
   stringField,
@@ -159,5 +160,39 @@ describe("config files", () => {
     // The removal is listed first: writes still go before it.
     expect(() => applyFileChanges([{ path: kept }, { path: blocked, text: "{}" }])).toThrow();
     expect(existsSync(kept)).toBe(true);
+  });
+});
+
+describe("onPath", () => {
+  it("finds a program on the host's PATH", () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-onpath-"));
+    try {
+      // This machine's own conventions: Windows finds claude.exe through PATHEXT and splits
+      // PATH on ";" (its folders hold a ":").
+      const windows = process.platform === "win32";
+      writeFileSync(join(dir, windows ? "claude.EXE" : "claude"), "", { mode: 0o755 });
+      const host = {
+        env: { PATH: [join(dir, "nowhere"), dir].join(delimiter), PATHEXT: ".EXE;.CMD" },
+        home: dir,
+        platform: process.platform,
+      };
+      expect(onPath(host, "claude")).toBe(true);
+      expect(onPath(host, "cursor-agent")).toBe(false);
+      expect(onPath({ ...host, env: {} }, "claude")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("skips a file that is not executable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-onpath-"));
+    try {
+      writeFileSync(join(dir, "claude"), "", { mode: 0o644 });
+      expect(onPath({ env: { PATH: dir }, home: dir, platform: process.platform }, "claude")).toBe(
+        false,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

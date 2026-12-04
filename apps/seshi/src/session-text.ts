@@ -82,12 +82,29 @@ function tokensText(header: SessionHeader): string {
   ].join(", ");
 }
 
-export function headerLines(h: SessionHeader): string[] {
+/** `cost $1.24`, `cost $1.24 (3 calls unpriced)`, or nothing when no call has a price. */
+function costText(h: SessionHeader): string | undefined {
+  const unpriced =
+    h.unpriced_calls > 0
+      ? `${count(h.unpriced_calls)} call${h.unpriced_calls === 1 ? "" : "s"} unpriced`
+      : undefined;
+  if (h.cost_usd <= 0) return unpriced;
+  const usd = h.cost_usd < 0.01 ? "<$0.01" : `$${h.cost_usd.toFixed(2)}`;
+  return unpriced ? `cost ${usd} (${unpriced})` : `cost ${usd}`;
+}
+
+/** How a header names the session. `archive` (agents, through MCP): `owner/archive_id`, what
+ * `read_session` takes, then `format/session_id`. `typed` (the CLI): the `format/session_id`
+ * people type and see in listings, then the owner; the archive id moves to the second line. */
+export type HeaderIds = "archive" | "typed";
+
+export function headerLines(h: SessionHeader, ids: HeaderIds = "archive"): string[] {
   return [
     printable(
       [
-        `session ${h.owner}/${h.archive_id}`,
-        `${h.format}/${h.session_id}`,
+        ...(ids === "typed"
+          ? [`session ${h.format}/${h.session_id}`, `owner ${h.owner}`]
+          : [`session ${h.owner}/${h.archive_id}`, `${h.format}/${h.session_id}`]),
         h.harness !== undefined && h.harness !== h.format ? `harness ${h.harness}` : undefined,
         where(h),
         span(h.started_at, h.ended_at) || undefined,
@@ -99,6 +116,7 @@ export function headerLines(h: SessionHeader): string[] {
     printable(
       [
         `${count(h.events)} events in ${h.traces} trace${h.traces === 1 ? "" : "s"}`,
+        ...(ids === "typed" ? [`archive ${h.owner}/${h.archive_id}`] : []),
         `head ${h.head}`,
         h.models.length > 0 ? `models ${h.models.join(", ")}` : undefined,
         h.llm_calls > 0
@@ -106,6 +124,7 @@ export function headerLines(h: SessionHeader): string[] {
               Object.values(h.tokens).some((n) => n > 0) ? ` (tokens ${tokensText(h)})` : ""
             }`
           : undefined,
+        costText(h),
       ]
         .filter((p) => p !== undefined)
         .join(" · "),
@@ -131,8 +150,8 @@ export function eventLines(e: SessionEvent): string[] {
   return [`${head}  ${printable(first ?? "")}`, ...rest.map((l) => `    ${printable(l)}`)];
 }
 
-export function eventsLines(read: SessionEvents): string[] {
-  const lines = headerLines(read.session);
+export function eventsLines(read: SessionEvents, ids: HeaderIds = "archive"): string[] {
+  const lines = headerLines(read.session, ids);
   const piece = read.next_offset !== undefined || read.events[0]?.offset !== undefined;
   lines.push(
     piece
@@ -165,15 +184,20 @@ export function searchResultLines(r: SearchResult): string[] {
   return lines;
 }
 
+/** The answer's summary (the total, the cursor for the next page, `capped`, `partial`), then
+ * its results. The summary comes first because an MCP result is cut at its end when it is too
+ * long (`capped()` in mcp/tools.ts): twenty results with five matches each are, and the cursor
+ * and the flags would go with the last of them. */
 export function searchLines(results: SearchResults): string[] {
+  const summary = `${results.capped ? "at least " : ""}${results.total} session${results.total === 1 ? "" : "s"} match${
+    results.cursor !== undefined ? ` · more after cursor ${results.cursor}` : ""
+  }${results.capped ? " · capped" : ""}${
+    results.partial ? " · partial: sessions uploaded in the last minutes may be missing" : ""
+  }`;
   const lines = results.results.flatMap(searchResultLines);
-  if (lines.length === 0) lines.push("no sessions match");
-  lines.push(
-    `${results.capped ? "at least " : ""}${results.total} session${results.total === 1 ? "" : "s"} match${
-      results.cursor !== undefined ? ` · more after cursor ${results.cursor}` : ""
-    }${results.capped ? " · capped" : ""}`,
-  );
-  return lines;
+  // A cursor past the last match: the total above is of every page.
+  if (lines.length === 0 && results.total > 0) lines.push("no sessions on this page");
+  return [summary, ...lines];
 }
 
 /** A time as a date or an RFC 3339 time: four-digit year first, so a bare number (`7`) is not

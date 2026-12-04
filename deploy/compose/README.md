@@ -17,7 +17,7 @@ starts (an older one waits the full 30 s interval); Compose 2.24 reads `compose.
 
 ```sh
 git clone --depth 1 --branch vX.Y.Z https://github.com/dosu-ai/seshi   # a release tag
-cd seshi/deploy/docker
+cd seshi/deploy/compose
 cp .env.example .env && chmod 600 .env
 docker compose run --rm seshi config check     # reads .env as the server will
 docker compose up -d --wait

@@ -391,6 +391,7 @@ export class Instance {
 
     this.jobs = new JobRunner({
       worker: this.roles.includes("worker"),
+      moreDelayMs: config.worker.more_delay,
       now: this.now,
       log: this.log,
     });
@@ -443,6 +444,7 @@ export class Instance {
         deployment: this.deployment,
         env: parts.env ?? process.env,
         readOnly,
+        log: this.log,
       });
     } catch (err) {
       throw new InstanceError(message(err), { cause: err });
@@ -462,6 +464,7 @@ export class Instance {
       now: this.now,
       log: this.log,
       feed: true,
+      readyWaitMs: config.search.ready_wait,
     });
   }
 

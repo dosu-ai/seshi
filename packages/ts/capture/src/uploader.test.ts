@@ -689,6 +689,29 @@ describe("the upload protocol", () => {
     expect(session("s4").error).toBeUndefined();
   });
 
+  it("waits the server's Retry-After when it is busy, and sends no more that pass", async () => {
+    for (const id of ["b1", "b2", "b3"]) {
+      writeFileSync(transcript(id), line("one", id) + line("two", id));
+      hooked(id);
+    }
+    server.failNext = [new ServerError(429, "ingest_busy", "busy", undefined, 30_000)];
+    expect((await uploader().pass()).busyMs).toBe(30_000);
+    // One upload was sent and refused; the other two wait for the next pass.
+    expect(server.uploads).toHaveLength(1);
+    const refused = server.uploads[0]?.session_id as string;
+    expect(session(refused)).toMatchObject({ error: { code: "busy", permanent: false } });
+    // Busy is not a failure: the backoff does not grow.
+    expect(session(refused).failures).toBeUndefined();
+    // 30 s, not the 1 s backoff.
+    expect(session(refused).next_attempt_at).toBe(new Date(clock.getTime() + 30_000).toISOString());
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(3);
+    expect(server.sessions.has(refused)).toBe(false);
+    clock = new Date(clock.getTime() + 30_000);
+    await uploader().pass();
+    expect(server.sessions.has(refused)).toBe(true);
+  });
+
   it("says upload failing after three failing passes in a row, and clears it on success", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     hooked();
@@ -1744,6 +1767,7 @@ describe("retraction (F9.7)", () => {
     hooked();
     await uploader().pass();
     const secret = session().secret;
+    expect(session().stored_at).toBeDefined();
     await turnOff();
     const pass = await uploader().pass();
     expect(pass.retracted).toBe(1);
@@ -1751,6 +1775,7 @@ describe("retraction (F9.7)", () => {
     expect(server.sessions.get("s1")?.gone).toBe(true);
     expect(session()).toMatchObject({ retract: "done", generation: 1, last_status: "retracted" });
     expect(session().secret).toBeUndefined();
+    expect(session().stored_at).toBeUndefined();
 
     await updateState(paths, (s) => {
       (s.sessions["fake:s1"] as SessionState).toggle = "on";

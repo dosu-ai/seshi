@@ -1,0 +1,52 @@
+# Multi-replica autoscaled production layout: a LanceDB shared index on seshi's own compaction
+# schedule, HPA, PDB, the NetworkPolicy, topology spread, separate worker memory sizing, bounded
+# /tmp emptyDir, and a 120s termination grace period. The memory limits are the ones a stress test on
+# kind left alone: 1536Mi for API pods and 3Gi for the worker were both killed.
+store:
+  url: s3://seshi/sessions
+  endpoint: http://rustfs:9000
+  region: us-east-1
+  credentials:
+    existingSecret: seshi-store
+config:
+  server:
+    runtime_config: store
+  search:
+    backend: lance
+api:
+  drainSeconds: 15
+  minReadySeconds: 5
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+    targetMemoryUtilizationPercentage: 80
+resources:
+  requests:
+    cpu: 250m
+    memory: 1Gi
+  limits:
+    memory: 3Gi
+worker:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      memory: 4Gi
+emptyDir:
+  tmpSizeLimit: 1Gi
+terminationGracePeriodSeconds: 120
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+networkPolicy:
+  enabled: true
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/component: server

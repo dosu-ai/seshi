@@ -40,6 +40,15 @@ admins = ["ops@acme.com"]
 # client_id = "0oa1seshicli"
 # owner_claim = "email"
 # admin_group = "seshi-admins"
+# Google Workspace instead: issuer = "https://accounts.google.com", client_secret = "GOCSPX-…",
+# hosted_domains = ["acme.com"].
+
+# No IdP? A GitHub organization instead of [auth.oidc] (docs/server.md):
+# [auth.github]
+# client_id = "Ov23li…"
+# client_secret = { env = "GITHUB_CLIENT_SECRET" }
+# orgs = ["acme"]
+# admin_team = "acme/seshi-admins"
 
 # [auth.session_keys]
 # k1 = { file = "/run/secrets/seshi-session-key" }
@@ -49,7 +58,7 @@ admins = ["ops@acme.com"]
 alice = { env = "ALICE_TOKEN" }
 
 [filter]
-min_chars = 2000
+min_chars = 500
 
 [limits]
 max_upload_bytes = "256MiB"

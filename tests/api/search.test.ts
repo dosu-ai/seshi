@@ -3,15 +3,17 @@
  * every caller finds exactly what it may read (F10.4) and that the instance's job keeps the
  * index current. */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type App, createApp } from "@seshi/api";
 import { Auth } from "@seshi/auth";
 import { HttpSeshi, ServerError } from "@seshi/client";
 import type { Instance } from "@seshi/instance";
+import { lanceIndex } from "@seshi/lance";
 import type { SearchResults, Trace } from "@seshi/model";
 import { StoreSeshi } from "@seshi/pipeline";
+import { SearchService } from "@seshi/search";
 import { FsStore } from "@seshi/store";
 import { buildFormats } from "seshi/integrations";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -368,6 +370,61 @@ describe("GET /v1/search (F10)", () => {
     await expect(bad).rejects.toMatchObject({ status: 400, code: "bad_query" });
   });
 
+  it("holds a search sent while the index builds for search.ready_wait, and answers once it has caught up", async () => {
+    await client(orgKey, "alice").ingest({
+      format: "trajectory",
+      session_id: "pay",
+      transcript: log("payment retries"),
+    });
+    const building = testInstance({
+      store,
+      storage: { url: store.url },
+      auth,
+      config: '[search]\nready_wait = "10s"\n',
+    });
+    const buildingApp = createApp(building);
+    const request = (signal?: AbortSignal) =>
+      buildingApp.fetch(
+        new Request("http://seshi.test/v1/search?q=payment", {
+          headers: { authorization: `Bearer ${adminToken}` },
+          ...(signal ? { signal } : {}),
+        }),
+      );
+    try {
+      const held = request();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await building.search?.catchUp();
+      const answered = await held;
+      expect(answered.status).toBe(200);
+      expect(await answered.json()).toMatchObject({ total: 1 });
+    } finally {
+      await building.close();
+    }
+
+    // A client that goes away stops the wait: it gets the 503 at once, not after ten seconds.
+    const again = testInstance({
+      store,
+      storage: { url: store.url },
+      auth,
+      config: '[search]\nready_wait = "10s"\n',
+    });
+    try {
+      const gone = new AbortController();
+      const started = Date.now();
+      const abandoned = createApp(again).fetch(
+        new Request("http://seshi.test/v1/search?q=payment", {
+          headers: { authorization: `Bearer ${adminToken}` },
+          signal: gone.signal,
+        }),
+      );
+      setTimeout(() => gone.abort(), 50);
+      expect((await abandoned).status).toBe(503);
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      await again.close();
+    }
+  });
+
   it("says when search is turned off", async () => {
     const off = createApp(
       testInstance({
@@ -384,6 +441,61 @@ describe("GET /v1/search (F10)", () => {
     );
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ error: { code: "search_disabled" } });
+  });
+});
+
+describe("GET /readyz", () => {
+  const EVENTS = ["user", "assistant"] as const;
+  /** `/readyz` on an API instance over `search`, as a kubelet asks: no credential. */
+  async function readyz(search: SearchService): Promise<Response> {
+    const probed = testInstance({ store, storage: { url: store.url }, auth, search });
+    try {
+      return await createApp(probed).fetch(new Request("http://seshi.test/readyz"));
+    } finally {
+      await probed.close();
+    }
+  }
+
+  it("answers 503 index_unavailable for an index file it cannot open", async () => {
+    const path = join(dir, "damaged.sqlite");
+    writeFileSync(path, "not a SQLite database, and longer than its 100-byte header ".repeat(4));
+    const search = new SearchService({
+      store,
+      deployment: "test",
+      settings: { events: EVENTS, path },
+    });
+    const res = await readyz(search);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("5");
+    expect(await res.json()).toMatchObject({ ok: false, reason: "index_unavailable" });
+  });
+
+  it("answers 503 index_unavailable once a table of the live LanceDB generation is gone", async () => {
+    await client(orgKey, "alice").ingest({
+      format: "trajectory",
+      session_id: "pay",
+      transcript: log("payment retries"),
+    });
+    const uri = join(dir, "lance");
+    const lance = (readOnly: boolean) =>
+      new SearchService({
+        store,
+        deployment: "test",
+        settings: { events: EVENTS },
+        open: lanceIndex({ uri, readConsistency: 0 }),
+        shared: true,
+        readOnly,
+      });
+    const writer = lance(false);
+    await writer.catchUp();
+    await writer.close();
+    expect((await readyz(lance(true))).status).toBe(200);
+
+    const live = readdirSync(uri).find((f) => !f.endsWith(".lance")) as string;
+    rmSync(join(uri, live, "events.lance"), { recursive: true, force: true });
+    const res = await readyz(lance(true));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ ok: false, reason: "index_unavailable" });
   });
 });
 

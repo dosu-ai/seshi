@@ -47,22 +47,60 @@ export function formatBytes(bytes: number): string {
 
 export const FORMAT_KEY = "x-seshi-format";
 
-export function duration() {
+/** A regex source matching the decimal integers 0 to `n`, leading zeros allowed: a schema
+ * pattern for a bounded count, which JSON Schema cannot compare as a number in a string. */
+function upToPattern(n: number): string {
+  const digits = String(n);
+  const k = digits.length;
+  const alternatives = k > 1 ? [`\\d{1,${k - 1}}`] : [];
+  for (let i = 0; i < k; i++) {
+    const low = i === 0 && k > 1 ? 1 : 0;
+    const high = Number(digits[i]) - 1;
+    if (high < low) continue;
+    const digit = low === high ? String(low) : `[${low}-${high}]`;
+    const rest = k - i - 1;
+    alternatives.push(`${digits.slice(0, i)}${digit}${rest > 0 ? `\\d{${rest}}` : ""}`);
+  }
+  alternatives.push(digits);
+  return `0*(?:${alternatives.join("|")})`;
+}
+
+/** `DURATION_PATTERN` limited to durations of at most `maxMs`. */
+export function durationPatternUpTo(maxMs: number): RegExp {
+  const units = Object.entries(DURATION_UNITS).map(
+    ([unit, ms]) => `${upToPattern(Math.floor(maxMs / ms))}${unit}`,
+  );
+  return new RegExp(`^(?:${units.join("|")})$`);
+}
+
+/** A duration in milliseconds, written as `"90s"` or a number of milliseconds. With `max`, the
+ * published JSON Schema refuses a longer one too, in both forms. */
+export function duration(options: { max?: number } = {}) {
+  const { max } = options;
+  const string =
+    max === undefined
+      ? z.string().regex(DURATION_PATTERN, 'a duration such as "90s", "10m", "1h", "30d"')
+      : z.string().regex(durationPatternUpTo(max), `a duration of at most ${formatDuration(max)}`);
+  const int = z.int().nonnegative();
   return z
-    .union([
-      z.string().regex(DURATION_PATTERN, 'a duration such as "90s", "10m", "1h", "30d"'),
-      z.int().nonnegative(),
-    ])
+    .union([string, max === undefined ? int : int.max(max, `at most ${formatDuration(max)}`)])
     .transform((value) => (typeof value === "number" ? value : (parseDuration(value) as number)))
     .meta({ [FORMAT_KEY]: "duration" });
 }
 
-export function bytes() {
+/** A size in bytes, written as `"32MiB"` or a number of bytes. With `min`, a smaller one is
+ * refused, and the published JSON Schema refuses a smaller number too (it cannot compare a
+ * size written with a unit). A size past 2^53 bytes is refused in either form. */
+export function bytes(options: { min?: number } = {}) {
+  const { min = 0 } = options;
+  const floor = `must be at least ${formatBytes(min)}`;
   return z
     .union([
       z.string().regex(BYTES_PATTERN, 'a size such as "512KiB", "32MiB", "1GiB"'),
-      z.int().nonnegative(),
+      z.int().min(min, floor),
     ])
     .transform((value) => (typeof value === "number" ? value : (parseBytes(value) as number)))
+    .refine((n) => Number.isSafeInteger(n), "too large")
+    .refine((n) => n >= min, floor)
     .meta({ [FORMAT_KEY]: "bytes" });
 }

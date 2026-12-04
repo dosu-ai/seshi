@@ -81,6 +81,7 @@ describe("precedence (F1.1)", () => {
       watch_config: false,
       runtime_config: "file",
       config_poll: 10_000,
+      shutdown_grace: 5_000,
     });
     expect(config.secrets).toEqual({ keys: {} });
     expect(config.store).toEqual({ url: "file:///data" });
@@ -94,7 +95,7 @@ describe("precedence (F1.1)", () => {
     expect(config.default_visibility).toBe("org");
     expect(config.filter).toEqual({
       enabled: true,
-      min_chars: 2000,
+      min_chars: 500,
       require_user: true,
       require_reply: true,
     });
@@ -104,6 +105,8 @@ describe("precedence (F1.1)", () => {
       max_upload_bytes: 256 * 1024 * 1024,
       max_otlp_bytes: 64 * 1024 * 1024,
       max_otlp_inflated_bytes: 256 * 1024 * 1024,
+      max_concurrent_ingest: 8,
+      max_ingest_bytes: 512 * 1024 * 1024,
     });
     expect(config.records).toEqual({
       dropped_retention: 30 * 86_400_000,
@@ -117,6 +120,7 @@ describe("precedence (F1.1)", () => {
       enabled: true,
       backend: "sqlite",
       interval: 15_000,
+      ready_wait: 30_000,
       events: [
         "user",
         "assistant",
@@ -138,9 +142,15 @@ describe("precedence (F1.1)", () => {
       lance: {
         read_consistency: 5_000,
         optimize: 3_600_000,
+        optimize_commits: 64,
+        optimize_rows: 10_000,
+        batch_bytes: 32 * 1024 * 1024,
         scrub: 86_400_000,
         max_scored_rows: 10_000,
         max_recent_rows: 100_000,
+        prefix: true,
+        index_cache: 512 * 1024 ** 2,
+        metadata_cache: 128 * 1024 ** 2,
       },
       sql: {
         timeout: 15_000,
@@ -151,7 +161,11 @@ describe("precedence (F1.1)", () => {
         members: false,
       },
     });
-    expect(config.worker).toEqual({ heartbeat_interval: 60_000, assembly_interval: 30_000 });
+    expect(config.worker).toEqual({
+      heartbeat_interval: 60_000,
+      assembly_interval: 30_000,
+      more_delay: 1_000,
+    });
     expect(config.capture).toEqual({ allow_retract: true, exclude: [], redact_tool_calls: [] });
   });
 });
@@ -233,6 +247,7 @@ describe("env names (F1.2)", () => {
       client_id: "seshi-cli",
       owner_claim: "sub",
       groups_claim: "groups",
+      hosted_domains: [],
     });
     expect(config.server.public_url).toBe("https://seshi.example.com");
   });
@@ -478,7 +493,7 @@ describe("the strict schema (F1.4)", () => {
       'auth.tokens.alice: expected a string, { env = "NAME" } or { file = "/path" } (in /work/seshi.toml)',
     );
     expect(found).toContain(
-      "sources[x].type: must be one of otlp, datadog, s3, cursor-cloud (in /work/seshi.toml)",
+      "sources[x].type: must be one of otlp, datadog, s3, cursor-cloud, claude-compliance (in /work/seshi.toml)",
     );
   });
 });
@@ -553,5 +568,30 @@ describe("loadConfig", () => {
       return;
     }
     throw new Error("expected a ConfigError");
+  });
+
+  it("parses search.lance prefix and bounded Session cache settings", () => {
+    const loaded = server({
+      "/work/seshi.toml": [
+        `[store]`,
+        `url = "file:///f"`,
+        `[search.lance]`,
+        `prefix = false`,
+        `index_cache = "256MiB"`,
+        `metadata_cache = "32MiB"`,
+      ].join("\n"),
+    });
+    expect(loaded.config.search.lance.prefix).toBe(false);
+    expect(loaded.config.search.lance.index_cache).toBe(256 * 1024 ** 2);
+    expect(loaded.config.search.lance.metadata_cache).toBe(32 * 1024 ** 2);
+
+    const bad = issues(() =>
+      server({
+        "/work/seshi.toml": `[store]\nurl = "file:///f"\n[search.lance]\nindex_cache = "8MiB"\nmetadata_cache = "1MiB"\n`,
+      }),
+    );
+    expect(bad).toHaveLength(2);
+    expect(bad[0]).toMatch(/^search\.lance\.index_cache:/);
+    expect(bad[1]).toMatch(/^search\.lance\.metadata_cache:/);
   });
 });

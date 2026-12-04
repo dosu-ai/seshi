@@ -259,8 +259,11 @@ describe("the document itself", () => {
     expect(routes).toEqual(
       [
         "GET /healthz",
+        "GET /readyz",
         "GET /v1/auth/config",
         "POST /v1/auth/exchange",
+        "POST /v1/auth/invites/redeem",
+        "GET /join",
         "GET /v1/me",
         "GET /v1/owners",
         "PATCH /v1/sessions/{format}/{session_id}",
@@ -809,6 +812,52 @@ describe("identity and access (X5)", () => {
     ).toBe(404);
   });
 
+  it("invites", async () => {
+    const { admin: first } = await auth.initAdmin({ owner: "ops" });
+    const admin = { app: x5, token: first?.token };
+    const mint = async (body: Record<string, unknown>) => {
+      const made = await call("POST", "/v1/tokens", {
+        ...admin,
+        body: { kind: "invite", ...body },
+      });
+      expect(made.status).toBe(201);
+      return (made.body as { token: string }).token;
+    };
+    const redeem = (body: Record<string, unknown>) =>
+      call("POST", "/v1/auth/invites/redeem", { token: null, app: x5, body });
+    const machine = { id: "mbp" };
+    const forBob = await mint({ email: "bob@acme.com" });
+    const wrong = await redeem({
+      invite: forBob,
+      machine,
+      id_token: await idp.idToken({ email: "a@acme.com" }),
+    });
+    expect(wrong.status).toBe(403);
+    const ok = await redeem({
+      invite: forBob,
+      machine,
+      id_token: await idp.idToken({ sub: "00uBob", email: "bob@acme.com" }),
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toHaveProperty("session_token");
+    expect((await redeem({ invite: forBob, machine, id_token: "x" })).status).toBe(401);
+    expect((await redeem({ invite: await mint({}), machine })).status).toBe(400);
+    expect(
+      (await call("POST", "/v1/auth/invites/redeem", { token: null, app: x5, raw: "{}" })).status,
+    ).toBe(400);
+    expect(
+      (await call("GET", "/v1/tokens?kind=invite&all=true", admin)).body as { tokens: unknown[] },
+    ).toMatchObject({
+      tokens: expect.arrayContaining([expect.objectContaining({ redeemed: expect.anything() })]),
+    });
+
+    // The page an invite link opens is HTML, outside call()'s JSON checks.
+    const page = await x5.fetch(new Request("http://seshi.test/join"));
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    seen.add("joinPage 200");
+  });
+
   it("owners, visibility and scopes", async () => {
     const { admin: first, org_key } = await auth.initAdmin({ owner: "ops" });
     const admin = { app: x5, token: first?.token };
@@ -1347,6 +1396,27 @@ type = "otlp"
     expect((await send(console, "{not json")).status).toBe(400);
     expect((await send(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
 
+    // Past [limits] max_concurrent_ingest, uploads and OTLP requests are refused with 429.
+    const gated = createApp({
+      store,
+      auth: otlpAuth,
+      config: `${sources}[limits]\nmax_concurrent_ingest = 1\n`,
+    });
+    const burst = await Promise.all([
+      ...[1, 2, 3, 4].map(() =>
+        call("POST", "/otlp/v1/traces", { app: gated, token: console, raw: content }),
+      ),
+      ...[1, 2, 3, 4].map((n) =>
+        call("POST", "/v1/sessions", {
+          app: gated,
+          body: { format: "claude-code", session_id: `gated${n}`, transcript: CLAUDE },
+        }),
+      ),
+    ]);
+    const refused = burst.filter((r) => r.status === 429);
+    expect(refused.length).toBeGreaterThan(0);
+    for (const r of refused) expect(r.headers.get("retry-after")).toMatch(/^[1-4]$/);
+
     const broken: Store = {
       url: store.url,
       get: () => Promise.resolve(null),
@@ -1398,12 +1468,16 @@ describe("search (F10)", () => {
     const as = { app: searching };
 
     // Until the index has caught up once, it says so (F10.3).
+    const notReady = await call("GET", "/readyz", { ...as, token: null });
+    expect(notReady.status).toBe(503);
+    expect(notReady.headers.get("retry-after")).toBeTruthy();
     expect((await call("GET", "/v1/search?q=auth", as)).status).toBe(503);
     expect((await call("GET", "/v1/search/sessions", as)).status).toBe(503);
     const body = { format: "claude-code", session_id: "sess1", transcript: CLAUDE };
     expect((await call("POST", "/v1/sessions", { ...as, body })).status).toBe(201);
     await instance.search?.catchUp();
 
+    expect((await call("GET", "/readyz", { ...as, token: null })).status).toBe(200);
     const found = await call("GET", "/v1/search?q=auth%20flow&limit=5&matches=2&sort=recent", as);
     expect(found.status).toBe(200);
     expect(found.body).toMatchObject({

@@ -2,8 +2,8 @@
 
 ## Setup
 
-[Bun](https://bun.sh) 1.3 or later (`.bun-version` pins what CI uses). No build step: Bun runs
-the TypeScript directly.
+[Bun](https://bun.sh) 1.4.2 or later (`.bun-version` pins what CI uses; the tests refuse an older
+one). No build step: Bun runs the TypeScript directly.
 
 ```sh
 bun install
@@ -43,7 +43,7 @@ A Bun workspace, laid out as in the design decisions (X3,
 | `spec/` | The cross-language contract: `layout.md` (the object layout), `openapi.yaml` (the HTTP API), `schemas/` (the trace, the envelope, the stored objects), the config schemas, and `testdata/` (the record sets and goldens every language must pass) |
 | `tests/` | Tests that cross packages, and the fixture and golden tooling (`tests/tooling/`) |
 | `scripts/` | Repository scripts: the layer check, the generators below, the hook timing check, the release build, npm packages and smoke test (`scripts/release/`), the install scripts (`scripts/install/`), the brand outliner (`scripts/brand/`) |
-| `deploy/docker/` | The Docker kit: Compose files that run the published image, with its `.env.example` and README. `scripts/docker-kit-smoke.sh` boots it |
+| `deploy/compose/` | The Docker kit: Compose files that run the published image, with its `.env.example` and README. `scripts/docker-kit-smoke.sh` boots it |
 | `deploy/sandbox/` | The Docker Sandboxes kit: a mixin that installs seshi beside the `claude` and `codex` agents in `sbx`, with example environment files and a demo. `scripts/sandbox-kit-smoke.sh` runs it against the Docker kit |
 | `docs/` | The user docs; [`docs/README.md`](docs/README.md) is the index. `docs/seshi/` holds the design decisions and the build notes |
 | `brand/` | The brand files and colour tokens ([`brand/README.md`](brand/README.md)) |
@@ -76,6 +76,27 @@ fixtures or local fakes. The S3 store test is the exception CI runs against a li
 S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run it locally, point
 `SESHI_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
 service. Without them it skips.
+
+## Benchmarks
+
+`scripts/bench/ingest.ts` measures a backfill against a real `seshi serve` (the server build,
+LanceDB search by default): it uploads many sessions at once, waits for the search index to
+hold them, samples the server's CPU and resident memory from `/proc` the whole time (Linux), and
+prints a JSON summary. Run it before and after a change to ingest, the worker or the index, and
+again with `--toml` to compare settings:
+
+```sh
+bun scripts/bench/ingest.ts --sessions 1000 --turns 40 --concurrency 32
+bun scripts/bench/ingest.ts --sessions 48 --turns 4000 --concurrency 16 \
+  --toml $'[limits]\nmax_concurrent_ingest = 0'
+# Long sessions with large tool results, the worker started on all of them at once
+bun scripts/bench/ingest.ts --backlog --sessions 60 --turns 1500 --result-chars 1000 \
+  --toml $'[search.lance]\nbatch_bytes = "64MiB"'
+```
+
+`--backlog` uploads every session to an API-only server first, then starts the worker on them,
+so the samples are the worker catching up alone. `--result-chars` adds that many characters to
+each tool result. The summary counts the LanceDB compactions the server logged, by trigger.
 
 ## Scenarios
 

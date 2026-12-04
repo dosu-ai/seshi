@@ -140,6 +140,7 @@ export type {
   EventRole,
   LlmCall,
   TokenUsage,
+  ToolResultSize,
   Trace,
   TraceAssistantRecord,
   TraceEvent,
@@ -221,4 +222,10 @@ export type {
   SqlSchema,
   SqlScope,
 } from "./sql";
+export {
+  codePoints,
+  originalChars,
+  resizedToolResult,
+  TOOL_RESULT_LIMIT,
+} from "./tool-size";
 export { VERSION } from "./version";

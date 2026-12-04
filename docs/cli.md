@@ -61,9 +61,9 @@ repository's code.
 |---|---|
 | `serve [--config] [--listen] [--roles api,worker] [--set path=value]…` | Run the server: the HTTP API and the worker's jobs ([server.md](server.md#roles-and-background-work)) |
 | `config check\|show [--cli] [--origin] [--json]` | Validate the config, or show every value and where it came from ([config.md](config.md)) |
-| `admin init [--owner] [--force] [--rotate-org-key] [--json]` | The first admin token and the org key ([server.md](server.md#setting-up-who-may-call-it)); `--json`: `{admin: {id, owner, token}, org_key: {id, token}, revoked}`, for a deployment script |
+| `admin init [--owner] [--force] [--rotate-org-key] [--secrets-to <url>] [--json]` | The first admin token and the org key ([server.md](server.md#setting-up-who-may-call-it)); `--json`: `{admin: {id, owner, token}, org_key: {id, token}, revoked}`, for a deployment script. `--secrets-to file:///path` or `aws-sm://<secret>` writes the tokens there instead (`--json` then has no `token` fields, and `secrets_written`) |
 | `init --serverless --url <url> [--owner <id>] [--key-from-env] [--admin] [--region] [--endpoint] [--account-id]` | Set this machine up to write a shared bucket directly, with no server (F11, [serverless.md](serverless.md#setting-it-up)). Runs the storage test (exit 3 when the store lacks conditional writes), checks the layout marker or creates it (schema `seshi/layout/2`, mode `serverless`; only a key that can write `seshi.json` can), stores the bucket key in the keychain as `bucket <url>` (asked for on a terminal; `--key-from-env` takes `AWS_*`, `S3_*` or `R2_*`), and writes `[serverless]` and `[search]` to the CLI config, dropping `server` and `[local]`. `--admin` also writes a starter `config/seshi.toml` when the bucket has none. `--owner` is lowercased; without it, `user`, else the OS user |
-| `local [--port <n>] [--dir <path>] [--no-open] [--json]`, `local <cmd>…`, `local capture [--yes]`, `local reset [--yes]` | First-run local sandbox: creates an isolated `file://` store under `$XDG_DATA_HOME/seshi/local` (`%LOCALAPPDATA%\seshi\local` on Windows), ingests a synthetic Claude Code session through the real normalization, redaction and SQLite indexing pipeline, and serves the read-only `explore` page on `127.0.0.1` with a fresh ephemeral viewer token per launch. Never touches agent configs, the keychain or `~/.config/seshi`. `local <cmd>…` runs read/inspect commands (`sessions`, `search`, `sql`, `doctor`, `explore`, `whoami`, `store`, `config`, `redact test`, `normalize`, `mcp`) against the sandbox even while the page is stopped; `--server`, `--config` and `--set` are refused (exit 2), and so is a sandbox whose own CLI config no longer points at its bucket (exit 3). `local capture` previews (read-only) which agent files and which store would be used: the bucket already in the CLI config, with its owner, else a separate durable store (`~/.local/share/seshi/store`). It applies only with `--yes`, refusing with exit 6 if an existing team server is configured and with exit 3, before any agent hook is written, if the existing bucket has no layout marker or cannot be written. `local reset --yes` wipes only a verified, stopped sandbox directory, and refuses (exit 6) when the real CLI config, capture state or configured local store is inside it |
+| `local [--port <n>] [--dir <path>] [--no-open] [--json]`, `local <cmd>…`, `local capture [--yes] [--backfill <d> \| --no-backfill]`, `local reset [--yes]` | First-run local sandbox: creates an isolated `file://` store under `$XDG_DATA_HOME/seshi/local` (`%LOCALAPPDATA%\seshi\local` on Windows), ingests a synthetic Claude Code session through the real normalization, redaction and SQLite indexing pipeline, and serves the read-only `explore` page on `127.0.0.1` with a fresh ephemeral viewer token per launch. Never touches agent configs, the keychain or `~/.config/seshi`. `local <cmd>…` runs read/inspect commands (`sessions`, `search`, `sql`, `doctor`, `explore`, `whoami`, `store`, `config`, `redact test`, `normalize`, `mcp`) against the sandbox even while the page is stopped; `--server`, `--config` and `--set` are refused (exit 2), and so is a sandbox whose own CLI config no longer points at its bucket (exit 3). `local capture` previews (read-only) which agent files and which store would be used: the bucket already in the CLI config, with its owner, else a separate durable store (`~/.local/share/seshi/store`). It applies only with `--yes`; once capture is on, on a terminal it offers to make the last 30 days of past sessions searchable (counted on the machine first, sent only on a yes, owner-only, at most 200, then shown with `sessions recent` and a search), `--backfill <duration>` does that without asking and `--no-backfill` skips the offer. It refusing with exit 6 if an existing team server is configured and with exit 3, before any agent hook is written, if the existing bucket has no layout marker or cannot be written. `local reset --yes` wipes only a verified, stopped sandbox directory, and refuses (exit 6) when the real CLI config, capture state or configured local store is inside it |
 | `admin mode server\|serverless` | Set which mode the bucket is used in, in its marker (F11.8, [serverless.md](serverless.md#switching-modes)). Needs a key that can write `seshi.json` |
 | `admin layout --min-version <v> \| --clear-min-version` | Set or clear the oldest seshi that may write the bucket. Older ones read with a warning, and their writes are refused (exit 3) |
 | `admin config pull [<dir>]`, `admin config push [<dir>] [--dry-run]` | The bucket's shared settings, `config/` ([serverless.md](serverless.md#shared-settings)), into and from a folder (`seshi-config` by default). `push` runs the checks `serve` runs at start, refuses literal secrets, `{ file = … }` secrets, paths outside the folder and a keyed review policy with an endpoint other than its provider's, and writes with `If-Match` on the ETags `pull` recorded in `.seshi-pulled.json`: exit 6 when the bucket's copy changed since. `admin mode`, `layout` and `config` take `--config` and `--set` to use a server config's `[store]`; otherwise the CLI config's `[serverless]` bucket |
@@ -79,7 +79,9 @@ repository's code.
 | `review key set <provider> [--key -]` | Store a model review key on this machine, in the keychain (serverless mode, [serverless.md](serverless.md#model-review-keys)). It fills a review policy's `api_key = { env = "NAME" }` for that provider while `NAME` is unset, for steps that call the provider's own endpoint only. Asks on a terminal; `--key -` reads it from stdin. Never on the command line |
 | `normalize [--agent <format>] [<file> \| -]` | A transcript as canonical, redacted records, one per line (`--json`: one document, with the `llm_calls` the records name: model and token usage per call). For tools in other languages (X3.10) |
 | `healthcheck [--url] [--config] [--json]` | Ask a running server's `/healthz` where `server.listen` says it listens (the container's health check); `--json`: `{ok, url, version}` |
-| `login [--server <url>] [--key <key>\|-] [--token <token>\|-] [--user <name>] [--browser\|--device] [--visibility org\|owner]` | Sign in to a server (F8.2), [below](#signing-in-f82) |
+| `invite [<owner>] [--email <address>] [--expires <7d>] [--visibility org\|owner] [--server <url>]` | An admin's: a single-use invite link for one person, and the one command to send them ([below](#joining-with-an-invite)). `--json`: `{link, id, for, expires_at, commands: {sh, powershell}, warnings}` |
+| `join <invite link> [--browser\|--device] [--no-capture] [--backfill <d> \| --no-backfill]` | Join a team's server with an invite: sign in, `capture install`, then offer the opt-in backfill ([below](#joining-with-an-invite)) |
+| `login [--server <url>] [--key <key>\|-] [--token <token>\|-] [--user <name>] [--browser\|--device] [--visibility org\|owner]`, `login --server <url> --proxy-auth` | Sign in to a server (F8.2), [below](#signing-in-f82) |
 | `logout [--server <url>] [--all]` | Forget the stored credentials |
 | `whoami [--server <url>]` | Who the CLI is signed in as, and whether the credential still works. In serverless mode: the owner (claimed) and the bucket |
 | `sessions ls [--owner] [--limit N] [--after] [--all] [--subagents] [--include-private]` | An owner's sessions, most recently active first, dated by their last record in local time. Subagents are counted on their session's row (`+2 subagents`); `--subagents` lists them under it. `--json` gives every session of the page. `--include-private`: serverless mode, [below](#talking-to-a-server-or-to-a-bucket-f83-f11) |
@@ -93,7 +95,10 @@ repository's code.
 | `share [--session [<id>]] [--agent <a>]`, `share <format> <id> [--owner]` | Share a session with the org (visibility `org`): with no session named, the one this agent runs (else the one seen in this folder in the past day), as this machine uploaded it, with its subagents' sessions. Exit 4 when it is not on the server yet ([capture.md](capture.md#sharing-a-session)) |
 | `unshare`, with the same arguments | Make a session its owner's alone again (visibility `owner`) |
 | `tokens ls [--owner] [--kind] [--all]`, `tokens create <kind> [--owner] [--service] [--scope]… [--visibility] [--expires 30d\|date] [--label]`, `tokens revoke <id>\|--owner <id> [--kind]` | Manage tokens (X5.9, X5.11; admins). A new token is printed once. Tokens need a server: in serverless mode they exit 3 |
+| `managed install --config <file> [--org-key <file>] [--bin <path>] [--dry-run]`, `managed uninstall` | As root (an MDM): put the managed config in place for every user, and a login entry that runs `managed reconcile` as each user at login and hourly ([fleet.md](fleet.md)) |
+| `managed reconcile [--dry-run] [--quiet]`, `managed status` | As a user: wire up the agents the managed config names (and the uploader service), or say whether this machine is set up as it says: exit 0 when it is, 8 when not, 3 when the managed config cannot be used ([fleet.md](fleet.md#4-check-a-machine)) |
 | `capture install [<agent>…] [--dry-run] [--service] [--command <program>]` | Wire seshi into Claude Code, Codex, Cursor, pi and OpenCode on this machine (F9.6): agents `claude-code`, `codex`, `cursor`, `pi`, `opencode`; with no agent, every one found. Merges into each agent's own config and keeps every hook there; for pi and OpenCode it writes an extension or plugin of its own ([capture.md](capture.md#installing)). `--dry-run` prints the exact files that would be created, modified or removed without writing anything |
+| `capture install claude-code --cloud [--server <url>] [--repo <folder>] [--dry-run]`, `capture uninstall claude-code --cloud [--repo <folder>]` | Commit seshi's hooks to a repository for its Claude Code cloud sessions (claude.ai/code): `.claude/seshi-cloud.sh` and hooks in `.claude/settings.json`. `--server` defaults to the one this machine signs in to; `--repo` to the repository of the current folder ([capture.md](capture.md#claude-code-cloud-sessions)) |
 | `capture uninstall [<agent>…] [--service] [--command <program>]` | Take out only seshi's entries (`--command`: the program an install was given, when it is not named `seshi`) |
 | `capture status [--session [<id>]] [--agent <a>]` | Whether this folder (or session) is captured and which rule decided, where uploads go, the queue, problems (in serverless mode also `needs review key`, `needs update`, `bad shared settings` and `bucket refused`, [capture.md](capture.md#uploads-that-wait)), agents, recent sessions. Exit 8 when something needs action |
 | `capture pause [<duration>]`, `capture resume` | Stop every session where it is for a while (`2h`), or until resumed: running sessions keep what they uploaded and send nothing more, even after the pause; sessions started during it are not captured; nothing is retracted. `capture on --session <id>` uploads a stopped session in full ([capture.md](capture.md#what-is-captured)) |
@@ -101,7 +106,7 @@ repository's code.
 | `capture resend --all \| --session [<id>] [--agent <a>]` | Send sessions uploaded from this machine again, whole, to be rebuilt and reviewed again (X4.9), as the uploader does by itself for sessions an older normalizer built. Leaves out sessions turned off, never uploaded or whose transcript is gone; exit 6 when the one session named is one of them ([capture.md](capture.md#uploading-by-hand)) |
 | `hook <agent> <event>` | Internal: agents call it on their events (F9.1). Reads the payload, applies the rules, spools, starts the uploader. Always exits 0 and prints nothing. A hook that passes `--cloud` (Cursor Cloud hooks an earlier seshi committed to a repository) does nothing |
 | `daemon [--keep-alive] [--once] [--idle <duration>]` | The background uploader and sweep (F9.1, F9.3); hooks start it. One per machine; `--keep-alive` (the service entry) waits for its turn instead of exiting |
-| `upload <path>… \| --since <duration>` `[--agent <a>]` | Send transcripts by hand, or backfill the installed agents' recent sessions (OpenCode's from its own database too), through the same rules and state as hooks. Exit 3 when uploads wait for a review key, a newer seshi or usable shared settings, 5 when they wait to sign in or the bucket refused the key |
+| `upload <path>… \| --since <duration>` `[--agent <a>] [--limit <n>] [--private] [--dry-run]` | Send transcripts by hand, or backfill the installed agents' recent sessions (OpenCode's from its own database too), through the same rules and state as hooks. `--dry-run` counts what would be sent (sessions, repos, dates, agents) and sends and records nothing; `--limit` sends only the `n` most recently active sessions not stored yet; `--private` stores the sessions it adds owner-only (X5.10). Sends in batches with progress on stderr; Ctrl-C stops after the batch being sent and forgets the sessions it added but did not send (exit 1). Exit 3 when uploads wait for a review key, a newer seshi or usable shared settings, 5 when they wait to sign in or the bucket refused the key |
 | `statusline [--agent <a>] [--chain <file>]` | One line for an agent's status bar: `Session Capture ◉` or `⏸`, problems after a separator (B1.6), after the status line `--chain` names (one `capture install` moved aside). Local state only, no network |
 | `statusline --agent <a> --json --folder <path>… [--session <id>] [--selected <id,…>]` | For an editor (the Cursor extension): which conversation its folders are on (the one it says has focus, else the only one open, else the last prompted, else the one seen most recently), and whether it is captured; adds `session`, `candidates`, `attention`, `installed` and `watch` (the folders and file to watch) to the JSON |
 | `doctor [--session [<id>]] [--agent <a>] [--since <duration>] [--deep] [--server <url>]` | Check that sessions are captured right, end to end: each session's transcript, this machine's capture state and what the server (or serverless bucket) stored, as ok, warn, fail or skip per check. In serverless mode it also checks the bucket first: marker, owner, storage test, read access, shared settings, review keys, search, server-only settings ([serverless.md](serverless.md#uploads-that-wait)). `--session`: one session (no id: the one this agent runs, else the one seen in this folder); without it, every session seen in the past day (`--since 7d` widens it), a line each, then the failed checks. `--deep` also searches for each session. `--json`: `{sessions: [{agent, session_id, evidence, checks}]}`. Changes nothing. Exit 8 when a check failed; 5 or 7 when the server could not be asked ([capture.md](capture.md#checking-a-session)) |
@@ -176,6 +181,16 @@ the rest (F11.4):
   `127.0.0.1`, for an IdP on the same machine): a discovery document that names any other
   scheme (`file:`, `smb:`, a custom one) is refused, and seshi never opens anything but an
   `http:` or `https:` page.
+- **With GitHub**: on a server with `[auth.github]`, the same, through GitHub's device flow (a
+  code to enter at `github.com/login/device`; there is no `--browser`). seshi asks GitHub only
+  for `read:org`, so the server can see that you are a member of the team's organization; it
+  reads no code. The GitHub token is kept like a refresh token and exchanged again each time
+  the session token is renewed, so leaving the organization ends reads and searches within the
+  hour (the machine's device token lasts until it expires or an admin revokes it).
+- **With Google**: Google is an IdP like any other (`[auth.oidc]` with Google's issuer); the
+  server hands the CLI the installed app's client secret Google wants, which is not
+  confidential. `--browser` asks Google for offline access, which is how Google gives a refresh
+  token there.
 - **Without one** (X5.12): `--key -` reads the org key from stdin (on a terminal, plain
   `seshi login` asks for it without echo). The username stated with it is resolved on every
   call: `SESHI_USER`, then `user` in the CLI config (`--user` writes it), then `git config
@@ -184,6 +199,10 @@ the rest (F11.4):
   `--token -`. A device token (as `dosu setup` gives a member) lists, shows, exports and
   searches its owner's own sessions; `--owner` naming anyone else is refused, and another
   owner's session is not found (X5.10).
+- **A token the network's proxy adds**: `--proxy-auth`. seshi keeps no secret and sends no
+  `Authorization`; the egress proxy adds it to every request to the server, as a Claude Code
+  cloud environment's network secret does, and the server says whose it is. Used by the hooks
+  `capture install claude-code --cloud` commits ([capture.md](capture.md#claude-code-cloud-sessions)).
 
 Credentials go in the OS keychain through `Bun.secrets` (macOS Keychain, Windows Credential
 Manager, libsecret), one entry per secret under the service `seshi`. Where there is no keychain
@@ -193,6 +212,32 @@ uses that file always, for a machine whose keychain prompts or hangs. `logins.js
 the mode, who the server says you are, the IdP's token endpoint, expiry times, and this
 machine's id (kept across logouts, so signing in again replaces this machine's device token
 rather than adding one). Secrets are never passed in env.
+
+### Joining with an invite
+
+An admin runs `seshi invite alice` and sends the one command it prints:
+
+```sh
+curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh -s -- --join 'https://seshi.acme.com/join#seshi_…'
+```
+
+(on Windows, `install.ps1` with `-Join`). It installs seshi and runs `seshi join <link>`, which
+redeems the invite (`POST /v1/auth/invites/redeem`), stores the login, runs `seshi capture
+install`, then offers to make the last 30 days of past sessions searchable: counted on the
+machine first, sent only on a yes (or `--backfill <duration>`), owner-only. Nothing from before
+the install leaves the machine otherwise. Someone who has seshi already runs `seshi join <link>`.
+Opened in a browser, the link shows the same command; the invite is in the link's fragment, so
+the browser never sends it.
+
+An invite works once, lasts 7 days (`--expires`, at most 30) and is never a credential itself.
+**Without an IdP** it names the owner, and only that owner: joining gives this machine a device
+token for them that uploads, reads and searches org-wide like the org key, but cannot state
+another username, and is revoked like any token (`seshi tokens revoke <id>`, or `--owner`).
+It does not expire: there is no IdP to renew it with. **With an IdP** the person signs in there
+as with `seshi login`; `seshi invite` with no owner takes anyone the IdP signs in, and with
+`<owner>` or `--email` only that person (someone else is refused, and does not use the invite
+up). `seshi tokens ls --kind invite --all` lists invites, who used each and on which machine.
+`seshi join` refuses a link to a plain `http:` server other than this machine.
 
 `seshi logout` forgets the server's credentials (`--all`: every server's). It cannot revoke
 anything on the server; it names the device token, which stays valid until it expires or an

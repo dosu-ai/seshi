@@ -28,6 +28,8 @@ export async function readCapped(
   stream: ReadableStream<Uint8Array>,
   max: number,
   refuse: () => Error,
+  /** The bytes read so far, after each chunk; a throw stops reading and is rethrown. */
+  onBytes?: (total: number) => void,
 ): Promise<Uint8Array> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -39,6 +41,12 @@ export async function readCapped(
     if (length > max) {
       await reader.cancel().catch(() => {});
       throw refuse();
+    }
+    try {
+      onBytes?.(length);
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      throw err;
     }
     chunks.push(value);
   }
@@ -70,6 +78,8 @@ export async function inflateCapped(
   stream: ReadableStream<Uint8Array>,
   caps: OtlpBodyCaps,
   refuse: InflateRefusals,
+  /** The bytes inflated so far, after each chunk; a throw stops inflating and is rethrown. */
+  onBytes?: (total: number) => void,
 ): Promise<Uint8Array> {
   const gunzip = createGunzip();
   const chunks: Buffer[] = [];
@@ -84,9 +94,17 @@ export async function inflateCapped(
       refused = refuse.inflated();
       failed = true;
       gunzip.destroy();
-    } else {
-      chunks.push(chunk);
+      return;
     }
+    try {
+      onBytes?.(length);
+    } catch (err) {
+      refused = err instanceof Error ? err : new Error(String(err));
+      failed = true;
+      gunzip.destroy();
+      return;
+    }
+    chunks.push(chunk);
   });
   gunzip.on("error", () => {
     broken = true;
@@ -119,7 +137,11 @@ export async function inflateCapped(
   return new Uint8Array(Buffer.concat(chunks, length));
 }
 
-export async function readOtlpBody(request: Request, caps: OtlpBodyCaps): Promise<Uint8Array> {
+export async function readOtlpBody(
+  request: Request,
+  caps: OtlpBodyCaps,
+  onBytes?: (total: number) => void,
+): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > caps.wire) {
     throw tooLarge("max_otlp_bytes", caps.wire, "request body");
@@ -136,11 +158,21 @@ export async function readOtlpBody(request: Request, caps: OtlpBodyCaps): Promis
   const body = request.body;
   if (!body) return new Uint8Array();
   if (!gzip) {
-    return readCapped(body, caps.wire, () => tooLarge("max_otlp_bytes", caps.wire, "request body"));
+    return readCapped(
+      body,
+      caps.wire,
+      () => tooLarge("max_otlp_bytes", caps.wire, "request body"),
+      onBytes,
+    );
   }
-  return inflateCapped(body, caps, {
-    wire: () => tooLarge("max_otlp_bytes", caps.wire, "request body"),
-    inflated: () => tooLarge("max_otlp_inflated_bytes", caps.inflated, "inflated request body"),
-    invalid: () => new OtlpBodyError(400, "bad_encoding", "body is not valid gzip"),
-  });
+  return inflateCapped(
+    body,
+    caps,
+    {
+      wire: () => tooLarge("max_otlp_bytes", caps.wire, "request body"),
+      inflated: () => tooLarge("max_otlp_inflated_bytes", caps.inflated, "inflated request body"),
+      invalid: () => new OtlpBodyError(400, "bad_encoding", "body is not valid gzip"),
+    },
+    onBytes,
+  );
 }

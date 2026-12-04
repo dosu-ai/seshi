@@ -98,8 +98,10 @@ import {
   readChanges,
   readMetadata,
   sourcesWithRecords,
+  TOKEN_KINDS,
   type TokenKind,
 } from "@seshi/store";
+import { IngestBusy, IngestGate, type IngestTicket, ingestRetryAfter } from "./admission";
 import { inflateCapped, readCapped } from "./otlp/body";
 import { otlpTraces } from "./otlp/receiver";
 import { eventsRequestOf, searchRequestOf, sessionListRequestOf } from "./search";
@@ -179,7 +181,13 @@ function tooLarge(max: number): HttpError {
   return new HttpError(413, "too_large", `request body exceeds ${max} bytes`);
 }
 
-async function readBody(request: Request, max: number): Promise<Uint8Array> {
+/** A request's body, at most `max` bytes (inflated, for a gzipped one). `onBytes` hears the bytes
+ * taken into memory so far after each chunk; a throw from it stops the read and is rethrown. */
+async function readBody(
+  request: Request,
+  max: number,
+  onBytes?: (total: number) => void,
+): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > max) throw tooLarge(max);
   const encoding = request.headers.get("content-encoding")?.toLowerCase();
@@ -188,7 +196,9 @@ async function readBody(request: Request, max: number): Promise<Uint8Array> {
   }
   const stream = request.body;
   if (!stream) return new Uint8Array();
-  if (!encoding || encoding === "identity") return readCapped(stream, max, () => tooLarge(max));
+  if (!encoding || encoding === "identity") {
+    return readCapped(stream, max, () => tooLarge(max), onBytes);
+  }
   return inflateCapped(
     stream,
     { wire: max, inflated: max },
@@ -197,11 +207,16 @@ async function readBody(request: Request, max: number): Promise<Uint8Array> {
       inflated: () => tooLarge(max),
       invalid: () => new HttpError(400, "bad_encoding", "body is not valid gzip"),
     },
+    onBytes,
   );
 }
 
-async function readJson(request: Request, max: number): Promise<Record<string, unknown>> {
-  const bytes = await readBody(request, max);
+async function readJson(
+  request: Request,
+  max: number,
+  onBytes?: (total: number) => void,
+): Promise<Record<string, unknown>> {
+  const bytes = await readBody(request, max, onBytes);
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes));
@@ -235,6 +250,60 @@ function str(body: Record<string, unknown>, key: string, required = false): stri
   if (typeof value !== "string") throw new HttpError(400, "bad_field", `${key} must be a string`);
   if (required && value === "") throw new HttpError(400, "missing_field", `${key} is required`);
   return value;
+}
+
+function machineField(value: unknown): { id: string; name?: string } | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new HttpError(400, "bad_field", "machine must be an object with an id");
+  }
+  const m = value as Record<string, unknown>;
+  const id = str(m, "id", true) as string;
+  const name = str(m, "name");
+  return { id, ...(name ? { name } : {}) };
+}
+
+/** What someone who opens an invite link in a browser sees: the one command that redeems it.
+ * The invite stays in the link's fragment, which browsers never send, so it is in no log; the
+ * page's script copies it into the command. */
+function joinPage(): Response {
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Join seshi</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem}
+pre{background:#f4f4f5;padding:1rem;border-radius:.5rem;white-space:pre-wrap;word-break:break-all}</style></head>
+<body><h1>Join your team's seshi</h1>
+<p>Run this in a terminal. It installs seshi, signs you in and hooks up your coding agents.
+Your past sessions are not uploaded unless you say yes.</p>
+<h2>macOS and Linux</h2><pre id="sh">Open the full link you were sent.</pre>
+<h2>Windows (PowerShell)</h2><pre id="ps">Open the full link you were sent.</pre>
+<p>The invite works once and expires. Already have seshi? Run <code>seshi join '&lt;this page's link&gt;'</code>.</p>
+<script>
+// Built from checked parts only, never location.href: a crafted link (user info, a query) must
+// not put anything of its own into a command people run.
+const path = location.pathname.replace(/[/]+$/, "");
+const link = location.origin + path + location.hash;
+const here = new URL(location.href);
+if (
+  /^#seshi_[0-9a-f]{20}_[A-Za-z0-9_-]{43}$/.test(location.hash) &&
+  /^https?:[/][/][A-Za-z0-9.:-]+$/.test(location.origin) &&
+  /^[A-Za-z0-9._~/-]*[/]join$/.test(path) &&
+  !here.username && !here.password
+) {
+  const base = "https://github.com/dosu-ai/seshi/releases/latest/download/";
+  document.getElementById("sh").textContent = "curl -fsSL " + base + "install.sh | sh -s -- --join '" + link + "'";
+  document.getElementById("ps").textContent = "& ([scriptblock]::Create((irm " + base + "install.ps1))) -Join '" + link + "'";
+}
+</script></body></html>`;
+  return new Response(html, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy":
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+      "referrer-policy": "no-referrer",
+    },
+  });
 }
 
 function assertKnownSource(formats: Instance["formats"], format: string): string {
@@ -293,13 +362,55 @@ function identityOf(principal: Principal, storage: StorageView): Identity {
   };
 }
 
-const TOKEN_KINDS: readonly TokenKind[] = ["org", "admin", "device", "service"];
-
 export function createApp(instance: Instance) {
   const { store, storage, formats, auth, pipeline, now } = instance;
   const aliases = auth.aliases;
   const routes: Route[] = [];
   const bodyLimit = maxBodyBytes(instance.limits.max_upload_bytes);
+  const ingest = new IngestGate(
+    instance.limits.max_concurrent_ingest ?? (DEFAULT_LIMITS.max_concurrent_ingest as number),
+    instance.limits.max_ingest_bytes ?? (DEFAULT_LIMITS.max_ingest_bytes as number),
+  );
+
+  /** What a request's body is known to need before it is read, for the ingest gate: its
+   * `Content-Length`, 0 when it has none. A gzipped body grows to its inflated size as it is
+   * read (`IngestTicket.reach`). */
+  function declaredBytes(request: Request): number {
+    const declared = Number(request.headers.get("content-length") ?? Number.NaN);
+    return Number.isFinite(declared) && declared >= 0 ? declared : 0;
+  }
+
+  function ingestBusy(): Response {
+    const after = ingestRetryAfter();
+    return json(
+      {
+        error: {
+          code: "ingest_busy",
+          message: `the server is taking in as many uploads as [limits] allows; retry in ${after}s`,
+        },
+      },
+      429,
+      { "retry-after": String(after) },
+    );
+  }
+
+  /** Run `handler` with a hold on the ingest gate, or answer 429 `ingest_busy` when the gate is
+   * full, or fills while the handler reads its body. */
+  async function admitted(
+    request: Request,
+    handler: (ticket: IngestTicket) => Promise<Response>,
+  ): Promise<Response> {
+    const ticket = ingest.enter(declaredBytes(request));
+    if (!ticket) return ingestBusy();
+    try {
+      return await handler(ticket);
+    } catch (err) {
+      if (err instanceof IngestBusy) return ingestBusy();
+      throw err;
+    } finally {
+      ticket.leave();
+    }
+  }
 
   function route(method: string, path: string, handler: Handler): void {
     const names: string[] = [];
@@ -379,29 +490,42 @@ export function createApp(instance: Instance) {
 
   route("GET", "/healthz", () => json({ ok: true, version: VERSION }));
 
+  route("GET", "/readyz", async () => {
+    if (!instance.api || !instance.search) {
+      return json({ ok: true, version: VERSION });
+    }
+    try {
+      if (await instance.search.ready()) {
+        return json({ ok: true, version: VERSION });
+      }
+      return json({ ok: false, version: VERSION, reason: "index_building" }, 503, {
+        "retry-after": String(SEARCH_RETRY_AFTER_S),
+      });
+    } catch (err) {
+      if (err instanceof SearchUnavailable || err instanceof IndexUnavailable) {
+        return json({ ok: false, version: VERSION, reason: err.code }, 503, {
+          "retry-after": String(SEARCH_RETRY_AFTER_S),
+        });
+      }
+      throw err;
+    }
+  });
+
   if (!instance.api) return { fetch: dispatch(routes), auth, pipeline };
 
   route("GET", "/v1/auth/config", () => json({ version: VERSION, ...auth.modes() }));
 
   route("POST", "/v1/auth/exchange", async ({ request }) => {
     const body = await readJson(request, 64 * 1024);
-    const idToken = str(body, "id_token", true) as string;
+    const idToken = str(body, "id_token");
+    const githubToken = str(body, "github_token");
     const nonce = str(body, "nonce");
-    const rawMachine = body.machine;
-    let machine: { id: string; name?: string } | undefined;
-    if (rawMachine !== undefined && rawMachine !== null) {
-      if (typeof rawMachine !== "object" || Array.isArray(rawMachine)) {
-        throw new HttpError(400, "bad_field", "machine must be an object with an id");
-      }
-      const m = rawMachine as Record<string, unknown>;
-      const id = str(m, "id", true) as string;
-      const name = str(m, "name");
-      machine = { id, ...(name ? { name } : {}) };
-    }
+    const machine = machineField(body.machine);
     const visibility = visibilityField(body.visibility);
     try {
       const result = await auth.exchange({
-        id_token: idToken,
+        ...(idToken !== undefined ? { id_token: idToken } : {}),
+        ...(githubToken !== undefined ? { github_token: githubToken } : {}),
         ...(nonce !== undefined ? { nonce } : {}),
         ...(machine ? { machine } : {}),
         ...(visibility ? { visibility } : {}),
@@ -414,6 +538,32 @@ export function createApp(instance: Instance) {
       throw err;
     }
   });
+
+  route("POST", "/v1/auth/invites/redeem", async ({ request }) => {
+    const body = await readJson(request, 64 * 1024);
+    const invite = str(body, "invite", true) as string;
+    const machine = machineField(body.machine);
+    if (machine === undefined) throw new HttpError(400, "missing_field", "machine is required");
+    const idToken = str(body, "id_token");
+    const nonce = str(body, "nonce");
+    const visibility = visibilityField(body.visibility);
+    try {
+      return json(
+        await auth.redeemInvite({
+          invite,
+          machine,
+          ...(idToken !== undefined ? { id_token: idToken } : {}),
+          ...(nonce !== undefined ? { nonce } : {}),
+          ...(visibility ? { visibility } : {}),
+        }),
+      );
+    } catch (err) {
+      if (err instanceof AuthRequestError) throw new HttpError(400, err.code, err.message);
+      throw err;
+    }
+  });
+
+  route("GET", "/join", () => joinPage());
 
   route("GET", "/v1/me", async ({ request }) => {
     const principal = await authenticate(request);
@@ -454,7 +604,15 @@ export function createApp(instance: Instance) {
 
   route("POST", "/v1/sessions", async ({ request }) => {
     const principal = await caller(request, "sessions:write");
-    const body = await readJson(request, bodyLimit);
+    return admitted(request, (ticket) => storeUpload(request, principal, ticket));
+  });
+
+  async function storeUpload(
+    request: Request,
+    principal: Principal,
+    ticket: IngestTicket,
+  ): Promise<Response> {
+    const body = await readJson(request, bodyLimit, ticket.reach);
     // Before seshi 0.16 the format was sent as `agent` and the encoding as `format`: a body
     // with `agent` is read that way, so uploaders installed before keep working.
     const legacy = body.agent !== undefined;
@@ -539,7 +697,7 @@ export function createApp(instance: Instance) {
         : {}),
     };
     return stored(writerClient(principal), upload, retractSecret ? { retractSecret } : {});
-  });
+  }
 
   route("GET", "/v1/sessions", async ({ request, url }) => {
     // Its own sessions any credential lists (X5.10); another owner's need sessions:read.
@@ -868,11 +1026,14 @@ export function createApp(instance: Instance) {
       throw new HttpError(400, "bad_query", "owner: this feed is every owner's; use /v1/changes");
     }
     return fromSearch((search) =>
-      search.changes({
-        after: url.searchParams.get("after") ?? undefined,
-        since: url.searchParams.get("since") ?? undefined,
-        limit: intParam(url, "limit", FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT),
-      }),
+      search.changes(
+        {
+          after: url.searchParams.get("after") ?? undefined,
+          since: url.searchParams.get("since") ?? undefined,
+          limit: intParam(url, "limit", FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT),
+        },
+        { signal: request.signal },
+      ),
     );
   });
 
@@ -909,7 +1070,7 @@ export function createApp(instance: Instance) {
         requireReadOwner(principal, owner, aliases, "search");
         query.owner = owner;
       }
-      return search.search(viewerFor(principal, aliases), query);
+      return search.search(viewerFor(principal, aliases), query, { signal: request.signal });
     });
   });
 
@@ -1010,7 +1171,9 @@ export function createApp(instance: Instance) {
         requireReadOwner(principal, owner, aliases, "search");
         query.owner = owner;
       }
-      return search.listSessions(viewerFor(principal, aliases), query);
+      return search.listSessions(viewerFor(principal, aliases), query, {
+        signal: request.signal,
+      });
     });
   });
 
@@ -1038,11 +1201,13 @@ export function createApp(instance: Instance) {
     }
     const visibility = visibilityField(body.visibility);
     const owner = str(body, "owner");
+    const email = str(body, "email");
     const service = str(body, "service");
     const label = str(body, "label");
     const tokenRequest: TokenRequest = {
       kind: tokenKind(body.kind),
       ...(owner !== undefined ? { owner } : {}),
+      ...(email !== undefined ? { email } : {}),
       ...(service !== undefined ? { service } : {}),
       ...(scopes !== undefined ? { scopes: scopes as Scope[] } : {}),
       ...(visibility ? { visibility } : {}),
@@ -1148,6 +1313,8 @@ export function createApp(instance: Instance) {
 
   const traces = otlpTraces(instance, {
     bearer,
+    admit: (request) => ingest.enter(declaredBytes(request)),
+    retryAfterS: ingestRetryAfter,
     caps: {
       wire: instance.limits.max_otlp_bytes ?? (DEFAULT_LIMITS.max_otlp_bytes as number),
       inflated:
@@ -1477,8 +1644,9 @@ export function createApp(instance: Instance) {
 
   const handle = dispatch(routes);
   async function fetch(request: Request): Promise<Response> {
-    // Health answers at once, whatever the bucket is doing.
-    if (new URL(request.url).pathname !== "/healthz") await instance.freshen();
+    // Health and readiness answer at once, whatever the bucket's runtime config is doing.
+    const path = new URL(request.url).pathname;
+    if (path !== "/healthz" && path !== "/readyz") await instance.freshen();
     return handle(request);
   }
 

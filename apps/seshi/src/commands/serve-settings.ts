@@ -29,6 +29,7 @@ export interface ServeSettings {
   hostname: string;
   port: number;
   roles: ServerConfig["server"]["roles"];
+  shutdownGraceMs: number;
   filter: ServerConfig["filter"];
   limits: ServerConfig["limits"];
 }
@@ -65,6 +66,7 @@ export function serveSettings(config: ServerConfig): ServeSettings {
     hostname: listen.hostname,
     port: listen.port,
     roles: config.server.roles,
+    shutdownGraceMs: config.server.shutdown_grace,
     filter: config.filter,
     limits: config.limits,
   };

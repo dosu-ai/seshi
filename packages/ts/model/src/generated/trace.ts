@@ -60,6 +60,8 @@ export interface TraceTextRecord {
   synthetic?: true;
   /** User records only: how many injected items the integrator that added them asked seshi to leave out (`session_capture.omit`), here. Their text is not stored: the record's content is empty. */
   omitted?: number;
+  /** User records only: the summary the agent put in place of the conversation before it when it compacted its context (Claude Code's `/compact`, or its automatic compaction). From here on the model was sent this summary and what follows it, not the records before it. */
+  compaction?: true;
 }
 
 /** What the assistant said, or the tools it called (or both). */
@@ -93,6 +95,15 @@ export interface TraceToolResultRecord {
   withheld?: "sensitive-file" | "secret-output" | "review";
   /** How long the call ran, when the source says. */
   duration_ms?: number;
+  size?: ToolResultSize;
+}
+
+/** How big the tool's result was before normalization cut it to fit (`content` keeps about 2,500 characters, its start and end): what the agent's context took in. Absent on traces normalized before seshi recorded it, and on a withheld result. Where redaction replaced text in the result, the size counts the replacement, not what it replaced. */
+export interface ToolResultSize {
+  /** The result's text length in Unicode code points before every cut: normalization's, and a capture hook's before it (Cursor's, at 32,000 characters). A binary part, such as an image, counts as its placeholder, like `[image]`. */
+  chars: number;
+  /** The decoded size of the result's binary parts (images, documents), when it had any and the source says. */
+  bytes?: number;
 }
 
 /** The record's id in its source (a message uuid, a span id), for provenance. */
@@ -123,7 +134,12 @@ export interface LlmCall {
   };
   /** The error the call ended with, if it failed. */
   error?: string;
+  /** The records the model was sent, in the order it was sent them, as half-open `[start, end)` runs of record indexes: positions in the session's whole list of records, the meta record being 0 (the numbering `continuation.from_record` counts in), so a continuation's calls can name records an earlier trace holds. A record the call was sent again (a chat request repeats the conversation so far) is named, not copied. Absent when the source does not say what each call was sent. */
+  input?: RecordRun[];
 }
+
+/** Consecutive records, `[start, end)`: from record index `start` up to but not including `end`, so `end` > `start`. */
+export type RecordRun = number[];
 
 /** Token counts as the provider reports them. */
 export interface TokenUsage {
@@ -131,6 +147,8 @@ export interface TokenUsage {
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  /** The part of `cache_creation_input_tokens` written to the cache for an hour (Anthropic's 1-hour TTL), billed at a higher rate than the 5-minute writes that make up the rest. */
+  cache_creation_1h_input_tokens?: number;
   reasoning_tokens?: number;
   total_tokens?: number;
 }
@@ -154,6 +172,8 @@ export interface TraceEvent {
   tool_name?: string;
   tool_call_id?: string;
   ok?: boolean;
+  /** On a tool result: its record's `size`, the result's size before it was cut. */
+  size?: ToolResultSize;
 }
 
 /** Lineage and scope attached at ingest, plus the meta record's `cwd`, `git_branch`, `model` and `agent_version` (the uploader's hints fill `model` and `agent_version` when the meta record has none). */
@@ -243,6 +263,7 @@ export const JSON_SCHEMA = {
         llm_call: { $ref: "#/$defs/LlmCallRef" },
         synthetic: { const: true },
         omitted: { type: "integer", minimum: 1 },
+        compaction: { const: true },
       },
       required: ["role", "content", "timestamp"],
       additionalProperties: false,
@@ -281,8 +302,18 @@ export const JSON_SCHEMA = {
         id: { $ref: "#/$defs/RecordId" },
         withheld: { enum: ["sensitive-file", "secret-output", "review"] },
         duration_ms: { type: "number", minimum: 0 },
+        size: { $ref: "#/$defs/ToolResultSize" },
       },
       required: ["role", "tool_call_id", "content", "timestamp"],
+      additionalProperties: false,
+    },
+    ToolResultSize: {
+      type: "object",
+      properties: {
+        chars: { type: "integer", minimum: 0 },
+        bytes: { type: "integer", minimum: 0 },
+      },
+      required: ["chars"],
       additionalProperties: false,
     },
     RecordId: { type: "string", minLength: 1 },
@@ -304,10 +335,12 @@ export const JSON_SCHEMA = {
           additionalProperties: { type: ["string", "number", "boolean", "null"] },
         },
         error: { type: "string" },
+        input: { type: "array", items: { $ref: "#/$defs/RecordRun" } },
       },
       required: ["id"],
       additionalProperties: false,
     },
+    RecordRun: { type: "array", items: { type: "integer", minimum: 0 }, minItems: 2, maxItems: 2 },
     TokenUsage: {
       type: "object",
       properties: {
@@ -315,6 +348,7 @@ export const JSON_SCHEMA = {
         output_tokens: { type: "integer", minimum: 0 },
         cache_read_input_tokens: { type: "integer", minimum: 0 },
         cache_creation_input_tokens: { type: "integer", minimum: 0 },
+        cache_creation_1h_input_tokens: { type: "integer", minimum: 0 },
         reasoning_tokens: { type: "integer", minimum: 0 },
         total_tokens: { type: "integer", minimum: 0 },
       },
@@ -333,6 +367,7 @@ export const JSON_SCHEMA = {
         tool_name: { type: "string" },
         tool_call_id: { type: "string" },
         ok: { type: "boolean" },
+        size: { $ref: "#/$defs/ToolResultSize" },
       },
       required: ["index", "role", "text", "timestamp"],
       additionalProperties: false,

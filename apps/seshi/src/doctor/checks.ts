@@ -16,6 +16,14 @@ const short = (hash: string | undefined) => (hash ? hash.slice(0, 12) : "none");
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const bytes = (n: number) => plural(n, "byte");
 
+/** What a short session's warning suggests. */
+const SHORT_HINT =
+  "a session needs a user turn and a reply, and at least the server's [filter] min_chars (in serverless mode, the bucket's shared config; 0 drops the minimum)";
+
+/** Why a filtered session is not stored: the client is not told which rule kept it out. */
+const SHORT_TEXT =
+  "not stored yet: the session filter keeps out a session without a user turn and a reply, or shorter than its minimum; sent again once it grows";
+
 function result(
   id: string,
   title: string,
@@ -244,7 +252,8 @@ export function queueCheck(ev: SessionEvidence): CheckResult {
         ...(stuck ? { hint: "seshi daemon --once sends them now" } : {}),
       });
     } else if (!s.stored && s.last_status === "filtered") {
-      items.push({ status: "ok", text: "held: too small to store yet; sent again once it grows" });
+      // The presence check warns about it; here it is only waiting.
+      items.push({ status: "ok", text: "held: too short to store yet; sent again once it grows" });
     }
   }
   if (items.length === 0) return result(id, title, "ok", "nothing waiting");
@@ -406,7 +415,7 @@ function presenceNow(
   }
   if (s.last_status === "filtered") {
     if (!has(m)) {
-      return result(id, title, "ok", "filtered: nothing stored until the transcript grows");
+      return result(id, title, "warn", SHORT_TEXT, { hint: SHORT_HINT });
     }
     if (!filteredButResentAnswerLost(ev, s))
       return lost(`the session filter kept it out, yet ${where} holds ${uid}`);
@@ -1024,6 +1033,21 @@ export function changesCheck(ev: SessionEvidence): CheckResult {
   return result(id, title, "ok", summary);
 }
 
+/** When the session last changed in a way the search index reads, in epoch ms: its newest
+ * change entry, else its metadata's `updated_at`. That also moves when the uploader records
+ * how far it has read a log without storing a trace, which gives the index nothing to read; a
+ * LanceDB index then need not write `caught_up_at` again for 5 minutes. When the doctor read
+ * only the start of the owner's feed, the newest entry may be past what it read, so it uses
+ * `updated_at`, which is never before it. */
+function lastIndexedChange(ev: SessionEvidence): number | undefined {
+  const entries = ev.server.changes ?? [];
+  const m = ev.server.metadata;
+  if (entries.length > 0 && !(ev.server.changes_truncated && m)) {
+    return Math.max(...entries.map((c) => Date.parse(c.entry.at)));
+  }
+  return m ? Date.parse(m.updated_at) : undefined;
+}
+
 export function searchCheck(ev: SessionEvidence): CheckResult | undefined {
   const id = "search";
   const title = "Search";
@@ -1033,9 +1057,10 @@ export function searchCheck(ev: SessionEvidence): CheckResult | undefined {
   const term = `'${s.term}' (from the ${s.term_from})`;
   if (s.expect === "found") {
     if (s.found) return result(id, title, "ok", `found by ${term}`);
-    const m = ev.server.metadata;
+    const changed = lastIndexedChange(ev);
     const behind =
-      m && (!s.index_caught_up_at || Date.parse(s.index_caught_up_at) < Date.parse(m.updated_at));
+      changed !== undefined &&
+      (!s.index_caught_up_at || Date.parse(s.index_caught_up_at) < changed);
     return result(id, title, behind ? "warn" : "fail", `not found by ${term}`, {
       hint: behind
         ? "the search index has not caught up with the session's last change yet"

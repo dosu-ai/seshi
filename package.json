@@ -42,6 +42,7 @@
     "types": "bun run scripts/model-types.ts",
     "packs": "bun run scripts/builtin-pack.ts",
     "brand": "bun run scripts/brand-tokens.ts",
+    "prices": "bun run scripts/prices.ts",
     "brand:outline": "bun run scripts/brand/outline-wordmark.ts",
     "fixtures": "bun run tests/tooling/fixtures.ts",
     "goldens": "bun run tests/tooling/write-goldens.ts",
@@ -86,7 +87,7 @@
     "vitest": "^4.1.9"
   },
   "engines": {
-    "bun": ">=1.3"
+    "bun": ">=1.4.2"
   },
   "overrides": {
     "@huggingface/transformers": "file:./packages/ts/search/lance/no-embeddings",

@@ -31,8 +31,9 @@ import { indexText, MATCH_END, MATCH_START } from "./snippet";
  * feeds. 3: sessions' `agent` column is `format`, and the feed's copies of entries written
  * before seshi 0.16 carry the format filled in from the session. 4: sessions gained `labels`. 5:
  * sessions' `repo`, `harness`, `agent_version` and `models`. 6: events' `seq`, `tool_call_id`, `ok`
- * and `chars`, sessions' `event_count`, and the `llm_calls` table. */
-export const INDEX_SCHEMA = "seshi/search-index/6";
+ * and `chars`, sessions' `event_count`, and the `llm_calls` table. 7: `llm_calls`' `cost_usd`.
+ * 8: `llm_calls`' `cache_creation_1h_input_tokens`. */
+export const INDEX_SCHEMA = "seshi/search-index/8";
 
 const SNIPPET_TOKENS = 24;
 
@@ -107,8 +108,10 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   output_tokens INTEGER,
   cache_read_input_tokens INTEGER,
   cache_creation_input_tokens INTEGER,
+  cache_creation_1h_input_tokens INTEGER,
   reasoning_tokens INTEGER,
   total_tokens INTEGER,
+  cost_usd REAL,
   stop_reason TEXT,
   error TEXT,
   UNIQUE (session, content_hash, call_id)
@@ -228,8 +231,10 @@ const CALL_COLUMNS = [
   "output_tokens",
   "cache_read_input_tokens",
   "cache_creation_input_tokens",
+  "cache_creation_1h_input_tokens",
   "reasoning_tokens",
   "total_tokens",
+  "cost_usd",
   "stop_reason",
   "error",
 ] as const satisfies readonly (keyof IndexedLlmCall)[];
@@ -441,10 +446,10 @@ export class SqliteIndex implements IndexStore {
                native_session_id, project, branch, repo, harness, agent_version, models,
                labels, source_id, visibility, started_at, ended_at, updated_at, updated_ms,
                traces, event_count, read_ms)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .get(session.owner, session.archive_id, ...values) as { id: number };
-        id = row.id;
+          .run(session.owner, session.archive_id, ...values);
+        id = Number(row.lastInsertRowid);
       } else {
         id = existing.id;
         if (update.replace || existing.removed === 1) this.dropEvents(id);
@@ -462,13 +467,15 @@ export class SqliteIndex implements IndexStore {
       const insertEvent = this.db.query(
         `INSERT INTO events (session, content_hash, event_index, seq, role, tool_name,
            tool_call_id, ok, ts, chars)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       const insertText = this.db.query("INSERT INTO events_text (rowid, text) VALUES (?, ?)");
       for (const event of events) {
         const text = indexText(event.text);
         if (text.trim() === "") continue;
-        const row = insertEvent.get(
+        // run() and lastInsertRowid, not get() on RETURNING id: with get(), a cold build of
+        // 5,600 sessions took 11.4 s against 5.4 s, most of it in this insert.
+        const row = insertEvent.run(
           id,
           event.content_hash,
           event.event_index,
@@ -479,8 +486,8 @@ export class SqliteIndex implements IndexStore {
           event.ok === undefined ? null : event.ok ? 1 : 0,
           event.timestamp ?? null,
           event.chars,
-        ) as { id: number };
-        insertText.run(row.id, text);
+        );
+        insertText.run(row.lastInsertRowid, text);
       }
       const insertCall = this.db.query(
         `INSERT INTO llm_calls (session, content_hash, call_id, ${CALL_COLUMNS.join(", ")})
@@ -673,6 +680,11 @@ export class SqliteIndex implements IndexStore {
       out.set(sid, list);
     }
     return out;
+  }
+
+  /** One `meta` row: `state()` also counts every session and event. */
+  async ready(): Promise<boolean> {
+    return this.meta("ready_at") !== undefined;
   }
 
   async state(): Promise<IndexState> {

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import * as z from "zod";
-import { bytes, duration, formatBytes, formatDuration, parseBytes, parseDuration } from "./units";
+import {
+  bytes,
+  duration,
+  durationPatternUpTo,
+  formatBytes,
+  formatDuration,
+  parseBytes,
+  parseDuration,
+} from "./units";
 
 describe("durations", () => {
   it("parses every unit", () => {
@@ -35,6 +43,33 @@ describe("durations", () => {
     expect(schema.safeParse(-1).success).toBe(false);
     expect(z.toJSONSchema(schema, { io: "input" })).toMatchObject({ "x-seshi-format": "duration" });
   });
+
+  it("with a most, refuses a longer one in both forms, and publishes that bound", () => {
+    const schema = duration({ max: 60_000 });
+    for (const ok of ["0s", "0ms", "00s", "0h", "0w", "1m", "60s", "060s", "60000ms", 0, 60_000]) {
+      expect(schema.safeParse(ok).success, String(ok)).toBe(true);
+    }
+    for (const long of ["60001ms", "61s", "100s", "2m", "1h", "1d", "1w", 60_001]) {
+      expect(schema.safeParse(long).success, String(long)).toBe(false);
+    }
+    expect(z.toJSONSchema(schema, { io: "input" })).toMatchObject({
+      anyOf: [{ pattern: durationPatternUpTo(60_000).source }, { maximum: 60_000 }],
+    });
+  });
+
+  it("matches every duration up to the most and none past it", () => {
+    for (const max of [0, 1, 999, 1_000, 60_000, 90_000, 3_600_000]) {
+      const pattern = durationPatternUpTo(max);
+      for (const unit of ["ms", "s", "m", "h", "d", "w"]) {
+        for (let n = 0; n <= 1_200; n++) {
+          const text = `${n}${unit}`;
+          expect(pattern.test(text), `${text} against ${max}`).toBe(
+            (parseDuration(text) as number) <= max,
+          );
+        }
+      }
+    }
+  });
 });
 
 describe("sizes", () => {
@@ -60,5 +95,23 @@ describe("sizes", () => {
     expect(schema.parse("1KiB")).toBe(1024);
     expect(schema.parse(10)).toBe(10);
     expect(schema.safeParse("lots").success).toBe(false);
+  });
+
+  it("refuses a size past 2^53 bytes, which no number holds exactly", () => {
+    expect(bytes().safeParse(`${"9".repeat(309)}B`).success).toBe(false);
+    expect(bytes().safeParse("9000000GiB").success).toBe(false);
+    expect(bytes().parse("8000000GiB")).toBe(8_000_000 * 1024 ** 3);
+    expect(bytes().parse("8GiB")).toBe(8 * 1024 ** 3);
+  });
+
+  it("refuses a size under min in either form, and publishes the floor for a number", () => {
+    const schema = bytes({ min: 4 * 1024 ** 2 });
+    expect(schema.parse("4MiB")).toBe(4 * 1024 ** 2);
+    expect(schema.safeParse("1MiB").error?.issues[0]?.message).toBe("must be at least 4MiB");
+    expect(schema.safeParse(0).error?.issues[0]?.message).toBe("must be at least 4MiB");
+    const json = z.toJSONSchema(schema, { io: "input" }) as {
+      anyOf: { type: string; minimum?: number }[];
+    };
+    expect(json.anyOf.find((s) => s.type === "integer")?.minimum).toBe(4 * 1024 ** 2);
   });
 });

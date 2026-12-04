@@ -68,6 +68,22 @@
               "maximum": 9007199254740991
             }
           ]
+        },
+        "shutdown_grace": {
+          "description": "On SIGTERM or SIGINT, how long an API instance lets in-flight requests finish before it closes their connections; at most 10m. It then takes up to 10s more to stop its jobs and close the index, so on Kubernetes keep terminationGracePeriodSeconds above both. A second signal exits at once.",
+          "default": "5s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -429,6 +445,11 @@
               "minLength": 1,
               "description": "The CLI's client id, registered in the IdP as a public client (X5.7)."
             },
+            "client_secret": {
+              "description": "For an IdP that wants a secret even from an installed app (Google): sent to the CLI by GET /v1/auth/config, so never a confidential one.",
+              "type": "string",
+              "minLength": 1
+            },
             "audience": {
               "description": "The ID token audience to require, specific to this deployment (X1.4); the client id when unset.",
               "type": "string",
@@ -450,6 +471,15 @@
               "description": "The ID token claim that lists the person's groups, for admin_group.",
               "type": "string",
               "minLength": 1
+            },
+            "hosted_domains": {
+              "default": [],
+              "description": "Google Workspace domains whose accounts may sign in (the ID token's hd claim). Required with Google's issuer: without it any Google account could.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "required": [
@@ -458,6 +488,89 @@
           ],
           "additionalProperties": false,
           "description": "Sign-in through an identity provider (X5.2). Absent: no IdP."
+        },
+        "github": {
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The client id of the GitHub OAuth app the CLI signs in with (device flow enabled)."
+            },
+            "client_secret": {
+              "description": "That app's client secret, kept on the server: with it, a sign-in must use a token issued to this app, not any token of the person's.",
+              "x-seshi-secret": true,
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "env": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the environment variable to read"
+                    }
+                  },
+                  "required": [
+                    "env"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the file to read"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "orgs": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "GitHub organizations whose active members may sign in: the team boundary."
+            },
+            "admin_team": {
+              "description": "Members of this team (org/team-slug) are admins (X5.3).",
+              "type": "string",
+              "pattern": "^[^/\\s]+\\/[^/\\s]+$"
+            },
+            "owner": {
+              "default": "login",
+              "description": "Owner IDs (X5.8) from the GitHub login, lowercased, or the numeric user id, which survives a rename.",
+              "type": "string",
+              "enum": [
+                "login",
+                "id"
+              ]
+            },
+            "url": {
+              "default": "https://github.com",
+              "description": "GitHub's address: github.com, or a GitHub Enterprise Server.",
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "client_id",
+            "orgs"
+          ],
+          "additionalProperties": false,
+          "description": "Sign-in with GitHub, for teams without an IdP. Absent: none."
         },
         "admins": {
           "default": [],
@@ -482,7 +595,7 @@
           }
         },
         "session_keys": {
-          "description": "Keys that sign session tokens, by key id (X5.9). Old keys stay to verify until they expire. 32+ characters each; required with auth.oidc.",
+          "description": "Keys that sign session tokens, by key id (X5.9). Old keys stay to verify until they expire. 32+ characters each; required with auth.oidc or auth.github.",
           "type": "object",
           "propertyNames": {
             "type": "string",
@@ -555,7 +668,7 @@
           "type": "boolean"
         },
         "min_chars": {
-          "default": 2000,
+          "default": 500,
           "description": "At least this many characters of text, tool arguments and tool results (the meta record aside).",
           "type": "integer",
           "minimum": 0,
@@ -575,7 +688,7 @@
       "additionalProperties": false
     },
     "limits": {
-      "description": "Size caps; past them a session is refused (422), or an OTLP request (413).",
+      "description": "Size caps, past which a session is refused (422) or an OTLP request (413), and how much ingest one instance takes in at once (429).",
       "default": {},
       "type": "object",
       "properties": {
@@ -637,6 +750,29 @@
         "max_otlp_inflated_bytes": {
           "description": "Bytes of one gzipped OTLP request body once inflated; past it, 413.",
           "default": "256MiB",
+          "x-seshi-format": "bytes",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "max_concurrent_ingest": {
+          "default": 8,
+          "description": "Uploads (POST /v1/sessions) and OTLP requests one instance takes in at once; past it a request is answered 429 with Retry-After, before its body is read, and seshi's uploader tries again later. It bounds the memory and CPU a backfill from many machines takes. 0 for no bound.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_ingest_bytes": {
+          "description": "Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, 429 with Retry-After, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. 0 for no bound.",
+          "default": "512MiB",
           "x-seshi-format": "bytes",
           "anyOf": [
             {
@@ -1962,8 +2098,8 @@
                 ]
               },
               "max_streams": {
-                "default": 25,
-                "description": "Run streams one poll opens at most (Cursor allows 60 a minute); the rest wait for the next.",
+                "default": 20,
+                "description": "Run streams after which a poll starts no more runs; the rest wait for the next poll.",
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 60
@@ -1981,6 +2117,185 @@
             ],
             "additionalProperties": false,
             "description": "Cursor Cloud agents (F7), polled through the Cloud Agents API."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "claude-compliance"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "enabled": {
+                "default": true,
+                "description": "false keeps the source configured but idle.",
+                "type": "boolean"
+              },
+              "visibility": {
+                "description": "Visibility of the sessions it writes (X5.10); default_visibility when unset.",
+                "type": "string",
+                "enum": [
+                  "org",
+                  "owner"
+                ]
+              },
+              "filter": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "min_chars": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "require_user": {
+                    "type": "boolean"
+                  },
+                  "require_reply": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "This source's session filter rules; the rest come from [filter]."
+              },
+              "labels": {
+                "description": "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "api_key": {
+                "x-seshi-secret": true,
+                "description": "A Compliance Access Key with read:compliance_user_data (Claude Enterprise): the poller reads every remote session it can see.",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "env": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the environment variable to read"
+                      }
+                    },
+                    "required": [
+                      "env"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "file": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the file to read"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "api_url": {
+                "description": "The Compliance API's base URL, instead of https://api.anthropic.com (a test server).",
+                "type": "string",
+                "format": "uri"
+              },
+              "interval": {
+                "description": "How often it polls.",
+                "default": "5m",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "lookback": {
+                "description": "Sessions created this long ago or less are listed every poll and read when they change; older ones are not read again.",
+                "default": "30d",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "product_surfaces": {
+                "default": [],
+                "description": "Only sessions of these products (claude_projects, cowork_remote, claude_tag, …); every one when empty.",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "organization_ids": {
+                "default": [],
+                "description": "Only these claude.ai organizations; every one the key reads when empty.",
+                "maxItems": 500,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "user_ids": {
+                "default": [],
+                "description": "Only sessions these users own (user_…, at most 10); every one when empty.",
+                "maxItems": 10,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "max_sessions": {
+                "default": 50,
+                "description": "Transcripts after which a poll reads no more; the rest wait for the next poll.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "api_key"
+            ],
+            "additionalProperties": false,
+            "description": "Claude's cloud sessions (threads in projects, Cowork in the cloud, Claude Tag), polled through Anthropic's Compliance API."
           }
         ]
       }
@@ -2010,7 +2325,7 @@
           "minLength": 1
         },
         "interval": {
-          "description": "How long the indexer waits after catching up before it reads the feed again.",
+          "description": "How long the indexer waits after catching up before it reads the feed again. It schedules the indexer and promises no time to search.",
           "default": "15s",
           "x-seshi-format": "duration",
           "anyOf": [
@@ -2022,6 +2337,22 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
+            }
+          ]
+        },
+        "ready_wait": {
+          "description": "How long a search, session listing or GET /v1/changes/all waits for an index that has not caught up yet (a new instance building its SQLite file, or a first LanceDB build) before it answers 503 index_building; 0 answers at once. At most 1m.",
+          "default": "30s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:0*(?:\\d{1,4}|[1-5]\\d{4}|60000)ms|0*(?:\\d{1,1}|[1-5]\\d{1}|60)s|0*(?:0|1)m|0*(?:0)h|0*(?:0)d|0*(?:0)w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
             }
           ]
         },
@@ -2374,7 +2705,7 @@
               "minLength": 1
             },
             "read_consistency": {
-              "description": "How soon an API instance sees what the worker committed. 0 checks the bucket on every read.",
+              "description": "How long an API instance keeps the table version it last read before it looks for a newer one. 0 checks the bucket on every read. It sets how often an instance refreshes, not how soon a session is found.",
               "default": "5s",
               "x-seshi-format": "duration",
               "anyOf": [
@@ -2390,7 +2721,7 @@
               ]
             },
             "optimize": {
-              "description": "How often the worker compacts the tables and adds new rows to their indexes, and only after a commit.",
+              "description": "How often the worker compacts every table and adds new rows to their indexes, and only after a commit. It also removes old versions, keeping each one that was current in the last 15 minutes for API instances still reading it.",
               "default": "1h",
               "x-seshi-format": "duration",
               "anyOf": [
@@ -2404,6 +2735,42 @@
                   "maximum": 9007199254740991
                 }
               ]
+            },
+            "optimize_commits": {
+              "default": 64,
+              "description": "Compact the tables that changed sooner, without waiting for optimize, once a table's version has advanced this many times since its last compaction. It counts LanceDB table versions, not pages: committing a page of new or replaced sessions adds 2 to events (1 for continuations). It does not move the next optimize.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "optimize_rows": {
+              "default": 10000,
+              "description": "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks at the end of a pass and after each page that more of the pass follows. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. It removes no old versions and does not move the next optimize.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "batch_bytes": {
+              "description": "About how many bytes of rows one commit of the worker's holds (event text, counted three times for the prefixes indexed with it, and an estimate for the other columns). It ends a commit part way through a feed page once it holds them, so the worker's memory follows this setting rather than how long the backlog's sessions are: a commit is about this much and a quarter more, or, past that, one session when a single session is larger, and up to eight when long sessions follow short ones. Smaller commits cost more compactions (optimize_rows). 0 for no bound: each page (up to 500 feed entries) is one commit.",
+              "default": "32MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "scan_rows": {
+              "description": "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Unset, it is one fewer than optimize_rows: a search scans every tail too small to start a compaction and finds those sessions at once. From optimize_rows on, a compaction is running or due, and the search reads the full-text index alone: it stays fast, says partial: true, and finds those sessions once the compaction finishes. Under heavy ingest, with optimize_rows or more rows committed for each compaction, most searches during a compaction are partial. 0 never scans by the count. A value that is set is compared with the tail itself, whatever optimize_rows is. At optimize_rows or above, a search scans a tail of up to this many while a compaction indexes it, and is slower for as long as the compaction runs. A bigger tail is still read from the index alone: with scan_rows and optimize_rows both 10000, a 13000-row page is. Below optimize_rows - 1, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, until the hourly optimize. Before it followed optimize_rows, the default was 20000. Setting 20000 restores that cutoff and the bound for a missing full-text index. Unset, optimize_rows 10000 scans up to 9999 rows where that default scanned 20000, and optimize_rows 50000 scans up to 49999 where it stopped at 20000. Every page is decided alone, so a cursor can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says. With a full-text index missing, a search scans the whole table up to this many rows (20000 when unset) and answers 503 past it. Unset, a search also scans up to 20000 rows outside a prefix index that LanceDB skipped while the whole-word index is caught up.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             },
             "scrub": {
               "description": "How often, at most, the worker rewrites the tables so that deleted, retracted and redacted text leaves the bucket (F10.12). seshi search --scrub asks for one sooner.",
@@ -2434,6 +2801,43 @@
               "type": "integer",
               "minimum": 100,
               "maximum": 9007199254740991
+            },
+            "prefix": {
+              "default": true,
+              "description": "Fill the text_prefix column and build its full-text index, which word* queries read. false leaves the column empty and unindexed, which cuts compaction time, scrub memory and storage; word* then answers 400, while a negated prefix (-word*) still works. Changing it rebuilds the index beside the live one. Set it only once every server runs a release that has it: an older API server answers word* with 503 on an index built without prefixes, and an older worker still running fills them in.",
+              "type": "boolean"
+            },
+            "index_cache": {
+              "description": "LanceDB Session index cache capacity in bytes (default 512MiB instead of LanceDB's 6GiB default).",
+              "default": "512MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 16777216,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "metadata_cache": {
+              "description": "LanceDB Session metadata cache capacity in bytes (default 128MiB instead of LanceDB's 1GiB default).",
+              "default": "128MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 4194304,
+                  "maximum": 9007199254740991
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -2476,7 +2880,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 16777216,
                   "maximum": 9007199254740991
                 }
               ]
@@ -2499,7 +2903,7 @@
                 },
                 {
                   "type": "integer",
-                  "minimum": 0,
+                  "minimum": 67108864,
                   "maximum": 9007199254740991
                 }
               ]
@@ -2851,6 +3255,22 @@
         "assembly_interval": {
           "description": "How often the span assembler looks for sessions whose spans have gone quiet (F4.4, X7.4).",
           "default": "30s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "more_delay": {
+          "description": "How long a job waits before its next run when its last one stopped with more to do: a source's backfill, the search indexer catching up, the span assembler. It paces a long backfill so the worker gets a pause between runs; 0 runs again at once. Never past the job's own interval.",
+          "default": "1s",
           "x-seshi-format": "duration",
           "anyOf": [
             {
