@@ -1,10 +1,13 @@
 /** A session's history: what its transcript and its parents' logs say of where it has been. Its
- * own file, since it wraps `openSync` to swap a transcript as it is opened. */
+ * own file, since it wraps `openSync` and `readSync` to write over a transcript as it is read. */
 
+import { createHash } from "node:crypto";
 import {
+  closeSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   renameSync,
   rmSync,
   statSync,
@@ -14,11 +17,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keepHistory, type ScanCache, sessionHistory } from "./history";
+import { keepHistory, type ScanCache, scannedBytes, sessionHistory } from "./history";
 import { emptyState, type SessionState } from "./state";
 
 /** Run once, just before the next file is opened. */
 let onOpen: ((path: string) => void) | undefined;
+/** Run once, just after the next read. */
+let afterRead: (() => void) | undefined;
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
@@ -30,6 +35,13 @@ vi.mock("node:fs", async (original) => {
       run?.(String(args[0]));
       return fs.openSync(...args);
     },
+    readSync: ((...args: unknown[]) => {
+      const n = (fs.readSync as (...all: unknown[]) => number)(...args);
+      const run = afterRead;
+      afterRead = undefined;
+      run?.();
+      return n;
+    }) as typeof fs.readSync,
   };
 });
 
@@ -39,6 +51,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "seshi-history-"));
   host = { env: {}, home: dir, platform: process.platform };
   onOpen = undefined;
+  afterRead = undefined;
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -158,6 +171,39 @@ describe("a pass's scans", () => {
     }
     // Each one's own log, and their parent's once.
     expect(reads).toBe(3);
+  });
+});
+
+describe("scannedBytes", () => {
+  const before = `${JSON.stringify({ id: "s1", cwd: "/app" })}\n${JSON.stringify({ id: "s1", text: "one" })}\n`;
+  const hash = createHash("sha256").update(before).digest("hex");
+  const offset = Buffer.byteLength(before);
+
+  it("gives the bytes the check read, not ones written over them after", () => {
+    writeFileSync(logOf("s1"), before);
+    const fd = openSync(logOf("s1"), "r");
+    try {
+      // Written over in place, at the same length, as soon as the file is first read: an earlier
+      // folder, and the line to be sent.
+      afterRead = () =>
+        writeFileSync(logOf("s1"), before.replace('"/app"', '"/xyz"').replace('"one"', '"two"'));
+      const got = scannedBytes(fd, { offset, hash }, before.indexOf("\n") + 1, offset);
+      expect(got === "changed" ? got : got.toString("utf8")).toBe(
+        `${JSON.stringify({ id: "s1", text: "one" })}\n`,
+      );
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  it("says the bytes changed when they no longer hash as they were read", () => {
+    writeFileSync(logOf("s1"), before.replace('"/app"', '"/xyz"'));
+    const fd = openSync(logOf("s1"), "r");
+    try {
+      expect(scannedBytes(fd, { offset, hash }, 0, offset)).toBe("changed");
+    } finally {
+      closeSync(fd);
+    }
   });
 });
 

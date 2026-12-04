@@ -229,6 +229,28 @@ export function unchangedLog(log: LogRead): boolean {
   }
 }
 
+/** The bytes from `start` to `end` of the open file `fd`, read in one go with all that a scan
+ * read of it (`log`), so the bytes sent are the bytes checked; `"changed"` when that part of it
+ * no longer hashes as it did. */
+export function scannedBytes(
+  fd: number,
+  log: { offset: number; hash: string },
+  start: number,
+  end: number,
+): Buffer | "changed" {
+  const length = Math.max(log.offset, end);
+  const all = Buffer.alloc(length);
+  let read = 0;
+  while (read < length) {
+    const n = readSync(fd, all, read, length - read, read);
+    if (n === 0) break;
+    read += n;
+  }
+  if (read < log.offset) return "changed";
+  const hash = createHash("sha256").update(all.subarray(0, log.offset)).digest("hex");
+  return hash === log.hash ? all.subarray(start, Math.min(end, read)) : "changed";
+}
+
 /** sha256 of the open file `fd`'s first `length` bytes (fewer when it is shorter). */
 export function hashOf(fd: number, length: number): string {
   const hash = createHash("sha256");

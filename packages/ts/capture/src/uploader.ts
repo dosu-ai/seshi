@@ -27,11 +27,11 @@ import {
 import { appendLog } from "./files";
 import {
   type History,
-  hashOf,
   historyFacts,
   keepHistory,
   type LogRead,
   type ScanCache,
+  scannedBytes,
   sessionHistory,
   unchangedLog,
 } from "./history";
@@ -1287,23 +1287,35 @@ export class Uploader {
   ): { text: string; end: number } | null | "changed" {
     const length = size - start;
     if (length <= 0) return null;
-    const buffer = Buffer.alloc(length);
     const fd = openSync(path, "r");
-    let read = 0;
+    let bytes: Buffer;
     try {
       if (scanned?.ino !== undefined && fstatSync(fd).ino !== scanned.ino) return "changed";
-      if (scanned?.hash !== undefined && hashOf(fd, scanned.offset) !== scanned.hash) {
-        return "changed";
-      }
-      while (read < length) {
-        const n = readSync(fd, buffer, read, length - read, start + read);
-        if (n === 0) break;
-        read += n;
+      if (scanned?.hash !== undefined) {
+        // One read for the check and the piece: what is sent is what was checked, whatever is
+        // written to the file meanwhile.
+        const checked = scannedBytes(
+          fd,
+          { offset: scanned.offset, hash: scanned.hash },
+          start,
+          size,
+        );
+        if (checked === "changed") return "changed";
+        bytes = checked;
+      } else {
+        const buffer = Buffer.alloc(length);
+        let got = 0;
+        while (got < length) {
+          const n = readSync(fd, buffer, got, length - got, start + got);
+          if (n === 0) break;
+          got += n;
+        }
+        bytes = buffer.subarray(0, got);
       }
     } finally {
       closeSync(fd);
     }
-    const bytes = buffer.subarray(0, read);
+    const read = bytes.length;
     if (encoding === "json") {
       const text = bytes.toString("utf8");
       try {
