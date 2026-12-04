@@ -6,8 +6,8 @@
 # a multi-platform build needs no emulation.
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS fetch
 ARG SESHI_VERSION
-ARG SESHI_SHA256_AMD64=bb8435d5dc18c9535e259eff75bf467e2289a2b6ccf6880fcd5796fe81c8642c
-ARG SESHI_SHA256_ARM64=6867d68e9ff8a21f9824024d71d9c369ad854dd9c2deb8974cf4e9c1e4a06335
+ARG SESHI_SHA256_AMD64=05d93e88c548927ae5b511b7e5473f953198fcea0ade3a1a0c49519486685b98
+ARG SESHI_SHA256_ARM64=4f3e8acb1b1290a588e768f733f3d11e96ba7b227c4404e7738c0ad6cc24ed6e
 ARG TARGETARCH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \

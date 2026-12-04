@@ -18,8 +18,8 @@ args:
     # pattern that admits only it, with each release, so the kit at tag vX.Y.Z installs seshi
     # X.Y.Z. The Dockerfile checks the archive against the digests committed for that release
     # alone, so no other version is offered: another release needs that release's kit.
-    default: "0.36.1"
-    pattern: '^0\.36\.1$'
+    default: "0.55.0"
+    pattern: '^0\.55\.0$'
     description: seshi release to install (this kit's release only)
     buildArg: SESHI_VERSION
   server:
