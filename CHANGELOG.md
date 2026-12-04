@@ -1,3 +1,10 @@
+# [0.55.0](https://github.com/dosu-ai/seshi/compare/v0.54.0...v0.55.0) (2026-12-04)
+
+
+### Features
+
+* **deploy:** OpenTofu modules for AWS (bucket, members, Fargate, EKS) and a deploy guide ([#159](https://github.com/dosu-ai/seshi/issues/159)) ([c60b891](https://github.com/dosu-ai/seshi/commit/c60b891dd4ae5af9f4fd62c8ba89c80892dff5dd))
+
 # [0.54.0](https://github.com/dosu-ai/seshi/compare/v0.53.0...v0.54.0) (2026-12-04)
 
 
