@@ -8,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -1527,6 +1528,36 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       await up.pass();
       expect(session("swapped").excluded).toMatchObject({ entry: join(dir, "clients") });
       expect(sent()).not.toContain("secret");
+    });
+
+    it("sends nothing of a transcript rewritten in place, at the same length, once it was read", async () => {
+      const path = transcript("rewritten");
+      const clients = join(dir, "clients");
+      const was = { id: "rewritten", text: "x".repeat(200) };
+      const now = { id: "rewritten", moved: clients, text: "" };
+      now.text = "y".repeat(JSON.stringify(was).length - JSON.stringify(now).length);
+      write(path, [{ id: "rewritten", cwd: join(dir, "app") }, was]);
+      const { ino, size } = statSync(path);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("rewritten");
+      // Once the uploader has read it, the same file is written again before the upload reads
+      // it: as long as it was, with a line saying the session moved.
+      onRead = () => {
+        onRead = undefined;
+        onIdentify = () => {
+          onIdentify = undefined;
+          write(path, [{ id: "rewritten", cwd: join(dir, "app") }, now]);
+        };
+      };
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      expect(statSync(path)).toMatchObject({ ino, size });
+      expect(sent()).not.toContain("clients");
+      await up.pass();
+      expect(session("rewritten").excluded).toMatchObject({ entry: clients });
+      expect(sent()).not.toContain("clients");
     });
 
     it("keeps a session out when a grandparent turned capture off, through a parent known only on disk", async () => {

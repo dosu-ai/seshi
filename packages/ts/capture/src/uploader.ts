@@ -281,6 +281,12 @@ function mustSendWhole(
   );
 }
 
+/** Every folder `text` names is one `session` was judged by. */
+function namesOnlyJudged(agent: CaptureAgent, text: string, session: SessionState): boolean {
+  const judged = new Set(session.folders ?? (session.cwd ? [session.cwd] : []));
+  return (agent.folders?.(text) ?? []).every((folder) => judged.has(folder));
+}
+
 function whyNotSessionTranscript(
   agent: CaptureAgent,
   path: string,
@@ -1460,6 +1466,14 @@ export class Uploader {
         : undefined;
     const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent.encoding, whole, scanned);
     if (!piece || piece === "changed") return { stop: {} };
+    // What goes up names only folders the session was judged by. Bytes rewritten in place since
+    // its history was read can name another: the next pass reads the file again from its start.
+    if (scanned !== undefined && !namesOnlyJudged(agent, piece.text, session)) {
+      await this.save(key, (s) => {
+        delete s.folders_read;
+      });
+      return { stop: {} };
+    }
     let secret = session.secret;
     if (!secret || !session.sent) {
       secret ??= newSecret();
