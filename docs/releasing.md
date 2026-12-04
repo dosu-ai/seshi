@@ -1,8 +1,24 @@
 # Releasing seshi
 
-Releases are automatic: every push to `main` with a Conventional Commit since the last
-`vX.Y.Z` tag is one (`release.config.js`, `.github/workflows/ci.yml`). Nothing is released
-from any other branch, and nothing is published by hand.
+Releases run as a weekly train: every Wednesday at 16:00 UTC, the `ci` workflow runs its gates
+on `main` and cuts a release if there is a release-triggering commit (`feat`, `fix`, `perf`, or a
+breaking change) since the last `vX.Y.Z` tag (`release.config.js`, `.github/workflows/ci.yml`).
+Other Conventional Commits (`docs`, `chore`, `ci`, …) ride along in the next one. Merges to `main` in between are tested but
+not released, so a week's changes, and any upgrade steps they need, ship together as one
+version.
+
+To release between trains (a fix that can't wait, or a second release in a week), run the
+workflow by hand on `main` with `release` set:
+
+```sh
+gh workflow run ci.yml --ref main -f release=true
+```
+
+or open **Actions → ci → Run workflow**, pick `main` and tick `release`. It runs the same gates
+and the same jobs as the train. A run that finds no release-triggering commit since the last tag
+releases nothing. If `main` moves while a run's gates are going, semantic-release will not
+release the older commit, and the `release` job fails saying so: run it again by hand. Nothing is released from any other branch, and nothing is published by hand
+outside this workflow.
 
 ## What a release does
 
