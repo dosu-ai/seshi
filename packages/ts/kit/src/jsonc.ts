@@ -69,7 +69,11 @@ export function parseJsonc(text: string): unknown {
   let plain = "";
   let before = "";
   all.forEach((t, n) => {
-    if (t.kind === "comment") return;
+    // A comment parts what is on either side of it, as space does: `1/* c */2` is two values.
+    if (t.kind === "comment") {
+      plain += " ";
+      return;
+    }
     const part = text.slice(t.start, t.end);
     if (t.kind === "space") {
       plain += part.replace("﻿", "");

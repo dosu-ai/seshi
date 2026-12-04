@@ -97,6 +97,12 @@ describe("JSON with comments", () => {
     expect(parseJsonc('{"a": [1,],}')).toEqual({ a: [1] });
   });
 
+  it("reads a comment as space between what is on either side of it", () => {
+    expect(() => parseJsonc('{"custom": {"timeout": 1/* note */2}}')).toThrow();
+    expect(() => parseJsonc('{"a": tr/* x */ue}')).toThrow();
+    expect(parseJsonc('{"a":/* c */1,/* d */"b": 2}')).toEqual({ a: 1, b: 2 });
+  });
+
   it("gives back an object with no keys as it was, install after install", () => {
     const status = { statusLine: { type: "command", command: "seshi statusline" } };
     for (const text of [
