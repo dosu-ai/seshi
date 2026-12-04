@@ -5647,51 +5647,77 @@ describe("LanceIndex", () => {
       }
     });
 
-    it("repairs a gathered build commit by reading its pages again, whichever step it stopped before", async () => {
-      // Pages of two entries. Gathered into one commit, alice's pages name c1, r1 and t1 twice;
-      // gathered into commits of six records or more (a session here is about three), the
-      // crash is in the second, after the first moved the cursor.
-      const layouts = [
-        { batch: 1000, nth: 1, commits: ["alice:c1,r1,x1,x2,n1-", "bob:b1"] },
-        { batch: 6, nth: 2, commits: ["alice:c1,r1", "alice:x1,x2,c1-", "alice:r1,n1-", "bob:b1"] },
-      ];
-      for (const { commits, ...options } of layouts) {
-        for (const s of services.splice(0)) await s.close();
-        rmSync(join(dir, "bucket"), { recursive: true, force: true });
-        const location = join(dir, `clean-${options.batch}`);
-        const built = service(location, undefined, { pageSize: 2, ...options });
-        const clean = await buildScenario(built, false);
-        expect(built.counted.pages).toEqual(commits);
+    // A test for each step a commit can stop before, each against the same clean run. The clean
+    // run is made once, by the first test that needs it, so a step can also be run on its own.
+    type Snapshot = Awaited<ReturnType<typeof snapshot>>;
+
+    /** Clears what the test's last run left, for another run in the same test. */
+    async function fresh() {
+      for (const s of services.splice(0)) await s.close();
+      rmSync(join(dir, "bucket"), { recursive: true, force: true });
+    }
+
+    // Pages of two entries. Gathered into one commit, alice's pages name c1, r1 and t1 twice;
+    // gathered into commits of six records or more (a session here is about three), the crash
+    // is in the second, after the first moved the cursor.
+    describe.each([
+      { batch: 1000, nth: 1, commits: ["alice:c1,r1,x1,x2,n1-", "bob:b1"] },
+      { batch: 6, nth: 2, commits: ["alice:c1,r1", "alice:x1,x2,c1-", "alice:r1,n1-", "bob:b1"] },
+    ])("a build gathered into commits of $batch records", ({ commits, ...options }) => {
+      let built: Promise<{ clean: Snapshot; pages: string[] }> | undefined;
+      const cleanBuild = () => {
+        built ??= (async () => {
+          const run = service(join(dir, "clean"), undefined, { pageSize: 2, ...options });
+          return { clean: await buildScenario(run, false), pages: run.counted.pages };
+        })();
+        return built;
+      };
+
+      it("gathers its pages into those commits", async () => {
+        const { clean, pages } = await cleanBuild();
+        expect(pages).toEqual(commits);
         expect(clean.found.gamma).toEqual([]);
         expect(clean.found.alpha).toHaveLength(2);
         expect(clean.found["epsil*"].length).toBeGreaterThan(0);
-        for (const step of COMMIT_STEPS) {
-          for (const s of services.splice(0)) await s.close();
-          rmSync(join(dir, "bucket"), { recursive: true, force: true });
+      });
+
+      it.each(COMMIT_STEPS)(
+        "is repaired by reading its pages again when a commit stopped before %s",
+        async (step) => {
+          const { clean } = await cleanBuild();
+          await fresh();
           const crashed = await buildScenario(
-            service(join(dir, `crash-${options.batch}-${step}`), step, { pageSize: 2, ...options }),
+            service(join(dir, `crash-${step}`), step, { pageSize: 2, ...options }),
             true,
           );
-          expect({ batch: options.batch, step, ...crashed }).toEqual({
-            batch: options.batch,
-            step,
-            ...clean,
-          });
-        }
-      }
+          expect(crashed).toEqual(clean);
+        },
+      );
     });
 
-    it("is repaired by reading the page again, whichever step it stopped before", async () => {
-      const clean = await scenario(service(join(dir, "clean")), false);
-      expect(clean.found.gamma).toEqual([]);
-      expect(clean.found.alpha).toHaveLength(2);
-      expect(clean.found["epsil*"].length).toBeGreaterThan(0);
-      for (const step of COMMIT_STEPS) {
-        for (const s of services.splice(0)) await s.close();
-        rmSync(join(dir, "bucket"), { recursive: true, force: true });
-        const crashed = await scenario(service(join(dir, `crash-${step}`), step), true);
-        expect({ step, ...crashed }).toEqual({ step, ...clean });
-      }
+    describe("a page committed on its own", () => {
+      let built: Promise<Snapshot> | undefined;
+      const cleanRun = () => {
+        built ??= scenario(service(join(dir, "clean")), false);
+        return built;
+      };
+
+      it("is indexed whole", async () => {
+        const clean = await cleanRun();
+        expect(clean.found.gamma).toEqual([]);
+        expect(clean.found.alpha).toHaveLength(2);
+        expect(clean.found["epsil*"].length).toBeGreaterThan(0);
+      });
+
+      it.each(COMMIT_STEPS)(
+        "is repaired by reading the page again when it stopped before %s",
+        async (step) => {
+          const clean = await cleanRun();
+          await fresh();
+          const crashed = await scenario(service(join(dir, `crash-${step}`), step), true);
+          expect(crashed).toEqual(clean);
+        },
+      );
     });
   });
 });
