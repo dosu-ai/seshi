@@ -1,3 +1,10 @@
+# [0.54.0](https://github.com/dosu-ai/seshi/compare/v0.53.0...v0.54.0) (2026-12-04)
+
+
+### Features
+
+* **pricing:** price 1-hour cache writes and Claude fast mode ([#161](https://github.com/dosu-ai/seshi/issues/161)) ([e31a9d7](https://github.com/dosu-ai/seshi/commit/e31a9d7a924818f81d0bf7101013ad21bb07a914))
+
 # [0.53.0](https://github.com/dosu-ai/seshi/compare/v0.52.1...v0.53.0) (2026-12-03)
 
 
