@@ -5648,7 +5648,8 @@ describe("LanceIndex", () => {
     });
 
     // A test for each step a commit can stop before, each against the same clean run. The clean
-    // run is made once, by the first test that needs it, so a step can also be run on its own.
+    // run is made by the first test that needs it and kept once it succeeds: a step can also be
+    // run on its own, and a run that failed is made again by the next test.
     type Snapshot = Awaited<ReturnType<typeof snapshot>>;
 
     /** Clears what the test's last run left, for another run in the same test. */
@@ -5664,9 +5665,9 @@ describe("LanceIndex", () => {
       { batch: 1000, nth: 1, commits: ["alice:c1,r1,x1,x2,n1-", "bob:b1"] },
       { batch: 6, nth: 2, commits: ["alice:c1,r1", "alice:x1,x2,c1-", "alice:r1,n1-", "bob:b1"] },
     ])("a build gathered into commits of $batch records", ({ commits, ...options }) => {
-      let built: Promise<{ clean: Snapshot; pages: string[] }> | undefined;
-      const cleanBuild = () => {
-        built ??= (async () => {
+      let built: { clean: Snapshot; pages: string[] } | undefined;
+      const cleanBuild = async () => {
+        built ??= await (async () => {
           const run = service(join(dir, "clean"), undefined, { pageSize: 2, ...options });
           return { clean: await buildScenario(run, false), pages: run.counted.pages };
         })();
@@ -5696,9 +5697,9 @@ describe("LanceIndex", () => {
     });
 
     describe("a page committed on its own", () => {
-      let built: Promise<Snapshot> | undefined;
-      const cleanRun = () => {
-        built ??= scenario(service(join(dir, "clean")), false);
+      let built: Snapshot | undefined;
+      const cleanRun = async () => {
+        built ??= await scenario(service(join(dir, "clean")), false);
         return built;
       };
 
