@@ -63,7 +63,14 @@ describe("Copilot CLI's log", () => {
     const subagent = LINES.find((l) => l.includes('"subagent.started"')) as string;
     expect(records(`${subagent}\n`, { offset: 0, session_id: SESSION })).toEqual([]);
     // Event families the fixture has none of, as recorded from Copilot CLI 1.0.120.
-    for (const type of ["skill.invoked", "system.message", "instruction.update", "abort"]) {
+    for (const type of [
+      "skill.invoked",
+      "system.message",
+      "instruction.update",
+      "abort",
+      "permission.assentDetected",
+      "prompt_cache_tool_update",
+    ]) {
       const line = JSON.stringify({ type, data: {}, id: "e", timestamp: "2026-11-20T10:00:00Z" });
       expect(records(`${line}\n`, { offset: 0, session_id: SESSION }), type).toEqual([]);
     }

@@ -26,8 +26,8 @@ const LETTA = lettaAdapter({
     ),
 });
 
-/** Every line of `text` is an event in Copilot's shape, of any family (`skill.invoked`,
- * `system.message`, `instruction.update`, …). */
+/** Every line of `text` is an event in Copilot's shape, of any name (`skill.invoked`,
+ * `permission.assentDetected`, `prompt_cache_tool_update`, …). */
 function onlyEvents(text: string): boolean {
   return text.split("\n").every((line) => {
     if (line.trim() === "") return true;
@@ -36,7 +36,7 @@ function onlyEvents(text: string): boolean {
       return (
         isObject(row) &&
         typeof row.type === "string" &&
-        /^[a-z_]+(\.[a-z_]+)+$/.test(row.type) &&
+        row.type !== "" &&
         isObject(row.data) &&
         typeof row.id === "string"
       );

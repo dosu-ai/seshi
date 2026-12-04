@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
 import { type CaptureAgent, type CaptureHost, keptAgentDir } from "@seshi/kit";
@@ -645,10 +654,11 @@ export class Uploader {
         if (org.changed) snapshot = await this.rulesOf();
       }
       session = await this.startOf(key, session, agent, path, state);
+      session = await this.parentFromLog(key, session, agent, path);
       session = await this.movedTo(key, session, agent, path);
       const place = placeOf(session.cwd);
       const judged = await this.withParentsMoved(session, agent, state);
-      const decision = this.decision(snapshot, session, place, judged);
+      const decision = this.decision(snapshot, session, place, judged.state, judged.folders);
       if (decision.excluded) {
         const excluded = decision.excluded;
         const at = this.now().toISOString();
@@ -1017,19 +1027,23 @@ export class Uploader {
     }
   }
 
+  /** `folders`: more the session is judged by, its parents' that the state has no record of. */
   private decision(
     snapshot: RulesSnapshot,
     session: SessionState,
     place: Place,
     state: CaptureState,
+    folders: readonly string[] = [],
   ): Decision {
+    const seen = new Set([...otherFolders(state, session.agent, session, place.cwd), ...folders]);
+    if (place.cwd !== undefined) seen.delete(place.cwd);
     return decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
         place,
         ...stateFacts(state, session.agent, session, this.now()),
-        seen: otherFolders(state, session.agent, session, place.cwd).map(placeOf),
+        seen: [...seen].map(placeOf),
       },
       this.host.platform,
     );
@@ -1089,26 +1103,58 @@ export class Uploader {
     );
   }
 
-  /** The state `session` is judged by: with the folders its parents' transcripts say they moved
-   * to read first, so a parent that moved into an excluded folder keeps it out in this pass. */
+  /** `session` with the parent its transcript names, when no hook or sweep recorded one (a hook
+   * that ran before it could read it): so the parent's toggle and folders hold before anything
+   * of it is sent. */
+  private async parentFromLog(
+    key: string,
+    session: SessionState,
+    agent: CaptureAgent,
+    path: string,
+  ): Promise<SessionState> {
+    if (session.parent_session_id !== undefined) return session;
+    const info = identifySafely(agent, path, readHead(path));
+    const parent = info?.session_id === session.session_id ? info.parent_session_id : undefined;
+    if (!parent) return session;
+    return (
+      (await this.save(key, (s) => {
+        s.parent_session_id ??= parent;
+      })) ?? { ...session, parent_session_id: parent }
+    );
+  }
+
+  /** The state `session` is judged by, with the folders its parents' transcripts say they moved
+   * to read first, so a parent that moved into an excluded folder keeps it out in this pass. A
+   * parent the state has no record of (older than the sweep looks back) is read from its log
+   * where the agent keeps it: its folders come back as `folders`. */
   private async withParentsMoved(
     session: SessionState,
     agent: CaptureAgent,
     state: CaptureState,
-  ): Promise<CaptureState> {
-    if (!agent.folders || session.parent_session_id === undefined) return state;
+  ): Promise<{ state: CaptureState; folders: string[] }> {
+    if (!agent.folders || session.parent_session_id === undefined) return { state, folders: [] };
+    const folders: string[] = [];
     const visited = new Set<string>();
     let parent: string | undefined = session.parent_session_id;
     while (parent !== undefined && !visited.has(parent)) {
       visited.add(parent);
       const key = sessionKey(agent.name, parent);
       const above = readState(this.paths).sessions[key];
-      if (!above) break;
-      const path = await this.transcriptOf(key, above, agent);
-      if (path) await this.movedTo(key, above, agent, path);
-      parent = above.parent_session_id;
+      if (above) {
+        const path = await this.transcriptOf(key, above, agent);
+        if (path) await this.movedTo(key, above, agent, path);
+        parent = above.parent_session_id;
+        continue;
+      }
+      const path = agent.locate?.(parent, this.host);
+      const size = path ? this.sizeOf(path) : undefined;
+      if (!path || size === undefined) break;
+      const info = identifySafely(agent, path, readHead(path));
+      if (info?.cwd) folders.push(info.cwd);
+      folders.push(...(readFolders(agent, path, 0, size)?.folders ?? []));
+      parent = info?.parent_session_id;
     }
-    return readState(this.paths);
+    return { state: readState(this.paths), folders };
   }
 
   /** How much of `path` may be sent for an agent whose transcript records folder moves: what
@@ -1264,19 +1310,22 @@ export class Uploader {
     await this.save(key, this.refusedStep(code, text, size));
   }
 
+  /** `ino`: the file the folder scan read; `"changed"` when `path` is another file now. */
   private piece(
     path: string,
     start: number,
     size: number,
     encoding: "jsonl" | "json",
     whole: boolean,
-  ): { text: string; end: number } | null {
+    ino?: number,
+  ): { text: string; end: number } | null | "changed" {
     const length = size - start;
     if (length <= 0) return null;
     const buffer = Buffer.alloc(length);
     const fd = openSync(path, "r");
     let read = 0;
     try {
+      if (ino !== undefined && fstatSync(fd).ino !== ino) return "changed";
       while (read < length) {
         const n = readSync(fd, buffer, read, length - read, start + read);
         if (n === 0) break;
@@ -1458,8 +1507,13 @@ export class Uploader {
       await this.refuse(key, "tool_calls_not_redactable", why, size);
       return { stop: { failed: true } };
     }
-    const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent.encoding, whole);
-    if (!piece) return { stop: {} };
+    // The file the folder scan read, or nothing: the next pass reads the new one first.
+    const scanned =
+      agent.folders && from === path && session.folders_read?.path === path
+        ? session.folders_read.ino
+        : undefined;
+    const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent.encoding, whole, scanned);
+    if (!piece || piece === "changed") return { stop: {} };
     let secret = session.secret;
     if (!secret || !session.sent) {
       secret ??= newSecret();

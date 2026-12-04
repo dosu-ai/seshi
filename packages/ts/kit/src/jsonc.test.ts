@@ -43,6 +43,12 @@ describe("JSON with comments", () => {
     expect(parseJsonc(added)).toMatchObject({ theme: ["dark"], padding: 1 });
 
     expect(parseJsonc(editJsonc("{ // empty\n}", { a: 1 }))).toEqual({ a: 1 });
+    // The next key's comment stays with it.
+    const documented =
+      '{\n  "statusLine": {"command": "x"}, // seshi\'s\n  // My model.\n  "model": "auto"\n}\n';
+    expect(editJsonc(documented, { model: "auto" })).toBe(
+      '{\n  // My model.\n  "model": "auto"\n}\n',
+    );
     // A comma in a comment after the last key is not its trailing comma.
     const commented = '{\n  "statusLine": {"command": "x"} /* mine, kept */\n}\n';
     expect(editJsonc(commented, {})).toBe("{\n   /* mine, kept */\n}\n");

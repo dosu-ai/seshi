@@ -1390,8 +1390,14 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
   describe("the folders a transcript says its session moved to", () => {
     // An agent whose lines say where the session moved (`{ moved }`), as Copilot CLI's do.
     let onRead: (() => void) | undefined;
+    let onIdentify: (() => void) | undefined;
     const moving: CaptureAgent = {
       ...agent,
+      identify: (path, head) => {
+        onIdentify?.();
+        return agent.identify(path, head);
+      },
+      locate: (id) => (existsSync(transcript(id)) ? transcript(id) : undefined),
       folders: (text) => {
         onRead?.();
         return text
@@ -1406,6 +1412,7 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
 
     beforeEach(async () => {
       onRead = undefined;
+      onIdentify = undefined;
       await updateState(paths, (st) => {
         st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
       });
@@ -1467,6 +1474,52 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(uploaded()).toEqual([]);
     });
 
+    it("judges a subagent by a parent seshi has no record of, from the parent's log", async () => {
+      write(transcript("old-parent"), [
+        { id: "old-parent", cwd: join(dir, "app") },
+        { id: "old-parent", moved: join(dir, "clients") },
+      ]);
+      // Older than the sweep looks back: never recorded.
+      const before = new Date("2026-09-01T00:00:00Z");
+      utimesSync(transcript("old-parent"), before, before);
+      write(transcript("child"), [
+        { id: "child", cwd: join(dir, "app"), parent: "old-parent" },
+        { id: "child", text: "what the parent told it" },
+      ]);
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(readState(paths).sessions["fake:old-parent"]).toBeUndefined();
+      expect(session("child").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(uploaded()).toEqual([]);
+    });
+
+    it("sends nothing from a file that replaced the one it read", async () => {
+      const path = transcript("swapped");
+      write(path, [
+        { id: "swapped", cwd: join(dir, "app") },
+        { id: "swapped", text: "one ".repeat(40) },
+      ]);
+      // Once the scan has read it, another file takes its place before the upload reads it.
+      onRead = () => {
+        onRead = undefined;
+        onIdentify = () => {
+          onIdentify = undefined;
+          const next = `${path}.next`;
+          write(next, [
+            { id: "swapped", cwd: join(dir, "app") },
+            { id: "swapped", moved: join(dir, "clients") },
+            { id: "swapped", text: "secret" },
+          ]);
+          renameSync(next, path);
+        };
+      };
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true });
+      expect(sent()).not.toContain("clients");
+      await up.pass();
+      expect(session("swapped").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(sent()).not.toContain("secret");
+    });
+
     it("reads a transcript that moved to another file from its start", async () => {
       write(transcript("s1"), [
         { id: "s1", cwd: join(dir, "app") },
@@ -1487,6 +1540,25 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
       expect(server.uploads).toHaveLength(1);
     });
+  });
+
+  it("reads the parent a hook missed from the transcript before sending, with no sweep", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      st.sessions["fake:mom"] = {
+        agent: "fake",
+        session_id: "mom",
+        first_seen: "x",
+        toggle: "off",
+      };
+    });
+    writeFileSync(transcript("kid"), `${JSON.stringify({ id: "kid", cwd: dir, parent: "mom" })}\n`);
+    // A hook that could not read it said no parent.
+    hooked("kid");
+    await listed().pass();
+    expect(session("kid").parent_session_id).toBe("mom");
+    expect(server.uploads).toEqual([]);
   });
 
   it("adds the parent a known session's transcript names", async () => {

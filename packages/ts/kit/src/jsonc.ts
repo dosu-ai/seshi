@@ -143,7 +143,16 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
     if (!Object.hasOwn(updated, prop.key)) {
       const after = skipSpace(plain, prop.valueEnd);
       if (plain[after] === ",") {
-        removed.push({ start: prop.start, end: skipSpace(plain, after + 1) });
+        // To the end of its line, so a comment above the next key stays with it.
+        let end = after + 1;
+        while (end < plain.length && /[ \t\r]/.test(plain[end] as string)) end++;
+        if (plain[end] !== "\n") {
+          removed.push({ start: prop.start, end });
+          return;
+        }
+        const lineStart = plain.lastIndexOf("\n", prop.start - 1) + 1;
+        const alone = /^[ \t]*$/.test(plain.slice(lineStart, prop.start));
+        removed.push({ start: alone ? lineStart : prop.start, end: end + 1 });
         return;
       }
       // The last: from the comma after the last key kept before it, or with its own trailing
