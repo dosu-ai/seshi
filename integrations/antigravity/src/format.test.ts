@@ -9,6 +9,8 @@ const LOG = readFileSync(
   "utf8",
 );
 const LINES = LOG.trimEnd().split("\n");
+/** The id of the fixture's subagent call: its conversation, named by its start and its report. */
+const CHILD = "subagent-7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d";
 
 const normalize = (transcript: string, chunk?: { offset: number; session_id: string }) =>
   ANTIGRAVITY_FORMAT.normalize(transcript, chunk) as NormalizedTranscript;
@@ -32,13 +34,13 @@ describe("Antigravity's step log", () => {
       ["step-2", "read_file"],
       ["step-7", "edit_file"],
       ["step-9", "run_command"],
-      ["step-10", "invoke_subagent"],
+      [CHILD, "invoke_subagent"],
     ]);
     const results = records.filter((r) => r.role === "tool");
     // The subagent's report comes back to the call that started it, after its start.
     expect(results.map((r) => ("tool_call_id" in r ? r.tool_call_id : ""))).toEqual([
       ...calls.map((c) => c.id),
-      "step-10",
+      CHILD,
     ]);
   });
 
@@ -69,13 +71,13 @@ describe("Antigravity's step log", () => {
       (r) => r.role === "tool" && (text(r) as string).includes("years_between divides"),
     );
     // Step 10 said which subagent the call at step 8 started.
-    expect(report).toMatchObject({ role: "tool", tool_call_id: "step-10" });
-    // Alone, as a chunk without the start: a result of its own, still a tool's output.
+    expect(report).toMatchObject({ role: "tool", tool_call_id: CHILD });
+    // Alone, in a piece without the start: the same call's, by the subagent's conversation.
     const alone = normalize(`${LINES.find((l) => l.includes("sender="))}\n`, {
       offset: 999,
       session_id: "s",
     }).records;
-    expect(alone).toMatchObject([{ role: "tool", tool_call_id: "step-11" }]);
+    expect(alone).toMatchObject([{ role: "tool", tool_call_id: CHILD }]);
   });
 
   it("marks a step failed only when it failed, not while it still runs", () => {
@@ -88,18 +90,6 @@ describe("Antigravity's step log", () => {
     expect(at("DONE")).not.toHaveProperty("ok");
     expect(at("ERROR")).toMatchObject({ ok: false });
     expect(at("CANCELED")).toMatchObject({ ok: false });
-  });
-
-  it("normalizes chunk by chunk as it does whole, wherever the log is cut", () => {
-    const whole = normalize(LOG, { offset: 0, session_id: "s" }).records;
-    for (const cut of [3, 8, 9, 10]) {
-      const first = `${LINES.slice(0, cut).join("\n")}\n`;
-      const second = `${LINES.slice(cut).join("\n")}\n`;
-      expect([
-        ...normalize(first, { offset: 0, session_id: "s" }).records,
-        ...normalize(second, { offset: first.length, session_id: "s" }).records,
-      ]).toEqual(whole);
-    }
   });
 
   it("takes a subagent's opening instruction, sent by its parent, as its synthetic user turn", () => {
@@ -163,9 +153,8 @@ describe("Antigravity's step log", () => {
       row(9, "GENERIC", { content: "d" }),
       row(10, "PLANNER_RESPONSE", { content: "Done." }),
     ];
-    // (A subagent's report is not among them: it can come long after the call that started it,
-    // and a piece without that call names it a result of its own.)
-    for (const lines of [approved, between]) {
+    // And the recorded session: a subagent's report, many steps after the call that started it.
+    for (const lines of [approved, between, LINES]) {
       const log = `${lines.join("\n")}\n`;
       const whole = normalize(log, { offset: 0, session_id: "s" }).records;
       for (let k = 1; k < lines.length; k++) {

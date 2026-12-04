@@ -84,7 +84,7 @@
       "text": "invoke_subagent {\"Prompt\":\"List every helper in dates.py that assumes 365-day years.\",\"Role\":\"explore\"}",
       "timestamp": "2026-11-20T10:05:05Z",
       "tool_name": "invoke_subagent",
-      "tool_call_id": "step-10"
+      "tool_call_id": "subagent-7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d"
     },
     {
       "index": 11,
@@ -99,7 +99,7 @@
       "role": "tool_result",
       "text": "Created the following subagent:\n{\n  \"conversationId\": \"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d\"\n}",
       "timestamp": "2026-11-20T10:05:06Z",
-      "tool_call_id": "step-10",
+      "tool_call_id": "subagent-7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
       "tool_name": "invoke_subagent"
     },
     {
@@ -107,7 +107,7 @@
       "role": "tool_result",
       "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-20T10:05:12Z sender=7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d priority=MESSAGE_PRIORITY_HIGH content=years_between divides days by 365.\n</SYSTEM_MESSAGE>",
       "timestamp": "2026-11-20T10:05:12Z",
-      "tool_call_id": "step-10",
+      "tool_call_id": "subagent-7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
       "tool_name": "invoke_subagent"
     },
     {

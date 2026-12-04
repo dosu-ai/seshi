@@ -97,6 +97,11 @@ function argsText(args: unknown): string {
  * in it, as if nothing else came between. */
 const resultId = (step: number) => `step-${step}`;
 
+/** The id of a call that started a subagent, of the result saying so, and of the subagent's
+ * report: its conversation, which the result and the report both name. The report can come many
+ * pieces of the log later; named by the conversation, it is paired with its call in any of them. */
+const subagentId = (conversation: string) => `subagent-${conversation}`;
+
 /** The steps that answer the `count` calls of `rows[at]`, as `resultId` says. */
 function answeringSteps(rows: Json[], at: number, count: number): number[] {
   const out: number[] = [];
@@ -160,10 +165,8 @@ function startedSubagent(content: string): string | undefined {
 
 interface Context {
   calls: LlmCall[];
-  /** The step that answers each call, by the step that made it. */
-  answers: Map<number, number[]>;
-  /** The call that started each subagent, by its conversation. */
-  subagents: Map<string, string>;
+  /** The ids of each turn's calls, by the step that made them. */
+  answers: Map<number, string[]>;
 }
 
 function stepRecords(step: Json, context: Context): NormalizedRecord[] {
@@ -182,17 +185,18 @@ function stepRecords(step: Json, context: Context): NormalizedRecord[] {
         return [{ role: "user", content, timestamp, synthetic: true } as UserRecord];
       }
       // A subagent's report is what the call that started it came back with: a tool's output,
-      // redacted as one. Its call, when this piece of the log has it; else a result of its own.
+      // redacted as one.
       if (from) {
-        const call = context.subagents.get(from) ?? resultId(index);
-        return [{ role: "tool", tool_call_id: call, content, timestamp } as ToolResultRecord];
+        return [
+          { role: "tool", tool_call_id: subagentId(from), content, timestamp } as ToolResultRecord,
+        ];
       }
       return [{ role: "system", content, timestamp } as SystemRecord];
     }
     case "GENERIC": {
-      const result = { role: "tool", tool_call_id: resultId(index), content: output(content) };
       const child = startedSubagent(content);
-      if (child) context.subagents.set(child, resultId(index));
+      const id = child ? subagentId(child) : resultId(index);
+      const result = { role: "tool", tool_call_id: id, content: output(content) };
       return [
         { ...result, ...(failed(step.status) ? { ok: false } : {}), timestamp } as ToolResultRecord,
       ];
@@ -227,7 +231,7 @@ function stepRecords(step: Json, context: Context): NormalizedRecord[] {
           role: "assistant",
           content: null,
           tool_calls: requested.map((c, k) => ({
-            id: resultId(context.answers.get(index)?.[k] ?? index + 1 + k),
+            id: context.answers.get(index)?.[k] ?? resultId(index + 1 + k),
             name: text(c.name) || "tool",
             args: argsText(c.args),
           })),
@@ -254,14 +258,21 @@ export function normalizeAntigravity(
   const records: NormalizedRecord[] = [];
   const calls: LlmCall[] = [];
   const rows = steps(transcript);
-  const answers = new Map<number, number[]>();
+  const byStep = new Map(rows.map((row) => [row.step_index as number, row]));
+  /** The id of the call answered at `step`: by the subagent it started, when it started one. */
+  const answeredAt = (step: number) => {
+    const row = byStep.get(step);
+    const child = row?.type === "GENERIC" ? startedSubagent(text(row.content) ?? "") : undefined;
+    return child ? subagentId(child) : resultId(step);
+  };
+  const answers = new Map<number, string[]>();
   rows.forEach((row, at) => {
     const requested = Array.isArray(row.tool_calls) ? row.tool_calls.length : 0;
     if (row.type === "PLANNER_RESPONSE" && requested > 0) {
-      answers.set(row.step_index as number, answeringSteps(rows, at, requested));
+      answers.set(row.step_index as number, answeringSteps(rows, at, requested).map(answeredAt));
     }
   });
-  const context: Context = { calls, answers, subagents: new Map() };
+  const context: Context = { calls, answers };
   for (const step of rows) records.push(...stepRecords(step, context));
   const used = new Set(records.map((r) => (r as { llm_call?: string }).llm_call));
   const llm_calls = calls.filter((c) => used.has(c.id));
