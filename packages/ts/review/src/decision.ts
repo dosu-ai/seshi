@@ -64,14 +64,24 @@ export function checkScores(scores: unknown): DecisionScores {
   );
 }
 
-/** The label for one part. An LLM's label stands; scores need the policy's thresholds. A part
- * that scored high on `drop` but below its threshold has a high `flag` too, so it is redacted,
- * never allowed. */
-export function labelOf(answer: DecisionAnswer, thresholds: Thresholds | undefined): Label {
-  if (answer.label !== undefined) return answer.label;
-  if (!thresholds) throw new Error("a decision step that answers with scores needs thresholds");
+/** The label for one part, and a decision model's checked scores (only `flag` and `drop`, so
+ * nothing else a provider adds reaches a record). An LLM's label is checked like any answer;
+ * scores need the policy's thresholds. A part likely to need dropping but below the drop
+ * threshold is redacted, never allowed, even if the model scored `flag` lower than `drop`. */
+export function labelOf(
+  answer: DecisionAnswer,
+  thresholds: Thresholds | undefined,
+): { label: Label; scores?: DecisionScores } {
+  if (answer.scores === undefined) return { label: checkLabel({ label: answer.label }) };
+  if (!thresholds) {
+    throw new ProviderError(
+      "no_thresholds",
+      false,
+      "a decision step that answers with scores needs thresholds",
+    );
+  }
   const scores = checkScores(answer.scores);
-  if (scores.drop >= thresholds.drop) return "drop";
-  if (scores.flag >= thresholds.redact) return "redact";
-  return "allow";
+  if (scores.drop >= thresholds.drop) return { label: "drop", scores };
+  if (Math.max(scores.flag, scores.drop) >= thresholds.redact) return { label: "redact", scores };
+  return { label: "allow", scores };
 }

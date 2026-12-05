@@ -132,7 +132,7 @@ export type ReviewDecision =
       redactor_model?: string;
       /** For `review_failed`: which step failed and how. */
       failure?: ReviewFailure;
-      /** For `review_drop` by a decision model: its scores up to the part that dropped. */
+      /** A decision model's scores, part by part up to the part that dropped or failed. */
       scores?: ReviewScores[];
     };
 

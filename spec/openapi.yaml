@@ -4271,6 +4271,17 @@ components:
         policy: { type: string }
         policy_hash: { type: string }
         decision_model: { type: string }
+        scores:
+          type: array
+          description: >-
+            A decision model's scores for each part, up to the part that dropped or failed
+            (`flag`, `drop`). Absent when the decision step is an LLM. Numbers only.
+          items:
+            type: object
+            required: [flag, drop]
+            properties:
+              flag: { type: number, minimum: 0, maximum: 1 }
+              drop: { type: number, minimum: 0, maximum: 1 }
 
     RecordsPage:
       type: object

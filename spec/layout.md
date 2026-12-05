@@ -437,7 +437,7 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   `source_kind`, `owner`, `session_key`, `idempotency_key`, `provenance`; drops add `reason`
   (`review_drop`, `review_failed`), `policy`, `policy_hash`, `decision_model`, and for
   `review_failed` the `failure` (`step`, `code`, `attempts`) and, when the redactor failed,
-  `redactor_model`, and for a decision model's `review_drop` its `scores`; failures add
+  `redactor_model`, and a decision model's `scores` up to the part that dropped or failed; failures add
   `code` and `message`. Never content. Kept 30 days by default (`[records]
   dropped_retention`, `failed_retention`); keys are in time order, so pruning stops at the
   first record to keep.

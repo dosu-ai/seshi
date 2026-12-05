@@ -85,9 +85,11 @@ drop_when = [
 decision = { api_key = { env = "ANTHROPIC_API_KEY" } }
 ```
 
-`drop_when` replaces seshi's generic cases, so keep the ones you still want. It cannot be set
-with a decision `prompt` or `prompt_file`, which is the way to write the whole decision prompt
-yourself.
+`drop_when` replaces seshi's generic cases, so keep the ones you still want. With it, the decision
+prompt also takes what to remove from your categories, in place of seshi's built-in examples, and
+drops records that match a listed case whether or not removing text could make them safe. It
+cannot be set with a decision `prompt` or `prompt_file`, which is the way to write the whole
+decision prompt yourself.
 
 **Before you change a policy**, run `seshi review eval [--policy <id>] [--fixtures <dir>]`. It
 sends seshi's labelled fixtures (or yours) through the policy's real providers and reports label

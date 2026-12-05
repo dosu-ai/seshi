@@ -1410,6 +1410,7 @@ class SourceRecord(Response):
     policy: str | None = None
     policy_hash: str | None = None
     decision_model: str | None = None
+    scores: list[ReviewScores] | None = None
 
 
 class SourceRecordItem(Response):

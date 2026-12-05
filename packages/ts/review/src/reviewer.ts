@@ -73,7 +73,7 @@ export class ModelReviewer implements Reviewer {
     const scored = () => (scores.length > 0 ? { scores } : {});
     for (const part of parts) {
       const result = await this.call(policy, "decision", () => this.decide(policy, part));
-      if (!result.ok) return this.failed(policy, base, result.failure, parts.length);
+      if (!result.ok) return this.failed(policy, base, result.failure, parts.length, scores);
       if (result.value.scores) scores.push(result.value.scores);
       if (result.value.label === "drop") {
         return { action: "drop", reason: "review_drop", ...base, ...scored() };
@@ -91,7 +91,7 @@ export class ModelReviewer implements Reviewer {
     const answers: { findings: RawFinding[]; shown: Entry[] }[] = [];
     for (const { part } of flagged) {
       const result = await this.call(policy, "redactor", () => this.redact(policy, part));
-      if (!result.ok) return this.failed(policy, base, result.failure, parts.length);
+      if (!result.ok) return this.failed(policy, base, result.failure, parts.length, scores);
       answers.push({ findings: result.value, shown: part });
     }
     const applied = applyFindings(
@@ -116,16 +116,21 @@ export class ModelReviewer implements Reviewer {
     base: { policy: string; policy_hash: string; decision_model: string },
     failure: ReviewFailure,
     parts: number,
+    scores: readonly DecisionScores[],
   ): ReviewDecision {
     this.log?.warn(
       `review policy '${policy.id}': the ${failure.step} model failed after ${failure.attempts} call(s) (${failure.code}); on_failure = ${policy.onFailure}`,
     );
     const redactor =
       failure.step === "redactor" ? { redactor_model: modelName(policy.redactor) } : {};
+    const scored = scores.length > 0 ? { scores: [...scores] } : {};
     if (policy.onFailure === "skip") {
-      return { action: "skipped", note: { ...base, ...redactor, findings: [], parts, failure } };
+      return {
+        action: "skipped",
+        note: { ...base, ...redactor, findings: [], parts, ...scored, failure },
+      };
     }
-    return { action: "drop", reason: "review_failed", ...base, ...redactor, failure };
+    return { action: "drop", reason: "review_failed", ...base, ...redactor, ...scored, failure };
   }
 
   private async decide(
@@ -133,9 +138,10 @@ export class ModelReviewer implements Reviewer {
     part: Entry[],
   ): Promise<{ label: Label; scores?: DecisionScores }> {
     const step = policy.decision;
-    const answer = await step.provider.decide({ records: part, timeoutMs: step.timeoutMs });
-    const label = labelOf(answer, step.thresholds);
-    return answer.scores ? { label, scores: answer.scores } : { label };
+    return labelOf(
+      await step.provider.decide({ records: part, timeoutMs: step.timeoutMs }),
+      step.thresholds,
+    );
   }
 
   private async redact(policy: Policy, part: Entry[]): Promise<RawFinding[]> {

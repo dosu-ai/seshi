@@ -7,20 +7,39 @@ import { FakeProvider } from "./testing";
 const thresholds = { drop: 0.9, redact: 0.5 };
 
 describe("labelOf", () => {
-  it("lets an LLM's own label stand, thresholds or not", () => {
-    expect(labelOf({ label: "redact" }, undefined)).toBe("redact");
-    expect(labelOf({ label: "allow" }, thresholds)).toBe("allow");
+  it("checks an LLM's label, which needs no thresholds", () => {
+    expect(labelOf({ label: "redact" }, undefined)).toEqual({ label: "redact" });
+    expect(labelOf({ label: "allow" }, thresholds)).toEqual({ label: "allow" });
+    expect(() => labelOf({ label: "Drop" as never }, thresholds)).toThrow(
+      expect.objectContaining({ code: "invalid_answer", retryable: true }),
+    );
   });
 
   it("drops at the drop threshold, else redacts at the redact threshold, else allows", () => {
-    expect(labelOf({ scores: { flag: 0.95, drop: 0.9 } }, thresholds)).toBe("drop");
-    expect(labelOf({ scores: { flag: 0.95, drop: 0.89 } }, thresholds)).toBe("redact");
-    expect(labelOf({ scores: { flag: 0.5, drop: 0 } }, thresholds)).toBe("redact");
-    expect(labelOf({ scores: { flag: 0.49, drop: 0 } }, thresholds)).toBe("allow");
+    const label = (flag: number, drop: number) =>
+      labelOf({ scores: { flag, drop } }, thresholds).label;
+    expect(label(0.95, 0.9)).toBe("drop");
+    expect(label(0.95, 0.89)).toBe("redact");
+    expect(label(0.5, 0)).toBe("redact");
+    expect(label(0.49, 0)).toBe("allow");
   });
 
-  it("refuses scores without thresholds", () => {
-    expect(() => labelOf({ scores: { flag: 0.1, drop: 0 } }, undefined)).toThrow(/thresholds/);
+  it("redacts a likely drop below its threshold even when flag scored lower", () => {
+    expect(labelOf({ scores: { flag: 0.1, drop: 0.85 } }, thresholds).label).toBe("redact");
+  });
+
+  it("returns only the checked numbers, whatever else a provider put on the scores", () => {
+    const scores = { flag: 0.7, drop: 0.1, why: "quoted text" } as never;
+    expect(labelOf({ scores }, thresholds)).toEqual({
+      label: "redact",
+      scores: { flag: 0.7, drop: 0.1 },
+    });
+  });
+
+  it("refuses scores without thresholds, as a failure retrying cannot fix", () => {
+    expect(() => labelOf({ scores: { flag: 0.1, drop: 0 } }, undefined)).toThrow(
+      expect.objectContaining({ code: "no_thresholds", retryable: false }),
+    );
   });
 });
 

@@ -416,4 +416,25 @@ describe("ModelReviewer", () => {
     expect(decision.action).toBe("allow");
     expect(scored.requests).toHaveLength(2);
   });
+
+  it("keeps the scores of earlier parts when a later step fails", async () => {
+    const scored = new ScoredDecision([
+      { flag: 0.1, drop: 0 },
+      new ProviderError("timeout", false),
+    ]);
+    const decision = await new ModelReviewer({
+      policies: [
+        policy({
+          maxInputChars: 1_000,
+          onFailure: "skip",
+          decision: { provider: scored, timeoutMs: 500, thresholds },
+        }),
+      ],
+      ...quick,
+    }).review(input([user("a".repeat(900)), reply("b"), user("c".repeat(900)), reply("d")]));
+    expect(decision.action).toBe("skipped");
+    expect(decision.action === "skipped" && decision.note?.scores).toEqual([
+      { flag: 0.1, drop: 0 },
+    ]);
+  });
 });

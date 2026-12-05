@@ -32,8 +32,8 @@ export interface DroppedRecord extends RecordBase {
   redactor_model?: string;
   /** For `review_failed`: which step failed and how (F3.4, F3.8); never content. */
   failure?: ReviewFailure;
-  /** For `review_drop` by a decision model: its scores, part by part up to the one that
-   * dropped. */
+  /** A decision model's scores, part by part up to the part that dropped or failed; absent
+   * for an LLM. */
   scores?: ReviewScores[];
 }
 
