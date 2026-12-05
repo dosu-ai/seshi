@@ -172,7 +172,7 @@ const policyBase = z.strictObject({
     .min(1_000)
     .optional()
     .describe(
-      `Record text per model call; a longer envelope is split by turn (F3.7). ${DEFAULT_MAX_INPUT_CHARS} by default, ${TYPESAFE_SHORT_CONTEXT_CHARS} for typesafe with long_context = false.`,
+      `Record text per model call; a longer envelope is split by turn (F3.7). ${DEFAULT_MAX_INPUT_CHARS} by default, ${TYPESAFE_SHORT_CONTEXT_CHARS} for typesafe unless long_context = true.`,
     ),
   drop_when: z
     .array(z.string().trim().regex(/\S/, "not blank"))
@@ -186,7 +186,7 @@ const policyBase = z.strictObject({
         .boolean()
         .optional()
         .describe(
-          "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. true by default; false limits parts to 40,000 characters.",
+          "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. false by default: Jev's 32k-token limit, parts of 40,000 characters, faster answers.",
         ),
       thresholds: z
         .strictObject({
@@ -243,7 +243,7 @@ export interface ResolvedStep {
 export function maxInputCharsOf(policy: ReviewPolicy): number {
   if (policy.max_input_chars !== undefined) return policy.max_input_chars;
   const d = policy.decision;
-  if (d.provider === "typesafe" && d.long_context === false) return TYPESAFE_SHORT_CONTEXT_CHARS;
+  if (d.provider === "typesafe" && d.long_context !== true) return TYPESAFE_SHORT_CONTEXT_CHARS;
   return DEFAULT_MAX_INPUT_CHARS;
 }
 
@@ -274,7 +274,7 @@ export function resolveSteps(policy: ReviewPolicy): {
     max_tokens: d.max_tokens ?? DEFAULT_DECISION_MAX_TOKENS,
     effort: d.effort,
     timeout_ms: d.timeout ?? decisionTimeoutOf(decisionProvider, d.long_context),
-    ...(decisionProvider === "typesafe" ? { long_context: d.long_context ?? true } : {}),
+    ...(decisionProvider === "typesafe" ? { long_context: d.long_context ?? false } : {}),
     ...(scored ? { thresholds: { ...scored, ...d.thresholds } } : {}),
   };
   const r = policy.redactor;
@@ -303,7 +303,7 @@ type DecisionStepConfig = ReviewPolicy["decision"];
 
 function decisionTimeoutOf(provider: ReviewProvider, longContext: boolean | undefined): number {
   if (!decidesOnly(provider)) return DEFAULT_REVIEW_TIMEOUT_MS;
-  if (provider === "typesafe" && longContext !== false) return DEFAULT_LONG_CONTEXT_TIMEOUT_MS;
+  if (provider === "typesafe" && longContext === true) return DEFAULT_LONG_CONTEXT_TIMEOUT_MS;
   return DEFAULT_DECISION_MODEL_TIMEOUT_MS;
 }
 

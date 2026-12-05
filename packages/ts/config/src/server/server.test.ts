@@ -670,11 +670,11 @@ describe("review", () => {
             redactor: { provider: "anthropic", api_key: "sk-ant" },
           },
           {
-            id: "short",
+            id: "long",
             decision: {
               provider: "typesafe",
               api_key: "ts-key",
-              long_context: false,
+              long_context: true,
               thresholds: { redact: 0.3 },
             },
             redactor: { provider: "anthropic", api_key: "sk-ant" },
@@ -682,25 +682,25 @@ describe("review", () => {
         ],
       },
     });
-    const [jev, short] = config.review.policies as [ReviewPolicy, ReviewPolicy];
+    const [jev, long] = config.review.policies as [ReviewPolicy, ReviewPolicy];
     const { decision: d, redactor: r } = resolveSteps(jev);
     expect(d).toMatchObject({
       provider: "typesafe",
       model: "jev-latest",
       base_url: "https://api.typesafe.ai",
-      timeout_ms: 30_000,
-      long_context: true,
+      timeout_ms: 10_000,
+      long_context: false,
       thresholds: { drop: 0.9, redact: 0.5 },
     });
     expect(r).toMatchObject({ provider: "anthropic", model: DEFAULT_REVIEW_MODEL });
     expect(r.api_key?.reveal()).toBe("sk-ant");
-    expect(maxInputCharsOf(jev)).toBe(DEFAULT_MAX_INPUT_CHARS);
-    expect(resolveSteps(short).decision).toMatchObject({
-      timeout_ms: 10_000,
-      long_context: false,
+    expect(maxInputCharsOf(jev)).toBe(40_000);
+    expect(resolveSteps(long).decision).toMatchObject({
+      timeout_ms: 30_000,
+      long_context: true,
       thresholds: { drop: 0.9, redact: 0.3 },
     });
-    expect(maxInputCharsOf(short)).toBe(40_000);
+    expect(maxInputCharsOf(long)).toBe(DEFAULT_MAX_INPUT_CHARS);
     // An LLM decision step has no thresholds or long context.
     const llm = ok({ review: { policies: [{ id: "p", decision }] } }).review
       .policies[0] as ReviewPolicy;

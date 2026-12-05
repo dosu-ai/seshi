@@ -111,10 +111,11 @@ seshi writes the question from `drop_when` and the redactor's `categories` (or a
 with `thresholds`: drop at `drop` (0.9) or above, otherwise redact when the chance that something
 must be removed is at least `redact` (0.5 for Jev), otherwise allow. A likely drop below its
 threshold is redacted, never allowed. The review record keeps each part's two scores and the
-model version that answered (`typesafe/jev-1.14.0`), never text. Jev reads up to 262k tokens a
-question with its long-context header, which seshi sends by default (`long_context = true`);
-TypeSafe documents long context as slower and less accurate, so `long_context = false` keeps its
-default 32k-token limit and splits envelopes into 40,000-character parts. What leaves the server
+model version that answered (`typesafe/jev-1.14.0`), never text. By default Jev keeps its
+32k-token limit and seshi splits envelopes into 40,000-character parts. `long_context = true`
+sends Jev's long-context header (262k tokens a question) and keeps 100,000-character parts. On
+seshi's eval it labelled sessions no better, and answered more slowly: a median of 216 ms a part
+and a 95th percentile of 822 ms, against 111 ms and 157 ms with it off. What leaves the server
 is unchanged: the records' text, to the configured endpoint only. Retention and training terms
 are those of your contract with TypeSafe.
 
