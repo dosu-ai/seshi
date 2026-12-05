@@ -412,6 +412,26 @@ describe("seshi sessions rm and --purge CLI paths", () => {
     expect(badSub.err).toContain("--purge");
   });
 
+  it("says old versions remain after plain rm --yes, in text and in --json", async () => {
+    const bucket = join(dir, "bucket");
+    const store = new FsStore(bucket);
+    await ensureLayout(store, { createdBy: "test", mode: "serverless" });
+    const db = new StoreSeshi({ store, owner: "alice", formats });
+    for (const id of ["s1", "s2"]) {
+      await db.ingest({ format: "trajectory", session_id: id, transcript: TRANSCRIPT });
+    }
+    writeCliConfig(`[serverless]\nurl = "file://${bucket}"\nowner = "alice"\n`);
+
+    const text = await runSeshi(["sessions", "rm", "trajectory/s1", "--yes"]);
+    expect(text.code, text.err).toBe(EXIT.ok);
+    expect(text.out).toMatch(/old versions remain until a lifecycle rule expires them/);
+    expect(text.out).toContain("--purge");
+
+    const json = await runSeshi(["sessions", "rm", "trajectory/s2", "--yes", "--json"]);
+    expect(json.code, json.err).toBe(EXIT.ok);
+    expect(JSON.parse(json.out).advice).toMatch(/lifecycle rule/);
+  });
+
   it("refuses file:// with exit 3 before store I/O and explains plain rm removes the session", async () => {
     const bucket = join(dir, "bucket");
     const store = new FsStore(bucket);

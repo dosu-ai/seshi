@@ -660,8 +660,14 @@ async function rm(
   }
   const result = await backend.tombstone(ref.format, ref.sessionId, ownerOpt);
   if (!result) throw new Refused(EXIT.notFound, "not_found", `no session ${name}`);
-  emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result }, () => [
+  // --yes skips the prompt that mentions old versions, so the result says it too.
+  const advice =
+    backend.mode === "serverless"
+      ? "On a versioned bucket, old versions remain until a lifecycle rule expires them. An admin can erase them now with --purge."
+      : "On a versioned bucket, old versions remain until a lifecycle rule expires them.";
+  emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result, advice }, () => [
     `${style.status("Deleted", "success")} ${name} (${result.removed} object(s) removed).`,
+    style.muted(advice),
   ]);
   return EXIT.ok;
 }
