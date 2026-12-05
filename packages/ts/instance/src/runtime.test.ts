@@ -237,6 +237,35 @@ describe("RuntimeConfig", () => {
     expect(rt.compose().config.review.policies[0]?.decision.api_key?.reveal()).toBe("v");
   });
 
+  it("takes a policy back when the key it names was removed while it was being written", async () => {
+    const rt = runtime(new Keyring({ k1: K1 }));
+    const other = runtime(new Keyring({ k1: K1 }));
+    await rt.putReviewKey("raced", "v", {}, ok);
+    await other.sync();
+    // The other instance removes the key after this one's check and before its write.
+    const store = (rt as unknown as { store: { put: (...a: unknown[]) => Promise<unknown> } })
+      .store;
+    const put = store.put.bind(store);
+    let once = true;
+    store.put = async (...args: unknown[]) => {
+      if (once && String(args[0]).endsWith("seshi.toml")) {
+        once = false;
+        await other.deleteReviewKey("raced", {});
+      }
+      return put(...args);
+    };
+    await expect(
+      rt.patchDoc(
+        { set: { "review.policies": [{ id: "p", decision: { api_key: { stored: "raced" } } }] } },
+        {},
+        ok,
+      ),
+    ).rejects.toMatchObject({ code: "invalid" });
+    await rt.sync();
+    expect(rt.compose().config.review.policies).toEqual([]);
+    expect(rt.reviewKeys()).toEqual([]);
+  });
+
   it("names a review key it cannot unseal, and still removes a broken one", async () => {
     const rt = runtime(new Keyring({ k1: K1 }));
     await rt.putReviewKey("lost", "v", {}, ok);

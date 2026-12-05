@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   type BaseLayer,
@@ -721,13 +721,41 @@ export class RuntimeConfig {
       { ...this.snapshot, doc, docTree: tree, docProblems: undefined },
       check,
     );
+    const docKey = `${SHARED_PREFIX}${SHARED_CONFIG}`;
+    const named = [...reviewKeyUsersIn(tree).keys()];
+    const before = this.snapshot.dir ? join(this.snapshot.dir, SHARED_CONFIG) : undefined;
+    const previous = before && existsSync(before) ? readFileSync(before) : undefined;
     const put = await this.store.put(
-      `${SHARED_PREFIX}${SHARED_CONFIG}`,
+      docKey,
       new TextEncoder().encode(
         `# The runtime config (docs/config.md, "Runtime config"), written by seshi's admin API.\n${text}`,
       ),
       { contentType: "application/toml", ...condition },
     );
+    if (named.length > 0) {
+      // A stored key it names may have been removed between the check and this write (the
+      // bucket has no write spanning both objects): then the doc goes back, and the change is
+      // refused. Removing a key checks the doc after its delete the same way, so one of the
+      // two always sees the other.
+      await this.sync();
+      const gone = named.filter(
+        (k) => !this.snapshot.reviewKeys.has(k) && !this.snapshot.brokenReviewKeys.has(k),
+      );
+      if (gone.length > 0) {
+        const undo = { ifMatch: put.etag ?? "" };
+        await (previous
+          ? this.store.put(docKey, previous, { contentType: "application/toml", ...undo })
+          : this.store.delete(docKey, undo)
+        ).catch(() => undefined);
+        await this.sync();
+        throw new RuntimeChangeError(
+          "invalid",
+          gone.map(
+            (k) => `stored review key '${k}' was removed meanwhile; the change was not kept`,
+          ),
+        );
+      }
+    }
     return { etag: put.etag ?? "" };
   }
 
