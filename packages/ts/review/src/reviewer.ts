@@ -1,15 +1,10 @@
 import type { ReviewDecision, Reviewer, ReviewInput, ReviewNote } from "@seshi/pipeline";
 import type { ReviewFailure } from "@seshi/store";
-import { applyFindings, checkFindings, checkLabel, type Label, type RawFinding } from "./apply";
-import { matches, type Policy, type PolicyStep } from "./policy";
-import {
-  DECISION_SCHEMA,
-  decisionSystem,
-  FINDINGS_SCHEMA,
-  recordsMessage,
-  redactorSystem,
-} from "./prompts";
-import { ProviderError } from "./provider";
+import { applyFindings, checkFindings, type Label, type RawFinding } from "./apply";
+import { labelOf } from "./decision";
+import { matches, type Policy } from "./policy";
+import { FINDINGS_SCHEMA, recordsMessage, redactorSystem } from "./prompts";
+import { type DecisionScores, ProviderError } from "./provider";
 import { type Entry, partsOf } from "./render";
 
 export interface ReviewLogger {
@@ -25,7 +20,7 @@ export interface ModelReviewerOptions {
   log?: ReviewLogger;
 }
 
-export function modelName(step: PolicyStep): string {
+export function modelName(step: { provider: { kind: string; model: string } }): string {
   return `${step.provider.kind}/${step.provider.model}`;
 }
 
@@ -73,23 +68,37 @@ export class ModelReviewer implements Reviewer {
     }
 
     const labelled: { label: Label; part: Entry[] }[] = [];
+    // A decision model's scores, part by part up to the one that decided; numbers, never text.
+    const scores: DecisionScores[] = [];
+    // Kept only while every part so far answered with scores, so entry i is always part i.
+    let aligned = true;
+    const scored = () => (aligned && scores.length > 0 ? { scores } : {});
     for (const part of parts) {
-      const result = await this.call(policy, "decision", part, checkLabel);
-      if (!result.ok) return this.failed(policy, base, result.failure, parts.length);
-      if (result.value === "drop") {
-        return { action: "drop", reason: "review_drop", ...base };
+      const result = await this.call(policy, "decision", () => this.decide(policy, part));
+      if (!result.ok) {
+        return this.failed(policy, base, result.failure, parts.length, aligned ? scores : []);
       }
-      labelled.push({ label: result.value, part });
+      if (result.value.scores) scores.push(result.value.scores);
+      else aligned = false;
+      if (result.value.label === "drop") {
+        return { action: "drop", reason: "review_drop", ...base, ...scored() };
+      }
+      labelled.push({ label: result.value.label, part });
     }
     const flagged = labelled.filter((l) => l.label === "redact");
     if (flagged.length === 0) {
-      return { action: "allow", note: { ...base, findings: [], parts: parts.length } };
+      return {
+        action: "allow",
+        note: { ...base, findings: [], parts: parts.length, ...scored() },
+      };
     }
 
     const answers: { findings: RawFinding[]; shown: Entry[] }[] = [];
     for (const { part } of flagged) {
-      const result = await this.call(policy, "redactor", part, checkFindings);
-      if (!result.ok) return this.failed(policy, base, result.failure, parts.length);
+      const result = await this.call(policy, "redactor", () => this.redact(policy, part));
+      if (!result.ok) {
+        return this.failed(policy, base, result.failure, parts.length, aligned ? scores : []);
+      }
       answers.push({ findings: result.value, shown: part });
     }
     const applied = applyFindings(
@@ -104,6 +113,7 @@ export class ModelReviewer implements Reviewer {
       findings: applied.findings,
       parts: parts.length,
       ...(applied.unmatched > 0 ? { unmatched: applied.unmatched } : {}),
+      ...scored(),
     };
     return { action: "redact", records: applied.records, note };
   }
@@ -113,42 +123,57 @@ export class ModelReviewer implements Reviewer {
     base: { policy: string; policy_hash: string; decision_model: string },
     failure: ReviewFailure,
     parts: number,
+    scores: readonly DecisionScores[],
   ): ReviewDecision {
     this.log?.warn(
       `review policy '${policy.id}': the ${failure.step} model failed after ${failure.attempts} call(s) (${failure.code}); on_failure = ${policy.onFailure}`,
     );
     const redactor =
       failure.step === "redactor" ? { redactor_model: modelName(policy.redactor) } : {};
+    const scored = scores.length > 0 ? { scores: [...scores] } : {};
     if (policy.onFailure === "skip") {
-      return { action: "skipped", note: { ...base, ...redactor, findings: [], parts, failure } };
+      return {
+        action: "skipped",
+        note: { ...base, ...redactor, findings: [], parts, ...scored, failure },
+      };
     }
-    return { action: "drop", reason: "review_failed", ...base, ...redactor, failure };
+    return { action: "drop", reason: "review_failed", ...base, ...redactor, ...scored, failure };
+  }
+
+  private async decide(
+    policy: Policy,
+    part: Entry[],
+  ): Promise<{ label: Label; scores?: DecisionScores }> {
+    const step = policy.decision;
+    return labelOf(
+      await step.provider.decide({ records: part, timeoutMs: step.timeoutMs }),
+      step.thresholds,
+    );
+  }
+
+  private async redact(policy: Policy, part: Entry[]): Promise<RawFinding[]> {
+    const step = policy.redactor;
+    const answer = await step.provider.complete({
+      system: redactorSystem(step.prompt, step.categories),
+      user: recordsMessage(part),
+      schema: FINDINGS_SCHEMA,
+      schemaName: "findings",
+      maxTokens: step.maxTokens,
+      timeoutMs: step.timeoutMs,
+    });
+    return checkFindings(answer);
   }
 
   private async call<T>(
     policy: Policy,
     role: "decision" | "redactor",
-    part: Entry[],
-    check: (answer: unknown) => T,
+    run: () => Promise<T>,
   ): Promise<CallResult<T>> {
-    const step = role === "decision" ? policy.decision : policy.redactor;
-    const system =
-      role === "decision"
-        ? decisionSystem(policy.decision.prompt)
-        : redactorSystem(policy.redactor.prompt, policy.redactor.categories);
-    const request = {
-      system,
-      user: recordsMessage(part),
-      schema: role === "decision" ? DECISION_SCHEMA : FINDINGS_SCHEMA,
-      schemaName: role === "decision" ? "decision" : "findings",
-      maxTokens: step.maxTokens,
-      timeoutMs: step.timeoutMs,
-    };
     const attempts = policy.retries + 1;
     let last: ProviderError = new ProviderError("error", true);
     for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
-        return { ok: true, value: check(await step.provider.complete(request)) };
+        return { ok: true, value: await run() };
       } catch (err) {
         last = err instanceof ProviderError ? err : new ProviderError("error", true);
         if (!last.retryable || attempt === attempts) {

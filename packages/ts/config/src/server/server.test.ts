@@ -565,6 +565,19 @@ describe("review", () => {
         },
       }),
     ).toEqual(["review.policies.0.decision: prompt or prompt_file, not both"]);
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", drop_when: ["Project Falcon"], decision: { ...decision, prompt: "x" } },
+            { id: "b", drop_when: [" "], decision },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.drop_when: drop_when or a decision prompt, not both: the prompt replaces what seshi builds from drop_when",
+      "review.policies.1.drop_when.0: not blank",
+    ]);
   });
 
   it("defaults both steps to Claude Haiku 5.5 on the Anthropic API (F3.5)", () => {

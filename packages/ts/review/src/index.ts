@@ -11,6 +11,7 @@ export {
   removeSpans,
 } from "./apply";
 export { type ReviewerOptions, reviewerFromConfig } from "./build";
+export { checkScores, LlmDecision, labelOf, type Thresholds } from "./decision";
 export {
   BUILTIN_FIXTURES,
   type EvalReport,
@@ -22,6 +23,7 @@ export {
 } from "./eval";
 export { type OpenAiCompatibleOptions, OpenAiCompatibleProvider } from "./openai";
 export {
+  type DecisionStep,
   type LoadOptions,
   loadPolicies,
   loadPolicy,
@@ -41,12 +43,17 @@ export {
   DEFAULT_REDACTOR_PROMPT,
   decisionSystem,
   FINDINGS_SCHEMA,
+  listedDecisionPrompt,
   recordsMessage,
   redactorSystem,
   WRAPPER_VERSION,
 } from "./prompts";
 export {
   type CompletionRequest,
+  type DecisionAnswer,
+  type DecisionProvider,
+  type DecisionRequest,
+  type DecisionScores,
   type ModelProvider,
   ProviderError,
   parseAnswer,

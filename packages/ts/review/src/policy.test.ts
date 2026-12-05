@@ -2,6 +2,7 @@ import { type ReviewPolicy, reviewSection } from "@seshi/config";
 import { describe, expect, it } from "vitest";
 import { AnthropicProvider } from "./anthropic";
 import { reviewerFromConfig } from "./build";
+import { LlmDecision } from "./decision";
 import { OpenAiCompatibleProvider } from "./openai";
 import { loadPolicy, matches, policyHash, providerFactory, ReviewSetupError } from "./policy";
 import { DEFAULT_CATEGORIES, DEFAULT_DECISION_PROMPT, DEFAULT_REDACTOR_PROMPT } from "./prompts";
@@ -15,10 +16,11 @@ const fakes = () => new FakeProvider();
 describe("loadPolicy", () => {
   it("uses seshi's default prompts and categories and the real providers (F3.5)", async () => {
     const policy = await loadPolicy(one({}));
-    expect(policy.decision.prompt).toBe(DEFAULT_DECISION_PROMPT);
+    expect(policy.decision.provider).toBeInstanceOf(LlmDecision);
+    expect((policy.decision.provider as LlmDecision).prompt).toBe(DEFAULT_DECISION_PROMPT);
     expect(policy.redactor.prompt).toBe(DEFAULT_REDACTOR_PROMPT);
     expect(policy.redactor.categories).toEqual(DEFAULT_CATEGORIES);
-    expect(policy.decision.provider).toBeInstanceOf(AnthropicProvider);
+    expect((policy.decision.provider as LlmDecision).llm).toBeInstanceOf(AnthropicProvider);
     expect(policy.decision.provider).toMatchObject({
       model: "claude-haiku-5-5",
       endpoint: "https://api.anthropic.com",
@@ -48,7 +50,7 @@ describe("loadPolicy", () => {
       },
     );
     expect(read).toEqual(["/etc/seshi/decision.md"]);
-    expect(policy.decision.prompt).toBe("our own decision prompt");
+    expect((policy.decision.provider as LlmDecision).prompt).toBe("our own decision prompt");
     expect(policy.redactor.prompt).toBe("find secrets");
     expect(policy.redactor.provider).toBeInstanceOf(OpenAiCompatibleProvider);
     expect(policy.redactor.categories.map((c) => c.name)).toEqual(["pii"]);
@@ -85,9 +87,34 @@ describe("loadPolicy", () => {
       { retries: 1 },
       { sources: ["upload"] },
       { max_input_chars: 5_000 },
+      { drop_when: ["anything about Project Falcon"] },
     ]) {
       expect(await hash(change)).not.toBe(base);
     }
+  });
+
+  it("pins the default policy's hash", async () => {
+    // The seam itself leaves a policy's hash alone; only the default prompt's text moves it. It
+    // moved once here, from 807e750d…, when the default drop cases changed. Change it on purpose.
+    const policy = await loadPolicy(one({}), { providers: fakes });
+    expect(policy.hash).toBe("9398edab445a366a29386e7558382db915795eec0715ad2eed74031cb073b489");
+  });
+
+  it("builds the decision prompt from drop_when and the redactor's categories", async () => {
+    const policy = await loadPolicy(
+      one({
+        drop_when: ["anything about Project Falcon", "HR discussion about a named person"],
+        redactor: { categories: [{ name: "pii", description: "personal data" }] },
+      }),
+      { providers: fakes },
+    );
+    const prompt = (policy.decision.provider as LlmDecision).prompt;
+    expect(prompt).toContain("  - pii: personal data");
+    expect(prompt).toContain(
+      "  - anything about Project Falcon\n  - HR discussion about a named person",
+    );
+    expect(prompt).toContain("Choose drop only when the records match one of the cases listed");
+    expect(prompt).not.toBe(DEFAULT_DECISION_PROMPT);
   });
 
   it("names the policy and step when a provider cannot be built", async () => {
