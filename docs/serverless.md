@@ -169,16 +169,22 @@ What a key can be limited to depends on the store:
 
 ## Example AWS IAM policies
 
-**These policies have not yet been tried against a real AWS account.** Check them on a test
-bucket before you rely on them. When one is wrong, `seshi init --serverless` and `seshi doctor`
-say which request the bucket refused and which kind of key it takes. One thing to know: S3
-answers a read of an object that does not exist with `403` instead of `404` when the key's
-`s3:ListBucket` does not cover the read, and a grant limited by an `s3:prefix` condition (as
-below) never covers a GET, which carries no prefix. seshi reads missing objects as a matter of
-course (a new session's metadata), so on a `403` it lists exactly that key: when the listing is
-allowed and finds nothing, the object is missing; only when the listing is refused too is the
-read a refusal. If `init` says a key can't read its own folder, check the `s3:ListBucket`
-statement first.
+These policies passed a test on a real AWS account in December 2026, with seshi 0.55.0 and the
+[`deploy/tofu/aws/members`](../deploy/tofu/aws/members) module. An admin, an `org` member and an
+`own` member each ran `seshi init --serverless`, `seshi doctor` and `seshi upload` with their own
+key. S3 refused every write, overwrite and delete a member's key tried in another member's
+folder, and every read an `own` key tried outside its own folder. Conditional writes and deletes
+(`If-None-Match` and `If-Match`) worked the way the storage test expects. The test covered IAM
+users named for their owners. It did not cover [the tag variant](#owners-that-are-not-iam-user-names),
+roles or SSO. When a key lacks a permission, `seshi init --serverless` and `seshi doctor` say which
+request the bucket refused and which kind of key it takes.
+
+S3 answers a read of a missing object with `404` only when the key's `s3:ListBucket` grant
+covers that object. S3 checks the object's key against the grant's `s3:prefix` patterns, so the
+policies below list `seshi.json`, `config/` and the owners' folders. A read of a missing object
+outside those patterns gets `403` instead. seshi then lists exactly that key. If the listing finds
+nothing, the object is missing. If S3 refuses the listing too, seshi reports a refusal. If `init`
+says a key can't read its own folder, check the `s3:ListBucket` statement first.
 
 The examples are for the bucket `acme-seshi` with the prefix `seshi`
 (`s3://acme-seshi/seshi`); replace both. Each is one policy for everyone in a group:
@@ -189,7 +195,7 @@ and SSO, see [the tag variant](#owners-that-are-not-iam-user-names).
 A laptop needs:
 
 - to read `seshi/seshi.json` (the marker) and `seshi/config/*` (the shared settings), and to
-  list `seshi/config/`;
+  list both;
 - to read, write and delete under its own `seshi/owners/<owner>/`, and to list it;
 - to read others' folders only if members may read each other's sessions.
 
@@ -208,7 +214,7 @@ What most teams want: everyone searches everyone's `org` sessions.
       "Resource": "arn:aws:s3:::acme-seshi",
       "Condition": {
         "StringLike": {
-          "s3:prefix": ["seshi/owners/*", "seshi/config/*"]
+          "s3:prefix": ["seshi/owners/*", "seshi/config/*", "seshi/seshi.json"]
         }
       }
     },
@@ -249,7 +255,7 @@ not. `init` sets it when the key can't list `owners/`, and `doctor` reports the 
       "Resource": "arn:aws:s3:::acme-seshi",
       "Condition": {
         "StringLike": {
-          "s3:prefix": ["seshi/owners/${aws:username}/*", "seshi/config/*"]
+          "s3:prefix": ["seshi/owners/${aws:username}/*", "seshi/config/*", "seshi/seshi.json"]
         }
       }
     },
