@@ -136,7 +136,7 @@ describe("loadPolicy", () => {
     });
     const instructions = (policy.decision.provider as TypeSafeDecision).instructions;
     expect(instructions).toContain(
-      "Records should not be stored at all when they are, or contain: anything about Project Falcon.",
+      "Records should not be stored at all when they are, or contain, any of: anything about Project Falcon.",
     );
     expect(instructions).toContain("secret: Credentials of any kind");
     expect(instructions).toContain("Choose redact only when you can point to specific text");

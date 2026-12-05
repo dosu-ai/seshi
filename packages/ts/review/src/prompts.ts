@@ -146,16 +146,9 @@ export const DECISION_MODEL_WRAPPER_VERSION = "seshi/decision-model/1";
 export const LABEL_DESCRIPTIONS = {
   allow: "Nothing in the records needs removing; store them as they are.",
   redact:
-    "Specific text in the records must not be stored, and removing that text leaves the rest useful.",
-  drop: "Removing text could not make the records safe to store; store none of them.",
+    "Specific text in the records must not be stored. Remove it and keep the rest, even if little remains, because what the work was doing is still useful.",
+  drop: "The records are about a subject listed under drop; store none of them.",
 } as const;
-
-/** seshi's generic cases for dropping, when a policy lists none in `drop_when`. */
-export const DEFAULT_DROP_CASES: readonly string[] = [
-  "a dump of customer or user records",
-  "a conversation about a person's private matters rather than engineering work",
-  "content the session marks as confidential to a small group",
-];
 
 /** A decision model's instructions, built from what to drop and what to remove (the redactor's
  * categories). Ends with the paragraph that halved over-flagging in seshi's eval: most sessions
@@ -170,7 +163,7 @@ export function decisionModelInstructions(
 
 Text that must not be stored: ${remove}.
 
-Records should not be stored at all when they are, or contain: ${drop}.
+Records should not be stored at all when they are, or contain, any of: ${drop}. Anything not listed here is redacted rather than dropped, even when much of the records is text that must not be stored, because what the work was doing is still worth keeping.
 
 Ordinary engineering work is fine to store: code, commands, file paths, error messages, logs, configuration without secret values, discussion of the work, and the names of people working on it.
 
