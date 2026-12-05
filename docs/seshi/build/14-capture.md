@@ -170,6 +170,11 @@ User docs: [docs/capture.md](../../capture.md) (new), docs/cli.md (rows), docs/c
   export; then one line in `apps/seshi/src/capture-agents.ts` and its path in
   `scripts/check-hook.ts` `HOOK_ENTRIES`. Installers use kit's `readJsonConfig`,
   `writeJsonConfig`, `writeFileAtomic`, `isSeshiHook`.
+- **An agent whose hooks take Claude Code's shape** (Copilot CLI, Factory Droid, Gemini CLI,
+  Antigravity): its `hooks` are `claudeStyleHooks({...})` from `@seshi/kit`, given its own
+  event and field names; Claude Code's (`integrations/claude-code/src/capture.ts`) is the
+  example. An event that does more, such as a prompt hook that carries out
+  `/session-capture`, is a `HookHandler` of its own beside them.
 - **Pre-redaction**: `preRedactor(account, {cacheFile, log})` in
   `apps/seshi/src/capture-runtime.ts` (07's rule packs, see the wiring below). The uploader calls
   `redact({agent, encoding, text, carried})` per piece and stores the returned `carried` per

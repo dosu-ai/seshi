@@ -117,6 +117,14 @@ describe("Claude Code's hooks (F9.2)", () => {
   });
 });
 
+describe("Claude Code's events", () => {
+  it("are named as a type, so a misspelt one doesn't compile where it is compared", () => {
+    // @ts-expect-error: not one of Claude Code's events
+    expect(CLAUDE_CODE_EVENTS.some((event) => event === "SessionStarted")).toBe(false);
+    expect(CLAUDE_CODE_EVENTS[0]).toBe("SessionStart");
+  });
+});
+
 describe("Claude Code's hooks run by other agents", () => {
   const SESSION = "1f2e3d4c-5b6a-4789-9abc-def012345678";
   const CLAUDE_PATH = `/Users/dev/.claude/projects/-Users-dev-code-app/${SESSION}.jsonl`;
