@@ -273,9 +273,13 @@ One decision function judges every session, the same for hooks, the sweep, the s
    remote matches); and a repo's own committed `.seshi/config.toml` with `capture = false`. They hold for every folder a session was seen
    in: a session that worked in an excluded repo and then moved into a captured one (a nested
    repo, `--add-dir`) carries that work in its transcript, so it is not uploaded, and nothing
-   more of a captured session is sent once it works in an excluded repo. A subagent is judged
+   more of a captured session is sent once it works in an excluded repo. Its folders are the ones
+   its hooks reported and, for an agent whose transcript names them (each Codex turn's), the ones
+   its transcript does, read before more of it is sent; folder rules go by the last. The sweep
+   and `seshi upload` judge it the same way. A subagent is judged
    by its parent's folders too (and the parent's parent's): what the parent did in an excluded
-   repo reaches the subagent through its task, so it is not uploaded, wherever it runs. What
+   repo reaches the subagent through its task, so it is not uploaded, wherever it runs. A parent
+   this machine has no record of is read from its log, where the agent keeps one. What
    it uploaded before stays (rule changes do not retract). A session an entry of the exclude
    list turned off stays off for good: it is recorded as `excluded` in the state file, and a
    later change of its folder (another remote) or of the list does not send it.
@@ -719,12 +723,13 @@ seshi upload ~/.claude/projects/-code-app/1f2e….jsonl
 seshi upload ~/exports/              # every transcript in a folder
 seshi upload --since 30d --dry-run   # count what a backfill would send: sessions, repos, dates
 seshi upload --since 30d --private   # backfill the installed agents' recent sessions, owner-only
+seshi upload --all --private         # backfill every past session, however old (no date range)
 ```
 
 `seshi upload` goes through the same rules, state and uploader as hooks, so what it sends can be
 retracted the same way. `--since` takes the sessions that started within that time: the installed
 agents' transcript files, and OpenCode's sessions from its own database (see
-[Installing](#installing)). If the background uploader is running it does the work, and this
+[Installing](#installing)). `--all` takes every session those agents still keep, however old, with no date range. If the background uploader is running it does the work, and this
 command waits for it, up to two minutes. A session it adds gets its [labels](#labels) from the environment
 `seshi upload` runs in and the folder its transcript names.
 
@@ -740,11 +745,12 @@ nothing and changes no state.
 `seshi local capture --yes` ends with this as an opt-in: on a terminal it shows the dry run for
 the last 30 days and asks before sending (at most 200 sessions, owner-only), then shows
 `seshi sessions recent` and a search over what it sent. `--backfill <duration>` does it without
-asking (scripts), `--no-backfill` skips it; without a terminal it only says how to do it later.
+asking (scripts), `--backfill all` sends every past session with no date range and no cap, `--no-backfill` skips it; without a terminal it only says how to do it later.
 When the server is taking in as many uploads as it allows (`429 ingest_busy`, many machines
 backfilling at once, see [config.md](config.md#limits)), it says so, waits the `Retry-After` the
-server gave and goes on, for up to 30 minutes; whatever is still waiting then is left to the
-background uploader and listed as `waiting` or `retrying`.
+server gave and goes on for as long as the server is not busy for 30 minutes on end, so a long
+`--all` backfill is not cut short; once the server has been busy for 30 minutes on end,
+it stops sending and leaves the rest to the background uploader, listed as `waiting` or `retrying`.
 
 ```sh
 seshi capture resend --session 1f2e…   # one session (no id: the one this agent runs)

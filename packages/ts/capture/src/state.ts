@@ -15,12 +15,27 @@ export interface Problem {
   word?: string;
 }
 
+/** sha256 of a transcript's first bytes and of those just before `end`, and its modified and
+ * changed times when they were read (`mtime`, `ctime`: while both are the same, the bytes are not
+ * read again). */
+export interface SentCheck {
+  head: string;
+  seam: string;
+  end: number;
+  mtime?: number;
+  ctime?: number;
+}
+
 export interface SessionState {
   agent: string;
   session_id: string;
   path?: string;
   cwd?: string;
   folders?: string[];
+  /** How far into its transcript (`path`, the file `ino`) the agent's `folders` has read, in
+   * bytes: no more of it than that is sent. `hash` is the sha256 of everything before `offset`:
+   * a file rewritten in place is read again. */
+  folders_read?: { path: string; offset: number; ino?: number; hash?: string };
   parent_session_id?: string;
   /** `parent_session_id` is the root of its tree standing in for its own parent, not known yet
    * (`HookCapture.parent_stand_in`): `waitsForParent` says when that holds it. */
@@ -76,6 +91,10 @@ export interface SessionState {
   /** The transcript those offsets are positions in. A session whose path changes since (a
    * later hook naming another file) is sent whole again, never chunked from another file. */
   sent_path?: string;
+  /** sha256 of the transcript's first bytes and of the bytes just before `end`, the end of the
+   * last piece sent: a file that no longer has them (another file put at the same path) is sent
+   * whole again, never continued from another file's offset. */
+  sent_check?: SentCheck;
   /** Whether every byte sent kept its length, so a server offset is also a file offset. */
   aligned?: boolean;
   shipped?: ShippedPrefix;

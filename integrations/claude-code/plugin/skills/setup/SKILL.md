@@ -150,6 +150,11 @@ seshi local capture --json        # preview
 seshi local capture --yes --json  # with their go-ahead: a store at ~/.local/share/seshi/store, and every agent found
 ```
 
+With `--json` it sends no past sessions. To make their history searchable too, ask whether they
+want the last 30 days or all of it, and add `--backfill 30d` or `--backfill all` (every past
+session however old, no date range, no cap); either way the sessions are stored private to them.
+Sending past transcripts is their call, so ask first.
+
 `local capture` takes no agent names. When the person picked only some agents, or when you are
 Claude Code running this from the seshi plugin (which already has Claude Code's hooks, so
 `local capture` would add them a second time), make the folder store with `init` and install
@@ -333,7 +338,8 @@ first; where seshi is installed already, `seshi join --no-capture '<link>'` leav
 link as a secret: ask the person to paste the whole command into their own terminal (not into
 this chat) and tell you when it finishes. If seshi is already installed, `seshi join '<link>'`
 does the same. It asks its own questions (the sign-in, then whether to send the last 30 days),
-so it needs their terminal; `--no-backfill` skips the question. Afterwards check with
+so it needs their terminal; `--no-backfill` skips the question, and `--backfill all` sends every
+past session (no date range) without asking, when they want all of their history. Afterwards check with
 `seshi whoami --json` and `seshi capture status --json`. If the status shows their agents wired
 in, from [4](#4-wire-in-the-agents) only offer the status line and MCP, then
 [5](#5-check-it-works); if not (`join` says so when capture failed), do [4](#4-wire-in-the-agents)

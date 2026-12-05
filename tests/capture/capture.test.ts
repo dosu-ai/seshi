@@ -709,7 +709,10 @@ describe("the status line (F9.4, B1.6)", () => {
     expect(machine.spawned).toEqual([]);
     await daemon();
     expect(await stored()).toBeNull();
-    expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({ folders: [project] });
+    // The folder the hook saw it in, and the one its transcript says it started in.
+    expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({
+      folders: [project, "/repo/app"],
+    });
     const why = JSON.parse(
       (await machine.seshi(["statusline", "--json"], { stdin: JSON.stringify({ cwd: project }) }))
         .out,
@@ -1135,6 +1138,29 @@ describe("seshi upload (F8.1)", () => {
     expect((await stored())?.status).toBe("stored");
     expect((await machine.seshi(["upload"])).code).toBe(2);
     expect((await machine.seshi(["upload", "--since", "lots"])).code).toBe(2);
+    expect((await machine.seshi(["upload", "--since", "7d", "--all"])).code).toBe(2);
+  });
+
+  it("backfills every past session with --all, however old", async () => {
+    const old = "3a2e3d4c-5b6a-4789-9abc-def012345678";
+    const oldFile = join(file, "..", `${old}.jsonl`);
+    // Started twenty years before the fixture: past any date range a person would type.
+    writeFileSync(oldFile, HEAD.replaceAll('"2026-', '"2006-'));
+    const past = new Date("2006-09-01T00:00:00Z");
+    utimesSync(oldFile, past, past);
+    const ranged = JSON.parse(
+      (await machine.seshi(["upload", "--since", "3650d", "--dry-run", "--json"])).out,
+    );
+    expect(ranged.preview.sessions).toBe(1);
+    const preview = JSON.parse(
+      (await machine.seshi(["upload", "--all", "--dry-run", "--json"])).out,
+    );
+    expect(preview.preview).toMatchObject({ sessions: 2, over_limit: 0 });
+    const run = await machine.seshi(["upload", "--all", "--agent", "claude-code", "--private"]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain("Collected 2 sessions");
+    expect(await stored(old)).toMatchObject({ status: "stored", visibility: "owner" });
+    expect(await stored()).toMatchObject({ status: "stored", visibility: "owner" });
   });
 
   it("previews a backfill with --dry-run, sending and recording nothing", async () => {
@@ -1178,6 +1204,113 @@ describe("seshi upload (F8.1)", () => {
     expect(plain.code, plain.err).toBe(0);
     expect((await stored(older))?.visibility).toBe("org");
     expect((await machine.seshi(["upload", "--since", "1d", "--limit", "0"])).code).toBe(2);
+  });
+
+  /** A Codex rollout started in `project`, `ageDays` old, that turns to `moved` when given. */
+  const rollout = (id: string, o: { ageDays?: number; moved?: string; parent?: string } = {}) => {
+    const when = new Date(Date.now() - (o.ageDays ?? 0) * 86_400_000);
+    const at = when.toISOString();
+    const turn = (cwd: string, text: string) => [
+      { type: "turn_context", payload: { cwd, model: "gpt-9-codex" } },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_text", text: `${text}: ${"look at the date helpers. ".repeat(12)}` },
+          ],
+        },
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "Done, they handle leap years now. ".repeat(12) }],
+        },
+      },
+    ];
+    const rows = [
+      {
+        type: "session_meta",
+        payload: {
+          id,
+          timestamp: at,
+          cwd: project,
+          ...(o.parent ? { forked_from_id: o.parent } : {}),
+        },
+      },
+      ...turn(project, "First"),
+      ...(o.moved ? turn(o.moved, "Second") : []),
+    ];
+    const day = at.slice(0, 10).replaceAll("-", "/");
+    const log = join(
+      machine.dir,
+      ".codex",
+      "sessions",
+      day,
+      `rollout-${at.slice(0, 10)}T10-00-00-${id}.jsonl`,
+    );
+    mkdirSync(join(log, ".."), { recursive: true });
+    writeFileSync(
+      log,
+      rows.map((row) => `${JSON.stringify({ timestamp: at, ...row })}\n`).join(""),
+    );
+    utimesSync(log, when, when);
+    return log;
+  };
+  const codexBackfill = async (...extra: string[]) => {
+    const run = await machine.seshi(["upload", "--agent", "codex", ...extra]);
+    expect(run.code, run.err).toBe(0);
+    return run;
+  };
+  const preview = async (...extra: string[]) =>
+    JSON.parse((await codexBackfill(...extra, "--dry-run", "--json")).out).preview;
+  const config = (rules: string) =>
+    machine.cliConfig(`server = "${server.url}"\nuser = "${OWNER}"\n${rules}`);
+
+  it("gives no --limit slot to a session whose rollout moved into an excluded folder", async () => {
+    config(`[capture]\nexclude = ["~/code/private"]\n`);
+    rollout("01a0ff74-0000-7ad0-83ee-0000000000a1", {
+      moved: join(machine.dir, "code", "private"),
+    });
+    rollout("01a0ff74-0000-7ad0-83ee-0000000000a2", { ageDays: 1 });
+    expect(await preview("--since", "3650d", "--limit", "1")).toMatchObject({
+      sessions: 1,
+      over_limit: 0,
+    });
+  });
+
+  it("judges a session by the folder its rollout moved to, and keeps it for the next backfill", async () => {
+    config(
+      `[capture]\nenabled = false\n\n[[capture.paths]]\npath = "~/code/optin"\ncapture = true\n`,
+    );
+    const optin = join(machine.dir, "code", "optin");
+    const id = "01a0ff74-0000-7ad0-83ee-0000000000b1";
+    const log = rollout(id, { moved: optin });
+    expect(await preview("--since", "3650d")).toMatchObject({ sessions: 1 });
+    expect((await codexBackfill("--since", "3650d")).out).toContain("uploaded");
+    expect(state().sessions[`codex:${id}`]).toMatchObject({ cwd: optin });
+    // More of it later: the next backfill still judges it in the opted-in folder and sends it.
+    appendFileSync(
+      log,
+      `${JSON.stringify({ timestamp: new Date().toISOString(), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Third" }] } })}\n`,
+    );
+    expect((await codexBackfill("--since", "3650d")).out).toContain("uploaded");
+    expect(state().sessions[`codex:${id}`]).toMatchObject({ cwd: optin });
+  });
+
+  it("gives no --limit slot to a fork whose parent, outside --since, moved into an excluded folder", async () => {
+    config(`[capture]\nexclude = ["~/code/private"]\n`);
+    const parent = "01a0ff74-0000-7ad0-83ee-0000000000c0";
+    rollout(parent, { ageDays: 90, moved: join(machine.dir, "code", "private") });
+    rollout("01a0ff74-0000-7ad0-83ee-0000000000c1", { parent });
+    rollout("01a0ff74-0000-7ad0-83ee-0000000000c2", { ageDays: 1 });
+    expect(await preview("--since", "30d", "--limit", "1")).toMatchObject({
+      sessions: 1,
+      over_limit: 0,
+    });
   });
 
   it("keeps --private for a session a hook recorded but did not send yet", async () => {
