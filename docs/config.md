@@ -555,7 +555,7 @@ datadog-trajectory integration, `cursor-cloud` sources through the cursor integr
 integration ([claude-compliance.md](claude-compliance.md)), and `s3` sources with its built-in S3 poller
 ([s3-sync.md](s3-sync.md)); `otlp` sources are not polled, their
 destination posts to them. What a poller cannot turn into a session (an object it cannot read,
-a Datadog span it cannot parse, a Cursor run whose events expired) is recorded under `sources/<id>/failed/` and listed by
+a Datadog span it cannot parse, a Cursor Cloud run whose events expired) is recorded under `sources/<id>/failed/` and listed by
 `seshi sync failed <id>`.
 
 | Type | Fields |

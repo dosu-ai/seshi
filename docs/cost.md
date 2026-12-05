@@ -22,7 +22,7 @@ WHERE c.started_at > now() - INTERVAL 30 DAY GROUP BY ALL ORDER BY usd DESC NULL
 ## How a call is priced
 
 - **Prices** come from the model catalogue of [Tokedex](https://github.com/ArtificialAnalysis/Tokedex),
-  Artificial Analysis's open-source (MIT) gateway: USD per million input, output, cached-input
+  Artificial Analysis's open source (MIT) gateway: USD per million input, output, cached-input
   and cache-write tokens for each provider's endpoint, with the date each price took effect and
   where it was read. `packages/ts/model/src/pricing/prices.json` holds what seshi uses of it, and
   names the Tokedex commit it came from.
