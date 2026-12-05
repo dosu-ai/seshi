@@ -237,6 +237,8 @@ export function unchangedLog(log: LogRead): boolean {
   }
 }
 
+const HASH_CHUNK_BYTES = 1024 * 1024;
+
 /** The bytes from `start` to `end` of the open file `fd`, read in one go with all that a scan
  * read of it (`log`), so the bytes sent are the bytes checked; `"changed"` when that part of it
  * no longer hashes as it did. */
@@ -248,23 +250,28 @@ export function scannedBytes(
 ): Buffer | "changed" {
   // Nothing past what the check covers: those bytes were never judged.
   if (end > log.offset) return "changed";
-  const length = log.offset;
-  const all = Buffer.alloc(length);
-  let read = 0;
-  while (read < length) {
-    const n = readSync(fd, all, read, length - read, read);
+  // A chunk at a time, keeping only the piece's part of each: never a buffer the log's size.
+  const hash = createHash("sha256");
+  const piece = Buffer.alloc(Math.max(0, end - start));
+  const chunk = Buffer.alloc(Math.max(1, Math.min(log.offset, HASH_CHUNK_BYTES)));
+  let at = 0;
+  while (at < log.offset) {
+    const n = readSync(fd, chunk, 0, Math.min(chunk.length, log.offset - at), at);
     if (n === 0) break;
-    read += n;
+    hash.update(chunk.subarray(0, n));
+    const from = Math.max(at, start);
+    const to = Math.min(at + n, end);
+    if (to > from) chunk.copy(piece, from - start, from - at, to - at);
+    at += n;
   }
-  if (read < log.offset) return "changed";
-  const hash = createHash("sha256").update(all.subarray(0, log.offset)).digest("hex");
-  return hash === log.hash ? all.subarray(start, Math.min(end, read)) : "changed";
+  if (at < log.offset) return "changed";
+  return hash.digest("hex") === log.hash ? piece : "changed";
 }
 
 /** sha256 of the open file `fd`'s first `length` bytes (fewer when it is shorter). */
 export function hashOf(fd: number, length: number): string {
   const hash = createHash("sha256");
-  const buffer = Buffer.alloc(Math.max(1, Math.min(length, 1024 * 1024)));
+  const buffer = Buffer.alloc(Math.max(1, Math.min(length, HASH_CHUNK_BYTES)));
   for (let at = 0; at < length; ) {
     const n = readSync(fd, buffer, 0, Math.min(buffer.length, length - at), at);
     if (n === 0) break;

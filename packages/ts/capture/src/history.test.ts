@@ -212,6 +212,21 @@ describe("scannedBytes", () => {
     }
   });
 
+  it("gives a piece that spans the chunks it reads the log in", () => {
+    const big = `${JSON.stringify({ id: "s1", text: "x".repeat(1536 * 1024) })}\n${JSON.stringify({ id: "s1", text: "tail" })}\n`;
+    writeFileSync(logOf("s1"), big);
+    const size = Buffer.byteLength(big);
+    const all = createHash("sha256").update(big).digest("hex");
+    const fd = openSync(logOf("s1"), "r");
+    try {
+      const start = 1024 * 1024 - 10;
+      const got = scannedBytes(fd, { offset: size, hash: all }, start, size);
+      expect(got === "changed" ? got : got.equals(Buffer.from(big).subarray(start))).toBe(true);
+    } finally {
+      closeSync(fd);
+    }
+  });
+
   it("gives nothing past what the check covered", () => {
     writeFileSync(logOf("s1"), `${before}${JSON.stringify({ id: "s1", text: "more" })}\n`);
     const fd = openSync(logOf("s1"), "r");
