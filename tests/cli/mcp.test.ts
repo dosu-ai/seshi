@@ -19,7 +19,7 @@ import { lanceIndex } from "@seshi/lance";
 import { StoreSeshi } from "@seshi/pipeline";
 import { OWNER_REFRESH_MS, provideLance } from "@seshi/search";
 import { lanceExtensions } from "@seshi/sql/testing";
-import { FsStore } from "@seshi/store";
+import { archiveId, FsStore } from "@seshi/store";
 import { buildFormats } from "seshi/integrations";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -445,10 +445,12 @@ describe("seshi mcp on a serverless laptop", () => {
     for (const [owner, id, when] of [
       ["alice", "lance-scrub", recent(30)],
       ["bob", "docs", recent(10)],
+      ["bob", "private", recent(5)],
     ] as const) {
       await new StoreSeshi({ store: new FsStore(url), owner, formats }).ingest({
         format: "trajectory",
         session_id: id,
+        visibility: id === "private" ? "owner" : "org",
         transcript: log(`work on ${id}`, `FAIL ${id} broke`, when),
       });
     }
@@ -459,10 +461,14 @@ describe("seshi mcp on a serverless laptop", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("lists sql over the laptop's own index, in SQLite, and answers it", async () => {
+  async function connect(scope = "visible", ...flags: string[]) {
+    writeFileSync(
+      join(dir, "config/seshi/config.toml"),
+      `[serverless]\nurl = "file://${dir}/bucket"\nowner = "alice"\n[search]\nscope = "${scope}"\n`,
+    );
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: ["run", join(ROOT, "apps/seshi/src/main.ts"), "mcp"],
+      args: ["run", join(ROOT, "apps/seshi/src/main.ts"), "mcp", ...flags],
       env,
       cwd: dir,
       stderr: "inherit",
@@ -470,6 +476,11 @@ describe("seshi mcp on a serverless laptop", () => {
     const client = new Client({ name: "seshi-test", version: "0" });
     await client.connect(transport);
     clients.push(client);
+    return client;
+  }
+
+  it("lists sql over the laptop's own index, in SQLite, and answers it", async () => {
+    const client = await connect();
     const { tools } = await client.listTools();
     const sql = tools.find((t) => t.name === "sql");
     expect(tools.map((t) => t.name)).toContain("sql");
@@ -487,4 +498,55 @@ describe("seshi mcp on a serverless laptop", () => {
       expect.stringMatching(/^2 rows · \d+ ms$/),
     ]);
   }, 120_000);
+  it.each(["visible", "mine", "all"])(
+    "keeps direct reads available and reports the indexed scope at %s",
+    async (scope) => {
+      const client = await connect(scope, "--include-private");
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toContain("sql");
+      const call = (name: string, args: Record<string, unknown>) =>
+        client.callTool({ name, arguments: args });
+      const search = await call("search", { query: "private" });
+      const sql = await call("sql", { sql: COUNT });
+      const list = await call("list_sessions", {});
+      const header =
+        scope === "mine"
+          ? "own sessions only"
+          : scope === "visible"
+            ? "own + org"
+            : "including owner-only";
+      expect(textOf(list).split("\n")[0]).toContain(`this machine's index: ${header}`);
+      expect(textOf(list).includes("trajectory/private")).toBe(scope === "all");
+      if (scope === "all") {
+        expect(textOf(search)).toContain("trajectory/private");
+        expect(textOf(sql)).toContain("| bob | 2 |");
+      } else {
+        for (const result of [search, sql]) {
+          expect(result.isError).toBe(true);
+          expect(textOf(result)).toContain(
+            scope === "mine"
+              ? "--include-private has nothing more to show"
+              : 'set scope = "all" under [search]',
+          );
+        }
+      }
+      const read = await call("read_session", {
+        session: `bob/${archiveId("bob", "trajectory", "private")}`,
+      });
+      expect(read.isError).toBeFalsy();
+      expect(textOf(read)).toContain("work on private");
+
+      const normal = await connect(scope);
+      const ordinary = await normal.callTool({ name: "search", arguments: { query: "private" } });
+      expect(ordinary.isError).toBeFalsy();
+      expect(textOf(ordinary)).not.toContain("trajectory/private");
+      const normalSql = await normal.callTool({ name: "sql", arguments: { sql: COUNT } });
+      expect(normalSql.isError).toBeFalsy();
+      // Without the flag Bob's private session is never counted: one org session, or none at mine.
+      if (scope === "mine") expect(textOf(normalSql)).not.toContain("| bob |");
+      else expect(textOf(normalSql)).toContain("| bob | 1 |");
+      expect(textOf(normalSql)).toContain(
+        `this machine's index: ${scope === "mine" ? "own sessions only" : "own + org"}`,
+      );
+    },
+  );
 });

@@ -18,6 +18,7 @@ import {
   healthDay,
   type ReviewFailure,
   type ReviewFinding,
+  type ReviewScores,
   type Store,
 } from "@seshi/store";
 import type { SpanEnvelope } from "./envelope";
@@ -92,6 +93,8 @@ export interface ReviewNote {
   unmatched?: number;
   /** How many parts the envelope was split into for the models (F3.7). */
   parts?: number;
+  /** A decision model's scores, part by part up to the part that decided; absent for an LLM. */
+  scores?: ReviewScores[];
   /** For `skipped`: which step failed and how (F3.4). */
   failure?: ReviewFailure;
 }
@@ -129,6 +132,8 @@ export type ReviewDecision =
       redactor_model?: string;
       /** For `review_failed`: which step failed and how. */
       failure?: ReviewFailure;
+      /** A decision model's scores, part by part up to the part that dropped or failed. */
+      scores?: ReviewScores[];
     };
 
 export interface Reviewer {

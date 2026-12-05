@@ -992,6 +992,14 @@ class ReviewFailure(Response):
     attempts: int
 
 
+class ReviewScores(Response):
+    """A decision model's scores for one part: the chance something must be removed (`flag`)
+    and the chance the part must not be stored (`drop`)."""
+
+    flag: float
+    drop: float
+
+
 class ReviewDecision(Response):
     """One stored write's model review. Callers who are not admins get `schema`, `n`, `at`,
     `content_hash` and `decision` only."""
@@ -1008,6 +1016,7 @@ class ReviewDecision(Response):
     findings: list[ReviewFinding] | None = None
     unmatched: int | None = None
     parts: int | None = None
+    scores: list[ReviewScores] | None = None
     failure: ReviewFailure | None = None
 
 
@@ -1401,6 +1410,7 @@ class SourceRecord(Response):
     policy: str | None = None
     policy_hash: str | None = None
     decision_model: str | None = None
+    scores: list[ReviewScores] | None = None
 
 
 class SourceRecordItem(Response):

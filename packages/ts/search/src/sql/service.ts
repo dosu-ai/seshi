@@ -270,7 +270,7 @@ export class SqlService {
 
   /** The index a query reads and what the answer says of it; refuses an index `sql` cannot
    * read. */
-  private async target(): Promise<Target> {
+  private async target(requireReadySqlite = true): Promise<Target> {
     const status = await this.options.search.status();
     if (status.backend === "lance") {
       if (sqlBackend() === undefined) {
@@ -305,7 +305,7 @@ export class SqlService {
         'the search index is in memory ([search] path = ":memory:"): sql reads an index file',
       );
     }
-    if (!status.ready) {
+    if (requireReadySqlite && !status.ready) {
       throw new SearchUnavailable(
         "the search index is being built from the change feed; try again shortly",
       );
@@ -428,7 +428,8 @@ export class SqlService {
     request: Pick<SqlRequest, "since" | "until"> = {},
   ): Promise<SqlSchema> {
     const window = sqlWindow(request, this.now().getTime());
-    const { index } = await this.target();
+    // A laptop can describe its SQLite views before its first index catch-up.
+    const { index } = await this.target(caller.role !== "local");
     const { dialect } = index;
     return {
       dialect,

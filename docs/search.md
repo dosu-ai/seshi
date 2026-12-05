@@ -52,7 +52,7 @@ Where it searches:
   services find everything), with the credential `seshi login` stored. `--token` (and `--user`
   with the org key) uses that token for this one search instead.
 - **In-process** (`[serverless]` in the CLI config, which reads as its owner with the
-  visibility rule unless `--include-private` is given; [serverless.md](serverless.md)); or with a
+  visibility rule described in [serverless.md](serverless.md)); or with a
   server config (`--config <seshi.toml>`, or where the
   server's own config is, as for `workers status`: `SESHI_CONFIG` or `/etc/seshi/seshi.toml`,
   never a `./seshi.toml` it is not told about): the bucket's keys read everything, so
@@ -60,8 +60,11 @@ Where it searches:
   before each search, and built from scratch the first time (which reads every change entry
   once). In serverless mode the index holds what `[search] scope` lets in, the daemon keeps it
   caught up, and a search reuses it when it caught up within twice `search.interval`; a change
-  of scope or owner empties it and builds it again
-  ([serverless.md](serverless.md#search)). `seshi search --status` says where the index file is and what it holds;
+  of scope empties it and builds it again, and so does a change of owner at `"mine"` or
+  `"visible"`. To search other owners' private sessions,
+  set `scope = "all"` under `[search]` in the CLI config and pass `--include-private`. At
+  `"visible"`, a flagged query exits 3 and names the setting. At `"mine"`, only your sessions
+  are in the index, so the flag has nothing more to show. `seshi search --status` says where the index file is and what it holds;
   `seshi search --rebuild` drops it and builds it again. With a server whose index is shared
   (`search.backend = "lance"`, [below](#a-shared-index-lancedb)), the CLI only reads it, as an
   API instance does: the worker keeps it current.
@@ -215,8 +218,9 @@ named with a schema, and a CTE may read only the CTEs written before it, as Duck
 through the IdP have it on a LanceDB server with `[search.sql] members = true`
 ([below](#members-sql-on-lancedb)), and never on SQLite or through the org key.
 On a serverless laptop `seshi sql` reads the laptop's own index as its user, with the
-visibility rule `seshi search` follows (your sessions and the org's; `--include-private` for
-owner-only ones too) and the window still applied; the answer says `as <you> (local index)`. Other places are as for `seshi search`
+same visibility rule as `seshi search`. SQL queries need both `scope = "all"` and
+`--include-private` to include other owners' private sessions. `seshi sql --schema` skips index
+catch-up. The time window still applies to queries and the answer says `as <you> (local index)`. Other places are as for `seshi search`
 ([above](#searching)): a server (`--server`, `--token`), or in-process with its config
 (`--config`).
 

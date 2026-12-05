@@ -364,7 +364,7 @@ describe("seshi mcp's tools", () => {
       "as alice (member: own sessions only) · warning: reading with this machine's device token",
     );
     expect(await as({ owner: "carol" }, "serverless")).toContain(
-      "as carol (this machine's bucket key: own + org)",
+      "as carol (this machine's index: own + org)",
     );
   });
 

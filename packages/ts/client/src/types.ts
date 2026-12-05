@@ -167,6 +167,8 @@ export interface SourceRecord {
   policy?: string;
   policy_hash?: string;
   decision_model?: string;
+  /** A decision model's scores for each part, up to the part that dropped or failed. */
+  scores?: { flag: number; drop: number }[];
 }
 
 export interface RecordsPage {
@@ -307,5 +309,7 @@ export interface ReviewDecision {
   findings?: { record: number; field: string; category: string; action: "redact" | "withhold" }[];
   unmatched?: number;
   parts?: number;
+  /** A decision model's scores for each part, up to the part that decided; absent for an LLM. */
+  scores?: { flag: number; drop: number }[];
   failure?: { step: "decision" | "redactor"; code: string; attempts: number };
 }

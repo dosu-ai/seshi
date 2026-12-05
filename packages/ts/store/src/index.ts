@@ -151,6 +151,7 @@ export {
   type ReviewFailure,
   type ReviewFinding,
   type ReviewRecord,
+  type ReviewScores,
   readCheckpoint,
   readHeartbeat,
   readPending,

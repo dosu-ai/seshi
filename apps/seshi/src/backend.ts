@@ -7,6 +7,7 @@ import {
   type TokenKind,
   type TokenRequest,
 } from "@seshi/client";
+import type { SearchScope } from "@seshi/config";
 import type { Instance } from "@seshi/instance";
 import {
   type Identity,
@@ -113,6 +114,8 @@ export function sessionRefText(ref: SessionRef): string {
 }
 
 export interface Backend {
+  readonly includePrivate?: boolean;
+  readonly searchScope?: SearchScope;
   mode: "server" | "serverless";
   where: string;
   me(): Promise<Identity>;
@@ -148,7 +151,7 @@ export interface Backend {
   /** One read-only SELECT over the index's views: the server's `POST /v1/sql`, or a local
    * worker over a serverless laptop's own index. */
   sql(request: SqlRequest, hooks?: SearchHooks): Promise<SqlResult>;
-  sqlSchema(window?: { since?: string; until?: string }, hooks?: SearchHooks): Promise<SqlSchema>;
+  sqlSchema(window?: { since?: string; until?: string }): Promise<SqlSchema>;
   /** Sessions by who, where and when, from the search index (`list_sessions`). */
   searchSessions(request: SessionListRequest, hooks?: SearchHooks): Promise<SessionList>;
   /** Part of a session's events (`read_session`). */
@@ -244,18 +247,30 @@ export class ServerBackend implements Backend {
   async close(): Promise<void> {}
 }
 
+function requirePrivateIndex(scope: SearchScope): void {
+  if (scope === "all") return;
+  const message =
+    scope === "mine"
+      ? 'This index holds only your sessions (search.scope = "mine"). --include-private has nothing more to show.'
+      : `This index holds only your sessions and the team's. To search other owners' private sessions, set scope = "all" under [search] in your CLI config.toml.`;
+  throw new Refused(EXIT.config, "search_scope", message);
+}
+
 /** Serverless mode (F11): this machine reads and writes the bucket as a member of its owner.
  * The visibility rule is applied here (F11.5); what the key may do is the bucket's to decide
  * (F11.4), and a refusal becomes a message. */
 export class ServerlessBackend implements Backend {
   readonly mode = "serverless";
 
-  constructor(
-    readonly bucket: ServerlessBucket,
-    /** `--include-private`: read every session the key can, owner-only ones included. Not a
-     * permission: a key that can read the bucket can read every session. */
-    readonly includePrivate = false,
-  ) {}
+  constructor(readonly bucket: ServerlessBucket) {}
+
+  get searchScope(): SearchScope {
+    return this.bucket.searchScope;
+  }
+
+  get includePrivate(): boolean {
+    return this.bucket.includePrivate;
+  }
 
   get instance(): Instance {
     return this.bucket.instance;
@@ -295,6 +310,15 @@ export class ServerlessBackend implements Backend {
 
   viewer(): Viewer {
     return this.includePrivate
+      ? LOCAL_VIEWER
+      : viewerFor(this.principal(), this.instance.auth.aliases);
+  }
+
+  /** The viewer for reads of the laptop's index. Owner-only sessions are in it only at
+   * `search.scope = "all"`, so `--include-private` widens the viewer only there. Anywhere else
+   * the usual rule applies, which also rechecks each hit's live visibility. */
+  private indexViewer(): Viewer {
+    return this.includePrivate && this.searchScope === "all"
       ? LOCAL_VIEWER
       : viewerFor(this.principal(), this.instance.auth.aliases);
   }
@@ -424,10 +448,11 @@ export class ServerlessBackend implements Backend {
     return search;
   }
   async search(request: SearchRequest, hooks: SearchHooks = {}): Promise<SearchResults> {
-    return (await this.index(hooks)).search(this.viewer(), request);
+    if (this.includePrivate) requirePrivateIndex(this.searchScope);
+    return (await this.index(hooks)).search(this.indexViewer(), request);
   }
   async searchSessions(request: SessionListRequest, hooks: SearchHooks = {}): Promise<SessionList> {
-    return (await this.index(hooks)).listSessions(this.viewer(), request);
+    return (await this.index(hooks)).listSessions(this.indexViewer(), request);
   }
   /** Decoded traces this process has read, for reads of one session a range at a time. */
   private readonly traceCache = new TraceCache(8);
@@ -460,7 +485,7 @@ export class ServerlessBackend implements Backend {
   /** `sql` over the laptop's own index (T11), with the visibility rule `search` follows: the
    * user's own sessions and the org's, owner-only ones too with `--include-private`. */
   private sqlCaller(): SqlCaller {
-    return { viewer: this.viewer(), as: this.owner, role: "local", key: this.owner };
+    return { viewer: this.indexViewer(), as: this.owner, role: "local", key: this.owner };
   }
 
   private localSql() {
@@ -476,18 +501,14 @@ export class ServerlessBackend implements Backend {
   }
 
   async sql(request: SqlRequest, hooks: SearchHooks = {}): Promise<SqlResult> {
+    if (this.includePrivate) requirePrivateIndex(this.searchScope);
     const sql = this.localSql();
     await this.index(hooks);
     return sql.query(this.sqlCaller(), request);
   }
 
-  async sqlSchema(
-    window: { since?: string; until?: string } = {},
-    hooks: SearchHooks = {},
-  ): Promise<SqlSchema> {
-    const sql = this.localSql();
-    await this.index(hooks);
-    return sql.schema(this.sqlCaller(), window);
+  sqlSchema(window: { since?: string; until?: string } = {}): Promise<SqlSchema> {
+    return this.localSql().schema(this.sqlCaller(), window);
   }
   private noTokens(): never {
     throw new Refused(
@@ -520,6 +541,8 @@ export interface DeleteConfirmation {
 }
 
 export type OpenBackendOptions = {
+  /** Check the laptop's scope before opening the bucket for an indexed query. */
+  indexedQuery?: boolean;
   server?: string;
   /** Serverless mode: read owner-only sessions too (`--include-private`). */
   includePrivate?: boolean;
@@ -534,17 +557,20 @@ export async function openBackend(
   options: OpenBackendOptions = {},
 ): Promise<Backend> {
   if (options.server === undefined && isServerless(account.cli)) {
+    if (options.indexedQuery && options.includePrivate)
+      requirePrivateIndex(account.cli.search.scope);
     const { openServerless } = await import("./serverless/open");
     const bucket = await openServerless({
       cli: account.cli,
       env: account.env,
       home: account.home,
       integrations: await ctx.integrations(),
+      includePrivate: options.includePrivate,
       secrets: account.secrets,
       write: false,
     });
     for (const warning of bucket.warnings) ctx.stderr(`seshi: warning: ${warning}`);
-    return new ServerlessBackend(bucket, options.includePrivate ?? false);
+    return new ServerlessBackend(bucket);
   }
   const server = serverOf(account, options.server);
   if (server === undefined) throw new NotSignedIn(undefined);

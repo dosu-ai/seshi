@@ -10,6 +10,7 @@ import {
   loadServerlessConfig,
   resolveSteps,
   revealBucketCredentials,
+  type SearchScope,
   type ServerConfig,
   secretsIn,
 } from "@seshi/config";
@@ -17,7 +18,12 @@ import { buildInstance, type Instance, readRedactionPacks } from "@seshi/instanc
 import type { Integration } from "@seshi/kit";
 import { type LayoutMarker, type OwnerBasis, type StorageView, VERSION } from "@seshi/model";
 import { noHealth, type Reviewer } from "@seshi/pipeline";
-import { ProviderError, providerFactory, reviewerFromConfig } from "@seshi/review";
+import {
+  decisionModelFactory,
+  ProviderError,
+  providerFactory,
+  reviewerFromConfig,
+} from "@seshi/review";
 import { defaultIndexPath, SearchService } from "@seshi/search";
 import {
   FsStore,
@@ -79,6 +85,8 @@ export interface ServerlessOpenOptions {
   flags?: readonly FlagValue[];
   /** Keep a search index (`[search] enabled`, else the shared config's). */
   search?: boolean;
+  /** Include other owners' private sessions on this read. */
+  includePrivate?: boolean;
   /** Run the storage test now when the cached result is older than a day (writes only). */
   storageTest?: boolean;
   /** Refresh the shared settings even when the cache is fresh. */
@@ -90,6 +98,8 @@ export interface ServerlessOpenOptions {
 }
 
 export interface ServerlessBucket {
+  searchScope: SearchScope;
+  includePrivate: boolean;
   instance: Instance;
   owner: string;
   marker: LayoutMarker;
@@ -237,6 +247,9 @@ async function reviewerFor(
     keyless.has(p.id) ? { ...p, on_failure: "skip" as const, retries: 0 } : p,
   );
   const real = providerFactory();
+  const realDecisionModels = decisionModelFactory();
+  const noKey = (provider: string) =>
+    new ProviderError("no_key", false, `no ${provider} key on this machine`);
   return reviewerFromConfig(
     { review: { policies } },
     {
@@ -247,7 +260,18 @@ async function reviewerFor(
           model: step.model,
           endpoint: step.base_url ?? "",
           complete: async () => {
-            throw new ProviderError("no_key", false, `no ${step.provider} key on this machine`);
+            throw noKey(step.provider);
+          },
+        };
+      },
+      decisionModels: (step, instructions, policy) => {
+        if (!keyless.has(policy)) return realDecisionModels(step, instructions, policy);
+        return {
+          kind: step.provider,
+          model: step.model,
+          endpoint: step.base_url ?? "",
+          decide: async () => {
+            throw noKey(step.provider);
           },
         };
       },
@@ -550,6 +574,8 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
 
   return {
     instance,
+    includePrivate: options.includePrivate ?? false,
+    searchScope: scope,
     owner,
     marker,
     settings,

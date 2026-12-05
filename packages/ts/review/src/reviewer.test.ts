@@ -1,9 +1,16 @@
 import type { Envelope, NormalizedRecord, SessionMetadata } from "@seshi/model";
 import type { ReviewInput } from "@seshi/pipeline";
 import { describe, expect, it } from "vitest";
+import { LlmDecision } from "./decision";
 import type { Policy } from "./policy";
 import { DEFAULT_CATEGORIES } from "./prompts";
-import { ProviderError } from "./provider";
+import {
+  type DecisionAnswer,
+  type DecisionProvider,
+  type DecisionRequest,
+  type DecisionScores,
+  ProviderError,
+} from "./provider";
 import { ModelReviewer } from "./reviewer";
 import { FakeProvider, KeywordModel } from "./testing";
 
@@ -32,7 +39,7 @@ function policy(
     onFailure: "drop",
     retries: 3,
     maxInputChars: 100_000,
-    decision: { provider: decision, prompt: "judge", maxTokens: 100, timeoutMs: 1_000 },
+    decision: { provider: new LlmDecision(decision, "judge", 100), timeoutMs: 1_000 },
     redactor: {
       provider: redactor,
       prompt: "find",
@@ -72,6 +79,24 @@ function input(
 }
 
 const quick = { sleep: async () => {} };
+
+/** A decision model: answers every part with the next scores, as `typesafe` or
+ * `openai-decisions` will. */
+class ScoredDecision implements DecisionProvider {
+  readonly kind = "scored";
+  readonly model = "m1";
+  readonly endpoint = "https://scores.example";
+  readonly requests: DecisionRequest[] = [];
+  constructor(private readonly answers: (DecisionScores | Error)[]) {}
+  async decide(request: DecisionRequest): Promise<DecisionAnswer> {
+    this.requests.push(request);
+    const next = this.answers.shift() ?? { flag: 0, drop: 0 };
+    if (next instanceof Error) throw next;
+    return { scores: next };
+  }
+}
+
+const thresholds = { drop: 0.9, redact: 0.5 };
 
 describe("ModelReviewer", () => {
   it("allows what the decision model allows, recording the decision without the redactor", async () => {
@@ -320,5 +345,187 @@ describe("ModelReviewer", () => {
       input([user("pw Tangerine-1987")], { meta: false }),
     );
     expect(decision).toMatchObject({ note: { findings: [{ record: 0 }] } });
+  });
+
+  it("turns a decision model's scores into labels with the thresholds, and records them", async () => {
+    const scored = new ScoredDecision([{ flag: 0.2, drop: 0.01 }]);
+    const allowed = await new ModelReviewer({
+      policies: [policy({ decision: { provider: scored, timeoutMs: 500, thresholds } })],
+      ...quick,
+    }).review(input([user("fix the build")]));
+    expect(allowed).toEqual({
+      action: "allow",
+      note: {
+        policy: "default",
+        policy_hash: "a".repeat(64),
+        decision_model: "scored/m1",
+        findings: [],
+        parts: 1,
+        scores: [{ flag: 0.2, drop: 0.01 }],
+      },
+    });
+    expect(scored.requests[0]?.timeoutMs).toBe(500);
+
+    const p = policy({
+      decision: {
+        provider: new ScoredDecision([{ flag: 0.7, drop: 0.1 }]),
+        timeoutMs: 500,
+        thresholds,
+      },
+    });
+    const redacted = await new ModelReviewer({ policies: [p], ...quick }).review(
+      input([user("the password is Tangerine-1987")]),
+    );
+    expect(redacted.action).toBe("redact");
+    expect(redacted.action === "redact" && redacted.note?.scores).toEqual([
+      { flag: 0.7, drop: 0.1 },
+    ]);
+    expect(p.fakes.redactor.requests).toHaveLength(1);
+  });
+
+  it("drops only at the drop threshold; below it a likely drop is redacted, never allowed", async () => {
+    const run = (scores: DecisionScores) =>
+      new ModelReviewer({
+        policies: [
+          policy({
+            decision: { provider: new ScoredDecision([scores]), timeoutMs: 500, thresholds },
+          }),
+        ],
+        ...quick,
+      }).review(input([user("CUSTOMER TABLE")]));
+    expect(await run({ flag: 0.95, drop: 0.92 })).toEqual({
+      action: "drop",
+      reason: "review_drop",
+      policy: "default",
+      policy_hash: "a".repeat(64),
+      decision_model: "scored/m1",
+      scores: [{ flag: 0.95, drop: 0.92 }],
+    });
+    expect((await run({ flag: 0.95, drop: 0.6 })).action).toBe("redact");
+  });
+
+  it("retries scores that are not probabilities, as an answer that does not fit (F3.4)", async () => {
+    const scored = new ScoredDecision([
+      { flag: 1.4, drop: 0 },
+      { flag: 0.1, drop: 0 },
+    ]);
+    const decision = await new ModelReviewer({
+      policies: [policy({ decision: { provider: scored, timeoutMs: 500, thresholds } })],
+      ...quick,
+    }).review(input([user("hi")]));
+    expect(decision.action).toBe("allow");
+    expect(scored.requests).toHaveLength(2);
+  });
+
+  it("keeps the scores of earlier parts when a later step fails", async () => {
+    const scored = new ScoredDecision([
+      { flag: 0.1, drop: 0 },
+      new ProviderError("timeout", false),
+    ]);
+    const decision = await new ModelReviewer({
+      policies: [
+        policy({
+          maxInputChars: 1_000,
+          onFailure: "skip",
+          decision: { provider: scored, timeoutMs: 500, thresholds },
+        }),
+      ],
+      ...quick,
+    }).review(input([user("a".repeat(900)), reply("b"), user("c".repeat(900)), reply("d")]));
+    expect(decision.action).toBe("skipped");
+    expect(decision.action === "skipped" && decision.note?.scores).toEqual([
+      { flag: 0.1, drop: 0 },
+    ]);
+  });
+
+  it("records no scores when a part answered with a label, so entry i is always part i", async () => {
+    let call = 0;
+    const mixed: DecisionProvider = {
+      kind: "mixed",
+      model: "m",
+      endpoint: "https://mixed.example",
+      decide: async () => (call++ === 0 ? { label: "allow" } : { scores: { flag: 0.1, drop: 0 } }),
+    };
+    const decision = await new ModelReviewer({
+      policies: [
+        policy({ maxInputChars: 1_000, decision: { provider: mixed, timeoutMs: 500, thresholds } }),
+      ],
+      ...quick,
+    }).review(input([user("a".repeat(900)), reply("b"), user("c".repeat(900)), reply("d")]));
+    expect(decision.action).toBe("allow");
+    expect(decision.action === "allow" && decision.note?.scores).toBeUndefined();
+    expect(call).toBeGreaterThan(1);
+  });
+
+  it("records the model version that answered, when the provider names it", async () => {
+    const served: DecisionProvider = {
+      kind: "typesafe",
+      model: "jev-latest",
+      endpoint: "https://api.typesafe.ai",
+      decide: async () => ({ scores: { flag: 0.1, drop: 0 }, model: "jev-1.14.0" }),
+    };
+    const decision = await new ModelReviewer({
+      policies: [policy({ decision: { provider: served, timeoutMs: 500, thresholds } })],
+      ...quick,
+    }).review(input([user("hi")]));
+    expect(decision.action === "allow" && decision.note?.decision_model).toBe(
+      "typesafe/jev-1.14.0",
+    );
+  });
+
+  it("splits a part until each call is within its input-token budget, counting only what may be over", async () => {
+    // Dense text: two tokens a character, under the three bytes each takes in UTF-8.
+    const tokens = (request: { user: string }) => request.user.length * 2;
+    const decision = new FakeProvider({ model: "judge", keywords: KEYWORDS, countTokens: tokens });
+    const redactor = new FakeProvider({ model: "finder", keywords: KEYWORDS, countTokens: tokens });
+    const p = policy({}, { decision, redactor });
+    const budgeted: Policy = {
+      ...p,
+      decision: { ...p.decision, maxInputTokens: 20_000 },
+      redactor: { ...p.redactor, maxInputTokens: 20_000 },
+    };
+    const long = `${"日本語".repeat(5_000)} Tangerine-1987 ${"日本語".repeat(3_000)}`;
+    const result = await new ModelReviewer({ policies: [budgeted] }).review(
+      input([user("first"), reply(long), user("short"), reply("fine")]),
+    );
+    expect(result.action).toBe("redact");
+    expect(decision.counted.length).toBeGreaterThan(0);
+    for (const r of [...decision.calls("decision"), ...redactor.calls("findings")]) {
+      expect(tokens(r)).toBeLessThanOrEqual(20_000);
+    }
+    expect(result.action === "redact" && result.note?.parts).toBeGreaterThan(1);
+    expect(result.action === "redact" && JSON.stringify(result.records)).toContain(
+      "[redacted:secret]",
+    );
+    // Ordinary text small enough in bytes is never counted, and parts are sized to stay so.
+    const counted = decision.counted.length;
+    const plain = await new ModelReviewer({ policies: [budgeted] }).review(
+      input([user("hello"), reply("words ".repeat(5_000))]),
+    );
+    expect(plain.action).toBe("allow");
+    expect(decision.counted.length).toBe(counted);
+  });
+
+  it("drops with review_failed (too_long) when one entry cannot be split under the budget", async () => {
+    const decision = new FakeProvider({ keywords: KEYWORDS, countTokens: () => 1_000_000 });
+    const p = policy({ retries: 0 }, { decision });
+    // A prompt as long as the budget: no part, however small, is within it by its bytes alone.
+    const budgeted: Policy = {
+      ...p,
+      decision: {
+        provider: new LlmDecision(decision, "judge ".repeat(2_000), 100),
+        timeoutMs: 1_000,
+        maxInputTokens: 10_000,
+      },
+    };
+    const result = await new ModelReviewer({ policies: [budgeted] }).review(
+      input([user("x".repeat(5_000))]),
+    );
+    expect(result).toMatchObject({
+      action: "drop",
+      reason: "review_failed",
+      failure: { step: "decision", code: "too_long" },
+    });
+    expect(decision.calls("decision")).toEqual([]);
   });
 });
