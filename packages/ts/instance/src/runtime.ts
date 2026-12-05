@@ -65,6 +65,8 @@ export const STORED_REVIEW_KEY_SCHEMA = "seshi/runtime-review-key/1";
 /** What a read says of a stored review key: never its value. */
 export interface ReviewKeyView extends SecretView {
   name: string;
+  /** The stored object's ETag: what `If-Match` takes to replace or remove it. */
+  etag: string;
   /** The review policies whose steps read it. */
   used_by: string[];
 }
@@ -324,8 +326,8 @@ export class RuntimeConfig {
     }
     // A key that cannot be unsealed is left out: a policy naming it then does not load (it
     // cannot run, and review must not quietly stop), and says why.
-    const reviewKeys: Record<string, string> = {};
-    const unreadableReviewKeys: Record<string, string> = {};
+    const reviewKeys: Record<string, string> = Object.create(null);
+    const unreadableReviewKeys: Record<string, string> = Object.create(null);
     for (const [name, { stored }] of snapshot.reviewKeys) {
       if (!unseal) {
         reviewKeys[name] = "[sealed]";
@@ -425,8 +427,9 @@ export class RuntimeConfig {
     const users = config ? reviewKeyUsers(config) : new Map<string, string[]>();
     return [...this.snapshot.reviewKeys]
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, { stored }]) => ({
+      .map(([name, { etag, stored }]) => ({
         name,
+        etag,
         set: true as const,
         fingerprint: stored.fingerprint,
         key_id: stored.key_id,
@@ -583,6 +586,7 @@ export class RuntimeConfig {
     );
     const view: ReviewKeyView = {
       name,
+      etag: put.etag ?? "",
       set: true,
       fingerprint: stored.fingerprint,
       key_id: stored.key_id,

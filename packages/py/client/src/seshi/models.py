@@ -1657,6 +1657,8 @@ class ReviewKeyView(SecretView):
     never its value."""
 
     name: str
+    etag: str
+    """For `if_match` when replacing or removing it."""
     used_by: list[str]
     """The review policies of the running config that read it."""
 

@@ -476,7 +476,9 @@ def test_runtime_config(admin: SeshiClient, alice: SeshiClient) -> None:
     assert key.key.name == "py-review" and key.key.used_by == []
     assert "py_review_secret" not in admin.review_keys().model_dump_json()
     assert [k.name for k in admin.review_keys().keys] == ["py-review"]
-    assert admin.delete_review_key("py-review") is not None
+    with pytest.raises(PreconditionFailed):
+        admin.delete_review_key("py-review", if_match="stale")
+    assert admin.delete_review_key("py-review", if_match=key.key.etag) is not None
     assert admin.delete_review_key("py-review") is None
 
     assert admin.reseal_secrets().current == ["cursor-py"]

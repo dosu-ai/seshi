@@ -290,6 +290,8 @@ export interface SecretView {
 /** A review key stored in the bucket, for a policy's `api_key = { stored = "<name>" }`. */
 export interface ReviewKeyView extends SecretView {
   name: string;
+  /** For `ifMatch` when replacing or removing it. */
+  etag: string;
   /** The review policies of the running config that read it. */
   used_by: string[];
 }

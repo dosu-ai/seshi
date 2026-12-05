@@ -172,6 +172,8 @@ describe("RuntimeConfig", () => {
     await rt.putReviewKey("anthropic", "sk-ant-secret", {}, ok);
     await rt.patchDoc({ set: policy({ stored: "typesafe" }) }, {}, ok);
     await rt.sync();
+    // Each key's ETag, for If-Match.
+    expect(rt.reviewKeys()[0]?.etag).toBeTruthy();
     // A replaced key says which policies read it.
     expect((await rt.putReviewKey("anthropic", "sk-ant-secret", {}, ok)).view.used_by).toEqual([
       "default",
@@ -250,6 +252,11 @@ describe("RuntimeConfig", () => {
     };
     expect(() => loadServerConfig({ configFlag: file, fs })).toThrow(
       /read only from the bucket's runtime config/,
+    );
+    // A server's first load, before it opens the bucket, leaves it to be read from there.
+    const first = loadServerConfig({ configFlag: file, fs, deferStoredSecrets: true });
+    expect(() => first.config.review.policies[0]?.decision.api_key?.reveal()).toThrow(
+      /not resolved/,
     );
     expect(
       loadServerConfig({

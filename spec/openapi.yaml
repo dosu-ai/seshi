@@ -3031,9 +3031,12 @@ components:
         version: { type: string }
     ReviewKeyView:
       type: object
-      required: [name, set, fingerprint, key_id, updated_at, used_by]
+      required: [name, etag, set, fingerprint, key_id, updated_at, used_by]
       properties:
         name: { type: string }
+        etag:
+          type: string
+          description: The stored key's ETag, for If-Match when replacing or removing it.
         set: { type: boolean, const: true }
         fingerprint:
           type: string

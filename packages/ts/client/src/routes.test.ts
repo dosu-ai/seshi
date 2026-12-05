@@ -255,6 +255,7 @@ describe("the runtime config calls", () => {
         {
           key: {
             name: "typesafe",
+            etag: "e1",
             set: true,
             fingerprint: "f",
             key_id: "k1",

@@ -45,8 +45,10 @@ export class Secret {
           `the stored key ${ref.name} is read only from the bucket's runtime config (server.runtime_config = "store")`,
         );
       }
-      const value = sources.stored[ref.name];
-      const problem = sources.storedProblems?.[ref.name];
+      const value = Object.hasOwn(sources.stored, ref.name) ? sources.stored[ref.name] : undefined;
+      const problems = sources.storedProblems;
+      const problem =
+        problems && Object.hasOwn(problems, ref.name) ? problems[ref.name] : undefined;
       if ((value === undefined || value === "") && problem !== undefined) {
         throw new Error(`the stored key ${ref.name} could not be unsealed: ${problem}`);
       }
