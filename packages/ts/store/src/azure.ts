@@ -7,6 +7,8 @@ import {
   type ListedKey,
   type ListOptions,
   type ListResult,
+  type ListVersionsOptions,
+  type ListVersionsResult,
   type ObjectStat,
   PreconditionFailed,
   type PutOptions,
@@ -14,6 +16,7 @@ import {
   type Store,
   type StoredObject,
   StoreError,
+  StoreUnsupported,
   storeFailure,
 } from "./store";
 
@@ -262,6 +265,51 @@ export class AzureStore implements Store {
     } catch (err) {
       if (denied(err)) throw new AccessDenied("list", prefix, err);
       throw storeFailure(`list ${prefix}`, err);
+    }
+  }
+
+  async listVersions(
+    prefix: string,
+    options: ListVersionsOptions = {},
+  ): Promise<ListVersionsResult> {
+    try {
+      const response = await this.client.listVersions({
+        prefix: this.keyOf(prefix),
+        maxKeys: options.limit ?? 1000,
+        marker: options.versionIdMarker,
+      });
+      const strip = this.prefix ? this.prefix.length + 1 : 0;
+      return {
+        versions: response.versions.map((v) => ({ ...v, key: v.key.slice(strip) })),
+        truncated: response.truncated,
+        ...(response.nextMarker ? { nextVersionIdMarker: response.nextMarker } : {}),
+      };
+    } catch (err) {
+      if (denied(err)) throw new AccessDenied("list_versions", prefix, err);
+      if (err instanceof AzureHttpError && err.status === 501) {
+        throw new StoreUnsupported(
+          "list_versions",
+          `${this.url} does not support listing object versions`,
+          err,
+        );
+      }
+      throw storeFailure(`list versions ${prefix}`, err);
+    }
+  }
+
+  async deleteVersion(key: string, versionId: string): Promise<void> {
+    try {
+      await this.client.deleteVersion(this.keyOf(key), versionId);
+    } catch (err) {
+      if (denied(err)) throw new AccessDenied("delete_version", key, err);
+      if (err instanceof AzureHttpError && err.status === 501) {
+        throw new StoreUnsupported(
+          "delete_version",
+          `${this.url} does not support deleting object versions`,
+          err,
+        );
+      }
+      throw storeFailure(`delete version ${key}`, err);
     }
   }
 }

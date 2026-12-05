@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { AzureStore } from "./azure";
 import {
   AZURE_API_VERSION,
   type AzureCredentials,
@@ -7,6 +8,7 @@ import {
   FetchAzureBlobClient,
   sharedKeyAuthorization,
 } from "./azure-fetch";
+import { AccessDenied } from "./store";
 
 const KEY = Buffer.from("not-a-real-account-key-0123456789").toString("base64");
 const NOW = new Date("2026-11-20T09:00:00.000Z");
@@ -294,5 +296,101 @@ describe("FetchAzureBlobClient", () => {
     expect(error).toBeInstanceOf(AzureHttpError);
     expect(error).toMatchObject({ status: 412, code: "ConditionNotMet" });
     expect(error.message).toBe("PUT sessions/k: 412 ConditionNotMet: no");
+  });
+});
+
+describe("AzureStore blob versions", () => {
+  it("lists blob versions with include=versions and deletes by versionid without delete-snapshots", async () => {
+    const seen: Seen[] = [];
+    const xml = `<?xml version="1.0" encoding="utf-8"?>
+      <EnumerationResults>
+        <Blobs>
+          <Blob>
+            <Name>p/owners/a/sessions/s1/metadata.json</Name>
+            <VersionId>2026-12-01T00:00:02.0000000Z</VersionId>
+            <IsCurrentVersion>true</IsCurrentVersion>
+          </Blob>
+          <Blob>
+            <Name>p/owners/a/sessions/s1/metadata.json</Name>
+            <VersionId>2026-12-01T00:00:01.0000000Z</VersionId>
+          </Blob>
+          <Blob>
+            <Name>p/owners/a/sessions/s1/trace.1.json.gz</Name>
+            <VersionId>2026-12-01T00:00:01.0000000Z</VersionId>
+          </Blob>
+          <Blob>
+            <Name>p/owners/a/sessions/s1/unversioned.json</Name>
+          </Blob>
+        </Blobs>
+        <NextMarker>m2</NextMarker>
+      </EnumerationResults>`;
+    const fetch = async (input: string, init?: RequestInit) => {
+      const req: Seen = {
+        method: init?.method ?? "GET",
+        url: new URL(input),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      };
+      seen.push(req);
+      return req.method === "GET" ? new Response(xml) : new Response(null, { status: 202 });
+    };
+    const store = AzureStore.fromUrl("az://sessions/p", {
+      account: "acct",
+      credentials: { accountKey: KEY },
+      fetch,
+    });
+    const page = await store.listVersions("owners/a/sessions/s1/", {
+      versionIdMarker: "m1",
+      limit: 50,
+    });
+    expect(page).toEqual({
+      versions: [
+        {
+          key: "owners/a/sessions/s1/metadata.json",
+          versionId: "2026-12-01T00:00:02.0000000Z",
+          isLatest: true,
+          deleteMarker: false,
+        },
+        {
+          key: "owners/a/sessions/s1/metadata.json",
+          versionId: "2026-12-01T00:00:01.0000000Z",
+          isLatest: false,
+          deleteMarker: false,
+        },
+        {
+          key: "owners/a/sessions/s1/trace.1.json.gz",
+          versionId: "2026-12-01T00:00:01.0000000Z",
+          isLatest: false,
+          deleteMarker: false,
+        },
+      ],
+      truncated: true,
+      nextVersionIdMarker: "m2",
+    });
+    expect(seen[0]?.url.searchParams.get("include")).toBe("versions");
+    expect(seen[0]?.url.searchParams.get("prefix")).toBe("p/owners/a/sessions/s1/");
+    expect(seen[0]?.url.searchParams.get("marker")).toBe("m1");
+
+    await store.deleteVersion(
+      "owners/a/sessions/s1/trace.1.json.gz",
+      "2026-12-01T00:00:01.0000000Z",
+    );
+    expect(seen[1]?.method).toBe("DELETE");
+    expect(seen[1]?.url.searchParams.get("versionid")).toBe("2026-12-01T00:00:01.0000000Z");
+    expect(seen[1]?.headers["x-ms-delete-snapshots"]).toBeUndefined();
+  });
+
+  it("maps 403 to AccessDenied for version operations", async () => {
+    const store = AzureStore.fromUrl("az://sessions", {
+      account: "acct",
+      credentials: { accountKey: KEY },
+      fetch: async () =>
+        new Response("<Error><Code>AuthorizationFailure</Code></Error>", { status: 403 }),
+    });
+    const listErr = await store.listVersions("owners/a/").catch((e: unknown) => e);
+    expect(listErr).toBeInstanceOf(AccessDenied);
+    expect((listErr as AccessDenied).operation).toBe("list_versions");
+    const delErr = await store.deleteVersion("owners/a/k", "v1").catch((e: unknown) => e);
+    expect(delErr).toBeInstanceOf(AccessDenied);
+    expect((delErr as AccessDenied).operation).toBe("delete_version");
   });
 });

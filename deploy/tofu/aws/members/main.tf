@@ -68,16 +68,21 @@ locals {
         Resource = local.own
       },
     ]
-    # Everything under the prefix: `seshi init --serverless --admin`, store check, backfill.
+    # Everything under the prefix: `seshi init --serverless --admin`, store check, backfill, purge.
     admin = [
       merge(
-        { Sid = "List", Effect = "Allow", Action = "s3:ListBucket", Resource = local.bucket },
+        {
+          Sid      = "List"
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket", "s3:ListBucketVersions"]
+          Resource = local.bucket
+        },
         local.path == "" ? {} : { Condition = { StringLike = { "s3:prefix" = ["${local.path}*"] } } },
       ),
       {
         Sid      = "All"
         Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
         Resource = "${local.bucket}/${local.path}*"
       },
     ]

@@ -1,4 +1,4 @@
-import { type AccessDenied, accessDeniedIn } from "@seshi/store";
+import { type AccessDenied, accessDeniedIn, storeUnsupportedIn } from "@seshi/store";
 import { EXIT } from "../cli/exit";
 import { Refused } from "../cli/failures";
 
@@ -6,6 +6,12 @@ import { Refused } from "../cli/failures";
  * only roles, so it says which kind of key the request takes. */
 export function refusedMessage(denied: AccessDenied, owner?: string): string {
   const { key, operation } = denied;
+  if (operation === "list_versions") {
+    return `this key can't list object versions for ${key || "/"}: --purge needs s3:ListBucketVersions (use an admin key)`;
+  }
+  if (operation === "delete_version") {
+    return `this key can't delete object versions for ${key || "/"}: --purge needs s3:DeleteObjectVersion (use an admin key)`;
+  }
   const reading = operation === "read" || operation === "list" || operation === "stat";
   const folder = /^owners\/([^/]+)\//.exec(key)?.[1];
   if (folder !== undefined && owner !== undefined && folder !== owner) {
@@ -22,9 +28,11 @@ export function refusedMessage(denied: AccessDenied, owner?: string): string {
   return `the bucket refused this key: ${operation} ${key || "/"}; check the key's permissions`;
 }
 
-/** `Refused` for an `AccessDenied` anywhere in `err`; `err` otherwise. */
+/** `Refused` for an `AccessDenied` or `StoreUnsupported` anywhere in `err`; `err` otherwise. */
 export function refusalOf(err: unknown, owner?: string): unknown {
   const denied = accessDeniedIn(err);
-  if (!denied) return err;
-  return new Refused(EXIT.auth, "access_denied", refusedMessage(denied, owner));
+  if (denied) return new Refused(EXIT.auth, "access_denied", refusedMessage(denied, owner));
+  const unsupported = storeUnsupportedIn(err);
+  if (unsupported) return new Refused(EXIT.config, "store_unsupported", unsupported.message);
+  return err;
 }

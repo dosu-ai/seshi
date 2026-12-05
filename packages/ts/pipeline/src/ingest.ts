@@ -36,9 +36,11 @@ import {
   getBytes,
   gzipJsonDeterministic,
   keys,
+  type ObjectVersion,
   publishObject,
   readMetadata,
   type Store,
+  StoreUnsupported,
   sweepTraces,
   updateMetadata,
   updateMetadataWithChange,
@@ -639,6 +641,112 @@ export async function finishTombstone(input: {
   await deleteSpans(store, owner, archive);
   await deletePending(store, archive);
   return found.length;
+}
+
+export interface PurgeSessionInput extends TombstoneInput {}
+
+export interface PurgeSessionResult {
+  /** Trace or span objects tombstoned in this call (0 if already redacted). */
+  removed: number;
+  /** Object versions and delete markers permanently deleted. */
+  versions_removed: number;
+}
+
+async function listAllVersions(store: Store, prefix: string): Promise<ObjectVersion[]> {
+  if (!store.listVersions) return [];
+  const out: ObjectVersion[] = [];
+  let keyMarker: string | undefined;
+  let versionIdMarker: string | undefined;
+  for (;;) {
+    const page = await store.listVersions(prefix, { keyMarker, versionIdMarker, limit: 1000 });
+    out.push(...page.versions);
+    if (!page.truncated || (!page.nextKeyMarker && !page.nextVersionIdMarker)) return out;
+    if (page.nextKeyMarker === keyMarker && page.nextVersionIdMarker === versionIdMarker)
+      return out;
+    keyMarker = page.nextKeyMarker;
+    versionIdMarker = page.nextVersionIdMarker;
+  }
+}
+
+/** Permanently erase a session's stored objects and every prior version and delete marker of them.
+ * Tombstones the session first if it is not yet redacted, keeping only the current redacted
+ * `metadata.json` tombstone so the session cannot be re-uploaded and `store check` stays clean.
+ * On an unversioned `file://` store, behaves like `tombstone`. Fails before mutating anything
+ * when the store does not support versioning or the key cannot list object versions. */
+export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessionResult | null> {
+  const { store, owner } = input;
+  const supportsVersions =
+    typeof store.listVersions === "function" && typeof store.deleteVersion === "function";
+  const unversionedLocal = !supportsVersions && store.url.startsWith("file://");
+  if (!supportsVersions && !unversionedLocal) {
+    throw new StoreUnsupported("purge", `version purge is not supported for ${store.url}`);
+  }
+
+  const archive = archiveId(owner, input.format, input.session_id);
+  const sessionPrefix = `${keys.session(owner, archive)}/`;
+  const metadataKey = keys.metadata(owner, archive);
+  const existing = await readMetadata(store, owner, archive);
+
+  if (unversionedLocal) {
+    if (existing?.status === "redacted") {
+      const cleaned = await finishTombstone({
+        store,
+        owner,
+        format: input.format,
+        session_id: input.session_id,
+      });
+      return { removed: cleaned, versions_removed: 0 };
+    }
+    const result = await tombstone(input);
+    return result ? { removed: result.removed, versions_removed: 0 } : null;
+  }
+
+  // Pre-flight version listing before mutating anything so a key lacking ListBucketVersions (or a
+  // store answering 501 NotImplemented, such as R2) fails cleanly with zero side effects.
+  const before = await listAllVersions(store, sessionPrefix);
+  if (existing === null && before.length === 0) {
+    const pendingKey = keys.pending(archive);
+    let pendingBefore: ObjectVersion[] = [];
+    try {
+      pendingBefore = (await listAllVersions(store, pendingKey)).filter(
+        (v) => v.key === pendingKey,
+      );
+    } catch (err) {
+      if (!accessDeniedIn(err)) throw err;
+    }
+    if (pendingBefore.length === 0) return null;
+  }
+
+  let removed = 0;
+  if (existing !== null && existing.status !== "redacted") {
+    const result = await tombstone(input);
+    removed = result?.removed ?? 0;
+  }
+
+  const after = await listAllVersions(store, sessionPrefix);
+  const deleteVersion = store.deleteVersion as NonNullable<Store["deleteVersion"]>;
+  let versionsRemoved = 0;
+  for (const v of after) {
+    // Keep only the single live redacted metadata.json tombstone.
+    if (existing !== null && v.key === metadataKey && v.isLatest && !v.deleteMarker) continue;
+    await deleteVersion.call(store, v.key, v.versionId);
+    versionsRemoved++;
+  }
+
+  // Also purge any versions/delete markers of the OTLP pending marker if accessible.
+  try {
+    const pendingKey = keys.pending(archive);
+    const pendingVersions = await listAllVersions(store, pendingKey);
+    for (const v of pendingVersions) {
+      if (v.key !== pendingKey) continue;
+      await deleteVersion.call(store, v.key, v.versionId);
+      versionsRemoved++;
+    }
+  } catch (err) {
+    if (!accessDeniedIn(err)) throw err;
+  }
+
+  return { removed, versions_removed: versionsRemoved };
 }
 
 export interface SetVisibilityInput {

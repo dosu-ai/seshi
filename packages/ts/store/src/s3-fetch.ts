@@ -131,6 +131,63 @@ export class FetchS3Client {
     await response.body?.cancel();
   }
 
+  async deleteVersion(key: string, versionId: string): Promise<void> {
+    const response = await this.send("DELETE", this.url(key, { versionId }));
+    if (!response.ok && response.status !== 404) {
+      return FetchS3Client.fail("DELETE", key, response);
+    }
+    await response.body?.cancel();
+  }
+
+  async listVersions(options: {
+    prefix: string;
+    maxKeys: number;
+    keyMarker?: string;
+    versionIdMarker?: string;
+  }): Promise<VersionListing> {
+    const url = this.url("", {
+      versions: "",
+      prefix: options.prefix,
+      "max-keys": String(options.maxKeys),
+      "key-marker": options.keyMarker,
+      "version-id-marker": options.versionIdMarker,
+    });
+    const response = await this.send("GET", url);
+    if (!response.ok) return FetchS3Client.fail("LIST_VERSIONS", options.prefix, response);
+    const xml = await response.text();
+    const versions: ListedVersion[] = [];
+    for (const block of xmlValues(xml, "Version")) {
+      const key = xmlValues(block, "Key")[0];
+      const versionId = xmlValues(block, "VersionId")[0];
+      if (key === undefined || versionId === undefined) continue;
+      versions.push({
+        key,
+        versionId,
+        isLatest: xmlValues(block, "IsLatest")[0] === "true",
+        deleteMarker: false,
+      });
+    }
+    for (const block of xmlValues(xml, "DeleteMarker")) {
+      const key = xmlValues(block, "Key")[0];
+      const versionId = xmlValues(block, "VersionId")[0];
+      if (key === undefined || versionId === undefined) continue;
+      versions.push({
+        key,
+        versionId,
+        isLatest: xmlValues(block, "IsLatest")[0] === "true",
+        deleteMarker: true,
+      });
+    }
+    const nextKeyMarker = xmlValues(xml, "NextKeyMarker")[0] || undefined;
+    const nextVersionIdMarker = xmlValues(xml, "NextVersionIdMarker")[0] || undefined;
+    return {
+      versions,
+      truncated: xmlValues(xml, "IsTruncated")[0] === "true",
+      ...(nextKeyMarker ? { nextKeyMarker } : {}),
+      ...(nextVersionIdMarker ? { nextVersionIdMarker } : {}),
+    };
+  }
+
   async list(options: {
     prefix: string;
     maxKeys: number;
@@ -248,6 +305,21 @@ export interface ObjectListing {
   objects: ListedObject[];
   truncated: boolean;
   next_token?: string;
+}
+
+export interface ListedVersion {
+  /** The full bucket key. */
+  key: string;
+  versionId: string;
+  isLatest: boolean;
+  deleteMarker: boolean;
+}
+
+export interface VersionListing {
+  versions: ListedVersion[];
+  truncated: boolean;
+  nextKeyMarker?: string;
+  nextVersionIdMarker?: string;
 }
 
 export interface FetchedObject {

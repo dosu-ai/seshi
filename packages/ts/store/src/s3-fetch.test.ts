@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { publishObject } from "./publish";
 import { S3Store } from "./s3";
-import { PreconditionFailed, StoreError, updateObject } from "./store";
+import {
+  AccessDenied,
+  PreconditionFailed,
+  StoreError,
+  StoreUnsupported,
+  updateObject,
+} from "./store";
 
 interface Seen {
   method: string;
@@ -372,5 +378,118 @@ describe("publishObject on S3 under SSE-KMS", () => {
     expect(createHash("md5").update(body).digest("hex")).not.toBe(KMS_ETAG);
     expect(await publishObject(store, "t.json.gz", body, "application/gzip")).toBe("written");
     expect(seen).toEqual(["HEAD", "PUT", "HEAD", "GET"]);
+  });
+});
+
+describe("S3Store object versions", () => {
+  it("lists versions and delete markers with prefix stripping and pagination markers", async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>true</IsTruncated>
+        <NextKeyMarker>p/owners/a/sessions/s1/trace.1.json.gz</NextKeyMarker>
+        <NextVersionIdMarker>v2</NextVersionIdMarker>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v3</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>false</IsLatest>
+        </Version>
+        <DeleteMarker>
+          <Key>p/owners/a/sessions/s1/trace.1.json.gz</Key>
+          <VersionId>v2</VersionId>
+          <IsLatest>true</IsLatest>
+        </DeleteMarker>
+      </ListVersionsResult>`;
+    const { fetch, seen } = fakeFetch(() => new Response(xml));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    const page = await store.listVersions("owners/a/sessions/s1/", {
+      keyMarker: "owners/a/sessions/s1/a",
+      versionIdMarker: "v0",
+      limit: 50,
+    });
+    expect(page).toEqual({
+      versions: [
+        {
+          key: "owners/a/sessions/s1/metadata.json",
+          versionId: "v3",
+          isLatest: true,
+          deleteMarker: false,
+        },
+        {
+          key: "owners/a/sessions/s1/metadata.json",
+          versionId: "v1",
+          isLatest: false,
+          deleteMarker: false,
+        },
+        {
+          key: "owners/a/sessions/s1/trace.1.json.gz",
+          versionId: "v2",
+          isLatest: true,
+          deleteMarker: true,
+        },
+      ],
+      truncated: true,
+      nextKeyMarker: "owners/a/sessions/s1/trace.1.json.gz",
+      nextVersionIdMarker: "v2",
+    });
+    const url = new URL(seen[0]?.url as string);
+    expect(url.searchParams.has("versions")).toBe(true);
+    expect(url.searchParams.get("prefix")).toBe("p/owners/a/sessions/s1/");
+    expect(url.searchParams.get("max-keys")).toBe("50");
+    expect(url.searchParams.get("key-marker")).toBe("p/owners/a/sessions/s1/a");
+    expect(url.searchParams.get("version-id-marker")).toBe("v0");
+  });
+
+  it("deletes a specific object version and treats 404 as done", async () => {
+    const { fetch, seen } = fakeFetch(({ url }) =>
+      url.includes("versionId=gone")
+        ? new Response(null, { status: 404 })
+        : new Response(null, { status: 204 }),
+    );
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    await store.deleteVersion("owners/a/sessions/s1/trace.1.json.gz", "v1+abc/def");
+    await store.deleteVersion("owners/a/sessions/s1/trace.1.json.gz", "gone");
+    expect(seen[0]?.method).toBe("DELETE");
+    const first = new URL(seen[0]?.url as string);
+    expect(first.pathname).toBe("/p/owners/a/sessions/s1/trace.1.json.gz");
+    expect(first.searchParams.get("versionId")).toBe("v1+abc/def");
+  });
+
+  it("maps 403 to AccessDenied with list_versions / delete_version operations", async () => {
+    const { fetch } = fakeFetch(
+      () =>
+        new Response("<Error><Code>AccessDenied</Code><Message>denied</Message></Error>", {
+          status: 403,
+        }),
+    );
+    const store = S3Store.fromUrl("s3://b", { credentials, fetch });
+    const listErr = await store.listVersions("owners/a/").catch((e: unknown) => e);
+    expect(listErr).toBeInstanceOf(AccessDenied);
+    expect((listErr as AccessDenied).operation).toBe("list_versions");
+    expect((listErr as AccessDenied).key).toBe("owners/a/");
+
+    const delErr = await store.deleteVersion("owners/a/k", "v1").catch((e: unknown) => e);
+    expect(delErr).toBeInstanceOf(AccessDenied);
+    expect((delErr as AccessDenied).operation).toBe("delete_version");
+    expect((delErr as AccessDenied).key).toBe("owners/a/k");
+  });
+
+  it("maps 501 NotImplemented (such as R2) to StoreUnsupported", async () => {
+    const { fetch } = fakeFetch(
+      () =>
+        new Response(
+          "<Error><Code>NotImplemented</Code><Message>not implemented</Message></Error>",
+          {
+            status: 501,
+          },
+        ),
+    );
+    const store = S3Store.fromUrl("r2://b", { accountId: "acct", credentials, fetch });
+    await expect(store.listVersions("owners/a/")).rejects.toBeInstanceOf(StoreUnsupported);
+    await expect(store.deleteVersion("owners/a/k", "v1")).rejects.toBeInstanceOf(StoreUnsupported);
   });
 });

@@ -282,8 +282,8 @@ not. `init` sets it when the key can't list `owners/`, and `doctor` reports the 
 
 Everything under the prefix: the marker (`seshi init --serverless --admin`, `seshi admin mode`,
 `seshi admin layout`), the shared settings (`seshi admin config push`), every owner's folder
-(`seshi sessions rm --owner`, `seshi redact backfill`), and listing all of it
-(`seshi store check`).
+(`seshi sessions rm --owner`, `seshi sessions rm --owner <id> --purge`, `seshi redact backfill`),
+and listing all of it (`seshi store check`).
 
 ```json
 {
@@ -292,7 +292,7 @@ Everything under the prefix: the marker (`seshi init --serverless --admin`, `ses
     {
       "Sid": "ListThePrefix",
       "Effect": "Allow",
-      "Action": "s3:ListBucket",
+      "Action": ["s3:ListBucket", "s3:ListBucketVersions"],
       "Resource": "arn:aws:s3:::acme-seshi",
       "Condition": {
         "StringLike": {
@@ -303,12 +303,36 @@ Everything under the prefix: the marker (`seshi init --serverless --admin`, `ses
     {
       "Sid": "ReadAndWriteThePrefix",
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
       "Resource": "arn:aws:s3:::acme-seshi/seshi/*"
     }
   ]
 }
 ```
+
+### Deleting sessions on a versioned bucket
+
+The bucket module enables versioning so a member cannot permanently destroy data. That changes
+what deletion does:
+
+- **`seshi sessions rm <format> <id>`** tombstones the session and deletes its trace and span
+  objects. On a versioned bucket, S3 adds delete markers and keeps the earlier object versions
+  until the bucket's lifecycle rule (`noncurrent_version_days`) expires them. Member policies
+  (`org` and `own`) do not grant `s3:ListBucketVersions` or `s3:DeleteObjectVersion`, so members
+  cannot remove old versions.
+- **`seshi sessions rm <format> <id> --owner <owner> --purge`** is for admins who need to erase a
+  session immediately, such as one that captured a secret. It tombstones the session if it is not
+  already tombstoned, lists all object versions and delete markers under the session's folder,
+  and deletes every one except the current redacted `metadata.json` tombstone. Keeping that
+  tombstone stops laptops from uploading the session again and keeps `seshi store check` clean.
+  Running `--purge` with a key that lacks `s3:ListBucketVersions` or `s3:DeleteObjectVersion`
+  fails with exit 5 and names the missing permission. On an unversioned bucket, `--purge` behaves
+  like `rm`.
+
+`--purge` works on S3-compatible buckets (`s3://`), Google Cloud Storage (`gs://`), Azure Blob
+Storage (`az://`), and local folders (`file://`, which are unversioned). Stores that do not
+implement version listing (such as Cloudflare R2, `r2://`) answer with exit 3 and a message
+saying the store does not support version listing.
 
 ### Owners that are not IAM user names
 

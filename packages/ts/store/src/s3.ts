@@ -7,6 +7,8 @@ import {
   type ListedKey,
   type ListOptions,
   type ListResult,
+  type ListVersionsOptions,
+  type ListVersionsResult,
   type ObjectStat,
   PreconditionFailed,
   type PutOptions,
@@ -14,6 +16,7 @@ import {
   type Store,
   type StoredObject,
   StoreError,
+  StoreUnsupported,
   storeFailure,
 } from "./store";
 
@@ -51,6 +54,10 @@ export function parseS3Url(url: string): { scheme: "s3" | "r2"; bucket: string; 
 
 function denied(err: unknown): boolean {
   return err instanceof S3HttpError && err.status === 403;
+}
+
+function notImplemented(err: unknown): boolean {
+  return err instanceof S3HttpError && (err.status === 501 || err.code === "NotImplemented");
 }
 
 function conditionFailed(err: unknown): boolean {
@@ -248,6 +255,58 @@ export class S3Store implements Store {
     } catch (err) {
       if (denied(err)) throw new AccessDenied("list", prefix, err);
       throw storeFailure(`list ${prefix}`, err);
+    }
+  }
+
+  async listVersions(
+    prefix: string,
+    options: ListVersionsOptions = {},
+  ): Promise<ListVersionsResult> {
+    try {
+      const response = await this.client.listVersions({
+        prefix: this.keyOf(prefix),
+        maxKeys: options.limit ?? 1000,
+        keyMarker: options.keyMarker === undefined ? undefined : this.keyOf(options.keyMarker),
+        versionIdMarker: options.versionIdMarker,
+      });
+      const strip = this.prefix ? this.prefix.length + 1 : 0;
+      return {
+        versions: response.versions.map((v) => ({
+          ...v,
+          key: v.key.slice(strip),
+        })),
+        truncated: response.truncated,
+        ...(response.nextKeyMarker ? { nextKeyMarker: response.nextKeyMarker.slice(strip) } : {}),
+        ...(response.nextVersionIdMarker
+          ? { nextVersionIdMarker: response.nextVersionIdMarker }
+          : {}),
+      };
+    } catch (err) {
+      if (denied(err)) throw new AccessDenied("list_versions", prefix, err);
+      if (notImplemented(err)) {
+        throw new StoreUnsupported(
+          "list_versions",
+          `${this.url} does not support listing object versions`,
+          err,
+        );
+      }
+      throw storeFailure(`list versions ${prefix}`, err);
+    }
+  }
+
+  async deleteVersion(key: string, versionId: string): Promise<void> {
+    try {
+      await this.client.deleteVersion(this.keyOf(key), versionId);
+    } catch (err) {
+      if (denied(err)) throw new AccessDenied("delete_version", key, err);
+      if (notImplemented(err)) {
+        throw new StoreUnsupported(
+          "delete_version",
+          `${this.url} does not support deleting object versions`,
+          err,
+        );
+      }
+      throw storeFailure(`delete version ${key}`, err);
     }
   }
 }

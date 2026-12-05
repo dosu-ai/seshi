@@ -38,7 +38,7 @@ const USAGE = `usage: seshi sessions ls [--owner <id>] [--limit N] [--after <cur
                            (<session>: <format> <session-id>, format/session-id or owner/archive-id)
        seshi sessions show <format> <session-id> [--owner <id>] [--trace]
        seshi sessions export <format> <session-id> [--format seshi|letta|otlp|atif] [--hash <h>] [-o <file>] [--owner <id>]
-       seshi sessions rm <format> <session-id> [--owner <id>] [--yes]
+       seshi sessions rm <format> <session-id> [--owner <id>] [--purge] [--yes]
        seshi sessions visibility <format> <session-id> org|owner [--owner <id>]
        (each also takes --server <url> and --json; in serverless mode, ls, show and export
         take --include-private to read others' owner-only sessions too)`;
@@ -55,6 +55,7 @@ const OPTIONS = {
   hash: { type: "string" },
   output: { type: "string", short: "o" },
   yes: { type: "boolean", short: "y" },
+  purge: { type: "boolean" },
   "include-private": { type: "boolean" },
   agent: { type: "string" },
   repo: { type: "string" },
@@ -90,6 +91,7 @@ interface Values {
   hash?: string;
   output?: string;
   yes?: boolean;
+  purge?: boolean;
   agent?: string;
   repo?: string;
   branch?: string;
@@ -615,9 +617,16 @@ async function confirmDelete(
   if (values.yes) return confirmation;
   const name = deleteName(ref, values);
   if (!ctx.terminal || !ctx.tty?.stdin) {
-    throw new UsageError(`deleting ${name} cannot be undone: add --yes`);
+    throw new UsageError(
+      values.purge
+        ? `purging ${name} deletes every version of its objects and cannot be undone: add --yes`
+        : `deleting ${name} tombstones the session and removes its traces (on a versioned bucket, old versions remain until lifecycle rules expire them): add --yes`,
+    );
   }
-  const yes = await confirm(ctx, `Delete ${name}? Its traces are removed and it cannot be undone.`);
+  const question = values.purge
+    ? `Purge ${name}? Every version and delete marker of its objects will be permanently deleted and cannot be undone.`
+    : `Delete ${name}? Its traces are tombstoned; on a versioned bucket, old versions remain until lifecycle rules expire them.`;
+  const yes = await confirm(ctx, question);
   return yes ? confirmation : null;
 }
 
@@ -630,11 +639,18 @@ async function rm(
   style: Style,
 ) {
   const name = deleteName(ref, values);
-  const result = await backend.tombstone(
-    ref.format,
-    ref.sessionId,
-    values.owner ? { owner: values.owner } : {},
-  );
+  const ownerOpt = values.owner ? { owner: values.owner } : {};
+  if (values.purge) {
+    const result = await backend.purge(ref.format, ref.sessionId, ownerOpt);
+    if (!result) throw new Refused(EXIT.notFound, "not_found", `no session ${name}`);
+    emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result }, () => [
+      result.versions_removed > 0
+        ? `${style.status("Purged", "success")} ${name} (${result.removed} object(s), ${result.versions_removed} version(s) removed).`
+        : `${style.status("Purged", "success")} ${name} (${result.removed} object(s) removed).`,
+    ]);
+    return EXIT.ok;
+  }
+  const result = await backend.tombstone(ref.format, ref.sessionId, ownerOpt);
   if (!result) throw new Refused(EXIT.notFound, "not_found", `no session ${name}`);
   emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result }, () => [
     `${style.status("Deleted", "success")} ${name} (${result.removed} object(s) removed).`,
@@ -714,6 +730,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   let account: Account | undefined;
   let backend: Backend | undefined;
   try {
+    if (values.purge && sub !== "rm") throw new UsageError("--purge is for sessions rm");
     let ref: { format: string; sessionId: string; rest: string[] } | undefined;
     let named: SessionRef | undefined;
     if (sub === "ls" || sub === "list" || sub === "recent") {

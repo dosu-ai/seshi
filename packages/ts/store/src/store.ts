@@ -67,6 +67,26 @@ export interface ListResult {
   objects?: ListedKey[];
 }
 
+export interface ObjectVersion {
+  key: string;
+  versionId: string;
+  isLatest: boolean;
+  deleteMarker: boolean;
+}
+
+export interface ListVersionsOptions {
+  keyMarker?: string;
+  versionIdMarker?: string;
+  limit?: number;
+}
+
+export interface ListVersionsResult {
+  versions: ObjectVersion[];
+  truncated: boolean;
+  nextKeyMarker?: string;
+  nextVersionIdMarker?: string;
+}
+
 export interface Store {
   readonly url: string;
   /** The object and its ETag, or null when there is none. */
@@ -76,6 +96,10 @@ export interface Store {
   delete(key: string, options?: DeleteOptions): Promise<void>;
   /** Keys under `prefix`, in lexicographic order. */
   list(prefix: string, options?: ListOptions): Promise<ListResult>;
+  /** Object versions and delete markers under `prefix`, for stores with object versioning. */
+  listVersions?(prefix: string, options?: ListVersionsOptions): Promise<ListVersionsResult>;
+  /** Permanently remove a specific version or delete marker of `key`. */
+  deleteVersion?(key: string, versionId: string): Promise<void>;
 }
 
 export { StoreError };
@@ -99,9 +123,18 @@ export function isPreconditionFailed(err: unknown): err is PreconditionFailed {
 /** The bucket refused the request (S3's `403 AccessDenied`): the key in use may not do this
  * to this object. In serverless mode the bucket's permissions are the only roles (F11.4), so
  * this is how "not allowed" arrives. */
+export type StoreOperation =
+  | "read"
+  | "write"
+  | "stat"
+  | "delete"
+  | "list"
+  | "list_versions"
+  | "delete_version";
+
 export class AccessDenied extends StoreError {
   constructor(
-    readonly operation: "read" | "write" | "stat" | "delete" | "list",
+    readonly operation: StoreOperation,
     readonly key: string,
     cause?: unknown,
   ) {
@@ -125,6 +158,28 @@ export function storeFailure(what: string, cause: unknown): StoreError {
 export function accessDeniedIn(err: unknown): AccessDenied | undefined {
   for (let at: unknown = err, depth = 0; at instanceof Error && depth < 8; depth++) {
     if (at instanceof AccessDenied) return at;
+    at = (at as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/** The store does not support this operation (for example, Cloudflare R2 answering 501
+ * NotImplemented on ListObjectVersions). */
+export class StoreUnsupported extends StoreError {
+  constructor(
+    readonly operation: string,
+    message: string,
+    cause?: unknown,
+  ) {
+    super(message, cause);
+    this.name = "StoreUnsupported";
+  }
+}
+
+/** The `StoreUnsupported` behind `err`, following `cause`s; undefined when there is none. */
+export function storeUnsupportedIn(err: unknown): StoreUnsupported | undefined {
+  for (let at: unknown = err, depth = 0; at instanceof Error && depth < 8; depth++) {
+    if (at instanceof StoreUnsupported) return at;
     at = (at as { cause?: unknown }).cause;
   }
   return undefined;
