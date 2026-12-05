@@ -181,7 +181,7 @@ describe("loadPolicy", () => {
     expect(policy.decision.provider).toBeInstanceOf(OpenAiDecisions);
     expect(policy.decision).toMatchObject({
       timeoutMs: 10_000,
-      thresholds: { drop: 0.9, redact: 0.85 },
+      thresholds: { drop: 0.91, redact: 0.9 },
     });
     expect(policy.decision.provider).toMatchObject({
       kind: "openai-decisions",

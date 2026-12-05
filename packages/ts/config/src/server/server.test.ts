@@ -723,7 +723,7 @@ describe("review", () => {
       model: "gpt-6-luna",
       base_url: "https://api.openai.com/v1",
       timeout_ms: 10_000,
-      thresholds: { drop: 0.9, redact: 0.85 },
+      thresholds: { drop: 0.91, redact: 0.9 },
     });
     expect(d.long_context).toBeUndefined();
     // Lowering only drop below the default redact brings redact down with it.
