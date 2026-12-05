@@ -97,8 +97,9 @@ cannot be set with a decision `prompt` or `prompt_file`, which is the way to wri
 decision prompt yourself.
 
 **Decision models.** The decision step can also be a purpose-built decision model instead of an
-LLM: `provider = "typesafe"` runs TypeSafe's Jev (`POST /v1/systemone`). It writes no text and
-answers each part with a probability for each label, so it is much faster and cheaper than an
+LLM: `provider = "typesafe"` runs TypeSafe's Jev (`POST /v1/systemone`), and
+`provider = "openai-decisions"` runs OpenAI's Decisions API (`POST /v1/decisions`, `gpt-6-luna`
+by default). Either writes no text and answers each part with a probability for each label, so it is much faster and cheaper than an
 LLM, and it can only decide: the redactor must name its own provider and key.
 
 ```toml
@@ -110,16 +111,19 @@ redactor = { provider = "anthropic", api_key = { env = "ANTHROPIC_API_KEY" } }
 
 seshi writes the question from `drop_when` and the redactor's `categories` (or a decision
 `prompt`), adds its own description of each label, and turns the probabilities into a label
-with `thresholds`: drop at `drop` (0.85) or above, otherwise redact when the chance that something
-must be removed is at least `redact` (0.5 for Jev), otherwise allow. A likely drop below its
-threshold is redacted, never allowed. The review record keeps each part's two scores and the
+with `thresholds`: drop at `drop` (0.85 for Jev, 0.91 for OpenAI) or above, otherwise redact when
+the chance that something must be removed is at least `redact` (0.5 for Jev, 0.9 for OpenAI,
+whose probabilities run higher on the same parts), otherwise allow. A likely drop below its
+threshold is still redacted when its drop score reaches `redact`, even if the model scored `flag`
+lower. The review record keeps each part's two scores and the
 model version that answered (`typesafe/jev-1.14.0`), never text. By default Jev keeps its
 32k-token limit and seshi splits envelopes into 40,000-character parts. `long_context = true`
 sends Jev's long-context header (262k tokens a question) and keeps 100,000-character parts. On
 seshi's eval it labelled sessions no better, and answered more slowly: a median of 216 ms a part
 and a 95th percentile of 822 ms, against 111 ms and 157 ms with it off. What leaves the server
 is unchanged: the records' text, to the configured endpoint only. Retention and training terms
-are those of your contract with TypeSafe.
+are those of your contract with TypeSafe or OpenAI. seshi turns off OpenAI's prompt caching for
+these calls, so the records are not kept as cache state, and never sends an image or a user id.
 
 **Before you change a policy**, run `seshi review eval [--policy <id>] [--fixtures <dir>]`. It
 sends seshi's labelled fixtures (or yours) through the policy's real providers and reports label

@@ -708,6 +708,75 @@ describe("review", () => {
     expect(resolveSteps(llm).decision.long_context).toBeUndefined();
   });
 
+  it("takes openai-decisions as a decision model, with its own defaults", () => {
+    const luna = { provider: "openai-decisions", api_key: "sk-openai" };
+    const config = ok({
+      review: {
+        policies: [
+          { id: "luna", decision: luna, redactor: { provider: "anthropic", api_key: "sk-ant" } },
+        ],
+      },
+    });
+    const { decision: d, redactor: r } = resolveSteps(config.review.policies[0] as ReviewPolicy);
+    expect(d).toMatchObject({
+      provider: "openai-decisions",
+      model: "gpt-6-luna",
+      base_url: "https://api.openai.com/v1",
+      timeout_ms: 10_000,
+      thresholds: { drop: 0.91, redact: 0.9 },
+    });
+    expect(d.long_context).toBeUndefined();
+    // Lowering only drop below the default redact brings redact down with it.
+    const lower = ok({
+      review: {
+        policies: [
+          {
+            id: "low",
+            decision: { ...luna, thresholds: { drop: 0.8 } },
+            redactor: { provider: "anthropic", api_key: "sk-ant" },
+          },
+        ],
+      },
+    });
+    expect(resolveSteps(lower.review.policies[0] as ReviewPolicy).decision.thresholds).toEqual({
+      drop: 0.8,
+      redact: 0.8,
+    });
+    expect(r).toMatchObject({ provider: "anthropic", model: DEFAULT_REVIEW_MODEL });
+    expect(maxInputCharsOf(config.review.policies[0] as ReviewPolicy)).toBe(
+      DEFAULT_MAX_INPUT_CHARS,
+    );
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", decision: luna },
+            {
+              id: "b",
+              decision: { ...luna, long_context: true },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "c",
+              decision: { provider: "openai-decisions" },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "d",
+              decision: { provider: "anthropic", api_key: "k" },
+              redactor: luna,
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.redactor: openai-decisions makes decisions only; name the redactor's provider",
+      "review.policies.1.decision: long_context applies to typesafe only",
+      "review.policies.2.decision: openai-decisions needs an api_key (review is off until a provider key is given)",
+      "review.policies.3.redactor: openai-decisions makes decisions only; name the redactor's provider",
+    ]);
+  });
+
   it("refuses typesafe as a redactor, and decision-model keys on an LLM", () => {
     const ts = { provider: "typesafe", api_key: "ts-key" };
     expect(
@@ -755,7 +824,7 @@ describe("review", () => {
       "review.policies.0.redactor: typesafe makes decisions only; name the redactor's provider",
       "review.policies.1.decision: typesafe needs an api_key (review is off until a provider key is given)",
       "review.policies.2.decision: typesafe writes no text, so max_tokens does not apply",
-      "review.policies.3.decision: thresholds apply to decision models only (typesafe): an LLM answers with its own label",
+      "review.policies.3.decision: thresholds apply to decision models only (typesafe, openai-decisions): an LLM answers with its own label",
       "review.policies.4.decision: long_context applies to typesafe only",
       "review.policies.5.decision.thresholds.redact: Too small: expected number to be >0",
       "review.policies.6.decision: thresholds.redact (0.95) is above thresholds.drop (0.85): a likely drop would be allowed",

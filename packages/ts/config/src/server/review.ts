@@ -9,6 +9,7 @@ export const PROVIDERS = [
   "vertex",
   "openai-compatible",
   "typesafe",
+  "openai-decisions",
 ] as const;
 export type ReviewProvider = (typeof PROVIDERS)[number];
 
@@ -16,11 +17,12 @@ export const BUILT_PROVIDERS: readonly ReviewProvider[] = [
   "anthropic",
   "openai-compatible",
   "typesafe",
+  "openai-decisions",
 ];
 
 /** Decision models: they answer the decision step with probabilities and write no text, so
  * they cannot be a redactor. */
-export const DECISION_PROVIDERS: readonly ReviewProvider[] = ["typesafe"];
+export const DECISION_PROVIDERS: readonly ReviewProvider[] = ["typesafe", "openai-decisions"];
 
 export function decidesOnly(provider: ReviewProvider): boolean {
   return DECISION_PROVIDERS.includes(provider);
@@ -32,12 +34,14 @@ export const DEFAULT_REVIEW_MODEL = "claude-haiku-5-5";
 export const DEFAULT_MODELS: Readonly<Partial<Record<ReviewProvider, string>>> = {
   anthropic: DEFAULT_REVIEW_MODEL,
   typesafe: "jev-latest",
+  "openai-decisions": "gpt-6-luna",
 };
 
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>> = {
   anthropic: "https://api.anthropic.com",
   "openai-compatible": "https://api.openai.com/v1",
   typesafe: "https://api.typesafe.ai",
+  "openai-decisions": "https://api.openai.com/v1",
 };
 
 /** Where a decision model's scores become a label (F3.1): drop at `drop` or above, else redact
@@ -50,9 +54,12 @@ export interface Thresholds {
 /** Each decision model's thresholds when a policy sets none, from the eval in
  * docs/seshi/decision-models.md. Jev's drop scores fall a little as a policy lists more drop
  * cases (0.88 on true drops with five cases), while it never scored ordinary work above 0.8, so
- * drop sits between them. A likely drop below it is still redacted, never allowed. */
+ * drop sits between them. OpenAI's probabilities run higher on the same parts: it flags with
+ * confidence, so its redact threshold is high, and its drop threshold sits just above it. A
+ * likely drop below the drop threshold is still redacted, never allowed. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
   typesafe: { drop: 0.85, redact: 0.5 },
+  "openai-decisions": { drop: 0.91, redact: 0.9 },
 };
 
 /** A decision model's call is fast; a hung one should fail over to a retry sooner. */
@@ -204,7 +211,9 @@ const policyBase = z.strictObject({
         .strictObject({
           drop: probability
             .optional()
-            .describe("Drop a part whose drop score is at least this; 0.9 by default."),
+            .describe(
+              "Drop a part whose drop score is at least this; each decision model's own default.",
+            ),
           redact: probability
             .optional()
             .describe(
@@ -292,7 +301,7 @@ export function resolveSteps(policy: ReviewPolicy): {
       ? { max_input_tokens: d.max_input_tokens ?? DEFAULT_MAX_INPUT_TOKENS }
       : {}),
     ...(decisionProvider === "typesafe" ? { long_context: d.long_context ?? false } : {}),
-    ...(scored ? { thresholds: { ...scored, ...d.thresholds } } : {}),
+    ...(scored ? { thresholds: thresholdsOf(scored, d.thresholds) } : {}),
   };
   const r = policy.redactor;
   // A decision model writes no text, so a redactor never inherits one: it must name its own.
@@ -325,6 +334,13 @@ export function resolveSteps(policy: ReviewPolicy): {
 }
 
 type DecisionStepConfig = ReviewPolicy["decision"];
+
+/** The policy's thresholds over the provider's. A policy that lowers only `drop` below the
+ * provider's `redact` brings `redact` down with it, so a likely drop is still redacted. */
+function thresholdsOf(defaults: Thresholds, own: Partial<Thresholds> | undefined): Thresholds {
+  const drop = own?.drop ?? defaults.drop;
+  return { drop, redact: own?.redact ?? Math.min(defaults.redact, drop) };
+}
 
 function decisionTimeoutOf(provider: ReviewProvider, longContext: boolean | undefined): number {
   if (!decidesOnly(provider)) return DEFAULT_REVIEW_TIMEOUT_MS;
@@ -368,7 +384,7 @@ function stepProblem(
   }
   const decisionOwn = role === "decision" ? (own as DecisionStepConfig) : undefined;
   if (decisionOwn?.thresholds !== undefined && !decidesOnly(step.provider)) {
-    return "thresholds apply to decision models only (typesafe): an LLM answers with its own label";
+    return `thresholds apply to decision models only (${DECISION_PROVIDERS.join(", ")}): an LLM answers with its own label`;
   }
   if (decisionOwn?.long_context !== undefined && step.provider !== "typesafe") {
     return "long_context applies to typesafe only";

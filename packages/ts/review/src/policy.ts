@@ -13,6 +13,7 @@ import { canonicalJson } from "@seshi/model";
 import { AnthropicProvider } from "./anthropic";
 import { LlmDecision, type Thresholds } from "./decision";
 import { OpenAiCompatibleProvider } from "./openai";
+import { OpenAiDecisions } from "./openai-decisions";
 import {
   DECISION_MODEL_WRAPPER_VERSION,
   DEFAULT_CATEGORIES,
@@ -135,6 +136,18 @@ export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFacto
         baseUrl: step.base_url,
         instructions,
         longContext: step.long_context ?? false,
+        ...(fetcher ? { fetch: fetcher } : {}),
+      });
+    }
+    if (step.provider === "openai-decisions") {
+      if (!step.base_url) throw new ReviewSetupError("openai-decisions needs a base_url");
+      const apiKey = step.api_key?.reveal();
+      if (!apiKey) throw new ReviewSetupError("openai-decisions needs an api_key");
+      return new OpenAiDecisions({
+        model: step.model,
+        apiKey,
+        baseUrl: step.base_url,
+        instructions,
         ...(fetcher ? { fetch: fetcher } : {}),
       });
     }
