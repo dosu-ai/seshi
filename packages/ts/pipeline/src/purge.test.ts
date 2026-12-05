@@ -1399,6 +1399,72 @@ describe("purgeSession", () => {
     expect(await store.get(traceKey)).toBeNull();
   });
 
+  it("keeps a key's current delete marker while an older version's 404 delete is unconfirmed", async () => {
+    const setup = async (sessionId: string) => {
+      const store = new MemoryVersionedStore({ versioned: true });
+      const archive = await seedSession(store, "alice", sessionId);
+      const sessionPrefix = `${keys.session("alice", archive)}/`;
+      await tombstone({ store, owner: "alice", format: "trajectory", session_id: sessionId });
+      const trace = store.rawVersions(sessionPrefix).filter((v) => v.key.includes("/trace."));
+      const olderData = trace.find((v) => !v.deleteMarker) as ObjectVersion;
+      const marker = trace.find((v) => v.deleteMarker && v.isLatest) as ObjectVersion;
+      expect(olderData.isLatest).toBe(false);
+      return { store, sessionPrefix, traceKey: olderData.key, olderData, marker };
+    };
+    const wrap = (
+      store: MemoryVersionedStore,
+      deleteVersion: Store["deleteVersion"] & {},
+    ): Store => ({
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: (p, o) => store.listVersions(p, o),
+      deleteVersion,
+    });
+
+    // The older version's delete answers 404 but leaves the version in place.
+    const a = await setup("s-404-marker");
+    const attempted: string[] = [];
+    const err = await purgeSession({
+      store: wrap(a.store, async (k, v) => {
+        attempted.push(v);
+        if (k === a.traceKey && v === a.olderData.versionId) return "not_found";
+        return a.store.deleteVersion(k, v);
+      }),
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s-404-marker",
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    expect((err as PurgeIncompleteError).reason).toBe("unconfirmed_delete");
+    expect(attempted).not.toContain(a.marker.versionId);
+    expect(
+      a.store
+        .rawVersions(a.sessionPrefix)
+        .some((v) => v.versionId === a.marker.versionId && v.deleteMarker && v.isLatest),
+    ).toBe(true);
+    expect(await a.store.get(a.traceKey)).toBeNull();
+
+    // A genuine 404 on the only pass defers the marker to one extra pass, which finishes the purge.
+    const b = await setup("s-404-genuine");
+    await purgeSession({
+      store: wrap(b.store, async (k, v) => {
+        const outcome = await b.store.deleteVersion(k, v);
+        return k === b.traceKey && v === b.olderData.versionId ? "not_found" : outcome;
+      }),
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s-404-genuine",
+      passDelayMs: 0,
+      maxPasses: 1,
+    });
+    expect(b.store.rawVersions(b.sessionPrefix).filter((v) => v.key === b.traceKey)).toEqual([]);
+  });
+
   it("purges a versioned S3 session that has spans and a review note without metadata, leaving a redacted tombstone", async () => {
     const store = new MemoryVersionedStore({ versioned: true });
     await ensureLayout(store, { createdBy: "test", mode: "serverless" });
