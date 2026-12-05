@@ -46,6 +46,7 @@
     "@seshi/integration-claude-code": "workspace:*",
     "@seshi/integration-claude-platform": "workspace:*",
     "@seshi/integration-codex": "workspace:*",
+    "@seshi/integration-copilot-cli": "workspace:*",
     "@seshi/integration-cursor": "workspace:*",
     "@seshi/integration-datadog-trajectory": "workspace:*",
     "@seshi/integration-gemini-cli": "workspace:*",

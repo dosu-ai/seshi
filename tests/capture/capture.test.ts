@@ -942,6 +942,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       ["antigravity", false],
       ["claude-code", true],
       ["codex", false],
+      ["copilot-cli", false],
       ["cursor", true],
       ["opencode", false],
       ["pi", false],
@@ -1311,6 +1312,48 @@ describe("seshi upload (F8.1)", () => {
       sessions: 1,
       over_limit: 0,
     });
+  });
+
+  /** A Copilot CLI session log started in `project`, that moves to `moved` when given. */
+  const copilotLog = (id: string, moved?: string) => {
+    const at = new Date().toISOString();
+    let n = 0;
+    const event = (type: string, data: object) =>
+      `${JSON.stringify({ type, data, id: `e${++n}`, timestamp: at, parentId: null })}\n`;
+    const turn = (text: string) =>
+      event("user.message", { content: `${text}: ${"look at the date helpers. ".repeat(12)}` }) +
+      event("assistant.message", {
+        messageId: `a${n}`,
+        content: "Done, they handle leap years now. ".repeat(12),
+        toolRequests: [],
+      });
+    const log = join(machine.dir, ".copilot", "session-state", id, "events.jsonl");
+    mkdirSync(join(log, ".."), { recursive: true });
+    writeFileSync(
+      log,
+      event("session.start", { sessionId: id, startTime: at, context: { cwd: project } }) +
+        turn("First") +
+        (moved ? event("session.context_changed", { cwd: moved }) + turn("Second") : ""),
+    );
+    return log;
+  };
+
+  it("judges a Copilot session by the folder it moved to, not only where it started", async () => {
+    config(`[capture]\nexclude = ["~/code/private"]\n`);
+    const moved = "3c1d9e2f-0000-4a5b-8c6d-0000000000d1";
+    copilotLog(moved, join(machine.dir, "code", "private"));
+    copilotLog("3c1d9e2f-0000-4a5b-8c6d-0000000000d2");
+    const upload = (...extra: string[]) =>
+      machine.seshi(["upload", "--agent", "copilot-cli", "--since", "3650d", ...extra]);
+    const dry = await upload("--dry-run", "--json");
+    expect(dry.code, dry.err).toBe(0);
+    expect(JSON.parse(dry.out).preview).toMatchObject({ sessions: 1 });
+    const run = await upload("--json");
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions).toContainEqual(
+      expect.objectContaining({ key: `copilot-cli:${moved}`, result: "skipped" }),
+    );
+    expect(await stored(moved)).toBeNull();
   });
 
   it("keeps --private for a session a hook recorded but did not send yet", async () => {

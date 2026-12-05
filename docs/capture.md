@@ -37,6 +37,7 @@ creates its settings file.
 |---|---|---|
 | Claude Code | hooks, the status line and the `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (`CLAUDE_CONFIG_DIR` moves them) | SessionStart, Stop, SubagentStop, PreCompact, SessionEnd |
 | Codex | `notify` in `~/.codex/config.toml` (`CODEX_HOME` moves it); a `notify` program already there keeps running, after seshi's. SessionStart and UserPromptSubmit hooks in `~/.codex/hooks.json` for the notice and `$session-capture`, and the `$session-capture` skill in `~/.agents/skills/session-capture/` | notify, plus the sweep of `~/.codex/sessions`; SessionStart and UserPromptSubmit only for the notice and `$session-capture` |
+| Copilot CLI (preview) | `~/.copilot/hooks/seshi.json`, a hook file of its own; the status line in `~/.copilot/settings.json`; the `/session-capture` skill in `~/.copilot/skills/` (`COPILOT_HOME` moves them) | Stop, SubagentStop, PreCompact, SessionEnd; plus the sweep of `~/.copilot/session-state`, which the GitHub Copilot app shares |
 | Antigravity (preview) | the `seshi` group in `~/.gemini/config/hooks.json`, which its CLI, app and IDE read; the status line in `~/.gemini/antigravity-cli/settings.json`; the `/session-capture` skill in `~/.gemini/config/skills/` | Stop; PreInvocation carries out `/session-capture` (off, on, status, share, unshare) before the model sees it; plus the sweep of each surface's `brain/` folder, since there is no session end |
 | Cursor (IDE and CLI) | hooks in `~/.cursor/hooks.json`, the Cursor CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-cursor-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-cursor)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
 | pi | the extension `~/.pi/agent/extensions/seshi.ts` (`PI_CODING_AGENT_DIR` moves it) | agent_end (Stop), session_shutdown (SessionEnd, not on `/reload`); `/session-capture` (off, on, status, share, unshare), a command of its own; plus the sweep of `~/.pi/agent/sessions`, or of the folder `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi's settings names |
@@ -114,8 +115,8 @@ entries and puts a chained status line back; sessions already uploaded stay in t
 The skill is the same in every agent (Cursor also reads Claude Code's and Codex's skill folders,
 so it may list it more than once): it turns capture off or on for the session the agent is in,
 or says whether it is captured, naming the agent with `--agent`. seshi knows which session that
-is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook) and in Codex
-(`CODEX_THREAD_ID`); in Cursor it is the one Cursor session seen in the current folder in the
+is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook), in Codex
+(`CODEX_THREAD_ID`) and in Copilot CLI (`COPILOT_AGENT_SESSION_ID`); in Cursor it is the one Cursor session seen in the current folder in the
 past day.
 
 Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
@@ -126,7 +127,7 @@ managed settings. To wire up every agent for every user of a fleet's machines, s
 Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
 started is still running, the service's uploader waits for it to stop and then takes over. A
 service does not get your shell's environment: the launchd and systemd entries carry
-`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` (so it uses the same
+`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` (so it uses the same
 capture folder, CLI config and agent folders as the hooks), and `install` names any `SESHI_*`
 setting it sees, which the service will not (put those in the CLI config), and on Windows a
 moved agent folder, which a Task Scheduler task cannot carry.

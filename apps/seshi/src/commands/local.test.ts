@@ -127,9 +127,17 @@ describe("seshi local", () => {
       .split(sep)
       .filter(
         (dir) =>
-          !["claude", "claude.exe", "claude.cmd", "agy", "agy.exe", "agy.cmd"].some((n) =>
-            existsSync(join(dir, n)),
-          ),
+          ![
+            "claude",
+            "claude.exe",
+            "claude.cmd",
+            "copilot",
+            "copilot.exe",
+            "copilot.cmd",
+            "agy",
+            "agy.exe",
+            "agy.cmd",
+          ].some((n) => existsSync(join(dir, n))),
       )
       .join(sep);
   }
@@ -287,6 +295,19 @@ describe("seshi local", () => {
     expect(passthroughProblem("redact", ["backfill", "--all"])).toContain("redact backfill");
     expect(passthroughProblem("redact", ["sweep"])).toContain("redact sweep");
     expect(passthroughProblem("redact", ["--json"])).toContain("redact test");
+  });
+
+  it("gives the sandbox no agent folder override, Copilot's included", () => {
+    const env = sandboxEnv(
+      { CODEX_HOME: "/c", COPILOT_HOME: "/p", CLAUDE_CONFIG_DIR: "/k", PATH: "/bin" },
+      sandboxLayout(sandboxDir),
+    );
+    expect([env.CODEX_HOME, env.COPILOT_HOME, env.CLAUDE_CONFIG_DIR]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(env.PATH).toBe("/bin");
   });
 
   it("starts an isolated sandbox, keeps SQLite inside the sandbox, stores & redacts the sample, and serves Explore", async () => {

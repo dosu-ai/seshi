@@ -444,6 +444,7 @@ describe("seshi capture install --dry-run", () => {
     writeFileSync(join(legacy(), "SKILL.md"), `${SKILL_MARKER}\n`);
     writeFileSync(join(legacy(), "notes.md"), "mine\n");
     mkdirSync(at(".codex"));
+    mkdirSync(at(".copilot"));
     mkdirSync(at(".gemini", "antigravity-cli"), { recursive: true });
     writeFileSync(at(".codex", "config.toml"), 'model = "o3"\nnotify = ["say", "hi"]\n');
     mkdirSync(at(".cursor"));
@@ -491,6 +492,7 @@ describe("seshi capture install --dry-run", () => {
       "antigravity",
       "claude-code",
       "codex",
+      "copilot-cli",
       "cursor",
       "opencode",
       "pi",
@@ -552,7 +554,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(5);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(6);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -686,7 +688,14 @@ describe("seshi capture install --dry-run", () => {
     expect(plan.skipped).toEqual([]);
     const found = await planCaptureInstall(context(), { command: COMMAND });
     expect(found.agents.map((a) => a.agent)).toEqual(["pi"]);
-    expect(found.skipped).toEqual(["antigravity", "claude-code", "codex", "cursor", "opencode"]);
+    expect(found.skipped).toEqual([
+      "antigravity",
+      "claude-code",
+      "codex",
+      "copilot-cli",
+      "cursor",
+      "opencode",
+    ]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(
       "does not capture 'vim'",
     );
@@ -894,6 +903,41 @@ describe("seshi capture's arguments", () => {
         now,
       ),
     ).toEqual({ agent: "claude-code", id: "s9" });
+    // Copilot gives the agent's shell commands its session's id.
+    const inCopilot = { COPILOT_AGENT_SESSION_ID: "cp-3" };
+    expect(resolveSession({ positionals: [], session: true }, state, inCopilot, "/", now)).toEqual({
+      agent: "copilot-cli",
+      id: "cp-3",
+    });
+    expect(
+      resolveSession(
+        { positionals: [], session: true, agent: "codex" },
+        state,
+        inCopilot,
+        "/",
+        now,
+      ),
+    ).not.toEqual({ agent: "copilot-cli", id: "cp-3" });
+    // Copilot started from Claude Code's shell inherits its SESHI_SESSION_ID, which is Claude
+    // Code's session, not Copilot's.
+    const fromClaude = { ...inCopilot, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" };
+    const asked = (agent: string) =>
+      resolveSession({ positionals: [], session: true, agent }, state, fromClaude, "/", now);
+    expect(asked("copilot-cli")).toEqual({ agent: "copilot-cli", id: "cp-3" });
+    expect(asked("claude-code")).toEqual({ agent: "claude-code", id: "s9" });
+    // Asked about "this session" with no agent named, it asks which rather than guess.
+    expect(resolveSession({ positionals: [], session: true }, state, fromClaude, "/", now)).toBe(
+      "this shell sees sessions of claude-code and copilot-cli (one runs inside the other): pass --agent claude-code or --agent copilot-cli",
+    );
+    expect(
+      resolveSession(
+        { positionals: [], session: true },
+        state,
+        { ...inCodex, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" },
+        "/",
+        now,
+      ),
+    ).toContain("pass --agent");
     expect(resolveSession({ positionals: [], session: "zz" }, state, {}, "/", now)).toEqual({
       agent: "claude-code",
       id: "zz",

@@ -59,6 +59,7 @@
         "@seshi/integration-claude-code": "workspace:*",
         "@seshi/integration-claude-platform": "workspace:*",
         "@seshi/integration-codex": "workspace:*",
+        "@seshi/integration-copilot-cli": "workspace:*",
         "@seshi/integration-cursor": "workspace:*",
         "@seshi/integration-datadog-trajectory": "workspace:*",
         "@seshi/integration-gemini-cli": "workspace:*",
@@ -101,6 +102,14 @@
     },
     "integrations/codex": {
       "name": "@seshi/integration-codex",
+      "dependencies": {
+        "@seshi/formats": "workspace:*",
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
+      },
+    },
+    "integrations/copilot-cli": {
+      "name": "@seshi/integration-copilot-cli",
       "dependencies": {
         "@seshi/formats": "workspace:*",
         "@seshi/kit": "workspace:*",
@@ -508,6 +517,8 @@
     "@seshi/integration-claude-platform": ["@seshi/integration-claude-platform@workspace:integrations/claude-platform"],
 
     "@seshi/integration-codex": ["@seshi/integration-codex@workspace:integrations/codex"],
+
+    "@seshi/integration-copilot-cli": ["@seshi/integration-copilot-cli@workspace:integrations/copilot-cli"],
 
     "@seshi/integration-cursor": ["@seshi/integration-cursor@workspace:integrations/cursor"],
 

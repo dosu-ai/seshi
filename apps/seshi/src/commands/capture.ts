@@ -169,11 +169,32 @@ export function resolveSession(
   cwd: string,
   now: Date,
 ): { agent: string; id: string } | string {
-  let id = args.session === true ? env.SESHI_SESSION_ID || undefined : args.session;
+  // SESHI_SESSION_ID names a session of SESHI_AGENT. Another agent started from that agent's
+  // shell (Copilot or Codex run from Claude Code) inherits both: asked about itself, it skips them.
+  // Which of two agents runs inside the other can't be told from the environment: asked about
+  // "this session" with both in sight, it asks which.
+  if (args.session === true && !args.agent) {
+    const seen = [
+      ...(env.SESHI_SESSION_ID && env.SESHI_AGENT ? [env.SESHI_AGENT] : []),
+      ...(env.CODEX_THREAD_ID ? ["codex"] : []),
+      ...(env.COPILOT_AGENT_SESSION_ID ? ["copilot-cli"] : []),
+    ];
+    const agents = [...new Set(seen)];
+    if (agents.length > 1) {
+      return `this shell sees sessions of ${agents.join(" and ")} (one runs inside the other): pass --agent ${agents.join(" or --agent ")}`;
+    }
+  }
+  const own = !args.agent || !env.SESHI_AGENT || args.agent === env.SESHI_AGENT;
+  let id = args.session === true ? (own && env.SESHI_SESSION_ID) || undefined : args.session;
   let agent = args.agent ?? (args.session === true ? env.SESHI_AGENT || undefined : undefined);
   if (args.session === true && !id && env.CODEX_THREAD_ID && (!agent || agent === "codex")) {
     id = env.CODEX_THREAD_ID;
     agent = "codex";
+  }
+  const copilot = env.COPILOT_AGENT_SESSION_ID;
+  if (args.session === true && !id && copilot && (!agent || agent === "copilot-cli")) {
+    id = copilot;
+    agent = "copilot-cli";
   }
   // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
   const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;

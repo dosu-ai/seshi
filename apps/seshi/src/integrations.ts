@@ -3,6 +3,7 @@ import { antigravity } from "@seshi/integration-antigravity";
 import { claudeCode } from "@seshi/integration-claude-code";
 import { claudePlatform } from "@seshi/integration-claude-platform";
 import { codex } from "@seshi/integration-codex";
+import { copilotCli } from "@seshi/integration-copilot-cli";
 import { cursor } from "@seshi/integration-cursor";
 import { datadogTrajectory } from "@seshi/integration-datadog-trajectory";
 import { geminiCli } from "@seshi/integration-gemini-cli";
@@ -16,6 +17,7 @@ export const INTEGRATIONS: readonly Integration[] = [
   codex,
   opencode,
   pi,
+  copilotCli,
   antigravity,
   geminiCli,
   datadogTrajectory,

@@ -33,6 +33,7 @@ Format = Literal[
     "antigravity",
     "claude-code",
     "codex",
+    "copilot-cli",
     "cursor",
     "opencode",
     "pi",

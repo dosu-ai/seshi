@@ -169,6 +169,7 @@ Everything else is in [docs/](docs/README.md).
 |---|:-:|---|---|:-:|
 | Claude Code, including the Claude desktop app | ✓ | Status line; a chip in the desktop app | `/session-capture` | ✓ |
 | Codex CLI | ✓ | A notice when the session starts | `$session-capture` | ✓ |
+| Copilot CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | Antigravity CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | Cursor (editor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
 | Cursor CLI | ✓ | Status line | `/session-capture` | ✓ |
