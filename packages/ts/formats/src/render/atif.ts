@@ -1,11 +1,52 @@
 import type {
   AtifDocument,
+  AtifObservationResult,
   AtifStep,
+  AtifSubagentRef,
   LlmCall,
   Trace,
   TraceMetaRecord,
   TraceRecord,
 } from "@seshi/model";
+import { callCost } from "@seshi/model/pricing";
+
+/** The subagent sessions a session's ATIF rendering embeds, by session id: each one's trace
+ * (`subagentTraces` gathers them). */
+export type AtifSubagents = ReadonlyMap<string, Trace>;
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The refs a tool result's text holds when it is exactly an ATIF `subagent_trajectory_ref`, as
+ * an ATIF document's subagent result is stored: `{"subagent_trajectory_ref":[…]}`. */
+export function subagentRefs(content: string): AtifSubagentRef[] | undefined {
+  if (!content.startsWith('{"subagent_trajectory_ref"')) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(content);
+  } catch {
+    return undefined;
+  }
+  if (!isObject(value) || Object.keys(value).length !== 1) return undefined;
+  const refs = value.subagent_trajectory_ref;
+  if (!Array.isArray(refs) || refs.length === 0 || !refs.every(isObject)) return undefined;
+  return refs.map((ref) => ({
+    ...(typeof ref.session_id === "string" ? { session_id: ref.session_id } : {}),
+    ...(typeof ref.trajectory_id === "string" ? { trajectory_id: ref.trajectory_id } : {}),
+  }));
+}
+
+/** The session ids of the subagents a trace's tool results name, in order, each once. */
+export function subagentSessionIds(trace: Trace): string[] {
+  const ids = new Set<string>();
+  for (const record of trace.records) {
+    if (record.role !== "tool") continue;
+    for (const ref of subagentRefs(record.content) ?? []) {
+      if (ref.session_id) ids.add(ref.session_id);
+    }
+  }
+  return [...ids];
+}
 
 function argumentsOf(args: string): unknown {
   try {
@@ -15,25 +56,38 @@ function argumentsOf(args: string): unknown {
   }
 }
 
-function metricsOf(call: LlmCall | undefined): AtifStep["metrics"] | undefined {
-  const usage = call?.usage;
-  if (!usage) return undefined;
+function metricsOf(call: LlmCall | undefined, format: string): AtifStep["metrics"] | undefined {
+  if (!call) return undefined;
+  const metrics: NonNullable<AtifStep["metrics"]> = {};
+  const usd = callCost(call, format);
+  const usage = call.usage;
+  if (!usage) {
+    if (usd !== undefined) metrics.cost_usd = usd;
+    return Object.keys(metrics).length > 0 ? metrics : undefined;
+  }
   const input =
     usage.input_tokens === undefined
       ? undefined
       : usage.input_tokens +
         (usage.cache_read_input_tokens ?? 0) +
         (usage.cache_creation_input_tokens ?? 0);
-  const metrics: NonNullable<AtifStep["metrics"]> = {};
   if (input !== undefined) metrics.prompt_tokens = input;
   if (usage.output_tokens !== undefined) metrics.completion_tokens = usage.output_tokens;
   if (usage.cache_read_input_tokens !== undefined) {
     metrics.cached_tokens = usage.cache_read_input_tokens;
   }
+  if (usd !== undefined) metrics.cost_usd = usd;
   return Object.keys(metrics).length > 0 ? metrics : undefined;
 }
 
-export function toAtif(trace: Trace): AtifDocument {
+/** `trace` as an ATIF-v1.7 document: token usage and cost as step metrics, and the subagent
+ * sessions its tool results name embedded in `subagent_trajectories` when `subagents` has them
+ * (each by its session id as `trajectory_id`; a ref to one it lacks stays a ref by session). */
+export function toAtif(trace: Trace, subagents: AtifSubagents = new Map()): AtifDocument {
+  return render(trace, subagents, new Set([trace.session_id ?? ""]));
+}
+
+function render(trace: Trace, subagents: AtifSubagents, path: ReadonlySet<string>): AtifDocument {
   const records = trace.records;
   const meta = records[0]?.role === "meta" ? (records[0] as TraceMetaRecord) : undefined;
   const calls = new Map((trace.llm_calls ?? []).map((call) => [call.id, call]));
@@ -57,7 +111,7 @@ export function toAtif(trace: Trace): AtifDocument {
     if (call?.model) step.model_name = call.model;
     if (callId !== undefined && !counted.has(callId)) {
       counted.add(callId);
-      const metrics = metricsOf(call);
+      const metrics = metricsOf(call, trace.format);
       if (metrics) step.metrics = metrics;
     }
     return push(step);
@@ -65,10 +119,21 @@ export function toAtif(trace: Trace): AtifDocument {
   const flushReasoning = () => {
     if (reasoning) agentStep(reasoning.timestamp, "");
   };
-  const observe = (
-    timestamp: string,
-    result: { source_call_id?: string; content: string; extra?: Record<string, unknown> },
-  ) => {
+  const embedded: AtifDocument[] = [];
+  const embeddedIds = new Set<string>();
+  const embed = (sessionId: string): boolean => {
+    if (embeddedIds.has(sessionId)) return true;
+    const sub = subagents.get(sessionId);
+    // A session that names one of its own ancestors is left a ref.
+    if (!sub || path.has(sessionId)) return false;
+    embeddedIds.add(sessionId);
+    embedded.push({
+      ...render(sub, subagents, new Set([...path, sessionId])),
+      trajectory_id: sessionId,
+    });
+    return true;
+  };
+  const observe = (timestamp: string, result: AtifObservationResult) => {
     const step = open ?? agentStep(timestamp, "");
     step.observation ??= { results: [] };
     step.observation.results.push(result);
@@ -98,14 +163,24 @@ export function toAtif(trace: Trace): AtifDocument {
         }
         break;
       }
-      case "tool":
+      case "tool": {
         flushReasoning();
+        const refs = subagentRefs(record.content);
         observe(record.timestamp, {
           source_call_id: record.tool_call_id,
-          content: record.content,
+          ...(refs
+            ? {
+                subagent_trajectory_ref: refs.map((ref) =>
+                  ref.session_id && embed(ref.session_id)
+                    ? { ...ref, trajectory_id: ref.session_id }
+                    : ref,
+                ),
+              }
+            : { content: record.content }),
           ...(record.ok !== undefined ? { extra: { is_error: !record.ok } } : {}),
         });
         break;
+      }
       case "observation":
         flushReasoning();
         observe(record.timestamp, { content: record.content });
@@ -114,14 +189,18 @@ export function toAtif(trace: Trace): AtifDocument {
   }
   flushReasoning();
 
-  const totals = { prompt: 0, completion: 0, cached: 0, any: false };
+  const totals = { prompt: 0, completion: 0, cached: 0, cost: 0, any: false };
   for (const step of steps) {
     if (!step.metrics) continue;
     totals.any = true;
     totals.prompt += step.metrics.prompt_tokens ?? 0;
     totals.completion += step.metrics.completion_tokens ?? 0;
     totals.cached += step.metrics.cached_tokens ?? 0;
+    totals.cost += step.metrics.cost_usd ?? 0;
   }
+  // A total cost only when every call the steps count has one: a partial sum would understate it.
+  const priced =
+    totals.any && steps.every((step) => !step.metrics || step.metrics.cost_usd !== undefined);
   const model = trace.metadata.model ?? meta?.model;
   const document: AtifDocument = {
     schema_version: "ATIF-v1.7",
@@ -140,8 +219,10 @@ export function toAtif(trace: Trace): AtifDocument {
             total_cached_tokens: totals.cached,
           }
         : {}),
+      ...(priced ? { total_cost_usd: totals.cost } : {}),
       total_steps: steps.length,
     },
+    ...(embedded.length > 0 ? { subagent_trajectories: embedded } : {}),
     extra: {
       seshi: {
         content_hash: trace.content_hash,

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ATIF, atifSource } from "./atif";
+import { ATIF, atifSource, MAX_SUBAGENTS, splitAtif } from "./atif";
 import { BUILTIN_FORMATS } from "./index";
 import { FormatRegistry, NormalizeError } from "./registry";
 
@@ -221,5 +221,159 @@ describe("ATIF documents", () => {
       expect.objectContaining({ code: "invalid_input", message: expect.stringContaining("ATIF") }),
     );
     expect(() => normalize("not json")).toThrow(expect.objectContaining({ code: "invalid_input" }));
+  });
+
+  it("keep each agent step's metrics as an LLM call its records name", () => {
+    const transcript = JSON.stringify({
+      schema_version: "ATIF-v1.7",
+      session_id: "s",
+      agent: { name: "codex", version: "1", model_name: "gpt-5" },
+      steps: [
+        { step_id: 1, source: "user", message: "go", timestamp: "2026-11-01T09:00:00Z" },
+        {
+          step_id: 2,
+          source: "agent",
+          message: "one",
+          timestamp: "2026-11-01T09:00:01Z",
+          metrics: {
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            cached_tokens: 60,
+            cost_usd: 0.002,
+            prompt_token_ids: [1, 2],
+            logprobs: [-0.1],
+          },
+        },
+        {
+          step_id: 3,
+          source: "agent",
+          model_name: "gpt-5-mini",
+          message: "two",
+          timestamp: "2026-11-01T09:00:02Z",
+          metrics: { cost_usd: 0.001, prompt_tokens: -1, completion_tokens: 1.5 },
+        },
+        {
+          step_id: 4,
+          source: "agent",
+          message: "three",
+          timestamp: "2026-11-01T09:00:03Z",
+          metrics: { cost_usd: -1 },
+        },
+      ],
+    });
+    const outcome = normalize(transcript);
+    expect(outcome.empty ? undefined : outcome.llm_calls).toEqual([
+      {
+        id: "step-2",
+        model: "gpt-5",
+        usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 60 },
+        cost_usd: 0.002,
+      },
+      // Counts that are not whole numbers ≥ 0 are left out; the cost is kept.
+      { id: "step-3", model: "gpt-5-mini", cost_usd: 0.001 },
+    ]);
+    const assistants = outcome.records.filter((r) => r.role === "assistant");
+    expect(assistants.map((r) => (r as { llm_call?: string }).llm_call)).toEqual([
+      "step-2",
+      "step-3",
+      undefined,
+    ]);
+  });
+});
+
+describe("splitAtif", () => {
+  const sub = (fields: Record<string, unknown>, message = "sub") => ({
+    ...fields,
+    steps: [
+      { step_id: 1, source: "user", message: "find it" },
+      { step_id: 2, source: "agent", message },
+    ],
+  });
+
+  it("leave a document with no embedded subagents whole", () => {
+    expect(
+      splitAtif(JSON.stringify({ schema_version: "ATIF-v1.7", steps: [] }), "x"),
+    ).toBeUndefined();
+    expect(splitAtif(JSON.stringify({ subagent_trajectories: [] }), "x")).toBeUndefined();
+    expect(splitAtif("not json", "x")).toBeUndefined();
+  });
+
+  it("take embedded subagents out as sessions of their own, under their own session ids", () => {
+    const split = splitAtif(FIXTURE, "atif-sess1");
+    expect(split?.sessions.map((s) => [s.session_key, s.parent_session_id])).toEqual([
+      ["atif-sess1:agent-7f3a", "atif-sess1"],
+    ]);
+    const parent = JSON.parse(split?.transcript ?? "{}");
+    expect(parent).not.toHaveProperty("subagent_trajectories");
+    expect(parent.steps).toEqual(JSON.parse(FIXTURE).steps);
+    // The parent's records are what they were: the adapter never read the subagents.
+    expect(normalize(split?.transcript ?? "").records).toEqual(normalize(FIXTURE).records);
+    const child = normalize(split?.sessions[0]?.transcript ?? "");
+    expect(child.records.map((r) => r.role)).toEqual(["meta", "user", "assistant"]);
+    expect(child.records[0]).toMatchObject({ source: "claude-code", model: "claude-haiku-4-5" });
+  });
+
+  it("file one with no usable session id under its trajectory id, and point the refs there", () => {
+    const doc = {
+      schema_version: "ATIF-v1.7",
+      session_id: "p",
+      agent: { name: "claude-code", version: "1" },
+      steps: [
+        { step_id: 1, source: "user", message: "go" },
+        {
+          step_id: 2,
+          source: "agent",
+          message: "",
+          tool_calls: [{ tool_call_id: "t", function_name: "Task", arguments: {} }],
+          observation: {
+            results: [
+              {
+                source_call_id: "t",
+                subagent_trajectory_ref: [{ trajectory_id: "a" }, { trajectory_id: "b" }],
+              },
+            ],
+          },
+        },
+      ],
+      subagent_trajectories: [
+        sub({ trajectory_id: "a" }),
+        // Its session id is its parent's: taken.
+        sub({ trajectory_id: "b", session_id: "p" }),
+        // Neither: by its place.
+        { ...sub({}), subagent_trajectories: [sub({ trajectory_id: "deep", session_id: "d" })] },
+      ],
+    };
+    const split = splitAtif(JSON.stringify(doc), "p");
+    expect(split?.sessions.map((s) => [s.session_key, s.parent_session_id])).toEqual([
+      ["p/a", "p"],
+      ["p/b", "p"],
+      ["d", "p/subagent-3"],
+      ["p/subagent-3", "p"],
+    ]);
+    const parent = JSON.parse(split?.transcript ?? "{}");
+    expect(parent.steps[1].observation.results[0].subagent_trajectory_ref).toEqual([
+      { trajectory_id: "a", session_id: "p/a" },
+      { trajectory_id: "b", session_id: "p/b" },
+    ]);
+    // A subagent without them takes its parent's version and agent.
+    const third = JSON.parse(split?.sessions[3]?.transcript ?? "{}");
+    expect(third).toMatchObject({ schema_version: "ATIF-v1.7", agent: doc.agent });
+    expect(third).not.toHaveProperty("subagent_trajectories");
+    for (const s of split?.sessions ?? []) expect(normalize(s.transcript).records.length).toBe(3);
+  });
+
+  it(`refuse a document that embeds more than ${MAX_SUBAGENTS} subagents`, () => {
+    const many = (n: number) =>
+      JSON.stringify({
+        schema_version: "ATIF-v1.7",
+        agent: { name: "x", version: "1" },
+        steps: [],
+        subagent_trajectories: Array.from({ length: n }, (_, i) => sub({ session_id: `s${i}` })),
+      });
+    expect(splitAtif(many(MAX_SUBAGENTS), "p")?.sessions).toHaveLength(MAX_SUBAGENTS);
+    expect(() => splitAtif(many(MAX_SUBAGENTS + 1), "p")).toThrow(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+    expect(() => registry.split(ATIF, many(MAX_SUBAGENTS + 1), "p")).toThrow(NormalizeError);
   });
 });

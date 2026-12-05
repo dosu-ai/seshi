@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type FormatRegistry, NormalizeError } from "@seshi/formats";
 import {
   type AppliedEnvelope,
@@ -5,6 +6,7 @@ import {
   EMPTY_PREFIX_SHA256,
   type Envelope,
   Forbidden,
+  type FormatSplit,
   IngestRejected,
   isStub,
   type Labels,
@@ -496,6 +498,8 @@ export class Pipeline {
     try {
       checkEnvelope(envelope);
       this.checkExcluded(envelope);
+      const split = isLogEnvelope(envelope) ? this.split(envelope) : undefined;
+      if (split) return await this.submitSplit(envelope as LogEnvelope, split, options);
       const auth = await this.authorizer.authorize(envelope);
       const redactor = this.redactorFor(envelope, options);
       if (!isLogEnvelope(envelope)) {
@@ -507,6 +511,55 @@ export class Pipeline {
     } catch (err) {
       return this.failed(envelope, err, options);
     }
+  }
+
+  /** A whole document that embeds other sessions (an ATIF document's subagents), split into
+   * its own and theirs (`FormatRegistry.split`); `undefined` for one that embeds none, a chunk,
+   * and an upload over the size cap, which the log path refuses. */
+  private split(envelope: LogEnvelope): FormatSplit | undefined {
+    const { payload } = envelope;
+    if (payload.offset > 0 || !this.formats.has(envelope.format)) return undefined;
+    if (utf8Length(payload.text) > this.limits.max_upload_bytes) return undefined;
+    try {
+      return this.formats.split(envelope.format, payload.text, envelope.session_key);
+    } catch (err) {
+      if (err instanceof NormalizeError) {
+        throw new SessionRejected(`normalize_${err.code}`, err.message);
+      }
+      throw err;
+    }
+  }
+
+  /** The document's own session, then each session it embeds as a session of its own: an
+   * envelope like the document's, with the embedded session's key and transcript, its parent's
+   * key as `parent_session_id`, and an idempotency key derived from the document's, so a resend
+   * is answered as the first time. They are written in order, the parent first; the answer is the
+   * parent's. A parent that failed (recorded, not thrown) is answered without its subagents. */
+  private async submitSplit(
+    envelope: LogEnvelope,
+    split: FormatSplit,
+    options: SubmitOptions,
+  ): Promise<SubmitResult> {
+    const own: LogEnvelope = {
+      ...envelope,
+      payload: { ...envelope.payload, text: split.transcript },
+    };
+    const result = await this.submit(own, options);
+    if (result.status === "failed") return result;
+    for (const sub of split.sessions) {
+      const { fork_of: _fork, shipped: _shipped, ...rest } = envelope;
+      const child: LogEnvelope = {
+        ...rest,
+        session_key: sub.session_key,
+        parent_session_id: sub.parent_session_id,
+        idempotency_key: `subagent#${createHash("sha256")
+          .update(`${envelope.idempotency_key}\n${sub.session_key}`)
+          .digest("hex")}`,
+        payload: { ...envelope.payload, text: sub.transcript },
+      };
+      await this.submit(child, options);
+    }
+    return result;
   }
 
   /** A session the span assembler rebuilt, through the filter, review and the write. The

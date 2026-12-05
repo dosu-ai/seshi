@@ -23,7 +23,7 @@ import {
   SealingError,
   sourceId,
 } from "@seshi/config";
-import { renderTrace } from "@seshi/formats";
+import { renderTraceWithSubagents } from "@seshi/formats";
 import { type Instance, RuntimeChangeError, type WriteCondition } from "@seshi/instance";
 import {
   CAPTURE_RULES_SCHEMA,
@@ -786,7 +786,7 @@ export function createApp(instance: Instance) {
   }
 
   async function renderedTrace(request: Request, params: Record<string, string>, url: URL) {
-    const { folder, metadata } = await located(request, params, url);
+    const { principal, folder, metadata } = await located(request, params, url);
     if (metadata.status === "redacted") {
       throw new HttpError(410, "redacted", "session was redacted; no trace");
     }
@@ -802,7 +802,16 @@ export function createApp(instance: Instance) {
     }
     const trace = await getTrace(store, folder, metadata.archive_id, hash);
     if (!trace) throw new HttpError(404, "not_found", "no such trace");
-    return { metadata, render: render as RenderFormat, hash, body: renderTrace(trace, render) };
+    // An ATIF rendering embeds the subagent sessions its tool results name: in the same folder
+    // and format, each one the caller may read, at its head.
+    const subagent = async (sessionId: string) => {
+      const sub = await getSession(store, folder, metadata.format, sessionId);
+      if (!sub || isStub(sub) || sub.status === "redacted" || !sub.head) return null;
+      if (!canRead(principal, sub, aliases)) return null;
+      return getTrace(store, folder, sub.archive_id, sub.head);
+    };
+    const body = await renderTraceWithSubagents(trace, render, subagent);
+    return { metadata, render: render as RenderFormat, hash, body };
   }
 
   async function traceOf({ request, params, url }: Context): Promise<Response> {

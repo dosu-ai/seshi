@@ -3480,11 +3480,16 @@ components:
 
     AtifDocument:
       type: object
-      description: A trace rendered as an ATIF-v1.7 document (`?format=atif`), token usage as step metrics.
+      description: |
+        A trace rendered as an ATIF-v1.7 document (`?format=atif`), token usage and cost as step
+        metrics. The subagent sessions its tool results name (`subagent_trajectory_ref`) are
+        embedded in `subagent_trajectories` when the caller may read them, each with its session
+        id as its `trajectory_id`.
       required: [schema_version, agent, steps]
       properties:
         schema_version: { const: ATIF-v1.7 }
         session_id: { type: string }
+        trajectory_id: { type: string, description: "Set on an embedded subagent: its session id." }
         agent:
           type: object
           required: [name, version]
@@ -3502,6 +3507,10 @@ components:
               source: { type: string, enum: [system, user, agent] }
               message: { type: string }
         final_metrics: { type: object }
+        subagent_trajectories:
+          type: array
+          description: Embedded subagent sessions, each an `AtifDocument` (not referenced here, as the schema would refer to itself).
+          items: { type: object }
         extra: { type: object }
 
     OtlpTrace:

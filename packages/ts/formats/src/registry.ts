@@ -1,4 +1,11 @@
-import type { Chunk, FormatAdapter, LlmCall, NormalizedRecord, Normalizer } from "@seshi/model";
+import type {
+  Chunk,
+  FormatAdapter,
+  FormatSplit,
+  LlmCall,
+  NormalizedRecord,
+  Normalizer,
+} from "@seshi/model";
 import { VERSION } from "@seshi/model";
 import { asTranscript } from "./calls";
 import { detectFormat } from "./detect";
@@ -95,6 +102,21 @@ export class FormatRegistry {
 
   detect(sample: string): string | null {
     return detectFormat([...this.adapters.values()], sample);
+  }
+
+  /** A whole document split into its own session and those it embeds (`FormatAdapter.split`);
+   * `undefined` for one that embeds none, or a format that cannot. Throws `NormalizeError` for a
+   * document the format refuses. */
+  split(source: string, transcript: string, sessionKey: string): FormatSplit | undefined {
+    const adapter = this.adapters.get(source);
+    if (!adapter?.split) return undefined;
+    try {
+      return adapter.split(transcript, sessionKey);
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new NormalizeError(typeof code === "string" ? code : "normalize_failed", message);
+    }
   }
 
   normalize(input: NormalizeInput, options: NormalizeOptions = {}): NormalizeOutcome {

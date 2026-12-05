@@ -252,11 +252,14 @@ function epoch(value: string | undefined): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-/** What `call` cost in USD, at the prices in effect when it started and the speed it ran at;
- * `undefined` when its model is not in the table, it records no tokens, or it ran at a speed
- * with no known price (`speedMultiplier`). `format` is the trace's: it says how its usage counts
- * cached tokens. */
+/** What `call` cost in USD: the cost its source reported (`cost_usd`) when there is one, else
+ * worked out at the prices in effect when it started and the speed it ran at; `undefined` when
+ * its model is not in the table, it records no tokens, or it ran at a speed with no known price
+ * (`speedMultiplier`). `format` is the trace's: it says how its usage counts cached tokens. */
 export function callCost(call: LlmCall, format?: string): number | undefined {
+  if (typeof call.cost_usd === "number" && Number.isFinite(call.cost_usd) && call.cost_usd >= 0) {
+    return call.cost_usd;
+  }
   if (typeof call.model !== "string" || call.model === "" || call.usage === undefined) {
     return undefined;
   }

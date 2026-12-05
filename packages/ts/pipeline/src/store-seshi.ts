@@ -1,4 +1,4 @@
-import { type FormatRegistry, renderTrace } from "@seshi/formats";
+import { type FormatRegistry, renderTraceWithSubagents } from "@seshi/formats";
 import {
   type ChangesPage,
   type Claims,
@@ -148,7 +148,13 @@ export class StoreSeshi implements Seshi {
     if (!wanted || !metadata.traces.some((ref) => ref.content_hash === wanted)) return null;
     const archive = archiveId(this.owner, format, sessionId);
     const trace = await getTrace(this.store, this.owner, archive, wanted);
-    return trace === null ? null : renderTrace(trace, render);
+    if (trace === null) return null;
+    // An ATIF rendering embeds the subagent sessions its tool results name, at their heads.
+    return renderTraceWithSubagents(trace, render, async (id) => {
+      const sub = await this.getSession(format, id);
+      if (!sub || sub.status === "redacted" || !sub.head) return null;
+      return getTrace(this.store, this.owner, archiveId(this.owner, format, id), sub.head);
+    });
   }
 
   /** A page of the owner's sessions, stubs (F3.4) left out, as on the HTTP API. */

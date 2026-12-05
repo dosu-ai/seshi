@@ -21,6 +21,10 @@ WHERE c.started_at > now() - INTERVAL 30 DAY GROUP BY ALL ORDER BY usd DESC NULL
 
 ## How a call is priced
 
+- **A reported cost** wins: a call whose source says what it cost (an ATIF step's
+  `metrics.cost_usd`, kept as the call's `cost_usd`) is that cost, whatever its model and
+  tokens. The rules below price every other call.
+
 - **Prices** come from the model catalogue of [Tokedex](https://github.com/ArtificialAnalysis/Tokedex),
   Artificial Analysis's open source (MIT) gateway: USD per million input, output, cached-input
   and cache-write tokens for each provider's endpoint, with the date each price took effect and

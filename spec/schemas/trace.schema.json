@@ -209,6 +209,11 @@
           "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
         },
         "error": { "description": "The error the call ended with, if it failed.", "type": "string" },
+        "cost_usd": {
+          "description": "What the call cost in USD as its source reports it (an ATIF step's `cost_usd`). Without it, the cost is worked out from the call's model and tokens.",
+          "type": "number",
+          "minimum": 0
+        },
         "input": {
           "description": "The records the model was sent, in the order it was sent them, as half-open `[start, end)` runs of record indexes: positions in the session's whole list of records, the meta record being 0 (the numbering `continuation.from_record` counts in), so a continuation's calls can name records an earlier trace holds. A record the call was sent again (a chat request repeats the conversation so far) is named, not copied. Absent when the source does not say what each call was sent.",
           "type": "array",
