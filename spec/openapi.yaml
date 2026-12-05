@@ -2249,14 +2249,117 @@ paths:
         "412": { $ref: "#/components/responses/PreconditionFailed" }
         "502": { $ref: "#/components/responses/StorageError" }
 
+  /v1/admin/review/keys:
+    get:
+      tags: [admin]
+      summary: The review keys stored in the bucket (runtime_config = store), never their values.
+      operationId: adminReviewKeys
+      description: |
+        Each key a review policy can name with `api_key = { stored = "<name>" }`: its
+        fingerprint, the sealing key it was sealed with, when it was set, and the policies of
+        the running config that read it. Needs `sources:admin`.
+      responses:
+        "200":
+          description: The stored keys, by name.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewKeys" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+
+  /v1/admin/review/keys/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: Lowercase letters, digits and dashes, up to 63 characters.
+        schema: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
+    put:
+      tags: [admin]
+      summary: Store a review key in the bucket, sealed (runtime_config = store).
+      operationId: putAdminReviewKey
+      description: |
+        A provider key for model review, for a server whose admin cannot set its environment:
+        a policy in the bucket's `config/seshi.toml` names it with
+        `api_key = { stored = "<name>" }`. The value is sealed under `secrets.key_id`, bound to
+        the name, and never returned. Replacing one is checked as a reload would check it, so
+        the policies that read it must still load (422 with `error.problems`). 201 when it was
+        created. Needs `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/if_match"
+        - $ref: "#/components/parameters/if_none_match"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: string, minLength: 1, description: The key itself. }
+      responses:
+        "200":
+          description: Replaced, and applied here.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewKeyWrite" }
+        "201":
+          description: Stored, and applied here.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewKeyWrite" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/RuntimeInvalid" }
+        "502": { $ref: "#/components/responses/StorageError" }
+    delete:
+      tags: [admin]
+      summary: Remove a stored review key.
+      operationId: deleteAdminReviewKey
+      description: |
+        Refused (409 `in_use`) while a review policy names it. Needs `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/if_match"
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, deleted, version]
+                properties:
+                  name: { type: string }
+                  deleted: { type: boolean, const: true }
+                  version: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "`no_such_key`: no stored review key has this name."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
   /v1/admin/secrets/reseal:
     post:
       tags: [admin]
       summary: Seal every stored source's secrets again with the current key.
       operationId: resealSecrets
       description: |
-        After `secrets.key_id` names a new key: each stored source sealed with another key is
-        rewritten (each with `If-Match`; one changed meanwhile is skipped and named in
+        After `secrets.key_id` names a new key: each stored source and review key sealed with
+        another key is rewritten (each with `If-Match`; one changed meanwhile is skipped and named in
         `changed`). Run it, then remove the old key. Needs `sources:admin`.
       responses:
         "200":
@@ -2925,6 +3028,36 @@ components:
           type: object
           additionalProperties: true
           description: Its settings, each sealed secret as a `SecretView`.
+        version: { type: string }
+    ReviewKeyView:
+      type: object
+      required: [name, etag, set, fingerprint, key_id, updated_at, used_by]
+      properties:
+        name: { type: string }
+        etag:
+          type: string
+          description: The stored key's ETag, for If-Match when replacing or removing it.
+        set: { type: boolean, const: true }
+        fingerprint:
+          type: string
+          description: An HMAC of the value under the sealing key, 12 hex digits.
+        key_id: { type: string }
+        updated_at: { type: string, format: date-time }
+        used_by:
+          type: array
+          items: { type: string }
+          description: The review policies of the running config that read it.
+    ReviewKeys:
+      type: object
+      required: [keys, version]
+      properties:
+        keys: { type: array, items: { $ref: "#/components/schemas/ReviewKeyView" } }
+        version: { type: string }
+    ReviewKeyWrite:
+      type: object
+      required: [key, version]
+      properties:
+        key: { $ref: "#/components/schemas/ReviewKeyView" }
         version: { type: string }
     ResealResult:
       type: object

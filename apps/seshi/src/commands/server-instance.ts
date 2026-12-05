@@ -77,17 +77,19 @@ export async function openServer(
   options: OpenServerOptions = {},
 ): Promise<OpenedServer> {
   if (options.trustCwdConfig !== true) cwdConfigHint(ctx, args.config);
-  const load = (runtime?: RuntimeLayer) =>
+  const load = (runtime?: RuntimeLayer, first = false) =>
     loadServerConfig({
       configFlag: args.config,
       env: ctx.env,
       flags: configFlags(args),
       ...(options.trustCwdConfig === true ? { trustCwdConfig: true } : {}),
       ...(runtime ? { runtime } : {}),
+      ...(first ? { deferStoredSecrets: true } : {}),
     });
-  let loaded = load();
-  const opened = await openRuntime(loaded.config, load, ctx.env, options.log);
-  if (opened) loaded = opened.loaded;
+  // The files alone say where the bucket is; a review key they name with `{ stored }` is read
+  // from it once it is open. A server whose config is file-only loads again, and refuses one.
+  const opened = await openRuntime(load(undefined, true).config, load, ctx.env, options.log);
+  const loaded = opened ? opened.loaded : load();
   for (const warning of loaded.warnings) ctx.stderr(`seshi: warning: ${warning}`);
   const settings = serveSettings(loaded.config);
   const integrations = await ctx.integrations();

@@ -91,6 +91,9 @@ MODELS: dict[str, type[BaseModel]] = {
     "SecretView": m.SecretView,
     "StoredSourceWrite": m.StoredSourceWrite,
     "ResealResult": m.ResealResult,
+    "ReviewKeyView": m.ReviewKeyView,
+    "ReviewKeys": m.ReviewKeys,
+    "ReviewKeyWrite": m.ReviewKeyWrite,
     "RecordsPage": m.RecordsPage,
 }
 
@@ -138,6 +141,7 @@ REQUESTS: dict[str, type[BaseModel]] = {
 UNTYPED_REQUESTS: dict[str, str] = {
     "putAdminSource": "a source's settings as in [[sources]], any type: a Mapping",
     "putAdminConfigFile": "a file's bytes (application/octet-stream)",
+    "putAdminReviewKey": "{value}: one string, built by put_review_key",
 }
 """Calls whose body has no model, and why."""
 Reads = type[BaseModel] | tuple[type[BaseModel], ...] | None
@@ -184,6 +188,9 @@ RESPONSES: dict[str, dict[str, Reads]] = {
     "deleteAdminConfigFile": {"200": m.RuntimeFileWrite},
     "putAdminSource": {"200": m.StoredSourceWrite, "201": m.StoredSourceWrite},
     "deleteAdminSource": {"200": m.SourceDeleted},
+    "adminReviewKeys": {"200": m.ReviewKeys},
+    "putAdminReviewKey": {"200": m.ReviewKeyWrite, "201": m.ReviewKeyWrite},
+    "deleteAdminReviewKey": {"200": m.ReviewKeyDeleted},
     "resealSecrets": {"200": m.ResealResult},
 }
 

@@ -129,6 +129,11 @@ ROUTES: dict[str, Route] = {
     ),
     "putAdminSource": Route("PUT", "/v1/admin/sources/{id}", headers=("If-Match", "If-None-Match")),
     "deleteAdminSource": Route("DELETE", "/v1/admin/sources/{id}", headers=("If-Match",)),
+    "adminReviewKeys": Route("GET", "/v1/admin/review/keys"),
+    "putAdminReviewKey": Route(
+        "PUT", "/v1/admin/review/keys/{name}", headers=("If-Match", "If-None-Match")
+    ),
+    "deleteAdminReviewKey": Route("DELETE", "/v1/admin/review/keys/{name}", headers=("If-Match",)),
     "resealSecrets": Route("POST", "/v1/admin/secrets/reseal"),
 }
 

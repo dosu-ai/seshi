@@ -119,9 +119,10 @@ settings that change at runtime live in the bucket as well, where every instance
 | Kind | Where | Changed by |
 |---|---|---|
 | The process: `[server]`, `[store]`, `[search]`, `[worker]`, `[limits]` | files, env, flags only | a deploy |
-| Identity and trust: `[auth]`, `[secrets]`, review keys (`{ env = … }`) | files, env, flags only | a deploy |
+| Identity and trust: `[auth]`, `[secrets]` | files, env, flags only | a deploy |
 | The data policy: `default_visibility`, `[filter]`, `[redaction]`, `[review]`, `[records]`, `[capture]` | files, or `config/seshi.toml` and the files it names (`config/packs/…`) | `PATCH /v1/admin/config`, `PUT /v1/admin/config/files/…`, `seshi admin config push` |
 | Sources | files, or `runtime/sources/<id>.json`, one object each | `PUT` and `DELETE /v1/admin/sources/<id>` |
+| Review keys | `{ env = … }` and `{ file = … }` in files; or `runtime/review-keys/<name>.json`, one object each, which a policy in `config/seshi.toml` names with `{ stored = "<name>" }` | a deploy; or `PUT` and `DELETE /v1/admin/review/keys/<name>` |
 
 `config/` is the prefix serverless laptops read their shared settings from (F11.6), in the same
 format; sources and their sealed secrets are kept apart, under `runtime/`, which laptops never
@@ -167,6 +168,19 @@ source that needs one belongs in `seshi.toml`. To rotate: add a key to `secrets.
 `secrets.key_id` at it, deploy, `POST /v1/admin/secrets/reseal`, then remove the old key. A
 stored source whose key is gone is left out, so one lost key stops one source, not the server
 and not writes to the other sources; `GET /v1/admin/sources/{id}` says why in its `note`.
+
+**Review keys are sealed the same way.** A review policy set at runtime takes its provider key
+as `api_key = { stored = "<name>" }`, naming a key stored with
+`PUT /v1/admin/review/keys/<name>` (`{ "value": "…" }`; `sources:admin`). The key is sealed
+bound to its name, never returned (`GET /v1/admin/review/keys` shows each key's fingerprint and
+the policies that read it), resealed with the sources, and cannot be removed while a policy
+names it (`409 in_use`). Only a review policy's `api_key` takes `{ stored }`, and only on a
+server whose runtime config is in the bucket: elsewhere it does not load. A policy that names a
+key not stored yet is refused (`422`), so store the key first. Unlike a source, a review key whose sealing key is gone stops the
+bucket's version from applying (the last good one keeps running, and the error names the key):
+a policy that cannot run must not let sessions through unreviewed. Reseal before removing a key
+from `secrets.keys`. A laptop reading the bucket's shared config (serverless) has no stored keys:
+its own key for the step's provider (`seshi review key set <provider>`) stands in.
 
 The server does not start when it cannot read the bucket's runtime config: the files alone
 may be missing the org's rules.

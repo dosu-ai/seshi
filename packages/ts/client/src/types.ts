@@ -287,6 +287,15 @@ export interface SecretView {
   updated_at: string;
 }
 
+/** A review key stored in the bucket, for a policy's `api_key = { stored = "<name>" }`. */
+export interface ReviewKeyView extends SecretView {
+  name: string;
+  /** For `ifMatch` when replacing or removing it. */
+  etag: string;
+  /** The review policies of the running config that read it. */
+  used_by: string[];
+}
+
 /** The condition a runtime config write is made under: the ETag read, or create only. */
 export interface WriteCondition {
   ifMatch?: string;

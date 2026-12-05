@@ -250,6 +250,23 @@ describe("the runtime config calls", () => {
         { error: { code: "invalid", message: "bad", problems: ["a", "b"] } },
       ],
       "DELETE /v1/admin/sources/gone": [404, { error: { code: "unknown_source", message: "no" } }],
+      "PUT /v1/admin/review/keys/typesafe": [
+        201,
+        {
+          key: {
+            name: "typesafe",
+            etag: "e1",
+            set: true,
+            fingerprint: "f",
+            key_id: "k1",
+            updated_at: "t",
+            used_by: [],
+          },
+          version: "v",
+        },
+      ],
+      "DELETE /v1/admin/review/keys/gone": [404, { error: { code: "no_such_key", message: "no" } }],
+      "DELETE /v1/admin/review/keys/used": [409, { error: { code: "in_use", message: "read" } }],
     });
     await db.putSource("cursor-a", { type: "otlp" }, { create: true });
     expect(seen[0]?.headers["if-none-match"]).toBe("*");
@@ -265,6 +282,12 @@ describe("the runtime config calls", () => {
     });
     expect(seen[2]?.headers["content-type"]).toBe("application/octet-stream");
     expect(await db.deleteSource("gone")).toBeNull();
+    const key = await db.putReviewKey("typesafe", "ts-secret", { create: true });
+    expect(key.key.name).toBe("typesafe");
+    expect(sent(seen[4])).toEqual({ value: "ts-secret" });
+    expect(seen[4]?.headers["if-none-match"]).toBe("*");
+    expect(await db.deleteReviewKey("gone")).toBeNull();
+    await expect(db.deleteReviewKey("used")).rejects.toMatchObject({ status: 409 });
     // A server without the route is not "already gone".
     await expect(db.deleteConfigFile("packs/x.json")).rejects.toMatchObject({ status: 404 });
   });

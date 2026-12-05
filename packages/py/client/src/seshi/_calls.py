@@ -680,5 +680,35 @@ def delete_source(id: str, if_match: str | None) -> Call[m.SourceDeleted | None]
     )
 
 
+def review_keys() -> Call[m.ReviewKeys]:
+    return Call("adminReviewKeys", _runtime_write(m.ReviewKeys))
+
+
+def put_review_key(
+    name: str, value: str, if_match: str | None, create: bool
+) -> Call[m.ReviewKeyWrite]:
+    return Call(
+        "putAdminReviewKey",
+        _runtime_write(m.ReviewKeyWrite, 200, 201),
+        path_params={"name": name},
+        body={"value": value},
+        headers=_condition(if_match, create),
+    )
+
+
+def delete_review_key(name: str, if_match: str | None) -> Call[m.ReviewKeyDeleted | None]:
+    def read_answer(answer: Answer) -> m.ReviewKeyDeleted | None:
+        if answer.status == 404 and error_code(answer.body) == "no_such_key":
+            return None
+        return _runtime_write(m.ReviewKeyDeleted)(answer)
+
+    return Call(
+        "deleteAdminReviewKey",
+        read_answer,
+        path_params={"name": name},
+        headers=_condition(if_match, False),
+    )
+
+
 def reseal_secrets() -> Call[m.ResealResult]:
     return Call("resealSecrets", _runtime_write(m.ResealResult))
