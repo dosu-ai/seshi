@@ -5,7 +5,8 @@
  * (deploy/compose/compose.yaml), so a checkout of the release's tag runs that release's image, and
  * the OpenTofu pins in deploy/tofu: each example's module sources (`?ref=vX.Y.Z`) and each module's
  * default image tag (a `"X.Y.Z" # seshi-release` default), so a module at a tag runs that tag's
- * image and an example uses the modules of the release it came with. Exported for its test. */
+ * image and an example uses the modules of the release it came with; and the seshi release the
+ * Docker Sandboxes kit installs (its `version` arg's default). Exported for its test. */
 
 import { join } from "node:path";
 
@@ -45,6 +46,31 @@ export function syncTofuPins(source: string, version: string): { text: string; p
   const pins = (source.match(TOFU_REF) ?? []).length + (source.match(TOFU_DEFAULT) ?? []).length;
   const text = source.replace(TOFU_REF, `$1${version}`).replace(TOFU_DEFAULT, `"${version}"$1`);
   return { text, pins };
+}
+
+/** The Docker Sandboxes kit's descriptor: its one version-shaped arg default, the seshi
+ * release the kit installs, and the pattern that admits that release alone (the kit's
+ * Dockerfile pins that release's archive digests, so another version could not be built). */
+export const SANDBOX_KIT_FILE = "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml";
+
+const SANDBOX_KIT_VERSION = /^(\s+default: ")\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(")$/gm;
+const SANDBOX_KIT_PATTERN = /^(\s+pattern: '\^)\d+\\\.\d+\\\.\d+(?:-[0-9A-Za-z\\.-]+)?(\$')$/gm;
+
+export function syncSandboxKitVersion(source: string, version: string): string {
+  const pins = source.match(SANDBOX_KIT_VERSION) ?? [];
+  if (pins.length !== 1) {
+    throw new Error(`${SANDBOX_KIT_FILE}: ${pins.length} version defaults, expected exactly one`);
+  }
+  const patterns = source.match(SANDBOX_KIT_PATTERN) ?? [];
+  if (patterns.length !== 1) {
+    throw new Error(
+      `${SANDBOX_KIT_FILE}: ${patterns.length} version patterns, expected exactly one`,
+    );
+  }
+  const exact = version.replaceAll(".", "\\.");
+  return source
+    .replace(SANDBOX_KIT_VERSION, `$1${version}$2`)
+    .replace(SANDBOX_KIT_PATTERN, (_all, head: string, tail: string) => `${head}${exact}${tail}`);
 }
 
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
@@ -99,6 +125,11 @@ export async function setVersion(root: string, version: string): Promise<void> {
   }
   if (pins === 0) throw new Error(`${TOFU_DIR}: no release pins (?ref=v… or # seshi-release)`);
   console.log(`${TOFU_DIR}: ${pins} pins at ${version}`);
+  const sandboxPath = join(root, SANDBOX_KIT_FILE);
+  const sandbox = await Bun.file(sandboxPath).text();
+  const sandboxSynced = syncSandboxKitVersion(sandbox, version);
+  if (sandboxSynced !== sandbox) await Bun.write(sandboxPath, sandboxSynced);
+  console.log(`${SANDBOX_KIT_FILE}: ${version}`);
 }
 
 if (import.meta.main) {

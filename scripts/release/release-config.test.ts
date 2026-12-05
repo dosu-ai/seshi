@@ -49,11 +49,14 @@ describe("release.config.js", () => {
 
   it("sets the version before building, into the folder it uploads", () => {
     const prepare = options("@semantic-release/exec").prepareCmd as string;
-    const [version, build] = prepare.split(" && ");
+    const [version, build, digests] = prepare.split(" && ");
     // semantic-release fills in the placeholder.
     const next = ["$", "{nextRelease.version}"].join("");
     expect(version).toBe(`bun run scripts/release-version.ts ${next}`);
     expect(build).toBe(`bun run scripts/release/build.ts --version ${next} --out dist/release`);
+    expect(digests).toBe(
+      "bun run scripts/release/sandbox-digests.ts --checksums dist/release/SHA256SUMS",
+    );
     for (const script of prepare.match(/scripts\/[\w/.-]+\.ts/g) ?? []) {
       expect(existsSync(join(ROOT, script)), script).toBe(true);
     }
@@ -64,6 +67,8 @@ describe("release.config.js", () => {
       "packages/py/client/src/seshi/_version.py",
       "deploy/compose/compose.yaml",
       "deploy/tofu/**/*.tf",
+      "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml",
+      "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.dockerfile",
       "bun.lock",
       "CHANGELOG.md",
     ]);
@@ -168,6 +173,30 @@ describe("ci.yml", () => {
     expect(job).toContain("sh scripts/docker-kit-smoke.sh");
     // The last job in the file. It pulls as a user would: no registry login.
     expect(job).not.toContain("docker/login-action");
+  });
+
+  it("tests the Docker Sandboxes kit with this checkout's seshi, then publishes and verifies it", () => {
+    const docker = CI.slice(CI.indexOf("\n  docker:"), CI.indexOf("\n  binaries:"));
+    expect(docker).toContain("run: sh scripts/sandbox-kit-smoke.sh");
+    expect(docker).toContain("SESHI_IMAGE: seshi-smoke");
+    const publish = CI.slice(CI.indexOf("\n  sandbox-kit:"), CI.indexOf("\n  npm:"));
+    expect(publish).toContain("needs: release");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
+    expect(publish).toContain("ref: v${{ needs.release.outputs.version }}");
+    expect(publish).toContain("file: deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml");
+    expect(publish).toContain("platforms: linux/amd64,linux/arm64");
+    expect(publish).toContain("provenance: mode=min");
+    const verify = CI.slice(CI.indexOf("\n  verify-sandbox-kit:"), CI.indexOf("\n  verify-kit:"));
+    expect(verify).toContain("needs: [release, image, sandbox-kit]");
+    expect(verify).toContain("runner: [ubuntu-latest, ubuntu-24.04-arm]");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
+    expect(verify).toContain("ref: v${{ needs.release.outputs.version }}");
+    expect(verify).toContain("sh scripts/sandbox-kit-smoke.sh");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
+    expect(verify).toContain("-sandbox-kit:${{ needs.release.outputs.version }}");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, meant literally
+    expect(verify).toContain("EXPECT_VERSION: ${{ needs.release.outputs.version }}");
+    expect(verify).not.toContain("docker/login-action");
   });
 
   it("calls only scripts that exist", () => {
