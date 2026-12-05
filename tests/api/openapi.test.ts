@@ -1116,7 +1116,13 @@ type = "otlp"
         fs: { readFile: () => text, mode: () => 0o100600 },
         env: { SESHI_SEARCH__PATH: ":memory:" },
         ...(layered?.base ? { base: layered.base } : {}),
-        ...(layered ? { additions: layered.additions, storedSecrets: layered.storedSecrets } : {}),
+        ...(layered
+          ? {
+              additions: layered.additions,
+              storedSecrets: layered.storedSecrets,
+              storedProblems: layered.storedProblems,
+            }
+          : {}),
       });
     };
     let down = false;

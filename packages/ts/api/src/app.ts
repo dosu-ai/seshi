@@ -1654,6 +1654,7 @@ export function createApp(instance: Instance) {
   route("GET", "/v1/admin/review/keys", async ({ request }) => {
     await caller(request, "sources:admin");
     const runtime = runtimeOf();
+    await instance.refreshConfig();
     return json({ keys: runtime.reviewKeys(instance.config), version: runtime.version });
   });
 

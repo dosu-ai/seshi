@@ -112,6 +112,8 @@ export interface LoadOptions {
   /** The review keys stored in the bucket, unsealed, by name: what `{ stored = "name" }` reads.
    * Absent where there is no runtime config, which makes such a reference an error. */
   storedSecrets?: Readonly<Record<string, string>>;
+  /** Stored review keys that could not be unsealed, by name: why, for the error. */
+  storedProblems?: Readonly<Record<string, string>>;
   platform?: NodeJS.Platform;
   fs?: ConfigFs;
 }
@@ -499,6 +501,7 @@ function load<S extends z.ZodType>(schema: S, options: LoadOptions): Loaded<z.ou
           env,
           readFile: fs.readFile,
           ...(options.storedSecrets ? { stored: options.storedSecrets } : {}),
+          ...(options.storedProblems ? { storedProblems: options.storedProblems } : {}),
         });
       } catch (err) {
         issues.push(

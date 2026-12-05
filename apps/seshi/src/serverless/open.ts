@@ -169,11 +169,21 @@ async function resolveConfig(
     resolveSecrets: false,
   });
   const env = { ...options.env };
+  // A key the server stores for the bucket's policies (`{ stored = "name" }`) is never on a
+  // laptop: the laptop's own key for the step's provider stands in for it, as for `{ env }`.
+  const storedKeys: Record<string, string> = {};
   const policies = first.config.review.policies;
   for (const policy of policies) {
     const steps = resolveSteps(policy);
     for (const step of [steps.decision, steps.redactor]) {
       const ref = step.api_key?.ref;
+      if (ref?.kind === "stored") {
+        if (storedKeys[ref.name]) continue;
+        if (step.base_url !== DEFAULT_BASE_URLS[step.provider]) continue;
+        const own = options.secrets ? await readReviewKey(options.secrets, step.provider) : null;
+        if (own) storedKeys[ref.name] = own;
+        continue;
+      }
       if (ref?.kind !== "env" || env[ref.name]) continue;
       // A stored key goes only to the provider's own endpoint, never to one a shared config
       // names.
@@ -187,7 +197,7 @@ async function resolveConfig(
   const readFile = (path: string) => readFileSync(path, "utf8");
   for (const { path, secret } of secretsIn(first.config)) {
     try {
-      secret.resolve({ env, readFile });
+      secret.resolve({ env, readFile, stored: storedKeys });
     } catch (err) {
       if (path[0] === "review" && path[1] === "policies" && typeof path[2] === "number") {
         const policy = policies[path[2]];

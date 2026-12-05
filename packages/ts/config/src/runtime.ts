@@ -26,6 +26,8 @@ export interface RuntimeLayer {
   sources: readonly { origin: string; source: Record<string, unknown> }[];
   /** The stored review keys, unsealed, by name. */
   reviewKeys?: Readonly<Record<string, string>>;
+  /** Stored review keys that could not be unsealed, by name: why. */
+  unreadableReviewKeys?: Readonly<Record<string, string>>;
 }
 
 /** The loader options that put `layer` under the files: the doc's settings as the lowest
@@ -37,6 +39,7 @@ export function runtimeLoadOptions(layer: RuntimeLayer): {
   additions: ListAddition[];
   ignored: string[];
   storedSecrets: Readonly<Record<string, string>>;
+  storedProblems: Readonly<Record<string, string>>;
 } {
   const additions: ListAddition[] = [];
   const ignored: string[] = [];
@@ -65,6 +68,7 @@ export function runtimeLoadOptions(layer: RuntimeLayer): {
     additions,
     ignored,
     storedSecrets: layer.reviewKeys ?? {},
+    storedProblems: layer.unreadableReviewKeys ?? {},
   };
 }
 

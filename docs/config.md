@@ -176,7 +176,11 @@ bound to its name, never returned (`GET /v1/admin/review/keys` shows each key's 
 the policies that read it), resealed with the sources, and cannot be removed while a policy
 names it (`409 in_use`). Only a review policy's `api_key` takes `{ stored }`, and only on a
 server whose runtime config is in the bucket: elsewhere it does not load. A policy that names a
-key not stored yet is refused (`422`), so store the key first.
+key not stored yet is refused (`422`), so store the key first. Unlike a source, a review key whose sealing key is gone stops the
+bucket's version from applying (the last good one keeps running, and the error names the key):
+a policy that cannot run must not let sessions through unreviewed. Reseal before removing a key
+from `secrets.keys`. A laptop reading the bucket's shared config (serverless) has no stored keys:
+its own key for the step's provider (`seshi review key set <provider>`) stands in.
 
 The server does not start when it cannot read the bucket's runtime config: the files alone
 may be missing the org's rules.

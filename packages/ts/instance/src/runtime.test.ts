@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ConfigFs, Keyring, loadServerConfig, type RuntimeLayer } from "@seshi/config";
@@ -164,7 +164,7 @@ describe("RuntimeConfig", () => {
     await expect(rt.patchDoc({ set: policy({ stored: "typesafe" }) }, {}, ok)).rejects.toThrow(
       /no stored key named typesafe/,
     );
-    const put = await rt.putReviewKey("typesafe", "ts-secret", {}, ok, "u-admin");
+    const put = await rt.putReviewKey("typesafe", "ts-secret\n", {}, ok, "u-admin");
     expect(put).toMatchObject({
       created: true,
       view: { name: "typesafe", set: true, key_id: "k1" },
@@ -172,6 +172,10 @@ describe("RuntimeConfig", () => {
     await rt.putReviewKey("anthropic", "sk-ant-secret", {}, ok);
     await rt.patchDoc({ set: policy({ stored: "typesafe" }) }, {}, ok);
     await rt.sync();
+    // A replaced key says which policies read it.
+    expect((await rt.putReviewKey("anthropic", "sk-ant-secret", {}, ok)).view.used_by).toEqual([
+      "default",
+    ]);
 
     const [p] = rt.compose().config.review.policies;
     expect(p?.decision.api_key?.reveal()).toBe("ts-secret");
@@ -207,6 +211,31 @@ describe("RuntimeConfig", () => {
     await rt.deleteReviewKey("typesafe", {});
     await rt.sync();
     expect(rt.reviewKeys().map((v) => v.name)).toEqual(["anthropic"]);
+  });
+
+  it("names a review key it cannot unseal, and still removes a broken one", async () => {
+    const rt = runtime(new Keyring({ k1: K1 }));
+    await rt.putReviewKey("lost", "v", {}, ok);
+    await rt.patchDoc(
+      {
+        set: {
+          "review.policies": [{ id: "p", decision: { api_key: { stored: "lost" } } }],
+        },
+      },
+      {},
+      ok,
+    );
+    // Its sealing key gone: the policy cannot run, and says why rather than that it is missing.
+    const without = runtime(new Keyring({ k2: K2 }, "k2"));
+    await without.sync();
+    expect(() => without.compose()).toThrow(/stored key lost could not be unsealed/);
+    await expect(without.deleteReviewKey("lost", {})).rejects.toMatchObject({ code: "in_use" });
+
+    writeFileSync(join(dir, "bucket", "runtime", "review-keys", "torn.json"), "{");
+    await rt.sync();
+    await rt.deleteReviewKey("torn", {});
+    await rt.sync();
+    expect(existsSync(join(dir, "bucket", "runtime", "review-keys", "torn.json"))).toBe(false);
   });
 
   it("reads { stored } only for a review key, and only from the bucket", () => {

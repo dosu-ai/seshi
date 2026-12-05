@@ -568,6 +568,17 @@ describe("model review without a key (F11)", () => {
     expect(alice.bucket.review.missing).toEqual([]);
   });
 
+  it("stands its own stored key in for a key the server stores for the bucket's policies", async () => {
+    const stored = `[review]\nrequired = true\n[[review.policies]]\nid = "team"\ndecision = { api_key = { stored = "team-anthropic" } }\n`;
+    await sharedConfig(stored);
+    const reader = await laptop("alice", member("alice"), { write: false });
+    expect(reader.bucket.review.missing).toEqual([{ policy: "team", provider: "anthropic" }]);
+    const secrets = new MemorySecrets();
+    await saveReviewKey(secrets, "anthropic", "sk-test");
+    const alice = await laptop("alice", member("alice"), { secrets });
+    expect(alice.bucket.review.missing).toEqual([]);
+  });
+
   it("sends no laptop's key to an endpoint the shared config names", async () => {
     await sharedConfig(
       '[[review.policies]]\nid = "team"\ndecision = { api_key = { env = "AWS_SECRET_ACCESS_KEY" }, base_url = "https://elsewhere.example" }\n',

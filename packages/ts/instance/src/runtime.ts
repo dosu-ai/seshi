@@ -123,6 +123,8 @@ interface Snapshot {
   docProblems: string[] | undefined;
   sources: Map<string, { etag: string; stored: StoredSource }>;
   reviewKeys: Map<string, { etag: string; stored: StoredReviewKey }>;
+  /** Review key objects that do not parse, by name: their ETags, so they can still be removed. */
+  brokenReviewKeys: Map<string, string>;
 }
 
 const EMPTY_VERSION = "none";
@@ -268,6 +270,7 @@ export class RuntimeConfig {
       }
     }
     const reviewKeys = new Map<string, { etag: string; stored: StoredReviewKey }>();
+    const brokenReviewKeys = new Map<string, string>();
     for (const [key, etag] of Object.entries(listed)) {
       if (!key.startsWith(RUNTIME_REVIEW_KEYS_PREFIX)) continue;
       const name = key.slice(RUNTIME_REVIEW_KEYS_PREFIX.length, -".json".length);
@@ -284,6 +287,7 @@ export class RuntimeConfig {
           stored: parseStoredReviewKey(object.body),
         });
       } catch (err) {
+        brokenReviewKeys.set(name, object.etag || etag);
         this.log?.warn(`runtime config: ${key} is not a stored review key: ${message(err)}`);
       }
     }
@@ -296,6 +300,7 @@ export class RuntimeConfig {
       docProblems,
       sources,
       reviewKeys,
+      brokenReviewKeys,
     };
     return true;
   }
@@ -317,9 +322,10 @@ export class RuntimeConfig {
         warnings.push(`${this.sourceOrigin(id)}: left out: ${message(err)}`);
       }
     }
-    // A key that cannot be unsealed is left out: a policy naming it then does not load, and
-    // says which key it misses.
+    // A key that cannot be unsealed is left out: a policy naming it then does not load (it
+    // cannot run, and review must not quietly stop), and says why.
     const reviewKeys: Record<string, string> = {};
+    const unreadableReviewKeys: Record<string, string> = {};
     for (const [name, { stored }] of snapshot.reviewKeys) {
       if (!unseal) {
         reviewKeys[name] = "[sealed]";
@@ -328,13 +334,19 @@ export class RuntimeConfig {
       try {
         reviewKeys[name] = this.keyring.unseal(stored.key, reviewKeyContext(name));
       } catch (err) {
+        unreadableReviewKeys[name] = message(err);
         warnings.push(`${this.reviewKeyOrigin(name)}: left out: ${message(err)}`);
       }
     }
     this.warnings = warnings;
     if (snapshot === this.snapshot) this.leftOutReasons = reasons;
     if (snapshot.docProblems) throw new ConfigError(snapshot.docProblems);
-    return { ...(snapshot.doc ? { doc: snapshot.doc } : {}), sources, reviewKeys };
+    return {
+      ...(snapshot.doc ? { doc: snapshot.doc } : {}),
+      sources,
+      reviewKeys,
+      unreadableReviewKeys,
+    };
   }
 
   /** The server's config with the bucket's runtime layer under its files. */
@@ -547,15 +559,17 @@ export class RuntimeConfig {
     if (typeof value !== "string" || value.trim() === "") {
       throw new RuntimeChangeError("invalid", ["value: the key itself, not empty"]);
     }
+    // Pasted from a file, a key keeps its newline: a provider would refuse it.
+    const secret = value.trim();
     await this.sync();
-    const existing = this.snapshot.reviewKeys.get(name);
-    const key = this.keyring.seal(value, reviewKeyContext(name));
+    const existing = this.snapshot.reviewKeys.get(name) ?? this.snapshot.brokenReviewKeys.get(name);
+    const key = this.keyring.seal(secret, reviewKeyContext(name));
     const kid = this.keyring.keyOf(key);
     const stored: StoredReviewKey = {
       schema: STORED_REVIEW_KEY_SCHEMA,
       key,
       key_id: kid,
-      fingerprint: this.keyring.fingerprint(value, kid),
+      fingerprint: this.keyring.fingerprint(secret, kid),
       updated_at: this.now().toISOString(),
       ...(by ? { updated_by: by } : {}),
     };
@@ -567,38 +581,45 @@ export class RuntimeConfig {
       new TextEncoder().encode(`${JSON.stringify(stored, null, 2)}\n`),
       { contentType: "application/json", ...condition },
     );
-    const [view] = this.reviewKeysOf(new Map([[name, { etag: put.etag ?? "", stored }]]));
-    return { etag: put.etag ?? "", created: existing === undefined, view: view as ReviewKeyView };
+    const view: ReviewKeyView = {
+      name,
+      set: true,
+      fingerprint: stored.fingerprint,
+      key_id: stored.key_id,
+      updated_at: stored.updated_at,
+      used_by: this.reviewKeyUsersNow().get(name) ?? [],
+    };
+    return { etag: put.etag ?? "", created: existing === undefined, view };
   }
 
   /** Remove stored review key `name`; refused while a policy reads it. */
   async deleteReviewKey(name: string, condition: WriteCondition): Promise<void> {
     await this.sync();
-    if (!this.snapshot.reviewKeys.has(name)) {
+    const etag =
+      this.snapshot.reviewKeys.get(name)?.etag ?? this.snapshot.brokenReviewKeys.get(name);
+    if (etag === undefined) {
       throw new RuntimeChangeError("no_such_key", [`no stored review key '${name}'`]);
     }
-    const users = reviewKeyUsers(this.compose().config).get(name) ?? [];
+    const users = this.reviewKeyUsersNow().get(name) ?? [];
     if (users.length > 0) {
       throw new RuntimeChangeError("in_use", [
         `review policies ${users.join(", ")} read stored key '${name}'; change them first`,
       ]);
     }
+    // Against the copy the check read: a key replaced meanwhile is not removed unseen.
     await this.store.delete(`${RUNTIME_REVIEW_KEYS_PREFIX}${name}.json`, {
-      ...(condition.ifMatch ? { ifMatch: condition.ifMatch } : {}),
+      ifMatch: condition.ifMatch ?? etag,
     });
   }
 
-  private reviewKeysOf(
-    keys: Map<string, { etag: string; stored: StoredReviewKey }>,
-  ): ReviewKeyView[] {
-    return [...keys].map(([name, { stored }]) => ({
-      name,
-      set: true as const,
-      fingerprint: stored.fingerprint,
-      key_id: stored.key_id,
-      updated_at: stored.updated_at,
-      used_by: [],
-    }));
+  /** Which policies name each stored key: the running config's, or, when it does not load
+   * (a key that cannot be unsealed), the bucket's doc as written. */
+  private reviewKeyUsersNow(): Map<string, string[]> {
+    try {
+      return reviewKeyUsers(this.compose().config);
+    } catch {
+      return reviewKeyUsersIn(this.snapshot.docTree);
+    }
   }
 
   /** Change settings in `config/seshi.toml`: `set` and `unset` name dotted paths under the
@@ -1023,6 +1044,7 @@ function emptySnapshot(): Snapshot {
     docProblems: undefined,
     sources: new Map(),
     reviewKeys: new Map(),
+    brokenReviewKeys: new Map(),
   };
 }
 
@@ -1046,6 +1068,23 @@ function reviewKeyUsers(config: ServerConfig): Map<string, string[]> {
       const list = users.get(ref.name) ?? [];
       if (!list.includes(policy.id)) list.push(policy.id);
       users.set(ref.name, list);
+    }
+  }
+  return users;
+}
+
+/** `reviewKeyUsers` over `config/seshi.toml` as written, for when it does not load. */
+function reviewKeyUsersIn(tree: Record<string, unknown> | undefined): Map<string, string[]> {
+  const users = new Map<string, string[]>();
+  const review = tree?.review as { policies?: unknown } | undefined;
+  const policies = Array.isArray(review?.policies) ? review.policies : [];
+  for (const policy of policies as Record<string, unknown>[]) {
+    for (const step of [policy?.decision, policy?.redactor]) {
+      const key = (step as { api_key?: { stored?: unknown } } | undefined)?.api_key?.stored;
+      if (typeof key !== "string" || typeof policy.id !== "string") continue;
+      const list = users.get(key) ?? [];
+      if (!list.includes(policy.id)) list.push(policy.id);
+      users.set(key, list);
     }
   }
   return users;

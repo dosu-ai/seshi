@@ -12,6 +12,8 @@ export interface SecretSources {
   /** The review keys the admin API stored in the bucket (`runtime/review-keys/`), unsealed, by
    * name; absent where no runtime config is read (a laptop, or `runtime_config = "file"`). */
   stored?: Readonly<Record<string, string>>;
+  /** Stored keys that could not be unsealed, by name: why. */
+  storedProblems?: Readonly<Record<string, string>>;
 }
 
 /** What a stored review key may be named: what `PUT /v1/admin/review/keys/<name>` takes. */
@@ -44,6 +46,10 @@ export class Secret {
         );
       }
       const value = sources.stored[ref.name];
+      const problem = sources.storedProblems?.[ref.name];
+      if ((value === undefined || value === "") && problem !== undefined) {
+        throw new Error(`the stored key ${ref.name} could not be unsealed: ${problem}`);
+      }
       if (value === undefined || value === "") {
         throw new Error(
           `no stored key named ${ref.name} (PUT /v1/admin/review/keys/${ref.name} stores one)`,
