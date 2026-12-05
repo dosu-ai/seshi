@@ -41,5 +41,7 @@ $C cli --name ls -- sessions ls
 - In print mode a command needs a `permissions.allow` rule in agy's `settings.json`
   (`command(python3)`); a rule matches the whole command line, so a pipeline needs its own.
 - The first interactive run shows a color-scheme screen that `-p` skips.
-- agy opens `conversation_summaries.db` in WAL mode: seshi reads it immutable, so writes agy has
-  not checkpointed yet are not seen until a later sweep.
+- agy keeps `conversation_summaries.db` in WAL mode. seshi opens it read-only, which sees writes
+  agy hasn't checkpointed yet; only when that fails does it read the file immutable, without
+  them. A subagent swept before its row can be read takes its parent from its log's first
+  message.
