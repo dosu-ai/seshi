@@ -32,7 +32,8 @@ function charBudget(maxInputChars: number, budgets: readonly Budget[]): number {
   let chars = maxInputChars;
   for (const budget of budgets) {
     const overhead = tokenBound(budget.request([]));
-    chars = Math.min(chars, Math.max(1_000, budget.maxInputTokens - overhead));
+    // Never below what keeps the full overlap between windows of a long field.
+    chars = Math.min(chars, Math.max(2_500, budget.maxInputTokens - overhead));
   }
   return chars;
 }

@@ -56,10 +56,16 @@ function size(entry: Entry): number {
   return entry.text.length + ENTRY_OVERHEAD;
 }
 
-function windows(entry: Entry, budget: number): Entry[] {
+/** Text two windows of a field share, so a secret across a window edge is whole in one of them. */
+const WINDOW_OVERLAP = 200;
+
+function windows(entry: Entry, budget: number, minOverlap = 0): Entry[] {
   const width = Math.max(1, budget - ENTRY_OVERHEAD);
   if (entry.text.length <= width) return [entry];
-  const overlap = Math.min(200, Math.floor(width / 10));
+  const overlap = Math.max(
+    Math.min(WINDOW_OVERLAP, Math.floor(width / 10)),
+    Math.min(minOverlap, width - 1),
+  );
   const step = width - overlap;
   const pieces: string[] = [];
   for (let at = 0; at < entry.text.length; at += step) {
@@ -78,7 +84,12 @@ export function splitPart(part: readonly Entry[], minChars = 1_000): Entry[][] |
   }
   const [entry] = part;
   if (!entry || entry.text.length < minChars) return undefined;
-  const halves = windows(entry, Math.ceil(entry.text.length / 2) + 100 + ENTRY_OVERHEAD);
+  // Each half reaches past the middle by the full overlap, however short the field.
+  const halves = windows(
+    entry,
+    Math.ceil(entry.text.length / 2) + WINDOW_OVERLAP + ENTRY_OVERHEAD,
+    WINDOW_OVERLAP,
+  );
   if (halves.length < 2) return undefined;
   // Each half goes to its own call; a window already numbered keeps its number, so the label
   // stays the plain "part" number the prompt describes.
