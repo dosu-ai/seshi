@@ -473,6 +473,8 @@ async function upload(
             agent: agent.name,
             session_id: info.session_id,
             ...(info.cwd ? { cwd: info.cwd } : {}),
+            // Every workspace it mounted (an Antigravity conversation's), judged with its folder.
+            ...(info.folders?.length ? { folders: info.folders } : {}),
             ...(info.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
             first_seen: now.toISOString(),
           },

@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
-import { type CaptureAgent, type CaptureHost, keptAgentDir } from "@seshi/kit";
+import { type CaptureAgent, type CaptureHost, keptAgentDir, type TranscriptInfo } from "@seshi/kit";
 import {
   type Claims,
   Forbidden,
@@ -69,6 +69,7 @@ import {
   updateState,
   uploadedOffset,
   uploadId,
+  waitsForParent,
 } from "./state";
 import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
 import type { HeldUploaderLock } from "./uploader-lock";
@@ -231,6 +232,23 @@ export function rebuildKey(): string {
   return `rebuild-${randomUUID()}`;
 }
 
+function newlines(text: string): number {
+  let count = 0;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count++;
+  return count;
+}
+
+/** Where the first `lines` lines of `bytes` end: just past the newline ending the last. */
+function linesEnd(bytes: Buffer, lines: number): number {
+  let end = 0;
+  for (let i = 0; i < lines; i++) {
+    const at = bytes.indexOf(0x0a, end);
+    if (at === -1) break;
+    end = at + 1;
+  }
+  return end;
+}
+
 function transient(err: unknown): boolean {
   if (err instanceof ServerError) {
     return err.status >= 500 || err.status === 408 || err.status === 429;
@@ -277,6 +295,15 @@ function visibilityClaim(
   return config?.visibility === "owner" || session.visibility === "owner"
     ? { visibility: "owner" }
     : {};
+}
+
+/** Every folder a find names, its `cwd` last, as the state keeps them. */
+function foldersOf(info: TranscriptInfo): string[] {
+  const all = [
+    ...(info.folders ?? []).filter((f) => f !== info.cwd),
+    ...(info.cwd ? [info.cwd] : []),
+  ];
+  return [...new Set(all)];
 }
 
 function mustSendWhole(
@@ -761,6 +788,9 @@ export class Uploader {
         this.log(`${key}: stopped by a pause at ${offset} bytes`);
       }
       if (!decision.capture && decision.frozen === undefined) continue;
+      // Its parent is the root standing in for one not known yet, and another session under
+      // that root has capture off: its own parent may be that one. Held until it is known.
+      if (waitsForParent(state, agent.name, session)) continue;
       if (session.labels === undefined) {
         // No hook resolved its labels (a session from before labels, or one only seen paused):
         // they come from this process's environment and its folder, and stay.
@@ -849,8 +879,18 @@ export class Uploader {
           first_seen: entry.at,
         };
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
+        for (const folder of entry.folders ?? []) seenIn(session, folder);
         if (entry.cwd) seenIn(session, entry.cwd);
-        if (entry.parent_session_id) session.parent_session_id = entry.parent_session_id;
+        // A root standing in for a parent not known yet never replaces one that is known.
+        const standIn = entry.parent_stand_in === true;
+        if (
+          entry.parent_session_id &&
+          !(standIn && session.parent_session_id && !session.parent_stand_in)
+        ) {
+          session.parent_session_id = entry.parent_session_id;
+          if (standIn) session.parent_stand_in = true;
+          else delete session.parent_stand_in;
+        }
         if (entry.kind === "capture" && entry.final) session.final = true;
         // A hook found an entry of the exclude list deciding it: off for good.
         if (entry.kind === "seen" && entry.excluded) {
@@ -889,6 +929,9 @@ export class Uploader {
     const state = readState(this.paths);
     const additions: SessionState[] = [];
     const paths = new Map<string, string>();
+    // What finds say of the parent and folders of sessions the state knows (Antigravity's
+    // summaries), which a hook could not tell.
+    const foundInfo = new Map<string, TranscriptInfo>();
     // What finds' histories learned of parents the state knows (a parent link read from a log).
     const parents = new Map<string, SessionState>();
     const scans: ScanCache = new Map();
@@ -913,6 +956,9 @@ export class Uploader {
             }
           }
           if (known.path !== found.path) paths.set(key, found.path);
+          // What its find says of its parent and folders (Antigravity's summaries), which a hook
+          // could not tell: its immediate parent where the hook named the root, its workspaces.
+          foundInfo.set(key, found.info);
           continue;
         }
         const started = new Date(found.startedMs).toISOString();
@@ -924,6 +970,7 @@ export class Uploader {
             agent: agent.name,
             session_id: found.info.session_id,
             ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+            ...(found.info.folders?.length ? { folders: foldersOf(found.info) } : {}),
             ...(found.info.parent_session_id
               ? { parent_session_id: found.info.parent_session_id }
               : {}),
@@ -1000,6 +1047,22 @@ export class Uploader {
       for (const [key, found] of parents) {
         const session = st.sessions[key];
         if (session) keepHistory(session, found);
+      }
+      for (const [key, info] of foundInfo) {
+        const session = st.sessions[key];
+        if (!session) continue;
+        // Its workspaces: several in `folders`, a single one in `cwd`.
+        for (const folder of [...(info.folders ?? []), ...(info.cwd ? [info.cwd] : [])]) {
+          if (!(session.folders ?? (session.cwd ? [session.cwd] : [])).includes(folder)) {
+            const cwd = session.cwd;
+            seenIn(session, folder);
+            if (cwd) session.cwd = cwd;
+          }
+        }
+        if (info.parent_session_id) {
+          session.parent_session_id = info.parent_session_id;
+          delete session.parent_stand_in;
+        }
       }
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;
@@ -1361,7 +1424,7 @@ export class Uploader {
     path: string,
     start: number,
     size: number,
-    encoding: "jsonl" | "json",
+    agent: Pick<CaptureAgent, "encoding" | "chunkOf">,
     whole: boolean,
     scanned?: NonNullable<SessionState["folders_read"]>,
     sent?: SentCheck,
@@ -1405,7 +1468,7 @@ export class Uploader {
         bytes = buffer.subarray(0, got);
       }
       const read = bytes.length;
-      if (encoding === "json") {
+      if (agent.encoding === "json") {
         const text = bytes.toString("utf8");
         try {
           JSON.parse(text);
@@ -1414,19 +1477,35 @@ export class Uploader {
         }
         return { text, end: start + read };
       }
-      let cut = bytes.lastIndexOf(0x0a);
-      if (cut === -1) return null;
+      const full = bytes.lastIndexOf(0x0a);
+      if (full === -1) return null;
+      let cut = full;
       if (!whole && cut + 1 > this.maxChunkBytes) {
         const capped = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
         cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
       }
-      const end = start + cut + 1;
+      // Only as far as the agent's log may be cut (Antigravity's: past a turn's answers), whole
+      // or not: the next piece goes on from where this one ends. Where, in bytes: a byte that
+      // isn't UTF-8 decodes longer than it is, so the kept text's lines are counted instead.
+      const upTo = (last: number, first?: boolean): number => {
+        if (!agent.chunkOf) return last + 1;
+        return linesEnd(
+          bytes,
+          newlines(agent.chunkOf(bytes.subarray(0, last + 1).toString("utf8"), first)),
+        );
+      };
+      let kept = upTo(cut);
+      // Nowhere it may be cut within the cap (a turn's answers longer than it): the first place
+      // past it that it may be, not the last.
+      if (kept === 0 && cut < full) kept = upTo(full, true);
+      if (kept === 0) return null;
+      const end = start + kept;
       // The check of the bytes sent, read from the file they came from, not the path again. It
       // must describe them: written over in place since they were read, nothing goes this pass.
       const check = fdCheck(fd, end);
       const sending = fdCheck(fd, end, { bytes, start });
       if (sending.head !== check.head || sending.seam !== check.seam) return "replaced";
-      const text = bytes.subarray(0, cut + 1).toString("utf8");
+      const text = bytes.subarray(0, kept).toString("utf8");
       return { text, end, check: { ...check, mtime: mtimeMs, ctime: ctimeMs } };
     } finally {
       closeSync(fd);
@@ -1622,7 +1701,7 @@ export class Uploader {
       from,
       whole ? 0 : fileOffset,
       limit,
-      agent.encoding,
+      agent,
       whole,
       scanned,
       session.sent_check,

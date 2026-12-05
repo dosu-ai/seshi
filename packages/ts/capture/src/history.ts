@@ -115,22 +115,24 @@ export function sessionHistory(
 
 /** `known`, the state's entry, with the folder and parent a find or its log names where it lacks
  * them (a session with no log to read, such as one in OpenCode's database). A folder it names
- * besides the one the entry has (where its log says it started) is one it was in too: it is
- * judged by both, and stays in the one it has now. `known` itself when that adds nothing. */
+ * besides the one the entry has (where its log says it started, each workspace an Antigravity
+ * conversation mounted) is one it was in too: it is judged by all of them, and stays in the one it
+ * has now. `known` itself when that adds nothing. */
 export function withFound(
   known: SessionState,
-  found: { cwd?: string; parent_session_id?: string },
+  found: { cwd?: string; parent_session_id?: string; folders?: string[] },
 ): SessionState {
   const cwd = known.cwd || found.cwd;
   const parent = known.parent_session_id || found.parent_session_id;
   const was = known.folders ?? (known.cwd ? [known.cwd] : []);
-  const other = known.cwd && found.cwd && !was.includes(found.cwd) ? found.cwd : undefined;
-  if (cwd === known.cwd && parent === known.parent_session_id && !other) return known;
+  const named = [...(found.folders ?? []), ...(known.cwd && found.cwd ? [found.cwd] : [])];
+  const other = [...new Set(named)].filter((folder) => !was.includes(folder));
+  if (cwd === known.cwd && parent === known.parent_session_id && other.length === 0) return known;
   return {
     ...known,
     ...(cwd ? { cwd } : {}),
     ...(parent ? { parent_session_id: parent } : {}),
-    ...(other ? { folders: [...was, other] } : {}),
+    ...(other.length > 0 ? { folders: [...was, ...other] } : {}),
   };
 }
 

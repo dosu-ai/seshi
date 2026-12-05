@@ -221,10 +221,17 @@ const agent: CaptureAgent = {
   identify: (_path, head) => {
     const first = head.split("\n")[0];
     if (!first) return null;
-    const row = JSON.parse(first) as { id: string; cwd?: string; at?: string; parent?: string };
+    const row = JSON.parse(first) as {
+      id: string;
+      cwd?: string;
+      at?: string;
+      parent?: string;
+      folders?: string[];
+    };
     return {
       session_id: row.id,
       ...(row.cwd ? { cwd: row.cwd } : {}),
+      ...(row.folders ? { folders: row.folders } : {}),
       ...(row.at ? { started_at: row.at } : {}),
       ...(row.parent ? { parent_session_id: row.parent } : {}),
     };
@@ -540,6 +547,78 @@ describe("the upload protocol", () => {
     await uploader().pass();
     expect(server.uploads.map((u) => u.offset)).toEqual([0, Buffer.byteLength(first)]);
     expect(server.uploads[1]?.transcript).toBe(line("three"));
+  });
+
+  it("sends no further than an agent's log may be cut, whole or not", async () => {
+    // An agent whose pieces may end only after a line that says so.
+    const mark = '"text":"end"}\n';
+    const cutting: CaptureAgent = {
+      ...agent,
+      chunkOf: (text) => {
+        const at = text.lastIndexOf(mark);
+        return at === -1 ? "" : text.slice(0, at + mark.length);
+      },
+    };
+    writeFileSync(transcript(), line("one") + line("end") + line("two"));
+    hooked();
+    await uploader({ agents: [cutting] }).pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("end"));
+    appendFileSync(transcript(), line("end"));
+    hooked();
+    await uploader({ agents: [cutting] }).pass();
+    expect(server.uploads.at(-1)?.transcript).toBe(line("two") + line("end"));
+    expect(server.sessions.get("s1")?.text).toBe(
+      line("one") + line("end") + line("two") + line("end"),
+    );
+  });
+
+  it("goes past the cap when an agent's log may not be cut within it", async () => {
+    const mark = '"text":"end"}\n';
+    const cutting: CaptureAgent = {
+      ...agent,
+      chunkOf: (text, first) => {
+        const at = first ? text.indexOf(mark) : text.lastIndexOf(mark);
+        return at === -1 ? "" : text.slice(0, at + mark.length);
+      },
+    };
+    const long = line("x".repeat(250));
+    const options = { agents: [cutting], maxChunkBytes: Buffer.byteLength(long) - 10 };
+    writeFileSync(transcript(), line("one") + line("end"));
+    hooked();
+    await uploader(options).pass();
+    expect(session().stored).toBe(true);
+    // A piece the cap would end before its first line ends, where it may not be cut: it goes as
+    // far as the first place it may, not a later one close by.
+    const short = (text: string) => `${JSON.stringify({ text })}\n`;
+    appendFileSync(transcript(), long + short("end") + short("x") + short("end") + long);
+    hooked();
+    await uploader(options).pass();
+    expect(server.uploads[1]?.transcript).toBe(long + short("end"));
+  });
+
+  it.each([
+    ["any agent", agent],
+    [
+      "an agent that cuts its own pieces",
+      { ...agent, chunkOf: (text: string) => text.slice(0, text.lastIndexOf("\n") + 1) },
+    ],
+  ])("ends a piece at its bytes when a line isn't UTF-8, for %s", async (_, which) => {
+    // 0xff decodes to U+FFFD, three bytes for one: the next piece must still start after it.
+    const bad = Buffer.concat([
+      Buffer.from('{"text":"a'),
+      Buffer.from([0xff]),
+      Buffer.from('b"}\n'),
+    ]);
+    writeFileSync(transcript(), Buffer.concat([Buffer.from(line("one")), bad]));
+    hooked();
+    await uploader({ agents: [which] }).pass();
+    const size = Buffer.byteLength(line("one")) + bad.length;
+    expect(session().file_offset).toBe(size);
+    appendFileSync(transcript(), line("two"));
+    hooked();
+    await uploader({ agents: [which] }).pass();
+    expect(server.uploads.at(-1)?.transcript).toBe(line("two"));
+    expect(session().file_offset).toBe(size + Buffer.byteLength(line("two")));
   });
 
   it("sends a transcript whole again when another file takes its place at the same path", async () => {
@@ -1524,6 +1603,29 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  it("judges a known session by the folder a sweep finds it in, a single one too", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      st.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        first_seen: "x",
+        path: transcript("s1"),
+        cwd: dir,
+      };
+    });
+    local = [join(dir, "clients")];
+    mkdirSync(join(dir, "clients"));
+    // Its find says it worked in clients alone (as one workspace in agy's summaries).
+    writeFileSync(
+      transcript("s1"),
+      `${JSON.stringify({ id: "s1", cwd: join(dir, "clients") })}\n${line("two")}`,
+    );
+    await listed().pass({ sweep: true });
+    expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(server.uploads).toEqual([]);
+  });
+
   it("judges a session by the folder its log says it started in, beside the one it has", async () => {
     local = [join(dir, "clients")];
     mkdirSync(join(dir, "clients"));
@@ -1546,6 +1648,52 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     await listed().pass();
     expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
     expect(server.uploads).toEqual([]);
+  });
+
+  it("judges a swept session by every folder its find names, and keeps them", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    local = [join(dir, "clients")];
+    for (const name of ["app", "clients", "other"]) mkdirSync(join(dir, name));
+    const write = (id: string, also: string) =>
+      writeFileSync(
+        transcript(id),
+        `${JSON.stringify({ id, cwd: join(dir, "app"), folders: [join(dir, "app"), join(dir, also)] })}\n${line("two", id)}`,
+      );
+    write("mounts-clients", "clients");
+    write("mounts-other", "other");
+    await listed().pass({ sweep: true });
+    expect(session("mounts-clients").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(uploaded()).toEqual(["mounts-other"]);
+    expect(session("mounts-other")).toMatchObject({
+      cwd: join(dir, "app"),
+      folders: [join(dir, "other"), join(dir, "app")],
+    });
+  });
+
+  it("takes the parent and folders a known session's find names over what a hook said", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // A hook named the root as its parent; the find names its own parent, and a second folder.
+      st.sessions["fake:kid"] = {
+        agent: "fake",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        parent_session_id: "root",
+      };
+    });
+    writeFileSync(
+      transcript("kid"),
+      `${JSON.stringify({ id: "kid", cwd: dir, parent: "mid", folders: [dir, join(dir, "b")] })}\n`,
+    );
+    await listed().pass({ sweep: true });
+    expect(session("kid")).toMatchObject({
+      parent_session_id: "mid",
+      cwd: dir,
+      folders: [dir, join(dir, "b")],
+    });
   });
 
   describe("the folders a transcript says its session moved to", () => {
@@ -2169,6 +2317,137 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(readOrgRules(paths)?.redact_tool_calls).toEqual(["~/labs"]);
       expect(transcriptOf("s2")).not.toContain('"one"');
     });
+  });
+});
+
+describe("a subagent whose root stands in for its parent", () => {
+  /** A hook's capture of subagent `id`, its root standing in for its parent unless `parent`. */
+  const hookedUnder = (id: string, parent?: string) =>
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: id,
+      transcript_path: transcript(id),
+      cwd: dir,
+      parent_session_id: parent ?? "root",
+      ...(parent ? {} : { parent_stand_in: true as const }),
+    });
+  beforeEach(async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      st.sessions["fake:root"] = { agent: "fake", session_id: "root", first_seen: "x" };
+    });
+    writeFileSync(transcript("kid"), line("one", "kid") + line("two", "kid"));
+  });
+
+  it("waits for its own parent while another session under that root has capture off", async () => {
+    await updateState(paths, (st) => {
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+    expect(session("kid")).toMatchObject({ parent_session_id: "root", parent_stand_in: true });
+    // Its own parent, once known, is the one capture is off for.
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+    expect(session("kid").parent_session_id).toBe("mid");
+    expect(session("kid")).not.toHaveProperty("parent_stand_in");
+  });
+
+  it.each([
+    ["paused", { frozen: { at: "x", offset: 0 } }],
+    ["kept out", { excluded: { at: "x", message: "excluded", entry: "/secret" } }],
+    ["in a folder the root was not", { cwd: "/elsewhere" }],
+  ] as const)(
+    "waits for its own parent while another session under that root was %s",
+    async (_, more) => {
+      await updateState(paths, (st) => {
+        st.sessions["fake:mid"] = {
+          agent: "fake",
+          session_id: "mid",
+          first_seen: "x",
+          parent_session_id: "root",
+          ...more,
+        };
+      });
+      hookedUnder("kid");
+      await uploader().pass();
+      expect(server.uploads).toEqual([]);
+      expect(session("kid")).toMatchObject({ parent_stand_in: true });
+    },
+  );
+
+  it("waits while a parent further up stands in, and another under that root has capture off", async () => {
+    await updateState(paths, (st) => {
+      // Its own parent is known; that one's is the root standing in.
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        parent_stand_in: true,
+      };
+      st.sessions["fake:other"] = {
+        agent: "fake",
+        session_id: "other",
+        first_seen: "x",
+        parent_session_id: "root",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("does not wait on a session under the parent it knows", async () => {
+    await updateState(paths, (st) => {
+      // Its parent is known; that one's is the root standing in. Under that parent too, a
+      // session with capture off, which cannot be the parent's parent.
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        parent_stand_in: true,
+      };
+      st.sessions["fake:sibling"] = {
+        agent: "fake",
+        session_id: "sibling",
+        first_seen: "x",
+        parent_session_id: "mid",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["kid"]);
+  });
+
+  it("is sent at once when nothing under that root has capture off", async () => {
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["kid"]);
+  });
+
+  it("keeps a parent it knows when a later hook has only the root", async () => {
+    hookedUnder("kid", "mid");
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(session("kid").parent_session_id).toBe("mid");
+    expect(session("kid")).not.toHaveProperty("parent_stand_in");
   });
 });
 

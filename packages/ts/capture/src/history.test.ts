@@ -257,6 +257,19 @@ describe("withFound", () => {
     const known = entry("s1", { cwd: "/b", folders: ["/a", "/b"], parent_session_id: "p" });
     expect(withFound(known, { cwd: "/a", parent_session_id: "q" })).toBe(known);
   });
+
+  it("adds every workspace a find names (an Antigravity conversation's)", () => {
+    expect(
+      withFound(entry("s1", { cwd: "/b" }), { cwd: "/a", folders: ["/a", "/c"] }),
+    ).toMatchObject({ cwd: "/b", folders: ["/b", "/a", "/c"] });
+    // An entry with no folder yet takes the find's, and its folder.
+    expect(withFound(entry("s1"), { cwd: "/a", folders: ["/a", "/c"] })).toMatchObject({
+      cwd: "/a",
+      folders: ["/a", "/c"],
+    });
+    const known = entry("s1", { cwd: "/a", folders: ["/a", "/c"] });
+    expect(withFound(known, { cwd: "/a", folders: ["/c", "/a"] })).toBe(known);
+  });
 });
 
 describe("keepHistory", () => {

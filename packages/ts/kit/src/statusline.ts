@@ -11,6 +11,9 @@ export interface StatusLineTarget {
   chain: string;
   /** Words after `statusline`, such as `--agent cursor`. */
   args: readonly string[];
+  /** The shell the agent runs a status line in on Windows, when not Git Bash (Claude Code's):
+   * seshi runs the one it keeps there the same way. */
+  windowsShell?: "cmd";
 }
 
 export function savedStatusLine(file: string): Record<string, unknown> | undefined {
@@ -52,12 +55,20 @@ export function attachStatusLine(
     settings.statusLine = { ...status, command: ours(savedStatusLine(target.chain) !== undefined) };
     return { notes: [] };
   }
+  // Its other settings (Copilot's and Claude Code's `refreshInterval`) carry over to seshi's.
   settings.statusLine = {
+    ...status,
     type: "command",
     command: ours(true),
     padding: typeof status.padding === "number" ? status.padding : 0,
   };
-  return { chain: { statusLine: status }, notes: [chainedNote(target)] };
+  return {
+    chain: {
+      statusLine: status,
+      ...(target.windowsShell ? { windowsShell: target.windowsShell } : {}),
+    },
+    notes: [chainedNote(target)],
+  };
 }
 
 /** Take seshi's status line out of `settings`, putting back one it chained. Changes nothing on

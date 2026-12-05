@@ -444,6 +444,7 @@ describe("seshi capture install --dry-run", () => {
     writeFileSync(join(legacy(), "SKILL.md"), `${SKILL_MARKER}\n`);
     writeFileSync(join(legacy(), "notes.md"), "mine\n");
     mkdirSync(at(".codex"));
+    mkdirSync(at(".gemini", "antigravity-cli"), { recursive: true });
     writeFileSync(at(".codex", "config.toml"), 'model = "o3"\nnotify = ["say", "hi"]\n');
     mkdirSync(at(".cursor"));
     writeFileSync(
@@ -487,6 +488,7 @@ describe("seshi capture install --dry-run", () => {
       service: { planned: true },
     });
     expect(report.agents.map((a: CaptureAgentPlan) => a.agent)).toEqual([
+      "antigravity",
       "claude-code",
       "codex",
       "cursor",
@@ -550,7 +552,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(4);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(5);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -684,7 +686,7 @@ describe("seshi capture install --dry-run", () => {
     expect(plan.skipped).toEqual([]);
     const found = await planCaptureInstall(context(), { command: COMMAND });
     expect(found.agents.map((a) => a.agent)).toEqual(["pi"]);
-    expect(found.skipped).toEqual(["claude-code", "codex", "cursor", "opencode"]);
+    expect(found.skipped).toEqual(["antigravity", "claude-code", "codex", "cursor", "opencode"]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(
       "does not capture 'vim'",
     );

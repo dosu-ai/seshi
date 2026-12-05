@@ -12,7 +12,13 @@ export interface HookCapture {
    * session (Cursor's first prompt); the uploader then finds it with `locate`. */
   transcript_path?: string;
   cwd?: string;
+  /** Other folders the session works in at once (Antigravity's workspaces): judged as folders
+   * it was seen in, so one in an excluded repo keeps it out. */
+  folders?: string[];
   parent_session_id?: string;
+  /** `parent_session_id` is the root of the session's tree, standing in for its own parent,
+   * which the agent has not said yet (an Antigravity subagent's, until its summaries do). */
+  parent_stand_in?: boolean;
   final?: boolean;
   /** What the hook payload says of the harness's version and the session's model, for an agent
    * whose transcript says neither (Cursor's): kept for the session and sent with its uploads as
@@ -117,6 +123,8 @@ export interface TranscriptInfo {
   session_id: string;
   /** Where the agent ran; unknown for agents whose transcript does not say (Cursor). */
   cwd?: string;
+  /** Other folders it worked in at once, as `HookCapture.folders`. */
+  folders?: string[];
   started_at?: string;
   parent_session_id?: string;
 }
@@ -177,6 +185,11 @@ export interface CaptureAgent {
   readonly format: string;
   readonly encoding: "jsonl" | "json";
   readonly chunkable: boolean;
+  /** For an agent whose log may not be cut at any line (Antigravity's, whose calls and results
+   * are paired by position): the part of `text`, whole lines of the log past what was sent,
+   * that one upload may take, the longest; with `first`, the shortest. Empty to send nothing
+   * yet. */
+  chunkOf?(text: string, first?: boolean): string;
   readonly hooks: readonly HookHandler[];
   readonly sweep: readonly SweepPath[];
   identify(path: string, head: string): TranscriptInfo | null;
