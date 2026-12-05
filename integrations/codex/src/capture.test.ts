@@ -20,6 +20,7 @@ import {
   identifyRollout,
   isSeshiNotify,
   locateRollout,
+  rolloutFolders,
   topLevelAssignment,
   withNotify,
 } from "./capture";
@@ -75,6 +76,17 @@ describe("Codex's rollouts", () => {
     });
     expect(identifyRollout("/s/other.jsonl", head)).toBeNull();
     expect(identifyRollout("/s/rollout-x.jsonl", '{"type":"response_item"}\n')).toBeNull();
+  });
+
+  it("name the folder each turn ran in, which a resume elsewhere changes", () => {
+    const usage = readFileSync(join(TRANSCRIPTS, "codex-usage.codex.jsonl"), "utf8");
+    expect(rolloutFolders(usage)).toEqual(["/repo/app", "/repo/app", "/repo/app"]);
+    const resumed = [
+      { type: "session_meta", payload: { id: "t1", cwd: "/repo/app" } },
+      { type: "response_item", payload: { type: "message", content: "cwd" } },
+      { type: "turn_context", payload: { cwd: "/repo/private", model: "m" } },
+    ].map((row) => JSON.stringify(row));
+    expect(rolloutFolders(resumed.join("\n"))).toEqual(["/repo/app", "/repo/private"]);
   });
 
   it("are found by thread id, newest day first, under CODEX_HOME when set", () => {

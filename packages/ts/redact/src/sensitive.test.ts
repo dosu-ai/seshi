@@ -422,6 +422,110 @@ describe("secret commands", () => {
     expect(out.withheld).toEqual({ b1: "secret-output" });
   });
 
+  it("Antigravity: a step's calls, by name in any case, and the steps that answer them", () => {
+    // agy writes each argument as JSON text again, and pairs results by step, not by id.
+    const turn = {
+      step_index: 4,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [
+        { name: "read_file", args: { Path: '"/repo/.env"' } },
+        { name: "run_command", args: { CommandLine: '"gh auth token"' } },
+        { name: "read_file", args: { Path: '"/repo/README.md"' } },
+      ],
+    };
+    const answer = (step: number, content: string) => ({
+      step_index: step,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      content,
+    });
+    const first = redactSensitive(
+      jsonl(turn, answer(5, "DB_PASSWORD=hunter2")),
+      "jsonl",
+      sensitiveRules(),
+    );
+    const [, file] = rows(first.text);
+    expect(file.content).toBe(R);
+    expect(first.withheld).toEqual({ "step-5": "sensitive-file", "step-6": "secret-output" });
+    // The other answers come in the next piece.
+    const second = redactSensitive(
+      jsonl(answer(6, "gho_abc"), answer(7, "# Readme")),
+      "jsonl",
+      sensitiveRules(),
+      first.withheld,
+    );
+    const [token, readme] = rows(second.text);
+    expect(token.content).toBe(S);
+    expect(readme.content).toBe("# Readme");
+  });
+
+  it("Antigravity: counts the answering steps past one that comes between, across pieces", () => {
+    const turn = {
+      step_index: 4,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [{ name: "read_file", args: { Path: '"/repo/.env"' } }],
+    };
+    const notice = {
+      step_index: 5,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      content: "Mode changed.",
+    };
+    const answer = {
+      step_index: 6,
+      source: "MODEL",
+      type: "GENERIC",
+      content: "DB_PASSWORD=hunter2",
+    };
+    const first = redactSensitive(jsonl(turn), "jsonl", sensitiveRules());
+    const second = redactSensitive(
+      jsonl(notice, answer),
+      "jsonl",
+      sensitiveRules(),
+      first.withheld,
+    );
+    const [kept, withheld] = rows(second.text);
+    expect(kept.content).toBe("Mode changed.");
+    expect(withheld.content).toBe(R);
+  });
+
+  it("Antigravity: counts past a notice that comes before an ordinary call's answer", () => {
+    const turn = {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      tool_calls: [
+        { name: "read_file", args: { Path: '"/repo/README.md"' } },
+        { name: "read_file", args: { Path: '"/repo/.env"' } },
+      ],
+    };
+    const approval = {
+      step_index: 2,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      content: "Allowed.",
+    };
+    const answer = (step: number, content: string) => ({
+      step_index: step,
+      source: "MODEL",
+      type: "GENERIC",
+      content,
+    });
+    const out = redactSensitive(
+      jsonl(turn, approval, answer(3, "# Readme"), answer(4, "DB_PASSWORD=hunter2")),
+      "jsonl",
+      sensitiveRules(),
+    );
+    const [, , readme, env] = rows(out.text);
+    expect(readme.content).toBe("# Readme");
+    expect(env.content).toBe(R);
+  });
+
   it("Codex: a command array with the secret command in its script", () => {
     const out = redactSensitive(
       jsonl(

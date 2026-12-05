@@ -21,7 +21,7 @@ import type { CommandContext } from "./index";
 import { signInLogin, signInProof, summary } from "./login";
 
 const USAGE = `usage: seshi join <invite link> [--browser|--device] [--no-capture]
-                  [--backfill <30d>|--no-backfill] [--json]
+                  [--backfill <30d|all>|--no-backfill] [--json]
 
 Join your team's seshi server with the invite link an admin sent (seshi invite): sign in,
 then hook up the coding agents on this machine (seshi capture install). Past sessions are not

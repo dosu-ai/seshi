@@ -103,9 +103,10 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         ...(error !== undefined ? { rulesError: error } : {}),
         place,
         ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
-        seen: otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id).map(
-          placeOf,
-        ),
+        seen: [
+          ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
+          ...(capture.folders ?? []).filter((f) => f !== cwd),
+        ].map(placeOf),
       },
       run.host.platform,
     );
@@ -147,8 +148,10 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
             agent: run.agent.name,
             session_id: capture.session_id,
             cwd: capture.cwd,
+            ...(capture.folders?.length ? { folders: capture.folders } : {}),
             ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
             ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+            ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
             ...(decision.excluded
               ? {
                   excluded: {
@@ -181,7 +184,9 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         session_id: capture.session_id,
         ...(path ? { transcript_path: path } : {}),
         ...(capture.cwd ? { cwd: capture.cwd } : {}),
+        ...(capture.folders?.length ? { folders: capture.folders } : {}),
         ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+        ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
         ...(capture.final ? { final: true } : {}),
         ...(commit ? { commit } : {}),
         ...(capture.harness_version ? { harness_version: capture.harness_version } : {}),
@@ -297,8 +302,10 @@ function respoolPausedSession(
       agent: run.agent.name,
       session_id: capture.session_id,
       ...(capture.cwd ? { cwd: capture.cwd } : {}),
+      ...(capture.folders?.length ? { folders: capture.folders } : {}),
       ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
       ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+      ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
     },
     now,
   );

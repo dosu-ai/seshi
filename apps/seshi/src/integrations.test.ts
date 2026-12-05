@@ -15,6 +15,7 @@ describe("the integration registry", () => {
         "opencode",
         "pi",
         "gemini-cli",
+        "antigravity",
         "atif",
         "datadog-trajectory",
         "datadog-llmobs",
