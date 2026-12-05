@@ -117,8 +117,18 @@ describe("loadPolicy", () => {
   });
 
   it("keeps the hash a policy had before the decision seam and drop_when", async () => {
-    // Computed on main before this change: an existing policy must not become a new one.
-    const policy = await loadPolicy(one({}), { providers: fakes });
+    // Computed on main before this change, with the default prompt of the time: the seam must
+    // not make an existing policy a new one. Only the prompt's own wording moved it since.
+    const before = DEFAULT_DECISION_PROMPT.replace(
+      "such as customer or user records (even a whole table of them), payment details",
+      "such as customer records, payment details",
+    ).replace(
+      "Examples: a conversation that is about",
+      "Examples: a dump of customer or user records; a conversation that is about",
+    );
+    const policy = await loadPolicy(one({ decision: { api_key: "sk-test", prompt: before } }), {
+      providers: fakes,
+    });
     expect(policy.hash).toBe("807e750d732a02edc3dd9f2402cb461e70fb61e00509e0b8ee9cf1eab03ba2b0");
   });
 
