@@ -1,0 +1,10 @@
+[
+  {
+    "id": "step-3",
+    "model": "claude-sonnet-4-5",
+    "usage": {
+      "input_tokens": 1200,
+      "output_tokens": 80
+    }
+  }
+]

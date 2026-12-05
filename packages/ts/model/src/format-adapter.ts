@@ -41,6 +41,13 @@ export interface NormalizedTranscript {
   llm_calls?: LlmCall[];
 }
 
+/** A document that holds other sessions as well as its own (an ATIF document's embedded
+ * subagents): its own transcript without them, and each of them as a transcript of its own. */
+export interface FormatSplit {
+  transcript: string;
+  sessions: { session_key: string; parent_session_id: string; transcript: string }[];
+}
+
 /** One transcript format: native transcript text to trajectory-v1 records, before redaction.
  *
  * `normalize` throws for a transcript it cannot read; an error with a string `code` keeps its
@@ -70,4 +77,9 @@ export interface FormatAdapter {
   /** For a format that also arrives as span sets (OTLP, Datadog): how its spans are grouped,
    * normalized and assembled (X4.2). A format without it takes logs only. */
   readonly spans?: SpanAdapter;
+  /** For a whole-document format whose documents can embed other sessions: the document split
+   * into its own session and theirs, each stored as a session of its own with
+   * `parent_session_id`; `undefined` when it embeds none. Throws, as `normalize` does, for a
+   * document it refuses. */
+  split?(transcript: string, sessionKey: string): FormatSplit | undefined;
 }

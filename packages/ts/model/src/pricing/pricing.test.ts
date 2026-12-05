@@ -215,6 +215,13 @@ describe("callCost", () => {
     expect(cost).toBe(usageCost(usage, findPrices(claude.model) as never, Date.parse(started_at)));
   });
 
+  it("takes the cost the source reported over the price table's", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    expect(callCost({ id: "c", model: claude.model, usage, cost_usd: 0.5 })).toBe(0.5);
+    expect(callCost({ id: "c", model: "unknown-model", cost_usd: 0 })).toBe(0);
+    expect(callCost({ id: "c", cost_usd: 0.125 })).toBe(0.125);
+  });
+
   it("leaves a call with no model, no usage or an unknown model unpriced", () => {
     const usage = { input_tokens: 1_000, output_tokens: 100 };
     expect(callCost({ id: "c", usage })).toBeUndefined();

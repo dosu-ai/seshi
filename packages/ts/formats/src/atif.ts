@@ -18,10 +18,22 @@
  * Tool errors: ATIF has no standard success flag, so the adapter emits tool records with no
  * `ok`. A result whose `extra.is_error` is a boolean (Decant writes it) gets `ok` from it.
  *
- * Embedded `subagent_trajectories` are left as the adapter leaves them, unnormalized: each
- * subagent is posted as its own session with `parent_session_id`. */
+ * Metrics: the adapter drops each step's `metrics`. An agent step's tokens and `cost_usd` become
+ * an LLM call that the step's records name, as every source's model calls are kept.
+ *
+ * Subagents: the adapter leaves embedded `subagent_trajectories` unnormalized. `splitAtif` takes
+ * them out of the document before it is normalized, as documents of their own, so each is
+ * stored as its own session with `parent_session_id`, as a subagent posted separately is. */
 
-import { type FormatAdapter, isScopeCoordinate, type NormalizedRecord } from "@seshi/model";
+import {
+  type FormatAdapter,
+  type FormatSplit,
+  isScopeCoordinate,
+  type LlmCall,
+  type NormalizedRecord,
+  type TokenUsage,
+} from "@seshi/model";
+import type { SourceCalls } from "./calls";
 import { lettaAdapter } from "./letta";
 
 export const ATIF = "atif" as const;
@@ -160,29 +172,187 @@ export function withAtifDetails(
   });
 }
 
-/** Thrown for a document whose `schema_version` this normalizer does not read: the adapter
- * refuses it with the message it gives every unreadable document, so say which version it was. */
-class AtifVersionError extends Error {
+const count = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+
+/** An agent step's `metrics` as token usage. ATIF's `prompt_tokens` counts the cached tokens,
+ * as OpenAI's usage does, so it is `input_tokens` as is (`inputHoldsCache` reads it so for an
+ * `atif` trace). */
+function usageOf(metrics: Json): TokenUsage | undefined {
+  const usage: TokenUsage = {};
+  const input = count(metrics.prompt_tokens);
+  const output = count(metrics.completion_tokens);
+  const cached = count(metrics.cached_tokens);
+  if (input !== undefined) usage.input_tokens = input;
+  if (output !== undefined) usage.output_tokens = output;
+  if (cached !== undefined) usage.cache_read_input_tokens = cached;
+  return Object.keys(usage).length > 0 ? usage : undefined;
+}
+
+/** The LLM call each agent step's `metrics` describes: its model, token usage and the cost the
+ * document reports. Matched to the step's records by its timestamp (`attachCalls`), so a step
+ * that shares its timestamp with another agent step names no call. Token ids and logprobs are
+ * not kept. */
+export function atifCalls(transcript: string): SourceCalls {
+  const document = parseDocument(transcript);
+  const steps = Array.isArray(document?.steps) ? document.steps : [];
+  const agent = isObject(document?.agent) ? document.agent : undefined;
+  const calls: LlmCall[] = [];
+  const sites: SourceCalls["sites"] = [];
+  // A timestamp more than one agent step has: their records cannot be told apart by it, so none
+  // of them names a call, metrics or not.
+  const stamps = new Map<unknown, number>();
+  for (const step of steps) {
+    if (!isObject(step) || step.source !== "agent") continue;
+    stamps.set(step.timestamp, (stamps.get(step.timestamp) ?? 0) + 1);
+  }
+  steps.forEach((step, index) => {
+    if (!isObject(step) || step.source !== "agent" || !isObject(step.metrics)) return;
+    if ((stamps.get(step.timestamp) ?? 0) > 1) return;
+    const usage = usageOf(step.metrics);
+    const cost = step.metrics.cost_usd;
+    const cost_usd =
+      typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+    if (usage === undefined && cost_usd === undefined) return;
+    const model = nonEmpty(step.model_name) ?? nonEmpty(agent?.model_name);
+    const id = `step-${index + 1}`;
+    calls.push({
+      id,
+      ...(model ? { model } : {}),
+      ...(usage ? { usage } : {}),
+      ...(cost_usd !== undefined ? { cost_usd } : {}),
+    });
+    sites.push({ timestamp: step.timestamp, call: id });
+  });
+  return { calls, sites };
+}
+
+/** The most subagents one document is split into, nested ones included: each is a write of its
+ * own. A document with more is refused. */
+export const MAX_SUBAGENTS = 256;
+
+/** A document's embedded `subagent_trajectories`, nested ones too, each as a document of its own
+ * with the session it is stored as, and the document without them. Each subagent is filed under
+ * its own `session_id`, or under `<parent>/<trajectory_id>` when it has none or one already taken;
+ * the parent's `subagent_trajectory_ref`s that name it by `trajectory_id` are given that
+ * `session_id`, so the stored parent says which session each ref is. A subagent's missing
+ * `schema_version` and `agent` are its parent's. `undefined` for a document with none. */
+export function splitAtif(transcript: string, sessionKey: string): FormatSplit | undefined {
+  const root = parseDocument(transcript);
+  if (!root || !hasSubagents(root)) return undefined;
+  const sessions: FormatSplit["sessions"] = [];
+  const taken = new Set([sessionKey]);
+  const keyOf = (sub: Json, parent: string, index: number): string => {
+    const own = nonEmpty(sub.session_id);
+    if (own !== undefined && !taken.has(own)) return own;
+    const base = `${parent}/${nonEmpty(sub.trajectory_id) ?? `subagent-${index + 1}`}`;
+    let key = base;
+    for (let n = 2; taken.has(key); n += 1) key = `${base}~${n}`;
+    return key;
+  };
+  const visit = (document: Json, key: string, inherited: Json): Json => {
+    const subs = Array.isArray(document.subagent_trajectories)
+      ? document.subagent_trajectories.filter(isObject)
+      : [];
+    const named = new Map<string, string>();
+    const children: { key: string; document: Json }[] = [];
+    subs.forEach((sub, index) => {
+      // `taken` holds the document's own session and every subagent's so far.
+      if (taken.size > MAX_SUBAGENTS) {
+        throw new AtifInputError(
+          `the document embeds more than ${MAX_SUBAGENTS} subagent trajectories`,
+        );
+      }
+      const child = keyOf(sub, key, index);
+      taken.add(child);
+      const trajectory = nonEmpty(sub.trajectory_id);
+      if (trajectory !== undefined) named.set(trajectory, child);
+      children.push({ key: child, document: sub });
+    });
+    const { subagent_trajectories: _embedded, ...rest } = document;
+    const own: Json = {
+      ...(inherited.schema_version !== undefined && rest.schema_version === undefined
+        ? { schema_version: inherited.schema_version }
+        : {}),
+      ...(inherited.agent !== undefined && rest.agent === undefined
+        ? { agent: inherited.agent }
+        : {}),
+      ...rest,
+      ...(Array.isArray(rest.steps) && named.size > 0
+        ? { steps: rest.steps.map((step) => withRefSessions(step, named)) }
+        : {}),
+    };
+    // Each subagent's entry before its own subagents', so a parent is always written first.
+    for (const child of children) {
+      const entry = { session_key: child.key, parent_session_id: key, transcript: "" };
+      sessions.push(entry);
+      entry.transcript = JSON.stringify(
+        visit(child.document, child.key, { schema_version: own.schema_version, agent: own.agent }),
+      );
+    }
+    return own;
+  };
+  const parent = JSON.stringify(visit(root, sessionKey, {}));
+  return { transcript: parent, sessions };
+}
+
+function hasSubagents(document: Json): boolean {
+  return Array.isArray(document.subagent_trajectories) && document.subagent_trajectories.length > 0;
+}
+
+/** `step` with each `subagent_trajectory_ref` that names an embedded subagent by `trajectory_id`
+ * given the session it is stored as. */
+function withRefSessions(step: unknown, named: ReadonlyMap<string, string>): unknown {
+  if (!isObject(step) || !isObject(step.observation)) return step;
+  const results = step.observation.results;
+  if (!Array.isArray(results)) return step;
+  return {
+    ...step,
+    observation: {
+      ...step.observation,
+      results: results.map((result) => {
+        if (!isObject(result) || !Array.isArray(result.subagent_trajectory_ref)) return result;
+        return {
+          ...result,
+          subagent_trajectory_ref: result.subagent_trajectory_ref.map((ref) => {
+            const trajectory = isObject(ref) ? nonEmpty(ref.trajectory_id) : undefined;
+            const session = trajectory === undefined ? undefined : named.get(trajectory);
+            return session === undefined ? ref : { ...(ref as Json), session_id: session };
+          }),
+        };
+      }),
+    },
+  };
+}
+
+/** Thrown for a document this normalizer refuses for a reason the adapter would not give: a
+ * `schema_version` it does not read (the adapter's message would not say which), or more
+ * embedded subagents than it splits. */
+class AtifInputError extends Error {
   readonly code = "invalid_input";
   constructor(message: string) {
     super(message);
-    this.name = "AtifVersionError";
+    this.name = "AtifInputError";
   }
 }
 
 const atifLetta = lettaAdapter({
   source: ATIF,
   chunkable: false,
+  // 2: agent steps' metrics kept as LLM calls.
+  revision: 2,
   detect: { document: (head) => head.get("schema_version")?.text?.startsWith("ATIF-v") === true },
   prepare: asAdapterVersion,
   finish: (records, transcript) => withAtifDetails(transcript, records),
+  calls: (transcript) => atifCalls(transcript),
 });
 
 export const ATIF_FORMAT: FormatAdapter = {
   ...atifLetta,
+  split: splitAtif,
   normalize(transcript, chunk) {
     const unsupported = unsupportedAtifVersion(transcript);
-    if (unsupported) throw new AtifVersionError(unsupported);
+    if (unsupported) throw new AtifInputError(unsupported);
     return atifLetta.normalize(transcript, chunk);
   },
 };
