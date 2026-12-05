@@ -5,11 +5,15 @@ import { join } from "node:path";
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import {
   AccessDenied,
+  AzureStore,
+  accessDeniedIn,
   archiveId,
   checkStore,
   type DeleteOptions,
+  type DeleteVersionOutcome,
   ensureLayout,
   FsStore,
+  GcsStore,
   keys,
   type ListOptions,
   type ListResult,
@@ -23,10 +27,11 @@ import {
   readMetadata,
   type Store,
   type StoredObject,
+  StoreError,
   StoreUnsupported,
 } from "@seshi/store";
 import { afterEach, describe, expect, it } from "vitest";
-import { purgeSession, tombstone } from "./ingest";
+import { PurgeIncompleteError, purgeSession, tombstone } from "./ingest";
 import { StoreSeshi } from "./store-seshi";
 
 interface VersionEntry {
@@ -191,15 +196,17 @@ class MemoryVersionedStore implements Store {
     };
   }
 
-  async deleteVersion(key: string, versionId: string): Promise<void> {
+  async deleteVersion(key: string, versionId: string): Promise<DeleteVersionOutcome> {
     if (this.options.canDeleteVersion === false) {
       throw new AccessDenied("delete_version", key);
     }
     const history = this.entries.get(key);
-    if (!history) return;
+    if (!history) return "not_found";
     const next = history.filter((e) => e.versionId !== versionId);
+    if (next.length === history.length) return "not_found";
     if (next.length === 0) this.entries.delete(key);
     else this.entries.set(key, next);
+    return "deleted";
   }
 
   rawVersions(prefix: string): ObjectVersion[] {
@@ -259,16 +266,18 @@ describe("purgeSession", () => {
     expect(afterRm.filter((v) => v.key.includes("/trace."))).toHaveLength(2); // version + delete marker
     expect(afterRm.filter((v) => v.key.endsWith("/metadata.json"))).toHaveLength(2);
 
-    // Purge removes every trace version, delete marker, old metadata version, and the delete
-    // marker tombstone left on assembly/pending/<archive>, keeping only the single live redacted
+    // Purge upgrades the redaction to a minimal tombstone and removes every trace version, delete
+    // marker, old metadata version (including the non-minimal redaction), and the delete marker
+    // tombstone left on assembly/pending/<archive>, keeping only the single live minimal redacted
     // metadata.json tombstone.
     const purgeResult = await purgeSession({
       store,
       owner: "alice",
       format: "trajectory",
       session_id: "s1",
+      passDelayMs: 0,
     });
-    expect(purgeResult).toEqual({ removed: 0, versions_removed: 4 });
+    expect(purgeResult).toEqual({ removed: 0, versions_removed: 5 });
     expect(store.rawVersions(keys.pending(archive))).toHaveLength(0);
 
     const afterPurge = store.rawVersions(sessionPrefix);
@@ -294,8 +303,9 @@ describe("purgeSession", () => {
       owner: "alice",
       format: "trajectory",
       session_id: "s1",
+      passDelayMs: 0,
     });
-    expect(result).toEqual({ removed: 1, versions_removed: 4 });
+    expect(result).toEqual({ removed: 1, versions_removed: 3 });
     expect(store.rawVersions(sessionPrefix)).toHaveLength(1);
     expect(store.rawVersions(keys.pending(archive))).toHaveLength(0);
     expect((await readMetadata(store, "alice", archive))?.status).toBe("redacted");
@@ -317,7 +327,7 @@ describe("purgeSession", () => {
     expect((await readMetadata(store, "alice", archive))?.status).toBe("stored");
   });
 
-  it("fails with AccessDenied naming delete_version when the key cannot delete versions", async () => {
+  it("fails with PurgeIncompleteError naming delete_version and partial results when the key cannot delete versions", async () => {
     const store = new MemoryVersionedStore({ versioned: true, canDeleteVersion: false });
     await seedSession(store, "alice", "s1");
 
@@ -326,9 +336,13 @@ describe("purgeSession", () => {
       owner: "alice",
       format: "trajectory",
       session_id: "s1",
+      passDelayMs: 0,
     }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(AccessDenied);
-    expect((err as AccessDenied).operation).toBe("delete_version");
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    expect((err as PurgeIncompleteError).reason).toBe("access_denied");
+    expect((err as PurgeIncompleteError).partial.tombstoned).toBe(true);
+    expect((err as PurgeIncompleteError).partial.versions_remaining).toBeGreaterThan(0);
+    expect(accessDeniedIn(err)?.operation).toBe("delete_version");
   });
 
   it("behaves like rm on an unversioned S3 bucket and on a file:// store", async () => {
@@ -390,5 +404,407 @@ describe("purgeSession", () => {
         session_id: "missing",
       }),
     ).toBeNull();
+  });
+
+  it("refuses gs:// and az:// stores with StoreUnsupported explaining soft delete/retention", async () => {
+    const gcs: Store = GcsStore.fromUrl("gs://my-bucket/seshi", {
+      credentials: { token: async () => "fake" },
+      fetch: async () => new Response(null, { status: 500 }),
+    });
+    const az: Store = AzureStore.fromUrl("az://my-container/seshi", {
+      account: "acct",
+      credentials: {
+        accountKey: Buffer.from("0123456789abcdef0123456789abcdef").toString("base64"),
+      },
+      fetch: async () => new Response(null, { status: 500 }),
+    });
+    expect(gcs.listVersions).toBeUndefined();
+    expect(gcs.deleteVersion).toBeUndefined();
+    expect(az.listVersions).toBeUndefined();
+    expect(az.deleteVersion).toBeUndefined();
+
+    for (const store of [gcs, az]) {
+      const err = await purgeSession({
+        store,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "s1",
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(StoreUnsupported);
+      expect((err as Error).message).toMatch(/S3/i);
+      expect((err as Error).message).toMatch(/soft delete|retention/i);
+      expect((err as Error).message).toMatch(/console|tools/i);
+    }
+  });
+
+  it("aborts before deleting anything if a listed key has a dot segment or is outside the session prefix", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    const archive = await seedSession(store, "alice", "s1");
+    const sibling = await seedSession(store, "alice", "s2");
+    const sessionPrefix = `${keys.session("alice", archive)}/`;
+    await store.put(`${sessionPrefix}../${sibling}/trace.evil.json.gz`, new Uint8Array([1, 2, 3]));
+    const beforeTotal = store.rawVersions("owners/alice/sessions/").length;
+
+    await expect(
+      purgeSession({ store, owner: "alice", format: "trajectory", session_id: "s1" }),
+    ).rejects.toBeInstanceOf(StoreError);
+    // Neither s1 nor sibling s2 was modified or deleted.
+    expect((await readMetadata(store, "alice", archive))?.status).toBe("stored");
+    expect((await readMetadata(store, "alice", sibling))?.status).toBe("stored");
+    expect(store.rawVersions("owners/alice/sessions/")).toHaveLength(beforeTotal);
+
+    // Out-of-prefix key returned by a buggy listing also aborts before any delete.
+    const store2 = new MemoryVersionedStore({ versioned: true });
+    const archive2 = await seedSession(store2, "alice", "s1");
+    const badPrefixStore: Store = {
+      url: store2.url,
+      get: (k) => store2.get(k),
+      put: (k, b, o) => store2.put(k, b, o),
+      stat: (k) => store2.stat(k),
+      delete: (k, o) => store2.delete(k, o),
+      list: (p, o) => store2.list(p, o),
+      listVersions: async (prefix, opts) => {
+        const res = await store2.listVersions(prefix, opts);
+        return {
+          ...res,
+          versions: [
+            ...res.versions,
+            {
+              key: `${keys.session("alice", archive2)}2/trace.other.json.gz`,
+              versionId: "v99",
+              isLatest: true,
+              deleteMarker: false,
+            },
+          ],
+        };
+      },
+      deleteVersion: (k, v) => store2.deleteVersion(k, v),
+    };
+    await expect(
+      purgeSession({
+        store: badPrefixStore,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "s1",
+      }),
+    ).rejects.toBeInstanceOf(StoreError);
+    expect((await readMetadata(store2, "alice", archive2))?.status).toBe("stored");
+  });
+
+  it("writes a minimal tombstone without personal fields, including when upgrading a regular redaction", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    await ensureLayout(store, { createdBy: "test", mode: "serverless" });
+    const db = new StoreSeshi({
+      store,
+      owner: "alice",
+      formats,
+      writer: {
+        kind: "person",
+        principal: "alice",
+        credential_id: "tok_secret",
+        source_id: "upload",
+      },
+      claims: { email: "alice@acme.com", name: "Alice Secret", git_email: "alice@git.acme.com" },
+    });
+    await db.ingest({
+      format: "trajectory",
+      session_id: "s1",
+      transcript: TRANSCRIPT,
+      project: "secret-project",
+      branch: "secret-branch",
+      repo: "github.com/acme/secret-repo",
+      labels: { customer: "bigcorp-secret" },
+    });
+    const archive = archiveId("alice", "trajectory", "s1");
+
+    // First do a regular tombstone (which preserves extra metadata), then upgrade via --purge.
+    await tombstone({ store, owner: "alice", format: "trajectory", session_id: "s1" });
+    const afterRm = await readMetadata(store, "alice", archive);
+    expect(afterRm?.claims?.email).toBe("alice@acme.com");
+    expect(afterRm?.labels?.customer).toBe("bigcorp-secret");
+
+    await purgeSession({
+      store,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    });
+    const metaKey = keys.metadata("alice", archive);
+    const versions = store.rawVersions(`${keys.session("alice", archive)}/`);
+    expect(versions).toHaveLength(1);
+    expect(versions[0]?.key).toBe(metaKey);
+
+    const live = await readMetadata(store, "alice", archive);
+    expect(live).not.toBeNull();
+    expect(live?.status).toBe("redacted");
+    expect(live?.traces).toEqual([]);
+    const rawText = JSON.stringify(live);
+    expect(rawText).not.toContain("alice@acme.com");
+    expect(rawText).not.toContain("Alice Secret");
+    expect(rawText).not.toContain("bigcorp-secret");
+    expect(rawText).not.toContain("secret-project");
+    expect(rawText).not.toContain("secret-branch");
+    expect(rawText).not.toContain("secret-repo");
+    expect(rawText).not.toContain("tok_secret");
+    expect(live?.claims).toBeUndefined();
+    expect(live?.labels).toBeUndefined();
+    expect(live?.project).toBeUndefined();
+    expect(live?.branch).toBeUndefined();
+    expect(live?.repo).toBeUndefined();
+    expect(live?.provenance).toBeUndefined();
+
+    // store check stays clean and future ingests are still blocked.
+    const report = await checkStore(store);
+    expect(report.counts.errors).toBe(0);
+    await expect(
+      db.ingest({ format: "trajectory", session_id: "s1", transcript: TRANSCRIPT }),
+    ).rejects.toMatchObject({ code: "redacted" });
+  });
+
+  it("writes a tombstone first even when live metadata is missing but historical versions exist", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    const archive = await seedSession(store, "alice", "s1");
+    // Delete live metadata.json (creating a delete marker while historical versions remain).
+    await store.delete(keys.metadata("alice", archive));
+    expect(await readMetadata(store, "alice", archive)).toBeNull();
+
+    const result = await purgeSession({
+      store,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    });
+    expect(result).not.toBeNull();
+    const live = await readMetadata(store, "alice", archive);
+    expect(live?.status).toBe("redacted");
+    const versions = store.rawVersions(`${keys.session("alice", archive)}/`);
+    expect(versions).toHaveLength(1);
+    expect(versions[0]).toMatchObject({
+      key: keys.metadata("alice", archive),
+      isLatest: true,
+      deleteMarker: false,
+    });
+    const report = await checkStore(store);
+    expect(report.counts.errors).toBe(0);
+  });
+
+  it("sweeps a concurrent upload that lands between pass 1 and pass 2, and reports incomplete if uploads keep arriving", async () => {
+    // Case 1: one concurrent upload lands after pass 1; pass 2 sweeps it and pass 3 confirms clean.
+    const store = new MemoryVersionedStore({ versioned: true });
+    const archive = await seedSession(store, "alice", "s1");
+    const sessionPrefix = `${keys.session("alice", archive)}/`;
+    let sessionListCalls = 0;
+    const racingStore: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: async (prefix, opts) => {
+        if (prefix === sessionPrefix) {
+          sessionListCalls++;
+          // Pre-flight is call 1, pass 1 is call 2, pass 2 is call 3.
+          if (sessionListCalls === 3) {
+            const lateKey = keys.trace("alice", archive, "a".repeat(64));
+            await store.put(lateKey, new Uint8Array([9, 9, 9]));
+            await store.delete(lateKey);
+          }
+        }
+        return store.listVersions(prefix, opts);
+      },
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+    };
+    const clean = await purgeSession({
+      store: racingStore,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    });
+    expect(clean).not.toBeNull();
+    expect(store.rawVersions(sessionPrefix)).toHaveLength(1);
+
+    // Case 2: concurrent uploads keep landing on every pass -> throws PurgeIncompleteError.
+    const store2 = new MemoryVersionedStore({ versioned: true });
+    const archive2 = await seedSession(store2, "alice", "s1");
+    const prefix2 = `${keys.session("alice", archive2)}/`;
+    let listCount2 = 0;
+    const nonstopStore: Store = {
+      url: store2.url,
+      get: (k) => store2.get(k),
+      put: (k, b, o) => store2.put(k, b, o),
+      stat: (k) => store2.stat(k),
+      delete: (k, o) => store2.delete(k, o),
+      list: (p, o) => store2.list(p, o),
+      listVersions: async (prefix, opts) => {
+        if (prefix === prefix2) {
+          listCount2++;
+          if (listCount2 >= 3) {
+            const hash = String(listCount2).padStart(64, "b");
+            await store2.put(keys.trace("alice", archive2, hash), new Uint8Array([1]));
+          }
+        }
+        return store2.listVersions(prefix, opts);
+      },
+      deleteVersion: (k, v) => store2.deleteVersion(k, v),
+    };
+    const err = await purgeSession({
+      store: nonstopStore,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      maxPasses: 3,
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    expect((err as PurgeIncompleteError).reason).toBe("concurrent_writes");
+    expect((err as PurgeIncompleteError).partial.tombstoned).toBe(true);
+    expect((err as PurgeIncompleteError).partial.versions_remaining).toBeGreaterThan(0);
+    expect((err as Error).message).toMatch(/--purge.*again|run.*again/i);
+  });
+
+  it("fails on truncated ListObjectVersions with missing or repeated markers", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    await seedSession(store, "alice", "s1");
+
+    const missingMarker: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: async (prefix) => ({
+        versions: (await store.listVersions(prefix)).versions.slice(0, 1),
+        truncated: true,
+      }),
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+    };
+    await expect(
+      purgeSession({
+        store: missingMarker,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "s1",
+      }),
+    ).rejects.toBeInstanceOf(StoreError);
+
+    const repeatedMarker: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: async (prefix) => {
+        const first = (await store.listVersions(prefix)).versions[0];
+        return {
+          versions: first ? [first] : [],
+          truncated: true,
+          nextKeyMarker: first?.key ?? `${prefix}metadata.json`,
+          nextVersionIdMarker: first?.versionId ?? "v1",
+        };
+      },
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+    };
+    await expect(
+      purgeSession({
+        store: repeatedMarker,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "s1",
+      }),
+    ).rejects.toBeInstanceOf(StoreError);
+  });
+
+  it("does not count a 404 deleteVersion as success unless a re-list confirms the version is gone", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    await seedSession(store, "alice", "s1");
+
+    // Store answers "not_found" on deleteVersion WITHOUT actually removing the version.
+    const lying404Store: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: (p, o) => store.listVersions(p, o),
+      deleteVersion: async () => "not_found",
+    };
+    const err = await purgeSession({
+      store: lying404Store,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    expect((err as PurgeIncompleteError).reason).toBe("unconfirmed_delete");
+    expect((err as PurgeIncompleteError).partial.versions_remaining).toBeGreaterThan(0);
+
+    // Store answers "not_found" when the version IS actually gone -> re-list confirms gone -> succeeds!
+    const store2 = new MemoryVersionedStore({ versioned: true });
+    await seedSession(store2, "alice", "s1");
+    const genuine404Store: Store = {
+      url: store2.url,
+      get: (k) => store2.get(k),
+      put: (k, b, o) => store2.put(k, b, o),
+      stat: (k) => store2.stat(k),
+      delete: (k, o) => store2.delete(k, o),
+      list: (p, o) => store2.list(p, o),
+      listVersions: (p, o) => store2.listVersions(p, o),
+      deleteVersion: async (k, v) => {
+        await store2.deleteVersion(k, v);
+        return "not_found";
+      },
+    };
+    const ok = await purgeSession({
+      store: genuine404Store,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    });
+    expect(ok).not.toBeNull();
+  });
+
+  it("reports partial results instead of swallowing a denied pending-marker version deletion", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    const archive = await seedSession(store, "alice", "s1");
+    const pendingKey = keys.pending(archive);
+    await store.put(pendingKey, new TextEncoder().encode("{}"));
+
+    const denyPendingDelete: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: (p, o) => store.listVersions(p, o),
+      deleteVersion: async (k, v) => {
+        if (k === pendingKey) throw new AccessDenied("delete_version", k, undefined, "aws-s3");
+        await store.deleteVersion(k, v);
+        return "deleted";
+      },
+    };
+    const err = await purgeSession({
+      store: denyPendingDelete,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    const partial = (err as PurgeIncompleteError).partial;
+    expect((err as PurgeIncompleteError).reason).toBe("access_denied");
+    expect(partial.tombstoned).toBe(true);
+    expect(partial.versions_removed).toBeGreaterThan(0);
+    expect(partial.versions_remaining).toBeGreaterThan(0);
+    expect(partial.remaining_keys).toContain(pendingKey);
   });
 });

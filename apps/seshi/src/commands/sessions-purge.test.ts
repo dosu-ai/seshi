@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
-import { StoreSeshi } from "@seshi/pipeline";
+import { PurgeIncompleteError, StoreSeshi } from "@seshi/pipeline";
 import { AccessDenied, ensureLayout, FsStore, S3Store, StoreUnsupported } from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ServerBackend } from "../backend";
@@ -223,22 +223,48 @@ async function runSeshi(
 }
 
 describe("refusedMessage and refusalOf for version operations", () => {
-  it("names s3:ListBucketVersions for list_versions denials", () => {
-    const err = new AccessDenied("list_versions", "owners/alice/sessions/abc/");
-    expect(refusedMessage(err, "alice")).toContain("s3:ListBucketVersions");
-    expect(refusalOf(err, "alice")).toMatchObject({
+  it("names AWS S3 actions only when provider is aws-s3, and uses generic store wording otherwise", () => {
+    const awsList = new AccessDenied(
+      "list_versions",
+      "owners/alice/sessions/abc/",
+      undefined,
+      "aws-s3",
+    );
+    expect(refusedMessage(awsList, "alice")).toContain("s3:ListBucketVersions");
+    expect(refusalOf(awsList, "alice")).toMatchObject({
       exit: EXIT.auth,
       code: "access_denied",
     });
-  });
 
-  it("names s3:DeleteObjectVersion for delete_version denials", () => {
-    const err = new AccessDenied("delete_version", "owners/alice/sessions/abc/trace.1.json.gz");
-    expect(refusedMessage(err, "alice")).toContain("s3:DeleteObjectVersion");
-    expect(refusalOf(err, "alice")).toMatchObject({
+    const awsDel = new AccessDenied(
+      "delete_version",
+      "owners/alice/sessions/abc/trace.1.json.gz",
+      undefined,
+      "aws-s3",
+    );
+    expect(refusedMessage(awsDel, "alice")).toContain("s3:DeleteObjectVersion");
+    expect(refusalOf(awsDel, "alice")).toMatchObject({
       exit: EXIT.auth,
       code: "access_denied",
     });
+
+    const compatList = new AccessDenied(
+      "list_versions",
+      "owners/alice/sessions/abc/",
+      undefined,
+      "s3-compatible",
+    );
+    expect(refusedMessage(compatList, "alice")).toMatch(/store refused version listing/i);
+    expect(refusedMessage(compatList, "alice")).not.toContain("s3:ListBucketVersions");
+
+    const compatDel = new AccessDenied(
+      "delete_version",
+      "owners/alice/sessions/abc/trace.1.json.gz",
+      undefined,
+      "s3-compatible",
+    );
+    expect(refusedMessage(compatDel, "alice")).toMatch(/store refused version deletion/i);
+    expect(refusedMessage(compatDel, "alice")).not.toContain("s3:DeleteObjectVersion");
   });
 
   it("turns StoreUnsupported into a config Refused error", () => {
@@ -249,6 +275,48 @@ describe("refusedMessage and refusalOf for version operations", () => {
       code: "store_unsupported",
       message: "r2://b does not support listing versions",
     });
+  });
+
+  it("formats PurgeIncompleteError with partial details and provider-specific refusal wording", () => {
+    const awsPartial = new PurgeIncompleteError(
+      "access_denied",
+      {
+        tombstoned: true,
+        removed: 1,
+        versions_removed: 2,
+        versions_remaining: 1,
+        remaining_keys: ["assembly/pending/abc"],
+        passes: 1,
+      },
+      "denied",
+      new AccessDenied("delete_version", "assembly/pending/abc", undefined, "aws-s3"),
+    );
+    const awsRefused = refusalOf(awsPartial, "alice") as Refused;
+    expect(awsRefused).toBeInstanceOf(Refused);
+    expect(awsRefused.exit).toBe(EXIT.auth);
+    expect(awsRefused.code).toBe("access_denied");
+    expect(awsRefused.message).toContain("s3:DeleteObjectVersion");
+    expect(awsRefused.message).toContain("tombstoned");
+    expect(awsRefused.message).toContain("admin key");
+    expect(awsRefused.details).toEqual({ partial: awsPartial.partial });
+
+    const racePartial = new PurgeIncompleteError(
+      "concurrent_writes",
+      {
+        tombstoned: true,
+        removed: 1,
+        versions_removed: 4,
+        versions_remaining: 1,
+        remaining_keys: ["owners/alice/sessions/abc/trace.1.json.gz"],
+        passes: 3,
+      },
+      "new object versions were still appearing after 3 sweep passes",
+    );
+    const raceRefused = refusalOf(racePartial, "alice") as Refused;
+    expect(raceRefused).toBeInstanceOf(Refused);
+    expect(raceRefused.exit).toBe(EXIT.conflict);
+    expect(raceRefused.code).toBe("purge_incomplete");
+    expect(raceRefused.details).toEqual({ partial: racePartial.partial });
   });
 });
 
@@ -343,22 +411,48 @@ describe("seshi sessions rm and --purge CLI paths", () => {
       });
       expect(rmRes.code, rmRes.err).toBe(EXIT.ok);
 
-      // 2. Member key tries --purge: fails with exit 5 naming s3:ListBucketVersions.
+      // 2. Member key tries --purge against custom S3-compatible endpoint: fails with exit 5
+      // saying the store refused version listing (not AWS-specific IAM action names).
       const memberPurge = await runSeshi(["sessions", "rm", "trajectory/s1", "--purge", "--yes"], {
         env: memberEnv,
       });
       expect(memberPurge.code).toBe(EXIT.auth);
-      expect(memberPurge.err).toContain("s3:ListBucketVersions");
+      expect(memberPurge.err).toMatch(/store refused version listing/i);
+      expect(memberPurge.err).not.toContain("s3:ListBucketVersions");
 
-      // 3. Key with ListBucketVersions but no DeleteObjectVersion: fails with exit 5 naming s3:DeleteObjectVersion.
+      // 3. Key with ListBucketVersions but no DeleteObjectVersion: fails with exit 5 and reports
+      // structured partial results (already tombstoned, what was erased, what remains, how to retry).
       const listOnlyPurge = await runSeshi(
-        ["sessions", "rm", "trajectory/s1", "--purge", "--yes"],
+        ["sessions", "rm", "trajectory/s1", "--purge", "--yes", "--json"],
         {
           env: { AWS_ACCESS_KEY_ID: "LISTONLY", AWS_SECRET_ACCESS_KEY: "secret" },
         },
       );
       expect(listOnlyPurge.code).toBe(EXIT.auth);
-      expect(listOnlyPurge.err).toContain("s3:DeleteObjectVersion");
+      const partialJson = JSON.parse(listOnlyPurge.err) as {
+        error: {
+          code: string;
+          message: string;
+          partial?: {
+            tombstoned: boolean;
+            removed: number;
+            versions_removed: number;
+            versions_remaining: number;
+            remaining_keys: string[];
+          };
+        };
+      };
+      expect(partialJson.error.code).toBe("access_denied");
+      expect(partialJson.error.message).toMatch(/store refused version deletion/i);
+      expect(partialJson.error.message).not.toContain("s3:DeleteObjectVersion");
+      expect(partialJson.error.message).toMatch(/tombstoned|deleted for readers/i);
+      expect(partialJson.error.message).toMatch(/admin key/i);
+      expect(partialJson.error.partial).toMatchObject({
+        tombstoned: true,
+        versions_removed: 0,
+      });
+      expect(partialJson.error.partial?.versions_remaining).toBeGreaterThan(0);
+      expect(partialJson.error.partial?.remaining_keys.length).toBeGreaterThan(0);
 
       // 4. Admin key runs --purge: removes every trace version, delete marker, and old metadata version.
       const adminPurge = await runSeshi(
@@ -372,8 +466,8 @@ describe("seshi sessions rm and --purge CLI paths", () => {
         format: "trajectory",
         session_id: "s1",
         removed: 0,
-        versions_removed: 3,
       });
+      expect(JSON.parse(adminPurge.out).versions_removed).toBeGreaterThanOrEqual(3);
 
       // Only the single redacted metadata.json version remains under the session folder.
       const sessionVersions = [...s3.objects.entries()].filter(([k]) =>

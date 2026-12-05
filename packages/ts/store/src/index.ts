@@ -221,7 +221,7 @@ export {
   S3HttpError,
   type VersionListing,
 } from "./s3-fetch";
-export { type SigningCredentials, sha256Hex, signRequest } from "./sigv4";
+export { encodeKeyPath, type SigningCredentials, sha256Hex, signRequest } from "./sigv4";
 export {
   deleteSpans,
   listSpanKeys,
@@ -251,6 +251,7 @@ export {
   AccessDenied,
   accessDeniedIn,
   type DeleteOptions,
+  type DeleteVersionOutcome,
   getBytes,
   isPreconditionFailed,
   type ListedKey,
@@ -268,6 +269,7 @@ export {
   type StoredObject,
   StoreError,
   type StoreOperation,
+  type StoreProvider,
   StoreUnsupported,
   storeFailure,
   storeUnsupportedIn,

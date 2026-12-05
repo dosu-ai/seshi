@@ -273,55 +273,6 @@ export class FetchAzureBlobClient {
     await response.body?.cancel();
   }
 
-  /** Permanently delete one blob version. Do not send `x-ms-delete-snapshots` with `versionid`:
-   * Azure rejects that combination. */
-  async deleteVersion(key: string, versionId: string): Promise<void> {
-    const response = await this.send("DELETE", this.url(key, { versionid: versionId }));
-    if (!response.ok && !FetchAzureBlobClient.blobMissing(response)) {
-      return this.fail("DELETE", key, response);
-    }
-    await response.body?.cancel();
-  }
-
-  /** Blob versions under `prefix` (`include=versions`). Blobs without a `<VersionId>` (on a
-   * container without versioning) are skipped. */
-  async listVersions(options: { prefix: string; maxKeys: number; marker?: string }): Promise<{
-    versions: { key: string; versionId: string; isLatest: boolean; deleteMarker: boolean }[];
-    truncated: boolean;
-    nextMarker?: string;
-  }> {
-    const url = this.url(undefined, {
-      restype: "container",
-      comp: "list",
-      include: "versions",
-      prefix: options.prefix || undefined,
-      maxresults: String(Math.min(MAX_RESULTS, Math.max(1, options.maxKeys))),
-      marker: options.marker,
-    });
-    const response = await this.send("GET", url);
-    if (!response.ok) return this.fail("LIST_VERSIONS", options.prefix, response);
-    const xml = await response.text();
-    const versions: { key: string; versionId: string; isLatest: boolean; deleteMarker: boolean }[] =
-      [];
-    for (const blob of xmlValues(xml, "Blob")) {
-      const key = xmlValues(blob, "Name")[0];
-      const versionId = xmlValues(blob, "VersionId")[0];
-      if (key === undefined || versionId === undefined) continue;
-      versions.push({
-        key,
-        versionId,
-        isLatest: xmlValues(blob, "IsCurrentVersion")[0] === "true",
-        deleteMarker: false,
-      });
-    }
-    const nextMarker = xmlValues(xml, "NextMarker")[0] || undefined;
-    return {
-      versions,
-      truncated: nextMarker !== undefined,
-      ...(nextMarker ? { nextMarker } : {}),
-    };
-  }
-
   /** Blobs under `prefix`, after `startAfter` (exclusive, as S3's `start-after`), at most
    * `maxKeys`. List Blobs' `startFrom` is inclusive, so a page asks for one more and drops the
    * key itself; pages are followed by their marker until `maxKeys` are found or the listing

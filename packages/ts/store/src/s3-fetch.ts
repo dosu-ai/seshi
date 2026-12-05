@@ -1,8 +1,8 @@
-import type { Fetch } from "@seshi/model";
+import { type Fetch, StoreError } from "@seshi/model";
 import type { AwsCredentialSource } from "./aws-credentials";
 import { BucketHttpError } from "./http-error";
 import { encodeKeyPath, type SigningCredentials, sha256Hex, signRequest, uriEncode } from "./sigv4";
-import { quote, unquote, xmlValues } from "./wire";
+import { quote, unquote, xmlBlocks, xmlValues } from "./wire";
 
 export interface FetchS3Options {
   bucket: string;
@@ -131,12 +131,73 @@ export class FetchS3Client {
     await response.body?.cancel();
   }
 
-  async deleteVersion(key: string, versionId: string): Promise<void> {
-    const response = await this.send("DELETE", this.url(key, { versionId }));
-    if (!response.ok && response.status !== 404) {
+  private basePath(): string {
+    const { bucket, endpoint } = this.options;
+    if (!endpoint) return "";
+    const endpointPath = new URL(endpoint.replace(/\/+$/, "")).pathname.replace(/\/+$/, "");
+    return `${endpointPath}/${uriEncode(bucket)}`;
+  }
+
+  /** Build the URL for `key` and verify WHATWG URL parsing did not normalize or rewrite its path
+   * (such as `.` or `..` segments), and that decoding the request path segments returns the exact
+   * listed key. Throws `StoreError` otherwise. */
+  verifiedUrl(key: string, query: Record<string, string | undefined> = {}): URL {
+    if (!key) {
+      throw new StoreError("refusing to address an empty object key");
+    }
+    let encoded: string;
+    try {
+      encoded = encodeKeyPath(key);
+    } catch (err) {
+      throw new StoreError(
+        `refusing to address key ${JSON.stringify(key)}: key cannot be URI-encoded`,
+        err,
+      );
+    }
+    const base = this.basePath();
+    const expectedPathname = `${base}/${encoded}`;
+    const url = this.url(key, query);
+    if (url.pathname !== expectedPathname || url.hash !== "") {
+      throw new StoreError(
+        `refusing to address key ${JSON.stringify(key)}: request path ${JSON.stringify(url.pathname)} does not match encoded key path ${JSON.stringify(expectedPathname)}`,
+      );
+    }
+    const prefix = `${base}/`;
+    if (!url.pathname.startsWith(prefix)) {
+      throw new StoreError(
+        `refusing to address key ${JSON.stringify(key)}: request path ${JSON.stringify(url.pathname)} escaped bucket prefix`,
+      );
+    }
+    const pathKey = url.pathname.slice(prefix.length);
+    let decoded: string;
+    try {
+      decoded = pathKey.split("/").map(decodeURIComponent).join("/");
+    } catch (err) {
+      throw new StoreError(
+        `refusing to address key ${JSON.stringify(key)}: request path ${JSON.stringify(url.pathname)} failed to decode`,
+        err,
+      );
+    }
+    if (decoded !== key) {
+      throw new StoreError(
+        `refusing to address key ${JSON.stringify(key)}: decoded request path ${JSON.stringify(decoded)} does not match listed key`,
+      );
+    }
+    return url;
+  }
+
+  async deleteVersion(key: string, versionId: string): Promise<"deleted" | "not_found"> {
+    const url = this.verifiedUrl(key, { versionId });
+    const response = await this.send("DELETE", url);
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return "not_found";
+    }
+    if (!response.ok) {
       return FetchS3Client.fail("DELETE", key, response);
     }
     await response.body?.cancel();
+    return "deleted";
   }
 
   async listVersions(options: {
@@ -155,11 +216,27 @@ export class FetchS3Client {
     const response = await this.send("GET", url);
     if (!response.ok) return FetchS3Client.fail("LIST_VERSIONS", options.prefix, response);
     const xml = await response.text();
+    if (!/<ListVersionsResult(?:\s[^>]*)?>/.test(xml)) {
+      throw new StoreError(
+        `invalid ListObjectVersions response for ${options.prefix || "/"}: missing ListVersionsResult`,
+      );
+    }
+    const truncatedText = xmlValues(xml, "IsTruncated")[0];
+    if (truncatedText !== "true" && truncatedText !== "false") {
+      throw new StoreError(
+        `invalid ListObjectVersions response for ${options.prefix || "/"}: invalid IsTruncated value`,
+      );
+    }
+    const truncated = truncatedText === "true";
     const versions: ListedVersion[] = [];
-    for (const block of xmlValues(xml, "Version")) {
+    for (const block of xmlBlocks(xml, "Version")) {
       const key = xmlValues(block, "Key")[0];
       const versionId = xmlValues(block, "VersionId")[0];
-      if (key === undefined || versionId === undefined) continue;
+      if (!key || !versionId) {
+        throw new StoreError(
+          `invalid ListObjectVersions response for ${options.prefix || "/"}: Version missing Key or VersionId`,
+        );
+      }
       versions.push({
         key,
         versionId,
@@ -167,10 +244,14 @@ export class FetchS3Client {
         deleteMarker: false,
       });
     }
-    for (const block of xmlValues(xml, "DeleteMarker")) {
+    for (const block of xmlBlocks(xml, "DeleteMarker")) {
       const key = xmlValues(block, "Key")[0];
       const versionId = xmlValues(block, "VersionId")[0];
-      if (key === undefined || versionId === undefined) continue;
+      if (!key || !versionId) {
+        throw new StoreError(
+          `invalid ListObjectVersions response for ${options.prefix || "/"}: DeleteMarker missing Key or VersionId`,
+        );
+      }
       versions.push({
         key,
         versionId,
@@ -180,9 +261,14 @@ export class FetchS3Client {
     }
     const nextKeyMarker = xmlValues(xml, "NextKeyMarker")[0] || undefined;
     const nextVersionIdMarker = xmlValues(xml, "NextVersionIdMarker")[0] || undefined;
+    if (truncated && !nextKeyMarker) {
+      throw new StoreError(
+        `incomplete ListObjectVersions response for ${options.prefix || "/"}: truncated page is missing NextKeyMarker`,
+      );
+    }
     return {
       versions,
-      truncated: xmlValues(xml, "IsTruncated")[0] === "true",
+      truncated,
       ...(nextKeyMarker ? { nextKeyMarker } : {}),
       ...(nextVersionIdMarker ? { nextVersionIdMarker } : {}),
     };
@@ -202,7 +288,7 @@ export class FetchS3Client {
     const response = await this.send("GET", url);
     if (!response.ok) return FetchS3Client.fail("LIST", options.prefix, response);
     const xml = await response.text();
-    const keys = xmlValues(xml, "Contents").flatMap((c) => xmlValues(c, "Key"));
+    const keys = xmlBlocks(xml, "Contents").flatMap((c) => xmlValues(c, "Key"));
     return { keys, truncated: xmlValues(xml, "IsTruncated")[0] === "true" };
   }
 
@@ -223,7 +309,7 @@ export class FetchS3Client {
     if (!response.ok) return FetchS3Client.fail("LIST", options.prefix, response);
     const xml = await response.text();
     const objects: ListedObject[] = [];
-    for (const contents of xmlValues(xml, "Contents")) {
+    for (const contents of xmlBlocks(xml, "Contents")) {
       const key = xmlValues(contents, "Key")[0];
       if (key === undefined) continue;
       const size = Number(xmlValues(contents, "Size")[0] ?? 0);

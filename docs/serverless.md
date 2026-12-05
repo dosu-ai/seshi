@@ -321,18 +321,33 @@ what deletion does:
   (`org` and `own`) do not grant `s3:ListBucketVersions` or `s3:DeleteObjectVersion`, so members
   cannot remove old versions.
 - **`seshi sessions rm <format> <id> --owner <owner> --purge`** is for admins who need to erase a
-  session immediately, such as one that captured a secret. It tombstones the session if it is not
-  already tombstoned, lists all object versions and delete markers under the session's folder,
-  and deletes every one except the current redacted `metadata.json` tombstone. Keeping that
-  tombstone stops laptops from uploading the session again and keeps `seshi store check` clean.
-  Running `--purge` with a key that lacks `s3:ListBucketVersions` or `s3:DeleteObjectVersion`
-  fails with exit 5 and names the missing permission. On an unversioned bucket, `--purge` behaves
-  like `rm`.
+  session immediately, such as one that captured a secret. It checks version listing first, then
+  writes a minimal redacted `metadata.json` tombstone that strips personal fields such as claims
+  and labels (including when upgrading a prior `rm` tombstone). It then lists and deletes every
+  other object version and delete marker under the session folder and `assembly/pending/<archive>`,
+  keeping only that live minimal tombstone so laptops cannot upload the session again and
+  `seshi store check` stays clean. On an unversioned S3 bucket or local folder (`file://`),
+  `--purge` removes live objects and leaves the minimal tombstone.
 
-`--purge` works on S3-compatible buckets (`s3://`), Google Cloud Storage (`gs://`), Azure Blob
-Storage (`az://`), and local folders (`file://`, which are unversioned). Stores that do not
-implement version listing (such as Cloudflare R2, `r2://`) answer with exit 3 and a message
-saying the store does not support version listing.
+`--purge` supports S3 and S3-compatible buckets (`s3://`, including MinIO and RustFS via
+`--endpoint`) and unversioned local folders (`file://`). For Google Cloud Storage (`gs://`) and
+Azure Blob Storage (`az://`), `--purge` refuses with exit 3 because soft delete or retention
+policies on those providers can keep deleted versions. Use the provider's console or tools to
+erase versions there. Stores that return `501 NotImplemented` on version listing (such as
+Cloudflare R2, `r2://`) also refuse with exit 3.
+
+On AWS S3, running `--purge` with a key that lacks `s3:ListBucketVersions` or
+`s3:DeleteObjectVersion` fails with exit 5 and names the missing permission. On other
+S3-compatible stores, exit 5 says the store refused version listing or version deletion. If
+deletion fails partway through, `--purge` reports what was erased, what remains, that the session
+is already tombstoned for readers, and to rerun `--purge` with an admin key.
+
+**Concurrent uploads.** `--purge` writes the tombstone first so new uploads are refused, then
+sweeps and re-lists up to three times with a short delay. A small race window still exists: if a
+laptop read `metadata.json` before the tombstone landed and finishes writing a trace after the
+final sweep pass, its own cleanup uses an ordinary delete and can leave one trace version behind
+a delete marker. If the last pass still sees new versions, `--purge` exits 6 and tells you to run
+`--purge` again once active uploads stop.
 
 ### Owners that are not IAM user names
 

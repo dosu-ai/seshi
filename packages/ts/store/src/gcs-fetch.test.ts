@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GcsStore } from "./gcs";
 import { FetchGcsClient, GcsHttpError } from "./gcs-fetch";
-import { AccessDenied } from "./store";
 
 interface Seen {
   method: string;
@@ -268,90 +266,5 @@ describe("FetchGcsClient getObject", () => {
   it("is null for a missing object", async () => {
     const { c } = client(() => gcsError(404, "notFound", "No such object: sessions/k"));
     expect(await c.getObject("k", { ifMatch: "1" })).toBeNull();
-  });
-});
-
-describe("GcsStore object versions", () => {
-  it("lists live and noncurrent generations and deletes by generation", async () => {
-    const seen: Seen[] = [];
-    const fetch = async (input: string, init?: RequestInit) => {
-      const req: Seen = {
-        method: init?.method ?? "GET",
-        url: new URL(input),
-        headers: (init?.headers ?? {}) as Record<string, string>,
-      };
-      seen.push(req);
-      if (req.method === "GET") {
-        return json({
-          items: [
-            { name: "p/owners/a/sessions/s1/metadata.json", generation: "200" },
-            {
-              name: "p/owners/a/sessions/s1/metadata.json",
-              generation: "100",
-              timeDeleted: "2026-12-01T00:00:00Z",
-            },
-            {
-              name: "p/owners/a/sessions/s1/trace.1.json.gz",
-              generation: "101",
-              timeDeleted: "2026-12-01T00:00:01Z",
-            },
-          ],
-          nextPageToken: "tok2",
-        });
-      }
-      return new Response(null, { status: 204 });
-    };
-    const store = GcsStore.fromUrl("gs://sessions/p", {
-      credentials: { token: async () => "t" },
-      fetch,
-    });
-    const page = await store.listVersions("owners/a/sessions/s1/", {
-      versionIdMarker: "tok1",
-      limit: 10,
-    });
-    expect(page).toEqual({
-      versions: [
-        {
-          key: "owners/a/sessions/s1/metadata.json",
-          versionId: "200",
-          isLatest: true,
-          deleteMarker: false,
-        },
-        {
-          key: "owners/a/sessions/s1/metadata.json",
-          versionId: "100",
-          isLatest: false,
-          deleteMarker: false,
-        },
-        {
-          key: "owners/a/sessions/s1/trace.1.json.gz",
-          versionId: "101",
-          isLatest: false,
-          deleteMarker: false,
-        },
-      ],
-      truncated: true,
-      nextVersionIdMarker: "tok2",
-    });
-    expect(seen[0]?.url.searchParams.get("versions")).toBe("true");
-    expect(seen[0]?.url.searchParams.get("prefix")).toBe("p/owners/a/sessions/s1/");
-    expect(seen[0]?.url.searchParams.get("pageToken")).toBe("tok1");
-
-    await store.deleteVersion("owners/a/sessions/s1/trace.1.json.gz", "101");
-    expect(seen[1]?.method).toBe("DELETE");
-    expect(seen[1]?.url.searchParams.get("generation")).toBe("101");
-  });
-
-  it("maps 403 to AccessDenied for version operations", async () => {
-    const store = GcsStore.fromUrl("gs://sessions", {
-      credentials: { token: async () => "t" },
-      fetch: async () => gcsError(403, "forbidden", "denied"),
-    });
-    const listErr = await store.listVersions("owners/a/").catch((e: unknown) => e);
-    expect(listErr).toBeInstanceOf(AccessDenied);
-    expect((listErr as AccessDenied).operation).toBe("list_versions");
-    const delErr = await store.deleteVersion("owners/a/k", "101").catch((e: unknown) => e);
-    expect(delErr).toBeInstanceOf(AccessDenied);
-    expect((delErr as AccessDenied).operation).toBe("delete_version");
   });
 });

@@ -87,6 +87,10 @@ export interface ListVersionsResult {
   nextVersionIdMarker?: string;
 }
 
+export type DeleteVersionOutcome = "deleted" | "not_found";
+
+export type StoreProvider = "aws-s3" | "s3-compatible";
+
 export interface Store {
   readonly url: string;
   /** The object and its ETag, or null when there is none. */
@@ -98,8 +102,12 @@ export interface Store {
   list(prefix: string, options?: ListOptions): Promise<ListResult>;
   /** Object versions and delete markers under `prefix`, for stores with object versioning. */
   listVersions?(prefix: string, options?: ListVersionsOptions): Promise<ListVersionsResult>;
-  /** Permanently remove a specific version or delete marker of `key`. */
-  deleteVersion?(key: string, versionId: string): Promise<void>;
+  /** Permanently remove a specific version or delete marker of `key`. Returns `"not_found"` when
+   * the store answered 404 so callers can verify via re-list before counting it as erased. */
+  deleteVersion?(key: string, versionId: string): Promise<DeleteVersionOutcome>;
+  /** Verify `key` round-trips to the exact request path this store will send; throws `StoreError`
+   * if not (for example an S3 key containing `.` or `..` segments). */
+  verifyVersionKey?(key: string): void;
 }
 
 export { StoreError };
@@ -137,6 +145,7 @@ export class AccessDenied extends StoreError {
     readonly operation: StoreOperation,
     readonly key: string,
     cause?: unknown,
+    readonly provider?: StoreProvider,
   ) {
     // The service's reason, when it gave one: a key that is wrong (Azure's AuthenticationFailed,
     // S3's SignatureDoesNotMatch) reads differently from one that may not do this.

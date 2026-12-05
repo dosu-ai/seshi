@@ -22,8 +22,9 @@ export function fail(
   code: ExitCode,
   errorCode: string,
   message: string,
+  details?: Record<string, unknown>,
 ): ExitCode {
-  if (json) ctx.stderr(JSON.stringify({ error: { code: errorCode, message } }));
+  if (json) ctx.stderr(JSON.stringify({ error: { code: errorCode, message, ...details } }));
   else ctx.stderr(`seshi: ${message}`);
   return code;
 }

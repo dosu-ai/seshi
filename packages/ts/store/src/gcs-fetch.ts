@@ -63,13 +63,11 @@ interface ObjectResource {
   size?: string;
   generation?: string;
   updated?: string;
-  timeDeleted?: string;
 }
 
 /** List pages are at most this long. */
 const MAX_RESULTS = 1000;
 const LIST_FIELDS = "items(name,size,generation,updated),nextPageToken";
-const LIST_VERSIONS_FIELDS = "items(name,generation,timeDeleted),nextPageToken";
 
 /** The Cloud Storage JSON API over `fetch`, for one bucket: the same operations, with the same
  * shapes, as `FetchS3Client` and `FetchAzureBlobClient`, so a store or a source can sit on any
@@ -243,49 +241,6 @@ export class FetchGcsClient {
       return this.fail("DELETE", key, response);
     }
     await response.body?.cancel();
-  }
-
-  /** Permanently delete a specific generation of `key` (live or noncurrent). */
-  async deleteVersion(key: string, generation: string): Promise<void> {
-    const response = await this.send("DELETE", this.url(this.objectPath(key), { generation }));
-    if (!response.ok && !(await this.objectMissing(response, key))) {
-      return this.fail("DELETE", key, response);
-    }
-    await response.body?.cancel();
-  }
-
-  /** Live and noncurrent generations under `prefix`. */
-  async listVersions(options: { prefix: string; maxKeys: number; pageToken?: string }): Promise<{
-    versions: { key: string; versionId: string; isLatest: boolean; deleteMarker: boolean }[];
-    truncated: boolean;
-    nextPageToken?: string;
-  }> {
-    const url = this.url(`/storage/v1/b/${uriEncode(this.options.bucket)}/o`, {
-      prefix: options.prefix || undefined,
-      versions: "true",
-      maxResults: String(Math.min(MAX_RESULTS, Math.max(1, options.maxKeys))),
-      pageToken: options.pageToken,
-      fields: LIST_VERSIONS_FIELDS,
-    });
-    const response = await this.send("GET", url);
-    if (!response.ok) return this.fail("LIST_VERSIONS", options.prefix, response);
-    const page = (await response.json()) as { items?: ObjectResource[]; nextPageToken?: string };
-    const versions = (page.items ?? [])
-      .filter((item): item is ObjectResource & { name: string; generation: string } =>
-        Boolean(item.name && item.generation),
-      )
-      .map((item) => ({
-        key: item.name,
-        versionId: item.generation,
-        isLatest: item.timeDeleted === undefined,
-        deleteMarker: false,
-      }));
-    const nextPageToken = page.nextPageToken || undefined;
-    return {
-      versions,
-      truncated: nextPageToken !== undefined,
-      ...(nextPageToken ? { nextPageToken } : {}),
-    };
   }
 
   async list(options: {

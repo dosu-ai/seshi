@@ -193,6 +193,7 @@ export class StoreSeshi implements Seshi {
       now: this.now,
       reason,
       writer: this.writer,
+      owner_basis: this.ownerBasis,
     });
   }
 
