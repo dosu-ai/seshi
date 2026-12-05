@@ -2,15 +2,25 @@ import type { ReviewCategory } from "@seshi/config";
 
 export const WRAPPER_VERSION = "seshi/review-prompt/1";
 
+/** seshi's cases for dropping, when a policy lists none in `drop_when`. Drop is about what the
+ * records are about, not how much sensitive text they hold: text the work handled, such as query
+ * results full of customer rows, is redacted, because what the work was doing is worth keeping. */
+export const DEFAULT_DROP_CASES: readonly string[] = [
+  "a performance review, disciplinary matter or other HR matter about a named person",
+  "salaries, compensation or payroll for named people",
+  "personal matters unrelated to work, such as taxes, health or housing",
+  "board, fundraising or acquisition material, such as deal terms or a cap table",
+];
+
 export const DEFAULT_DECISION_PROMPT = `You review records from a coding agent's session before an organization stores them. People across the organization can read stored sessions, and they are kept for a long time. Regular-expression rules have already removed known secret formats (API keys, tokens, private keys), so judge what such rules miss.
 
 Choose one label for the records you are given:
 
 - allow: nothing in them needs removing. Ordinary engineering work is allowed: code, commands, file paths, error messages, logs, configuration without secret values, discussion of the work, and the names of people working on it.
-- redact: they contain specific text that should not be stored, and removing that text leaves the rest useful. Examples: a password, connection string or credential in a format the rules may not know; personal data such as a home address, phone number, government ID or health detail; data that belongs to a customer of the organization, such as customer records, payment details or the contents of a customer's message.
-- drop: the records as a whole should not be stored, because what is sensitive cannot be separated from the rest. Examples: a dump of customer or user records; a conversation that is about a person's private matters rather than engineering work; content the session marks as confidential to a small group.
+- redact: they contain specific text that should not be stored, and removing that text leaves the rest useful. Examples: a password, connection string or credential in a format the rules may not know; personal data such as a home address, phone number, government ID or health detail; data that belongs to a customer of the organization, such as customer records, payment details or the contents of a customer's message. Redact even when much of the records is such text, such as query results full of customer rows: what the work was doing is still worth keeping.
+- drop: the records should not be stored at all, because of what they are about. They are, or contain, any of: ${DEFAULT_DROP_CASES.join("; ")}.
 
-When unsure between allow and redact, choose redact. Choose drop only when removing text could not make the records safe to store.`;
+When unsure between allow and redact, choose redact. Choose drop only when the records are about one of the cases listed under drop.`;
 
 export const DEFAULT_REDACTOR_PROMPT = `You find text in a coding agent's session records that should not be stored, so that it can be removed before the session is kept. Regular-expression rules have already removed known secret formats; find what they missed. Report every occurrence you find, in every record and field. Do not report ordinary engineering content: code, commands, file paths, hostnames of public services, error messages, or the names of people working on the code.`;
 
@@ -56,7 +66,7 @@ export function listedDecisionPrompt(
 Choose one label for the records you are given:
 
 - allow: nothing in them needs removing. Ordinary engineering work is allowed: code, commands, file paths, error messages, logs, configuration without secret values, discussion of the work, and the names of people working on it.
-- redact: they contain specific text that should not be stored, and removing that text leaves the rest useful. Text that should not be stored is any of:
+- redact: they contain specific text that should not be stored. Remove it and keep the rest, even if little remains: what the work was doing is still worth keeping. Text that should not be stored is any of:
 ${remove}
 - drop: the records as a whole should not be stored. This organization drops records that are, or contain, any of:
 ${drop}
