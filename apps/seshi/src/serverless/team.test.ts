@@ -535,6 +535,20 @@ describe("model review without a key (F11)", () => {
     const reviews = await listReviews(shared, "alice", archiveId("alice", "claude-code", "s1"));
     expect(reviews.map((r) => r.decision)).toEqual(["skipped"]);
   });
+
+  it("skips a decision-model policy without its key, as it does an LLM's", async () => {
+    await sharedConfig(
+      '[[review.policies]]\nid = "jev"\ndecision = { provider = "typesafe", api_key = { env = "TYPESAFE_API_KEY" } }\nredactor = { provider = "anthropic", api_key = { env = "ANTHROPIC_API_KEY" } }\n',
+    );
+    const alice = await laptop("alice", member("alice"));
+    expect(alice.bucket.review).toMatchObject({
+      required: false,
+      missing: [{ provider: "typesafe" }, { provider: "anthropic" }],
+    });
+    await alice.bucket.instance.localSessions("alice", "claimed").ingest(upload("s1"));
+    const reviews = await listReviews(shared, "alice", archiveId("alice", "claude-code", "s1"));
+    expect(reviews.map((r) => r.decision)).toEqual(["skipped"]);
+  });
 });
 
 describe("what a laptop writes (F11.10, F11.11)", () => {

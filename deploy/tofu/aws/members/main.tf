@@ -27,7 +27,7 @@ locals {
         Effect    = "Allow"
         Action    = "s3:ListBucket"
         Resource  = local.bucket
-        Condition = { StringLike = { "s3:prefix" = ["${local.path}owners/*", "${local.path}config/*"] } }
+        Condition = { StringLike = { "s3:prefix" = ["${local.path}owners/*", "${local.path}config/*", "${local.path}seshi.json"] } }
       },
       {
         Sid    = "Read"
@@ -53,7 +53,7 @@ locals {
         Effect    = "Allow"
         Action    = "s3:ListBucket"
         Resource  = local.bucket
-        Condition = { StringLike = { "s3:prefix" = ["${local.path}owners/${local.me}/*", "${local.path}config/*"] } }
+        Condition = { StringLike = { "s3:prefix" = ["${local.path}owners/${local.me}/*", "${local.path}config/*", "${local.path}seshi.json"] } }
       },
       {
         Sid      = "ReadShared"

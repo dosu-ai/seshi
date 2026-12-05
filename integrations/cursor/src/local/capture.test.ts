@@ -215,7 +215,7 @@ describe("the installer (F9.6)", () => {
     const cli = join(home, ".cursor", "cli-config.json");
     const report = await cursorInstaller.install(context());
     expect(report.changed).toEqual([file(), cli, skill]);
-    expect(readFileSync(skill, "utf8")).toContain("`cursor` in Cursor");
+    expect(readFileSync(skill, "utf8")).toContain("`cursor` in Grok Build");
     expect((await cursorInstaller.status(context())).files[1]).toMatchObject({ ours: true });
     expect((await cursorInstaller.uninstall(context())).changed).toEqual([file(), cli, skill]);
     expect(existsSync(skill)).toBe(false);

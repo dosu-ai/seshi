@@ -10,8 +10,8 @@ Start with the [README](../README.md) for what it is, the
 |---|---|
 | [agent-setup.md](agent-setup.md) | Instructions a coding agent follows to set seshi up with you, for one laptop or a team (`/seshi:setup` in Claude Code's plugin) |
 | [install.md](install.md) | Installing `seshi`: the install scripts, npm, release archives, checksums, platforms |
-| [fleet.md](fleet.md) | Rolling seshi out to every developer machine with an MDM/UEM (Jamf, Kandji, Intune, Workspace ONE): the managed config, sign-in, compliance checks |
-| [capture.md](capture.md) | Capturing sessions from Claude Code, Codex, Cursor, pi and OpenCode: hooks, the uploader, the status line, turning capture off, retraction |
+| [fleet.md](fleet.md) | Rolling seshi out to every developer machine with an MDM/UEM (Jamf, Iru, Intune, Workspace ONE): the managed config, sign-in, compliance checks |
+| [capture.md](capture.md) | Capturing sessions from Claude Code, Codex, Grok Build, pi and OpenCode: hooks, the uploader, the status line, turning capture off, retraction |
 | [cli.md](cli.md) | Every command, its flags and exit codes; signing in; serverless mode |
 | [serverless.md](serverless.md) | Running with no server: each laptop writes the shared bucket; setup, permissions, example policies, switching modes |
 | [search.md](search.md) | `seshi search` and `GET /v1/search`: queries, filters, the index |

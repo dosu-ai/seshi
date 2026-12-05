@@ -498,29 +498,33 @@ The first policy whose scope names an envelope reviews it.
 | `repos` | `[]` (all) | Globs over the session's project; a session without one matches only a policy with no `repos` |
 | `on_failure` | `"drop"` | After the last retry: `drop` the envelope (a drop record, `review_failed`), or `skip` (store it with regex redaction only, recorded as `skipped`) (F3.4) |
 | `retries` | `3` | Retries of a failed call, or of an answer that does not fit, with backoff (up to 10) |
-| `max_input_chars` | `100000` | Record text per model call; a longer envelope is split by turn (F3.7) |
+| `max_input_chars` | `100000`; `40000` for `typesafe` unless `long_context = true` | Record text per model call; a longer envelope is split by turn (F3.7) |
+| `drop_when` | `[]` (seshi's four default cases) | What must never be stored, one plain-language case each; seshi writes them, with the redactor's `categories`, into the decision prompt ([model-review.md](model-review.md)). Not with a decision `prompt` or `prompt_file` |
 | `decision`, `redactor` | | The two steps (below) |
 
 Each step takes:
 
 | Key | Default | |
 |---|---|---|
-| `provider` | `anthropic`; the redactor takes the decision step's | `anthropic` or `openai-compatible`. `bedrock` and `vertex` are refused until built; reach them through an OpenAI-compatible gateway |
-| `model` | `claude-haiku-5-5` on `anthropic` | Required for `openai-compatible` |
-| `api_key` | | Secret. Required for `anthropic`, and for `openai-compatible` without a `base_url` |
-| `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1` | A proxy, an OpenAI-compatible server, or a local model |
+| `provider` | `anthropic`; the redactor takes the decision step's | `anthropic`, `openai-compatible`, or for the decision step only `typesafe` or `openai-decisions` (decision models, [model-review.md](model-review.md)). `bedrock` and `vertex` are refused until built; reach them through an OpenAI-compatible gateway |
+| `model` | `claude-haiku-5-5` on `anthropic`, `jev-latest` on `typesafe`, `gpt-6-luna` on `openai-decisions` | Required for `openai-compatible` |
+| `api_key` | | Secret. Required for `anthropic`, `typesafe` and `openai-decisions`, and for `openai-compatible` without a `base_url` |
+| `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1` | A proxy, an OpenAI-compatible server, or a local model. For `openai-compatible` and `openai-decisions`, include the `/v1`: seshi appends only `/chat/completions` or `/decisions` |
 | `prompt`, `prompt_file` | seshi's default prompt | One or the other; the file is read at start and again on every reload ([Reloading](#reloading)) |
-| `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included |
+| `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included. Not for decision models, which write no text |
 | `effort` | the model's own | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max` |
-| `timeout` | `"60s"` | How long one call may take |
+| `max_input_tokens` | `100000` | `anthropic` only (at least `10000`): the most input tokens one call may send, prompt and schema included (Haiku's lower rate card covers prompts up to 100k tokens). A request too large to be within it by its bytes alone is counted with Anthropic's free token counting endpoint first, and a part that is over is split again; a single field that cannot be split under it fails as `too_long` |
+| `timeout` | `"60s"`; `"10s"` for decision models (`"30s"` for `typesafe` with `long_context = true`) | How long one call may take |
+| `long_context` | `false` | Decision step, `typesafe` only: `true` sends Jev's long-context header (262k tokens a question), so parts stay 100,000 characters. Off, Jev keeps its default 32k limit, parts default to 40,000 characters, and answers come faster |
+| `thresholds` | `{ drop = 0.85, redact = 0.5 }` on `typesafe`, `{ drop = 0.91, redact = 0.9 }` on `openai-decisions` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1], and `redact` no higher than `drop`. Setting only `drop` below the default `redact` lowers `redact` to match |
 
 The redactor also takes `categories` (`name`, `description`, `examples`): what it looks for, and
 the name redacted text is marked with (`[redacted:<name>]`). Seshi's defaults are `secret`,
 `personal` and `customer-data`.
 
 A redactor that names no `provider`, or the decision step's, inherits the decision step's
-`provider`, `model`, `base_url`, `effort` and `timeout`, and its `api_key` too unless the
-redactor sets a `base_url` of its own (a key only goes to the endpoint it was given for); one
+`provider`, `model`, `base_url`, `effort`, `timeout` and `max_input_tokens`, and its `api_key`
+too unless the redactor sets a `base_url` of its own (a key only goes to the endpoint it was given for); one
 that names another provider inherits none of them. A policy that could not send (no key) or names a provider this
 binary lacks stops start-up rather than drop every envelope. `seshi config check` names every
 provider and endpoint a policy sends envelopes to, and `seshi review eval` measures a policy on
@@ -552,7 +556,7 @@ datadog-trajectory integration, `cursor-cloud` sources through the cursor integr
 integration ([claude-compliance.md](claude-compliance.md)), and `s3` sources with its built-in S3 poller
 ([s3-sync.md](s3-sync.md)); `otlp` sources are not polled, their
 destination posts to them. What a poller cannot turn into a session (an object it cannot read,
-a Datadog span it cannot parse, a Cursor run whose events expired) is recorded under `sources/<id>/failed/` and listed by
+a Datadog span it cannot parse, a Cursor Cloud run whose events expired) is recorded under `sources/<id>/failed/` and listed by
 `seshi sync failed <id>`.
 
 | Type | Fields |

@@ -1,6 +1,6 @@
 import type { NormalizedRecord } from "@seshi/model";
 import { describe, expect, it } from "vitest";
-import { entriesOf, fieldText, partsOf } from "./render";
+import { entriesOf, fieldText, partsOf, splitPart } from "./render";
 
 const ts = "2026-11-01T00:00:00Z";
 const records = (...list: Record<string, unknown>[]) => list as unknown as NormalizedRecord[];
@@ -111,5 +111,34 @@ describe("fieldText", () => {
     expect(fieldText(b as NormalizedRecord, "content")).toBeUndefined();
     expect(fieldText(b as NormalizedRecord, "tool_calls[1].args")).toBeUndefined();
     expect(fieldText(a as NormalizedRecord, "timestamp")).toBeUndefined();
+  });
+});
+
+describe("splitPart", () => {
+  const entry = (text: string, part?: string) => ({
+    record: 1,
+    role: "tool",
+    field: "content",
+    text,
+    ...(part ? { part } : {}),
+  });
+
+  it("halves a part by entries, keeping their order", () => {
+    const [a, b, c] = [entry("a"), entry("b"), entry("c")];
+    expect(splitPart([a, b, c])).toEqual([[a, b], [c]]);
+  });
+
+  it("splits one field into two windows that share the full overlap, however short", () => {
+    const text = "x".repeat(500) + "S".repeat(150) + "y".repeat(350);
+    const halves = splitPart([entry(text, "2/3")]);
+    expect(halves).toHaveLength(2);
+    const [first, second] = (halves ?? []).map((h) => h[0]);
+    // A 150-character secret across the middle is whole in one half.
+    expect([first?.text, second?.text].some((t) => t?.includes("S".repeat(150)))).toBe(true);
+    expect(
+      (first?.text.length ?? 0) + (second?.text.length ?? 0) - text.length,
+    ).toBeGreaterThanOrEqual(200);
+    expect(first?.part).toBe("2/3");
+    expect(splitPart([entry("short")])).toBeUndefined();
   });
 });

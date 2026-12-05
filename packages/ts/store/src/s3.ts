@@ -136,10 +136,10 @@ export class S3Store implements Store {
   }
 
   /** S3 answers a read of an object that is not there with 403, not 404, when the key's
-   * `s3:ListBucket` does not cover the read: no grant at all, or one limited by an `s3:prefix`
-   * condition, which a GET or HEAD does not carry (F11). A listing of exactly that key does
-   * carry it: when the listing is allowed and finds nothing, the object is missing; otherwise
-   * the 403 stands. */
+   * `s3:ListBucket` grant does not cover that key: no grant at all, or one whose `s3:prefix`
+   * patterns the key does not match (F11; checked on AWS, docs/serverless.md). A listing of
+   * exactly that key tells the two apart: when the listing is allowed and finds nothing, the
+   * object is missing; otherwise the 403 stands. */
   private async missing(key: string): Promise<boolean> {
     const full = this.keyOf(key);
     try {
