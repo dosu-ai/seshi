@@ -1058,7 +1058,7 @@
                     "type": "object",
                     "properties": {
                       "drop": {
-                        "description": "Drop a part whose drop score is at least this; 0.9 by default.",
+                        "description": "Drop a part whose drop score is at least this; each decision model's own default.",
                         "type": "number",
                         "exclusiveMinimum": 0,
                         "maximum": 1

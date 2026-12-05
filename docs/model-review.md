@@ -111,9 +111,9 @@ redactor = { provider = "anthropic", api_key = { env = "ANTHROPIC_API_KEY" } }
 
 seshi writes the question from `drop_when` and the redactor's `categories` (or a decision
 `prompt`), adds its own description of each label, and turns the probabilities into a label
-with `thresholds`: drop at `drop` (0.9) or above, otherwise redact when the chance that something
-must be removed is at least `redact` (0.5 for Jev, 0.85 for OpenAI, whose probabilities run
-higher on the same parts), otherwise allow. A likely drop below its
+with `thresholds`: drop at `drop` (0.85 for Jev, 0.9 for OpenAI) or above, otherwise redact when
+the chance that something must be removed is at least `redact` (0.5 for Jev, 0.85 for OpenAI,
+whose probabilities run higher on the same parts), otherwise allow. A likely drop below its
 threshold is still redacted when its drop score reaches `redact`, even if the model scored `flag`
 lower. The review record keeps each part's two scores and the
 model version that answered (`typesafe/jev-1.14.0`), never text. By default Jev keeps its

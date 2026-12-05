@@ -157,7 +157,9 @@ export function decisionModelInstructions(
   dropWhen: readonly string[],
   categories: readonly ReviewCategory[],
 ): string {
-  const remove = categories.map((c) => `${c.name}: ${c.description}`).join("; ");
+  const remove = categories
+    .map((c) => `${c.name}: ${c.description.trim().replace(/\.$/, "")}`)
+    .join("; ");
   const drop = (dropWhen.length > 0 ? dropWhen : DEFAULT_DROP_CASES).join("; ");
   return `These records are from a coding agent's session, about to be stored where people across the organization can read them for a long time. Regular-expression rules have already removed known secret formats (API keys, tokens, private keys); text shown as [redacted:<category>] has already been removed.
 
