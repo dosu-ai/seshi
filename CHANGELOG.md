@@ -1,3 +1,16 @@
+# [0.57.0](https://github.com/dosu-ai/seshi/compare/v0.56.0...v0.57.0) (2026-12-05)
+
+
+### Bug Fixes
+
+* **sessions:** say old versions remain after rm --yes, and record the AWS purge test ([#180](https://github.com/dosu-ai/seshi/issues/180)) ([8269ab2](https://github.com/dosu-ai/seshi/commit/8269ab2d33aa8f7084d0ccdc488eb6a506b861a2))
+
+
+### Features
+
+* **formats:** keep ATIF metrics, costs and subagents in and out ([#182](https://github.com/dosu-ai/seshi/issues/182)) ([f2b5b60](https://github.com/dosu-ai/seshi/commit/f2b5b6062a6ef4e181d66b6801dfe3bce7669267))
+* **review:** store review keys sealed in the bucket for policies to name ([#181](https://github.com/dosu-ai/seshi/issues/181)) ([118f26b](https://github.com/dosu-ai/seshi/commit/118f26b553cb9ac98f49959fe25d9c4a7bf94a8e))
+
 # [0.56.0](https://github.com/dosu-ai/seshi/compare/v0.55.0...v0.56.0) (2026-12-05)
 
 
