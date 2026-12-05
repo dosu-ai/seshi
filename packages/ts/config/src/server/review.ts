@@ -3,17 +3,62 @@ import { type Secret, secret } from "../secret";
 import { duration } from "../units";
 import { httpUrl } from "./common";
 
-export const PROVIDERS = ["anthropic", "bedrock", "vertex", "openai-compatible"] as const;
+export const PROVIDERS = [
+  "anthropic",
+  "bedrock",
+  "vertex",
+  "openai-compatible",
+  "typesafe",
+] as const;
 export type ReviewProvider = (typeof PROVIDERS)[number];
 
-export const BUILT_PROVIDERS: readonly ReviewProvider[] = ["anthropic", "openai-compatible"];
+export const BUILT_PROVIDERS: readonly ReviewProvider[] = [
+  "anthropic",
+  "openai-compatible",
+  "typesafe",
+];
+
+/** Decision models: they answer the decision step with probabilities and write no text, so
+ * they cannot be a redactor. */
+export const DECISION_PROVIDERS: readonly ReviewProvider[] = ["typesafe"];
+
+export function decidesOnly(provider: ReviewProvider): boolean {
+  return DECISION_PROVIDERS.includes(provider);
+}
 
 export const DEFAULT_REVIEW_MODEL = "claude-haiku-5-5";
+
+/** Each provider's model when a step names none; a provider not listed needs a model. */
+export const DEFAULT_MODELS: Readonly<Partial<Record<ReviewProvider, string>>> = {
+  anthropic: DEFAULT_REVIEW_MODEL,
+  typesafe: "jev-latest",
+};
 
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>> = {
   anthropic: "https://api.anthropic.com",
   "openai-compatible": "https://api.openai.com/v1",
+  typesafe: "https://api.typesafe.ai",
 };
+
+/** Where a decision model's scores become a label (F3.1): drop at `drop` or above, else redact
+ * at `redact` or above, else allow. */
+export interface Thresholds {
+  drop: number;
+  redact: number;
+}
+
+/** Each decision model's thresholds when a policy sets none, from the eval in
+ * docs/seshi/decision-models.md. */
+export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
+  typesafe: { drop: 0.9, redact: 0.5 },
+};
+
+/** A decision model's call is fast; a hung one should fail over to a retry sooner. */
+export const DEFAULT_DECISION_MODEL_TIMEOUT_MS = 10_000;
+
+/** Record text per call to Jev without long context: its default limit is 32k tokens a
+ * question, and 40,000 characters stayed under it on the densest parts measured. */
+export const TYPESAFE_SHORT_CONTEXT_CHARS = 40_000;
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
@@ -71,8 +116,12 @@ const modelStep = z.strictObject({
     ),
   timeout: duration()
     .optional()
-    .describe("How long one call may take before it counts as failed; 60s by default."),
+    .describe(
+      "How long one call may take before it counts as failed; 60s by default, 10s for a decision model.",
+    ),
 });
+
+const probability = z.number().gt(0).max(1);
 
 const category = z.strictObject({
   name: z
@@ -118,8 +167,10 @@ const policyBase = z.strictObject({
   max_input_chars: z
     .int()
     .min(1_000)
-    .default(DEFAULT_MAX_INPUT_CHARS)
-    .describe("Record text per model call; a longer envelope is split by turn (F3.7)."),
+    .optional()
+    .describe(
+      `Record text per model call; a longer envelope is split by turn (F3.7). ${DEFAULT_MAX_INPUT_CHARS} by default, ${TYPESAFE_SHORT_CONTEXT_CHARS} for typesafe with long_context = false.`,
+    ),
   drop_when: z
     .array(z.string().trim().regex(/\S/, "not blank"))
     .default([])
@@ -127,6 +178,29 @@ const policyBase = z.strictObject({
       "What must never be stored, one plain-language case each: the decision step drops records that match one, and the redactor's categories catch the rest. seshi's generic cases when empty. Not with a decision prompt or prompt_file, which replaces it.",
     ),
   decision: modelStep
+    .extend({
+      long_context: z
+        .boolean()
+        .optional()
+        .describe(
+          "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. true by default; false limits parts to 40,000 characters.",
+        ),
+      thresholds: z
+        .strictObject({
+          drop: probability
+            .optional()
+            .describe("Drop a part whose drop score is at least this; 0.9 by default."),
+          redact: probability
+            .optional()
+            .describe(
+              "Otherwise redact a part whose flag or drop score is at least this; each decision model's own default.",
+            ),
+        })
+        .optional()
+        .describe(
+          "Decision models only: where their scores become a label. A likely drop below the drop threshold is redacted, never allowed.",
+        ),
+    })
     .refine(onePrompt, "prompt or prompt_file, not both")
     .prefault({})
     .describe("The decision model: allow, redact or drop (F3.1)."),
@@ -156,6 +230,18 @@ export interface ResolvedStep {
   max_tokens: number;
   effort: (typeof EFFORTS)[number] | undefined;
   timeout_ms: number;
+  /** Decision models only: the long-context header (typesafe). */
+  long_context?: boolean;
+  /** Decision models only: the effective thresholds, the policy's over the provider's. */
+  thresholds?: Thresholds;
+}
+
+/** Record text per model call: the policy's, or the default for its decision provider. */
+export function maxInputCharsOf(policy: ReviewPolicy): number {
+  if (policy.max_input_chars !== undefined) return policy.max_input_chars;
+  const d = policy.decision;
+  if (d.provider === "typesafe" && d.long_context === false) return TYPESAFE_SHORT_CONTEXT_CHARS;
+  return DEFAULT_MAX_INPUT_CHARS;
 }
 
 /** The prompt files review policies read: what `server.watch_config` watches besides the
@@ -174,19 +260,28 @@ export function resolveSteps(policy: ReviewPolicy): {
 } {
   const d = policy.decision;
   const decisionProvider = d.provider ?? "anthropic";
+  const scored = DEFAULT_THRESHOLDS[decisionProvider];
   const decision: ResolvedStep = {
     provider: decisionProvider,
-    model: d.model ?? DEFAULT_REVIEW_MODEL,
+    model: d.model ?? DEFAULT_MODELS[decisionProvider] ?? DEFAULT_REVIEW_MODEL,
     base_url: d.base_url ?? DEFAULT_BASE_URLS[decisionProvider],
     api_key: d.api_key,
     prompt: d.prompt,
     prompt_file: d.prompt_file,
     max_tokens: d.max_tokens ?? DEFAULT_DECISION_MAX_TOKENS,
     effort: d.effort,
-    timeout_ms: d.timeout ?? DEFAULT_REVIEW_TIMEOUT_MS,
+    timeout_ms:
+      d.timeout ??
+      (decidesOnly(decisionProvider)
+        ? DEFAULT_DECISION_MODEL_TIMEOUT_MS
+        : DEFAULT_REVIEW_TIMEOUT_MS),
+    ...(decisionProvider === "typesafe" ? { long_context: d.long_context ?? true } : {}),
+    ...(scored ? { thresholds: { ...scored, ...d.thresholds } } : {}),
   };
   const r = policy.redactor;
-  const inherits = r.provider === undefined || r.provider === decisionProvider;
+  // A decision model writes no text, so a redactor never inherits one: it must name its own.
+  const inherits =
+    !decidesOnly(decisionProvider) && (r.provider === undefined || r.provider === decisionProvider);
   const redactorProvider = r.provider ?? decisionProvider;
   const base_url =
     r.base_url ?? (inherits ? decision.base_url : DEFAULT_BASE_URLS[redactorProvider]);
@@ -205,19 +300,25 @@ export function resolveSteps(policy: ReviewPolicy): {
   return { decision, redactor };
 }
 
-function stepProblem(step: ResolvedStep, own: ReviewStepConfig): string | undefined {
+type DecisionStepConfig = ReviewPolicy["decision"];
+
+function stepProblem(
+  step: ResolvedStep,
+  own: ReviewStepConfig | DecisionStepConfig,
+  role: "decision" | "redactor",
+): string | undefined {
   if (!BUILT_PROVIDERS.includes(step.provider)) {
     return `provider ${step.provider} is not built yet (F3.5): use anthropic, or reach it through an openai-compatible gateway`;
   }
-  if (
-    step.provider !== "anthropic" &&
-    own.model === undefined &&
-    step.model === DEFAULT_REVIEW_MODEL
-  ) {
-    return `${step.provider} needs a model`;
+  if (role === "redactor" && decidesOnly(step.provider)) {
+    return `${step.provider} makes decisions only; name the redactor's provider`;
   }
-  if (step.provider === "anthropic" && step.api_key === undefined) {
-    return "anthropic needs an api_key (review is off until a provider key is given)";
+  if (DEFAULT_MODELS[step.provider] === undefined && own.model === undefined) {
+    const inherited = step.model !== DEFAULT_REVIEW_MODEL;
+    if (!inherited) return `${step.provider} needs a model`;
+  }
+  if ((step.provider === "anthropic" || decidesOnly(step.provider)) && step.api_key === undefined) {
+    return `${step.provider} needs an api_key (review is off until a provider key is given)`;
   }
   if (
     step.provider === "openai-compatible" &&
@@ -229,15 +330,25 @@ function stepProblem(step: ResolvedStep, own: ReviewStepConfig): string | undefi
   if (step.effort !== undefined && step.provider !== "anthropic") {
     return "effort applies to anthropic only";
   }
+  if (decidesOnly(step.provider) && own.max_tokens !== undefined) {
+    return `${step.provider} writes no text, so max_tokens does not apply`;
+  }
+  const decisionOwn = role === "decision" ? (own as DecisionStepConfig) : undefined;
+  if (decisionOwn?.thresholds !== undefined && !decidesOnly(step.provider)) {
+    return "thresholds apply to decision models only (typesafe): an LLM answers with its own label";
+  }
+  if (decisionOwn?.long_context !== undefined && step.provider !== "typesafe") {
+    return "long_context applies to typesafe only";
+  }
   return undefined;
 }
 
 export const reviewPolicy = policyBase
   .superRefine((policy, ctx) => {
     const steps = resolveSteps(policy);
-    const decision = stepProblem(steps.decision, policy.decision);
+    const decision = stepProblem(steps.decision, policy.decision, "decision");
     if (decision) ctx.addIssue({ code: "custom", path: ["decision"], message: decision });
-    const redactor = stepProblem(steps.redactor, policy.redactor);
+    const redactor = stepProblem(steps.redactor, policy.redactor, "redactor");
     if (redactor && redactor !== decision) {
       ctx.addIssue({ code: "custom", path: ["redactor"], message: redactor });
     }

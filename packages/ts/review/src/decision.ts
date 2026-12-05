@@ -1,3 +1,4 @@
+import type { Thresholds } from "@seshi/config";
 import { checkLabel, type Label } from "./apply";
 import { DECISION_SCHEMA, decisionSystem, recordsMessage } from "./prompts";
 import {
@@ -9,12 +10,7 @@ import {
   ProviderError,
 } from "./provider";
 
-/** Where a decision model's scores turn into a label: drop at `drop` or above, otherwise
- * redact at `redact` or above, otherwise allow. */
-export interface Thresholds {
-  drop: number;
-  redact: number;
-}
+export type { Thresholds };
 
 /** An LLM as a decision step: today's prompt, schema and label check behind `decide()`, so an
  * LLM policy behaves and hashes as it did before the seam. */

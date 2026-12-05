@@ -7,6 +7,7 @@ import {
   DEFAULT_REVIEW_MODEL,
   DEFAULT_REVIEW_TIMEOUT_MS,
   filterFor,
+  maxInputCharsOf,
   parseListen,
   type ReviewPolicy,
   resolveSteps,
@@ -583,7 +584,7 @@ describe("review", () => {
   it("defaults both steps to Claude Haiku 5.5 on the Anthropic API (F3.5)", () => {
     const config = ok({ review: { policies: [{ id: "p", decision: { api_key: "sk-test" } }] } });
     const policy = config.review.policies[0] as ReviewPolicy;
-    expect(policy.max_input_chars).toBe(DEFAULT_MAX_INPUT_CHARS);
+    expect(maxInputCharsOf(policy)).toBe(DEFAULT_MAX_INPUT_CHARS);
     const { decision: d, redactor: r } = resolveSteps(policy);
     expect(d).toMatchObject({
       provider: "anthropic",
@@ -657,6 +658,90 @@ describe("review", () => {
     expect(local.base_url).toBe("http://gpu.internal/v1");
     expect(local.api_key).toBeUndefined();
     expect(resolveSteps(q).redactor.api_key?.reveal()).toBe(decision.api_key);
+  });
+
+  it("takes typesafe as a decision model, with its own defaults", () => {
+    const config = ok({
+      review: {
+        policies: [
+          {
+            id: "jev",
+            decision: { provider: "typesafe", api_key: "ts-key" },
+            redactor: { provider: "anthropic", api_key: "sk-ant" },
+          },
+          {
+            id: "short",
+            decision: {
+              provider: "typesafe",
+              api_key: "ts-key",
+              long_context: false,
+              thresholds: { redact: 0.3 },
+            },
+            redactor: { provider: "anthropic", api_key: "sk-ant" },
+          },
+        ],
+      },
+    });
+    const [jev, short] = config.review.policies as [ReviewPolicy, ReviewPolicy];
+    const { decision: d, redactor: r } = resolveSteps(jev);
+    expect(d).toMatchObject({
+      provider: "typesafe",
+      model: "jev-latest",
+      base_url: "https://api.typesafe.ai",
+      timeout_ms: 10_000,
+      long_context: true,
+      thresholds: { drop: 0.9, redact: 0.5 },
+    });
+    expect(r).toMatchObject({ provider: "anthropic", model: DEFAULT_REVIEW_MODEL });
+    expect(r.api_key?.reveal()).toBe("sk-ant");
+    expect(maxInputCharsOf(jev)).toBe(DEFAULT_MAX_INPUT_CHARS);
+    expect(resolveSteps(short).decision).toMatchObject({
+      long_context: false,
+      thresholds: { drop: 0.9, redact: 0.3 },
+    });
+    expect(maxInputCharsOf(short)).toBe(40_000);
+    // An LLM decision step has no thresholds or long context.
+    const llm = ok({ review: { policies: [{ id: "p", decision }] } }).review
+      .policies[0] as ReviewPolicy;
+    expect(resolveSteps(llm).decision.thresholds).toBeUndefined();
+    expect(resolveSteps(llm).decision.long_context).toBeUndefined();
+  });
+
+  it("refuses typesafe as a redactor, and decision-model keys on an LLM", () => {
+    const ts = { provider: "typesafe", api_key: "ts-key" };
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", decision: ts },
+            {
+              id: "b",
+              decision: { provider: "typesafe" },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "c",
+              decision: { ...ts, max_tokens: 10 },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            { id: "d", decision: { ...decision, thresholds: { drop: 0.8 } } },
+            { id: "e", decision: { ...decision, long_context: false } },
+            {
+              id: "f",
+              decision: { ...ts, thresholds: { redact: 0 } },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.redactor: typesafe makes decisions only; name the redactor's provider",
+      "review.policies.1.decision: typesafe needs an api_key (review is off until a provider key is given)",
+      "review.policies.2.decision: typesafe writes no text, so max_tokens does not apply",
+      "review.policies.3.decision: thresholds apply to decision models only (typesafe): an LLM answers with its own label",
+      "review.policies.4.decision: long_context applies to typesafe only",
+      "review.policies.5.decision.thresholds.redact: Too small: expected number to be >0",
+    ]);
   });
 
   it("refuses a policy that could not send, or would be refused on every call (F3.5)", () => {

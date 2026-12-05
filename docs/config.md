@@ -498,7 +498,7 @@ The first policy whose scope names an envelope reviews it.
 | `repos` | `[]` (all) | Globs over the session's project; a session without one matches only a policy with no `repos` |
 | `on_failure` | `"drop"` | After the last retry: `drop` the envelope (a drop record, `review_failed`), or `skip` (store it with regex redaction only, recorded as `skipped`) (F3.4) |
 | `retries` | `3` | Retries of a failed call, or of an answer that does not fit, with backoff (up to 10) |
-| `max_input_chars` | `100000` | Record text per model call; a longer envelope is split by turn (F3.7) |
+| `max_input_chars` | `100000`; `40000` for `typesafe` with `long_context = false` | Record text per model call; a longer envelope is split by turn (F3.7) |
 | `drop_when` | `[]` (seshi's generic cases) | What must never be stored, one plain-language case each; seshi writes them, with the redactor's `categories`, into the decision prompt ([model-review.md](model-review.md)). Not with a decision `prompt` or `prompt_file` |
 | `decision`, `redactor` | | The two steps (below) |
 
@@ -506,14 +506,16 @@ Each step takes:
 
 | Key | Default | |
 |---|---|---|
-| `provider` | `anthropic`; the redactor takes the decision step's | `anthropic` or `openai-compatible`. `bedrock` and `vertex` are refused until built; reach them through an OpenAI-compatible gateway |
-| `model` | `claude-haiku-5-5` on `anthropic` | Required for `openai-compatible` |
-| `api_key` | | Secret. Required for `anthropic`, and for `openai-compatible` without a `base_url` |
+| `provider` | `anthropic`; the redactor takes the decision step's | `anthropic`, `openai-compatible`, or for the decision step only `typesafe` (a decision model, [model-review.md](model-review.md)). `bedrock` and `vertex` are refused until built; reach them through an OpenAI-compatible gateway |
+| `model` | `claude-haiku-5-5` on `anthropic`, `jev-latest` on `typesafe` | Required for `openai-compatible` |
+| `api_key` | | Secret. Required for `anthropic` and `typesafe`, and for `openai-compatible` without a `base_url` |
 | `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1` | A proxy, an OpenAI-compatible server, or a local model |
 | `prompt`, `prompt_file` | seshi's default prompt | One or the other; the file is read at start and again on every reload ([Reloading](#reloading)) |
-| `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included |
+| `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included. Not for `typesafe`, which writes no text |
 | `effort` | the model's own | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max` |
-| `timeout` | `"60s"` | How long one call may take |
+| `timeout` | `"60s"`; `"10s"` for `typesafe` | How long one call may take |
+| `long_context` | `true` | Decision step, `typesafe` only: send Jev's long-context header (262k tokens a question), so parts stay 100,000 characters. `false` keeps Jev's default 32k limit, and parts default to 40,000 characters |
+| `thresholds` | `{ drop = 0.9, redact = 0.5 }` on `typesafe` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1] |
 
 The redactor also takes `categories` (`name`, `description`, `examples`): what it looks for, and
 the name redacted text is marked with (`[redacted:<name>]`). Seshi's defaults are `secret`,

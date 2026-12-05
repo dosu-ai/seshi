@@ -7,6 +7,7 @@ import { OpenAiCompatibleProvider } from "./openai";
 import { loadPolicy, matches, policyHash, providerFactory, ReviewSetupError } from "./policy";
 import { DEFAULT_CATEGORIES, DEFAULT_DECISION_PROMPT, DEFAULT_REDACTOR_PROMPT } from "./prompts";
 import { FakeProvider } from "./testing";
+import { TypeSafeDecision } from "./typesafe";
 
 const parse = (policies: unknown[]): ReviewPolicy[] => reviewSection.parse({ policies }).policies;
 const one = (policy: Record<string, unknown>) =>
@@ -114,6 +115,53 @@ describe("loadPolicy", () => {
     );
     expect(prompt).toContain("Choose drop only when the records match one of the cases listed");
     expect(prompt).not.toBe(DEFAULT_DECISION_PROMPT);
+  });
+
+  it("builds typesafe as the decision step, with its thresholds and seshi's instructions", async () => {
+    const jev = {
+      decision: { provider: "typesafe", api_key: "ts-key" },
+      redactor: { provider: "anthropic", api_key: "sk-ant" },
+    };
+    const policy = await loadPolicy(one({ ...jev, drop_when: ["anything about Project Falcon"] }));
+    expect(policy.decision.provider).toBeInstanceOf(TypeSafeDecision);
+    expect(policy.decision).toMatchObject({
+      timeoutMs: 10_000,
+      thresholds: { drop: 0.9, redact: 0.5 },
+    });
+    expect(policy.decision.provider).toMatchObject({
+      kind: "typesafe",
+      model: "jev-latest",
+      endpoint: "https://api.typesafe.ai",
+    });
+    const instructions = (policy.decision.provider as TypeSafeDecision).instructions;
+    expect(instructions).toContain(
+      "Records should not be stored at all when they are, or contain: anything about Project Falcon.",
+    );
+    expect(instructions).toContain("secret: Credentials of any kind");
+    expect(instructions).toContain("Choose redact only when you can point to specific text");
+    expect(policy.maxInputChars).toBe(100_000);
+
+    const short = await loadPolicy(
+      one({ ...jev, decision: { ...jev.decision, long_context: false } }),
+    );
+    expect(short.maxInputChars).toBe(40_000);
+  });
+
+  it("hashes a decision model's effective thresholds and long context", async () => {
+    const jev = (decision: Record<string, unknown> = {}) =>
+      one({
+        decision: { provider: "typesafe", api_key: "ts-key", ...decision },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      });
+    const hash = async (policy: ReviewPolicy) => (await loadPolicy(policy)).hash;
+    const base = await hash(jev());
+    // The defaults written out are the same policy.
+    expect(await hash(jev({ thresholds: { drop: 0.9, redact: 0.5 }, long_context: true }))).toBe(
+      base,
+    );
+    for (const change of [{ thresholds: { redact: 0.6 } }, { long_context: false }]) {
+      expect(await hash(jev(change))).not.toBe(base);
+    }
   });
 
   it("names the policy and step when a provider cannot be built", async () => {

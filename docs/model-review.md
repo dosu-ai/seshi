@@ -91,6 +91,30 @@ drops records that match a listed case whether or not removing text could make t
 cannot be set with a decision `prompt` or `prompt_file`, which is the way to write the whole
 decision prompt yourself.
 
+**Decision models.** The decision step can also be a purpose-built decision model instead of an
+LLM: `provider = "typesafe"` runs TypeSafe's Jev (`POST /v1/systemone`). It writes no text and
+answers each part with a probability for each label, so it is much faster and cheaper than an
+LLM, and it can only decide: the redactor must name its own provider and key.
+
+```toml
+[[review.policies]]
+id = "default"
+decision = { provider = "typesafe", api_key = { env = "TYPESAFE_API_KEY" } }
+redactor = { provider = "anthropic", api_key = { env = "ANTHROPIC_API_KEY" } }
+```
+
+seshi writes the question from `drop_when` and the redactor's `categories` (or a decision
+`prompt`), adds its own description of each label, and turns the probabilities into a label
+with `thresholds`: drop at `drop` (0.9) or above, otherwise redact when the chance that something
+must be removed is at least `redact` (0.5 for Jev), otherwise allow. A likely drop below its
+threshold is redacted, never allowed. The review record keeps each part's two scores and the
+model version that answered (`typesafe/jev-1.14.0`), never text. Jev reads up to 262k tokens a
+question with its long-context header, which seshi sends by default (`long_context = true`);
+TypeSafe documents long context as slower and less accurate, so `long_context = false` keeps its
+default 32k-token limit and splits envelopes into 40,000-character parts. What leaves the server
+is unchanged: the records' text, to the configured endpoint only. Retention and training terms
+are those of your contract with TypeSafe.
+
 **Before you change a policy**, run `seshi review eval [--policy <id>] [--fixtures <dir>]`. It
 sends seshi's labelled fixtures (or yours) through the policy's real providers and reports label
 accuracy, false and missed drops, redactor recall, and what would have leaked.
