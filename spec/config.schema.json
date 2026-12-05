@@ -1042,6 +1042,12 @@
                       }
                     ]
                   },
+                  "max_input_tokens": {
+                    "description": "anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. 100000 by default.",
+                    "type": "integer",
+                    "minimum": 10000,
+                    "maximum": 9007199254740991
+                  },
                   "long_context": {
                     "description": "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. false by default: Jev's 32k-token limit, parts of 40,000 characters, faster answers.",
                     "type": "boolean"
@@ -1173,6 +1179,12 @@
                         "maximum": 9007199254740991
                       }
                     ]
+                  },
+                  "max_input_tokens": {
+                    "description": "anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. 100000 by default.",
+                    "type": "integer",
+                    "minimum": 10000,
+                    "maximum": 9007199254740991
                   },
                   "categories": {
                     "default": [],

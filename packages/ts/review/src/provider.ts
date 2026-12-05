@@ -13,6 +13,24 @@ export interface ModelProvider {
   readonly model: string;
   readonly endpoint: string;
   complete(request: CompletionRequest): Promise<unknown>;
+  /** The input tokens `complete` would send for this request, prompt and schema included.
+   * Only providers that can count exactly have it. */
+  countTokens?(request: CompletionRequest): Promise<number>;
+}
+
+const BOUND_SLACK = 3_000;
+
+/** Bytes of what a request sends, plus room for the message framing and the structured-output
+ * instructions the API adds. Each token covers at least one byte, so a request within this many
+ * tokens needs no count. */
+export function tokenBound(request: CompletionRequest): number {
+  const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+  return (
+    bytes(request.system) +
+    bytes(request.user) +
+    bytes(JSON.stringify(request.schema)) +
+    BOUND_SLACK
+  );
 }
 
 export class ProviderError extends Error {

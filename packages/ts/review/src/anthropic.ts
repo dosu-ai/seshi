@@ -60,6 +60,35 @@ export class AnthropicProvider implements ModelProvider {
     });
   }
 
+  /** The same request `complete` sends, counted by Anthropic's token counting endpoint. */
+  async countTokens(request: CompletionRequest): Promise<number> {
+    let counted: Anthropic.MessageTokensCount;
+    try {
+      counted = await this.client.messages.countTokens(
+        {
+          model: this.model,
+          system: request.system,
+          messages: [{ role: "user", content: request.user }],
+          output_config: this.outputConfig(request),
+        },
+        { timeout: request.timeoutMs, ...(request.signal ? { signal: request.signal } : {}) },
+      );
+    } catch (err) {
+      throw mapError(err);
+    }
+    if (!Number.isInteger(counted?.input_tokens)) {
+      throw new ProviderError("invalid_response", true, "the token count is not a number");
+    }
+    return counted.input_tokens;
+  }
+
+  private outputConfig(request: CompletionRequest): Anthropic.OutputConfig {
+    return {
+      format: { type: "json_schema", schema: { ...request.schema } },
+      ...(this.effort ? { effort: this.effort } : {}),
+    };
+  }
+
   async complete(request: CompletionRequest): Promise<unknown> {
     let message: Anthropic.Message;
     try {
@@ -69,10 +98,7 @@ export class AnthropicProvider implements ModelProvider {
           max_tokens: request.maxTokens,
           system: request.system,
           messages: [{ role: "user", content: request.user }],
-          output_config: {
-            format: { type: "json_schema", schema: { ...request.schema } },
-            ...(this.effort ? { effort: this.effort } : {}),
-          },
+          output_config: this.outputConfig(request),
         },
         { timeout: request.timeoutMs, ...(request.signal ? { signal: request.signal } : {}) },
       );

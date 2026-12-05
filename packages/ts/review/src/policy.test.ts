@@ -28,6 +28,28 @@ describe("loadPolicy", () => {
     });
     expect(policy).toMatchObject({ onFailure: "drop", retries: 3, maxInputChars: 100_000 });
     expect(policy.hash).toMatch(/^[0-9a-f]{64}$/);
+    // Anthropic counts tokens, so both steps carry Haiku's 100k-token budget.
+    expect(policy.decision.maxInputTokens).toBe(100_000);
+    expect(policy.redactor.maxInputTokens).toBe(100_000);
+  });
+
+  it("budgets only steps whose provider counts tokens, and hashes a budget set away from the default", async () => {
+    const local = await loadPolicy(
+      one({
+        redactor: { provider: "openai-compatible", model: "local", base_url: "http://gpu:8000/v1" },
+      }),
+    );
+    expect(local.redactor.maxInputTokens).toBeUndefined();
+    const hash = async (decision: Record<string, unknown>) =>
+      (await loadPolicy(one({ decision: { api_key: "sk-test", ...decision } }))).hash;
+    const base = await hash({});
+    expect(await hash({ max_input_tokens: 100_000 })).toBe(base);
+    expect(await hash({ max_input_tokens: 50_000 })).not.toBe(base);
+    const lowered = await loadPolicy(
+      one({ decision: { api_key: "sk-test", max_input_tokens: 50_000 } }),
+    );
+    // The redactor inherits the decision step's budget, as it does its model.
+    expect(lowered.redactor.maxInputTokens).toBe(50_000);
   });
 
   it("reads prompt files, and builds an OpenAI-compatible redactor", async () => {

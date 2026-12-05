@@ -2,6 +2,7 @@ import type { Thresholds } from "@seshi/config";
 import { checkLabel, type Label } from "./apply";
 import { DECISION_SCHEMA, decisionSystem, recordsMessage } from "./prompts";
 import {
+  type CompletionRequest,
   type DecisionAnswer,
   type DecisionProvider,
   type DecisionRequest,
@@ -29,8 +30,9 @@ export class LlmDecision implements DecisionProvider {
     this.endpoint = llm.endpoint;
   }
 
-  async decide(request: DecisionRequest): Promise<DecisionAnswer> {
-    const answer = await this.llm.complete({
+  /** What `decide` sends the LLM for these records. */
+  request(request: DecisionRequest): CompletionRequest {
+    return {
       system: decisionSystem(this.prompt),
       user: recordsMessage(request.records),
       schema: DECISION_SCHEMA,
@@ -38,7 +40,11 @@ export class LlmDecision implements DecisionProvider {
       maxTokens: this.maxTokens,
       timeoutMs: request.timeoutMs,
       ...(request.signal ? { signal: request.signal } : {}),
-    });
+    };
+  }
+
+  async decide(request: DecisionRequest): Promise<DecisionAnswer> {
+    const answer = await this.llm.complete(this.request(request));
     return { label: checkLabel(answer) };
   }
 }
