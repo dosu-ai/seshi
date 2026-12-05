@@ -103,10 +103,13 @@ the server applies these rules:
   `<parent>/<trajectory_id>` when it has none or one already used (`<parent>/subagent-<n>` with
   neither), and the parent's `subagent_trajectory_ref`s that name it by `trajectory_id` are given
   that `session_id`. A subagent without `schema_version` or `agent` takes its parent's. The
-  parent keeps each subagent's tool result, its `subagent_trajectory_ref`, as JSON text. The
-  parent is written first and the answer is the parent's; a resend is answered as the first
-  time, its subagents' writes too. A document that embeds more than 256 subagents gets `422
-  normalize_invalid_input`. Subagents can still be posted separately, with
+  parent keeps each subagent's tool result, its `subagent_trajectory_ref`, as JSON text. Each
+  session is written before its own subagents, and the answer is the document's own session's;
+  a resend is answered as the first time, its subagents' writes too. A subagent whose parent was
+  not stored (filtered, dropped by review) is not written. A subagent that is refused (one the
+  normalizer cannot read, or whose key is already a session with another parent or none, which a
+  document never writes into) is recorded as a failure of its own and does not fail the upload.
+  A document that embeds more than 256 subagents gets `422 normalize_invalid_input`. Subagents can still be posted separately, with
   `parent_session_id`.
 
 The adapter also drops system steps (as it does for every source) and `extra` fields. The
@@ -190,7 +193,7 @@ Other formats are rendered on read, by `GET /v1/sessions/:format/:id/trace?rende
 | `seshi` (default) | The stored canonical trace |
 | `letta` | Letta trajectory-v1 (`sessionstorage/trace/1`): plain trajectory-v1 records with the canonical trace's events and hash, without `llm_calls` or `provenance` |
 | `otlp` | An OTLP/HTTP JSON `ExportTraceServiceRequest`: OpenTelemetry GenAI spans (`invoke_agent`, a `chat` span per model turn with its `gen_ai.usage.*`, an `execute_tool` span per tool call), ready to post to a collector. Lossless: the canonical trace can be read back from it |
-| `atif` | An ATIF-v1.7 document, with token usage and cost (the call's reported `cost_usd`, else seshi's price) as step metrics, and `total_cost_usd` when every call has a cost. A tool result that is a `subagent_trajectory_ref` (as an ATIF session's are stored) is one again, and each subagent session it names, and theirs in turn, is embedded in `subagent_trajectories` with its session id as `trajectory_id` when it is the naming session's subagent and the reader may read it (at most 256); otherwise the ref stays a ref |
+| `atif` | An ATIF-v1.7 document, with token usage and cost (the call's reported `cost_usd`, else seshi's price) as step metrics, and `total_cost_usd` when every call has a cost. A tool result that is a `subagent_trajectory_ref` (as an ATIF session's are stored) is one again, and each subagent session it names, and theirs in turn, is embedded once, under its parent, in `subagent_trajectories` with its session id as `trajectory_id`, when its metadata names the naming session as its parent and the reader may read it (at most 256); any other ref stays as it was stored. Token counts follow ATIF's, whose `prompt_tokens` counts the cached tokens |
 
 `content_hash` is computed from the records alone, never from timestamps, so re-exporting the
 same conversation writes nothing new. The goldens in `spec/testdata/` and each integration's

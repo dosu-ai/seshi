@@ -398,58 +398,95 @@ describe("toAtif", () => {
     ]);
   });
 
-  it("embeds the subagent sessions its refs name, nested ones too, and leaves cycles as refs", async () => {
+  it("embeds an ATIF session's own subagents its refs name, nested, each once", async () => {
     const at = (s: number) => `2026-11-01T09:00:0${s}.000Z`;
-    const session = (id: string, parent: string | undefined, refs: string[]): Trace =>
-      parseTrace(
-        [
-          { role: "meta", source: "claude-code" },
-          { role: "user", content: `task ${id}`, timestamp: at(0) },
-          {
-            role: "assistant",
-            content: null,
-            timestamp: at(1),
-            tool_calls: refs.map((ref) => ({ id: `t-${ref}`, name: "Task", args: "{}" })),
-          },
-          ...refs.map((ref) => ({
-            role: "tool",
-            tool_call_id: `t-${ref}`,
-            content: JSON.stringify({ subagent_trajectory_ref: [{ session_id: ref }] }),
-            timestamp: at(2),
-          })),
-          { role: "assistant", content: `done ${id}`, timestamp: at(3) },
-        ] as TraceRecord[],
-        { metadata: parent ? { parent_session_id: parent } : {} },
-      );
-    const withId = (trace: Trace, id: string): Trace => ({ ...trace, session_id: id });
-    const traces = new Map<string, Trace>([
-      ["child", withId(session("child", "root", ["grandchild"]), "child")],
-      ["grandchild", withId(session("grandchild", "child", ["root"]), "grandchild")],
-      ["root", withId(session("root", undefined, ["child", "stranger"]), "root")],
-      // Names a session it is not the subagent of: not embedded.
-      ["stranger", withId(session("stranger", "someone-else", []), "stranger")],
+    const session = (id: string, parent: string | undefined, refs: string[]) => {
+      const trace = parseTrace([
+        { role: "meta", source: "claude-code" },
+        { role: "user", content: `task ${id}`, timestamp: at(0) },
+        {
+          role: "assistant",
+          content: null,
+          timestamp: at(1),
+          tool_calls: refs.map((ref) => ({ id: `t-${ref}`, name: "Task", args: "{}" })),
+        },
+        ...refs.map((ref) => ({
+          role: "tool",
+          tool_call_id: `t-${ref}`,
+          content: JSON.stringify({
+            subagent_trajectory_ref: [{ session_id: ref, trajectory_path: `${ref}.json` }],
+          }),
+          timestamp: at(2),
+        })),
+        { role: "assistant", content: `done ${id}`, timestamp: at(3) },
+      ] as TraceRecord[]);
+      return { trace: { ...trace, session_id: id, format: "atif" }, parent_session_id: parent };
+    };
+    const sessions = new Map([
+      ["child", session("child", "root", ["grandchild", "sibling"])],
+      // Names the root, its own ancestor: left a ref.
+      ["grandchild", session("grandchild", "child", ["root"])],
+      // The root's subagent, which the child names too: embedded under the root only.
+      ["sibling", session("sibling", "root", [])],
+      ["root", session("root", undefined, ["child", "stranger", "sibling"])],
+      // Not the root's subagent: left a ref.
+      ["stranger", session("stranger", "someone-else", [])],
     ]);
-    const root = traces.get("root") as Trace;
-    const atif = await renderTraceWithSubagents(root, "atif", async (id) => traces.get(id) ?? null);
-    const results = atif.steps.flatMap((s) => s.observation?.results ?? []);
-    expect(results.map((r) => r.subagent_trajectory_ref)).toEqual([
-      [{ session_id: "child", trajectory_id: "child" }],
-      [{ session_id: "stranger" }],
+    const root = sessions.get("root")?.trace as Trace;
+    const atif = await renderTraceWithSubagents(
+      root,
+      "atif",
+      async (id) => sessions.get(id) ?? null,
+    );
+    const refsOf = (doc: AtifDocument | undefined) =>
+      doc?.steps.flatMap((s) => s.observation?.results ?? []).map((r) => r.subagent_trajectory_ref);
+    expect(refsOf(atif)).toEqual([
+      [{ session_id: "child", trajectory_path: "child.json", trajectory_id: "child" }],
+      [{ session_id: "stranger", trajectory_path: "stranger.json" }],
+      [{ session_id: "sibling", trajectory_path: "sibling.json", trajectory_id: "sibling" }],
     ]);
-    expect(results.every((r) => r.content === undefined)).toBe(true);
+    expect(atif.subagent_trajectories?.map((d) => d.trajectory_id)).toEqual(["child", "sibling"]);
     const child = atif.subagent_trajectories?.[0];
-    expect(atif.subagent_trajectories?.map((d) => d.trajectory_id)).toEqual(["child"]);
     expect(child?.subagent_trajectories?.map((d) => d.trajectory_id)).toEqual(["grandchild"]);
-    // The grandchild names the root: a ref, not the root embedded again.
+    expect(refsOf(child)?.[1]).toEqual([
+      { session_id: "sibling", trajectory_path: "sibling.json" },
+    ]);
     const grandchild = child?.subagent_trajectories?.[0];
     expect(grandchild?.subagent_trajectories).toBeUndefined();
-    expect(grandchild?.steps.flatMap((s) => s.observation?.results ?? [])).toEqual([
-      { source_call_id: "t-root", subagent_trajectory_ref: [{ session_id: "root" }] },
-    ]);
+    expect(refsOf(grandchild)).toEqual([[{ session_id: "root", trajectory_path: "root.json" }]]);
+    // A session of another format keeps such text as text.
+    const other = { ...root, format: "claude-code" };
+    const plain = await renderTraceWithSubagents(
+      other,
+      "atif",
+      async (id) => sessions.get(id) ?? null,
+    );
+    expect(plain.subagent_trajectories).toBeUndefined();
+    expect(plain.steps.flatMap((s) => s.observation?.results ?? [])[0]?.content).toContain(
+      "subagent_trajectory_ref",
+    );
     // The other renderings do not read subagents.
     expect(await renderTraceWithSubagents(root, "letta", async () => null)).toEqual(
       renderTrace(root, "letta"),
     );
+  });
+
+  it("counts cached tokens into prompt_tokens only for a format whose input leaves them out", () => {
+    const records = [
+      { role: "meta", source: "x" },
+      { role: "user", content: "go", timestamp: "2026-11-01T09:00:00.000Z" },
+      { role: "assistant", content: "ok", timestamp: "2026-11-01T09:00:01.000Z", llm_call: "a" },
+    ] as TraceRecord[];
+    const usage = { input_tokens: 1200, output_tokens: 5, cache_read_input_tokens: 1000 };
+    const trace = parseTrace(records, { llm_calls: [{ id: "a", model: "unknown-model", usage }] });
+    const metrics = (format: string) => toAtif({ ...trace, format }).steps[1]?.metrics;
+    expect(metrics("atif")).toEqual({
+      prompt_tokens: 1200,
+      completion_tokens: 5,
+      cached_tokens: 1000,
+    });
+    expect(metrics("codex")?.prompt_tokens).toBe(1200);
+    expect(metrics("claude-code")?.prompt_tokens).toBe(2200);
   });
 
   it("holds reasoning, observations and results that follow a user step", () => {

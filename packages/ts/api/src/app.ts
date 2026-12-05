@@ -808,7 +808,8 @@ export function createApp(instance: Instance) {
       const sub = await getSession(store, folder, metadata.format, sessionId);
       if (!sub || isStub(sub) || sub.status === "redacted" || !sub.head) return null;
       if (!canRead(principal, sub, aliases)) return null;
-      return getTrace(store, folder, sub.archive_id, sub.head);
+      const subTrace = await getTrace(store, folder, sub.archive_id, sub.head);
+      return subTrace && { trace: subTrace, parent_session_id: sub.parent_session_id };
     };
     const body = await renderTraceWithSubagents(trace, render, subagent);
     return { metadata, render: render as RenderFormat, hash, body };

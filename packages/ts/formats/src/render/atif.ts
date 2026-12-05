@@ -8,17 +8,28 @@ import type {
   TraceMetaRecord,
   TraceRecord,
 } from "@seshi/model";
-import { callCost } from "@seshi/model/pricing";
+import { callCost, inputHoldsCache } from "@seshi/model/pricing";
 
-/** The subagent sessions a session's ATIF rendering embeds, by session id: each one's trace
+/** A subagent session an ATIF rendering may embed: its trace, and the session its metadata says
+ * it is the subagent of. */
+export interface AtifSubagent {
+  trace: Trace;
+  parent_session_id: string | undefined;
+}
+
+/** The subagent sessions a session's ATIF rendering may embed, by session id
  * (`subagentTraces` gathers them). */
-export type AtifSubagents = ReadonlyMap<string, Trace>;
+export type AtifSubagents = ReadonlyMap<string, AtifSubagent>;
+
+/** The format whose tool results can be `subagent_trajectory_ref`s: an ATIF document's. */
+const ATIF_FORMAT = "atif";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The refs a tool result's text holds when it is exactly an ATIF `subagent_trajectory_ref`, as
- * an ATIF document's subagent result is stored: `{"subagent_trajectory_ref":[…]}`. */
+ * an ATIF document's subagent result is stored: `{"subagent_trajectory_ref":[…]}`, each ref
+ * whole. */
 export function subagentRefs(content: string): AtifSubagentRef[] | undefined {
   if (!content.startsWith('{"subagent_trajectory_ref"')) return undefined;
   let value: unknown;
@@ -30,19 +41,18 @@ export function subagentRefs(content: string): AtifSubagentRef[] | undefined {
   if (!isObject(value) || Object.keys(value).length !== 1) return undefined;
   const refs = value.subagent_trajectory_ref;
   if (!Array.isArray(refs) || refs.length === 0 || !refs.every(isObject)) return undefined;
-  return refs.map((ref) => ({
-    ...(typeof ref.session_id === "string" ? { session_id: ref.session_id } : {}),
-    ...(typeof ref.trajectory_id === "string" ? { trajectory_id: ref.trajectory_id } : {}),
-  }));
+  return refs as AtifSubagentRef[];
 }
 
-/** The session ids of the subagents a trace's tool results name, in order, each once. */
+/** The session ids of the subagents an ATIF session's tool results name, in order, each once;
+ * none for a session of another format. */
 export function subagentSessionIds(trace: Trace): string[] {
   const ids = new Set<string>();
+  if (trace.format !== ATIF_FORMAT) return [];
   for (const record of trace.records) {
     if (record.role !== "tool") continue;
     for (const ref of subagentRefs(record.content) ?? []) {
-      if (ref.session_id) ids.add(ref.session_id);
+      if (typeof ref.session_id === "string" && ref.session_id !== "") ids.add(ref.session_id);
     }
   }
   return [...ids];
@@ -65,12 +75,16 @@ function metricsOf(call: LlmCall | undefined, format: string): AtifStep["metrics
     if (usd !== undefined) metrics.cost_usd = usd;
     return Object.keys(metrics).length > 0 ? metrics : undefined;
   }
+  // ATIF's `prompt_tokens` counts the cached tokens: added to `input_tokens` only for a format
+  // whose input leaves them out.
   const input =
     usage.input_tokens === undefined
       ? undefined
-      : usage.input_tokens +
-        (usage.cache_read_input_tokens ?? 0) +
-        (usage.cache_creation_input_tokens ?? 0);
+      : inputHoldsCache(usage, format, call.model)
+        ? usage.input_tokens
+        : usage.input_tokens +
+          (usage.cache_read_input_tokens ?? 0) +
+          (usage.cache_creation_input_tokens ?? 0);
   if (input !== undefined) metrics.prompt_tokens = input;
   if (usage.output_tokens !== undefined) metrics.completion_tokens = usage.output_tokens;
   if (usage.cache_read_input_tokens !== undefined) {
@@ -80,9 +94,10 @@ function metricsOf(call: LlmCall | undefined, format: string): AtifStep["metrics
   return Object.keys(metrics).length > 0 ? metrics : undefined;
 }
 
-/** `trace` as an ATIF-v1.7 document: token usage and cost as step metrics, and the subagent
- * sessions its tool results name embedded in `subagent_trajectories` when `subagents` has them
- * (each by its session id as `trajectory_id`; a ref to one it lacks stays a ref by session). */
+/** `trace` as an ATIF-v1.7 document: token usage and cost as step metrics. An ATIF session's tool
+ * results that are `subagent_trajectory_ref`s are refs again, and each session they name that
+ * `subagents` holds as this session's own subagent is embedded in `subagent_trajectories`, once,
+ * with its session id as its `trajectory_id`; any other ref stays as it was stored. */
 export function toAtif(trace: Trace, subagents: AtifSubagents = new Map()): AtifDocument {
   return render(trace, subagents, new Set([trace.session_id ?? ""]));
 }
@@ -124,11 +139,15 @@ function render(trace: Trace, subagents: AtifSubagents, path: ReadonlySet<string
   const embed = (sessionId: string): boolean => {
     if (embeddedIds.has(sessionId)) return true;
     const sub = subagents.get(sessionId);
-    // A session that names one of its own ancestors is left a ref.
-    if (!sub || path.has(sessionId)) return false;
+    // Only this session's own subagents, so each is embedded once, under its parent; one whose
+    // parents loop back to it is left a ref.
+    if (!sub || trace.session_id === null || sub.parent_session_id !== trace.session_id) {
+      return false;
+    }
+    if (path.has(sessionId)) return false;
     embeddedIds.add(sessionId);
     embedded.push({
-      ...render(sub, subagents, new Set([...path, sessionId])),
+      ...render(sub.trace, subagents, new Set([...path, sessionId])),
       trajectory_id: sessionId,
     });
     return true;
@@ -165,13 +184,13 @@ function render(trace: Trace, subagents: AtifSubagents, path: ReadonlySet<string
       }
       case "tool": {
         flushReasoning();
-        const refs = subagentRefs(record.content);
+        const refs = trace.format === ATIF_FORMAT ? subagentRefs(record.content) : undefined;
         observe(record.timestamp, {
           source_call_id: record.tool_call_id,
           ...(refs
             ? {
                 subagent_trajectory_ref: refs.map((ref) =>
-                  ref.session_id && embed(ref.session_id)
+                  typeof ref.session_id === "string" && embed(ref.session_id)
                     ? { ...ref, trajectory_id: ref.session_id }
                     : ref,
                 ),

@@ -74,6 +74,8 @@ export interface AtifObservationResult {
 export interface AtifSubagentRef {
   session_id?: string;
   trajectory_id?: string;
+  /** What else the ref says (`trajectory_path`, `extra`), as it was stored. */
+  [key: string]: unknown;
 }
 
 /** A trace rendered as an ATIF-v1.7 document. */

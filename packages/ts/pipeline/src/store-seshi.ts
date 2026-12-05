@@ -153,7 +153,13 @@ export class StoreSeshi implements Seshi {
     return renderTraceWithSubagents(trace, render, async (id) => {
       const sub = await this.getSession(format, id);
       if (!sub || sub.status === "redacted" || !sub.head) return null;
-      return getTrace(this.store, this.owner, archiveId(this.owner, format, id), sub.head);
+      const subTrace = await getTrace(
+        this.store,
+        this.owner,
+        archiveId(this.owner, format, id),
+        sub.head,
+      );
+      return subTrace && { trace: subTrace, parent_session_id: sub.parent_session_id };
     });
   }
 

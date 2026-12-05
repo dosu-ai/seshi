@@ -518,6 +518,41 @@ describe("documents that embed subagents (ATIF)", () => {
     expect((await readChanges(store, "alice")).entries).toHaveLength(2);
   });
 
+  it("stores the upload when a subagent is refused, and never writes into another's session", async () => {
+    const parsed = JSON.parse(padded);
+    const good = parsed.subagent_trajectories[0];
+    parsed.subagent_trajectories = [
+      { ...good, session_id: "unreadable", schema_version: "ATIF-v1.9" },
+      { ...good, session_id: "taken" },
+      { ...good, session_id: "fine" },
+    ];
+    const p = pipeline();
+    // "taken" is already a session of its own, with no parent.
+    const alone = JSON.stringify({ ...good, session_id: "taken" });
+    expect((await submit(p, doc(alone, { session_id: "taken" }))).status).toBe("stored");
+    const before = await metadataOf("taken");
+    expect((await submit(p, doc(JSON.stringify(parsed)))).status).toBe("stored");
+    expect(await metadataOf("unreadable")).toBeNull();
+    expect(await metadataOf("taken")).toEqual(before);
+    expect(await metadataOf("fine")).toMatchObject({ parent_session_id: "atif-sess1" });
+  });
+
+  it("writes no subagents for a document whose own session was not stored", async () => {
+    const parsed = JSON.parse(padded);
+    // Too short for the default filter.
+    parsed.steps = parsed.steps.slice(0, 3);
+    parsed.steps[1].message = "hi";
+    parsed.steps[2] = {
+      ...parsed.steps[2],
+      message: "ok",
+      tool_calls: [],
+      observation: undefined,
+      reasoning_content: undefined,
+    };
+    expect((await submit(pipeline(), doc(JSON.stringify(parsed)))).status).toBe("filtered");
+    expect(await metadataOf("atif-sess1:agent-7f3a")).toBeNull();
+  });
+
   it("refuses a document with too many subagents before writing anything", async () => {
     const many = JSON.stringify({
       ...JSON.parse(fixture),

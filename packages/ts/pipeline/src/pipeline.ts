@@ -498,9 +498,9 @@ export class Pipeline {
     try {
       checkEnvelope(envelope);
       this.checkExcluded(envelope);
-      const split = isLogEnvelope(envelope) ? this.split(envelope) : undefined;
-      if (split) return await this.submitSplit(envelope as LogEnvelope, split, options);
       const auth = await this.authorizer.authorize(envelope);
+      const split = isLogEnvelope(envelope) ? this.split(envelope) : undefined;
+      if (split) return await this.submitSplit(envelope as LogEnvelope, auth, split, options);
       const redactor = this.redactorFor(envelope, options);
       if (!isLogEnvelope(envelope)) {
         return await this.spans(envelope as SpanEnvelope, auth, redactor);
@@ -533,10 +533,15 @@ export class Pipeline {
   /** The document's own session, then each session it embeds as a session of its own: an
    * envelope like the document's, with the embedded session's key and transcript, its parent's
    * key as `parent_session_id`, and an idempotency key derived from the document's, so a resend
-   * is answered as the first time. They are written in order, the parent first; the answer is the
-   * parent's. A parent that failed (recorded, not thrown) is answered without its subagents. */
+   * is answered as the first time. They are written parents first, and the answer is the
+   * document's own session's. A session whose parent was not stored (failed, filtered, dropped by
+   * review) is not written, nor are its own subagents. An embedded session's failure is recorded
+   * (X4.8) and does not fail the upload, whose own session is stored: a session already filed
+   * under its key with another parent, or none, is one, so that a document never writes into a
+   * session another document's subagent or an unrelated upload owns. */
   private async submitSplit(
     envelope: LogEnvelope,
+    auth: Authorization,
     split: FormatSplit,
     options: SubmitOptions,
   ): Promise<SubmitResult> {
@@ -545,9 +550,13 @@ export class Pipeline {
       payload: { ...envelope.payload, text: split.transcript },
     };
     const result = await this.submit(own, options);
-    if (result.status === "failed") return result;
+    const written = new Set<string>();
+    if (result.status === "stored" || result.status === "unchanged") {
+      written.add(envelope.session_key);
+    }
+    const { fork_of: _fork, shipped: _shipped, ...rest } = envelope;
     for (const sub of split.sessions) {
-      const { fork_of: _fork, shipped: _shipped, ...rest } = envelope;
+      if (!written.has(sub.parent_session_id)) continue;
       const child: LogEnvelope = {
         ...rest,
         session_key: sub.session_key,
@@ -557,7 +566,38 @@ export class Pipeline {
           .digest("hex")}`,
         payload: { ...envelope.payload, text: sub.transcript },
       };
-      await this.submit(child, options);
+      const recorded: SubmitOptions = { ...options, onFailure: "record" };
+      const existing = await readMetadata(
+        this.store,
+        auth.owner,
+        archiveId(auth.owner, child.format, child.session_key),
+      );
+      if (
+        existing !== null &&
+        !isStub(existing) &&
+        existing.parent_session_id !== sub.parent_session_id
+      ) {
+        await this.failed(
+          child,
+          new SessionConflict(
+            `session ${child.session_key} is not a subagent of ${sub.parent_session_id}`,
+          ),
+          recorded,
+        );
+        continue;
+      }
+      let answer: SubmitResult;
+      try {
+        answer = await this.submit(child, recorded);
+      } catch (err) {
+        // Refused for good (a redacted session, one over the size cap, an excluded repository):
+        // not written. Anything else (the store) fails the upload, which a resend retries.
+        if (err instanceof IngestRejected || err instanceof SessionExcluded) continue;
+        throw err;
+      }
+      if (answer.status === "stored" || answer.status === "unchanged") {
+        written.add(sub.session_key);
+      }
     }
     return result;
   }

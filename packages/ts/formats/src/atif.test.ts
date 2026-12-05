@@ -259,6 +259,15 @@ describe("ATIF documents", () => {
           timestamp: "2026-11-01T09:00:03Z",
           metrics: { cost_usd: -1 },
         },
+        // Two agent steps at one time: neither names a call, the one with metrics included.
+        {
+          step_id: 5,
+          source: "agent",
+          message: "four",
+          timestamp: "2026-11-01T09:00:04Z",
+          metrics: { prompt_tokens: 5 },
+        },
+        { step_id: 6, source: "agent", message: "five", timestamp: "2026-11-01T09:00:04Z" },
       ],
     });
     const outcome = normalize(transcript);
@@ -276,6 +285,8 @@ describe("ATIF documents", () => {
     expect(assistants.map((r) => (r as { llm_call?: string }).llm_call)).toEqual([
       "step-2",
       "step-3",
+      undefined,
+      undefined,
       undefined,
     ]);
   });
@@ -347,8 +358,8 @@ describe("splitAtif", () => {
     expect(split?.sessions.map((s) => [s.session_key, s.parent_session_id])).toEqual([
       ["p/a", "p"],
       ["p/b", "p"],
-      ["d", "p/subagent-3"],
       ["p/subagent-3", "p"],
+      ["d", "p/subagent-3"],
     ]);
     const parent = JSON.parse(split?.transcript ?? "{}");
     expect(parent.steps[1].observation.results[0].subagent_trajectory_ref).toEqual([
@@ -356,7 +367,7 @@ describe("splitAtif", () => {
       { trajectory_id: "b", session_id: "p/b" },
     ]);
     // A subagent without them takes its parent's version and agent.
-    const third = JSON.parse(split?.sessions[3]?.transcript ?? "{}");
+    const third = JSON.parse(split?.sessions[2]?.transcript ?? "{}");
     expect(third).toMatchObject({ schema_version: "ATIF-v1.7", agent: doc.agent });
     expect(third).not.toHaveProperty("subagent_trajectories");
     for (const s of split?.sessions ?? []) expect(normalize(s.transcript).records.length).toBe(3);

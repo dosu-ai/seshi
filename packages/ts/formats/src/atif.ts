@@ -199,8 +199,16 @@ export function atifCalls(transcript: string): SourceCalls {
   const agent = isObject(document?.agent) ? document.agent : undefined;
   const calls: LlmCall[] = [];
   const sites: SourceCalls["sites"] = [];
+  // A timestamp more than one agent step has: their records cannot be told apart by it, so none
+  // of them names a call, metrics or not.
+  const stamps = new Map<unknown, number>();
+  for (const step of steps) {
+    if (!isObject(step) || step.source !== "agent") continue;
+    stamps.set(step.timestamp, (stamps.get(step.timestamp) ?? 0) + 1);
+  }
   steps.forEach((step, index) => {
     if (!isObject(step) || step.source !== "agent" || !isObject(step.metrics)) return;
+    if ((stamps.get(step.timestamp) ?? 0) > 1) return;
     const usage = usageOf(step.metrics);
     const cost = step.metrics.cost_usd;
     const cost_usd =
@@ -274,11 +282,13 @@ export function splitAtif(transcript: string, sessionKey: string): FormatSplit |
         ? { steps: rest.steps.map((step) => withRefSessions(step, named)) }
         : {}),
     };
+    // Each subagent's entry before its own subagents', so a parent is always written first.
     for (const child of children) {
-      const text = JSON.stringify(
+      const entry = { session_key: child.key, parent_session_id: key, transcript: "" };
+      sessions.push(entry);
+      entry.transcript = JSON.stringify(
         visit(child.document, child.key, { schema_version: own.schema_version, agent: own.agent }),
       );
-      sessions.push({ session_key: child.key, parent_session_id: key, transcript: text });
     }
     return own;
   };
