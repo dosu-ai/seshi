@@ -1,15 +1,19 @@
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -28,7 +32,7 @@ import {
   type Upload,
   VERSION,
 } from "@seshi/model";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CaptureRulesAnswer, readOrgRules } from "./org-rules";
 import { type CapturePaths, capturePaths } from "./paths";
 import { DEFAULT_RULES, decide } from "./rules";
@@ -46,6 +50,22 @@ import {
 import { sessionWord } from "./status";
 import { type PreRedactor, retractHash, Uploader, type UploaderOptions } from "./uploader";
 import { acquireUploaderLock, type HeldUploaderLock } from "./uploader-lock";
+
+/** Called after each read of a file, with where and how much it asked for, until it says it is
+ * done: to write over bytes the uploader has just read. */
+let afterRead: ((position: unknown, length: unknown) => boolean) | undefined;
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readSync: ((...args: unknown[]) => {
+      const n = (fs.readSync as (...all: unknown[]) => number)(...args);
+      if (afterRead?.(args[4], args[3])) afterRead = undefined;
+      return n;
+    }) as typeof fs.readSync,
+  };
+});
 
 /** A server in memory that keeps the upload protocol (X6.3, X4.6): a session's whole log until
  * it holds one with `minLines` lines, then chunks at its offset; a whole log that does not
@@ -519,6 +539,116 @@ describe("the upload protocol", () => {
     await uploader().pass();
     expect(server.uploads.map((u) => u.offset)).toEqual([0, Buffer.byteLength(first)]);
     expect(server.uploads[1]?.transcript).toBe(line("three"));
+  });
+
+  it("sends a transcript whole again when another file takes its place at the same path", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    // Another file, longer, written in its place: not a continuation of what was sent.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    hooked();
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos") + line("tres"));
+    expect(server.uploads.at(-1)).toMatchObject({ offset: 0, replace: true });
+    // Growing after that is a continuation again.
+    appendFileSync(transcript(), line("cuatro"));
+    await uploader().pass();
+    expect(server.uploads.at(-1)?.offset).toBeGreaterThan(0);
+  });
+
+  it("sends a transcript whole again when a file of the same size takes its place", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    // As long as what was sent, so nothing looks new by its size.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos"));
+    expect(readFileSync(next).length).toBe(readFileSync(transcript()).length);
+    renameSync(next, transcript());
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos"));
+    // Untouched since, it is not read again.
+    const before = server.uploads.length;
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(before);
+  });
+
+  it("sends a transcript whole again when a copy that keeps the sent file's modified time takes its place", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    // A whole second, so the copy can be given the very same modified time.
+    const at = new Date("2026-10-31T00:00:00Z");
+    utimesSync(transcript(), at, at);
+    hooked();
+    await uploader().pass();
+    // Past the file system's clock tick, so the copy's changed time is its own.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // As `cp -p` or a restore from a backup leaves it: the same size and modified time.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos"));
+    utimesSync(next, at, at);
+    renameSync(next, transcript());
+    expect(statSync(transcript()).mtimeMs).toBe(at.getTime());
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos"));
+  });
+
+  it("sends nothing of bytes written over in place between reading them and checking them", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    const sent = Buffer.byteLength(line("one") + line("two"));
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    // Just after the new line is read, the same number of bytes is written over it.
+    const other = line("THREE");
+    afterRead = (position, length) => {
+      if (position !== sent || length !== Buffer.byteLength(line("three"))) return false;
+      const fd = openSync(transcript(), "r+");
+      try {
+        writeSync(fd, other, sent);
+      } finally {
+        closeSync(fd);
+      }
+      return true;
+    };
+    await uploader().pass();
+    expect(afterRead).toBeUndefined();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two"));
+    // The next pass sends what the file holds now.
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two") + other);
+  });
+
+  it("appends nothing from a file that took the transcript's place after it was found pending", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    // Found pending as the same file; another takes its place just before its bytes are read.
+    const replacement = line("uno") + line("dos") + line("tres") + line("cuatro");
+    let swap = true;
+    const swapping: CaptureAgent = {
+      ...agent,
+      identify: (path, head) => {
+        if (swap) {
+          swap = false;
+          const next = `${transcript()}.next`;
+          writeFileSync(next, replacement);
+          renameSync(next, transcript());
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await uploader({ agents: [swapping] }).pass();
+    expect(swap).toBe(false);
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two"));
+    await uploader({ agents: [swapping] }).pass();
+    expect(server.sessions.get("s1")?.text).toBe(replacement);
+    expect(server.uploads.at(-1)).toMatchObject({ offset: 0, replace: true });
   });
 
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
@@ -1618,6 +1748,64 @@ describe("a pause stops sessions where they are (F9.5, revised 15 Nov 2026)", ()
       readFileSync(moved).subarray(0, cut).toString("utf8"),
     );
     expect(Buffer.byteLength(server.sessions.get("s1")?.text ?? "")).toBeLessThanOrEqual(cut);
+  });
+
+  it("keeps what the server has when another file takes a paused session's place", async () => {
+    writeFileSync(transcript(), head);
+    hooked();
+    await uploader().pass();
+    await pauseNow();
+    // Another file in its place, longer: its first lines are not the ones the server has.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    hooked();
+    await uploader().pass({ sweep: true });
+    expect(server.uploads).toHaveLength(1);
+    expect(server.sessions.get("s1")?.text).toBe(head);
+  });
+
+  it("counts no work for a paused session whose file was replaced, a rebuild due or not", async () => {
+    writeFileSync(transcript(), head);
+    hooked();
+    await uploader().pass();
+    await pauseNow();
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    await updateState(paths, (s) => {
+      (s.sessions["fake:s1"] as SessionState).rebuild = { at: clock.toISOString(), key: "k1" };
+    });
+    expect(await uploader().pass()).toMatchObject({ uploaded: 0, queued: 0 });
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it("rebuilds a paused session only from the file it was sent from", async () => {
+    writeFileSync(transcript(), head);
+    hooked();
+    await uploader().pass();
+    await pauseNow();
+    await updateState(paths, (s) => {
+      (s.sessions["fake:s1"] as SessionState).rebuild = { at: clock.toISOString(), key: "k1" };
+    });
+    // Found due as the same file; another takes its place just before the rebuild reads it.
+    let swap = true;
+    const swapping: CaptureAgent = {
+      ...agent,
+      identify: (path, text) => {
+        if (swap) {
+          swap = false;
+          const next = `${transcript()}.next`;
+          writeFileSync(next, line("uno") + line("dos") + line("tres"));
+          renameSync(next, transcript());
+        }
+        return agent.identify(path, text);
+      },
+    };
+    await uploader({ agents: [swapping] }).pass();
+    expect(swap).toBe(false);
+    expect(server.uploads).toHaveLength(1);
+    expect(server.sessions.get("s1")?.text).toBe(head);
   });
 
   it("keeps a session started during a pause off, by hook, by sweep or first seen after it", async () => {
