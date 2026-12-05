@@ -37,7 +37,7 @@ light background), plain with `NO_COLOR`, `--no-color` or `--json`. `seshi sessi
 | `--agent <name>` | Only sessions of this format or agent (`claude-code`, `codex`, …) |
 | `--repo <name>` | Only this repository (the session's `repo`, its normalized remote): exactly, or its last path segments (`widget`, `acme/widget`) |
 | `--branch <name>`, `--source <id>` | Only this branch; only sessions written through this source (`upload`, `datadog-prod`) |
-| `--harness <name>`, `--harness-version <v>` | Only sessions run by this harness (the meta record's `source`: `claude-code`, `codex`, `cursor`); only those whose `agent_version` is this: the version the session started on (Cursor: at its latest upload) |
+| `--harness <name>`, `--harness-version <v>` | Only sessions run by this harness (the meta record's `source`: `claude-code`, `codex`, `cursor`); only those whose `agent_version` is this: the version the session started on (Grok Build: at its latest upload) |
 | `--model <name>` | Only sessions that used this model, among every model they used |
 | `--role <role,…>` | Only records of these roles: `user`, `assistant`, `reasoning`, `tool_call`, `tool_result`, `system`, `observation` (`--role tool_result` searches tool output alone) |
 | `--label <key>=<value>` | Only sessions carrying this [label](config.md#labels), key and value exactly (`--label dosu.project=github.com/acme/app`); repeat it for more, and a session must carry every one |
@@ -457,11 +457,11 @@ command's error, the file's head. So each role's text is cut before it is indexe
 `tool_result` and `observation` to 8 KiB, every other role to 32 KiB (`search.max_chars`).
 Words past the cut are not found. The session keeps more than the index, but not tool output
 whole: when a transcript is normalized, each tool result is cut to 2,500 characters, its start
-and end with `… [truncated, N more chars]` between them (Cursor's hooks cut a result at 32,000
+and end with `… [truncated, N more chars]` between them (Grok Build's hooks cut a result at 32,000
 characters before that, [capture.md](capture.md); a tool call's arguments are cut at 20,000).
 So a tool result is found by words in those 2,500 characters only. Its size before the cut is
 kept as its record's and event's `size`: `chars`, its length in code points, and `bytes`, the
-decoded size of its images and documents when it had any (Claude Code). For Cursor, `chars`
+decoded size of its images and documents when it had any (Claude Code). For Grok Build, `chars`
 also counts what the hooks cut. A withheld result has no `size`, and where redaction replaced
 text in a result, its size counts the replacement, so it tells nothing of what was hidden.
 Traces normalized before seshi recorded `size` have none; their original length is what was

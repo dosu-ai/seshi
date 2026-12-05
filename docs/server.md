@@ -204,7 +204,7 @@ keeps the labels it was first stored with.
 ## Deploying
 
 [deploy/README.md](../deploy/README.md) compares the ways to run seshi (serverless, Fargate, EKS,
-any Kubernetes, one VM, or Dosu-hosted) and links the OpenTofu modules, the Helm chart and the
+any Kubernetes, one VM, or Render) and links the OpenTofu modules, the Helm chart and the
 Docker Compose kit for each.
 
 Every release is published as a container image, `ghcr.io/dosu-ai/seshi:<version>`, built
@@ -668,14 +668,14 @@ client's own label (the repository's folder name). These are labels, never a rea
 a session: one that is not fit to keep is left out and the session stored all the same (a `repo`
 with user info or a scheme, an absolute `path_in_repo` or one with `..`, a `commit` that is not
 a sha, anything over 1,024 characters). For a log that names no
-harness version or model (Cursor's), the uploader sends what Cursor's hooks said as
+harness version or model (Grok Build's), the uploader sends what Grok Build's hooks said as
 `harness_version` and `model`: the server uses them only where the log has none. The session's
 metadata then carries `agent_version` and `models` (every model its LLM
 calls named, or its meta record's when none did); the harness is its `source`. For a log that
 names its version (Claude Code, Codex), `agent_version` is the version the session started on:
 a continuation keeps the meta record of the session's first upload, so the stored log stays a
 prefix of itself, and a session resumed under a newer version keeps the older one. A hinted
-version (Cursor's) is the one at the latest upload.
+version (Grok Build's) is the one at the latest upload.
 
 `201` when a trace was written, `200` otherwise:
 
