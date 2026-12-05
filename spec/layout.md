@@ -101,7 +101,7 @@ worker by mistake) never silently lose each other's update:
 | trace objects | Content-addressed; created with `If-None-Match: *`, so the first object for a hash wins |
 | `sources/<id>/health/<day>/<instance>.json` | `If-Match`, by the one process that owns the shard |
 | change entries | Unique keys (stamp, archive id, random suffix); written plainly, before the pointer |
-| `config/*`, `runtime/sources/<id>.json` | With the caller's condition: `If-Match` the ETag read, `If-None-Match: *` to create (the admin API, `seshi admin config push`); `412` to the caller |
+| `config/*`, `runtime/sources/<id>.json`, `runtime/review-keys/<name>.json` | With the caller's condition: `If-Match` the ETag read, `If-None-Match: *` to create (the admin API, `seshi admin config push`); `412` to the caller |
 | `runtime/instances/<process>.json` | Written plainly by the one process it names |
 
 S3 and R2 honour `If-Match` and `If-None-Match` on PUT. The folder store (`file://`) emulates
@@ -379,7 +379,8 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   and, on a server with `server.runtime_config = store`, its runtime config: the data-policy
   sections (`default_visibility`, `filter`, `redaction`, `review`, `records`, `capture`) under
   the server's own files (docs/config.md). Paths in it (`redaction.packs`, `prompt_file`) are
-  relative to `config/`. Review keys are `{ env = … }` references, never values.
+  relative to `config/`. Review keys are `{ env = … }` or `{ stored = "<name>" }` references,
+  never values.
 - `runtime/sources/<id>.json` (`seshi/runtime-source/1`): a source the admin API stored.
   `source` is its settings as in `[[sources]]`, without `id` (the key is); each secret is
   either `{ sealed = "v1.<key id>.<iv>.<box>" }` (AES-256-GCM under a key HKDF-derived from
@@ -387,9 +388,14 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   reference, never a value. `secrets` gives each sealed field's `key_id`, `fingerprint` (an
   HMAC of the value, 12 hex digits) and `updated_at`; then `updated_at` and `updated_by`. Kept
   out of `config/`, which serverless laptops copy.
+- `runtime/review-keys/<name>.json` (`seshi/runtime-review-key/1`): a review key the admin API
+  stored, for a policy's `api_key = { stored = "<name>" }`. `key` is
+  `{ sealed = "v1.<key id>.<iv>.<box>" }`, sealed as a source's secrets are, with
+  `review-key:<name>` as additional data; then `key_id`, `fingerprint`, `updated_at` and
+  `updated_by`. Never a value.
 - `runtime/instances/<process>.json` (`seshi/runtime-instance/1`): what one server process runs:
   `instance`, `process`, `seshi` (its version), `version` (the runtime config version it runs:
-  a hash of the ETags of `config/*` and `runtime/sources/*`), `applied_at`, `at` (written every
+  a hash of the ETags of `config/*`, `runtime/sources/*` and `runtime/review-keys/*`), `applied_at`, `at` (written every
   `server.config_poll`) and `problem` (why it does not run the bucket's version). Removed when
   the process stops, and by any reader when older than a day.
 - `worker/heartbeat.json` (`seshi/heartbeat/1`): the writing process (`instance`, unique per
