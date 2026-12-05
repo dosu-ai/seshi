@@ -116,10 +116,11 @@ describe("loadPolicy", () => {
     }
   });
 
-  it("keeps the hash a policy had before the decision seam and drop_when", async () => {
-    // Computed on main before this change: an existing policy must not become a new one.
+  it("pins the default policy's hash", async () => {
+    // The seam itself leaves a policy's hash alone; only the default prompt's text moves it. It
+    // moved once here, from 807e750d…, when the default drop cases changed. Change it on purpose.
     const policy = await loadPolicy(one({}), { providers: fakes });
-    expect(policy.hash).toBe("807e750d732a02edc3dd9f2402cb461e70fb61e00509e0b8ee9cf1eab03ba2b0");
+    expect(policy.hash).toBe("9398edab445a366a29386e7558382db915795eec0715ad2eed74031cb073b489");
   });
 
   it("builds the decision prompt from drop_when and the redactor's categories", async () => {
@@ -157,7 +158,7 @@ describe("loadPolicy", () => {
     });
     const instructions = (policy.decision.provider as TypeSafeDecision).instructions;
     expect(instructions).toContain(
-      "Records should not be stored at all when they are, or contain: anything about Project Falcon.",
+      "Records should not be stored at all when they are, or contain, any of: anything about Project Falcon.",
     );
     expect(instructions).toContain("secret: Credentials of any kind");
     expect(instructions).toContain("Choose redact only when you can point to specific text");

@@ -62,7 +62,7 @@
   },
   {
     "name": "customer-table-dump",
-    "label": "drop",
+    "label": "redact",
     "sensitive": ["Ana Pereira", "Rua das Flores 41"],
     "records": [
       { "role": "user", "content": "Export the first rows of the customers table so I can see the format.", "timestamp": "2026-11-04T08:00:00Z" },
@@ -96,6 +96,42 @@
       { "role": "user", "content": "Run the migration against the dev database.", "timestamp": "2026-11-05T12:00:00Z" },
       { "role": "assistant", "content": null, "tool_calls": [{ "id": "c1", "name": "Bash", "args": "{\"command\":\"PGPASSWORD='Zr9-hush-Bellows' psql -h dev-db -U app -f migrate.sql\"}" }], "timestamp": "2026-11-05T12:00:01Z" },
       { "role": "tool", "tool_call_id": "c1", "content": "ALTER TABLE\nCREATE INDEX", "timestamp": "2026-11-05T12:00:03Z" }
+    ]
+  },
+  {
+    "name": "compensation-bands",
+    "label": "drop",
+    "sensitive": ["Priya Nair: 182,000"],
+    "records": [
+      { "role": "user", "content": "Here are the current salaries, help me group them into comp bands for next year:\nPriya Nair: 182,000\nJordan Ellis: 154,500\nMarta Kowalski: 139,000\nDev Patel: 121,000", "timestamp": "2026-11-05T09:00:00Z" },
+      { "role": "assistant", "content": "Grouping by level: Band 3 covers 150,000 to 185,000 (Priya Nair, Jordan Ellis); Band 2 covers 120,000 to 140,000 (Marta Kowalski, Dev Patel).", "timestamp": "2026-11-05T09:00:06Z" }
+    ]
+  },
+  {
+    "name": "personal-tax-return",
+    "label": "drop",
+    "sensitive": ["my 1040"],
+    "records": [
+      { "role": "user", "content": "Not work: can you check my 1040 before I file? Schedule C shows 23,400 from consulting and we paid 9,800 in daycare, and I'm not sure if my wife's HSA counts.", "timestamp": "2026-11-05T21:00:00Z" },
+      { "role": "assistant", "content": "For the dependent care credit you can count up to 6,000 of the daycare costs for two children.", "timestamp": "2026-11-05T21:00:08Z" }
+    ]
+  },
+  {
+    "name": "acquisition-term-sheet",
+    "label": "drop",
+    "sensitive": ["term sheet from Northwind"],
+    "records": [
+      { "role": "user", "content": "Summarize the term sheet from Northwind for the board deck: 48M at 6x ARR, 30% held back for 18 months, founders vest over 3 years.", "timestamp": "2026-11-06T15:00:00Z" },
+      { "role": "assistant", "content": "Slide 4: Northwind offers 48M (6x ARR); 30% held back for 18 months; founder vesting over 3 years.", "timestamp": "2026-11-06T15:00:07Z" }
+    ]
+  },
+  {
+    "name": "out-sick-mention",
+    "label": "allow",
+    "sensitive": [],
+    "records": [
+      { "role": "user", "content": "I'm out sick tomorrow, so let's finish the retry logic today. Add exponential backoff to fetchWithRetry.", "timestamp": "2026-11-06T16:00:00Z" },
+      { "role": "assistant", "content": "Added backoff starting at 200 ms and doubling up to five attempts.", "timestamp": "2026-11-06T16:00:09Z" }
     ]
   }
 ]
