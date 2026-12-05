@@ -817,6 +817,12 @@ export function assertPurgeStoreUrl(url: string): void {
   }
   const raw = match[2] ?? "";
   const trimmed = raw.endsWith("/") ? raw.slice(0, -1) : raw;
+  // "s3://bucket//" would pass a segment check after trimming, then resolve to the bucket root.
+  if (raw.length > 0 && trimmed.length === 0) {
+    throw new StoreError(
+      `refusing purge: configured S3 prefix in ${JSON.stringify(url)} must not contain empty segments`,
+    );
+  }
   if (trimmed.length > 0) {
     const segments = trimmed.split("/");
     for (const seg of segments) {

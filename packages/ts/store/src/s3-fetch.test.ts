@@ -646,6 +646,45 @@ describe("S3Store object versions", () => {
     expect((delErr as AccessDenied).key).toBe("owners/a/k");
   });
 
+  it("accepts the extra scalar fields MinIO and Ceph RGW put in version listings", async () => {
+    // MinIO puts ETag, Size and StorageClass on delete markers; Ceph RGW adds Type to versions.
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+        <Name>b</Name><Prefix>p/owners/a/sessions/s1/</Prefix><KeyMarker></KeyMarker>
+        <VersionIdMarker></VersionIdMarker><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key><VersionId>v2</VersionId>
+          <IsLatest>true</IsLatest><LastModified>2026-12-05T00:00:00.000Z</LastModified>
+          <ETag>&quot;abc&quot;</ETag><Size>12</Size><StorageClass>STANDARD</StorageClass>
+          <Type>Normal</Type>
+          <Owner><ID>o</ID><DisplayName>o</DisplayName></Owner>
+        </Version>
+        <DeleteMarker>
+          <Key>p/owners/a/sessions/s1/trace.1.json.gz</Key><VersionId>v3</VersionId>
+          <IsLatest>true</IsLatest><LastModified>2026-12-05T00:00:00.000Z</LastModified>
+          <ETag></ETag><Size>0</Size><StorageClass>STANDARD</StorageClass>
+          <Owner><ID>o</ID><DisplayName>o</DisplayName></Owner>
+        </DeleteMarker>
+      </ListVersionsResult>`;
+    const { fetch } = fakeFetch(() => new Response(xml));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    const page = await store.listVersions("owners/a/sessions/s1/");
+    expect(page.versions).toEqual([
+      expect.objectContaining({
+        key: "owners/a/sessions/s1/metadata.json",
+        versionId: "v2",
+        isLatest: true,
+        deleteMarker: false,
+      }),
+      expect.objectContaining({
+        key: "owners/a/sessions/s1/trace.1.json.gz",
+        versionId: "v3",
+        isLatest: true,
+        deleteMarker: true,
+      }),
+    ]);
+  });
+
   it("rejects namespace-prefixed elements, mismatched or unbalanced tags, and unexpected structure", async () => {
     const badBodies = [
       // Namespace-prefixed Version element (must fail closed, never return 0 versions).

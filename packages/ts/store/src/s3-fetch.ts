@@ -265,11 +265,11 @@ function parseListVersionsXml(xml: string, label: string): VersionListing {
           validateLeafContainer(sub, RESTORE_STATUS_LEAF_TAGS, label);
           continue;
         }
-        if (!allowedLeaves.has(sub.tag)) {
-          failXml(label, `unexpected element <${sub.tag}> in <${child.tag}>`);
-        }
+        // Providers add their own scalar fields (MinIO puts ETag, Size and StorageClass on delete
+        // markers; Ceph RGW adds Type). Accept any unprefixed leaf; only the fields purge acts on
+        // are required and checked.
         const value = readLeaf(sub, label);
-        if (sub.tag === "ChecksumAlgorithm") continue;
+        if (!allowedLeaves.has(sub.tag) || sub.tag === "ChecksumAlgorithm") continue;
         if (fields.has(sub.tag)) {
           failXml(label, `duplicate element <${sub.tag}> in <${child.tag}>`);
         }

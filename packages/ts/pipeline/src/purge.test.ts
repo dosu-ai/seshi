@@ -32,7 +32,7 @@ import {
   StoreUnsupported,
 } from "@seshi/store";
 import { afterEach, describe, expect, it } from "vitest";
-import { PurgeIncompleteError, purgeSession, tombstone } from "./ingest";
+import { assertPurgeStoreUrl, PurgeIncompleteError, purgeSession, tombstone } from "./ingest";
 import { StoreSeshi } from "./store-seshi";
 
 interface VersionEntry {
@@ -519,6 +519,14 @@ describe("purgeSession", () => {
       ).rejects.toBeInstanceOf(StoreError);
       expect(fetchCalls, url).toBe(0);
     }
+
+    // The configured URL is checked before the store trims it: "s3://acme//" would otherwise
+    // pass, then resolve to the bucket root.
+    for (const url of ["s3://acme//", "s3://acme///", "s3://acme/a//"]) {
+      expect(() => assertPurgeStoreUrl(url), url).toThrow(StoreError);
+    }
+    expect(() => assertPurgeStoreUrl("s3://acme/")).not.toThrow();
+    expect(() => assertPurgeStoreUrl("s3://acme/a/")).not.toThrow();
 
     // Also validates metadata key with verifyVersionKey before the very first GET.
     let getCalls = 0;
