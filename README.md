@@ -3,7 +3,7 @@
   <img src="brand/lockup/seshi-lockup-light-outlined.svg" alt="seshi" width="272" height="80">
 </picture>
 
-**Seshi is an open-source toolkit for capturing, redacting, storing, and analyzing coding agent sessions.** It works across agents and environments within your infrastructure.
+**Seshi is an open source toolkit for capturing, redacting, storing, and analyzing coding agent sessions.** It works across agents and environments within your infrastructure.
 
 ## Who is Seshi for?
 
