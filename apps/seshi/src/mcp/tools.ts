@@ -242,9 +242,18 @@ function sqlRefusal(err: unknown): string | undefined {
   return undefined;
 }
 
+function indexVisibility(backend: Pick<Backend, "searchScope" | "includePrivate">): string {
+  if (backend.searchScope === "mine") return "own sessions only";
+  return backend.searchScope === "all" && backend.includePrivate
+    ? "including owner-only"
+    : "own + org";
+}
+
 /** Who a `sql` answer was answered as, as a result's header says it. */
-export function sqlScopeOf(scope: SqlScope): string {
-  if (scope.role === "local") return `as ${scope.as} (this machine's index: own + org)`;
+export function sqlScopeOf(scope: SqlScope, backend: Backend): string {
+  if (scope.role === "local") {
+    return `as ${scope.as} (this machine's index: ${indexVisibility(backend)})`;
+  }
   if (scope.role === "admin" || scope.role === "service") {
     return `as ${scope.as} (${scope.role}: every session)`;
   }
@@ -328,8 +337,13 @@ function pick<T extends object>(args: Args, names: readonly string[]): Partial<T
 }
 
 /** Who is asking, as a result's header says it. */
-export function scopeOf(me: Identity, mode: Backend["mode"]): string {
-  if (mode === "serverless") return `as ${me.owner} (this machine's bucket key: own + org)`;
+export function scopeOf(me: Identity, backend: Backend, tool: ToolName): string {
+  if (backend.mode === "serverless") {
+    if (tool === "read_session") {
+      return `as ${me.owner} (this machine's bucket key: ${backend.includePrivate ? "all readable sessions" : "own + org"})`;
+    }
+    return `as ${me.owner} (this machine's index: ${indexVisibility(backend)})`;
+  }
   const role = me.role ?? "member";
   const scopes = me.scopes ?? [];
   if (!scopes.includes("search")) return `as ${me.owner} (${role}: own sessions only)`;
@@ -513,13 +527,13 @@ export class Tools {
     return SQL_TOOL;
   }
 
-  private async scope({ backend, notice }: HostBackend): Promise<string> {
+  private async scope({ backend, notice }: HostBackend, tool: ToolName): Promise<string> {
     let me = this.identities.get(backend);
     if (me === undefined) {
       me = await backend.me();
       this.identities.set(backend, me);
     }
-    const scope = scopeOf(me, backend.mode);
+    const scope = scopeOf(me, backend, tool);
     return notice === undefined ? scope : `${scope} · warning: ${notice}`;
   }
 
@@ -531,7 +545,7 @@ export class Tools {
       check(definition, args);
       const opened = await this.host.backend();
       const { backend } = opened;
-      const scope = await this.scope(opened);
+      const scope = await this.scope(opened, definition.name);
       header = headerLine(now, scope);
       switch (definition.name) {
         case "list_sessions":
@@ -568,7 +582,7 @@ export class Tools {
       ...(until !== undefined ? { until } : {}),
     };
     const result = await backend.sql(request);
-    const scope = sqlScopeOf(result.scope);
+    const scope = sqlScopeOf(result.scope, backend);
     const header = headerLine(
       now,
       `${notice === undefined ? scope : `${scope} · warning: ${notice}`} · ${result.index.backend} index, ${result.index.dialect}`,

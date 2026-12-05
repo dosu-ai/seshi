@@ -10,6 +10,7 @@ import {
   loadServerlessConfig,
   resolveSteps,
   revealBucketCredentials,
+  type SearchScope,
   type ServerConfig,
   secretsIn,
 } from "@seshi/config";
@@ -84,6 +85,8 @@ export interface ServerlessOpenOptions {
   flags?: readonly FlagValue[];
   /** Keep a search index (`[search] enabled`, else the shared config's). */
   search?: boolean;
+  /** Include other owners' private sessions on this read. */
+  includePrivate?: boolean;
   /** Run the storage test now when the cached result is older than a day (writes only). */
   storageTest?: boolean;
   /** Refresh the shared settings even when the cache is fresh. */
@@ -95,6 +98,8 @@ export interface ServerlessOpenOptions {
 }
 
 export interface ServerlessBucket {
+  searchScope: SearchScope;
+  includePrivate: boolean;
   instance: Instance;
   owner: string;
   marker: LayoutMarker;
@@ -569,6 +574,8 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
 
   return {
     instance,
+    includePrivate: options.includePrivate ?? false,
+    searchScope: scope,
     owner,
     marker,
     settings,

@@ -37,8 +37,10 @@ For `sql` from CI, create a service token with the scope:
 `seshi tokens create service --service reports --scope search --scope sql`. A session token is
 renewed through your sign-in as the CLI renews it, so a long agent session keeps working.
 `--tools list_sessions,search` lists only those tools. In serverless mode the tools read the
-bucket and this machine's search index directly (`--include-private` reads others' owner-only
-sessions too, as the CLI's reads do).
+bucket and this machine's search index directly. With `--include-private`, `read_session` reads
+others' owner-only sessions too, as the CLI's reads do. `search` and `sql` include them only when
+the laptop's index holds them, which takes `scope = "all"` under `[search]` in the CLI config
+([serverless.md](serverless.md)); at the default scope they answer with an error that says so.
 
 `seshi mcp` starts even when the server cannot be reached or you are not signed in; every tool
 call then answers with the error, so the agent can tell you what to fix. Nothing but protocol

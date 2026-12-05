@@ -46,9 +46,9 @@ A bucket can move between the two modes ([below](#switching-modes)).
   its folder.
 - **"Visible only to its owner" is kept by the CLI, not enforced.** Reads (`sessions ls`, `show`,
   `export`, `search`, `explore`, `doctor`) apply the server's rule: your own sessions and every
-  `org` session. `--include-private` on `sessions`, `search` and `explore` shows owner-only
-  sessions too. That flag is not a permission: a key that can read the bucket can read every
-  session in it. `default_visibility` stays `"org"`, and a repo's `.seshi/config.toml` with
+  `org` session. Bucket reads such as `sessions ls` and `sessions read` take `--include-private`
+  at any index scope. The bucket key decides which sessions they can read. For indexed reads,
+  see [Search](#search). `default_visibility` stays `"org"`, and a repo's `.seshi/config.toml` with
   `visibility = "owner"` still narrows it.
 
 ## Setting it up
@@ -417,8 +417,17 @@ settings ([config.md](config.md#review)):
 Each laptop keeps its own index. `[search]` in the CLI config ([config.md](config.md#serverless-mode))
 decides whether it does (`enabled`, by default the shared config's `search.enabled`) and what it
 holds (`scope`): `"mine"` (only your sessions; the one scope a key that reads only its own
-folder can use), `"visible"` (the default: yours and every `org` session) or `"all"` (owner-only
-sessions too, as `--include-private` on every search).
+folder can use), `"visible"` (the default: yours and every `org` session) or `"all"` (every session the key can read).
+
+To search other owners' private sessions, set `scope = "all"` under `[search]` in the laptop's
+CLI `config.toml`. Pass `--include-private` to `search`, `sql` or `sessions recent`. Without the
+flag, these commands show only your sessions and those shared with the team. At `"visible"`,
+the flag exits with code 3 and tells you which setting to change. At `"mine"`, the flag exits
+with code 3 because the index holds only your sessions.
+
+`seshi mcp --include-private` starts at every scope. Its `search` and `sql` tools give the
+same scope errors. `list_sessions` lists what the configured index holds. `read_session` reads
+the bucket directly. Listing MCP tools and running `seshi sql --schema` skip index catch-up.
 
 The daemon catches the index up every `search.interval`. `seshi search` (and `seshi sql`) uses
 the index as it is when it caught up within twice that interval and its owner's change
@@ -432,7 +441,7 @@ and says how to turn it on. Turning it off does not delete the index file yet. S
 
 `seshi sql` reads the same index, in a worker process this laptop starts for it
 (`search.sql.workers`, 1 by default), as its own user: the views hold what `seshi search`
-shows (your sessions and the org's, owner-only ones too with `--include-private`); the window
+shows. The window
 (`--since`, `--until`, the last 30 days by default) still applies
 ([search.md](search.md#sql)). A shared config's `search.sql.members` is a server setting, and
 ignored here.

@@ -15,7 +15,8 @@ import { USER_AGENT } from "../user-agent";
 import type { CommandContext } from "./index";
 
 const USAGE = `usage: seshi mcp [--server <url>] [--token <token> [--user <name>]] [--tools ${TOOL_NAMES.join(",")}]
-                 [--include-private]   serverless mode: owner-only sessions too
+                 [--include-private]   serverless: read other owners' private sessions
+  With this flag, search and sql require search.scope = "all". list_sessions uses the configured index.
   An MCP server on stdin and stdout for coding agents, with this machine's seshi login
   (or --token, or SESHI_TOKEN). For example: claude mcp add seshi -- seshi mcp`;
 
@@ -37,7 +38,11 @@ const INSTRUCTIONS = [
 /** Where the tools' backend comes from: made once, or (with the login) afresh for each call, so
  * a session token that ran out is renewed as the CLI renews it. A failure is the call's answer,
  * not the command's: the server starts whatever the backend's state. */
-export function backendSource(ctx: CommandContext, values: Values): () => Promise<HostBackend> {
+export function backendSource(
+  ctx: CommandContext,
+  values: Values,
+  resources?: AsyncDisposableStack,
+): () => Promise<HostBackend> {
   const token = values.token ?? ctx.env.SESHI_TOKEN;
   let account: Account | undefined;
   const opened = () => {
@@ -66,6 +71,10 @@ export function backendSource(ctx: CommandContext, values: Values): () => Promis
     };
   }
   let serverless: Promise<Backend> | undefined;
+  resources?.defer(async () => {
+    const backend = await serverless?.catch(() => undefined);
+    await backend?.close();
+  });
   return async () => {
     const account = opened();
     if (values.server === undefined && isServerless(account.cli)) {
@@ -147,9 +156,10 @@ export async function run(ctx: CommandContext): Promise<number> {
   };
   // Set once the server is made: `sql` can come in after the first tools/list.
   let listChanged = () => {};
+  await using resources = new AsyncDisposableStack();
   const tools = new Tools(
     {
-      backend: backendSource(quiet, values),
+      backend: backendSource(quiet, values, resources),
       now: () => new Date(),
       onListChanged: () => listChanged(),
     },

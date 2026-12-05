@@ -36,7 +36,7 @@ import { cwdConfigHint, openServer, serverFailure } from "./server-instance";
 const USAGE = [
   'usage: seshi sql "<statement>" [--since <time|30d>] [--until <time|age>] [--max-rows <n>]',
   "                 [--server <url>] [--token <t> [--user <name>]] [--config <file>] [--set path=value]… [--json]",
-  "                 [--include-private]   serverless mode: owner-only sessions too",
+  '                 [--include-private]   serverless: queries require search.scope = "all" to include other owners\' private sessions',
   "       seshi sql --schema [--since …] [--until …] [… the same connection options]",
   "",
   "One read-only SELECT over the views sessions, events and llm_calls (seshi sql --schema shows",
@@ -147,7 +147,7 @@ function backendRun(ctx: CommandContext, json: boolean, backend: Backend): Run {
   };
   return {
     sql: (request) => backend.sql(request, hooks),
-    schema: (window) => backend.sqlSchema(window, hooks),
+    schema: (window) => backend.sqlSchema(window),
   };
 }
 
@@ -177,11 +177,7 @@ function instanceRun(ctx: CommandContext, json: boolean, instance: Instance): Ru
       await ready();
       return service.query(caller, request);
     },
-    schema: async (window) => {
-      const service = sql();
-      await ready();
-      return service.schema(caller, window);
-    },
+    schema: (window) => sql().schema(caller, window),
   };
 }
 
@@ -287,6 +283,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     }
     if (isServerless(cli)) {
       backend = await openBackend(ctx, account, {
+        indexedQuery: !values.schema,
         includePrivate: values["include-private"] === true,
       });
       return await answer(ctx, json, backendRun(ctx, json, backend), values, statement, style);
