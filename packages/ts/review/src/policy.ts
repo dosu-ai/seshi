@@ -134,7 +134,7 @@ export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFacto
         apiKey,
         baseUrl: step.base_url,
         instructions,
-        longContext: step.long_context ?? true,
+        longContext: step.long_context ?? false,
         ...(fetcher ? { fetch: fetcher } : {}),
       });
     }

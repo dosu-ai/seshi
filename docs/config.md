@@ -498,7 +498,7 @@ The first policy whose scope names an envelope reviews it.
 | `repos` | `[]` (all) | Globs over the session's project; a session without one matches only a policy with no `repos` |
 | `on_failure` | `"drop"` | After the last retry: `drop` the envelope (a drop record, `review_failed`), or `skip` (store it with regex redaction only, recorded as `skipped`) (F3.4) |
 | `retries` | `3` | Retries of a failed call, or of an answer that does not fit, with backoff (up to 10) |
-| `max_input_chars` | `100000`; `40000` for `typesafe` with `long_context = false` | Record text per model call; a longer envelope is split by turn (F3.7) |
+| `max_input_chars` | `100000`; `40000` for `typesafe` unless `long_context = true` | Record text per model call; a longer envelope is split by turn (F3.7) |
 | `drop_when` | `[]` (seshi's four default cases) | What must never be stored, one plain-language case each; seshi writes them, with the redactor's `categories`, into the decision prompt ([model-review.md](model-review.md)). Not with a decision `prompt` or `prompt_file` |
 | `decision`, `redactor` | | The two steps (below) |
 
@@ -514,8 +514,8 @@ Each step takes:
 | `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included. Not for `typesafe`, which writes no text |
 | `effort` | the model's own | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max` |
 | `max_input_tokens` | `100000` | `anthropic` only (at least `10000`): the most input tokens one call may send, prompt and schema included (Haiku's lower rate card covers prompts up to 100k tokens). A request too large to be within it by its bytes alone is counted with Anthropic's free token counting endpoint first, and a part that is over is split again; a single field that cannot be split under it fails as `too_long` |
-| `timeout` | `"60s"`; `"30s"` for `typesafe` (`"10s"` with `long_context = false`) | How long one call may take |
-| `long_context` | `true` | Decision step, `typesafe` only: send Jev's long-context header (262k tokens a question), so parts stay 100,000 characters. `false` keeps Jev's default 32k limit, and parts default to 40,000 characters |
+| `timeout` | `"60s"`; `"10s"` for `typesafe` (`"30s"` with `long_context = true`) | How long one call may take |
+| `long_context` | `false` | Decision step, `typesafe` only: `true` sends Jev's long-context header (262k tokens a question), so parts stay 100,000 characters. Off, Jev keeps its default 32k limit, parts default to 40,000 characters, and answers come faster |
 | `thresholds` | `{ drop = 0.9, redact = 0.5 }` on `typesafe` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1], and `redact` no higher than `drop` |
 
 The redactor also takes `categories` (`name`, `description`, `examples`): what it looks for, and

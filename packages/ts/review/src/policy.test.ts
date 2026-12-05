@@ -148,7 +148,7 @@ describe("loadPolicy", () => {
     const policy = await loadPolicy(one({ ...jev, drop_when: ["anything about Project Falcon"] }));
     expect(policy.decision.provider).toBeInstanceOf(TypeSafeDecision);
     expect(policy.decision).toMatchObject({
-      timeoutMs: 30_000,
+      timeoutMs: 10_000,
       thresholds: { drop: 0.9, redact: 0.5 },
     });
     expect(policy.decision.provider).toMatchObject({
@@ -162,12 +162,12 @@ describe("loadPolicy", () => {
     );
     expect(instructions).toContain("secret: Credentials of any kind");
     expect(instructions).toContain("Choose redact only when you can point to specific text");
-    expect(policy.maxInputChars).toBe(100_000);
+    expect(policy.maxInputChars).toBe(40_000);
 
-    const short = await loadPolicy(
-      one({ ...jev, decision: { ...jev.decision, long_context: false } }),
+    const long = await loadPolicy(
+      one({ ...jev, decision: { ...jev.decision, long_context: true } }),
     );
-    expect(short.maxInputChars).toBe(40_000);
+    expect(long.maxInputChars).toBe(100_000);
   });
 
   it("hashes a decision model's effective thresholds and long context", async () => {
@@ -179,10 +179,10 @@ describe("loadPolicy", () => {
     const hash = async (policy: ReviewPolicy) => (await loadPolicy(policy)).hash;
     const base = await hash(jev());
     // The defaults written out are the same policy.
-    expect(await hash(jev({ thresholds: { drop: 0.9, redact: 0.5 }, long_context: true }))).toBe(
+    expect(await hash(jev({ thresholds: { drop: 0.9, redact: 0.5 }, long_context: false }))).toBe(
       base,
     );
-    for (const change of [{ thresholds: { redact: 0.6 } }, { long_context: false }]) {
+    for (const change of [{ thresholds: { redact: 0.6 } }, { long_context: true }]) {
       expect(await hash(jev(change))).not.toBe(base);
     }
   });

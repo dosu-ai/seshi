@@ -922,7 +922,7 @@
                 "maximum": 10
               },
               "max_input_chars": {
-                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe with long_context = false.",
+                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe unless long_context = true.",
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 9007199254740991
@@ -1049,7 +1049,7 @@
                     "maximum": 9007199254740991
                   },
                   "long_context": {
-                    "description": "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. true by default; false limits parts to 40,000 characters.",
+                    "description": "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. false by default: Jev's 32k-token limit, parts of 40,000 characters, faster answers.",
                     "type": "boolean"
                   },
                   "thresholds": {
