@@ -917,7 +917,7 @@ in any of them.
 | Key | Default | |
 |---|---|---|
 | `enabled` | the shared config's `search.enabled` | Keep a search index on this machine. `seshi init --serverless` writes the shared config's value here |
-| `scope` | `"visible"` | What the index holds: `"mine"` (your sessions only; the scope for a key that reads only its own folder, which `seshi init --serverless` sets for such a key), `"visible"` (yours and every `org` session), or `"all"` (owner-only sessions too, as `--include-private` on every search). Changing it (or the owner) empties the index and builds it again |
+| `scope` | `"visible"` | What the index holds: `"mine"` (your sessions only; the scope for a key that reads only its own folder, which `seshi init --serverless` sets for such a key), `"visible"` (yours and every `org` session), or `"all"` (every session the key can read). To see other owners' private sessions in results, pass `--include-private`. At the default scope the flag builds a temporary index for that command. Changing it (or the owner) empties the index and builds it again |
 
 **`[local]`** is the old name of `[serverless]` (F11.1), from local mode, and is still read:
 `local.config` (`SESHI_LOCAL__CONFIG`) names a server config whose `[store]` gives the bucket,

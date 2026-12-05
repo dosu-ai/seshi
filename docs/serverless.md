@@ -46,7 +46,7 @@ A bucket can move between the two modes ([below](#switching-modes)).
   its folder.
 - **"Visible only to its owner" is kept by the CLI, not enforced.** Reads (`sessions ls`, `show`,
   `export`, `search`, `explore`, `doctor`) apply the server's rule: your own sessions and every
-  `org` session. `--include-private` on `sessions`, `search` and `explore` shows owner-only
+  `org` session. `--include-private` on `sessions`, `search`, `sql`, `mcp` and `explore` shows owner-only
   sessions too. That flag is not a permission: a key that can read the bucket can read every
   session in it. `default_visibility` stays `"org"`, and a repo's `.seshi/config.toml` with
   `visibility = "owner"` still narrows it.
@@ -417,8 +417,13 @@ settings ([config.md](config.md#review)):
 Each laptop keeps its own index. `[search]` in the CLI config ([config.md](config.md#serverless-mode))
 decides whether it does (`enabled`, by default the shared config's `search.enabled`) and what it
 holds (`scope`): `"mine"` (only your sessions; the one scope a key that reads only its own
-folder can use), `"visible"` (the default: yours and every `org` session) or `"all"` (owner-only
-sessions too, as `--include-private` on every search).
+folder can use), `"visible"` (the default: yours and every `org` session) or `"all"` (every session the key can read).
+
+Pass `--include-private` to include other owners' private sessions in results. At the default
+`"visible"` scope, seshi builds a temporary index for that command and removes it when the
+backend closes. For repeated searches, set `scope = "all"` to keep those sessions in the
+laptop's index. You still need the flag to see them. At `"mine"` scope, indexed queries only
+read your folder, even with the flag.
 
 The daemon catches the index up every `search.interval`. `seshi search` (and `seshi sql`) uses
 the index as it is when it caught up within twice that interval and its owner's change

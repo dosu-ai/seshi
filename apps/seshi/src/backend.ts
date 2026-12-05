@@ -113,6 +113,7 @@ export function sessionRefText(ref: SessionRef): string {
 }
 
 export interface Backend {
+  readonly includePrivate?: boolean;
   mode: "server" | "serverless";
   where: string;
   me(): Promise<Identity>;
@@ -234,12 +235,11 @@ export class ServerBackend implements Backend {
 export class ServerlessBackend implements Backend {
   readonly mode = "serverless";
 
-  constructor(
-    readonly bucket: ServerlessBucket,
-    /** `--include-private`: read every session the key can, owner-only ones included. Not a
-     * permission: a key that can read the bucket can read every session. */
-    readonly includePrivate = false,
-  ) {}
+  constructor(readonly bucket: ServerlessBucket) {}
+
+  get includePrivate(): boolean {
+    return this.bucket.includePrivate;
+  }
 
   get instance(): Instance {
     return this.bucket.instance;
@@ -520,11 +520,12 @@ export async function openBackend(
       env: account.env,
       home: account.home,
       integrations: await ctx.integrations(),
+      includePrivate: options.includePrivate,
       secrets: account.secrets,
       write: false,
     });
     for (const warning of bucket.warnings) ctx.stderr(`seshi: warning: ${warning}`);
-    return new ServerlessBackend(bucket, options.includePrivate ?? false);
+    return new ServerlessBackend(bucket);
   }
   const server = serverOf(account, options.server);
   if (server === undefined) throw new NotSignedIn(undefined);

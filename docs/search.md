@@ -60,7 +60,8 @@ Where it searches:
   before each search, and built from scratch the first time (which reads every change entry
   once). In serverless mode the index holds what `[search] scope` lets in, the daemon keeps it
   caught up, and a search reuses it when it caught up within twice `search.interval`; a change
-  of scope or owner empties it and builds it again
+  of scope or owner empties it and builds it again. With the default scope, `--include-private`
+  builds a temporary index that also holds other owners' private sessions
   ([serverless.md](serverless.md#search)). `seshi search --status` says where the index file is and what it holds;
   `seshi search --rebuild` drops it and builds it again. With a server whose index is shared
   (`search.backend = "lance"`, [below](#a-shared-index-lancedb)), the CLI only reads it, as an

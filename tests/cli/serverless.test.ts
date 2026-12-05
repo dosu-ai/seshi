@@ -83,6 +83,31 @@ describe("a serverless machine", () => {
     expect(run.code, run.err).toBe(0);
   });
 
+  it("finds another owner's private session only with --include-private", async () => {
+    const file = join(machine.dir, "private-session.jsonl");
+    writeFileSync(file, CLAUDE);
+    const upload = await machine.seshi(["upload", "--private", "--agent", "claude-code", file]);
+    expect(upload.code, upload.out + upload.err).toBe(0);
+
+    const bob = new Machine();
+    try {
+      const init = await bob.seshi(["init", "--serverless", "--url", url, "--owner", "bob"]);
+      expect(init.code, init.err).toBe(0);
+      const search = async (...flags: string[]) => {
+        const run = await bob.seshi(["search", "auth flow", "--json", ...flags]);
+        expect(run.code, run.err).toBe(0);
+        return JSON.parse(run.out).results;
+      };
+      expect(await search()).toEqual([]);
+      expect(await search("--include-private")).toMatchObject([
+        { owner: "alice", session_id: "private-session" },
+      ]);
+      expect(await search()).toEqual([]);
+    } finally {
+      bob.cleanup();
+    }
+  });
+
   it("refuses an ordinary command against a bucket nobody set up", async () => {
     machine.cliConfig(`[serverless]\nurl = "${url}-other"\nowner = "alice"\n`);
     const ls = await machine.seshi(["sessions", "ls"]);

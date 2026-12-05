@@ -2,7 +2,7 @@
  * key the bucket limits, and the shared settings in `config/`. The bucket's permissions are
  * the only roles; a refusal becomes a message. */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliConfigSchema } from "@seshi/config";
@@ -20,7 +20,7 @@ import {
   type Store,
   setLayout,
 } from "@seshi/store";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it } from "vitest";
 import { MemorySecrets } from "../account/secrets";
 import { ServerlessBackend } from "../backend";
 import { Refused } from "../cli/failures";
@@ -142,13 +142,14 @@ async function laptop(
     integrations: INTEGRATIONS,
     secrets: options.secrets ?? new MemorySecrets(),
     write: options.write ?? true,
+    includePrivate: options.includePrivate,
     refreshShared: true,
     store,
   });
   opened.push(bucket);
   return {
     bucket,
-    backend: new ServerlessBackend(bucket, options.includePrivate ?? false),
+    backend: new ServerlessBackend(bucket),
     store,
   };
 }
@@ -210,13 +211,17 @@ describe("two laptops on one bucket (F11.4, F11.5)", () => {
     const alice = await laptop("alice", member("alice"), { write: false });
     expect((await alice.backend.sql(request)).rows).toEqual([["open"]]);
     expect((await bob.backend.sql(request)).rows).toEqual([["open"], ["private"]]);
-    // --include-private, over an index that holds every session (search.scope = "all").
     const curious = await laptop("alice", member("alice"), {
       includePrivate: true,
-      scope: "all",
       write: false,
     });
     expect((await curious.backend.sql(request)).rows).toEqual([["open"], ["private"]]);
+    const index = await curious.bucket.instance.search?.status();
+    assert.isDefined(index);
+    expect(index.sessions).toBe(2);
+    expect((await alice.bucket.instance.search?.status())?.sessions).toBe(1);
+    await curious.backend.close();
+    expect(existsSync(index.location)).toBe(false);
   });
 
   it("fills a page past sessions the viewer may not read", async () => {
@@ -265,7 +270,7 @@ describe("two laptops on one bucket (F11.4, F11.5)", () => {
   it("searches its own sessions with scope mine, without listing other owners", async () => {
     const alice = await laptop("alice", member("alice"));
     await alice.bucket.instance.localSessions("alice", "claimed").ingest(upload("a1"));
-    const bob = await laptop("bob", ownOnly("bob"), { scope: "mine" });
+    const bob = await laptop("bob", ownOnly("bob"), { scope: "mine", includePrivate: true });
     await bob.bucket.instance.localSessions("bob", "claimed").ingest(upload("b1"));
     const found = await bob.backend.search({ q: "auth flow" });
     expect(found.results.map((r) => `${r.owner}/${r.session_id}`)).toEqual(["bob/b1"]);

@@ -218,8 +218,9 @@ folder.
   file, no downloads, no catch-up; `seshi search` exits 3 with "search is off on this machine:
   set [search] enabled = true in <path>". Turning it off deletes the index file.
 - `[search] scope`: `"mine"` (only your sessions are downloaded and indexed), `"visible"` (the
-  default: yours and the org's), `"all"` (also others' owner-only sessions; the same as
-  `--include-private` on every search).
+  default: yours and the org's), `"all"` (also others' owner-only sessions). To include those
+  sessions in results, pass `--include-private`. At the default scope the flag builds a
+  temporary index for that command.
 - The daemon catches up the index every `search.interval` while it runs. `seshi search` uses the
   index as it is when the last catch-up is within twice the interval, and catches up first
   otherwise. Results show how fresh the index is.

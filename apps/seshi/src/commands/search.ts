@@ -707,7 +707,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       // Spelled as the uploader records its target (capture-runtime's serverless sink).
       const searched = `serverless: ${serverlessOf(cli)?.url ?? "the bucket"}`;
       backend = await openBackend(ctx, account, {
-        includePrivate: values["include-private"] === true,
+        includePrivate: mode === "query" && values["include-private"] === true,
       });
       if (mode === "query") {
         return await query(ctx, json, backend, request as SearchRequest, style, searched);

@@ -243,8 +243,10 @@ function sqlRefusal(err: unknown): string | undefined {
 }
 
 /** Who a `sql` answer was answered as, as a result's header says it. */
-export function sqlScopeOf(scope: SqlScope): string {
-  if (scope.role === "local") return `as ${scope.as} (this machine's index: own + org)`;
+export function sqlScopeOf(scope: SqlScope, includePrivate = false): string {
+  if (scope.role === "local") {
+    return `as ${scope.as} (this machine's index: ${includePrivate ? "including owner-only" : "own + org"})`;
+  }
   if (scope.role === "admin" || scope.role === "service") {
     return `as ${scope.as} (${scope.role}: every session)`;
   }
@@ -328,8 +330,10 @@ function pick<T extends object>(args: Args, names: readonly string[]): Partial<T
 }
 
 /** Who is asking, as a result's header says it. */
-export function scopeOf(me: Identity, mode: Backend["mode"]): string {
-  if (mode === "serverless") return `as ${me.owner} (this machine's bucket key: own + org)`;
+export function scopeOf(me: Identity, mode: Backend["mode"], includePrivate = false): string {
+  if (mode === "serverless") {
+    return `as ${me.owner} (this machine's bucket key: ${includePrivate ? "including owner-only" : "own + org"})`;
+  }
   const role = me.role ?? "member";
   const scopes = me.scopes ?? [];
   if (!scopes.includes("search")) return `as ${me.owner} (${role}: own sessions only)`;
@@ -519,7 +523,7 @@ export class Tools {
       me = await backend.me();
       this.identities.set(backend, me);
     }
-    const scope = scopeOf(me, backend.mode);
+    const scope = scopeOf(me, backend.mode, backend.includePrivate);
     return notice === undefined ? scope : `${scope} · warning: ${notice}`;
   }
 
@@ -568,7 +572,7 @@ export class Tools {
       ...(until !== undefined ? { until } : {}),
     };
     const result = await backend.sql(request);
-    const scope = sqlScopeOf(result.scope);
+    const scope = sqlScopeOf(result.scope, backend.includePrivate);
     const header = headerLine(
       now,
       `${notice === undefined ? scope : `${scope} · warning: ${notice}`} · ${result.index.backend} index, ${result.index.dialect}`,

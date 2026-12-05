@@ -146,7 +146,7 @@ the rest (F11.4):
 
 - Reads (`sessions ls`, `show`, `export`, `search`, `explore`, `doctor`) apply the server's
   rule: your own sessions and every `org` session. `sessions --owner bob` shows bob's `org`
-  sessions; `--limit` counts only sessions shown, so a page is short only at the end. `--include-private` on `sessions`, `search` and `explore` shows owner-only sessions
+  sessions; `--limit` counts only sessions shown, so a page is short only at the end. `--include-private` on `sessions`, `search`, `sql`, `mcp` and `explore` shows owner-only sessions
   too. It is not a permission: a key that can read the bucket can read every session.
 - Writes and deletes of your own sessions need no sign-in. For another owner's session
   (`sessions rm --owner bob`, `sessions visibility --owner bob`) the CLI tries, and a bucket
