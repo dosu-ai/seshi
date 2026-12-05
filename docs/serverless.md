@@ -327,9 +327,9 @@ what deletion does:
   deletes every other object version and delete marker under the session folder (traces, spans,
   review notes, and any other objects) and `assembly/pending/<archive>`, keeping only that live
   minimal tombstone so laptops cannot upload the session again and `seshi store check` stays clean.
-  Before returning success, it verifies the live tombstone exists and is redacted. On an unversioned
-  S3 bucket or local folder (`file://`), `--purge` deletes every other object in the session folder
-  and leaves the same minimal tombstone.
+  Before returning success, it verifies that one latest minimal redacted tombstone remains. On an
+  unversioned `s3://` bucket, `--purge` deletes every other object in the session folder and leaves
+  the same minimal tombstone.
 
 **What a purge tombstone keeps.** The live `metadata.json` left by `--purge` keeps only the fields
 required by `seshi/metadata/1`:
@@ -349,12 +349,18 @@ required by `seshi/metadata/1`:
 `--purge` removes all optional fields (`claims`, `labels`, `project`, `branch`, `repo`, `provenance`,
 `parent_session_id`, `native_session_id`, `models`, `redaction`, and `applied`).
 
-`--purge` supports S3 and S3-compatible buckets (`s3://`, including MinIO and RustFS via
-`--endpoint`) and unversioned local folders (`file://`). For Google Cloud Storage (`gs://`) and
-Azure Blob Storage (`az://`), `--purge` refuses with exit 3 because soft delete or retention
-policies on those providers can keep deleted versions. Use the provider's console or tools to
-erase versions there. Stores that return `501 NotImplemented` on version listing (such as
-Cloudflare R2, `r2://`) also refuse with exit 3.
+`--purge` supports only `s3://` stores (AWS S3 and S3-compatible buckets such as MinIO and RustFS
+via `--endpoint`). Every other scheme refuses with exit 3 before any store I/O. Local `file://`
+stores keep no old versions, so plain `seshi sessions rm` removes the session. Google Cloud Storage
+(`gs://`) and Azure Blob Storage (`az://`) refuse because soft delete or retention policies on those
+providers can keep deleted versions; use the provider's console or tools to erase versions there.
+Cloudflare R2 (`r2://`) also refuses by scheme before any store I/O, even with a custom endpoint.
+S3-compatible `s3://` endpoints that answer `501 NotImplemented` on version listing refuse with
+exit 3 as well.
+
+After `--purge`, `seshi sessions ls` prints `owner/archive_id` for the purged row, because the
+tombstone drops the original `session_id`. Passing that `owner/archive_id` to `seshi sessions read`
+resolves the tombstone and reports it as redacted.
 
 On AWS S3, running `--purge` with a key that lacks `s3:ListBucketVersions` or
 `s3:DeleteObjectVersion` fails with exit 5 and names the missing permission. On other

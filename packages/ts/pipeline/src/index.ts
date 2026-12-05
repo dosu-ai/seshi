@@ -40,6 +40,7 @@ export {
 } from "./filter";
 export {
   APPLIED_KEPT,
+  assertPurgeStoreUrl,
   finishTombstone,
   getSession,
   getTrace,

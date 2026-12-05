@@ -8,7 +8,7 @@ const XML_ENTITIES: Record<string, string> = {
   apos: "'",
 };
 
-function decodeXml(value: string): string {
+export function decodeXml(value: string): string {
   return value.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (whole, entity: string) => {
     if (entity[0] === "#") {
       const code =

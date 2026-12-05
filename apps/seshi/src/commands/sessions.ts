@@ -14,6 +14,7 @@ import {
   type Trace,
   type Visibility,
 } from "@seshi/model";
+import { redactedSessionId } from "@seshi/store";
 import { type Account, openAccount } from "../account/account";
 import {
   type Backend,
@@ -162,6 +163,12 @@ function when(iso: string): string {
 
 const activeAt = (m: SessionMetadata) => m.active_at ?? m.updated_at;
 const refOf = (format: string, id: string) => `${format}/${id}`;
+const displayRef = (m: SessionMetadata) =>
+  m.status === "redacted" &&
+  /^[0-9a-f]{64}$/.test(m.archive_id) &&
+  m.session_id === redactedSessionId(m.archive_id)
+    ? `${m.owner}/${m.archive_id}`
+    : refOf(m.format, m.session_id);
 
 function listLines(
   page: SessionsPage,
@@ -193,9 +200,7 @@ function listLines(
         rows.push({ m: c, child: true });
     }
   }
-  const refs = rows.map(
-    ({ m, child }) => `${child ? "  └ " : ""}${printable(refOf(m.format, m.session_id))}`,
-  );
+  const refs = rows.map(({ m, child }) => `${child ? "  └ " : ""}${printable(displayRef(m))}`);
   const width = Math.min(60, Math.max(...refs.map((r) => r.length)));
   const sessions = rows.filter((r) => !r.m.parent_session_id).length;
   const counted = [
@@ -766,7 +771,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       ctx,
       account,
       confirmed
-        ? { ...server, purpose: "delete", confirmed }
+        ? { ...server, purpose: "delete", confirmed, ...(values.purge ? { purge: true } : {}) }
         : { ...server, purpose: values.owner ? "read_others" : "read" },
     );
     switch (sub) {

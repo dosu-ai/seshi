@@ -646,7 +646,41 @@ describe("S3Store object versions", () => {
     expect((delErr as AccessDenied).key).toBe("owners/a/k");
   });
 
-  it("maps 501 NotImplemented (such as R2) to StoreUnsupported", async () => {
+  it("rejects namespace-prefixed elements, mismatched or unbalanced tags, and unexpected structure", async () => {
+    const badBodies = [
+      // Namespace-prefixed Version element (must fail closed, never return 0 versions).
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated><s3:Version><s3:Key>p/owners/a/sessions/s1/metadata.json</s3:Key><s3:VersionId>v1</s3:VersionId><s3:IsLatest>true</s3:IsLatest></s3:Version></ListVersionsResult>`,
+      // Namespace-prefixed root element.
+      `<?xml version="1.0" encoding="UTF-8"?><s3:ListVersionsResult xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/"><s3:IsTruncated>false</s3:IsTruncated></s3:ListVersionsResult>`,
+      // Namespace-prefixed child inside Version.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><s3:Key>p/owners/a/sessions/s1/metadata.json</s3:Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Mismatched tag inside ListVersionsResult.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><Name>b</Wrong><IsTruncated>false</IsTruncated></ListVersionsResult>`,
+      // Mismatched Version/DeleteMarker closing tag.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/metadata.json</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></DeleteMarker></ListVersionsResult>`,
+      // Interleaved/crossed tags.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/metadata.json</Version></Key></ListVersionsResult>`,
+      // Unexpected sibling element.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Unexpected>foo</Unexpected></ListVersionsResult>`,
+      // Unexpected CommonPrefixes element (grouped keys not enumerated).
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>p/owners/a/</Prefix></CommonPrefixes></ListVersionsResult>`,
+      // Nested element inside leaf Key.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key><Nested>p/k</Nested></Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Stray non-whitespace text directly in ListVersionsResult.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated>stray</ListVersionsResult>`,
+      // Self-closing Version element.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version/></ListVersionsResult>`,
+    ];
+    for (const xml of badBodies) {
+      const { fetch } = fakeFetch(() => new Response(xml, { status: 200 }));
+      const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+      await expect(store.listVersions("owners/a/sessions/s1/"), xml).rejects.toBeInstanceOf(
+        StoreError,
+      );
+    }
+  });
+
+  it("maps 501 NotImplemented on s3:// compatible endpoints to StoreUnsupported", async () => {
     const { fetch } = fakeFetch(
       () =>
         new Response(
@@ -656,8 +690,24 @@ describe("S3Store object versions", () => {
           },
         ),
     );
-    const store = S3Store.fromUrl("r2://b", { accountId: "acct", credentials, fetch });
+    const store = S3Store.fromUrl("s3://b", {
+      endpoint: "http://127.0.0.1:9000",
+      credentials,
+      fetch,
+    });
     await expect(store.listVersions("owners/a/")).rejects.toBeInstanceOf(StoreUnsupported);
     await expect(store.deleteVersion("owners/a/k", "v1")).rejects.toBeInstanceOf(StoreUnsupported);
+  });
+
+  it("refuses r2:// version operations by scheme before any HTTP request, even with a custom endpoint", async () => {
+    const { fetch, seen } = fakeFetch(() => new Response("<ListVersionsResult/>", { status: 200 }));
+    const store = S3Store.fromUrl("r2://b", {
+      endpoint: "http://127.0.0.1:9000",
+      credentials,
+      fetch,
+    });
+    await expect(store.listVersions("owners/a/")).rejects.toBeInstanceOf(StoreUnsupported);
+    await expect(store.deleteVersion("owners/a/k", "v1")).rejects.toBeInstanceOf(StoreUnsupported);
+    expect(seen).toHaveLength(0);
   });
 });

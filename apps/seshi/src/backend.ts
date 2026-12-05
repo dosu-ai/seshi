@@ -28,7 +28,7 @@ import {
   type StoredTrace,
   type Visibility,
 } from "@seshi/model";
-import type { PurgeSessionResult, StoreSeshi } from "@seshi/pipeline";
+import { assertPurgeStoreUrl, type PurgeSessionResult, type StoreSeshi } from "@seshi/pipeline";
 import {
   LOCAL_VIEWER,
   readSessionEvents,
@@ -548,7 +548,7 @@ export type OpenBackendOptions = {
   includePrivate?: boolean;
 } & (
   | { purpose?: Exclude<Purpose, "delete"> }
-  | { purpose: "delete"; confirmed: DeleteConfirmation }
+  | { purpose: "delete"; confirmed: DeleteConfirmation; purge?: boolean }
 );
 
 export async function openBackend(
@@ -559,7 +559,10 @@ export async function openBackend(
   if (options.server === undefined && isServerless(account.cli)) {
     if (options.indexedQuery && options.includePrivate)
       requirePrivateIndex(account.cli.search.scope);
-    const { openServerless } = await import("./serverless/open");
+    const { openServerless, serverlessBucketUrl } = await import("./serverless/open");
+    if (options.purpose === "delete" && options.purge) {
+      assertPurgeStoreUrl(serverlessBucketUrl(account.cli, account.env, account.home));
+    }
     const bucket = await openServerless({
       cli: account.cli,
       env: account.env,

@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import { PurgeIncompleteError, StoreSeshi } from "@seshi/pipeline";
-import { AccessDenied, ensureLayout, FsStore, S3Store, StoreUnsupported } from "@seshi/store";
+import {
+  AccessDenied,
+  archiveId,
+  ensureLayout,
+  FsStore,
+  readMetadata,
+  S3Store,
+  StoreUnsupported,
+} from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ServerBackend } from "../backend";
 import { EXIT } from "../cli/exit";
@@ -387,7 +395,7 @@ describe("seshi sessions rm and --purge CLI paths", () => {
     expect(badSub.err).toContain("--purge");
   });
 
-  it("behaves like rm on a file:// store", async () => {
+  it("refuses file:// with exit 3 before store I/O and explains plain rm removes the session", async () => {
     const bucket = join(dir, "bucket");
     const store = new FsStore(bucket);
     await ensureLayout(store, { createdBy: "test", mode: "serverless" });
@@ -396,21 +404,56 @@ describe("seshi sessions rm and --purge CLI paths", () => {
     writeCliConfig(`[serverless]\nurl = "file://${bucket}"\nowner = "alice"\n`);
 
     const res = await runSeshi(["sessions", "rm", "trajectory/s1", "--purge", "--yes", "--json"]);
-    expect(res.code, res.err).toBe(EXIT.ok);
-    expect(JSON.parse(res.out)).toMatchObject({
-      format: "trajectory",
-      session_id: "s1",
-      removed: 1,
-      versions_removed: 0,
-    });
+    expect(res.code).toBe(EXIT.config);
+    const parsed = JSON.parse(res.err) as { error: { code: string; message: string } };
+    expect(parsed.error.code).toBe("store_unsupported");
+    expect(parsed.error.message).toMatch(/local/i);
+    expect(parsed.error.message).toMatch(/no old versions/i);
+    expect(parsed.error.message).toMatch(/\brm\b/i);
 
-    // Plain-text success output mentions rerunning --purge if the session was still being uploaded.
-    await db.ingest({ format: "trajectory", session_id: "s2", transcript: TRANSCRIPT });
-    const textRes = await runSeshi(["sessions", "rm", "trajectory/s2", "--purge", "--yes"]);
-    expect(textRes.code, textRes.err).toBe(EXIT.ok);
-    expect(textRes.out).toMatch(/Purged/i);
-    expect(textRes.out).toMatch(/rerun.*--purge|run.*--purge.*again/i);
-    expect(textRes.out).toMatch(/upload/i);
+    // Session was not touched.
+    const archive = archiveId("alice", "trajectory", "s1");
+    expect((await readMetadata(store, "alice", archive))?.status).toBe("stored");
+  });
+
+  it("refuses r2:// with a custom endpoint and s3:// prefixes with .. before any HTTP request", async () => {
+    let requests = 0;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch() {
+        requests++;
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const endpoint = `http://127.0.0.1:${server.port}`;
+      const env = { AWS_ACCESS_KEY_ID: "ADMIN", AWS_SECRET_ACCESS_KEY: "secret" };
+
+      // r2:// with custom endpoint -> refused with exit 3 before any HTTP request.
+      writeCliConfig(
+        `[serverless]\nurl = "r2://acme/seshi"\nendpoint = "${endpoint}"\nowner = "alice"\n`,
+      );
+      const r2Res = await runSeshi(["sessions", "rm", "trajectory/s1", "--purge", "--yes"], {
+        env,
+      });
+      expect(r2Res.code).toBe(EXIT.config);
+      expect(r2Res.err).toMatch(/r2:\/\//i);
+      expect(requests).toBe(0);
+
+      // s3:// prefix with .. -> refused before any HTTP request.
+      writeCliConfig(
+        `[serverless]\nurl = "s3://acme/a/../b"\nregion = "us-east-1"\nendpoint = "${endpoint}"\nowner = "alice"\n`,
+      );
+      const dotRes = await runSeshi(["sessions", "rm", "trajectory/s1", "--purge", "--yes"], {
+        env,
+      });
+      expect(dotRes.code).not.toBe(EXIT.ok);
+      expect(dotRes.err).toMatch(/prefix|dot/i);
+      expect(requests).toBe(0);
+    } finally {
+      server.stop(true);
+    }
   });
 
   it("erases versions with an admin key and refuses keys lacking permissions against S3", async () => {
@@ -501,6 +544,39 @@ describe("seshi sessions rm and --purge CLI paths", () => {
       expect(sessionVersions).toHaveLength(1);
       expect(sessionVersions[0]?.[0]).toMatch(/\/metadata\.json$/);
       expect(sessionVersions[0]?.[1]).toHaveLength(1);
+
+      // 5. Plain-text --purge output mentions rerunning --purge if the session was still uploading.
+      await db.ingest({ format: "trajectory", session_id: "s2", transcript: TRANSCRIPT });
+      const textRes = await runSeshi(["sessions", "rm", "trajectory/s2", "--purge", "--yes"], {
+        env: { AWS_ACCESS_KEY_ID: "ADMIN", AWS_SECRET_ACCESS_KEY: "secret" },
+      });
+      expect(textRes.code, textRes.err).toBe(EXIT.ok);
+      expect(textRes.out).toMatch(/Purged/i);
+      expect(textRes.out).toMatch(/rerun.*--purge|run.*--purge.*again/i);
+      expect(textRes.out).toMatch(/upload/i);
+
+      // 6. sessions ls prints owner/archive_id for purged tombstones (not trajectory/redacted-...),
+      // and sessions read resolves that exact printed reference as redacted (not not_found).
+      const expectedRef = `alice/${archiveId("alice", "trajectory", "s1")}`;
+      const lsRes = await runSeshi(["sessions", "ls"], {
+        env: { AWS_ACCESS_KEY_ID: "ADMIN", AWS_SECRET_ACCESS_KEY: "secret" },
+      });
+      expect(lsRes.code, lsRes.err).toBe(EXIT.ok);
+      expect(lsRes.out).toContain(expectedRef);
+      expect(lsRes.out).not.toContain("trajectory/redacted-");
+
+      const row = lsRes.out.split("\n").find((l) => l.includes(expectedRef));
+      expect(row).toBeDefined();
+      const printedRef = row?.trim().split(/\s+/)[0] as string;
+      expect(printedRef).toBe(expectedRef);
+
+      const readRes = await runSeshi(["sessions", "read", printedRef, "--json"], {
+        env: { AWS_ACCESS_KEY_ID: "ADMIN", AWS_SECRET_ACCESS_KEY: "secret" },
+      });
+      expect(readRes.code).toBe(EXIT.notFound);
+      const readErr = JSON.parse(readRes.err) as { error: { code: string; message: string } };
+      expect(readErr.error.code).toBe("redacted");
+      expect(readErr.error.message).toMatch(/redacted/i);
     } finally {
       s3.stop();
     }

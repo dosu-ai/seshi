@@ -73,11 +73,13 @@ export class S3Store implements Store {
   readonly url: string;
   readonly bucket: string;
   readonly prefix: string;
+  private readonly scheme: "s3" | "r2";
   private readonly provider: StoreProvider;
   private readonly client: FetchS3Client;
 
   constructor(options: S3StoreOptions) {
     const scheme = options.scheme ?? (options.accountId ? "r2" : "s3");
+    this.scheme = scheme;
     this.bucket = options.bucket;
     this.prefix = (options.prefix ?? "").replace(/^\/+|\/+$/g, "");
     this.url = `${scheme}://${this.bucket}${this.prefix ? `/${this.prefix}` : ""}`;
@@ -281,6 +283,12 @@ export class S3Store implements Store {
     prefix: string,
     options: ListVersionsOptions = {},
   ): Promise<ListVersionsResult> {
+    if (this.scheme !== "s3") {
+      throw new StoreUnsupported(
+        "list_versions",
+        `object version listing is only supported on s3:// buckets (got ${this.url})`,
+      );
+    }
     try {
       const response = await this.client.listVersions({
         prefix: this.keyOf(prefix),
@@ -321,6 +329,12 @@ export class S3Store implements Store {
   }
 
   async deleteVersion(key: string, versionId: string): Promise<DeleteVersionOutcome> {
+    if (this.scheme !== "s3") {
+      throw new StoreUnsupported(
+        "delete_version",
+        `object version deletion is only supported on s3:// buckets (got ${this.url})`,
+      );
+    }
     try {
       return await this.client.deleteVersion(this.keyOf(key), versionId);
     } catch (err) {

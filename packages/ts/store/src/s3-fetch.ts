@@ -2,7 +2,331 @@ import { type Fetch, StoreError } from "@seshi/model";
 import type { AwsCredentialSource } from "./aws-credentials";
 import { BucketHttpError } from "./http-error";
 import { encodeKeyPath, type SigningCredentials, sha256Hex, signRequest, uriEncode } from "./sigv4";
-import { quote, unquote, xmlBlocks, xmlValues } from "./wire";
+import { decodeXml, quote, unquote, xmlBlocks, xmlValues } from "./wire";
+
+interface XmlElement {
+  tag: string;
+  children: XmlElement[];
+  text: string;
+  hasText: boolean;
+}
+
+const XML_LOCAL_NAME = /^[A-Za-z_][A-Za-z0-9._-]*$/;
+const XML_ATTR_NAME = /^[A-Za-z_:][A-Za-z0-9._:-]*$/;
+
+const LIST_VERSIONS_LEAF_TAGS = new Set([
+  "Name",
+  "Prefix",
+  "KeyMarker",
+  "VersionIdMarker",
+  "NextKeyMarker",
+  "NextVersionIdMarker",
+  "MaxKeys",
+  "Delimiter",
+  "EncodingType",
+  "IsTruncated",
+]);
+
+const VERSION_LEAF_TAGS = new Set([
+  "Key",
+  "VersionId",
+  "IsLatest",
+  "LastModified",
+  "ETag",
+  "Size",
+  "StorageClass",
+  "ChecksumAlgorithm",
+  "ChecksumType",
+]);
+
+const DELETE_MARKER_LEAF_TAGS = new Set(["Key", "VersionId", "IsLatest", "LastModified"]);
+const OWNER_LEAF_TAGS = new Set(["ID", "DisplayName"]);
+const RESTORE_STATUS_LEAF_TAGS = new Set(["IsRestoreInProgress", "RestoreExpiryDate"]);
+
+function isXmlSpace(ch: string | undefined): boolean {
+  return ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
+}
+
+function failXml(label: string, detail: string): never {
+  throw new StoreError(`invalid ListObjectVersions response for ${label}: ${detail}`);
+}
+
+/** Strict fail-closed XML parser for `ListObjectVersions`: rejects namespace-prefixed elements,
+ * unbalanced or mismatched tags, duplicate attributes, unexpected XML constructs, and trailing
+ * content. */
+function parseStrictXml(xml: string, label: string): XmlElement {
+  let i = xml.startsWith("\uFEFF") ? 1 : 0;
+  const len = xml.length;
+  while (i < len && isXmlSpace(xml[i])) i++;
+  if (xml.startsWith("<?xml", i) && (isXmlSpace(xml[i + 5]) || xml[i + 5] === "?")) {
+    const close = xml.indexOf("?>", i + 5);
+    if (close === -1) failXml(label, "unclosed XML declaration");
+    i = close + 2;
+  }
+
+  const stack: XmlElement[] = [];
+  let root: XmlElement | null = null;
+
+  while (i < len) {
+    if (xml[i] === "<") {
+      if (xml.startsWith("<!--", i)) {
+        const close = xml.indexOf("-->", i + 4);
+        if (close === -1) failXml(label, "unclosed XML comment");
+        if (xml.slice(i + 4, close).includes("--")) failXml(label, "invalid XML comment");
+        i = close + 3;
+        continue;
+      }
+      if (xml.startsWith("<?", i) || xml.startsWith("<!", i)) {
+        failXml(label, "unexpected XML construct");
+      }
+      if (xml[i + 1] === "/") {
+        let j = i + 2;
+        const nameStart = j;
+        while (j < len && !isXmlSpace(xml[j]) && xml[j] !== ">") j++;
+        const name = xml.slice(nameStart, j);
+        if (name.includes(":")) {
+          failXml(label, `namespace-prefixed element </${name}> is not allowed`);
+        }
+        if (!XML_LOCAL_NAME.test(name)) {
+          failXml(label, `malformed closing tag </${name}>`);
+        }
+        while (j < len && isXmlSpace(xml[j])) j++;
+        if (xml[j] !== ">") failXml(label, `malformed closing tag </${name}>`);
+        if (stack.length === 0) failXml(label, `unexpected closing tag </${name}>`);
+        const top = stack.pop() as XmlElement;
+        if (top.tag !== name) {
+          failXml(label, `mismatched closing tag </${name}> for <${top.tag}>`);
+        }
+        i = j + 1;
+        continue;
+      }
+
+      if (stack.length === 0 && root !== null) {
+        failXml(label, "multiple root elements");
+      }
+      let j = i + 1;
+      const nameStart = j;
+      while (j < len && !isXmlSpace(xml[j]) && xml[j] !== ">" && xml[j] !== "/") j++;
+      const name = xml.slice(nameStart, j);
+      if (name.includes(":")) {
+        failXml(label, `namespace-prefixed element <${name}> is not allowed`);
+      }
+      if (!XML_LOCAL_NAME.test(name)) {
+        failXml(label, `malformed opening tag <${name}>`);
+      }
+
+      let selfClosing = false;
+      const seenAttrs = new Set<string>();
+      for (;;) {
+        const hadSpace = j < len && isXmlSpace(xml[j]);
+        while (j < len && isXmlSpace(xml[j])) j++;
+        if (j >= len) failXml(label, `unclosed tag <${name}>`);
+        if (xml[j] === ">") {
+          j++;
+          break;
+        }
+        if (xml[j] === "/" && xml[j + 1] === ">") {
+          selfClosing = true;
+          j += 2;
+          break;
+        }
+        if (!hadSpace) failXml(label, `malformed attribute in <${name}>`);
+        const attrStart = j;
+        while (
+          j < len &&
+          !isXmlSpace(xml[j]) &&
+          xml[j] !== "=" &&
+          xml[j] !== ">" &&
+          xml[j] !== "/"
+        ) {
+          j++;
+        }
+        const attrName = xml.slice(attrStart, j);
+        if (!XML_ATTR_NAME.test(attrName)) {
+          failXml(label, `malformed attribute name ${JSON.stringify(attrName)} in <${name}>`);
+        }
+        if (seenAttrs.has(attrName)) {
+          failXml(label, `duplicate attribute ${JSON.stringify(attrName)} in <${name}>`);
+        }
+        seenAttrs.add(attrName);
+        while (j < len && isXmlSpace(xml[j])) j++;
+        if (xml[j] !== "=") failXml(label, `missing '=' for attribute ${attrName} in <${name}>`);
+        j++;
+        while (j < len && isXmlSpace(xml[j])) j++;
+        const quoteChar = xml[j];
+        if (quoteChar !== '"' && quoteChar !== "'") {
+          failXml(label, `unquoted attribute value for ${attrName} in <${name}>`);
+        }
+        j++;
+        while (j < len && xml[j] !== quoteChar) {
+          if (xml[j] === "<") {
+            failXml(label, `invalid '<' in attribute ${attrName} of <${name}>`);
+          }
+          j++;
+        }
+        if (j >= len) failXml(label, `unclosed attribute ${attrName} in <${name}>`);
+        j++;
+      }
+
+      const node: XmlElement = { tag: name, children: [], text: "", hasText: false };
+      if (stack.length === 0) {
+        root = node;
+      } else {
+        (stack[stack.length - 1] as XmlElement).children.push(node);
+      }
+      if (!selfClosing) stack.push(node);
+      i = j;
+      continue;
+    }
+
+    const nextLt = xml.indexOf("<", i);
+    const end = nextLt === -1 ? len : nextLt;
+    const rawText = xml.slice(i, end);
+    if (rawText.includes("]]>")) failXml(label, "unexpected ']]>' in character data");
+    if (stack.length === 0) {
+      if (rawText.trim() !== "") failXml(label, "unexpected text outside root element");
+    } else {
+      const parent = stack[stack.length - 1] as XmlElement;
+      if (rawText.trim() !== "") parent.hasText = true;
+      parent.text += decodeXml(rawText);
+    }
+    i = end;
+  }
+
+  if (stack.length > 0) {
+    failXml(label, `unclosed tag <${(stack[stack.length - 1] as XmlElement).tag}>`);
+  }
+  if (root === null) failXml(label, "incomplete or missing ListVersionsResult");
+  return root;
+}
+
+function readLeaf(el: XmlElement, label: string): string {
+  if (el.children.length > 0) {
+    failXml(
+      label,
+      `unexpected child element <${(el.children[0] as XmlElement).tag}> inside <${el.tag}>`,
+    );
+  }
+  return el.text;
+}
+
+function validateLeafContainer(
+  el: XmlElement,
+  allowedLeaves: ReadonlySet<string>,
+  label: string,
+): void {
+  if (el.hasText) failXml(label, `unexpected text in <${el.tag}>`);
+  const seen = new Set<string>();
+  for (const child of el.children) {
+    if (!allowedLeaves.has(child.tag)) {
+      failXml(label, `unexpected element <${child.tag}> in <${el.tag}>`);
+    }
+    if (seen.has(child.tag)) {
+      failXml(label, `duplicate element <${child.tag}> in <${el.tag}>`);
+    }
+    seen.add(child.tag);
+    readLeaf(child, label);
+  }
+}
+
+function parseListVersionsXml(xml: string, label: string): VersionListing {
+  const root = parseStrictXml(xml, label);
+  if (root.tag !== "ListVersionsResult") {
+    failXml(label, `unexpected root element <${root.tag}>`);
+  }
+  if (root.hasText) {
+    failXml(label, "unexpected text in ListVersionsResult");
+  }
+
+  const topLeaves = new Map<string, string>();
+  const versions: ListedVersion[] = [];
+
+  for (const child of root.children) {
+    if (child.tag === "Version" || child.tag === "DeleteMarker") {
+      const deleteMarker = child.tag === "DeleteMarker";
+      if (child.hasText) failXml(label, `unexpected text in <${child.tag}>`);
+      const allowedLeaves = deleteMarker ? DELETE_MARKER_LEAF_TAGS : VERSION_LEAF_TAGS;
+      const fields = new Map<string, string>();
+      const seenContainers = new Set<string>();
+      for (const sub of child.children) {
+        if (sub.tag === "Owner") {
+          if (seenContainers.has("Owner")) {
+            failXml(label, `duplicate element <Owner> in <${child.tag}>`);
+          }
+          seenContainers.add("Owner");
+          validateLeafContainer(sub, OWNER_LEAF_TAGS, label);
+          continue;
+        }
+        if (!deleteMarker && sub.tag === "RestoreStatus") {
+          if (seenContainers.has("RestoreStatus")) {
+            failXml(label, `duplicate element <RestoreStatus> in <${child.tag}>`);
+          }
+          seenContainers.add("RestoreStatus");
+          validateLeafContainer(sub, RESTORE_STATUS_LEAF_TAGS, label);
+          continue;
+        }
+        if (!allowedLeaves.has(sub.tag)) {
+          failXml(label, `unexpected element <${sub.tag}> in <${child.tag}>`);
+        }
+        const value = readLeaf(sub, label);
+        if (sub.tag === "ChecksumAlgorithm") continue;
+        if (fields.has(sub.tag)) {
+          failXml(label, `duplicate element <${sub.tag}> in <${child.tag}>`);
+        }
+        fields.set(sub.tag, value);
+      }
+      const key = fields.get("Key");
+      const versionId = fields.get("VersionId");
+      const isLatest = fields.get("IsLatest");
+      if (!key || !versionId) {
+        failXml(label, `${child.tag} missing Key or VersionId`);
+      }
+      if (isLatest !== "true" && isLatest !== "false") {
+        failXml(label, `${child.tag} missing or invalid IsLatest`);
+      }
+      versions.push({
+        key,
+        versionId,
+        isLatest: isLatest === "true",
+        deleteMarker,
+      });
+      continue;
+    }
+
+    if (!LIST_VERSIONS_LEAF_TAGS.has(child.tag)) {
+      failXml(label, `unexpected element <${child.tag}> in ListVersionsResult`);
+    }
+    if (topLeaves.has(child.tag)) {
+      failXml(label, `duplicate element <${child.tag}> in ListVersionsResult`);
+    }
+    topLeaves.set(child.tag, readLeaf(child, label));
+  }
+
+  if ((topLeaves.get("Delimiter") ?? "") !== "") {
+    failXml(label, "unexpected Delimiter in ListVersionsResult");
+  }
+  if ((topLeaves.get("EncodingType") ?? "") !== "") {
+    failXml(label, "unexpected EncodingType in ListVersionsResult");
+  }
+  const truncatedValue = topLeaves.get("IsTruncated");
+  if (truncatedValue !== "true" && truncatedValue !== "false") {
+    failXml(label, "missing or invalid IsTruncated value");
+  }
+  const truncated = truncatedValue === "true";
+  const nextKeyMarker = topLeaves.get("NextKeyMarker") || undefined;
+  const nextVersionIdMarker = topLeaves.get("NextVersionIdMarker") || undefined;
+  if (truncated && (!nextKeyMarker || !nextVersionIdMarker)) {
+    throw new StoreError(
+      `incomplete ListObjectVersions response for ${label}: truncated page is missing NextKeyMarker or NextVersionIdMarker`,
+    );
+  }
+  return {
+    versions,
+    truncated,
+    ...(nextKeyMarker ? { nextKeyMarker } : {}),
+    ...(nextVersionIdMarker ? { nextVersionIdMarker } : {}),
+  };
+}
 
 export interface FetchS3Options {
   bucket: string;
@@ -217,88 +541,7 @@ export class FetchS3Client {
     if (!response.ok) return FetchS3Client.fail("LIST_VERSIONS", options.prefix, response);
     const xml = await response.text();
     const label = options.prefix || "/";
-    const root =
-      /^\s*(?:<\?xml[^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<ListVersionsResult(?:\s[^>]*)?>([\s\S]*)<\/ListVersionsResult>(?:\s*<!--[\s\S]*?-->)*\s*$/.exec(
-        xml,
-      );
-    if (!root) {
-      throw new StoreError(
-        `invalid ListObjectVersions response for ${label}: incomplete or missing ListVersionsResult`,
-      );
-    }
-    const body = root[1] as string;
-    if (/<\/?ListVersionsResult\b/.test(body) || /<Error\b/.test(body)) {
-      throw new StoreError(
-        `invalid ListObjectVersions response for ${label}: unexpected nested root or Error element`,
-      );
-    }
-    const versionBlocks = xmlBlocks(body, "Version");
-    const markerBlocks = xmlBlocks(body, "DeleteMarker");
-    const topLevel = body
-      .replace(/<Version(?:\s[^>]*)?>[\s\S]*?<\/Version>/g, "")
-      .replace(/<DeleteMarker(?:\s[^>]*)?>[\s\S]*?<\/DeleteMarker>/g, "");
-    if (/<\/?(?:Version|DeleteMarker)\b/.test(topLevel)) {
-      throw new StoreError(
-        `invalid ListObjectVersions response for ${label}: unclosed or malformed Version or DeleteMarker element`,
-      );
-    }
-    const truncatedValues = xmlValues(topLevel, "IsTruncated");
-    if (
-      truncatedValues.length !== 1 ||
-      (truncatedValues[0] !== "true" && truncatedValues[0] !== "false")
-    ) {
-      throw new StoreError(
-        `invalid ListObjectVersions response for ${label}: missing or invalid IsTruncated value`,
-      );
-    }
-    const truncated = truncatedValues[0] === "true";
-    const parseEntry = (block: string, deleteMarker: boolean): ListedVersion => {
-      const kind = deleteMarker ? "DeleteMarker" : "Version";
-      if (/<\/?(?:Version|DeleteMarker)\b/.test(block)) {
-        throw new StoreError(
-          `invalid ListObjectVersions response for ${label}: malformed ${kind} block`,
-        );
-      }
-      const keyValues = xmlValues(block, "Key");
-      const versionIdValues = xmlValues(block, "VersionId");
-      const isLatestValues = xmlValues(block, "IsLatest");
-      const key = keyValues.length === 1 ? keyValues[0] : undefined;
-      const versionId = versionIdValues.length === 1 ? versionIdValues[0] : undefined;
-      const isLatest = isLatestValues.length === 1 ? isLatestValues[0] : undefined;
-      if (!key || !versionId) {
-        throw new StoreError(
-          `invalid ListObjectVersions response for ${label}: ${kind} missing Key or VersionId`,
-        );
-      }
-      if (isLatest !== "true" && isLatest !== "false") {
-        throw new StoreError(
-          `invalid ListObjectVersions response for ${label}: ${kind} missing or invalid IsLatest`,
-        );
-      }
-      return {
-        key,
-        versionId,
-        isLatest: isLatest === "true",
-        deleteMarker,
-      };
-    };
-    const versions: ListedVersion[] = [
-      ...versionBlocks.map((b) => parseEntry(b, false)),
-      ...markerBlocks.map((b) => parseEntry(b, true)),
-    ];
-    const nextKeyMarker = xmlValues(topLevel, "NextKeyMarker")[0] || undefined;
-    const nextVersionIdMarker = xmlValues(topLevel, "NextVersionIdMarker")[0] || undefined;
-    if (truncated && (!nextKeyMarker || !nextVersionIdMarker)) {
-      throw new StoreError(
-        `incomplete ListObjectVersions response for ${label}: truncated page is missing NextKeyMarker or NextVersionIdMarker`,
-      );
-    }
-    return {
-      versions,
-      truncated,
-      ...(nextKeyMarker ? { nextKeyMarker } : {}),
-      ...(nextVersionIdMarker ? { nextVersionIdMarker } : {}),
-    };
+    return parseListVersionsXml(xml, label);
   }
 
   async list(options: {

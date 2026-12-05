@@ -25,6 +25,7 @@ import {
   type PutOptions,
   type PutResult,
   readMetadata,
+  S3Store,
   type Store,
   type StoredObject,
   StoreError,
@@ -345,7 +346,7 @@ describe("purgeSession", () => {
     expect(accessDeniedIn(err)?.operation).toBe("delete_version");
   });
 
-  it("behaves like rm on an unversioned S3 bucket and on a file:// store", async () => {
+  it("behaves like rm on an unversioned s3:// bucket", async () => {
     const unversionedS3 = new MemoryVersionedStore({ versioned: false });
     const a1 = await seedSession(unversionedS3, "alice", "s1");
     expect(
@@ -357,20 +358,69 @@ describe("purgeSession", () => {
       }),
     ).toEqual({ removed: 1, versions_removed: 1 });
     expect((await readMetadata(unversionedS3, "alice", a1))?.status).toBe("redacted");
+  });
 
+  it("refuses file:// stores with StoreUnsupported before any store I/O and explains plain rm removes the session", async () => {
     const dir = mkdtempSync(join(tmpdir(), "seshi-purge-fs-"));
     tempDirs.push(dir);
     const fsStore = new FsStore(dir);
-    const a2 = await seedSession(fsStore, "alice", "s1");
-    expect(
-      await purgeSession({
-        store: fsStore,
-        owner: "alice",
-        format: "trajectory",
-        session_id: "s1",
-      }),
-    ).toEqual({ removed: 1, versions_removed: 0 });
-    expect((await readMetadata(fsStore, "alice", a2))?.status).toBe("redacted");
+    const archive = await seedSession(fsStore, "alice", "s1");
+    let ioCalls = 0;
+    const spyStore: Store = {
+      url: fsStore.url,
+      get: async (k) => {
+        ioCalls++;
+        return fsStore.get(k);
+      },
+      put: async (k, b, o) => {
+        ioCalls++;
+        return fsStore.put(k, b, o);
+      },
+      stat: async (k) => {
+        ioCalls++;
+        return fsStore.stat(k);
+      },
+      delete: async (k, o) => {
+        ioCalls++;
+        return fsStore.delete(k, o);
+      },
+      list: async (p, o) => {
+        ioCalls++;
+        return fsStore.list(p, o);
+      },
+    };
+    const err = await purgeSession({
+      store: spyStore,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StoreUnsupported);
+    expect((err as Error).message).toMatch(/local/i);
+    expect((err as Error).message).toMatch(/no old versions/i);
+    expect((err as Error).message).toMatch(/\brm\b/i);
+    expect(ioCalls).toBe(0);
+    expect((await readMetadata(fsStore, "alice", archive))?.status).toBe("stored");
+  });
+
+  it("refuses r2:// stores by scheme with StoreUnsupported before any I/O, even with a custom endpoint", async () => {
+    let fetchCalls = 0;
+    const r2 = S3Store.fromUrl("r2://my-bucket/seshi", {
+      endpoint: "http://127.0.0.1:9000",
+      credentials: { accessKeyId: "AKID", secretAccessKey: "secret" },
+      fetch: async () => {
+        fetchCalls++;
+        return new Response(null, { status: 200 });
+      },
+    });
+    const err = await purgeSession({
+      store: r2,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StoreUnsupported);
+    expect(fetchCalls).toBe(0);
   });
 
   it("throws StoreUnsupported for a non-file store without version methods", async () => {
@@ -406,17 +456,24 @@ describe("purgeSession", () => {
     ).toBeNull();
   });
 
-  it("refuses gs:// and az:// stores with StoreUnsupported explaining soft delete/retention", async () => {
+  it("refuses gs:// and az:// stores with StoreUnsupported before any I/O, explaining soft delete/retention", async () => {
+    let fetchCalls = 0;
     const gcs: Store = GcsStore.fromUrl("gs://my-bucket/seshi", {
       credentials: { token: async () => "fake" },
-      fetch: async () => new Response(null, { status: 500 }),
+      fetch: async () => {
+        fetchCalls++;
+        return new Response(null, { status: 500 });
+      },
     });
     const az: Store = AzureStore.fromUrl("az://my-container/seshi", {
       account: "acct",
       credentials: {
         accountKey: Buffer.from("0123456789abcdef0123456789abcdef").toString("base64"),
       },
-      fetch: async () => new Response(null, { status: 500 }),
+      fetch: async () => {
+        fetchCalls++;
+        return new Response(null, { status: 500 });
+      },
     });
     expect(gcs.listVersions).toBeUndefined();
     expect(gcs.deleteVersion).toBeUndefined();
@@ -435,6 +492,59 @@ describe("purgeSession", () => {
       expect((err as Error).message).toMatch(/soft delete|retention/i);
       expect((err as Error).message).toMatch(/console|tools/i);
     }
+    expect(fetchCalls).toBe(0);
+  });
+
+  it("rejects dot segments and empty segments in the configured S3 prefix before any store I/O", async () => {
+    const badUrls = [
+      "s3://acme/a/../b",
+      "s3://acme/a/./b",
+      "s3://acme/..",
+      "s3://acme/.",
+      "s3://acme/a//b",
+    ];
+    for (const url of badUrls) {
+      let fetchCalls = 0;
+      const s3 = S3Store.fromUrl(url, {
+        endpoint: "http://127.0.0.1:9000",
+        credentials: { accessKeyId: "AKID", secretAccessKey: "secret" },
+        fetch: async () => {
+          fetchCalls++;
+          return new Response(null, { status: 200 });
+        },
+      });
+      await expect(
+        purgeSession({ store: s3, owner: "alice", format: "trajectory", session_id: "s1" }),
+        url,
+      ).rejects.toBeInstanceOf(StoreError);
+      expect(fetchCalls, url).toBe(0);
+    }
+
+    // Also validates metadata key with verifyVersionKey before the very first GET.
+    let getCalls = 0;
+    const store = new MemoryVersionedStore({ versioned: true });
+    const guarded: Store = {
+      url: "s3://acme/good",
+      get: async (k) => {
+        getCalls++;
+        return store.get(k);
+      },
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: (p, o) => store.listVersions(p, o),
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+      verifyVersionKey: (k) => {
+        if (k.endsWith("/metadata.json")) {
+          throw new StoreError("refusing metadata key");
+        }
+      },
+    };
+    await expect(
+      purgeSession({ store: guarded, owner: "alice", format: "trajectory", session_id: "s1" }),
+    ).rejects.toBeInstanceOf(StoreError);
+    expect(getCalls).toBe(0);
   });
 
   it("aborts before deleting anything if a listed key has a dot segment or is outside the session prefix", async () => {
@@ -888,56 +998,129 @@ describe("purgeSession", () => {
     expect((err as PurgeIncompleteError).partial.tombstoned).toBe(false);
   });
 
-  it("purges every file under the session folder on file:// (including review notes) and tombstones span-only sessions", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "seshi-purge-whole-folder-"));
-    tempDirs.push(dir);
-    const fsStore = new FsStore(dir);
-    await ensureLayout(fsStore, { createdBy: "test", mode: "serverless" });
+  it("rewrites a tombstone that has an extra nested field such as writer.email", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    await ensureLayout(store, { createdBy: "test", mode: "serverless" });
+    const archive = archiveId("alice", "trajectory", "s-nested");
+    const metaKey = keys.metadata("alice", archive);
+    const badTombstone = {
+      schema: "seshi/metadata/1",
+      owner: "alice",
+      archive_id: archive,
+      session_id: `redacted-${archive}`,
+      format: "trajectory",
+      status: "redacted",
+      traces: [],
+      writer: {
+        kind: "admin",
+        principal: "redacted",
+        source_id: "purge",
+        email: "alice@acme.com",
+      },
+      owner_basis: "verified",
+      visibility: "owner",
+      created_at: "2026-09-01T00:00:00.000Z",
+      updated_at: "2026-09-01T00:00:00.000Z",
+    };
+    await store.put(metaKey, new TextEncoder().encode(JSON.stringify(badTombstone)), {
+      contentType: "application/json",
+    });
 
-    // Case 1: Live session with a review note and an extra nested artifact.
-    const a1 = await seedSession(fsStore, "alice", "s-with-review");
-    const reviewKey1 = keys.review("alice", a1, 1);
-    const extraKey1 = `${keys.session("alice", a1)}/extra/nested.txt`;
-    await fsStore.put(reviewKey1, new TextEncoder().encode('{"decision":"allow"}'));
-    await fsStore.put(extraKey1, new TextEncoder().encode("secret note"));
-
-    const res1 = await purgeSession({
-      store: fsStore,
+    const res = await purgeSession({
+      store,
       owner: "alice",
       format: "trajectory",
-      session_id: "s-with-review",
+      session_id: "s-nested",
+      passDelayMs: 0,
     });
-    expect(res1).toEqual({ removed: 3, versions_removed: 0 });
-    expect(await fsStore.get(reviewKey1)).toBeNull();
-    expect(await fsStore.get(extraKey1)).toBeNull();
-    const live1 = await readMetadata(fsStore, "alice", a1);
-    expect(live1?.status).toBe("redacted");
-    expect(live1?.session_id).not.toBe("s-with-review");
+    expect(res).toEqual({ removed: 0, versions_removed: 1 });
+    const live = await readMetadata(store, "alice", archive);
+    expect(live).not.toBeNull();
+    expect(JSON.stringify(live)).not.toContain("alice@acme.com");
+    expect(live?.writer).toEqual({ kind: "admin", principal: "redacted", source_id: "purge" });
+    expect(Object.keys(live?.writer ?? {})).toEqual(["kind", "principal", "source_id"]);
+    expect(store.rawVersions(`${keys.session("alice", archive)}/`)).toHaveLength(1);
+  });
 
-    // Case 2: Spans + review note with NO metadata.json must purge all files AND write a tombstone.
-    const a2 = archiveId("alice", "trajectory", "s-spans-only");
-    const spanKey2 = keys.span("alice", a2, "deadbeef", "01020304");
-    const reviewKey2 = keys.review("alice", a2, 1);
-    await fsStore.put(spanKey2, new TextEncoder().encode('{"span":1}'));
-    await fsStore.put(reviewKey2, new TextEncoder().encode('{"decision":"redact"}'));
+  it("requires exactly one IsLatest=true version of metadata.json at verification", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    const archive = await seedSession(store, "alice", "s-dup-latest");
+    const metaKey = keys.metadata("alice", archive);
+    const sessionPrefix = `${keys.session("alice", archive)}/`;
 
-    const res2 = await purgeSession({
-      store: fsStore,
+    // Duplicate IsLatest=true metadata versions must fail verification rather than returning success.
+    const dupLatestStore: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: async (p, o) => {
+        const res = await store.listVersions(p, o);
+        if (p === sessionPrefix && res.versions.length === 1 && res.versions[0]?.key === metaKey) {
+          return {
+            ...res,
+            versions: [
+              res.versions[0],
+              {
+                key: metaKey,
+                versionId: "v-duplicate-latest",
+                isLatest: true,
+                deleteMarker: false,
+              },
+            ],
+          };
+        }
+        return res;
+      },
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+    };
+    const err = await purgeSession({
+      store: dupLatestStore,
       owner: "alice",
       format: "trajectory",
-      session_id: "s-spans-only",
-    });
-    expect(res2).toEqual({ removed: 2, versions_removed: 0 });
-    expect(await fsStore.get(spanKey2)).toBeNull();
-    expect(await fsStore.get(reviewKey2)).toBeNull();
-    const live2 = await readMetadata(fsStore, "alice", a2);
-    expect(live2?.status).toBe("redacted");
-    expect(live2?.owner).toBe("alice");
-    expect(live2?.session_id).toContain(a2);
-    expect(live2?.writer).toEqual({ kind: "admin", principal: "redacted", source_id: "purge" });
+      session_id: "s-dup-latest",
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    expect((err as Error).message).toMatch(/exactly 1 latest/i);
 
-    const report = await checkStore(fsStore);
-    expect(report.counts.errors).toBe(0);
+    // Zero IsLatest=true metadata versions at verification must also fail even if GET still returns
+    // the minimal tombstone.
+    const store2 = new MemoryVersionedStore({ versioned: true });
+    const archive2 = await seedSession(store2, "alice", "s-zero-latest");
+    const metaKey2 = keys.metadata("alice", archive2);
+    const sessionPrefix2 = `${keys.session("alice", archive2)}/`;
+    const zeroLatestStore: Store = {
+      url: store2.url,
+      get: (k) => store2.get(k),
+      put: (k, b, o) => store2.put(k, b, o),
+      stat: (k) => store2.stat(k),
+      delete: (k, o) => store2.delete(k, o),
+      list: (p, o) => store2.list(p, o),
+      listVersions: async (p, o) => {
+        const res = await store2.listVersions(p, o);
+        if (
+          p === sessionPrefix2 &&
+          res.versions.length === 1 &&
+          res.versions[0]?.key === metaKey2
+        ) {
+          return { ...res, versions: [] };
+        }
+        return res;
+      },
+      deleteVersion: (k, v) => store2.deleteVersion(k, v),
+    };
+    const err2 = await purgeSession({
+      store: zeroLatestStore,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s-zero-latest",
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+    expect(err2).toBeInstanceOf(PurgeIncompleteError);
+    expect((err2 as Error).message).toMatch(/exactly 1 latest/i);
   });
 
   it("purges a versioned S3 session that has spans and a review note without metadata, leaving a redacted tombstone", async () => {
