@@ -19,6 +19,7 @@ import { EXIT } from "../cli/exit";
 import { Refused } from "../cli/failures";
 import { main } from "../main";
 import { refusalOf, refusedMessage } from "../serverless/refusal";
+import { rmAdvice } from "./sessions";
 
 const formats = new FormatRegistry([...BUILTIN_FORMATS]);
 const ts = "2026-09-01T00:00:00Z";
@@ -412,24 +413,29 @@ describe("seshi sessions rm and --purge CLI paths", () => {
     expect(badSub.err).toContain("--purge");
   });
 
-  it("says old versions remain after plain rm --yes, in text and in --json", async () => {
+  it("says what plain rm leaves behind, suggesting --purge only where it works", async () => {
+    const remain = /old versions remain unless a lifecycle rule expires them/;
+    const s3 = rmAdvice({ mode: "serverless", where: "s3://acme/seshi" });
+    expect(s3).toMatch(remain);
+    expect(s3).toContain("--purge");
+    for (const where of ["gs://acme/seshi", "az://acct/seshi", "r2://acme/seshi"]) {
+      const other = rmAdvice({ mode: "serverless", where });
+      expect(other).toMatch(remain);
+      expect(other).not.toContain("--purge");
+    }
+    expect(rmAdvice({ mode: "server", where: "https://seshi.example" })).not.toContain("--purge");
+    expect(rmAdvice({ mode: "serverless", where: "file:///tmp/b" })).toBeUndefined();
+
+    // A file:// store keeps no old versions, so plain rm says nothing about them.
     const bucket = join(dir, "bucket");
     const store = new FsStore(bucket);
     await ensureLayout(store, { createdBy: "test", mode: "serverless" });
     const db = new StoreSeshi({ store, owner: "alice", formats });
-    for (const id of ["s1", "s2"]) {
-      await db.ingest({ format: "trajectory", session_id: id, transcript: TRANSCRIPT });
-    }
+    await db.ingest({ format: "trajectory", session_id: "s1", transcript: TRANSCRIPT });
     writeCliConfig(`[serverless]\nurl = "file://${bucket}"\nowner = "alice"\n`);
-
-    const text = await runSeshi(["sessions", "rm", "trajectory/s1", "--yes"]);
-    expect(text.code, text.err).toBe(EXIT.ok);
-    expect(text.out).toMatch(/old versions remain until a lifecycle rule expires them/);
-    expect(text.out).toContain("--purge");
-
-    const json = await runSeshi(["sessions", "rm", "trajectory/s2", "--yes", "--json"]);
+    const json = await runSeshi(["sessions", "rm", "trajectory/s1", "--yes", "--json"]);
     expect(json.code, json.err).toBe(EXIT.ok);
-    expect(JSON.parse(json.out).advice).toMatch(/lifecycle rule/);
+    expect(JSON.parse(json.out).advice).toBeUndefined();
   });
 
   it("refuses file:// with exit 3 before store I/O and explains plain rm removes the session", async () => {
@@ -534,6 +540,8 @@ describe("seshi sessions rm and --purge CLI paths", () => {
         env: memberEnv,
       });
       expect(rmRes.code, rmRes.err).toBe(EXIT.ok);
+      expect(rmRes.out).toMatch(/old versions remain unless a lifecycle rule expires them/);
+      expect(rmRes.out).toContain("--purge");
 
       // 2. Member key tries --purge against custom S3-compatible endpoint: fails with exit 5
       // saying the store refused version listing (not AWS-specific IAM action names).

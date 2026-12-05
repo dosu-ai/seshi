@@ -661,15 +661,24 @@ async function rm(
   const result = await backend.tombstone(ref.format, ref.sessionId, ownerOpt);
   if (!result) throw new Refused(EXIT.notFound, "not_found", `no session ${name}`);
   // --yes skips the prompt that mentions old versions, so the result says it too.
-  const advice =
-    backend.mode === "serverless"
-      ? "On a versioned bucket, old versions remain until a lifecycle rule expires them. An admin can erase them now with --purge."
-      : "On a versioned bucket, old versions remain until a lifecycle rule expires them.";
-  emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result, advice }, () => [
+  const advice = rmAdvice(backend);
+  const out = { format: ref.format, session_id: ref.sessionId, ...result };
+  emit(ctx, json, advice ? { ...out, advice } : out, () => [
     `${style.status("Deleted", "success")} ${name} (${result.removed} object(s) removed).`,
-    style.muted(advice),
+    ...(advice ? [style.muted(advice)] : []),
   ]);
   return EXIT.ok;
+}
+
+/** What plain `rm` leaves behind, for its success output. A `file://` store keeps no old versions,
+ * and only `s3://` stores support `--purge`. */
+export function rmAdvice(backend: Pick<Backend, "mode" | "where">): string | undefined {
+  const remain = "On a versioned bucket, old versions remain unless a lifecycle rule expires them.";
+  if (backend.mode === "server") return remain;
+  if (backend.where.startsWith("file://")) return undefined;
+  if (backend.where.startsWith("s3://"))
+    return `${remain} An admin can erase them now with --purge.`;
+  return remain;
 }
 
 /** Who may read a session of `visibility`, said for the backend's mode. */
