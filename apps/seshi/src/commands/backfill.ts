@@ -56,7 +56,7 @@ export function backfillCommand(since: string): string {
 const windowOf = (since: string) => (since === BACKFILL_ALL ? "all time" : `the last ${since}`);
 
 const laterHint = (since: string) =>
-  `  Make past sessions searchable later:  ${backfillCommand(since)} --dry-run   (then without --dry-run; --all for every session)`;
+  `  Make past sessions searchable later:  ${backfillCommand(since)} --dry-run   (then without --dry-run${since === BACKFILL_ALL ? "" : "; --all for every session"})`;
 
 /** The opt-in step at the end of setup that makes past sessions searchable at once: preview what
  * a backfill would send (counted on this machine; nothing leaves it), ask, send it in the

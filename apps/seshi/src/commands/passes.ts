@@ -12,8 +12,9 @@ export interface SettleOptions {
   maxPasses?: number;
   /** Give up waiting on a busy server after this long (`BUSY_WINDOW_MS`). */
   busyWindowMs?: number;
-  /** Give up waiting on a busy server at this time instead (one window over many calls). */
-  giveUpAt?: number;
+  /** Give up waiting on a busy server at this time instead (one window over many calls); a
+   * function is asked again at every check, so the deadline can move while it waits. */
+  giveUpAt?: number | (() => number);
   /** Aborted: send no more and stop waiting. */
   signal?: AbortSignal;
   /** After each pass, with what it did; for a progress line. */
@@ -39,7 +40,8 @@ export async function passUntilSettled(
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const now = options.now ?? Date.now;
   const random = options.random ?? Math.random;
-  const giveUpAt = options.giveUpAt ?? now() + (options.busyWindowMs ?? BUSY_WINDOW_MS);
+  const given = options.giveUpAt ?? now() + (options.busyWindowMs ?? BUSY_WINDOW_MS);
+  const giveUpAt = () => (typeof given === "function" ? given() : given);
   const stopped = () => options.signal?.aborted === true;
   for (let passes = 0; passes < maxPasses; ) {
     if (stopped() || !lock.beat()) return undefined;
@@ -50,7 +52,7 @@ export async function passUntilSettled(
       // As long as the server asked, plus up to a quarter more so the machines it refused
       // together do not all come back at once; never past the window.
       const wait = Math.max(summary.busyMs, 250) * (1 + random() / 4);
-      const until = Math.min(now() + wait, giveUpAt);
+      const until = Math.min(now() + wait, giveUpAt());
       if (until <= now()) return undefined;
       while (now() < until) {
         // Short sleeps when it can be cancelled, so Ctrl-C does not wait out the server.
@@ -75,18 +77,18 @@ export interface BatchOptions extends Omit<SettleOptions, "giveUpAt" | "onPass">
 }
 
 /** Send `keys` in batches of `batch`, in order (a backfill, newest first), each with
- * `passUntilSettled`. The busy-server window runs from the last pass that sent something, not
- * from the start: a long backfill (`seshi upload --all`, years of sessions) that the server
- * keeps taking in is never cut short. Once the server has been busy for a whole window, it
- * sends nothing more (`gaveUp`) and leaves the rest to the background uploader, which backs off
- * on its own, instead of trying every batch left once, back to back. Stops too on sign-in, a
- * cancel, or the lock taken over. */
+ * `passUntilSettled`. The busy-server window runs from the last pass the server did not refuse
+ * as busy (or that sent something), not from the start: a long backfill (`seshi upload --all`,
+ * years of sessions) that the server keeps taking in is never cut short. Once the server has
+ * been busy for a whole window, it sends nothing more (`gaveUp`) and leaves the rest to the
+ * background uploader, which backs off on its own, instead of trying every batch left once,
+ * back to back. Stops too on sign-in, a cancel, or the lock taken over (`lockLost`). */
 export async function sendInBatches(
   uploader: Uploader,
   lock: HeldUploaderLock,
   keys: readonly string[],
   options: BatchOptions,
-): Promise<{ sent: number; gaveUp: boolean; signIn?: string }> {
+): Promise<{ sent: number; gaveUp: boolean; lockLost?: true; signIn?: string }> {
   const now = options.now ?? Date.now;
   const windowMs = options.busyWindowMs ?? BUSY_WINDOW_MS;
   const { batch, onPass, onBatch, ...settle } = options;
@@ -98,17 +100,20 @@ export async function sendInBatches(
     busy = false;
     const signIn = await passUntilSettled(uploader, lock, new Set(keys.slice(i, i + batch)), {
       ...settle,
-      giveUpAt: progressAt + windowMs,
+      giveUpAt: () => progressAt + windowMs,
       onPass: (pass) => {
         busy = pass.busyMs !== undefined;
-        if (pass.uploaded > 0) progressAt = now();
+        if (!busy || pass.uploaded > 0) progressAt = now();
         sent += pass.uploaded;
         onPass?.(pass, sent);
       },
     });
     if (signIn) return { sent, gaveUp: false, signIn };
-    // Still busy when the batch returned: the window ran out, or the lock was taken over.
-    if (busy && !options.signal?.aborted) return { sent, gaveUp: true };
+    if (options.signal?.aborted) break;
+    // Another uploader took the lock over: it sends the rest.
+    if (!lock.beat()) return { sent, gaveUp: false, lockLost: true };
+    // Still busy when the batch returned: the window ran out.
+    if (busy) return { sent, gaveUp: true };
     onBatch?.(Math.min(i + batch, keys.length));
   }
   return { sent, gaveUp: false };

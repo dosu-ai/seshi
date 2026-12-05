@@ -743,8 +743,8 @@ the last 30 days and asks before sending (at most 200 sessions, owner-only), the
 asking (scripts), `--backfill all` sends every past session with no date range and no cap, `--no-backfill` skips it; without a terminal it only says how to do it later.
 When the server is taking in as many uploads as it allows (`429 ingest_busy`, many machines
 backfilling at once, see [config.md](config.md#limits)), it says so, waits the `Retry-After` the
-server gave and goes on, as long as the server takes in some sessions at least every 30 minutes,
-so a long `--all` backfill is not cut short; once the server has been busy for 30 minutes on end,
+server gave and goes on for as long as the server is not busy for 30 minutes on end, so a long
+`--all` backfill is not cut short; once the server has been busy for 30 minutes on end,
 it stops sending and leaves the rest to the background uploader, listed as `waiting` or `retrying`.
 
 ```sh

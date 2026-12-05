@@ -201,4 +201,41 @@ describe("sendInBatches", () => {
     expect(clock).toBe(5 * 60_000);
     expect(u.calls()).toBe(2 + 6);
   });
+
+  it("moves the window when a pass inside a batch sends, not only between batches", async () => {
+    let clock = 0;
+    // Busy 25 minutes, sends some, then busy 25 minutes more, then the rest goes.
+    const u = uploader([
+      { busyMs: 25 * 60_000 },
+      { uploaded: 5, busyMs: 25 * 60_000 },
+      { uploaded: 5 },
+      { uploaded: 0 },
+    ]);
+    const result = await sendInBatches(u.uploader, lock, keys.slice(0, 10), {
+      batch: 10,
+      now: () => clock,
+      random: () => 0,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    expect(result).toEqual({ sent: 10, gaveUp: false });
+    expect(clock).toBe(50 * 60_000);
+  });
+
+  it("stops when another uploader takes the lock over, without saying the server is busy", async () => {
+    let beats = 0;
+    // Held through the first batch's passes, then taken over.
+    const lost = { beat: () => ++beats <= 3 } as unknown as HeldUploaderLock;
+    const u = uploader([{ uploaded: 10 }, { uploaded: 0 }]);
+    const done: number[] = [];
+    const result = await sendInBatches(u.uploader, lost, keys, {
+      batch: 10,
+      onBatch: (n) => void done.push(n),
+    });
+    expect(result).toEqual({ sent: 10, gaveUp: false, lockLost: true });
+    // The first batch is reported; the second sends nothing and none after it is tried.
+    expect(done).toEqual([10]);
+    expect(u.calls()).toBe(2);
+  });
 });
