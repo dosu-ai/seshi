@@ -18,7 +18,7 @@ adapter where there is none.
 | `codex` | Codex's rollout log (`~/.codex/sessions/…`) | Yes |
 | `copilot-cli` | Copilot CLI's session log (`~/.copilot/session-state/<id>/events.jsonl`), also the GitHub Copilot app's | Yes |
 | `antigravity` | Antigravity's step log (`~/.gemini/<surface>/brain/<id>/.system_generated/logs/transcript.jsonl`), from its CLI, app or IDE | Yes |
-| `cursor` | Cursor's agent transcript (IDE and CLI) | Yes |
+| `cursor` | Grok Build's agent transcript (IDE and CLI) | Yes |
 | `cursor-cloud-api` | A Cursor Cloud agent's runs as the Cloud Agents API streams them, one JSONL line per run; what the [Cursor Cloud poller](cursor-cloud.md) writes | Yes, at run boundaries |
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
 | `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
@@ -35,7 +35,7 @@ above from a bucket ([s3-sync.md](s3-sync.md)).
 ## Datadog Trajectory's format
 
 [Trajectory](https://github.com/datadog-labs/trajectory) is Datadog's capture daemon for coding
-agents. It records each session it captures, from Claude Code, Codex, Cursor, Pi and the other
+agents. It records each session it captures, from Claude Code, Codex, Grok Build, Pi and the other
 clients it supports, as one canonical event per line in a file of its own format, at
 `~/.trajectory/trajectories/sessions/<date>/session-<id>.jsonl`. This server reads that format.
 It has no dependency on the daemon or its CLI and no endpoint for it; `datadog-trajectory` is

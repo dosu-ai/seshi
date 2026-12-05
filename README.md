@@ -19,7 +19,7 @@ Seshi is the easiest way for teams to create a secure shared session store for b
 
 ## Why Seshi?
 
-- **One format for every coding agent.** Capture sessions from Claude Code, Codex, Cursor,
+- **One format for every coding agent.** Capture sessions from Claude Code, Codex, Grok Build,
   OpenCode, pi, Gemini CLI, and Datadog Trajectory ([supported agents](#supported-agents)). Normalize everything into a common format and
   export as OpenTelemetry spans or ATIF. Extend support with
   [your own integrations](integrations).
@@ -62,7 +62,7 @@ npm i -g @dosu/seshi                                                            
 
 On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex`.
 [docs/install.md](docs/install.md) has the platforms, options and checksums. Rolling it out to a
-whole team's machines with an MDM (Jamf, Kandji, Intune, Workspace ONE)? See
+whole team's machines with an MDM (Jamf, Iru, Intune, Workspace ONE)? See
 [docs/fleet.md](docs/fleet.md).
 
 ### Let your coding agent set it up
@@ -72,7 +72,7 @@ sessions are stored, how people sign in), runs the commands, and keeps you in th
 sign-in and for every change to your agents' settings, without secrets passing through it.
 
 - **Claude Code**: `/plugin install seshi --marketplace dosu-ai/seshi`, then `/seshi:setup`.
-- **Codex, Cursor or any other agent**: *"Follow
+- **Codex, Grok Build or any other agent**: *"Follow
   https://github.com/dosu-ai/seshi/blob/main/docs/agent-setup.md to set up seshi."*
 
 ### Try it in under a minute (private local sandbox)
@@ -171,8 +171,8 @@ Everything else is in [docs/](docs/README.md).
 | Codex CLI | ✓ | A notice when the session starts | `$session-capture` | ✓ |
 | Copilot CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | Antigravity CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
-| Cursor (editor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
-| Cursor CLI | ✓ | Status line | `/session-capture` | ✓ |
+| Grok Build editor (formerly Cursor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
+| Grok Build CLI (formerly Cursor CLI) | ✓ | Status line | `/session-capture` | ✓ |
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
@@ -180,12 +180,15 @@ Everything else is in [docs/](docs/README.md).
 | Devin | — | — | — | — |
 | Factory Droid | — | — | — | — |
 
+Grok Build is Cursor's new name. Its editor and CLI keep their settings in `~/.cursor`, which is
+where seshi installs its hooks. seshi does not capture Grok Build's `grok` terminal app yet.
+
 ### Cloud and managed agents
 
 | Agent | Supported | How |
 |---|:-:|---|
 | Claude Managed Agents, and Messages API calls | ✓ | A Claude Console [OpenTelemetry destination](docs/otlp.md) |
-| Claude Code, Codex or Cursor CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
+| Claude Code, Codex or Grok Build CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
 | Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
 | Codex cloud, GitHub Copilot coding agent | — | |
@@ -195,10 +198,10 @@ A new agent is an [integration](integrations).
 ## Roadmap
 
 - [x] Cursor Cloud Agents through Cursor's API (F7, [docs](docs/cursor-cloud.md))
-- [x] Tool results in Cursor transcripts (from `postToolUse`)
+- [x] Tool results in Grok Build transcripts (from `postToolUse`)
 - [ ] Devin Cloud sync: a source that pulls Devin cloud sessions through Devin's API
 - [x] A Python SDK for the seshi API ([`packages/py/client`](packages/py/client), [docs](docs/client.md#python-seshi))
-- [ ] Publishing the Cursor status bar extension on Open VSX (it is built and attached to each
+- [ ] Publishing the Grok Build status bar extension on Open VSX (it is built and attached to each
       release)
 
 ## Development

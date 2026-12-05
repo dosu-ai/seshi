@@ -39,11 +39,11 @@ creates its settings file.
 | Codex | `notify` in `~/.codex/config.toml` (`CODEX_HOME` moves it); a `notify` program already there keeps running, after seshi's. SessionStart and UserPromptSubmit hooks in `~/.codex/hooks.json` for the notice and `$session-capture`, and the `$session-capture` skill in `~/.agents/skills/session-capture/` | notify, plus the sweep of `~/.codex/sessions`; SessionStart and UserPromptSubmit only for the notice and `$session-capture` |
 | Copilot CLI (preview) | `~/.copilot/hooks/seshi.json`, a hook file of its own; the status line in `~/.copilot/settings.json`; the `/session-capture` skill in `~/.copilot/skills/` (`COPILOT_HOME` moves them) | Stop, SubagentStop, PreCompact, SessionEnd; plus the sweep of `~/.copilot/session-state`, which the GitHub Copilot app shares |
 | Antigravity (preview) | the `seshi` group in `~/.gemini/config/hooks.json`, which its CLI, app and IDE read; the status line in `~/.gemini/antigravity-cli/settings.json`; the `/session-capture` skill in `~/.gemini/config/skills/` | Stop; PreInvocation carries out `/session-capture` (off, on, status, share, unshare) before the model sees it; plus the sweep of each surface's `brain/` folder, since there is no session end |
-| Cursor (IDE and CLI) | hooks in `~/.cursor/hooks.json`, the Cursor CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-cursor-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-cursor)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
+| Grok Build, formerly Cursor (editor and CLI) | hooks in `~/.cursor/hooks.json`, the Grok Build CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-grok-build-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-grok-build)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
 | pi | the extension `~/.pi/agent/extensions/seshi.ts` (`PI_CODING_AGENT_DIR` moves it) | agent_end (Stop), session_shutdown (SessionEnd, not on `/reload`); `/session-capture` (off, on, status, share, unshare), a command of its own; plus the sweep of `~/.pi/agent/sessions`, or of the folder `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi's settings names |
 | OpenCode (1.x and 2.x) | the plugin `~/.config/opencode/plugins/seshi.js`, the TUI plugin `~/.config/opencode/seshi/tui.js` with its entry in `tui.json`'s `plugin` list (1.x) and the folder's in `cli.json`'s `plugins` list (2.x), and the `/session-capture` command `~/.config/opencode/command/session-capture.md` (`XDG_CONFIG_HOME` moves them) | 1.x: session.idle (Stop), with the whole session. 2.x: the `experimental.idle` hook, or the end of a run that failed or was interrupted (Stop), naming the session. session.created (SessionStart) for the notice; `/session-capture` (off, on, status, share, unshare) |
 
-Devin, Cursor, Grok Build and Copilot can run Claude Code's hooks too, for sessions of their
+Devin, Grok Build (its editor and its `grok` terminal app) and Copilot can run Claude Code's hooks too, for sessions of their
 own. seshi ignores those calls, so they are not filed as Claude Code's, and says why in
 `capture.log` (`claude-code Stop: ignored a call from Devin (DEVIN_PROJECT_DIR is set)`).
 
@@ -105,18 +105,18 @@ works without the TUI plugin; only the status and `/session-capture` without a m
 it.
 
 `install` merges: every hook already in those files stays, and running it twice is the same as
-once. A status line someone else set up, in Claude Code or the Cursor CLI, still shows, with
+once. A status line someone else set up, in Claude Code or the Grok Build CLI, still shows, with
 seshi's after it: `install` moves it to `~/.claude/seshi-statusline.json` (or
 `~/.cursor/seshi-statusline.json`) and points the status line at
 `seshi statusline --chain <that file>`, which runs it with the same input first. A skill named
 `seshi` that is not seshi's is left alone. `seshi capture uninstall` takes out only seshi's
 entries and puts a chained status line back; sessions already uploaded stay in the store.
 
-The skill is the same in every agent (Cursor also reads Claude Code's and Codex's skill folders,
+The skill is the same in every agent (Grok Build also reads Claude Code's and Codex's skill folders,
 so it may list it more than once): it turns capture off or on for the session the agent is in,
 or says whether it is captured, naming the agent with `--agent`. seshi knows which session that
 is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook), in Codex
-(`CODEX_THREAD_ID`) and in Copilot CLI (`COPILOT_AGENT_SESSION_ID`); in Cursor it is the one Cursor session seen in the current folder in the
+(`CODEX_THREAD_ID`) and in Copilot CLI (`COPILOT_AGENT_SESSION_ID`); in Grok Build it is the one Grok Build session seen in the current folder in the
 past day.
 
 Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
@@ -188,22 +188,22 @@ the seshi release that wrote it, which still marks the VM and uploads every run 
 `cursor-cloud`. To stop that at once, revoke the token from the server
 (`seshi tokens revoke --owner cursor-cloud`), then remove the files.
 
-## Tool results in Cursor
+## Tool results in Grok Build
 
-Cursor's agent transcript records each tool call, never what it returned. Its hooks see the
-results, so seshi installs three more hooks for Cursor, and Cursor runs them on every tool call:
+Grok Build's agent transcript records each tool call, never what it returned. Its hooks see the
+results, so seshi installs three more hooks for Grok Build, and Grok Build runs them on every tool call:
 
 | Hook | What seshi keeps from it |
 |---|---|
-| `postToolUse` | the tool's output: a shell command's output (`tool_output.output`; an exit code other than 0 marks it an error), an MCP tool's text, and for other tools Cursor's JSON as it is: `{"file_path":…,"success":true}` for an edit, `{"pattern":…,"success":true}` for a Grep or Glob (Cursor gives no matches), the subagent's id and status for a Task |
+| `postToolUse` | the tool's output: a shell command's output (`tool_output.output`; an exit code other than 0 marks it an error), an MCP tool's text, and for other tools Grok Build's JSON as it is: `{"file_path":…,"success":true}` for an edit, `{"pattern":…,"success":true}` for a Grep or Glob (Grok Build gives no matches), the subagent's id and status for a Task |
 | `postToolUseFailure` | the error message of a call that failed (a command that exited non-zero, a file not found), as an error |
-| `beforeReadFile` | the text of a file the agent reads: a Read's `postToolUse` gives only `{"file_path":…,"content_length":…}`. Cursor gives at most 100,000 characters. The hook prints nothing, so it never blocks a read (a `beforeReadFile` hook that prints nothing, or fails, lets the read go ahead) |
+| `beforeReadFile` | the text of a file the agent reads: a Read's `postToolUse` gives only `{"file_path":…,"content_length":…}`. Grok Build gives at most 100,000 characters. The hook prints nothing, so it never blocks a read (a `beforeReadFile` hook that prints nothing, or fails, lets the read go ahead) |
 
 **What a result costs**: each tool call starts `seshi hook cursor <event>` once (twice for a
 read), which judges the session as any hook does and writes one file of at most 32,000
 characters. It reaches no network and starts no uploader. Measured on an M-series Mac with the
 compiled binary: 16 ms for a short result, 31 ms for a 1.4 MB one (seshi's `--version` alone
-takes 20 ms). Cursor waits for it before the agent goes on.
+takes 20 ms). Grok Build waits for it before the agent goes on.
 
 **What is kept, and where**: one file per hook in `kept/cursor/<conversation>/results/`, readable
 only by you, and only for a captured session: a session turned off (`/session-capture off`),
@@ -215,12 +215,12 @@ a result is removed once it is in the uploaded file. A result longer than 32,000
 any result, as for every agent). A conversation that never shows up in the state file (a Task's
 subagent, whose tools carry its own conversation id) is removed a day after its last result.
 
-**What is uploaded**: before it reads a Cursor session, the uploader brings
+**What is uploaded**: before it reads a Grok Build session, the uploader brings
 `kept/cursor/<conversation>/transcript.jsonl` up to date and uploads it instead of the
 transcript: the transcript's complete lines as they are, except that a line whose calls have
 results gets each answered call's `tool_use_id`, and is followed by one
 `{"role":"user","message":{"content":[{"type":"tool_result",…}]}}` line per result. These are
-Cursor's own shapes, so every reader of Cursor transcripts (the normalizer, redaction,
+Grok Build's own shapes, so every reader of Grok Build transcripts (the normalizer, redaction,
 `seshi normalize`) takes them as they are. The session's upload positions are kept in that
 file; a session uploaded before this change goes on where it was, since the file holds the
 transcript's bytes until the first result.
@@ -231,7 +231,7 @@ transcript's bytes until the first result.
   Grep with an empty pattern). The hooks of one call share its `tool_use_id`. Each call takes the
   first result, in the order they came, of the same kind of tool, and of the same command, path,
   pattern or MCP arguments when both sides say (a path the model wrote relative matches the
-  absolute one the hooks give). Cursor runs a call's hooks before it writes the
+  absolute one the hooks give). Grok Build runs a call's hooks before it writes the
   line holding the call, so a line's results are all kept by the time the line can be read; calls
   in one line (parallel tools) are matched however their results came.
 - **A call whose result never came** (a tool without a hook, such as GetDynamicTools, or a hook
@@ -240,25 +240,25 @@ transcript's bytes until the first result.
   timeout) is let go too: a result is never added before a line already sent, so the server's
   stored prefix never changes.
 - **Uploaded twice**: the file only grows, so a session sent again, or whole (`seshi capture
-  resend`), carries each result once. If Cursor rewrites the transcript (it no longer starts with
+  resend`), carries each result once. If Grok Build rewrites the transcript (it no longer starts with
   what was composed), the file is composed again from the start, as the transcript would have been
   sent, with only the results no call had taken yet. A session where neither the transcript nor
   its results changed is not composed again.
 - **Redaction** works on these lines as on any transcript's, before upload and again on the
   server: secrets in a result are replaced, and a call that reads a sensitive file or runs a
   secret command keeps its call while its result is withheld (it has the call's id).
-- Not captured: Grep and Glob matches (Cursor's hook gives none), a subagent's own transcript and
-  results (seshi does not capture Cursor subagents yet), and what the agent read through tools
+- Not captured: Grep and Glob matches (Grok Build's hook gives none), a subagent's own transcript and
+  results (seshi does not capture Grok Build subagents yet), and what the agent read through tools
   that fire no hook.
-- A Read Cursor refused as too large reports success to its hooks, with the file's first 100,000
+- A Read Grok Build refused as too large reports success to its hooks, with the file's first 100,000
   characters, while the model was told it failed: seshi keeps that text.
 
-Cursor's own database (`~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` on a
+Grok Build's own database (`~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` on a
 Mac) also keeps tool results, per IDE conversation (not the CLI's). Its `bubbleId:<conversation>:
 <bubble>` rows hold `toolFormerData.result`: a shell command's output and an MCP tool's result
 (JSON in a JSON string), but for a read only `{"totalLinesInFile":N}`. Opened with `immutable=1`
 it misses what is still in the write-ahead log (recent conversations); `mode=ro` reads it while
-Cursor runs. seshi does not read it: filling in sessions stored before this change from it would
+Grok Build runs. seshi does not read it: filling in sessions stored before this change from it would
 add shell and MCP results to IDE sessions on the laptop that ran them, never a read's text, a
 CLI or cloud session's results.
 
@@ -302,7 +302,7 @@ A session the rules capture is uploaded whole, unless it ran in a place the org 
 
 So a session can be turned on in a folder that is off, but not in a repo the team excluded. A
 session whose folder is not known is not captured, since its repo's rule cannot be checked
-(Cursor's transcripts do not say where they ran, so the sweep captures only Cursor conversations
+(Grok Build's transcripts do not say where they ran, so the sweep captures only Grok Build conversations
 a hook has seen). See [config.md](config.md#the-clis-config) for the settings.
 
 ```sh
@@ -351,7 +351,7 @@ shares anyone's with `--owner <id>`.
 
 Inside an agent, `/session-capture share` and `/session-capture unshare` (`$session-capture …`
 in Codex) do it for the session you are in, in every agent seshi captures live. In Claude Code
-the skill runs `seshi share --session`. In Codex and Cursor, typed as a message of its own, the
+the skill runs `seshi share --session`. In Codex and Grok Build, typed as a message of its own, the
 prompt hook does it before the model sees the message, outside the agent's sandbox (Codex's
 gives the agent's commands no network by default). In pi and OpenCode, seshi's extension and
 plugins do it as they do `off` and `on` ([below](#the-status-line)). The answer is what
@@ -379,14 +379,14 @@ A session in a listed place is uploaded with every tool call's input and output 
 | Each tool call's name and id, and their order | kept |
 | Whether a call failed (`is_error`, `isError`, a status) | kept |
 | A call's input | its keys, numbers and booleans kept; every string replaced |
-| A call's result, also where the log repeats it (Claude Code's `toolUseResult`, Cursor's results from its hooks) | every string replaced; an output that is not the agent's own structure is replaced whole, keys and numbers included |
+| A call's result, also where the log repeats it (Claude Code's `toolUseResult`, Grok Build's results from its hooks) | every string replaced; an output that is not the agent's own structure is replaced whole, keys and numbers included |
 | The output of a command the person ran themselves (Claude Code's `!`, Codex's `<user_shell_command>`, pi's `bashExecution`; the command is kept), a background task's result (`<task-notification>`), text a tool or plugin added to the conversation (a skill's body, OpenCode's synthetic parts, pi's extension messages) | replaced |
 | A compaction's summary of the conversation so far (Claude Code's, Codex's, pi's), which quotes what tools read and printed | replaced |
 | A subagent's session (Claude Code's, Codex's) | not uploaded: all of it is its parent's tool call, whose name, id and failure the parent's log keeps |
 | Anything else in the log the pass does not know (a new record kind, a new field) | replaced |
 
 Each agent has its own pass, which knows where its format keeps tool calls (Claude Code, Codex,
-Cursor, OpenCode, pi); there is no generic fallback. What a pass does not recognize is blanked
+Grok Build, OpenCode, pi); there is no generic fallback. What a pass does not recognize is blanked
 rather than sent, so a format that adds a record kind loses text from it instead of leaking a
 tool's output. An agent without a pass sends nothing from such a place (`seshi capture status`
 shows the session as refused, `tool_calls_not_redactable`).
@@ -438,7 +438,7 @@ it. This works the same for live capture, `seshi upload`, `seshi normalize`, S3 
 in server and serverless mode, since all of them read transcripts through the same formats. The
 flag counts only when it is exactly `true`, and only on user-side input and injected context:
 on what the model wrote or a tool returned it is ignored, so a model cannot hide its own output
-and a tool result is never lost. Claude Code, Codex and Cursor keep no such metadata, so the
+and a tool result is never lost. Claude Code, Codex and Grok Build keep no such metadata, so the
 flag does not apply to them. See [formats.md](formats.md#content-an-agent-or-a-plugin-adds) for
 the details per format.
 
@@ -460,7 +460,7 @@ Session Capture ⏸
 ◉ means this session is being captured, ⏸ that it is not (off, stopped by a pause, paused or
 excluded); anything that
 needs action follows a separator, at most two things. It reads only local files, never the
-network. Claude Code and the Cursor CLI run it as their status line (the Cursor CLI's with
+network. Claude Code and the Grok Build CLI run it as their status line (the Grok Build CLI's with
 `--agent cursor`). Codex's status line takes only its own
 built-in items, so there seshi's SessionStart hook says it once, when a session starts or
 resumes, as a notice: `Session Capture ◉ · this session is uploaded to your team's session
@@ -474,8 +474,8 @@ default, from the network), so in Codex `$session-capture off`, `$session-captur
 hook, which runs outside the sandbox, before the
 model sees the message; the result shows as a notice.
 
-The Cursor IDE has no status line, and shows a hook's message only when the hook stops a
-prompt. So Cursor's beforeSubmitPrompt hook does the same for `/session-capture off`, `on`,
+The Grok Build editor has no status line, and shows a hook's message only when the hook stops a
+prompt. So Grok Build's beforeSubmitPrompt hook does the same for `/session-capture off`, `on`,
 `status` (or `/session-capture`), `share` and `unshare` typed as a message of its own: it stops the message, the answer appears in its
 place, and the model never runs. Every other message passes.
 
@@ -514,19 +514,19 @@ and `/session-capture [on|off|status]` does the same by command. It needs the pl
 (`/plugin install seshi --marketplace dosu-ai/seshi`), not just `seshi capture install`; see
 [the plugin's README](../integrations/claude-code/plugin/README.md#the-desktop-chip).
 
-### The Cursor status bar
+### The Grok Build status bar
 
-Cursor's editor windows have no status line either. The **seshi Session Capture** extension
-(`dosu.seshi-cursor`, from Cursor's Extensions view; [its source](../integrations/cursor/extension/))
+Grok Build's editor windows have no status line either. The **seshi Session Capture** extension
+(`dosu.seshi-cursor`, from Grok Build's Extensions view; [its source](../integrations/cursor/extension/))
 puts the same words in their status bar for the chat you have open, coloured when something
 needs action, and a click turns capture off or on for that chat (a team's rule is explained
 instead).
 
-- **Which chat.** Cursor has no API for it. The extension asks Cursor for the open chats
+- **Which chat.** Grok Build has no API for it. The extension asks Grok Build for the open chats
   through an undocumented command (`composer.getOrderedSelectedComposerIds`) and matches the
   active chat tab to them; they come in the same order. When that is not possible (a new chat's
-  tab appears before its id, or a Cursor update changes either), it shows the chat you last
-  sent a message in, which Cursor's beforeSubmitPrompt hook records per folder in
+  tab appears before its id, or a Grok Build update changes either), it shows the chat you last
+  sent a message in, which Grok Build's beforeSubmitPrompt hook records per folder in
   `recent/`, and a click asks which chat first. **seshi.useCursorInternals** off uses only the
   last chat.
 - **What it runs.** `seshi statusline --agent cursor --json --folder <workspace folder>…` with
@@ -538,13 +538,13 @@ instead).
   tabs or the window change, every 2 seconds for the open chats while the window has focus,
   and every 30 seconds.
 - **Where.** Editor windows only: the Agents Window does not show extensions' status bar items,
-  and the Cursor CLI has its own status line (above). `/session-capture` works in both.
+  and the Grok Build CLI has its own status line (above). `/session-capture` works in both.
 
 ## The uploader
 
 Hooks only append a small file per event to the spool and exit, always with 0 and no output, in
-a few milliseconds (X3.3); Cursor's tool-result hooks write the result beside the session instead,
-and start no uploader ([above](#tool-results-in-cursor)). The uploader (`seshi daemon`) is started by a hook when it is not
+a few milliseconds (X3.3); Grok Build's tool-result hooks write the result beside the session instead,
+and start no uploader ([above](#tool-results-in-grok-build)). The uploader (`seshi daemon`) is started by a hook when it is not
 running and stops after five idle minutes; one runs per machine. While uploads or retractions
 wait to retry (the server is down, the network is out), it is not idle: it keeps running and
 retrying for up to 30 minutes after its last successful upload or retraction, then stops; what
@@ -566,8 +566,8 @@ the settings it has, with the reason in the uploader log, until the next change.
 With each upload go where the session ran, read from `.git` without running git: the repository's
 remote (`origin`, else the first, lowercase and without credentials: `github.com/acme/app`), the commit `HEAD`
 named when the hook fired (read when the upload goes for a session only the sweep found), the folder relative to the repository's root (never the absolute path), the repository's
-folder name as `project`, the branch, and seshi's version and platform. Cursor's transcripts name
-neither Cursor's version nor the model, so its hooks keep what their payloads say
+folder name as `project`, the branch, and seshi's version and platform. Grok Build's transcripts name
+neither Grok Build's version nor the model, so its hooks keep what their payloads say
 (`cursor_version`, `model`) and the uploader sends them too.
 
 It follows the server's answers: a `409 offset_mismatch` resends from where the server says (the
@@ -775,14 +775,14 @@ seshi doctor                      # every session seen in the past day; --since 
 ```
 
 Before the sessions, a **Hooks** section warns about an agent whose hooks are only partly
-installed, such as Cursor's installed before seshi kept tool results (`hooks missing for
+installed, such as Grok Build's installed before seshi kept tool results (`hooks missing for
 postToolUse, postToolUseFailure, beforeReadFile`): `seshi capture install <agent>` adds them,
 keeping everything else. `seshi capture status` says the same.
 
 `seshi doctor` reads the three views of a session that only this machine has together: the
 transcript, the capture state (the decision and why, offsets, a pause's stop, the toggle and
 retraction, a waiting rebuild, the spool, errors and retries, the uploader's log lines for it)
-and what the server, or the bucket in serverless mode, stored. For a Cursor session the transcript
+and what the server, or the bucket in serverless mode, stored. For a Grok Build session the transcript
 it checks against is the one uploaded, with the tool results added. Each check says `ok`, `warn`, `fail` or
 `skip`, with a hint when something needs doing:
 
@@ -849,7 +849,7 @@ the server stored them.
 | `redaction-rules.json` | your server's redaction rules as last fetched, with their ETag |
 | `capture-rules.json` | your server's capture rules (the org's exclude list) as last fetched, with their ETag and the server they came from ([above](#the-orgs-exclude-list-on-a-laptop)) |
 | `capture.log` | errors from hooks and the uploader (hooks never print) |
-| `kept/cursor/<conversation>/` | a captured Cursor session's tool results as its hooks kept them (`results/`), and the file uploaded for it, its transcript with the results added (`transcript.jsonl`, `compose.json`) ([above](#tool-results-in-cursor)). Removed when the session is turned off, and a day after the session leaves the state file |
+| `kept/cursor/<conversation>/` | a captured Grok Build session's tool results as its hooks kept them (`results/`), and the file uploaded for it, its transcript with the results added (`transcript.jsonl`, `compose.json`) ([above](#tool-results-in-grok-build)). Removed when the session is turned off, and a day after the session leaves the state file |
 | `transcripts/opencode/` | OpenCode sessions as seshi was handed them, or read them from OpenCode's database in a sweep, one `<id>.json` each, for captured sessions only: OpenCode keeps its own in a database. A session's copy goes when it is turned off, and the folder when OpenCode is uninstalled |
 | `serverless/<id>/` | serverless mode, per bucket: the cached shared settings, the storage test's result, this machine's drop and failure records, the daemon's upkeep times ([serverless.md](serverless.md#what-a-laptop-writes-and-keeps)) |
 
@@ -858,11 +858,11 @@ the server stored them.
 ## Not yet
 
 - Cursor Cloud agents, through Cursor's API (F7).
-- Cursor subagents (`agent-transcripts/<id>/subagents/`), and their tool results.
-- Tool results for Cursor sessions stored before seshi kept them, from Cursor's database
-  ([above](#tool-results-in-cursor)): shell and MCP results only, IDE sessions only.
-- Session Capture in Cursor's Agents Window, which shows no extension's status bar item.
-- A first-run notice inside Cursor that capture is on.
+- Grok Build subagents (`agent-transcripts/<id>/subagents/`), and their tool results.
+- Tool results for Grok Build sessions stored before seshi kept them, from Grok Build's database
+  ([above](#tool-results-in-grok-build)): shell and MCP results only, IDE sessions only.
+- Session Capture in Grok Build's Agents Window, which shows no extension's status bar item.
+- A first-run notice inside Grok Build that capture is on.
 - Datadog Trajectory's local files.
 - A release channel's own `opencode-<channel>.db` in the sweep (a 2.x plugin's hand-over reads
   it; name one with `OPENCODE_DB` for the sweep). OpenCode 2.x's own `opencode session export`
