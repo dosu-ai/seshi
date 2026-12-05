@@ -22,8 +22,8 @@ export interface SessionState {
   cwd?: string;
   folders?: string[];
   /** How far into its transcript (`path`, the file `ino`) the agent's `folders` has read, in
-   * bytes: no more of it than that is sent. `head` and `seam` are sha256 of the first bytes
-   * and of the bytes just before `offset`: a file rewritten in place is read again. */
+   * bytes: no more of it than that is sent. `hash` is the sha256 of everything before `offset`:
+   * a file rewritten in place is read again. */
   folders_read?: { path: string; offset: number; ino?: number; hash?: string };
   parent_session_id?: string;
   /** What the agent's hooks last said of its version and model (Cursor's), sent as hints. */
