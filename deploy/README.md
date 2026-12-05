@@ -1,8 +1,9 @@
 # Deploying seshi
 
-seshi keeps every session in a bucket you own, in your own cloud account. You choose how much runs
-around that bucket: nothing (local and serverless) or one server you run yourself (a VM, Fargate,
-Kubernetes). Every option uses the same bucket layout, so you can move between them later
+For a team, seshi keeps every session in a bucket you own, in your own cloud account. You choose
+how much runs around that bucket: nothing (serverless) or one server you run yourself (a VM,
+Fargate, Kubernetes, Render). One person can start with Local, which keeps sessions in a folder on
+the laptop. Every option uses the same layout, so you can move between them later
 ([docs/serverless.md](../docs/serverless.md#switching-modes)). Dosu builds the modules, chart and
 scripts here and can help your team choose an option and roll it out
 ([dosu.dev/contact](https://dosu.dev/contact)).

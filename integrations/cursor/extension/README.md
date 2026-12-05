@@ -15,6 +15,7 @@ changes anything. Turn **seshi.useCursorInternals** off to use only the last cha
 
 **Where.** Grok Build's editor windows. The Agents Window does not show extensions' status bar
 items. In the Grok Build CLI, seshi sets the CLI's own status line instead, and `/session-capture off`,
-`/session-capture on` and `/session-capture` work in any Grok Build chat.
+`/session-capture on` and `/session-capture` work in any Grok Build chat, in the editor or the CLI.
+They do not work in Grok Build's `grok` terminal app, which seshi does not capture yet.
 
 MIT licensed.

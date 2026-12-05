@@ -517,8 +517,9 @@ and `/session-capture [on|off|status]` does the same by command. It needs the pl
 ### The Grok Build status bar
 
 Grok Build's editor windows have no status line either. The **seshi Session Capture** extension
-(`dosu.seshi-cursor`, from Grok Build's Extensions view; [its source](../integrations/cursor/extension/))
-puts the same words in their status bar for the chat you have open, coloured when something
+(`dosu.seshi-cursor`; [its source](../integrations/cursor/extension/)) is not on Open VSX yet:
+download the `.vsix` attached to each seshi release and choose "Install from VSIX…" in Grok
+Build's Extensions view. It puts the same words in their status bar for the chat you have open, coloured when something
 needs action, and a click turns capture off or on for that chat (a team's rule is explained
 instead).
 
