@@ -3774,6 +3774,18 @@ components:
           type: integer
           minimum: 0
           description: How many parts the write was split into for the models (F3.7).
+        scores:
+          type: array
+          description: >-
+            A decision model's scores for each part, in part order, up to the part that decided:
+            the chance something must be removed (`flag`) and the chance the part must not be
+            stored (`drop`). Absent when the decision step is an LLM. Numbers only, never text.
+          items:
+            type: object
+            required: [flag, drop]
+            properties:
+              flag: { type: number, minimum: 0, maximum: 1 }
+              drop: { type: number, minimum: 0, maximum: 1 }
         failure:
           type: object
           description: Why review was skipped (`on_failure = "skip"`, F3.4).
