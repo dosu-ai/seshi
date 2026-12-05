@@ -121,7 +121,7 @@ const policyBase = z.strictObject({
     .default(DEFAULT_MAX_INPUT_CHARS)
     .describe("Record text per model call; a longer envelope is split by turn (F3.7)."),
   drop_when: z
-    .array(z.string().trim().min(1))
+    .array(z.string().trim().regex(/\S/, "not blank"))
     .default([])
     .describe(
       "What must never be stored, one plain-language case each: the decision step drops records that match one, and the redactor's categories catch the rest. seshi's generic cases when empty. Not with a decision prompt or prompt_file, which replaces it.",

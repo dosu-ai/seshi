@@ -55,11 +55,9 @@ describe("checkScores", () => {
     ]) {
       expect(() => checkScores(bad)).toThrow(ProviderError);
     }
-    try {
-      checkScores({ flag: 2, drop: 0 });
-    } catch (err) {
-      expect(err).toMatchObject({ code: "invalid_answer", retryable: true });
-    }
+    expect(() => checkScores({ flag: 2, drop: 0 })).toThrow(
+      expect.objectContaining({ code: "invalid_answer", retryable: true }),
+    );
   });
 });
 

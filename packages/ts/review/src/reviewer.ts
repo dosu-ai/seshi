@@ -70,11 +70,16 @@ export class ModelReviewer implements Reviewer {
     const labelled: { label: Label; part: Entry[] }[] = [];
     // A decision model's scores, part by part up to the one that decided; numbers, never text.
     const scores: DecisionScores[] = [];
-    const scored = () => (scores.length > 0 ? { scores } : {});
+    // Kept only while every part so far answered with scores, so entry i is always part i.
+    let aligned = true;
+    const scored = () => (aligned && scores.length > 0 ? { scores } : {});
     for (const part of parts) {
       const result = await this.call(policy, "decision", () => this.decide(policy, part));
-      if (!result.ok) return this.failed(policy, base, result.failure, parts.length, scores);
+      if (!result.ok) {
+        return this.failed(policy, base, result.failure, parts.length, aligned ? scores : []);
+      }
       if (result.value.scores) scores.push(result.value.scores);
+      else aligned = false;
       if (result.value.label === "drop") {
         return { action: "drop", reason: "review_drop", ...base, ...scored() };
       }
@@ -91,7 +96,9 @@ export class ModelReviewer implements Reviewer {
     const answers: { findings: RawFinding[]; shown: Entry[] }[] = [];
     for (const { part } of flagged) {
       const result = await this.call(policy, "redactor", () => this.redact(policy, part));
-      if (!result.ok) return this.failed(policy, base, result.failure, parts.length, scores);
+      if (!result.ok) {
+        return this.failed(policy, base, result.failure, parts.length, aligned ? scores : []);
+      }
       answers.push({ findings: result.value, shown: part });
     }
     const applied = applyFindings(

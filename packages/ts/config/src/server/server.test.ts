@@ -576,7 +576,7 @@ describe("review", () => {
       }),
     ).toEqual([
       "review.policies.0.drop_when: drop_when or a decision prompt, not both: the prompt replaces what seshi builds from drop_when",
-      "review.policies.1.drop_when.0: Too small: expected string to have >=1 characters",
+      "review.policies.1.drop_when.0: not blank",
     ]);
   });
 

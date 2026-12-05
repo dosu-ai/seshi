@@ -437,4 +437,23 @@ describe("ModelReviewer", () => {
       { flag: 0.1, drop: 0 },
     ]);
   });
+
+  it("records no scores when a part answered with a label, so entry i is always part i", async () => {
+    let call = 0;
+    const mixed: DecisionProvider = {
+      kind: "mixed",
+      model: "m",
+      endpoint: "https://mixed.example",
+      decide: async () => (call++ === 0 ? { label: "allow" } : { scores: { flag: 0.1, drop: 0 } }),
+    };
+    const decision = await new ModelReviewer({
+      policies: [
+        policy({ maxInputChars: 1_000, decision: { provider: mixed, timeoutMs: 500, thresholds } }),
+      ],
+      ...quick,
+    }).review(input([user("a".repeat(900)), reply("b"), user("c".repeat(900)), reply("d")]));
+    expect(decision.action).toBe("allow");
+    expect(decision.action === "allow" && decision.note?.scores).toBeUndefined();
+    expect(call).toBeGreaterThan(1);
+  });
 });
