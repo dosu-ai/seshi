@@ -48,9 +48,11 @@ export interface Thresholds {
 }
 
 /** Each decision model's thresholds when a policy sets none, from the eval in
- * docs/seshi/decision-models.md. */
+ * docs/seshi/decision-models.md. Jev's drop scores fall a little as a policy lists more drop
+ * cases (0.88 on true drops with five cases), while it never scored ordinary work above 0.8, so
+ * drop sits between them. A likely drop below it is still redacted, never allowed. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
-  typesafe: { drop: 0.9, redact: 0.5 },
+  typesafe: { drop: 0.85, redact: 0.5 },
 };
 
 /** A decision model's call is fast; a hung one should fail over to a retry sooner. */

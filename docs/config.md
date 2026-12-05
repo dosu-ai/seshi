@@ -515,7 +515,7 @@ Each step takes:
 | `effort` | the model's own | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max` |
 | `timeout` | `"60s"`; `"10s"` for `typesafe` (`"30s"` with `long_context = true`) | How long one call may take |
 | `long_context` | `false` | Decision step, `typesafe` only: `true` sends Jev's long-context header (262k tokens a question), so parts stay 100,000 characters. Off, Jev keeps its default 32k limit, parts default to 40,000 characters, and answers come faster |
-| `thresholds` | `{ drop = 0.9, redact = 0.5 }` on `typesafe` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1], and `redact` no higher than `drop` |
+| `thresholds` | `{ drop = 0.85, redact = 0.5 }` on `typesafe` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1], and `redact` no higher than `drop` |
 
 The redactor also takes `categories` (`name`, `description`, `examples`): what it looks for, and
 the name redacted text is marked with (`[redacted:<name>]`). Seshi's defaults are `secret`,

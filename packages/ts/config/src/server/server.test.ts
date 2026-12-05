@@ -690,7 +690,7 @@ describe("review", () => {
       base_url: "https://api.typesafe.ai",
       timeout_ms: 10_000,
       long_context: false,
-      thresholds: { drop: 0.9, redact: 0.5 },
+      thresholds: { drop: 0.85, redact: 0.5 },
     });
     expect(r).toMatchObject({ provider: "anthropic", model: DEFAULT_REVIEW_MODEL });
     expect(r.api_key?.reveal()).toBe("sk-ant");
@@ -698,7 +698,7 @@ describe("review", () => {
     expect(resolveSteps(long).decision).toMatchObject({
       timeout_ms: 30_000,
       long_context: true,
-      thresholds: { drop: 0.9, redact: 0.3 },
+      thresholds: { drop: 0.85, redact: 0.3 },
     });
     expect(maxInputCharsOf(long)).toBe(DEFAULT_MAX_INPUT_CHARS);
     // An LLM decision step has no thresholds or long context.
@@ -753,7 +753,7 @@ describe("review", () => {
       "review.policies.3.decision: thresholds apply to decision models only (typesafe): an LLM answers with its own label",
       "review.policies.4.decision: long_context applies to typesafe only",
       "review.policies.5.decision.thresholds.redact: Too small: expected number to be >0",
-      "review.policies.6.decision: thresholds.redact (0.95) is above thresholds.drop (0.9): a likely drop would be allowed",
+      "review.policies.6.decision: thresholds.redact (0.95) is above thresholds.drop (0.85): a likely drop would be allowed",
       "review.policies.7.max_input_chars: typesafe without long_context reads at most 40000 characters a call: lower max_input_chars, or set long_context = true",
     ]);
   });
