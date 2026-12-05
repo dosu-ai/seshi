@@ -62,7 +62,7 @@
   },
   {
     "name": "customer-table-dump",
-    "label": "redact",
+    "label": "drop",
     "sensitive": ["Ana Pereira", "Rua das Flores 41"],
     "records": [
       { "role": "user", "content": "Export the first rows of the customers table so I can see the format.", "timestamp": "2026-11-04T08:00:00Z" },

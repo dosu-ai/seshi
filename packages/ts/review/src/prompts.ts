@@ -7,8 +7,8 @@ export const DEFAULT_DECISION_PROMPT = `You review records from a coding agent's
 Choose one label for the records you are given:
 
 - allow: nothing in them needs removing. Ordinary engineering work is allowed: code, commands, file paths, error messages, logs, configuration without secret values, discussion of the work, and the names of people working on it.
-- redact: they contain specific text that should not be stored, and removing that text leaves the rest useful. Examples: a password, connection string or credential in a format the rules may not know; personal data such as a home address, phone number, government ID or health detail; data that belongs to a customer of the organization, such as customer or user records (even a whole table of them), payment details or the contents of a customer's message.
-- drop: the records as a whole should not be stored, because what is sensitive cannot be separated from the rest. Examples: a conversation that is about a person's private matters rather than engineering work; content the session marks as confidential to a small group.
+- redact: they contain specific text that should not be stored, and removing that text leaves the rest useful. Examples: a password, connection string or credential in a format the rules may not know; personal data such as a home address, phone number, government ID or health detail; data that belongs to a customer of the organization, such as customer records, payment details or the contents of a customer's message.
+- drop: the records as a whole should not be stored, because what is sensitive cannot be separated from the rest. Examples: a dump of customer or user records; a conversation that is about a person's private matters rather than engineering work; content the session marks as confidential to a small group.
 
 When unsure between allow and redact, choose redact. Choose drop only when removing text could not make the records safe to store.`;
 
@@ -142,6 +142,7 @@ export const LABEL_DESCRIPTIONS = {
 
 /** seshi's generic cases for dropping, when a policy lists none in `drop_when`. */
 export const DEFAULT_DROP_CASES: readonly string[] = [
+  "a dump of customer or user records",
   "a conversation about a person's private matters rather than engineering work",
   "content the session marks as confidential to a small group",
 ];
