@@ -45,9 +45,13 @@ export function refusalOf(err: unknown, owner?: string): unknown {
       const base = denied ? refusedMessage(denied, owner) : err.message;
       const keysHint =
         p.remaining_keys.length > 0 ? ` (${p.remaining_keys.slice(0, 3).join(", ")})` : "";
+      const remainingText =
+        p.versions_remaining === null
+          ? `remaining versions are unknown (verification failed)${keysHint}`
+          : `${p.versions_remaining} version(s) remain${keysHint}`;
       const summary = p.tombstoned
-        ? `The session is already tombstoned (deleted for readers): ${p.removed} object(s) and ${p.versions_removed} version(s) erased, ${p.versions_remaining} version(s) remain${keysHint}. Run sessions rm --purge again with an admin key to finish.`
-        : `${p.removed} object(s) and ${p.versions_removed} version(s) erased, ${p.versions_remaining} version(s) remain${keysHint}. Run sessions rm --purge again with an admin key to finish.`;
+        ? `The session is already tombstoned (deleted for readers): ${p.removed} object(s) and ${p.versions_removed} version(s) erased, ${remainingText}. Run sessions rm --purge again with an admin key to finish.`
+        : `${p.removed} object(s) and ${p.versions_removed} version(s) erased, ${remainingText}. Run sessions rm --purge again with an admin key to finish.`;
       return new Refused(EXIT.auth, "access_denied", `${base}. ${summary}`, { partial: p });
     }
     const exit =

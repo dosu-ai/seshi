@@ -317,6 +317,23 @@ describe("refusedMessage and refusalOf for version operations", () => {
     expect(raceRefused.exit).toBe(EXIT.conflict);
     expect(raceRefused.code).toBe("purge_incomplete");
     expect(raceRefused.details).toEqual({ partial: racePartial.partial });
+
+    const unknownPartial = new PurgeIncompleteError(
+      "access_denied",
+      {
+        tombstoned: true,
+        removed: 0,
+        versions_removed: 0,
+        versions_remaining: null,
+        remaining_keys: [],
+        passes: 1,
+      },
+      "denied",
+      new AccessDenied("list_versions", "owners/alice/sessions/abc/", undefined, "aws-s3"),
+    );
+    const unknownRefused = refusalOf(unknownPartial, "alice") as Refused;
+    expect(unknownRefused.message).toMatch(/unknown/i);
+    expect(unknownRefused.message).not.toMatch(/null version\(s\)|0 version\(s\) remain/i);
   });
 });
 
@@ -386,6 +403,14 @@ describe("seshi sessions rm and --purge CLI paths", () => {
       removed: 1,
       versions_removed: 0,
     });
+
+    // Plain-text success output mentions rerunning --purge if the session was still being uploaded.
+    await db.ingest({ format: "trajectory", session_id: "s2", transcript: TRANSCRIPT });
+    const textRes = await runSeshi(["sessions", "rm", "trajectory/s2", "--purge", "--yes"]);
+    expect(textRes.code, textRes.err).toBe(EXIT.ok);
+    expect(textRes.out).toMatch(/Purged/i);
+    expect(textRes.out).toMatch(/rerun.*--purge|run.*--purge.*again/i);
+    expect(textRes.out).toMatch(/upload/i);
   });
 
   it("erases versions with an admin key and refuses keys lacking permissions against S3", async () => {

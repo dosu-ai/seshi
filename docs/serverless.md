@@ -321,13 +321,33 @@ what deletion does:
   (`org` and `own`) do not grant `s3:ListBucketVersions` or `s3:DeleteObjectVersion`, so members
   cannot remove old versions.
 - **`seshi sessions rm <format> <id> --owner <owner> --purge`** is for admins who need to erase a
-  session immediately, such as one that captured a secret. It checks version listing first, then
-  writes a minimal redacted `metadata.json` tombstone that strips personal fields such as claims
-  and labels (including when upgrading a prior `rm` tombstone). It then lists and deletes every
-  other object version and delete marker under the session folder and `assembly/pending/<archive>`,
-  keeping only that live minimal tombstone so laptops cannot upload the session again and
-  `seshi store check` stays clean. On an unversioned S3 bucket or local folder (`file://`),
-  `--purge` removes live objects and leaves the minimal tombstone.
+  session immediately, such as one that captured a secret. It validates the full version listing
+  first, then writes a minimal redacted `metadata.json` tombstone (including when upgrading a prior
+  `rm` tombstone or when a session folder has spans or review notes without live metadata). It then
+  deletes every other object version and delete marker under the session folder (traces, spans,
+  review notes, and any other objects) and `assembly/pending/<archive>`, keeping only that live
+  minimal tombstone so laptops cannot upload the session again and `seshi store check` stays clean.
+  Before returning success, it verifies the live tombstone exists and is redacted. On an unversioned
+  S3 bucket or local folder (`file://`), `--purge` deletes every other object in the session folder
+  and leaves the same minimal tombstone.
+
+**What a purge tombstone keeps.** The live `metadata.json` left by `--purge` keeps only the fields
+required by `seshi/metadata/1`:
+
+- `schema`: `"seshi/metadata/1"`
+- `owner`: the owner id (already the folder name `owners/<owner>/`, so admins know whose session was erased)
+- `archive_id`: the session's SHA-256 archive id
+- `session_id`: `redacted-<archive_id>` (non-identifying replacement for the user-supplied session id; re-upload blocking checks `archive_id` and `status`)
+- `format`: the format adapter name (for example, `claude-code`)
+- `status`: `"redacted"`
+- `traces`: `[]`
+- `writer`: `{"kind": "admin", "principal": "redacted", "source_id": "purge"}` (no writer email, username, or credential id)
+- `owner_basis`: the prior owner basis (`verified`, `claimed`, or `service`)
+- `visibility`: `"owner"`
+- `created_at` and `updated_at`: the purge timestamp
+
+`--purge` removes all optional fields (`claims`, `labels`, `project`, `branch`, `repo`, `provenance`,
+`parent_session_id`, `native_session_id`, `models`, `redaction`, and `applied`).
 
 `--purge` supports S3 and S3-compatible buckets (`s3://`, including MinIO and RustFS via
 `--endpoint`) and unversioned local folders (`file://`). For Google Cloud Storage (`gs://`) and
@@ -339,15 +359,19 @@ Cloudflare R2, `r2://`) also refuse with exit 3.
 On AWS S3, running `--purge` with a key that lacks `s3:ListBucketVersions` or
 `s3:DeleteObjectVersion` fails with exit 5 and names the missing permission. On other
 S3-compatible stores, exit 5 says the store refused version listing or version deletion. If
-deletion fails partway through, `--purge` reports what was erased, what remains, that the session
-is already tombstoned for readers, and to rerun `--purge` with an admin key.
+deletion fails partway through, `--purge` reports what was erased, what remains (or that remaining
+versions are unknown if verification failed), that the session is already tombstoned for readers,
+and to rerun `--purge` with an admin key.
 
-**Concurrent uploads.** `--purge` writes the tombstone first so new uploads are refused, then
-sweeps and re-lists up to three times with a short delay. A small race window still exists: if a
-laptop read `metadata.json` before the tombstone landed and finishes writing a trace after the
-final sweep pass, its own cleanup uses an ordinary delete and can leave one trace version behind
-a delete marker. If the last pass still sees new versions, `--purge` exits 6 and tells you to run
-`--purge` again once active uploads stop.
+**Concurrent uploads.** Before purging, stop the owner's laptop uploads for that session if
+possible (for example, `seshi capture pause` or `seshi capture off --session <id>`). `--purge`
+writes the tombstone first so new uploads are refused, then sweeps and re-lists up to three times
+with a short delay. An in-flight upload that started before the tombstone landed can still finish after the final sweep.
+It can write a review note (`review/`) after `--purge` exits 0, or finish writing a trace and clean
+it up with an ordinary delete, which leaves a version behind a delete marker.
+If the last pass still sees new versions, `--purge` exits 6 and asks you to rerun it once uploads
+stop. If uploads may have overlapped with the purge, rerun `--purge` once uploads stop even after
+exit 0.
 
 ### Owners that are not IAM user names
 

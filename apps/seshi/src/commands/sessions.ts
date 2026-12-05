@@ -647,6 +647,7 @@ async function rm(
       result.versions_removed > 0
         ? `${style.status("Purged", "success")} ${name} (${result.removed} object(s), ${result.versions_removed} version(s) removed).`
         : `${style.status("Purged", "success")} ${name} (${result.removed} object(s) removed).`,
+      style.muted("If the session was still being uploaded, rerun --purge once uploads stop."),
     ]);
     return EXIT.ok;
   }

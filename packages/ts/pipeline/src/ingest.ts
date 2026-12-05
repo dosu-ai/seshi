@@ -40,6 +40,7 @@ import {
   type ObjectVersion,
   publishObject,
   readMetadata,
+  redactedSessionId,
   type Store,
   StoreError,
   StoreUnsupported,
@@ -657,22 +658,23 @@ export interface PurgeSessionInput extends TombstoneInput {
 }
 
 export interface PurgeSessionResult {
-  /** Trace or span objects tombstoned in this call (0 if already redacted). */
+  /** Live session objects removed by this call (0 if already redacted). */
   removed: number;
-  /** Object versions and delete markers permanently deleted. */
+  /** Object versions and delete markers confirmed deleted by this call. */
   versions_removed: number;
 }
 
 export interface PurgePartialResult {
   /** Whether the session's live metadata.json is now tombstoned (deleted for readers). */
   tombstoned: boolean;
-  /** Live trace or span objects removed before version deletion. */
+  /** Live session objects removed by this run. */
   removed: number;
-  /** Object versions and delete markers permanently deleted so far. */
+  /** Object versions and delete markers confirmed deleted by this run. */
   versions_removed: number;
-  /** Object versions and delete markers still known to remain in the bucket. */
-  versions_remaining: number;
-  /** Distinct keys that still have versions remaining. */
+  /** Object versions and delete markers still known to remain in the bucket, or `null` when
+   * verification failed and the remaining count is unknown. */
+  versions_remaining: number | null;
+  /** Distinct keys known to still have versions remaining (empty when unknown). */
   remaining_keys: string[];
   /** Number of sweep passes run. */
   passes: number;
@@ -715,32 +717,28 @@ const MINIMAL_TOMBSTONE_KEYS = new Set([
   "updated_at",
 ]);
 
-function minimalWriter(writer: Writer): Writer {
-  return {
-    kind: writer.kind,
-    principal: writer.principal,
-    source_id: writer.source_id,
-  };
-}
+const PURGE_TOMBSTONE_WRITER: Writer = {
+  kind: "admin",
+  principal: "redacted",
+  source_id: "purge",
+};
 
 function minimalTombstone(input: {
   owner: string;
   archive: string;
-  session_id: string;
   format: string;
   at: string;
-  writer: Writer;
   owner_basis: OwnerBasis;
 }): SessionMetadata {
   return {
     schema: METADATA_SCHEMA,
     owner: input.owner,
     archive_id: input.archive,
-    session_id: input.session_id,
+    session_id: redactedSessionId(input.archive),
     format: input.format,
     status: "redacted",
     traces: [],
-    writer: minimalWriter(input.writer),
+    writer: { ...PURGE_TOMBSTONE_WRITER },
     owner_basis: input.owner_basis,
     visibility: "owner",
     created_at: input.at,
@@ -748,10 +746,24 @@ function minimalTombstone(input: {
   };
 }
 
-function isMinimalTombstone(metadata: SessionMetadata | null): boolean {
+function isMinimalTombstone(
+  metadata: SessionMetadata | null,
+  owner: string,
+  archive: string,
+): boolean {
   if (metadata === null || metadata.status !== "redacted") return false;
+  if (metadata.owner !== owner || metadata.archive_id !== archive) return false;
+  if (metadata.session_id !== redactedSessionId(archive)) return false;
   if (metadata.traces.length > 0) return false;
-  if (metadata.writer.credential_id !== undefined) return false;
+  if (
+    metadata.writer.kind !== PURGE_TOMBSTONE_WRITER.kind ||
+    metadata.writer.principal !== PURGE_TOMBSTONE_WRITER.principal ||
+    metadata.writer.source_id !== PURGE_TOMBSTONE_WRITER.source_id ||
+    metadata.writer.credential_id !== undefined
+  ) {
+    return false;
+  }
+  if (metadata.visibility !== "owner") return false;
   return Object.keys(metadata).every((k) => MINIMAL_TOMBSTONE_KEYS.has(k));
 }
 
@@ -821,7 +833,13 @@ function uniqueKeys(versions: readonly ObjectVersion[]): string[] {
 function incompleteFromError(err: unknown, partial: PurgePartialResult): PurgeIncompleteError {
   if (err instanceof PurgeIncompleteError) return err;
   const denied = accessDeniedIn(err);
-  const summary = `The session is already tombstoned (deleted for readers): ${partial.removed} object(s) and ${partial.versions_removed} version(s) erased, ${partial.versions_remaining} version(s) remain.`;
+  const remainingText =
+    partial.versions_remaining === null
+      ? "remaining versions are unknown (verification failed)"
+      : `${partial.versions_remaining} version(s) remain`;
+  const summary = partial.tombstoned
+    ? `The session is already tombstoned (deleted for readers): ${partial.removed} object(s) and ${partial.versions_removed} version(s) erased, ${remainingText}.`
+    : `${partial.removed} object(s) and ${partial.versions_removed} version(s) erased, ${remainingText}.`;
   if (denied) {
     return new PurgeIncompleteError(
       "access_denied",
@@ -837,6 +855,28 @@ function incompleteFromError(err: unknown, partial: PurgePartialResult): PurgeIn
     `${detail}. ${summary} Run sessions rm --purge again to finish.`,
     err,
   );
+}
+
+async function listAllKeys(store: Store, prefix: string): Promise<string[]> {
+  const out: string[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = await store.list(prefix, { startAfter: after, limit: 1000 });
+    for (const key of page.keys) {
+      if (!key.startsWith(prefix)) {
+        throw new StoreError(
+          `listing for ${prefix} returned out-of-prefix key ${JSON.stringify(key)}`,
+        );
+      }
+      out.push(key);
+    }
+    if (!page.truncated) return out;
+    const last = page.keys.at(-1);
+    if (last === undefined || last === after) {
+      throw new StoreError(`incomplete listing for ${prefix}: truncated page made no progress`);
+    }
+    after = last;
+  }
 }
 
 async function listAllVersions(store: Store, prefix: string): Promise<ObjectVersion[]> {
@@ -856,12 +896,12 @@ async function listAllVersions(store: Store, prefix: string): Promise<ObjectVers
       out.push(v);
     }
     if (!page.truncated) return out;
-    if (!page.nextKeyMarker) {
+    if (!page.nextKeyMarker || !page.nextVersionIdMarker) {
       throw new StoreError(
-        `incomplete version listing for ${prefix}: truncated page is missing nextKeyMarker`,
+        `incomplete version listing for ${prefix}: truncated page is missing nextKeyMarker or nextVersionIdMarker`,
       );
     }
-    const marker = `${JSON.stringify(page.nextKeyMarker)}\0${JSON.stringify(page.nextVersionIdMarker ?? "")}`;
+    const marker = `${JSON.stringify(page.nextKeyMarker)}\0${JSON.stringify(page.nextVersionIdMarker)}`;
     if (
       (page.nextKeyMarker === keyMarker && page.nextVersionIdMarker === versionIdMarker) ||
       seenMarkers.has(marker)
@@ -876,59 +916,50 @@ async function listAllVersions(store: Store, prefix: string): Promise<ObjectVers
   }
 }
 
-async function writeMinimalTombstone(input: PurgeSessionInput, archive: string): Promise<string[]> {
+async function writeMinimalTombstone(input: PurgeSessionInput, archive: string): Promise<void> {
   const { store, owner } = input;
   const at = (input.now ?? (() => new Date()))().toISOString();
-  const writer = minimalWriter(input.writer ?? localWriter(owner));
-  const { attempts } = await updateMetadataWithChange(
-    store,
-    owner,
-    archive,
-    (existing): TombstoneDecision => {
-      if (isMinimalTombstone(existing)) {
-        return { next: null, change: null, traces: [] };
-      }
-      const ownerBasis = existing?.owner_basis ?? input.owner_basis ?? "verified";
-      const format = existing?.format ?? input.format;
-      const next = minimalTombstone({
-        owner,
-        archive,
-        session_id: input.session_id,
-        format,
-        at,
-        writer,
-        owner_basis: ownerBasis,
-      });
-      return {
-        next,
-        change:
-          existing?.status === "redacted"
-            ? null
-            : {
-                kind: "tombstone",
-                at,
-                owner,
-                archive_id: archive,
-                session_id: input.session_id,
-                format,
-                content_hash: existing?.head ?? null,
-                writer,
-                owner_basis: ownerBasis,
-                reason: input.reason ?? "deleted",
-              },
-        traces: existing ? existing.traces.map((t) => t.content_hash) : [],
-      };
-    },
-  );
-  return tracesEveryAttemptRead(attempts) ?? [];
+  const sessionId = redactedSessionId(archive);
+  await updateMetadataWithChange(store, owner, archive, (existing): ChangeUpdate => {
+    if (isMinimalTombstone(existing, owner, archive)) {
+      return { next: null, change: null };
+    }
+    const ownerBasis = existing?.owner_basis ?? input.owner_basis ?? "verified";
+    const format = existing?.format ?? input.format;
+    const next = minimalTombstone({
+      owner,
+      archive,
+      format,
+      at,
+      owner_basis: ownerBasis,
+    });
+    return {
+      next,
+      change:
+        existing?.status === "redacted"
+          ? null
+          : {
+              kind: "tombstone",
+              at,
+              owner,
+              archive_id: archive,
+              session_id: sessionId,
+              format,
+              content_hash: existing?.head ?? null,
+              writer: { ...PURGE_TOMBSTONE_WRITER },
+              owner_basis: ownerBasis,
+              reason: input.reason ?? "deleted",
+            },
+    };
+  });
 }
 
 /** Permanently erase a session's stored objects and every prior version and delete marker of them.
  * Supported on S3 and S3-compatible buckets (`s3://`) and unversioned local folders (`file://`).
- * Writes a minimal redacted `metadata.json` tombstone first so later uploads are blocked and no
- * personal fields survive, then sweeps object versions in bounded passes until a listing finds
- * nothing new to delete. Fails before mutating anything when the store is unsupported, the key
- * cannot list object versions, or any listed key cannot round-trip to its exact request path. */
+ * Pre-flights and validates the full version listing, writes a minimal redacted `metadata.json`
+ * tombstone first so later uploads are blocked and no personal fields survive, deletes only
+ * validated `(key, versionId)` pairs in bounded passes, and verifies the live tombstone before
+ * returning success. */
 export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessionResult | null> {
   const { store, owner } = input;
   if (store.url.startsWith("gs://") || store.url.startsWith("az://")) {
@@ -955,27 +986,56 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
   const existing = await readMetadata(store, owner, archive);
 
   if (unversionedLocal) {
-    if (existing === null) {
-      const spans = await deleteSpans(store, owner, archive);
-      await deletePending(store, archive);
-      return spans > 0 ? { removed: spans, versions_removed: 0 } : null;
+    const sessionKeys = await listAllKeys(store, sessionPrefix);
+    const hasPending = (await store.stat(pendingKey)) !== null;
+    if (existing === null && sessionKeys.length === 0 && !hasPending) {
+      return null;
     }
-    const traces = await writeMinimalTombstone(input, archive);
+    await writeMinimalTombstone(input, archive);
+    const toDelete = (await listAllKeys(store, sessionPrefix)).filter((k) => k !== metadataKey);
     let removed = 0;
-    for (const hash of traces) {
-      await store.delete(keys.trace(owner, archive, hash));
+    for (const key of toDelete) {
+      await store.delete(key);
       removed++;
     }
-    const extra = await finishTombstone({
-      store,
-      owner,
-      format: input.format,
-      session_id: input.session_id,
-    });
-    return { removed: removed + extra, versions_removed: 0 };
+    if (hasPending || (await store.stat(pendingKey)) !== null) {
+      await store.delete(pendingKey);
+      removed++;
+    }
+    const left = (await listAllKeys(store, sessionPrefix)).filter((k) => k !== metadataKey);
+    if (left.length > 0) {
+      throw new PurgeIncompleteError(
+        "concurrent_writes",
+        {
+          tombstoned: true,
+          removed,
+          versions_removed: 0,
+          versions_remaining: left.length,
+          remaining_keys: left,
+          passes: 1,
+        },
+        `objects still remain in the session folder after purge (${left.length} remaining). Run sessions rm --purge again to finish.`,
+      );
+    }
+    const live = await readMetadata(store, owner, archive);
+    if (!isMinimalTombstone(live, owner, archive)) {
+      throw new PurgeIncompleteError(
+        "error",
+        {
+          tombstoned: live?.status === "redacted",
+          removed,
+          versions_removed: 0,
+          versions_remaining: null,
+          remaining_keys: [],
+          passes: 1,
+        },
+        "purge verification failed: live redacted tombstone metadata.json is missing or invalid. Run sessions rm --purge again to finish.",
+      );
+    }
+    return { removed, versions_removed: 0 };
   }
 
-  // Pre-flight version listing and key validation before mutating anything so a key lacking
+  // 1. Pre-flight version listing and key validation before mutating anything so a key lacking
   // version listing, an unsupported store (such as R2 answering 501), an incomplete listing, or
   // an unsafe key path aborts with zero side effects.
   const before = await listAllVersions(store, sessionPrefix);
@@ -988,52 +1048,37 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     return null;
   }
 
-  // Write the minimal redacted tombstone FIRST (including when upgrading an existing redaction or
-  // when live metadata is missing while historical versions exist) so new uploads are blocked.
-  const liveTraces = await writeMinimalTombstone(input, archive);
-  let removed = 0;
-  try {
-    for (const hash of liveTraces) {
-      await store.delete(keys.trace(owner, archive, hash));
-      removed++;
-    }
-    const spans = await deleteSpans(store, owner, archive);
-    if (existing === null) removed += spans;
-  } catch (err) {
-    const remaining = [...before, ...pendingBefore].filter(
-      (v) => !(v.key === metadataKey && v.isLatest && !v.deleteMarker),
-    );
-    throw incompleteFromError(err, {
-      tombstoned: true,
-      removed,
-      versions_removed: 0,
-      versions_remaining: remaining.length,
-      remaining_keys: uniqueKeys(remaining),
-      passes: 0,
-    });
-  }
+  // 2. Write the minimal redacted tombstone first (including when upgrading an existing redaction
+  // or when live metadata is missing while historical versions or session objects exist) so new
+  // uploads are blocked.
+  await writeMinimalTombstone(input, archive);
 
   const deleteVersion = store.deleteVersion as NonNullable<Store["deleteVersion"]>;
   const maxPasses = Math.max(1, input.maxPasses ?? DEFAULT_PURGE_PASSES);
   const passDelayMs = Math.max(0, input.passDelayMs ?? DEFAULT_PURGE_DELAY_MS);
   const sleep = input.sleep ?? defaultPurgeSleep;
 
-  const listTargets = async (): Promise<ObjectVersion[]> => {
+  const listState = async (): Promise<{ targets: ObjectVersion[]; hasLiveMetadata: boolean }> => {
     const sessionVersions = await listAllVersions(store, sessionPrefix);
     validateSessionVersions(store, sessionPrefix, sessionVersions);
     const pendingVersions = (await listAllVersions(store, pendingKey)).filter(
       (v) => v.key === pendingKey,
     );
     if (pendingVersions.length > 0) assertSafeVersionKey(store, pendingKey);
-    return [
-      ...sessionVersions.filter(
-        // Keep only the single live minimal redacted metadata.json tombstone.
-        (v) => !(v.key === metadataKey && v.isLatest && !v.deleteMarker),
-      ),
-      ...pendingVersions,
-    ];
+    let hasLiveMetadata = false;
+    const targets: ObjectVersion[] = [];
+    for (const v of sessionVersions) {
+      if (v.key === metadataKey && v.isLatest && !v.deleteMarker) {
+        hasLiveMetadata = true;
+        continue;
+      }
+      targets.push(v);
+    }
+    targets.push(...pendingVersions);
+    return { targets, hasLiveMetadata };
   };
 
+  let removed = 0;
   let versionsRemoved = 0;
   let passes = 0;
   let unconfirmedNotFound = new Map<string, ObjectVersion>();
@@ -1044,7 +1089,6 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     const stillPresent: ObjectVersion[] = [];
     for (const [id, v] of unconfirmedNotFound) {
       if (present.has(id)) stillPresent.push(v);
-      else versionsRemoved++;
     }
     unconfirmedNotFound = new Map();
     if (stillPresent.length > 0) {
@@ -1063,42 +1107,74 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     }
   };
 
+  const verifyTombstone = async (hasLiveMetadata: boolean, pass: number): Promise<void> => {
+    let live: SessionMetadata | null;
+    try {
+      live = await readMetadata(store, owner, archive);
+    } catch (err) {
+      throw incompleteFromError(err, {
+        tombstoned: false,
+        removed,
+        versions_removed: versionsRemoved,
+        versions_remaining: null,
+        remaining_keys: [],
+        passes: pass,
+      });
+    }
+    if (!hasLiveMetadata || !isMinimalTombstone(live, owner, archive)) {
+      throw new PurgeIncompleteError(
+        "error",
+        {
+          tombstoned: live?.status === "redacted",
+          removed,
+          versions_removed: versionsRemoved,
+          versions_remaining: null,
+          remaining_keys: [],
+          passes: pass,
+        },
+        `purge verification failed: live redacted tombstone metadata.json is missing or invalid. ${removed} object(s) and ${versionsRemoved} version(s) erased, remaining versions are unknown (verification failed). Run sessions rm --purge again to finish.`,
+      );
+    }
+  };
+
+  // 3. Delete exactly the validated (key, versionId) pairs, re-list, and repeat (bounded).
   for (let pass = 1; pass <= maxPasses; pass++) {
     passes = pass;
     if (pass > 1 && passDelayMs > 0) await sleep(passDelayMs);
 
-    let targets: ObjectVersion[];
+    let state: { targets: ObjectVersion[]; hasLiveMetadata: boolean };
     try {
-      targets = await listTargets();
+      state = await listState();
     } catch (err) {
       throw incompleteFromError(err, {
         tombstoned: true,
         removed,
         versions_removed: versionsRemoved,
-        versions_remaining: unconfirmedNotFound.size,
+        versions_remaining: null,
         remaining_keys: uniqueKeys([...unconfirmedNotFound.values()]),
         passes,
       });
     }
 
-    reconcileNotFound(targets, passes);
+    reconcileNotFound(state.targets, passes);
 
-    if (targets.length === 0) {
-      if (pass === 1 && removed > 0 && maxPasses > 1) continue;
+    if (state.targets.length === 0) {
+      await verifyTombstone(state.hasLiveMetadata, passes);
       return { removed, versions_removed: versionsRemoved };
     }
 
-    for (let i = 0; i < targets.length; i++) {
-      const v = targets[i] as ObjectVersion;
+    for (let i = 0; i < state.targets.length; i++) {
+      const v = state.targets[i] as ObjectVersion;
       try {
         const outcome = await deleteVersion.call(store, v.key, v.versionId);
         if (outcome === "not_found") {
           unconfirmedNotFound.set(versionIdentity(v), v);
         } else {
           versionsRemoved++;
+          if (v.isLatest && !v.deleteMarker && v.key !== metadataKey) removed++;
         }
       } catch (err) {
-        const remaining = [...unconfirmedNotFound.values(), ...targets.slice(i)];
+        const remaining = [...unconfirmedNotFound.values(), ...state.targets.slice(i)];
         throw incompleteFromError(err, {
           tombstoned: true,
           removed,
@@ -1111,40 +1187,42 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     }
   }
 
-  // Final verification listing after the bounded sweep passes: confirms any 404 deletes from the
-  // last pass and checks whether concurrent uploads are still adding versions.
+  // 4. Final verification listing after the bounded sweep passes: confirms any 404 deletes from
+  // the last pass, checks whether concurrent uploads are still adding versions, and verifies the
+  // live redacted tombstone.
   if (passDelayMs > 0) await sleep(passDelayMs);
-  let remaining: ObjectVersion[];
+  let finalState: { targets: ObjectVersion[]; hasLiveMetadata: boolean };
   try {
-    remaining = await listTargets();
+    finalState = await listState();
   } catch (err) {
     throw incompleteFromError(err, {
       tombstoned: true,
       removed,
       versions_removed: versionsRemoved,
-      versions_remaining: unconfirmedNotFound.size,
+      versions_remaining: null,
       remaining_keys: uniqueKeys([...unconfirmedNotFound.values()]),
       passes,
     });
   }
 
-  reconcileNotFound(remaining, passes);
+  reconcileNotFound(finalState.targets, passes);
 
-  if (remaining.length > 0) {
+  if (finalState.targets.length > 0) {
     throw new PurgeIncompleteError(
       "concurrent_writes",
       {
         tombstoned: true,
         removed,
         versions_removed: versionsRemoved,
-        versions_remaining: remaining.length,
-        remaining_keys: uniqueKeys(remaining),
+        versions_remaining: finalState.targets.length,
+        remaining_keys: uniqueKeys(finalState.targets),
         passes,
       },
-      `new object versions were still appearing after ${passes} sweep passes (${remaining.length} version(s) remain). The session is already tombstoned (deleted for readers): ${removed} object(s) and ${versionsRemoved} version(s) erased. Run sessions rm --purge again to finish.`,
+      `new object versions were still appearing after ${passes} sweep passes (${finalState.targets.length} version(s) remain). The session is already tombstoned (deleted for readers): ${removed} object(s) and ${versionsRemoved} version(s) erased. Run sessions rm --purge again to finish.`,
     );
   }
 
+  await verifyTombstone(finalState.hasLiveMetadata, passes);
   return { removed, versions_removed: versionsRemoved };
 }
 

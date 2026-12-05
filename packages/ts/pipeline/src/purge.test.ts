@@ -305,7 +305,7 @@ describe("purgeSession", () => {
       session_id: "s1",
       passDelayMs: 0,
     });
-    expect(result).toEqual({ removed: 1, versions_removed: 3 });
+    expect(result).toEqual({ removed: 1, versions_removed: 2 });
     expect(store.rawVersions(sessionPrefix)).toHaveLength(1);
     expect(store.rawVersions(keys.pending(archive))).toHaveLength(0);
     expect((await readMetadata(store, "alice", archive))?.status).toBe("redacted");
@@ -355,7 +355,7 @@ describe("purgeSession", () => {
         format: "trajectory",
         session_id: "s1",
       }),
-    ).toEqual({ removed: 1, versions_removed: 0 });
+    ).toEqual({ removed: 1, versions_removed: 1 });
     expect((await readMetadata(unversionedS3, "alice", a1))?.status).toBe("redacted");
 
     const dir = mkdtempSync(join(tmpdir(), "seshi-purge-fs-"));
@@ -547,6 +547,10 @@ describe("purgeSession", () => {
     expect(rawText).not.toContain("secret-branch");
     expect(rawText).not.toContain("secret-repo");
     expect(rawText).not.toContain("tok_secret");
+    expect(live?.owner).toBe("alice");
+    expect(live?.session_id).not.toBe("s1");
+    expect(live?.session_id).toContain(archive);
+    expect(live?.writer).toEqual({ kind: "admin", principal: "redacted", source_id: "purge" });
     expect(live?.claims).toBeUndefined();
     expect(live?.labels).toBeUndefined();
     expect(live?.project).toBeUndefined();
@@ -769,7 +773,248 @@ describe("purgeSession", () => {
       session_id: "s1",
       passDelayMs: 0,
     });
-    expect(ok).not.toBeNull();
+    expect(ok).toEqual({ removed: 0, versions_removed: 0 });
+  });
+
+  it("never runs unvalidated ordinary deletes during versioned purge, even if a late dot-segment span key appears", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    const archive = await seedSession(store, "alice", "s1");
+    const sibling = await seedSession(store, "alice", "s2");
+    const badSpanKey = `${keys.spans("alice", archive)}../../${sibling}/metadata.json`;
+    const ordinaryDeletes: string[] = [];
+    let listCalls = 0;
+
+    const guarded: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: async (k, b, o) => {
+        const res = await store.put(k, b, o);
+        // Inject a late dot-segment span key right after the tombstone lands.
+        if (k === keys.metadata("alice", archive)) {
+          await store.put(badSpanKey, new Uint8Array([7, 7, 7]));
+        }
+        return res;
+      },
+      stat: (k) => store.stat(k),
+      delete: async (k, o) => {
+        ordinaryDeletes.push(k);
+        return store.delete(k, o);
+      },
+      list: (p, o) => store.list(p, o),
+      listVersions: async (p, o) => {
+        listCalls++;
+        return store.listVersions(p, o);
+      },
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+    };
+
+    const err = await purgeSession({
+      store: guarded,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    expect(ordinaryDeletes).toEqual([]);
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+    // Sibling session is untouched.
+    expect((await readMetadata(store, "alice", sibling))?.status).toBe("stored");
+  });
+
+  it("fails on truncated ListObjectVersions missing nextVersionIdMarker", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    await seedSession(store, "alice", "s1");
+    const missingVersionIdMarker: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: async (prefix) => {
+        const first = (await store.listVersions(prefix)).versions[0];
+        return {
+          versions: first ? [first] : [],
+          truncated: true,
+          nextKeyMarker: first?.key ?? `${prefix}metadata.json`,
+        };
+      },
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+    };
+    await expect(
+      purgeSession({
+        store: missingVersionIdMarker,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "s1",
+      }),
+    ).rejects.toBeInstanceOf(StoreError);
+  });
+
+  it("verifies the live tombstone exists and is minimal redacted before returning success", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    const archive = await seedSession(store, "alice", "s1");
+    const metaKey = keys.metadata("alice", archive);
+
+    // Simulate the live tombstone disappearing before final verification.
+    let vanished = false;
+    const vanishingStore: Store = {
+      url: store.url,
+      get: async (k) => {
+        if (vanished && k === metaKey) return null;
+        return store.get(k);
+      },
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: async (p, o) => {
+        const res = await store.listVersions(p, o);
+        if (res.versions.length === 1 && res.versions[0]?.key === metaKey) vanished = true;
+        return res;
+      },
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+    };
+    const err = await purgeSession({
+      store: vanishingStore,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    expect((err as PurgeIncompleteError).partial.tombstoned).toBe(false);
+  });
+
+  it("purges every file under the session folder on file:// (including review notes) and tombstones span-only sessions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-purge-whole-folder-"));
+    tempDirs.push(dir);
+    const fsStore = new FsStore(dir);
+    await ensureLayout(fsStore, { createdBy: "test", mode: "serverless" });
+
+    // Case 1: Live session with a review note and an extra nested artifact.
+    const a1 = await seedSession(fsStore, "alice", "s-with-review");
+    const reviewKey1 = keys.review("alice", a1, 1);
+    const extraKey1 = `${keys.session("alice", a1)}/extra/nested.txt`;
+    await fsStore.put(reviewKey1, new TextEncoder().encode('{"decision":"allow"}'));
+    await fsStore.put(extraKey1, new TextEncoder().encode("secret note"));
+
+    const res1 = await purgeSession({
+      store: fsStore,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s-with-review",
+    });
+    expect(res1).toEqual({ removed: 3, versions_removed: 0 });
+    expect(await fsStore.get(reviewKey1)).toBeNull();
+    expect(await fsStore.get(extraKey1)).toBeNull();
+    const live1 = await readMetadata(fsStore, "alice", a1);
+    expect(live1?.status).toBe("redacted");
+    expect(live1?.session_id).not.toBe("s-with-review");
+
+    // Case 2: Spans + review note with NO metadata.json must purge all files AND write a tombstone.
+    const a2 = archiveId("alice", "trajectory", "s-spans-only");
+    const spanKey2 = keys.span("alice", a2, "deadbeef", "01020304");
+    const reviewKey2 = keys.review("alice", a2, 1);
+    await fsStore.put(spanKey2, new TextEncoder().encode('{"span":1}'));
+    await fsStore.put(reviewKey2, new TextEncoder().encode('{"decision":"redact"}'));
+
+    const res2 = await purgeSession({
+      store: fsStore,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s-spans-only",
+    });
+    expect(res2).toEqual({ removed: 2, versions_removed: 0 });
+    expect(await fsStore.get(spanKey2)).toBeNull();
+    expect(await fsStore.get(reviewKey2)).toBeNull();
+    const live2 = await readMetadata(fsStore, "alice", a2);
+    expect(live2?.status).toBe("redacted");
+    expect(live2?.owner).toBe("alice");
+    expect(live2?.session_id).toContain(a2);
+    expect(live2?.writer).toEqual({ kind: "admin", principal: "redacted", source_id: "purge" });
+
+    const report = await checkStore(fsStore);
+    expect(report.counts.errors).toBe(0);
+  });
+
+  it("purges a versioned S3 session that has spans and a review note without metadata, leaving a redacted tombstone", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    await ensureLayout(store, { createdBy: "test", mode: "serverless" });
+    const archive = archiveId("alice", "trajectory", "s-no-meta");
+    const spanKey = keys.span("alice", archive, "cafebabe", "01020304");
+    const reviewKey = keys.review("alice", archive, 1);
+    await store.put(spanKey, new TextEncoder().encode('{"span":1}'));
+    await store.put(reviewKey, new TextEncoder().encode('{"decision":"redact"}'));
+
+    const res = await purgeSession({
+      store,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s-no-meta",
+      passDelayMs: 0,
+    });
+    expect(res).toEqual({ removed: 2, versions_removed: 2 });
+    const versions = store.rawVersions(`${keys.session("alice", archive)}/`);
+    expect(versions).toHaveLength(1);
+    expect(versions[0]).toMatchObject({
+      key: keys.metadata("alice", archive),
+      isLatest: true,
+      deleteMarker: false,
+    });
+    const live = await readMetadata(store, "alice", archive);
+    expect(live?.status).toBe("redacted");
+    expect(live?.owner).toBe("alice");
+    expect(live?.session_id).toBe(`redacted-${archive}`);
+    expect(live?.writer).toEqual({ kind: "admin", principal: "redacted", source_id: "purge" });
+    const report = await checkStore(store);
+    expect(report.counts.errors).toBe(0);
+  });
+
+  it("reports versions_remaining as null (unknown) when post-tombstone listing fails", async () => {
+    const store = new MemoryVersionedStore({ versioned: true });
+    const archive = await seedSession(store, "alice", "s1");
+    const sessionPrefix = `${keys.session("alice", archive)}/`;
+    // Add an extra version so there are multiple versions remaining after tombstone.
+    await store.put(keys.review("alice", archive, 1), new TextEncoder().encode('{"note":"hi"}'));
+    let sessionListCalls = 0;
+
+    const flakyListStore: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      put: (k, b, o) => store.put(k, b, o),
+      stat: (k) => store.stat(k),
+      delete: (k, o) => store.delete(k, o),
+      list: (p, o) => store.list(p, o),
+      listVersions: async (prefix, opts) => {
+        if (prefix === sessionPrefix) {
+          sessionListCalls++;
+          // Pre-flight succeeds (call 1); first post-tombstone listing fails (call 2).
+          if (sessionListCalls === 2) {
+            throw new StoreError("transient S3 listing failure");
+          }
+        }
+        return store.listVersions(prefix, opts);
+      },
+      deleteVersion: (k, v) => store.deleteVersion(k, v),
+    };
+
+    const err = await purgeSession({
+      store: flakyListStore,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      passDelayMs: 0,
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(PurgeIncompleteError);
+    const partial = (err as PurgeIncompleteError).partial;
+    expect(partial.tombstoned).toBe(true);
+    expect(partial.versions_remaining).toBeNull();
+    expect((err as Error).message).toMatch(/unknown/i);
+    expect((err as Error).message).not.toMatch(/0 version\(s\) remain/i);
   });
 
   it("reports partial results instead of swallowing a denied pending-marker version deletion", async () => {

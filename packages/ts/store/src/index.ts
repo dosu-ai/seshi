@@ -117,6 +117,7 @@ export {
   parseChangeKey,
   type RecordKind,
   recordKeyHash,
+  redactedSessionId,
   stampTime,
 } from "./layout";
 export {

@@ -216,54 +216,81 @@ export class FetchS3Client {
     const response = await this.send("GET", url);
     if (!response.ok) return FetchS3Client.fail("LIST_VERSIONS", options.prefix, response);
     const xml = await response.text();
-    if (!/<ListVersionsResult(?:\s[^>]*)?>/.test(xml)) {
+    const label = options.prefix || "/";
+    const root =
+      /^\s*(?:<\?xml[^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<ListVersionsResult(?:\s[^>]*)?>([\s\S]*)<\/ListVersionsResult>(?:\s*<!--[\s\S]*?-->)*\s*$/.exec(
+        xml,
+      );
+    if (!root) {
       throw new StoreError(
-        `invalid ListObjectVersions response for ${options.prefix || "/"}: missing ListVersionsResult`,
+        `invalid ListObjectVersions response for ${label}: incomplete or missing ListVersionsResult`,
       );
     }
-    const truncatedText = xmlValues(xml, "IsTruncated")[0];
-    if (truncatedText !== "true" && truncatedText !== "false") {
+    const body = root[1] as string;
+    if (/<\/?ListVersionsResult\b/.test(body) || /<Error\b/.test(body)) {
       throw new StoreError(
-        `invalid ListObjectVersions response for ${options.prefix || "/"}: invalid IsTruncated value`,
+        `invalid ListObjectVersions response for ${label}: unexpected nested root or Error element`,
       );
     }
-    const truncated = truncatedText === "true";
-    const versions: ListedVersion[] = [];
-    for (const block of xmlBlocks(xml, "Version")) {
-      const key = xmlValues(block, "Key")[0];
-      const versionId = xmlValues(block, "VersionId")[0];
-      if (!key || !versionId) {
-        throw new StoreError(
-          `invalid ListObjectVersions response for ${options.prefix || "/"}: Version missing Key or VersionId`,
-        );
-      }
-      versions.push({
-        key,
-        versionId,
-        isLatest: xmlValues(block, "IsLatest")[0] === "true",
-        deleteMarker: false,
-      });
-    }
-    for (const block of xmlBlocks(xml, "DeleteMarker")) {
-      const key = xmlValues(block, "Key")[0];
-      const versionId = xmlValues(block, "VersionId")[0];
-      if (!key || !versionId) {
-        throw new StoreError(
-          `invalid ListObjectVersions response for ${options.prefix || "/"}: DeleteMarker missing Key or VersionId`,
-        );
-      }
-      versions.push({
-        key,
-        versionId,
-        isLatest: xmlValues(block, "IsLatest")[0] === "true",
-        deleteMarker: true,
-      });
-    }
-    const nextKeyMarker = xmlValues(xml, "NextKeyMarker")[0] || undefined;
-    const nextVersionIdMarker = xmlValues(xml, "NextVersionIdMarker")[0] || undefined;
-    if (truncated && !nextKeyMarker) {
+    const versionBlocks = xmlBlocks(body, "Version");
+    const markerBlocks = xmlBlocks(body, "DeleteMarker");
+    const topLevel = body
+      .replace(/<Version(?:\s[^>]*)?>[\s\S]*?<\/Version>/g, "")
+      .replace(/<DeleteMarker(?:\s[^>]*)?>[\s\S]*?<\/DeleteMarker>/g, "");
+    if (/<\/?(?:Version|DeleteMarker)\b/.test(topLevel)) {
       throw new StoreError(
-        `incomplete ListObjectVersions response for ${options.prefix || "/"}: truncated page is missing NextKeyMarker`,
+        `invalid ListObjectVersions response for ${label}: unclosed or malformed Version or DeleteMarker element`,
+      );
+    }
+    const truncatedValues = xmlValues(topLevel, "IsTruncated");
+    if (
+      truncatedValues.length !== 1 ||
+      (truncatedValues[0] !== "true" && truncatedValues[0] !== "false")
+    ) {
+      throw new StoreError(
+        `invalid ListObjectVersions response for ${label}: missing or invalid IsTruncated value`,
+      );
+    }
+    const truncated = truncatedValues[0] === "true";
+    const parseEntry = (block: string, deleteMarker: boolean): ListedVersion => {
+      const kind = deleteMarker ? "DeleteMarker" : "Version";
+      if (/<\/?(?:Version|DeleteMarker)\b/.test(block)) {
+        throw new StoreError(
+          `invalid ListObjectVersions response for ${label}: malformed ${kind} block`,
+        );
+      }
+      const keyValues = xmlValues(block, "Key");
+      const versionIdValues = xmlValues(block, "VersionId");
+      const isLatestValues = xmlValues(block, "IsLatest");
+      const key = keyValues.length === 1 ? keyValues[0] : undefined;
+      const versionId = versionIdValues.length === 1 ? versionIdValues[0] : undefined;
+      const isLatest = isLatestValues.length === 1 ? isLatestValues[0] : undefined;
+      if (!key || !versionId) {
+        throw new StoreError(
+          `invalid ListObjectVersions response for ${label}: ${kind} missing Key or VersionId`,
+        );
+      }
+      if (isLatest !== "true" && isLatest !== "false") {
+        throw new StoreError(
+          `invalid ListObjectVersions response for ${label}: ${kind} missing or invalid IsLatest`,
+        );
+      }
+      return {
+        key,
+        versionId,
+        isLatest: isLatest === "true",
+        deleteMarker,
+      };
+    };
+    const versions: ListedVersion[] = [
+      ...versionBlocks.map((b) => parseEntry(b, false)),
+      ...markerBlocks.map((b) => parseEntry(b, true)),
+    ];
+    const nextKeyMarker = xmlValues(topLevel, "NextKeyMarker")[0] || undefined;
+    const nextVersionIdMarker = xmlValues(topLevel, "NextVersionIdMarker")[0] || undefined;
+    if (truncated && (!nextKeyMarker || !nextVersionIdMarker)) {
+      throw new StoreError(
+        `incomplete ListObjectVersions response for ${label}: truncated page is missing NextKeyMarker or NextVersionIdMarker`,
       );
     }
     return {
