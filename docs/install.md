@@ -134,7 +134,7 @@ On Windows: `(Get-FileHash seshi-windows-x64.zip -Algorithm SHA256).Hash` agains
 
 ## Every machine in a fleet
 
-To install seshi on every developer machine with an MDM (Jamf, Kandji, Intune, Workspace ONE),
+To install seshi on every developer machine with an MDM (Jamf, Iru, Intune, Workspace ONE),
 run the install script as root with `--dir /opt/seshi/bin --no-modify-path` (Windows:
 `-InstallDir "$env:ProgramFiles\seshi" -NoModifyPath`), then `seshi managed install`, which sets
 it up for every user: [fleet.md](fleet.md), with ready scripts in

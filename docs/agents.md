@@ -1,6 +1,6 @@
 # Session tools for agents (`seshi mcp`)
 
-`seshi mcp` lets a coding agent (Claude Code, Cursor, Codex, anything that speaks MCP) read
+`seshi mcp` lets a coding agent (Claude Code, Grok Build, Codex, anything that speaks MCP) read
 your team's sessions: what was asked, what the agent did, which tools it ran and what they
 printed. It is an MCP server on stdin and stdout with four read-only tools:
 
@@ -24,7 +24,7 @@ Sign in first (`seshi login`, [cli.md](cli.md#signing-in-f82)), or set up server
 claude mcp add seshi -- seshi mcp
 ```
 
-In Cursor, Codex or another client, the server is the command `seshi` with the argument `mcp`,
+In Grok Build, Codex or another client, the server is the command `seshi` with the argument `mcp`,
 for example in an `mcp.json`:
 
 ```json

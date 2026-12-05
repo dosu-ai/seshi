@@ -1,6 +1,6 @@
 # Rolling seshi out to a managed fleet (MDM/UEM)
 
-For IT admins who deploy seshi to every developer machine with Jamf, Kandji, Intune, Workspace
+For IT admins who deploy seshi to every developer machine with Jamf, Iru (formerly Kandji), Intune, Workspace
 ONE or any tool that can run a script as root (or SYSTEM). Nobody has to set seshi up by hand:
 the MDM installs it once per machine, and each developer's agents are wired up when they log in.
 
@@ -150,11 +150,11 @@ the [install script](install.md), write the managed config, and run `seshi manag
    case $? in 0) echo "<result>compliant</result>" ;; 8) echo "<result>attention</result>" ;; *) echo "<result>error</result>" ;; esac
    ```
 
-### Kandji (macOS)
+### Iru, formerly Kandji (macOS)
 
 Add a **Custom Script** Library Item with [`deploy/mdm/macos.sh`](../deploy/mdm/macos.sh) as
 the audit-and-enforce script, run *Once per device*; it is safe to run again, so a changed
-managed config goes out by running it once more. Kandji has no script parameters: set
+managed config goes out by running it once more. Iru has no script parameters: set
 `SESHI_VERSION` and `ORG_KEY` at the top of the script.
 
 ### Microsoft Intune (Windows)
