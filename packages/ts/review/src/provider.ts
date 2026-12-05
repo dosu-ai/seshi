@@ -79,3 +79,33 @@ export function originOf(url: string): string {
     return "invalid-url";
   }
 }
+
+/** One part for the decision step (F3.1). The provider already holds the policy's text: an LLM
+ * its prompt, a decision model its instructions and questions. */
+export interface DecisionRequest {
+  records: readonly unknown[];
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+/** What every question shape a decision model may ask reduces to. The shape itself never
+ * leaves the provider, so thresholds, the review record and eval read only these. */
+export interface DecisionScores {
+  /** The chance that something in the part must be removed (redact or drop). */
+  flag: number;
+  /** The chance that the part must not be stored at all. */
+  drop: number;
+}
+
+/** A decision step's answer: an LLM's own label, or a decision model's scores, which the
+ * reviewer turns into a label with the policy's thresholds. */
+export type DecisionAnswer =
+  | { label: "allow" | "redact" | "drop"; scores?: undefined; model?: string }
+  | { scores: DecisionScores; label?: undefined; model?: string };
+
+export interface DecisionProvider {
+  readonly kind: string;
+  readonly model: string;
+  readonly endpoint: string;
+  decide(request: DecisionRequest): Promise<DecisionAnswer>;
+}

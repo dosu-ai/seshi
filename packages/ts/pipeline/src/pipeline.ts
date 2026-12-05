@@ -1037,6 +1037,7 @@ export class Pipeline {
         decision_model: decision.decision_model,
         ...(decision.redactor_model ? { redactor_model: decision.redactor_model } : {}),
         ...(decision.failure ? { failure: decision.failure } : {}),
+        ...(decision.scores ? { scores: decision.scores } : {}),
       });
       if (plan.replace) {
         if (!session?.normalized) return { status: "dropped", ...NOTHING };

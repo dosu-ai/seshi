@@ -928,6 +928,15 @@
                 "minimum": 1000,
                 "maximum": 9007199254740991
               },
+              "drop_when": {
+                "default": [],
+                "description": "What must never be stored, one plain-language case each: the decision step drops records that match one, and the redactor's categories catch the rest. seshi's generic cases when empty. Not with a decision prompt or prompt_file, which replaces it.",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
               "decision": {
                 "description": "The decision model: allow, redact or drop (F3.1).",
                 "default": {},

@@ -1,7 +1,7 @@
 import type { SourceKind, SourceLocation } from "@seshi/model";
 import { createJson, readJson } from "./json";
 import { changeStamp, keys, type RecordKind, stampTime } from "./layout";
-import type { ReviewFailure } from "./objects";
+import type { ReviewFailure, ReviewScores } from "./objects";
 import { isPreconditionFailed, type Store } from "./store";
 
 export const DROPPED_SCHEMA = "seshi/dropped/1" as const;
@@ -32,6 +32,9 @@ export interface DroppedRecord extends RecordBase {
   redactor_model?: string;
   /** For `review_failed`: which step failed and how (F3.4, F3.8); never content. */
   failure?: ReviewFailure;
+  /** For `review_drop` by a decision model: its scores, part by part up to the one that
+   * dropped. */
+  scores?: ReviewScores[];
 }
 
 export interface FailedRecord extends RecordBase {

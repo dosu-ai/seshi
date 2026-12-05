@@ -120,6 +120,12 @@ const policyBase = z.strictObject({
     .min(1_000)
     .default(DEFAULT_MAX_INPUT_CHARS)
     .describe("Record text per model call; a longer envelope is split by turn (F3.7)."),
+  drop_when: z
+    .array(z.string().trim().min(1))
+    .default([])
+    .describe(
+      "What must never be stored, one plain-language case each: the decision step drops records that match one, and the redactor's categories catch the rest. seshi's generic cases when empty. Not with a decision prompt or prompt_file, which replaces it.",
+    ),
   decision: modelStep
     .refine(onePrompt, "prompt or prompt_file, not both")
     .prefault({})
@@ -234,6 +240,17 @@ export const reviewPolicy = policyBase
     const redactor = stepProblem(steps.redactor, policy.redactor);
     if (redactor && redactor !== decision) {
       ctx.addIssue({ code: "custom", path: ["redactor"], message: redactor });
+    }
+    if (
+      policy.drop_when.length > 0 &&
+      (policy.decision.prompt !== undefined || policy.decision.prompt_file !== undefined)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["drop_when"],
+        message:
+          "drop_when or a decision prompt, not both: the prompt replaces what seshi builds from drop_when",
+      });
     }
     const names = new Set<string>();
     policy.redactor.categories.forEach((c, i) => {

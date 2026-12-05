@@ -429,14 +429,15 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   (`<provider>/<model>`), and the findings by record (the index in the trace that write
   produced), field and category, never the matched text (F3.8). Optional: `unmatched` (findings
   that named no text the redactor was given), `parts` (how many parts the write was split into
-  for the models), and for `skipped`, `failure` (`step`, `code`, `attempts`). A write no policy
+  for the models), `scores` (a decision model's `{flag, drop}` for each part, up to the part
+  that decided; never for an LLM), and for `skipped`, `failure` (`step`, `code`, `attempts`). A write no policy
   covered has none. `n` is zero-padded to 8 digits so a listing is in order.
 - `sources/<id>/dropped/` (`seshi/dropped/1`) and `sources/<id>/failed/` (`seshi/failed/1`):
   one record per envelope that was not stored, with the base fields `at`, `source`,
   `source_kind`, `owner`, `session_key`, `idempotency_key`, `provenance`; drops add `reason`
   (`review_drop`, `review_failed`), `policy`, `policy_hash`, `decision_model`, and for
   `review_failed` the `failure` (`step`, `code`, `attempts`) and, when the redactor failed,
-  `redactor_model`; failures add
+  `redactor_model`, and for a decision model's `review_drop` its `scores`; failures add
   `code` and `message`. Never content. Kept 30 days by default (`[records]
   dropped_retention`, `failed_retention`); keys are in time order, so pruning stops at the
   first record to keep.

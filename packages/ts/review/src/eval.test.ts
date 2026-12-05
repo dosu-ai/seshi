@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { LlmDecision } from "./decision";
 import { BUILTIN_FIXTURES, evaluate, type Fixture, FixtureError, parseFixtures } from "./eval";
 import type { Policy } from "./policy";
 import { DEFAULT_CATEGORIES } from "./prompts";
@@ -15,9 +16,7 @@ function policyWith(model: KeywordModel, extra: Partial<Policy> = {}): Policy {
     retries: 0,
     maxInputChars: 100_000,
     decision: {
-      provider: new FakeProvider({ model: "judge", keywords: model }),
-      prompt: "judge",
-      maxTokens: 10,
+      provider: new LlmDecision(new FakeProvider({ model: "judge", keywords: model }), "judge", 10),
       timeoutMs: 10,
     },
     redactor: {
@@ -108,7 +107,7 @@ describe("evaluate", () => {
 
   it("reports failures by step and code, not as labels", async () => {
     const policy = policyWith(new KeywordModel({}));
-    policy.decision.provider = new FakeProvider({ model: "down" });
+    policy.decision.provider = new LlmDecision(new FakeProvider({ model: "down" }), "judge", 10);
     const report = await evaluate(policy, BUILTIN_FIXTURES.slice(0, 2), { sleep: async () => {} });
     expect(report.failures).toBe(2);
     expect(report.results[0]).toMatchObject({ got: "failed", failure: "decision: http_500" });

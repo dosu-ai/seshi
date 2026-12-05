@@ -8,14 +8,16 @@ import {
 } from "@seshi/config";
 import { canonicalJson } from "@seshi/model";
 import { AnthropicProvider } from "./anthropic";
+import { LlmDecision, type Thresholds } from "./decision";
 import { OpenAiCompatibleProvider } from "./openai";
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_DECISION_PROMPT,
   DEFAULT_REDACTOR_PROMPT,
+  listedDecisionPrompt,
   WRAPPER_VERSION,
 } from "./prompts";
-import type { ModelProvider } from "./provider";
+import type { DecisionProvider, ModelProvider } from "./provider";
 
 export class ReviewSetupError extends Error {
   constructor(message: string) {
@@ -31,6 +33,14 @@ export interface PolicyStep {
   timeoutMs: number;
 }
 
+/** The decision step: anything behind `decide()` (F3.1). `thresholds` turn a decision model's
+ * scores into a label; an LLM answers with its own label and has none. */
+export interface DecisionStep {
+  provider: DecisionProvider;
+  timeoutMs: number;
+  thresholds?: Thresholds;
+}
+
 export interface Policy {
   id: string;
   hash: string;
@@ -40,7 +50,7 @@ export interface Policy {
   onFailure: "drop" | "skip";
   retries: number;
   maxInputChars: number;
-  decision: PolicyStep;
+  decision: DecisionStep;
   redactor: PolicyStep & { categories: readonly ReviewCategory[] };
 }
 
@@ -148,6 +158,8 @@ export function policyHash(
 ): string {
   const identity = {
     wrapper: WRAPPER_VERSION,
+    // Only when set, so a policy without it keeps the hash it had before drop_when existed.
+    ...(policy.drop_when.length > 0 ? { drop_when: policy.drop_when } : {}),
     id: policy.id,
     sources: policy.sources,
     agents: policy.agents,
@@ -165,12 +177,16 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
   const steps = resolveSteps(policy);
   const readFile = options.readFile ?? ((path: string) => Bun.file(path).text());
   const providers = options.providers ?? providerFactory(options.fetch);
+  const categories =
+    policy.redactor.categories.length > 0 ? policy.redactor.categories : DEFAULT_CATEGORIES;
   const prompts = {
     decision: await promptOf(
       policy.id,
       "decision",
       steps.decision,
-      DEFAULT_DECISION_PROMPT,
+      policy.drop_when.length > 0
+        ? listedDecisionPrompt(policy.drop_when, categories)
+        : DEFAULT_DECISION_PROMPT,
       readFile,
     ),
     redactor: await promptOf(
@@ -181,8 +197,6 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
       readFile,
     ),
   };
-  const categories =
-    policy.redactor.categories.length > 0 ? policy.redactor.categories : DEFAULT_CATEGORIES;
   const build = (role: "decision" | "redactor") => {
     try {
       return providers(steps[role], role, policy.id);
@@ -201,9 +215,7 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
     retries: policy.retries,
     maxInputChars: policy.max_input_chars,
     decision: {
-      provider: build("decision"),
-      prompt: prompts.decision,
-      maxTokens: steps.decision.max_tokens,
+      provider: new LlmDecision(build("decision"), prompts.decision, steps.decision.max_tokens),
       timeoutMs: steps.decision.timeout_ms,
     },
     redactor: {

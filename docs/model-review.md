@@ -65,8 +65,29 @@ sends to. To keep transcripts in-house, point both steps at a local model throug
 `owners/<o>/sessions/<a>/review/<n>.json` records the policy and its hash, both models
 (`anthropic/claude-haiku-5-5`), the label, the findings by record, field and category, and why
 review was skipped; never the text. The policy hash covers the prompts, models, endpoints,
-categories and scope, so a policy change shows. `GET /v1/sessions/:format/:session_id/reviews`
+categories, `drop_when` and scope, so a policy change shows. `GET /v1/sessions/:format/:session_id/reviews`
 gives admins the whole record and the session's readers only each write's label.
+
+**Saying what to drop.** seshi's default drops only generic cases: a dump of customer or user
+records, a conversation about a person's private matters, content marked confidential to a
+small group. To name your own, list them in `drop_when`, one plain-language case each. The
+redactor's `categories` stay the backstop for everything else, and seshi writes both lists into
+the decision prompt for you, so what counts as text to remove is written once:
+
+```toml
+[[review.policies]]
+id = "default"
+drop_when = [
+  "a dump of customer or user records",
+  "HR or legal discussion about a named person",
+  "anything about Project Falcon",
+]
+decision = { api_key = { env = "ANTHROPIC_API_KEY" } }
+```
+
+`drop_when` replaces seshi's generic cases, so keep the ones you still want. It cannot be set
+with a decision `prompt` or `prompt_file`, which is the way to write the whole decision prompt
+yourself.
 
 **Before you change a policy**, run `seshi review eval [--policy <id>] [--fixtures <dir>]`. It
 sends seshi's labelled fixtures (or yours) through the policy's real providers and reports label
