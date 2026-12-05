@@ -69,6 +69,22 @@ function windows(entry: Entry, budget: number): Entry[] {
   return pieces.map((text, i) => ({ ...entry, text, part: `${i + 1}/${pieces.length}` }));
 }
 
+/** A part split in two, for a call it would make too long: its entries in halves, or one entry's
+ * text in two overlapping windows. Undefined when the part is one entry too small to split. */
+export function splitPart(part: readonly Entry[], minChars = 1_000): Entry[][] | undefined {
+  if (part.length > 1) {
+    const half = Math.ceil(part.length / 2);
+    return [part.slice(0, half), part.slice(half)];
+  }
+  const [entry] = part;
+  if (!entry || entry.text.length < minChars) return undefined;
+  // Windows of a window keep their place in the record: number them within the parent's.
+  const halves = windows(entry, Math.ceil(entry.text.length / 2) + 100 + ENTRY_OVERHEAD);
+  if (halves.length < 2) return undefined;
+  const prefix = entry.part ? `${entry.part}.` : "";
+  return halves.map((h) => [{ ...h, part: `${prefix}${h.part}` }]);
+}
+
 export function partsOf(records: readonly NormalizedRecord[], budget: number): Entry[][] {
   const entries = entriesOf(records);
   const turns: Entry[][] = [];

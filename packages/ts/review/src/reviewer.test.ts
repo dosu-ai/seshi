@@ -472,4 +472,50 @@ describe("ModelReviewer", () => {
       "typesafe/jev-1.14.0",
     );
   });
+
+  it("splits a part until each call is within its input-token budget, counting only what may be over", async () => {
+    // One token per character of the records: the budget fits about 3,000 characters.
+    const tokens = (request: { user: string }) => request.user.length;
+    const decision = new FakeProvider({ model: "judge", keywords: KEYWORDS, countTokens: tokens });
+    const redactor = new FakeProvider({ model: "finder", keywords: KEYWORDS, countTokens: tokens });
+    const p = policy({}, { decision, redactor });
+    const budgeted: Policy = {
+      ...p,
+      decision: { ...p.decision, maxInputTokens: 3_000 },
+      redactor: { ...p.redactor, maxInputTokens: 3_000 },
+    };
+    const long = `${"words ".repeat(1_000)}Tangerine-1987 ${"more ".repeat(500)}`;
+    const result = await new ModelReviewer({ policies: [budgeted] }).review(
+      input([user("first"), reply(long), user("short"), reply("fine")]),
+    );
+    expect(result.action).toBe("redact");
+    for (const r of [...decision.calls("decision"), ...redactor.calls("findings")]) {
+      expect(r.user.length).toBeLessThanOrEqual(3_000);
+    }
+    expect(result.action === "redact" && result.note?.parts).toBeGreaterThan(1);
+    expect(result.action === "redact" && JSON.stringify(result.records)).toContain(
+      "[redacted:secret]",
+    );
+    // A small request is within the budget by its bytes alone, so it is never counted.
+    const small = await new ModelReviewer({ policies: [budgeted] }).review(
+      input([user("hello"), reply("hi")]),
+    );
+    expect(small.action).toBe("allow");
+    expect(decision.counted.filter((r) => r.user.includes("hello"))).toEqual([]);
+  });
+
+  it("drops with review_failed (too_long) when one entry cannot be split under the budget", async () => {
+    const decision = new FakeProvider({ keywords: KEYWORDS, countTokens: () => 1_000_000 });
+    const p = policy({ retries: 0 }, { decision });
+    const budgeted: Policy = { ...p, decision: { ...p.decision, maxInputTokens: 1_000 } };
+    const result = await new ModelReviewer({ policies: [budgeted] }).review(
+      input([user("x".repeat(5_000))]),
+    );
+    expect(result).toMatchObject({
+      action: "drop",
+      reason: "review_failed",
+      failure: { step: "decision", code: "too_long" },
+    });
+    expect(decision.calls("decision")).toEqual([]);
+  });
 });

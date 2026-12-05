@@ -15,7 +15,9 @@ It runs inline, after regex redaction and the session filter and before anything
 on the records the upload adds (a continuation's new records only):
 
 1. The **decision model** labels the records `allow`, `redact` or `drop`, nothing else. A long
-   upload is split by turn into parts that fit `max_input_chars`; one `drop` drops it.
+   upload is split by turn into parts that fit `max_input_chars`; one `drop` drops it. On
+   `anthropic`, a part whose call would send more than `max_input_tokens` (100k by default, the
+   top of Haiku's lower rate card) is split again before it is sent.
 2. For `redact`, the **redactor LLM** is shown the parts labelled `redact` and answers with
    findings: which record, which field, the exact text, a category, and whether to remove the
    text or withhold the whole tool result. Code applies them: every occurrence of the text in

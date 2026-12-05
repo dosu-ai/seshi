@@ -743,6 +743,11 @@ describe("review", () => {
               decision: { ...ts, long_context: false },
               redactor: { provider: "anthropic", api_key: "k" },
             },
+            {
+              id: "i",
+              decision: { ...ts, max_input_tokens: 50_000 },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
           ],
         },
       }),
@@ -755,6 +760,7 @@ describe("review", () => {
       "review.policies.5.decision.thresholds.redact: Too small: expected number to be >0",
       "review.policies.6.decision: thresholds.redact (0.95) is above thresholds.drop (0.9): a likely drop would be allowed",
       "review.policies.7.max_input_chars: typesafe without long_context reads at most 40000 characters a call: lower max_input_chars, or set long_context = true",
+      "review.policies.8.decision: max_input_tokens applies to anthropic only: seshi counts tokens with Anthropic's API",
     ]);
   });
 

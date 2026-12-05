@@ -70,6 +70,9 @@ export const DEFAULT_DECISION_MAX_TOKENS = 4_096;
 export const DEFAULT_REDACTOR_MAX_TOKENS = 16_000;
 export const DEFAULT_MAX_INPUT_CHARS = 100_000;
 
+/** Input tokens per anthropic call: Haiku's lower rate card covers prompts up to 100k tokens. */
+export const DEFAULT_MAX_INPUT_TOKENS = 100_000;
+
 const modelStep = z.strictObject({
   provider: z
     .enum(PROVIDERS)
@@ -121,6 +124,13 @@ const modelStep = z.strictObject({
     .optional()
     .describe(
       "How long one call may take before it counts as failed; 60s by default, 10s for a decision model.",
+    ),
+  max_input_tokens: z
+    .int()
+    .min(1_000)
+    .optional()
+    .describe(
+      `anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. ${DEFAULT_MAX_INPUT_TOKENS} by default.`,
     ),
 });
 
@@ -233,6 +243,8 @@ export interface ResolvedStep {
   max_tokens: number;
   effort: (typeof EFFORTS)[number] | undefined;
   timeout_ms: number;
+  /** anthropic only: the most input tokens one call may send. */
+  max_input_tokens?: number;
   /** Decision models only: the long-context header (typesafe). */
   long_context?: boolean;
   /** Decision models only: the effective thresholds, the policy's over the provider's. */
@@ -274,6 +286,9 @@ export function resolveSteps(policy: ReviewPolicy): {
     max_tokens: d.max_tokens ?? DEFAULT_DECISION_MAX_TOKENS,
     effort: d.effort,
     timeout_ms: d.timeout ?? decisionTimeoutOf(decisionProvider, d.long_context),
+    ...(decisionProvider === "anthropic"
+      ? { max_input_tokens: d.max_input_tokens ?? DEFAULT_MAX_INPUT_TOKENS }
+      : {}),
     ...(decisionProvider === "typesafe" ? { long_context: d.long_context ?? true } : {}),
     ...(scored ? { thresholds: { ...scored, ...d.thresholds } } : {}),
   };
@@ -295,6 +310,14 @@ export function resolveSteps(policy: ReviewPolicy): {
     max_tokens: r.max_tokens ?? DEFAULT_REDACTOR_MAX_TOKENS,
     effort: r.effort ?? (inherits ? decision.effort : undefined),
     timeout_ms: r.timeout ?? (inherits ? decision.timeout_ms : DEFAULT_REVIEW_TIMEOUT_MS),
+    ...(redactorProvider === "anthropic"
+      ? {
+          max_input_tokens:
+            r.max_input_tokens ??
+            (inherits ? decision.max_input_tokens : undefined) ??
+            DEFAULT_MAX_INPUT_TOKENS,
+        }
+      : {}),
   };
   return { decision, redactor };
 }
@@ -334,6 +357,9 @@ function stepProblem(
   }
   if (step.effort !== undefined && step.provider !== "anthropic") {
     return "effort applies to anthropic only";
+  }
+  if (own.max_input_tokens !== undefined && step.provider !== "anthropic") {
+    return "max_input_tokens applies to anthropic only: seshi counts tokens with Anthropic's API";
   }
   if (decidesOnly(step.provider) && own.max_tokens !== undefined) {
     return `${step.provider} writes no text, so max_tokens does not apply`;

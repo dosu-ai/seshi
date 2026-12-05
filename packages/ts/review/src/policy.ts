@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  DEFAULT_MAX_INPUT_TOKENS,
   decidesOnly,
   maxInputCharsOf,
   type ResolvedStep,
@@ -36,6 +37,8 @@ export interface PolicyStep {
   prompt: string;
   maxTokens: number;
   timeoutMs: number;
+  /** Set only when the provider counts tokens: the most input tokens one call may send. */
+  maxInputTokens?: number;
 }
 
 /** The decision step: anything behind `decide()` (F3.1). `thresholds` turn a decision model's
@@ -44,6 +47,8 @@ export interface DecisionStep {
   provider: DecisionProvider;
   timeoutMs: number;
   thresholds?: Thresholds;
+  /** An LLM decision step whose provider counts tokens: the most input tokens one call may send. */
+  maxInputTokens?: number;
 }
 
 export interface Policy {
@@ -179,6 +184,10 @@ function stepIdentity(step: ResolvedStep, prompt: string) {
     max_tokens: step.max_tokens,
     effort: step.effort,
     timeout_ms: step.timeout_ms,
+    // Only a budget set away from the default, so every policy keeps the hash it had before.
+    ...(step.max_input_tokens !== undefined && step.max_input_tokens !== DEFAULT_MAX_INPUT_TOKENS
+      ? { max_input_tokens: step.max_input_tokens }
+      : {}),
     // Decision models only, so every LLM step keeps the hash it had before they existed. The
     // thresholds are the effective ones, so a changed default changes the hash.
     ...(decidesOnly(step.provider)
@@ -255,6 +264,13 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
   const decider: DecisionProvider = scored
     ? setup("decision", () => decisionModels(steps.decision, prompts.decision, policy.id))
     : new LlmDecision(build("decision"), prompts.decision, steps.decision.max_tokens);
+  const redactor = build("redactor");
+  // A budget the provider cannot count is no budget: only anthropic steps carry one.
+  const decisionBudget =
+    decider instanceof LlmDecision && decider.llm.countTokens
+      ? steps.decision.max_input_tokens
+      : undefined;
+  const redactorBudget = redactor.countTokens ? steps.redactor.max_input_tokens : undefined;
   return {
     id: policy.id,
     hash: policyHash(policy, steps, prompts, categories),
@@ -268,12 +284,14 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
       provider: decider,
       timeoutMs: steps.decision.timeout_ms,
       ...(steps.decision.thresholds ? { thresholds: steps.decision.thresholds } : {}),
+      ...(decisionBudget ? { maxInputTokens: decisionBudget } : {}),
     },
     redactor: {
-      provider: build("redactor"),
+      provider: redactor,
       prompt: prompts.redactor,
       maxTokens: steps.redactor.max_tokens,
       timeoutMs: steps.redactor.timeout_ms,
+      ...(redactorBudget ? { maxInputTokens: redactorBudget } : {}),
       categories,
     },
   };

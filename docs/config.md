@@ -513,6 +513,7 @@ Each step takes:
 | `prompt`, `prompt_file` | seshi's default prompt | One or the other; the file is read at start and again on every reload ([Reloading](#reloading)) |
 | `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included. Not for `typesafe`, which writes no text |
 | `effort` | the model's own | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max` |
+| `max_input_tokens` | `100000` | `anthropic` only: the most input tokens one call may send, prompt and schema included (Haiku's lower rate card covers prompts up to 100k tokens). A request too large to be within it by its bytes alone is counted with Anthropic's free token counting endpoint first, and a part that is over is split again; a single field that cannot be split under it fails as `too_long` |
 | `timeout` | `"60s"`; `"30s"` for `typesafe` (`"10s"` with `long_context = false`) | How long one call may take |
 | `long_context` | `true` | Decision step, `typesafe` only: send Jev's long-context header (262k tokens a question), so parts stay 100,000 characters. `false` keeps Jev's default 32k limit, and parts default to 40,000 characters |
 | `thresholds` | `{ drop = 0.9, redact = 0.5 }` on `typesafe` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1], and `redact` no higher than `drop` |
@@ -522,8 +523,8 @@ the name redacted text is marked with (`[redacted:<name>]`). Seshi's defaults ar
 `personal` and `customer-data`.
 
 A redactor that names no `provider`, or the decision step's, inherits the decision step's
-`provider`, `model`, `base_url`, `effort` and `timeout`, and its `api_key` too unless the
-redactor sets a `base_url` of its own (a key only goes to the endpoint it was given for); one
+`provider`, `model`, `base_url`, `effort`, `timeout` and `max_input_tokens`, and its `api_key`
+too unless the redactor sets a `base_url` of its own (a key only goes to the endpoint it was given for); one
 that names another provider inherits none of them. A policy that could not send (no key) or names a provider this
 binary lacks stops start-up rather than drop every envelope. `seshi config check` names every
 provider and endpoint a policy sends envelopes to, and `seshi review eval` measures a policy on
