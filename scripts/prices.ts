@@ -1,5 +1,5 @@
 /** Write seshi's model price table (`packages/ts/model/src/pricing/prices.json`) from a Tokedex
- * model catalogue: Artificial Analysis's open-source (MIT) gateway, whose compiled catalogue
+ * model catalogue: Artificial Analysis's open source (MIT) gateway, whose compiled catalogue
  * holds each provider endpoint's USD prices per million tokens, with the dates each price took
  * effect and where it was read.
  *

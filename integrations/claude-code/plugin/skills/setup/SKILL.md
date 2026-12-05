@@ -4,7 +4,7 @@ description: Set up seshi (session capture for coding agents) on this machine or
 ---
 # Set up seshi with a coding agent
 
-These are instructions for a coding agent (Claude Code, Codex, Cursor, …) setting seshi up for
+These are instructions for a coding agent (Claude Code, Codex, Grok Build, …) setting seshi up for
 the person it works with: trying it out on one laptop, using it for real alone, setting it up
 for a team, or joining a team someone else set up. Follow them in order. The person decides; you
 ask, explain in a sentence, run the commands and read their results.
@@ -392,7 +392,7 @@ systemd user unit or scheduled task). If you are Claude Code and the seshi plugi
 `/session-capture`: leave `claude-code` out of the list (and when nothing is left, skip
 `install`), and offer to add the status line to
 `~/.claude/settings.json` (`"statusLine": {"type": "command", "command": "seshi statusline"}`).
-Restart pi and OpenCode after an install; Cursor suggests its status bar extension.
+Restart pi and OpenCode after an install; Grok Build suggests its status bar extension.
 
 Sessions started from now on are captured; this one, started before the hooks, is not. Offer to
 let agents read the team's sessions through MCP ([agents.md](https://github.com/dosu-ai/seshi/blob/main/docs/agents.md)):

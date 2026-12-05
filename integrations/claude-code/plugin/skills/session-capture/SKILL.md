@@ -8,7 +8,7 @@ description: Turn Session Capture off or on for this session, show whether it is
 
 seshi uploads this session to the team's session store as it happens. The user controls it.
 In each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in
-Codex, `cursor` in Cursor, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity.
+Codex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity.
 
 - Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is
   uploaded, and what was already uploaded is retracted from the session store.
@@ -29,8 +29,8 @@ know it: say so. When seshi answers that more than one ran
 here, show the user the sessions it lists and ask which, then run the command again with
 `--session <id>`.
 
-In Codex, Cursor and Antigravity, when the user's whole message is `$session-capture` with `off`,
-`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Cursor and Antigravity),
+In Codex, Grok Build and Antigravity, when the user's whole message is `$session-capture` with `off`,
+`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build and Antigravity),
 seshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.
 After off, on or status, run `seshi capture status --session --agent <agent>`, which only
 reads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's
@@ -44,7 +44,7 @@ the workspace). A sandbox blocks both. In a sandbox, run the command with escala
 saying it changes Session Capture for this session (or who may read it), and let the user
 approve it. If that is refused, tell the user to type the command as a message of its own
 (`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in
-Cursor), or to run it in a terminal.
+Grok Build), or to run it in a terminal.
 
 Report the command's output to the user in one or two sentences. Do not run any other seshi
 command unless the user asks for it.
