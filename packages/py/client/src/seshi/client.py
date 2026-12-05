@@ -831,8 +831,28 @@ class SeshiClient(_Base):
         checkpoint and records stay."""
         return self._run(calls.delete_source(id, if_match))
 
+    def review_keys(self) -> m.ReviewKeys:
+        """The review keys stored in the bucket, by name, and the policies that read each;
+        never their values."""
+        return self._run(calls.review_keys())
+
+    def put_review_key(
+        self, name: str, value: str, *, if_match: str | None = None, create: bool = False
+    ) -> m.ReviewKeyWrite:
+        """Store review key `name` in the bucket, sealed: a policy names it with
+        `api_key = { stored = "<name>" }`. The value is never returned."""
+        return self._run(calls.put_review_key(name, value, if_match, create))
+
+    def delete_review_key(
+        self, name: str, *, if_match: str | None = None
+    ) -> m.ReviewKeyDeleted | None:
+        """Remove a stored review key; None when there is none. Refused while a policy reads
+        it."""
+        return self._run(calls.delete_review_key(name, if_match))
+
     def reseal_secrets(self) -> m.ResealResult:
-        """Seal every stored source's secrets again with `secrets.key_id`'s key."""
+        """Seal every stored source's secrets and review key again with `secrets.key_id`'s
+        key."""
         return self._run(calls.reseal_secrets())
 
 
@@ -1418,6 +1438,22 @@ class AsyncSeshiClient(_Base):
     ) -> m.SourceDeleted | None:
         """`DELETE /v1/admin/sources/{id}`; None when there is none."""
         return await self._run(calls.delete_source(id, if_match))
+
+    async def review_keys(self) -> m.ReviewKeys:
+        """`GET /v1/admin/review/keys`."""
+        return await self._run(calls.review_keys())
+
+    async def put_review_key(
+        self, name: str, value: str, *, if_match: str | None = None, create: bool = False
+    ) -> m.ReviewKeyWrite:
+        """`PUT /v1/admin/review/keys/{name}`."""
+        return await self._run(calls.put_review_key(name, value, if_match, create))
+
+    async def delete_review_key(
+        self, name: str, *, if_match: str | None = None
+    ) -> m.ReviewKeyDeleted | None:
+        """`DELETE /v1/admin/review/keys/{name}`; None when there is none."""
+        return await self._run(calls.delete_review_key(name, if_match))
 
     async def reseal_secrets(self) -> m.ResealResult:
         """`POST /v1/admin/secrets/reseal`."""

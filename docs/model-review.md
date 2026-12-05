@@ -109,6 +109,11 @@ decision = { provider = "typesafe", api_key = { env = "TYPESAFE_API_KEY" } }
 redactor = { provider = "anthropic", api_key = { env = "ANTHROPIC_API_KEY" } }
 ```
 
+On a server with `server.runtime_config = "store"`, an admin can set the policies and their keys
+without a deploy: store each key sealed with `PUT /v1/admin/review/keys/<name>`, then name it in
+the policy, `api_key = { stored = "<name>" }`, with `PATCH /v1/admin/config`
+([config.md](config.md#runtime-config-in-the-bucket-serverruntime_config--store)).
+
 seshi writes the question from `drop_when` and the redactor's `categories` (or a decision
 `prompt`), adds its own description of each label, and turns the probabilities into a label
 with `thresholds`: drop at `drop` (0.85 for Jev, 0.91 for OpenAI) or above, otherwise redact when

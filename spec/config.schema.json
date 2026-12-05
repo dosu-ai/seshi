@@ -1003,6 +1003,20 @@
                           "file"
                         ],
                         "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "stored": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                            "description": "a review key stored with the admin API (runtime_config = store)"
+                          }
+                        },
+                        "required": [
+                          "stored"
+                        ],
+                        "additionalProperties": false
                       }
                     ]
                   },
@@ -1140,6 +1154,20 @@
                         },
                         "required": [
                           "file"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "stored": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                            "description": "a review key stored with the admin API (runtime_config = store)"
+                          }
+                        },
+                        "required": [
+                          "stored"
                         ],
                         "additionalProperties": false
                       }

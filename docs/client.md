@@ -85,7 +85,7 @@ answer back.
 | `createToken`, `listTokens`, `revokeToken`, `revokeOwnerTokens` | `/v1/tokens` (admins) |
 | `jobs()`, `sources({days})`, `source(id)`, `records(kind, id, …)` | `/v1/admin/jobs` and `/v1/admin/sources` (admins) |
 | `reload()`, `configStatus()` | `POST` and `GET /v1/admin/reload`: apply the config files again, and the running config's generation (admins). A rejected reload is returned with its `errors`, not thrown |
-| `runtimeConfig({wait})`, `patchRuntimeConfig({set, unset}, {ifMatch, create})`, `putConfigFile(name, content, …)`, `deleteConfigFile(name, …)`, `putSource(id, source, …)`, `deleteSource(id, …)`, `resealSecrets()` | The runtime config in the bucket, on a server with `server.runtime_config = "store"` ([config.md](config.md#runtime-config-in-the-bucket-serverruntime_config--store)) (admins). Writes are checked before anything is written and made with `If-Match` (`ifMatch`, the ETag read) or `If-None-Match: *` (`create`); a source's secrets are sealed and never returned |
+| `runtimeConfig({wait})`, `patchRuntimeConfig({set, unset}, {ifMatch, create})`, `putConfigFile(name, content, …)`, `deleteConfigFile(name, …)`, `putSource(id, source, …)`, `deleteSource(id, …)`, `reviewKeys()`, `putReviewKey(name, value, …)`, `deleteReviewKey(name, …)`, `resealSecrets()` | The runtime config in the bucket, on a server with `server.runtime_config = "store"` ([config.md](config.md#runtime-config-in-the-bucket-serverruntime_config--store)) (admins). Writes are checked before anything is written and made with `If-Match` (`ifMatch`, the ETag read) or `If-None-Match: *` (`create`); a source's secrets and review keys are sealed and never returned |
 
 `authConfig({server})` and `exchangeIdToken({server}, request)` are the two calls made before
 there is a token: which ways in the server takes, and an IdP ID token for a seshi session token
@@ -213,7 +213,7 @@ The same calls as `@dosu/seshi-client`, in snake_case:
 | `create_token`, `list_tokens(owner=, kind=, all=)`, `revoke_token`, `revoke_owner_tokens` | the same | `/v1/tokens` (admins) |
 | `jobs()`, `sources(days=)`, `source(id, days=)`, `records(kind, id, since=, after=, limit=)` | the same | `/v1/admin/jobs` and `/v1/admin/sources` (admins) |
 | `reload()`, `config_status()` | the same | `POST` and `GET /v1/admin/reload` (admins); a rejected reload is returned, not raised |
-| `runtime_config(wait=)`, `patch_runtime_config(set=, unset=, if_match=, create=)`, `put_config_file`, `delete_config_file`, `put_source(id, source, if_match=, create=)`, `delete_source`, `reseal_secrets()` | `runtimeConfig`, `patchRuntimeConfig`, … | The runtime config in the bucket (`server.runtime_config = "store"`, admins) |
+| `runtime_config(wait=)`, `patch_runtime_config(set=, unset=, if_match=, create=)`, `put_config_file`, `delete_config_file`, `put_source(id, source, if_match=, create=)`, `delete_source`, `review_keys()`, `put_review_key(name, value, if_match=, create=)`, `delete_review_key`, `reseal_secrets()` | `runtimeConfig`, `patchRuntimeConfig`, … | The runtime config in the bucket (`server.runtime_config = "store"`, admins) |
 | `health()` | | `GET /healthz` |
 | `auth_config()`, `exchange_id_token(request)` | `authConfig`, `exchangeIdToken` | Sent without a credential: a client built without a token makes them, as do the module functions `seshi.auth_config(server)` and `seshi.exchange_id_token(server, request)` |
 

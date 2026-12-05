@@ -307,6 +307,9 @@ describe("the document itself", () => {
         "POST /v1/admin/secrets/reseal",
         "PUT /v1/admin/sources/{id}",
         "DELETE /v1/admin/sources/{id}",
+        "GET /v1/admin/review/keys",
+        "PUT /v1/admin/review/keys/{name}",
+        "DELETE /v1/admin/review/keys/{name}",
       ].sort(),
     );
   });
@@ -1113,7 +1116,7 @@ type = "otlp"
         fs: { readFile: () => text, mode: () => 0o100600 },
         env: { SESHI_SEARCH__PATH: ":memory:" },
         ...(layered?.base ? { base: layered.base } : {}),
-        ...(layered ? { additions: layered.additions } : {}),
+        ...(layered ? { additions: layered.additions, storedSecrets: layered.storedSecrets } : {}),
       });
     };
     let down = false;
@@ -1275,6 +1278,57 @@ type = "otlp"
     expect((await src("DELETE", "cursor-a", { token: null })).status).toBe(401);
     expect((await src("DELETE", "cursor-a")).status).toBe(200);
 
+    // Review keys, stored sealed for review policies to name.
+    const rk = (method: string, name: string, extra: object = {}) =>
+      call(method, `/v1/admin/review/keys/${name}`, { ...admin, ...extra });
+    const putKey = await rk("PUT", "typesafe", { body: { value: "ts_review_secret" } });
+    expect(putKey.status).toBe(201);
+    expect(JSON.stringify(putKey.body)).not.toContain("ts_review_secret");
+    expect(putKey.body).toMatchObject({ key: { name: "typesafe", set: true, key_id: "k1" } });
+    expect((await rk("PUT", "typesafe", { body: { value: "ts_review_secret2" } })).status).toBe(
+      200,
+    );
+    expect(
+      (await rk("PUT", "typesafe", { body: { value: "x" }, headers: { "if-none-match": "*" } }))
+        .status,
+    ).toBe(412);
+    expect((await rk("PUT", "Bad_Name", { body: { value: "x" } })).status).toBe(400);
+    expect((await rk("PUT", "other", { raw: '{"value":5}' })).status).toBe(400);
+    expect((await rk("PUT", "other", { body: { value: " " } })).status).toBe(422);
+    expect((await rk("PUT", "other", { body: { value: "x" }, app: x5 })).status).toBe(409);
+    expect(
+      (await rk("PUT", "other", { body: { value: "x" }, token: org_key?.token, user: "alice" }))
+        .status,
+    ).toBe(403);
+    expect((await rk("PUT", "other", { body: { value: "x" }, token: null })).status).toBe(401);
+    const reviewPolicy = {
+      "review.policies": [
+        {
+          id: "default",
+          decision: { provider: "typesafe", api_key: { stored: "typesafe" } },
+          redactor: { provider: "anthropic", api_key: { stored: "typesafe" } },
+        },
+      ],
+    };
+    const setPolicy = await p({ set: reviewPolicy });
+    expect(setPolicy.status, JSON.stringify(setPolicy.body)).toBe(200);
+    const keys = await call("GET", "/v1/admin/review/keys", admin);
+    expect(keys.body).toMatchObject({ keys: [{ name: "typesafe", used_by: ["default"] }] });
+    expect(JSON.stringify(keys.body)).not.toContain("ts_review_secret");
+    expect((await call("GET", "/v1/admin/review/keys", alice)).status).toBe(403);
+    expect((await call("GET", "/v1/admin/review/keys", nobody)).status).toBe(401);
+    expect((await call("GET", "/v1/admin/review/keys", fileOnly)).status).toBe(409);
+    expect((await rk("DELETE", "typesafe")).status).toBe(409);
+    expect((await rk("DELETE", "nope")).status).toBe(404);
+    expect((await rk("DELETE", "typesafe", { token: org_key?.token, user: "alice" })).status).toBe(
+      403,
+    );
+    expect((await rk("DELETE", "Bad_Name")).status).toBe(400);
+    expect((await rk("DELETE", "typesafe", { token: null })).status).toBe(401);
+    expect((await p({ unset: ["review.policies"] })).status).toBe(200);
+    expect((await rk("DELETE", "typesafe", { headers: { "if-match": '"old"' } })).status).toBe(412);
+    expect((await rk("DELETE", "typesafe")).status).toBe(200);
+
     // The bucket down.
     down = true;
     expect((await call("GET", "/v1/admin/config", admin)).status).toBe(502);
@@ -1284,6 +1338,8 @@ type = "otlp"
     expect((await src("PUT", "cursor-b", { body: cursor })).status).toBe(502);
     expect((await src("DELETE", "cursor-b")).status).toBe(502);
     expect((await call("POST", "/v1/admin/secrets/reseal", admin)).status).toBe(502);
+    expect((await rk("PUT", "typesafe", { body: { value: "x" } })).status).toBe(502);
+    expect((await rk("DELETE", "typesafe")).status).toBe(502);
   });
 
   it("the token routes", async () => {

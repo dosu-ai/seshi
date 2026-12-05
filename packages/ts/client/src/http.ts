@@ -46,6 +46,7 @@ import type {
   RedeemResult,
   ReloadReport,
   ReviewDecision,
+  ReviewKeyView,
   RuntimeConfigStatus,
   SourceDetail,
   SourceStatus,
@@ -899,7 +900,46 @@ export class HttpSeshi implements Seshi {
     return body as { id: string; deleted: boolean; version: string };
   }
 
-  /** Seal every stored source's secrets again with `secrets.key_id`'s key. */
+  /** The review keys stored in the bucket, by name, and the policies that read each; never
+   * their values. */
+  async reviewKeys(): Promise<{ keys: ReviewKeyView[]; version: string }> {
+    const { status, body } = await this.request("GET", "/v1/admin/review/keys");
+    if (status !== 200) refuseChange(status, body);
+    return body as { keys: ReviewKeyView[]; version: string };
+  }
+
+  /** Store review key `name` in the bucket, sealed: a policy names it with
+   * `api_key = { stored = "<name>" }`. The value is never returned. */
+  async putReviewKey(
+    name: string,
+    value: string,
+    condition: WriteCondition = {},
+  ): Promise<{ key: ReviewKeyView; version: string }> {
+    const { status, body } = await this.request(
+      "PUT",
+      `/v1/admin/review/keys/${encodeURIComponent(name)}`,
+      { body: { value }, headers: conditionHeaders(condition) },
+    );
+    if (status !== 200 && status !== 201) refuseChange(status, body);
+    return body as { key: ReviewKeyView; version: string };
+  }
+
+  /** Remove a stored review key; null when there is none. Refused while a policy reads it. */
+  async deleteReviewKey(
+    name: string,
+    condition: { ifMatch?: string } = {},
+  ): Promise<{ name: string; deleted: boolean; version: string } | null> {
+    const { status, body } = await this.request(
+      "DELETE",
+      `/v1/admin/review/keys/${encodeURIComponent(name)}`,
+      { headers: conditionHeaders(condition) },
+    );
+    if (status === 404 && errorCode(body) === "no_such_key") return null;
+    if (status !== 200) refuseChange(status, body);
+    return body as { name: string; deleted: boolean; version: string };
+  }
+
+  /** Seal every stored source's secrets and review key again with `secrets.key_id`'s key. */
   async resealSecrets(): Promise<{
     key_id: string | null;
     resealed: string[];

@@ -21,6 +21,7 @@ import {
   parseDuration,
   RUNTIME_SECTIONS,
   SealingError,
+  STORED_KEY_NAME,
   sourceId,
 } from "@seshi/config";
 import { renderTrace } from "@seshi/formats";
@@ -1450,6 +1451,7 @@ export function createApp(instance: Instance) {
     file_owned: 409,
     unknown_source: 404,
     no_such_file: 404,
+    no_such_key: 404,
     in_use: 409,
   };
 
@@ -1633,6 +1635,51 @@ export function createApp(instance: Instance) {
     const condition = conditionOf(request);
     await change(() => runtime.deleteSource(id, condition));
     return json({ id, deleted: true, version: runtime.version });
+  });
+
+  // Review keys: stored sealed for policies to name (`api_key = { stored = "<name>" }`), so a
+  // deployment whose seshi runs apart from its admin can set a provider key without a deploy.
+  function reviewKeyName(raw: string): string {
+    const name = decodeURIComponent(raw);
+    if (!STORED_KEY_NAME.test(name)) {
+      throw new HttpError(
+        400,
+        "bad_id",
+        "a review key's name is lowercase letters, digits and dashes, up to 63 characters",
+      );
+    }
+    return name;
+  }
+
+  route("GET", "/v1/admin/review/keys", async ({ request }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    return json({ keys: runtime.reviewKeys(instance.config), version: runtime.version });
+  });
+
+  route("PUT", "/v1/admin/review/keys/:name", async ({ request, params }) => {
+    const principal = await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const name = reviewKeyName(params.name as string);
+    const condition = conditionOf(request);
+    const body = await readJson(request, 64 * 1024);
+    const value = (body as { value?: unknown }).value;
+    if (typeof value !== "string") {
+      throw new HttpError(400, "bad_body", 'send { "value": "<the key>" }');
+    }
+    const { etag, created, view } = await change(() =>
+      runtime.putReviewKey(name, value, condition, check, principal.owner),
+    );
+    return json({ key: view, version: runtime.version }, created ? 201 : 200, quoted(etag));
+  });
+
+  route("DELETE", "/v1/admin/review/keys/:name", async ({ request, params }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const name = reviewKeyName(params.name as string);
+    const condition = conditionOf(request);
+    await change(() => runtime.deleteReviewKey(name, condition));
+    return json({ name, deleted: true, version: runtime.version });
   });
 
   route("POST", "/v1/admin/secrets/reseal", async ({ request }) => {

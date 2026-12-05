@@ -1652,6 +1652,37 @@ class SourceDeleted(Response):
     version: str
 
 
+class ReviewKeyView(SecretView):
+    """A review key stored in the bucket, for a policy's `api_key = { stored = "<name>" }`;
+    never its value."""
+
+    name: str
+    used_by: list[str]
+    """The review policies of the running config that read it."""
+
+
+class ReviewKeys(Response):
+    """`GET /v1/admin/review/keys`."""
+
+    keys: list[ReviewKeyView]
+    version: str
+
+
+class ReviewKeyWrite(Response):
+    """`PUT /v1/admin/review/keys/{name}`: the key as stored."""
+
+    key: ReviewKeyView
+    version: str
+
+
+class ReviewKeyDeleted(Response):
+    """`DELETE /v1/admin/review/keys/{name}`."""
+
+    name: str
+    deleted: bool
+    version: str
+
+
 class ResealResult(Response):
     """`POST /v1/admin/secrets/reseal`: which stored sources were sealed again with `key_id`,
     which changed meanwhile and were skipped, and which already were."""

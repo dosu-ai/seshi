@@ -109,6 +109,9 @@ export interface LoadOptions {
   ignoreEnv?: readonly string[];
   foreign?: readonly JsonSchema[];
   resolveSecrets?: boolean;
+  /** The review keys stored in the bucket, unsealed, by name: what `{ stored = "name" }` reads.
+   * Absent where there is no runtime config, which makes such a reference an error. */
+  storedSecrets?: Readonly<Record<string, string>>;
   platform?: NodeJS.Platform;
   fs?: ConfigFs;
 }
@@ -492,7 +495,11 @@ function load<S extends z.ZodType>(schema: S, options: LoadOptions): Loaded<z.ou
   if (options.resolveSecrets ?? true) {
     for (const { path, secret } of secrets) {
       try {
-        secret.resolve({ env, readFile: fs.readFile });
+        secret.resolve({
+          env,
+          readFile: fs.readFile,
+          ...(options.storedSecrets ? { stored: options.storedSecrets } : {}),
+        });
       } catch (err) {
         issues.push(
           `${formatPath(path, ids)}: ${err instanceof Error ? err.message : err}${suffix(origins.get(path))}`,

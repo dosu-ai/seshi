@@ -61,6 +61,7 @@ export function loadServerConfig(options: ServerLoadOptions = {}): Loaded<Server
     ...rest,
     ...(layered?.base ? { base: layered.base } : {}),
     ...(layered ? { additions: layered.additions } : {}),
+    ...(layered ? { storedSecrets: layered.storedSecrets } : {}),
     fs,
     env,
     file: found.path,

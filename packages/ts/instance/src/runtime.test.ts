@@ -149,6 +149,100 @@ describe("RuntimeConfig", () => {
     await expect(rt.deleteSource("dd", {})).rejects.toMatchObject({ code: "in_use" });
   });
 
+  it("stores a review key sealed, for a policy to name, and guards it while one does", async () => {
+    const rt = runtime(new Keyring({ k1: K1 }));
+    const policy = (key: unknown) => ({
+      "review.policies": [
+        {
+          id: "default",
+          decision: { provider: "typesafe", api_key: key },
+          redactor: { provider: "anthropic", api_key: { stored: "anthropic" } },
+        },
+      ],
+    });
+    // A policy naming a key not stored yet does not load.
+    await expect(rt.patchDoc({ set: policy({ stored: "typesafe" }) }, {}, ok)).rejects.toThrow(
+      /no stored key named typesafe/,
+    );
+    const put = await rt.putReviewKey("typesafe", "ts-secret", {}, ok, "u-admin");
+    expect(put).toMatchObject({
+      created: true,
+      view: { name: "typesafe", set: true, key_id: "k1" },
+    });
+    await rt.putReviewKey("anthropic", "sk-ant-secret", {}, ok);
+    await rt.patchDoc({ set: policy({ stored: "typesafe" }) }, {}, ok);
+    await rt.sync();
+
+    const [p] = rt.compose().config.review.policies;
+    expect(p?.decision.api_key?.reveal()).toBe("ts-secret");
+    expect(p?.redactor.api_key?.reveal()).toBe("sk-ant-secret");
+    const stored = readFileSync(
+      join(dir, "bucket", "runtime", "review-keys", "typesafe.json"),
+      "utf8",
+    );
+    expect(stored).not.toContain("ts-secret");
+    // Never the value, and which policies read each.
+    const views = rt.reviewKeys(rt.compose().config);
+    expect(views.map((v) => [v.name, v.used_by])).toEqual([
+      ["anthropic", ["default"]],
+      ["typesafe", ["default"]],
+    ]);
+    expect(JSON.stringify(views)).not.toContain("secret");
+
+    await expect(rt.deleteReviewKey("typesafe", {})).rejects.toMatchObject({ code: "in_use" });
+    await expect(rt.deleteReviewKey("nope", {})).rejects.toMatchObject({ code: "no_such_key" });
+    await expect(rt.putReviewKey("Bad Name", "x", {}, ok)).rejects.toMatchObject({
+      code: "invalid",
+    });
+    await expect(rt.putReviewKey("empty", " ", {}, ok)).rejects.toMatchObject({ code: "invalid" });
+
+    // A key's sealed value is bound to its name: moved to another, it does not open.
+    const moved = runtime(new Keyring({ k1: K1, k2: K2 }, "k2"));
+    const result = await moved.reseal();
+    expect(result.resealed).toEqual(["review-key:anthropic", "review-key:typesafe"]);
+    await moved.sync();
+    expect(moved.compose().config.review.policies[0]?.decision.api_key?.reveal()).toBe("ts-secret");
+
+    await rt.patchDoc({ unset: ["review.policies"] }, {}, ok);
+    await rt.deleteReviewKey("typesafe", {});
+    await rt.sync();
+    expect(rt.reviewKeys().map((v) => v.name)).toEqual(["anthropic"]);
+  });
+
+  it("reads { stored } only for a review key, and only from the bucket", () => {
+    const file = join(dir, "only.toml");
+    const fs: ConfigFs = {
+      readFile: (path) => {
+        if (path !== file) throw new Error(`ENOENT ${path}`);
+        return `[store]\nurl = "file:///b"\n[[review.policies]]\nid = "p"\ndecision = { api_key = { stored = "k" } }\n`;
+      },
+      mode: () => 0o100600,
+      list: () => [],
+    };
+    expect(() => loadServerConfig({ configFlag: file, fs })).toThrow(
+      /read only from the bucket's runtime config/,
+    );
+    expect(
+      loadServerConfig({
+        configFlag: file,
+        fs,
+        runtime: { sources: [], reviewKeys: { k: "v" } },
+      }).config.review.policies[0]?.decision.api_key?.reveal(),
+    ).toBe("v");
+    const elsewhere: ConfigFs = {
+      ...fs,
+      readFile: () =>
+        `[store]\nurl = "file:///b"\n[store.credentials]\naccess_key_id = { stored = "k" }\nsecret_access_key = "s"\n`,
+    };
+    expect(() =>
+      loadServerConfig({
+        configFlag: file,
+        fs: elsewhere,
+        runtime: { sources: [], reviewKeys: { k: "v" } },
+      }),
+    ).toThrow(/store.credentials.access_key_id/);
+  });
+
   it("takes a stored source's secrets only as values, never the server's env", async () => {
     const rt = runtime(new Keyring({ k1: K1 }));
     // An admin token must not get the server to send its own env (the sealing keys among it)

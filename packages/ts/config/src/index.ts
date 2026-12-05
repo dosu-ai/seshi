@@ -66,6 +66,7 @@ export {
 export {
   RUNTIME_INSTANCES_PREFIX,
   RUNTIME_LISTS,
+  RUNTIME_REVIEW_KEYS_PREFIX,
   RUNTIME_SOURCES_PREFIX,
   type RuntimeLayer,
   runtimeLoadOptions,
@@ -81,7 +82,14 @@ export {
   secretFields,
   setField,
 } from "./sealed";
-export { describeSecret, Secret, type SecretRef, type SecretSources, secret } from "./secret";
+export {
+  describeSecret,
+  Secret,
+  type SecretRef,
+  type SecretSources,
+  STORED_KEY_NAME,
+  secret,
+} from "./secret";
 export * from "./server/index";
 export type { JsonSchema } from "./shape";
 export { baseLayerIn, baseLayerOf, SHARED_CONFIG, SHARED_PREFIX, safeSharedName } from "./shared";

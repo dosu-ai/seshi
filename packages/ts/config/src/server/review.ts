@@ -1,5 +1,5 @@
 import * as z from "zod";
-import { type Secret, secret } from "../secret";
+import { reviewSecret, type Secret } from "../secret";
 import { duration } from "../units";
 import { httpUrl } from "./common";
 
@@ -106,7 +106,7 @@ const modelStep = z.strictObject({
     .min(1)
     .optional()
     .describe("The prompt, from a file read at start and again on every config reload."),
-  api_key: secret()
+  api_key: reviewSecret()
     .optional()
     .describe(
       "The provider key. Required for anthropic, and for openai-compatible without a base_url.",
