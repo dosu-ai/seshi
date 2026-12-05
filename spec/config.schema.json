@@ -922,8 +922,7 @@
                 "maximum": 10
               },
               "max_input_chars": {
-                "default": 100000,
-                "description": "Record text per model call; a longer envelope is split by turn (F3.7).",
+                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe unless long_context = true.",
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 9007199254740991
@@ -949,7 +948,8 @@
                       "anthropic",
                       "bedrock",
                       "vertex",
-                      "openai-compatible"
+                      "openai-compatible",
+                      "typesafe"
                     ]
                   },
                   "model": {
@@ -1028,7 +1028,7 @@
                     ]
                   },
                   "timeout": {
-                    "description": "How long one call may take before it counts as failed; 60s by default.",
+                    "description": "How long one call may take before it counts as failed; 60s by default, 10s for a decision model.",
                     "x-seshi-format": "duration",
                     "anyOf": [
                       {
@@ -1041,6 +1041,29 @@
                         "maximum": 9007199254740991
                       }
                     ]
+                  },
+                  "long_context": {
+                    "description": "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. false by default: Jev's 32k-token limit, parts of 40,000 characters, faster answers.",
+                    "type": "boolean"
+                  },
+                  "thresholds": {
+                    "description": "Decision models only: where their scores become a label. A likely drop below the drop threshold is redacted, never allowed.",
+                    "type": "object",
+                    "properties": {
+                      "drop": {
+                        "description": "Drop a part whose drop score is at least this; 0.9 by default.",
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1
+                      },
+                      "redact": {
+                        "description": "Otherwise redact a part whose flag or drop score is at least this; each decision model's own default.",
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "additionalProperties": false
@@ -1057,7 +1080,8 @@
                       "anthropic",
                       "bedrock",
                       "vertex",
-                      "openai-compatible"
+                      "openai-compatible",
+                      "typesafe"
                     ]
                   },
                   "model": {
@@ -1136,7 +1160,7 @@
                     ]
                   },
                   "timeout": {
-                    "description": "How long one call may take before it counts as failed; 60s by default.",
+                    "description": "How long one call may take before it counts as failed; 60s by default, 10s for a decision model.",
                     "x-seshi-format": "duration",
                     "anyOf": [
                       {

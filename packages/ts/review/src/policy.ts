@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+  decidesOnly,
+  maxInputCharsOf,
   type ResolvedStep,
   type ReviewCategory,
   type ReviewPolicy,
@@ -11,13 +13,16 @@ import { AnthropicProvider } from "./anthropic";
 import { LlmDecision, type Thresholds } from "./decision";
 import { OpenAiCompatibleProvider } from "./openai";
 import {
+  DECISION_MODEL_WRAPPER_VERSION,
   DEFAULT_CATEGORIES,
   DEFAULT_DECISION_PROMPT,
   DEFAULT_REDACTOR_PROMPT,
+  decisionModelInstructions,
   listedDecisionPrompt,
   WRAPPER_VERSION,
 } from "./prompts";
 import type { DecisionProvider, ModelProvider } from "./provider";
+import { TypeSafeDecision } from "./typesafe";
 
 export class ReviewSetupError extends Error {
   constructor(message: string) {
@@ -106,8 +111,35 @@ export function providerFactory(fetcher?: typeof fetch): ProviderFactory {
   };
 }
 
+/** The decision model a policy's decision step calls, given the policy's instructions. */
+export type DecisionModelFactory = (
+  step: ResolvedStep,
+  instructions: string,
+  policy: string,
+) => DecisionProvider;
+
+export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFactory {
+  return (step, instructions) => {
+    if (step.provider === "typesafe") {
+      if (!step.base_url) throw new ReviewSetupError("typesafe needs a base_url");
+      const apiKey = step.api_key?.reveal();
+      if (!apiKey) throw new ReviewSetupError("typesafe needs an api_key");
+      return new TypeSafeDecision({
+        model: step.model,
+        apiKey,
+        baseUrl: step.base_url,
+        instructions,
+        longContext: step.long_context ?? false,
+        ...(fetcher ? { fetch: fetcher } : {}),
+      });
+    }
+    throw new ReviewSetupError(`provider ${step.provider} is not a decision model`);
+  };
+}
+
 export interface LoadOptions {
   providers?: ProviderFactory;
+  decisionModels?: DecisionModelFactory;
   fetch?: typeof fetch;
   readFile?: (path: string) => Promise<string>;
 }
@@ -147,6 +179,15 @@ function stepIdentity(step: ResolvedStep, prompt: string) {
     max_tokens: step.max_tokens,
     effort: step.effort,
     timeout_ms: step.timeout_ms,
+    // Decision models only, so every LLM step keeps the hash it had before they existed. The
+    // thresholds are the effective ones, so a changed default changes the hash.
+    ...(decidesOnly(step.provider)
+      ? {
+          decision_wrapper: DECISION_MODEL_WRAPPER_VERSION,
+          long_context: step.long_context,
+          thresholds: step.thresholds,
+        }
+      : {}),
   };
 }
 
@@ -166,7 +207,7 @@ export function policyHash(
     repos: policy.repos,
     on_failure: policy.on_failure,
     retries: policy.retries,
-    max_input_chars: policy.max_input_chars,
+    max_input_chars: maxInputCharsOf(policy),
     decision: stepIdentity(steps.decision, prompts.decision),
     redactor: { ...stepIdentity(steps.redactor, prompts.redactor), categories },
   };
@@ -177,16 +218,20 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
   const steps = resolveSteps(policy);
   const readFile = options.readFile ?? ((path: string) => Bun.file(path).text());
   const providers = options.providers ?? providerFactory(options.fetch);
+  const decisionModels = options.decisionModels ?? decisionModelFactory(options.fetch);
   const categories =
     policy.redactor.categories.length > 0 ? policy.redactor.categories : DEFAULT_CATEGORIES;
+  const scored = decidesOnly(steps.decision.provider);
   const prompts = {
     decision: await promptOf(
       policy.id,
       "decision",
       steps.decision,
-      policy.drop_when.length > 0
-        ? listedDecisionPrompt(policy.drop_when, categories)
-        : DEFAULT_DECISION_PROMPT,
+      scored
+        ? decisionModelInstructions(policy.drop_when, categories)
+        : policy.drop_when.length > 0
+          ? listedDecisionPrompt(policy.drop_when, categories)
+          : DEFAULT_DECISION_PROMPT,
       readFile,
     ),
     redactor: await promptOf(
@@ -197,14 +242,19 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
       readFile,
     ),
   };
-  const build = (role: "decision" | "redactor") => {
+  const setup = <T>(role: "decision" | "redactor", make: () => T): T => {
     try {
-      return providers(steps[role], role, policy.id);
+      return make();
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
       throw new ReviewSetupError(`review policy '${policy.id}' ${role}: ${why}`);
     }
   };
+  const build = (role: "decision" | "redactor") =>
+    setup(role, () => providers(steps[role], role, policy.id));
+  const decider: DecisionProvider = scored
+    ? setup("decision", () => decisionModels(steps.decision, prompts.decision, policy.id))
+    : new LlmDecision(build("decision"), prompts.decision, steps.decision.max_tokens);
   return {
     id: policy.id,
     hash: policyHash(policy, steps, prompts, categories),
@@ -213,10 +263,11 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
     repos: policy.repos,
     onFailure: policy.on_failure,
     retries: policy.retries,
-    maxInputChars: policy.max_input_chars,
+    maxInputChars: maxInputCharsOf(policy),
     decision: {
-      provider: new LlmDecision(build("decision"), prompts.decision, steps.decision.max_tokens),
+      provider: decider,
       timeoutMs: steps.decision.timeout_ms,
+      ...(steps.decision.thresholds ? { thresholds: steps.decision.thresholds } : {}),
     },
     redactor: {
       provider: build("redactor"),

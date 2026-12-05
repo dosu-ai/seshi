@@ -78,6 +78,10 @@ export class ModelReviewer implements Reviewer {
       if (!result.ok) {
         return this.failed(policy, base, result.failure, parts.length, aligned ? scores : []);
       }
+      // The version that answered, when the provider says (an alias may have moved).
+      if (result.value.model) {
+        base.decision_model = `${policy.decision.provider.kind}/${result.value.model}`;
+      }
       if (result.value.scores) scores.push(result.value.scores);
       else aligned = false;
       if (result.value.label === "drop") {
@@ -143,12 +147,11 @@ export class ModelReviewer implements Reviewer {
   private async decide(
     policy: Policy,
     part: Entry[],
-  ): Promise<{ label: Label; scores?: DecisionScores }> {
+  ): Promise<{ label: Label; scores?: DecisionScores; model?: string }> {
     const step = policy.decision;
-    return labelOf(
-      await step.provider.decide({ records: part, timeoutMs: step.timeoutMs }),
-      step.thresholds,
-    );
+    const answer = await step.provider.decide({ records: part, timeoutMs: step.timeoutMs });
+    const decided = labelOf(answer, step.thresholds);
+    return answer.model ? { ...decided, model: answer.model } : decided;
   }
 
   private async redact(policy: Policy, part: Entry[]): Promise<RawFinding[]> {

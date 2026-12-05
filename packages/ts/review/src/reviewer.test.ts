@@ -456,4 +456,20 @@ describe("ModelReviewer", () => {
     expect(decision.action === "allow" && decision.note?.scores).toBeUndefined();
     expect(call).toBeGreaterThan(1);
   });
+
+  it("records the model version that answered, when the provider names it", async () => {
+    const served: DecisionProvider = {
+      kind: "typesafe",
+      model: "jev-latest",
+      endpoint: "https://api.typesafe.ai",
+      decide: async () => ({ scores: { flag: 0.1, drop: 0 }, model: "jev-1.14.0" }),
+    };
+    const decision = await new ModelReviewer({
+      policies: [policy({ decision: { provider: served, timeoutMs: 500, thresholds } })],
+      ...quick,
+    }).review(input([user("hi")]));
+    expect(decision.action === "allow" && decision.note?.decision_model).toBe(
+      "typesafe/jev-1.14.0",
+    );
+  });
 });
