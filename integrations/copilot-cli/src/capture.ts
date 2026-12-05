@@ -26,17 +26,21 @@ import {
   type InstallStatus,
   installSkill,
   isSeshiHook,
+  jsoncConfigText,
   jsonText,
   onPath,
   plannedJson,
+  plannedJsonc,
   planSkill,
   readJsonConfig,
+  readJsoncConfig,
   removeSkill,
   type StatusLineTarget,
   skillStatus,
   statusLineNotes,
   type TranscriptInfo,
   writeJsonConfig,
+  writeJsoncConfig,
 } from "@seshi/kit";
 
 export const AGENT = "copilot-cli";
@@ -225,7 +229,8 @@ function ourEvents(config: Record<string, unknown>, context: InstallContext): st
   });
 }
 
-/** Copilot's user settings, whose `statusLine` takes Claude Code's shape. */
+/** Copilot's user settings, whose `statusLine` takes Claude Code's shape. Copilot allows
+ * comments, trailing commas and a byte-order mark in it: seshi changes only `statusLine`. */
 export function settingsPath(host: CaptureHost): string {
   return join(copilotHome(host), "settings.json");
 }
@@ -248,7 +253,7 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
  * never written. */
 function statusLineSettings(context: InstallContext) {
   const path = settingsPath(context);
-  const settings = readJsonConfig(path);
+  const settings = readJsoncConfig(path);
   const target = statusTarget(context);
   return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
 }
@@ -270,9 +275,9 @@ function planUninstall(context: InstallContext): FileChange[] {
   }
   const path = settingsPath(context);
   if (existsSync(path)) {
-    const settings = readJsonConfig(path);
+    const settings = readJsoncConfig(path);
     const status = detachStatusLine(settings, statusTarget(context));
-    if (status.touched) changes.push({ path, text: jsonText(settings) });
+    if (status.touched) changes.push({ path, text: jsoncConfigText(path, settings) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
   return changes;
@@ -287,7 +292,7 @@ export const copilotCliInstaller: Installer = {
     const hooked = writeJsonConfig(hooks, hookFile(readJsonConfig(hooks), context));
     const chained =
       status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
-    const lined = writeJsonConfig(status.path, status.settings);
+    const lined = writeJsoncConfig(status.path, status.settings);
     const skill = installSkill(skillsDir(context), context.command);
     return {
       changed: [
@@ -310,7 +315,7 @@ export const copilotCliInstaller: Installer = {
           hookFile(readJsonConfig(hookFilePath(context)), context),
           "seshi's hooks",
         ),
-        plannedJson(status.path, status.settings, "seshi's status line"),
+        plannedJsonc(status.path, status.settings, "seshi's status line"),
         ...(status.chain
           ? [
               plannedJson(
@@ -348,7 +353,7 @@ export const copilotCliInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
         ...(existsSync(settings)
-          ? statusLineNotes(readJsonConfig(settings), statusTarget(context), AGENT)
+          ? statusLineNotes(readJsoncConfig(settings), statusTarget(context), AGENT)
           : []),
         ...skill.notes,
       ],

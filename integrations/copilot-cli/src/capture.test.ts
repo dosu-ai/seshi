@@ -223,6 +223,29 @@ describe("Copilot CLI's files", () => {
     expect(existsSync(chain)).toBe(false);
   });
 
+  it("keeps the comments in a settings.json that has them", async () => {
+    const settings = settingsPath(context);
+    const text = '\uFEFF{\n  // my model\n  "model": "auto", /* pinned, for now\n   */\n}\n';
+    mkdirSync(join(home, ".copilot"));
+    writeFileSync(settings, text);
+    await copilotCliInstaller.install(context);
+    const installed = readFileSync(settings, "utf8");
+    expect(installed).toContain("// my model");
+    expect(installed).toContain("/* pinned, for now\n   */");
+    expect(await copilotCliInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
+    await copilotCliInstaller.uninstall(context);
+    expect(readFileSync(settings, "utf8")).toBe(text);
+  });
+
+  it("writes nothing when settings.json is not one Copilot reads", async () => {
+    const settings = settingsPath(context);
+    mkdirSync(join(home, ".copilot"));
+    writeFileSync(settings, "{,}\n");
+    await expect(copilotCliInstaller.install(context)).rejects.toThrow();
+    expect(existsSync(hookFilePath(context))).toBe(false);
+    expect(readFileSync(settings, "utf8")).toBe("{,}\n");
+  });
+
   it("says which hooks are missing, and leaves a seshi.json that is not its own", async () => {
     const hooks = hookFilePath(context);
     await copilotCliInstaller.install(context);

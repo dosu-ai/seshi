@@ -75,6 +75,14 @@ export {
   writeJsonConfig,
 } from "./files";
 export {
+  editJsonc,
+  jsoncConfigText,
+  parseJsonc,
+  plannedJsonc,
+  readJsoncConfig,
+  writeJsoncConfig,
+} from "./jsonc";
+export {
   installOwnedFiles,
   type OwnedFile,
   type OwnedFileState,
