@@ -81,6 +81,9 @@ export interface Place {
     /** The working folder relative to the root (`packages/api`, `/`-separated); none at the
      * root. */
     path?: string;
+    /** The repository's main checkout, for a worktree outside it (an app's own copy, such as
+     * the GitHub Copilot app's): the folder its `commondir` names the `.git` of. */
+    checkout?: string;
   };
 }
 
@@ -224,10 +227,19 @@ function listedIn(
   platform: NodeJS.Platform,
 ): ExcludeRule | undefined {
   const remotes = place.repo?.remotes ?? [];
+  // A worktree outside its checkout is in what the same folder of the checkout is in. Only for
+  // lists that keep sessions out: a `.git` file can name any checkout.
+  const checkout = place.repo?.checkout;
+  const mirror: Place | undefined = checkout
+    ? { cwd: place.repo?.path ? `${checkout}/${place.repo.path}` : checkout }
+    : undefined;
   return entries.find((rule) => {
     const repo = rule.repo;
     if (repo !== undefined) return remotes.some((r) => repoExcluded(r, repo));
-    return longestBase(place, rule, (f, b) => folderExcluded(f, b, platform)) !== undefined;
+    const inside = (f: string, b: string) => folderExcluded(f, b, platform);
+    return [place, mirror].some(
+      (p) => p !== undefined && longestBase(p, rule, inside) !== undefined,
+    );
   });
 }
 

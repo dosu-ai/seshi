@@ -241,6 +241,7 @@ export function placeOf(cwd: string | undefined): Place {
     const branch = headBranch(head.text);
     const remote = repoRemote(git.text ?? "");
     const path = pathInRepo(repo.root, place.real ?? cwd);
+    const checkout = basename(repo.commonDir) === ".git" ? dirname(repo.commonDir) : undefined;
     place.repo = {
       root: repo.root,
       name: repoName(repo.root, repo.commonDir),
@@ -249,6 +250,7 @@ export function placeOf(cwd: string | undefined): Place {
       ...(branch ? { branch } : {}),
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),
+      ...(checkout && checkout !== repo.root ? { checkout } : {}),
     };
   }
   return place;

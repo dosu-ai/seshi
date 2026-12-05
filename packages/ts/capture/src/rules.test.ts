@@ -335,6 +335,37 @@ describe("the org's exclude list (capture.exclude)", () => {
     expect(at({ cwd: "/private/tmp/a/secret/src" })).toBe("/tmp/*/secret");
   });
 
+  it("finds a worktree outside its checkout by the folder of the checkout it mirrors", () => {
+    const rules: CaptureRules = {
+      ...DEFAULT_RULES,
+      exclude: [folder("/home/me/payroll", "/home/me/payroll"), folder("/home/me/web/secret")],
+      redactToolCalls: [folder("/home/me/labs")],
+    };
+    // The GitHub Copilot app's own worktrees of a checkout.
+    const wt = (checkout: string, path?: string): Place => {
+      const root = `/home/me/.copilot/repos/copilot-worktrees/${checkout.split("/").pop()}/b1`;
+      return {
+        cwd: path ? `${root}/${path}` : root,
+        repo: repo({ root, checkout, ...(path ? { path } : {}) }),
+      };
+    };
+    expect(excludedBy(rules, wt("/home/me/payroll"), "linux")?.entry).toBe("/home/me/payroll");
+    expect(excludedBy(rules, wt("/home/me/payroll", "api/src"), "linux")?.entry).toBe(
+      "/home/me/payroll",
+    );
+    expect(excludedBy(rules, wt("/home/me/web", "secret/x"), "linux")?.entry).toBe(
+      "/home/me/web/secret",
+    );
+    expect(excludedBy(rules, wt("/home/me/web", "public"), "linux")).toBeUndefined();
+    expect(toolCallsRedactedBy(rules, wt("/home/me/labs"), "linux")?.entry).toBe("/home/me/labs");
+    // Folder rules that turn capture on don't follow it.
+    const optin: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [{ path: "/home/me/payroll", capture: true }],
+    };
+    expect(folderRule(optin, wt("/home/me/payroll"), "linux")).toBeUndefined();
+  });
+
   const exclude: CaptureRules = {
     ...DEFAULT_RULES,
     paths: [{ path: "/work", capture: true }],

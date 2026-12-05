@@ -167,7 +167,9 @@ describe("git files", () => {
       remotes: ["github.com/acme/app", "github.com/me/app"],
       branch: "wt-branch",
       remote: "github.com/acme/app",
+      checkout: join(dir, "app"),
     });
+    expect(placeOf(join(dir, "app")).repo).not.toHaveProperty("checkout");
     expect(findRepo(dir)).toBeUndefined();
   });
 
