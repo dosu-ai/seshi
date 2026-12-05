@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type FormatRegistry, NormalizeError } from "@seshi/formats";
 import {
   type AppliedEnvelope,
@@ -5,6 +6,7 @@ import {
   EMPTY_PREFIX_SHA256,
   type Envelope,
   Forbidden,
+  type FormatSplit,
   IngestRejected,
   isStub,
   type Labels,
@@ -497,6 +499,8 @@ export class Pipeline {
       checkEnvelope(envelope);
       this.checkExcluded(envelope);
       const auth = await this.authorizer.authorize(envelope);
+      const split = isLogEnvelope(envelope) ? this.split(envelope) : undefined;
+      if (split) return await this.submitSplit(envelope as LogEnvelope, auth, split, options);
       const redactor = this.redactorFor(envelope, options);
       if (!isLogEnvelope(envelope)) {
         return await this.spans(envelope as SpanEnvelope, auth, redactor);
@@ -507,6 +511,95 @@ export class Pipeline {
     } catch (err) {
       return this.failed(envelope, err, options);
     }
+  }
+
+  /** A whole document that embeds other sessions (an ATIF document's subagents), split into
+   * its own and theirs (`FormatRegistry.split`); `undefined` for one that embeds none, a chunk,
+   * and an upload over the size cap, which the log path refuses. */
+  private split(envelope: LogEnvelope): FormatSplit | undefined {
+    const { payload } = envelope;
+    if (payload.offset > 0 || !this.formats.has(envelope.format)) return undefined;
+    if (utf8Length(payload.text) > this.limits.max_upload_bytes) return undefined;
+    try {
+      return this.formats.split(envelope.format, payload.text, envelope.session_key);
+    } catch (err) {
+      if (err instanceof NormalizeError) {
+        throw new SessionRejected(`normalize_${err.code}`, err.message);
+      }
+      throw err;
+    }
+  }
+
+  /** The document's own session, then each session it embeds as a session of its own: an
+   * envelope like the document's, with the embedded session's key and transcript, its parent's
+   * key as `parent_session_id`, and an idempotency key derived from the document's, so a resend
+   * is answered as the first time. They are written parents first, and the answer is the
+   * document's own session's. A session whose parent was not stored (failed, filtered, dropped by
+   * review) is not written, nor are its own subagents. An embedded session's failure is recorded
+   * (X4.8) and does not fail the upload, whose own session is stored: a session already filed
+   * under its key with another parent, or none, is one, so that a document never writes into a
+   * session another document's subagent or an unrelated upload owns. */
+  private async submitSplit(
+    envelope: LogEnvelope,
+    auth: Authorization,
+    split: FormatSplit,
+    options: SubmitOptions,
+  ): Promise<SubmitResult> {
+    const own: LogEnvelope = {
+      ...envelope,
+      payload: { ...envelope.payload, text: split.transcript },
+    };
+    const result = await this.submit(own, options);
+    const written = new Set<string>();
+    if (result.status === "stored" || result.status === "unchanged") {
+      written.add(envelope.session_key);
+    }
+    const { fork_of: _fork, shipped: _shipped, ...rest } = envelope;
+    for (const sub of split.sessions) {
+      if (!written.has(sub.parent_session_id)) continue;
+      const child: LogEnvelope = {
+        ...rest,
+        session_key: sub.session_key,
+        parent_session_id: sub.parent_session_id,
+        idempotency_key: `subagent#${createHash("sha256")
+          .update(`${envelope.idempotency_key}\n${sub.session_key}`)
+          .digest("hex")}`,
+        payload: { ...envelope.payload, text: sub.transcript },
+      };
+      const recorded: SubmitOptions = { ...options, onFailure: "record" };
+      const existing = await readMetadata(
+        this.store,
+        auth.owner,
+        archiveId(auth.owner, child.format, child.session_key),
+      );
+      if (
+        existing !== null &&
+        !isStub(existing) &&
+        existing.parent_session_id !== sub.parent_session_id
+      ) {
+        await this.failed(
+          child,
+          new SessionConflict(
+            `session ${child.session_key} is not a subagent of ${sub.parent_session_id}`,
+          ),
+          recorded,
+        );
+        continue;
+      }
+      let answer: SubmitResult;
+      try {
+        answer = await this.submit(child, recorded);
+      } catch (err) {
+        // Refused for good (a redacted session, one over the size cap, an excluded repository):
+        // not written. Anything else (the store) fails the upload, which a resend retries.
+        if (err instanceof IngestRejected || err instanceof SessionExcluded) continue;
+        throw err;
+      }
+      if (answer.status === "stored" || answer.status === "unchanged") {
+        written.add(sub.session_key);
+      }
+    }
+    return result;
   }
 
   /** A session the span assembler rebuilt, through the filter, review and the write. The

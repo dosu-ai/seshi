@@ -648,6 +648,8 @@ class LlmCall(Response):
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None
     error: str | None = None
+    cost_usd: float | None = None
+    """What the call cost in USD as its source reports it (an ATIF step's ``cost_usd``)."""
     input: list[list[int]] | None = None
     """The records the model was sent, as ``[start, end)`` runs of record indexes in the
     session's whole list of records (the meta record is 0), in the order it was sent them."""
@@ -780,9 +782,13 @@ class AtifDocument(Response):
 
     schema_version: Literal["ATIF-v1.7"]
     session_id: str | None = None
+    trajectory_id: str | None = None
+    """Set on an embedded subagent: its session id."""
     agent: AtifAgent
     steps: list[AtifStep]
     final_metrics: dict[str, Any] | None = None
+    subagent_trajectories: list[AtifDocument] | None = None
+    """The subagent sessions its tool results name, embedded."""
     extra: dict[str, Any] | None = None
 
 

@@ -662,6 +662,43 @@ describe("the server honours it", () => {
     expect((await call("DELETE", "/v1/sessions/claude-code/x", { token: null })).status).toBe(401);
   });
 
+  it("an ATIF document's subagents: stored apart, embedded again in its ATIF rendering", async () => {
+    const doc = JSON.parse(
+      readFileSync(
+        join(
+          import.meta.dirname,
+          "../../packages/ts/formats/testdata/transcripts/atif-claude-session.atif.json",
+        ),
+        "utf8",
+      ),
+    );
+    // Long enough for the default filter to keep the subagent's session.
+    doc.subagent_trajectories[0].steps[0].message += ` ${"x".repeat(2100)}`;
+    const body = {
+      format: "atif",
+      session_id: "atif-sess1",
+      transcript: JSON.stringify(doc),
+      encoding: "json",
+    };
+    expect((await call("POST", "/v1/sessions", { body })).status).toBe(201);
+    const child = await call("GET", "/v1/sessions/atif/atif-sess1%3Aagent-7f3a");
+    expect(child.body).toMatchObject({ parent_session_id: "atif-sess1" });
+    const atif = (await call("GET", "/v1/sessions/atif/atif-sess1/trace?render=atif")).body as {
+      steps: { observation?: { results: Record<string, unknown>[] } }[];
+      subagent_trajectories?: { trajectory_id: string; steps: unknown[] }[];
+    };
+    const results = atif.steps.flatMap((s) => s.observation?.results ?? []);
+    expect(results.at(-1)).toEqual({
+      source_call_id: "toolu_01AtifSubagentTask",
+      subagent_trajectory_ref: [
+        { session_id: "atif-sess1:agent-7f3a", trajectory_id: "atif-sess1:agent-7f3a" },
+      ],
+    });
+    expect(atif.subagent_trajectories?.map((d) => [d.trajectory_id, d.steps.length])).toEqual([
+      ["atif-sess1:agent-7f3a", 2],
+    ]);
+  });
+
   it("every render format", async () => {
     const body = { format: "claude-code", session_id: "render", transcript: CLAUDE };
     expect((await call("POST", "/v1/sessions", { body })).status).toBe(201);

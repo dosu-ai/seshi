@@ -55,6 +55,7 @@ export type {
   DocumentHead,
   FormatAdapter,
   FormatDetection,
+  FormatSplit,
   HeadValue,
   JsonObject,
   NormalizedTranscript,
@@ -91,7 +92,9 @@ export type {
 export { OTLP_TRACE_SCHEMA } from "./schemas/otlp";
 export type {
   AtifDocument,
+  AtifObservationResult,
   AtifStep,
+  AtifSubagentRef,
   LettaTrace,
   RenderedTrace,
   RenderedTraces,

@@ -97,5 +97,15 @@
       "text": "Auth reads KEY from src/auth.ts and verifySession() checks the token.",
       "timestamp": "2026-11-01T09:00:30.000Z"
     }
+  ],
+  "llm_calls": [
+    {
+      "id": "step-3",
+      "model": "claude-sonnet-4-5",
+      "usage": {
+        "input_tokens": 1200,
+        "output_tokens": 80
+      }
+    }
   ]
 }

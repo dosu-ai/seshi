@@ -12,6 +12,7 @@ import {
   otlpMeta,
   otlpResource,
   renderTrace,
+  renderTraceWithSubagents,
   toAtif,
   toLetta,
   toOtlp,
@@ -356,13 +357,136 @@ describe("toAtif", () => {
   it("reads back through ATIF's own adapter to the same conversation", async () => {
     const trace = await storedTrace();
     const atif: AtifDocument = toAtif(trace);
-    const records = ATIF_FORMAT.normalize(JSON.stringify(atif));
+    const normalized = ATIF_FORMAT.normalize(JSON.stringify(atif));
+    const records = Array.isArray(normalized) ? normalized : normalized.records;
     const back = parseTrace(records);
     expect(back.source).toBe(trace.source);
     expect(back.events.map((e) => [e.role, e.text])).toEqual(
       trace.events.map((e) => [e.role, e.text]),
     );
     expect(back.content_hash).toBe(trace.content_hash);
+  });
+
+  it("gives each step's cost, the total when every call has one, and reads both back", () => {
+    const records: TraceRecord[] = [
+      { role: "meta", source: "codex" },
+      { role: "user", content: "go", timestamp: "2026-11-01T09:00:00.000Z" },
+      { role: "assistant", content: "one", timestamp: "2026-11-01T09:00:01.000Z", llm_call: "a" },
+      { role: "user", content: "and?", timestamp: "2026-11-01T09:00:02.000Z" },
+      { role: "assistant", content: "two", timestamp: "2026-11-01T09:00:03.000Z", llm_call: "b" },
+    ] as TraceRecord[];
+    const calls: LlmCall[] = [
+      { id: "a", model: "m", usage: { input_tokens: 10, output_tokens: 2 }, cost_usd: 0.25 },
+      { id: "b", model: "m", usage: { input_tokens: 20, output_tokens: 4 }, cost_usd: 0.5 },
+    ];
+    const atif = toAtif(parseTrace(records, { llm_calls: calls }));
+    expect(atif.steps.map((s) => s.metrics?.cost_usd)).toEqual([undefined, 0.25, undefined, 0.5]);
+    expect(atif.final_metrics?.total_cost_usd).toBe(0.75);
+    // A call with no price leaves the total out rather than understate it.
+    const unpriced = [
+      calls[0] as LlmCall,
+      { id: "b", model: "unknown-model", usage: { input_tokens: 1 } },
+    ];
+    expect(toAtif(parseTrace(records, { llm_calls: unpriced })).final_metrics).not.toHaveProperty(
+      "total_cost_usd",
+    );
+    // Through ATIF's own normalizer, the metrics are calls again.
+    const back = ATIF_FORMAT.normalize(JSON.stringify(atif));
+    expect(Array.isArray(back) ? undefined : back.llm_calls).toEqual([
+      { id: "step-2", usage: { input_tokens: 10, output_tokens: 2 }, cost_usd: 0.25, model: "m" },
+      { id: "step-4", usage: { input_tokens: 20, output_tokens: 4 }, cost_usd: 0.5, model: "m" },
+    ]);
+  });
+
+  it("embeds an ATIF session's own subagents its refs name, nested, each once", async () => {
+    const at = (s: number) => `2026-11-01T09:00:0${s}.000Z`;
+    const session = (id: string, parent: string | undefined, refs: string[]) => {
+      const trace = parseTrace([
+        { role: "meta", source: "claude-code" },
+        { role: "user", content: `task ${id}`, timestamp: at(0) },
+        {
+          role: "assistant",
+          content: null,
+          timestamp: at(1),
+          tool_calls: refs.map((ref) => ({ id: `t-${ref}`, name: "Task", args: "{}" })),
+        },
+        ...refs.map((ref) => ({
+          role: "tool",
+          tool_call_id: `t-${ref}`,
+          content: JSON.stringify({
+            subagent_trajectory_ref: [{ session_id: ref, trajectory_path: `${ref}.json` }],
+          }),
+          timestamp: at(2),
+        })),
+        { role: "assistant", content: `done ${id}`, timestamp: at(3) },
+      ] as TraceRecord[]);
+      return { trace: { ...trace, session_id: id, format: "atif" }, parent_session_id: parent };
+    };
+    const sessions = new Map([
+      ["child", session("child", "root", ["grandchild", "sibling"])],
+      // Names the root, its own ancestor: left a ref.
+      ["grandchild", session("grandchild", "child", ["root"])],
+      // The root's subagent, which the child names too: embedded under the root only.
+      ["sibling", session("sibling", "root", [])],
+      ["root", session("root", undefined, ["child", "stranger", "sibling"])],
+      // Not the root's subagent: left a ref.
+      ["stranger", session("stranger", "someone-else", [])],
+    ]);
+    const root = sessions.get("root")?.trace as Trace;
+    const atif = await renderTraceWithSubagents(
+      root,
+      "atif",
+      async (id) => sessions.get(id) ?? null,
+    );
+    const refsOf = (doc: AtifDocument | undefined) =>
+      doc?.steps.flatMap((s) => s.observation?.results ?? []).map((r) => r.subagent_trajectory_ref);
+    expect(refsOf(atif)).toEqual([
+      [{ session_id: "child", trajectory_path: "child.json", trajectory_id: "child" }],
+      [{ session_id: "stranger", trajectory_path: "stranger.json" }],
+      [{ session_id: "sibling", trajectory_path: "sibling.json", trajectory_id: "sibling" }],
+    ]);
+    expect(atif.subagent_trajectories?.map((d) => d.trajectory_id)).toEqual(["child", "sibling"]);
+    const child = atif.subagent_trajectories?.[0];
+    expect(child?.subagent_trajectories?.map((d) => d.trajectory_id)).toEqual(["grandchild"]);
+    expect(refsOf(child)?.[1]).toEqual([
+      { session_id: "sibling", trajectory_path: "sibling.json" },
+    ]);
+    const grandchild = child?.subagent_trajectories?.[0];
+    expect(grandchild?.subagent_trajectories).toBeUndefined();
+    expect(refsOf(grandchild)).toEqual([[{ session_id: "root", trajectory_path: "root.json" }]]);
+    // A session of another format keeps such text as text.
+    const other = { ...root, format: "claude-code" };
+    const plain = await renderTraceWithSubagents(
+      other,
+      "atif",
+      async (id) => sessions.get(id) ?? null,
+    );
+    expect(plain.subagent_trajectories).toBeUndefined();
+    expect(plain.steps.flatMap((s) => s.observation?.results ?? [])[0]?.content).toContain(
+      "subagent_trajectory_ref",
+    );
+    // The other renderings do not read subagents.
+    expect(await renderTraceWithSubagents(root, "letta", async () => null)).toEqual(
+      renderTrace(root, "letta"),
+    );
+  });
+
+  it("counts cached tokens into prompt_tokens only for a format whose input leaves them out", () => {
+    const records = [
+      { role: "meta", source: "x" },
+      { role: "user", content: "go", timestamp: "2026-11-01T09:00:00.000Z" },
+      { role: "assistant", content: "ok", timestamp: "2026-11-01T09:00:01.000Z", llm_call: "a" },
+    ] as TraceRecord[];
+    const usage = { input_tokens: 1200, output_tokens: 5, cache_read_input_tokens: 1000 };
+    const trace = parseTrace(records, { llm_calls: [{ id: "a", model: "unknown-model", usage }] });
+    const metrics = (format: string) => toAtif({ ...trace, format }).steps[1]?.metrics;
+    expect(metrics("atif")).toEqual({
+      prompt_tokens: 1200,
+      completion_tokens: 5,
+      cached_tokens: 1000,
+    });
+    expect(metrics("codex")?.prompt_tokens).toBe(1200);
+    expect(metrics("claude-code")?.prompt_tokens).toBe(2200);
   });
 
   it("holds reasoning, observations and results that follow a user step", () => {

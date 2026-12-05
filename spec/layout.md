@@ -209,7 +209,8 @@ Other formats are rendered from it on read, never stored (`GET …/trace?format=
   `execute_tool` span per tool call. Lossless: spans carry the canonical records as
   `seshi.records`, the resource the meta record, metadata, `llm_calls` and `provenance`, so
   `fromOtlp` gives back the canonical trace.
-- `atif`: an ATIF-v1.7 document; token usage as step `metrics` and `final_metrics`.
+- `atif`: an ATIF-v1.7 document; token usage and cost as step `metrics` and `final_metrics`, and the
+  subagent sessions its tool results name embedded in `subagent_trajectories`.
 
 ### `metadata.json` — `seshi/metadata/1` ([schema](schemas/metadata.schema.json))
 

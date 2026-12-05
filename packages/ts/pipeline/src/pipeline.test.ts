@@ -454,6 +454,120 @@ describe("extend or replace (X4.6)", () => {
   });
 });
 
+describe("documents that embed subagents (ATIF)", () => {
+  const fixture = readFileSync(
+    join(
+      import.meta.dirname,
+      "..",
+      "..",
+      "formats",
+      "testdata",
+      "transcripts",
+      "atif-claude-session.atif.json",
+    ),
+    "utf8",
+  );
+  const doc = (text: string, extra: Partial<SessionUpload> = {}) =>
+    uploadEnvelope(
+      {
+        owner: "alice",
+        format: "atif",
+        session_id: "atif-sess1",
+        transcript: text,
+        encoding: "json",
+        ...extra,
+      },
+      ALICE,
+    );
+  // The fixture's subagent, with a question long enough to pass the default filter.
+  const padded = (() => {
+    const parsed = JSON.parse(fixture);
+    parsed.subagent_trajectories[0].steps[0].message += ` ${"x".repeat(2100)}`;
+    return JSON.stringify(parsed);
+  })();
+  const metadataOf = (id: string) => readMetadata(store, "alice", archiveId("alice", "atif", id));
+
+  it("stores each embedded subagent as a session of its own, under its parent", async () => {
+    const p = pipeline();
+    const answer = await submit(p, doc(padded));
+    expect(answer.status).toBe("stored");
+    const parent = await metadataOf("atif-sess1");
+    const child = await metadataOf("atif-sess1:agent-7f3a");
+    expect(parent?.parent_session_id).toBeUndefined();
+    expect(child).toMatchObject({ parent_session_id: "atif-sess1", format: "atif" });
+    const trace = await getTrace(
+      store,
+      "alice",
+      archiveId("alice", "atif", "atif-sess1:agent-7f3a"),
+      child?.head as string,
+    );
+    expect(trace?.metadata.parent_session_id).toBe("atif-sess1");
+    expect(trace?.events.map((e) => e.role)).toEqual(["user", "assistant"]);
+    // The parent's metrics are its LLM calls.
+    const parentTrace = await getTrace(
+      store,
+      "alice",
+      archiveId("alice", "atif", "atif-sess1"),
+      (answer as { content_hash: string }).content_hash,
+    );
+    expect(parentTrace?.llm_calls?.map((c) => c.usage)).toEqual([
+      { input_tokens: 1200, output_tokens: 80 },
+    ]);
+    // A resend is answered as the first time, its subagent's write too.
+    expect(await submit(p, doc(padded))).toEqual(answer);
+    expect((await readChanges(store, "alice")).entries).toHaveLength(2);
+  });
+
+  it("stores the upload when a subagent is refused, and never writes into another's session", async () => {
+    const parsed = JSON.parse(padded);
+    const good = parsed.subagent_trajectories[0];
+    parsed.subagent_trajectories = [
+      { ...good, session_id: "unreadable", schema_version: "ATIF-v1.9" },
+      { ...good, session_id: "taken" },
+      { ...good, session_id: "fine" },
+    ];
+    const p = pipeline();
+    // "taken" is already a session of its own, with no parent.
+    const alone = JSON.stringify({ ...good, session_id: "taken" });
+    expect((await submit(p, doc(alone, { session_id: "taken" }))).status).toBe("stored");
+    const before = await metadataOf("taken");
+    expect((await submit(p, doc(JSON.stringify(parsed)))).status).toBe("stored");
+    expect(await metadataOf("unreadable")).toBeNull();
+    expect(await metadataOf("taken")).toEqual(before);
+    expect(await metadataOf("fine")).toMatchObject({ parent_session_id: "atif-sess1" });
+  });
+
+  it("writes no subagents for a document whose own session was not stored", async () => {
+    const parsed = JSON.parse(padded);
+    // Too short for the default filter.
+    parsed.steps = parsed.steps.slice(0, 3);
+    parsed.steps[1].message = "hi";
+    parsed.steps[2] = {
+      ...parsed.steps[2],
+      message: "ok",
+      tool_calls: [],
+      observation: undefined,
+      reasoning_content: undefined,
+    };
+    expect((await submit(pipeline(), doc(JSON.stringify(parsed)))).status).toBe("filtered");
+    expect(await metadataOf("atif-sess1:agent-7f3a")).toBeNull();
+  });
+
+  it("refuses a document with too many subagents before writing anything", async () => {
+    const many = JSON.stringify({
+      ...JSON.parse(fixture),
+      subagent_trajectories: Array.from({ length: 257 }, (_, i) => ({
+        ...JSON.parse(fixture).subagent_trajectories[0],
+        session_id: `sub-${i}`,
+      })),
+    });
+    await expect(submit(pipeline(), doc(many))).rejects.toMatchObject({
+      code: "normalize_invalid_input",
+    });
+    expect(await metadataOf("atif-sess1")).toBeNull();
+  });
+});
+
 describe("idempotency (X4.7)", () => {
   it("answers a resend as the first time, without running any stage again", async () => {
     const r = reviewer(() => ({ action: "allow" }));
