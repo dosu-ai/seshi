@@ -611,9 +611,23 @@ export class RuntimeConfig {
       ]);
     }
     // Against the copy the check read: a key replaced meanwhile is not removed unseen.
-    await this.store.delete(`${RUNTIME_REVIEW_KEYS_PREFIX}${name}.json`, {
-      ifMatch: condition.ifMatch ?? etag,
-    });
+    const key = `${RUNTIME_REVIEW_KEYS_PREFIX}${name}.json`;
+    const held = this.snapshot.reviewKeys.get(name)?.stored;
+    await this.store.delete(key, { ifMatch: condition.ifMatch ?? etag });
+    // A policy naming it may have been written between the check and the delete (the bucket
+    // has no write spanning both objects): then the key goes back, and the delete is refused.
+    await this.sync();
+    const now = reviewKeyUsersIn(this.snapshot.docTree).get(name) ?? [];
+    if (now.length > 0 && held) {
+      await this.store.put(key, new TextEncoder().encode(`${JSON.stringify(held, null, 2)}\n`), {
+        contentType: "application/json",
+        ifNoneMatch: "*",
+      });
+      await this.sync();
+      throw new RuntimeChangeError("in_use", [
+        `review policies ${now.join(", ")} came to read stored key '${name}' meanwhile; it stays`,
+      ]);
+    }
   }
 
   /** Which policies name each stored key: the running config's, or, when it does not load

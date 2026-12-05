@@ -215,6 +215,28 @@ describe("RuntimeConfig", () => {
     expect(rt.reviewKeys().map((v) => v.name)).toEqual(["anthropic"]);
   });
 
+  it("puts a key back when a policy came to name it while it was being removed", async () => {
+    const rt = runtime(new Keyring({ k1: K1 }));
+    const other = runtime(new Keyring({ k1: K1 }));
+    await rt.putReviewKey("raced", "v", {}, ok);
+    await rt.sync();
+    // The other instance writes a policy naming the key between this one's check and delete.
+    const store = (rt as unknown as { store: { delete: (...a: unknown[]) => Promise<unknown> } })
+      .store;
+    const remove = store.delete.bind(store);
+    store.delete = async (...args: unknown[]) => {
+      await other.patchDoc(
+        { set: { "review.policies": [{ id: "p", decision: { api_key: { stored: "raced" } } }] } },
+        {},
+        ok,
+      );
+      return remove(...args);
+    };
+    await expect(rt.deleteReviewKey("raced", {})).rejects.toMatchObject({ code: "in_use" });
+    await rt.sync();
+    expect(rt.compose().config.review.policies[0]?.decision.api_key?.reveal()).toBe("v");
+  });
+
   it("names a review key it cannot unseal, and still removes a broken one", async () => {
     const rt = runtime(new Keyring({ k1: K1 }));
     await rt.putReviewKey("lost", "v", {}, ok);
