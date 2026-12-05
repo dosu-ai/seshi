@@ -95,13 +95,14 @@ run `seshi local capture --yes` (which writes a separate local store at `~/.loca
 or keeps the bucket you already configured once it checks seshi can write there). It then offers
 to make your past sessions searchable at once: it counts the last 30 days on your machine, sends
 nothing unless you say yes, stores them private to you, and shows them with a search when done
-(`--backfill 30d` in scripts, `--no-backfill` to skip). Or configure a bucket explicitly:
+(`--backfill 30d` in scripts, `--backfill all` for every past session, `--no-backfill` to skip). Or configure a bucket explicitly:
 
 ```sh
 seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id), az://container/prefix (with --account-name), gs://bucket/prefix
 seshi capture install --dry-run    # preview agent hook changes first
 seshi capture install              # hooks into every agent found on this machine
 seshi upload --since 30d --dry-run # count the last 30 days of those agents' sessions, then drop --dry-run
+seshi upload --all --dry-run       # or every past session, however old
 seshi sessions ls
 seshi search flaky checkout test
 ```

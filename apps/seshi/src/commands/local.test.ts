@@ -231,6 +231,7 @@ describe("seshi local", () => {
       backfill: "7d",
     });
     expect(parseLocalArgs(["capture", "--no-backfill"])).toMatchObject({ noBackfill: true });
+    expect(parseLocalArgs(["capture", "--backfill", "all"])).toMatchObject({ backfill: "all" });
     expect(parseLocalArgs(["capture", "--backfill", "lots"])).toContain("duration");
     expect(parseLocalArgs(["capture", "--backfill"])).toContain("duration");
     expect(parseLocalArgs(["capture", "--backfill", "7d", "--no-backfill"])).toContain("conflict");
@@ -1174,6 +1175,12 @@ describe("seshi local", () => {
     );
     expect(scripted.code, scripted.err).toBe(EXIT.ok);
     expect(JSON.parse(scripted.out).backfill).toMatchObject({ state: "none", since: "3650d" });
+    const everything = await runCli(
+      ["local", "capture", "--yes", "--backfill", "all", "--json"],
+      env,
+    );
+    expect(everything.code, everything.err).toBe(EXIT.ok);
+    expect(JSON.parse(everything.out).backfill).toMatchObject({ state: "none", since: "all" });
     const search = await runCli(["search", "pool", "timeout", "--json"], env);
     expect(search.code, search.err).toBe(EXIT.ok);
     expect(JSON.parse(search.out).results.length).toBeGreaterThan(0);
