@@ -149,7 +149,7 @@ describe("loadPolicy", () => {
     expect(policy.decision.provider).toBeInstanceOf(TypeSafeDecision);
     expect(policy.decision).toMatchObject({
       timeoutMs: 10_000,
-      thresholds: { drop: 0.9, redact: 0.5 },
+      thresholds: { drop: 0.85, redact: 0.5 },
     });
     expect(policy.decision.provider).toMatchObject({
       kind: "typesafe",
@@ -179,7 +179,7 @@ describe("loadPolicy", () => {
     const hash = async (policy: ReviewPolicy) => (await loadPolicy(policy)).hash;
     const base = await hash(jev());
     // The defaults written out are the same policy.
-    expect(await hash(jev({ thresholds: { drop: 0.9, redact: 0.5 }, long_context: false }))).toBe(
+    expect(await hash(jev({ thresholds: { drop: 0.85, redact: 0.5 }, long_context: false }))).toBe(
       base,
     );
     for (const change of [{ thresholds: { redact: 0.6 } }, { long_context: true }]) {
