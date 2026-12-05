@@ -9,6 +9,7 @@ export const PROVIDERS = [
   "vertex",
   "openai-compatible",
   "typesafe",
+  "openai-decisions",
 ] as const;
 export type ReviewProvider = (typeof PROVIDERS)[number];
 
@@ -16,11 +17,12 @@ export const BUILT_PROVIDERS: readonly ReviewProvider[] = [
   "anthropic",
   "openai-compatible",
   "typesafe",
+  "openai-decisions",
 ];
 
 /** Decision models: they answer the decision step with probabilities and write no text, so
  * they cannot be a redactor. */
-export const DECISION_PROVIDERS: readonly ReviewProvider[] = ["typesafe"];
+export const DECISION_PROVIDERS: readonly ReviewProvider[] = ["typesafe", "openai-decisions"];
 
 export function decidesOnly(provider: ReviewProvider): boolean {
   return DECISION_PROVIDERS.includes(provider);
@@ -32,12 +34,14 @@ export const DEFAULT_REVIEW_MODEL = "claude-haiku-5-5";
 export const DEFAULT_MODELS: Readonly<Partial<Record<ReviewProvider, string>>> = {
   anthropic: DEFAULT_REVIEW_MODEL,
   typesafe: "jev-latest",
+  "openai-decisions": "gpt-6-luna",
 };
 
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>> = {
   anthropic: "https://api.anthropic.com",
   "openai-compatible": "https://api.openai.com/v1",
   typesafe: "https://api.typesafe.ai",
+  "openai-decisions": "https://api.openai.com/v1",
 };
 
 /** Where a decision model's scores become a label (F3.1): drop at `drop` or above, else redact
@@ -51,6 +55,7 @@ export interface Thresholds {
  * docs/seshi/decision-models.md. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
   typesafe: { drop: 0.9, redact: 0.5 },
+  "openai-decisions": { drop: 0.9, redact: 0.85 },
 };
 
 /** A decision model's call is fast; a hung one should fail over to a retry sooner. */
@@ -366,7 +371,7 @@ function stepProblem(
   }
   const decisionOwn = role === "decision" ? (own as DecisionStepConfig) : undefined;
   if (decisionOwn?.thresholds !== undefined && !decidesOnly(step.provider)) {
-    return "thresholds apply to decision models only (typesafe): an LLM answers with its own label";
+    return `thresholds apply to decision models only (${DECISION_PROVIDERS.join(", ")}): an LLM answers with its own label`;
   }
   if (decisionOwn?.long_context !== undefined && step.provider !== "typesafe") {
     return "long_context applies to typesafe only";

@@ -4,6 +4,7 @@ import { AnthropicProvider } from "./anthropic";
 import { reviewerFromConfig } from "./build";
 import { LlmDecision } from "./decision";
 import { OpenAiCompatibleProvider } from "./openai";
+import { OpenAiDecisions } from "./openai-decisions";
 import { loadPolicy, matches, policyHash, providerFactory, ReviewSetupError } from "./policy";
 import { DEFAULT_CATEGORIES, DEFAULT_DECISION_PROMPT, DEFAULT_REDACTOR_PROMPT } from "./prompts";
 import { FakeProvider } from "./testing";
@@ -168,6 +169,29 @@ describe("loadPolicy", () => {
       one({ ...jev, decision: { ...jev.decision, long_context: true } }),
     );
     expect(long.maxInputChars).toBe(100_000);
+  });
+
+  it("builds openai-decisions as the decision step, with its own thresholds", async () => {
+    const policy = await loadPolicy(
+      one({
+        decision: { provider: "openai-decisions", api_key: "sk-openai" },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    expect(policy.decision.provider).toBeInstanceOf(OpenAiDecisions);
+    expect(policy.decision).toMatchObject({
+      timeoutMs: 10_000,
+      thresholds: { drop: 0.9, redact: 0.85 },
+    });
+    expect(policy.decision.provider).toMatchObject({
+      kind: "openai-decisions",
+      model: "gpt-6-luna",
+      endpoint: "https://api.openai.com",
+    });
+    expect((policy.decision.provider as OpenAiDecisions).instructions).toContain(
+      "Choose redact only when you can point to specific text",
+    );
+    expect(policy.maxInputChars).toBe(100_000);
   });
 
   it("hashes a decision model's effective thresholds and long context", async () => {

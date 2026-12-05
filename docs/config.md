@@ -506,17 +506,17 @@ Each step takes:
 
 | Key | Default | |
 |---|---|---|
-| `provider` | `anthropic`; the redactor takes the decision step's | `anthropic`, `openai-compatible`, or for the decision step only `typesafe` (a decision model, [model-review.md](model-review.md)). `bedrock` and `vertex` are refused until built; reach them through an OpenAI-compatible gateway |
-| `model` | `claude-haiku-5-5` on `anthropic`, `jev-latest` on `typesafe` | Required for `openai-compatible` |
-| `api_key` | | Secret. Required for `anthropic` and `typesafe`, and for `openai-compatible` without a `base_url` |
+| `provider` | `anthropic`; the redactor takes the decision step's | `anthropic`, `openai-compatible`, or for the decision step only `typesafe` or `openai-decisions` (decision models, [model-review.md](model-review.md)). `bedrock` and `vertex` are refused until built; reach them through an OpenAI-compatible gateway |
+| `model` | `claude-haiku-5-5` on `anthropic`, `jev-latest` on `typesafe`, `gpt-6-luna` on `openai-decisions` | Required for `openai-compatible` |
+| `api_key` | | Secret. Required for `anthropic`, `typesafe` and `openai-decisions`, and for `openai-compatible` without a `base_url` |
 | `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1` | A proxy, an OpenAI-compatible server, or a local model |
 | `prompt`, `prompt_file` | seshi's default prompt | One or the other; the file is read at start and again on every reload ([Reloading](#reloading)) |
-| `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included. Not for `typesafe`, which writes no text |
+| `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included. Not for decision models, which write no text |
 | `effort` | the model's own | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max` |
 | `max_input_tokens` | `100000` | `anthropic` only (at least `10000`): the most input tokens one call may send, prompt and schema included (Haiku's lower rate card covers prompts up to 100k tokens). A request too large to be within it by its bytes alone is counted with Anthropic's free token counting endpoint first, and a part that is over is split again; a single field that cannot be split under it fails as `too_long` |
-| `timeout` | `"60s"`; `"10s"` for `typesafe` (`"30s"` with `long_context = true`) | How long one call may take |
+| `timeout` | `"60s"`; `"10s"` for decision models (`"30s"` for `typesafe` with `long_context = true`) | How long one call may take |
 | `long_context` | `false` | Decision step, `typesafe` only: `true` sends Jev's long-context header (262k tokens a question), so parts stay 100,000 characters. Off, Jev keeps its default 32k limit, parts default to 40,000 characters, and answers come faster |
-| `thresholds` | `{ drop = 0.9, redact = 0.5 }` on `typesafe` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1], and `redact` no higher than `drop` |
+| `thresholds` | `{ drop = 0.9, redact = 0.5 }` on `typesafe`, `{ drop = 0.9, redact = 0.85 }` on `openai-decisions` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1], and `redact` no higher than `drop` |
 
 The redactor also takes `categories` (`name`, `description`, `examples`): what it looks for, and
 the name redacted text is marked with (`[redacted:<name>]`). Seshi's defaults are `secret`,

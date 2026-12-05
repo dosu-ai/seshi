@@ -949,7 +949,8 @@
                       "bedrock",
                       "vertex",
                       "openai-compatible",
-                      "typesafe"
+                      "typesafe",
+                      "openai-decisions"
                     ]
                   },
                   "model": {
@@ -1087,7 +1088,8 @@
                       "bedrock",
                       "vertex",
                       "openai-compatible",
-                      "typesafe"
+                      "typesafe",
+                      "openai-decisions"
                     ]
                   },
                   "model": {
