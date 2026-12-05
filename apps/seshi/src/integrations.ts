@@ -1,4 +1,5 @@
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
+import { antigravity } from "@seshi/integration-antigravity";
 import { claudeCode } from "@seshi/integration-claude-code";
 import { claudePlatform } from "@seshi/integration-claude-platform";
 import { codex } from "@seshi/integration-codex";
@@ -17,6 +18,7 @@ export const INTEGRATIONS: readonly Integration[] = [
   opencode,
   pi,
   copilotCli,
+  antigravity,
   geminiCli,
   datadogTrajectory,
   claudePlatform,

@@ -1,0 +1,18 @@
+{
+  "name": "@seshi/integration-antigravity",
+  "private": true,
+  "description": "Google Antigravity (the agy CLI, its app and IDE): the step log adapter, its hooks and installer.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts"
+    },
+    "./capture": {
+      "bun": "./src/capture.ts"
+    }
+  },
+  "dependencies": {
+    "@seshi/kit": "workspace:*",
+    "@seshi/model": "workspace:*"
+  }
+}

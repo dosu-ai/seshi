@@ -100,6 +100,26 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
 
 export { captureCommandPrompt };
 
+/** The folders part of a rollout names: each `session_meta`'s and each turn's (`turn_context`),
+ * which change when a session is resumed in another folder. */
+export function rolloutFolders(text: string): string[] {
+  const folders: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes('"cwd"')) continue;
+    let row: unknown;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const record = row as { type?: unknown; payload?: { cwd?: unknown } };
+    if (record.type !== "session_meta" && record.type !== "turn_context") continue;
+    const cwd = record.payload?.cwd;
+    if (typeof cwd === "string" && cwd !== "") folders.push(cwd);
+  }
+  return folders;
+}
+
 /** Which session a rollout is: its own `session_meta` (the first; a forked rollout repeats its
  * parent's after it). */
 export function identifyRollout(path: string, head: string): TranscriptInfo | null {
@@ -488,6 +508,7 @@ export const CODEX_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyRollout,
+  folders: rolloutFolders,
   locate: locateRollout,
   installer: codexInstaller,
   redactToolCalls: redactCodexToolCalls,

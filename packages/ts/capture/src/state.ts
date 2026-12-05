@@ -15,13 +15,31 @@ export interface Problem {
   word?: string;
 }
 
+/** sha256 of a transcript's first bytes and of those just before `end`, and its modified and
+ * changed times when they were read (`mtime`, `ctime`: while both are the same, the bytes are not
+ * read again). */
+export interface SentCheck {
+  head: string;
+  seam: string;
+  end: number;
+  mtime?: number;
+  ctime?: number;
+}
+
 export interface SessionState {
   agent: string;
   session_id: string;
   path?: string;
   cwd?: string;
   folders?: string[];
+  /** How far into its transcript (`path`, the file `ino`) the agent's `folders` has read, in
+   * bytes: no more of it than that is sent. `hash` is the sha256 of everything before `offset`:
+   * a file rewritten in place is read again. */
+  folders_read?: { path: string; offset: number; ino?: number; hash?: string };
   parent_session_id?: string;
+  /** `parent_session_id` is the root of its tree standing in for its own parent, not known yet
+   * (`HookCapture.parent_stand_in`): `waitsForParent` says when that holds it. */
+  parent_stand_in?: true;
   /** What the agent's hooks last said of its version and model (Cursor's), sent as hints. */
   harness_version?: string;
   model?: string;
@@ -73,6 +91,10 @@ export interface SessionState {
   /** The transcript those offsets are positions in. A session whose path changes since (a
    * later hook naming another file) is sent whole again, never chunked from another file. */
   sent_path?: string;
+  /** sha256 of the transcript's first bytes and of the bytes just before `end`, the end of the
+   * last piece sent: a file that no longer has them (another file put at the same path) is sent
+   * whole again, never continued from another file's offset. */
+  sent_check?: SentCheck;
   /** Whether every byte sent kept its length, so a server offset is also a file offset. */
   aligned?: boolean;
   shipped?: ShippedPrefix;
@@ -328,6 +350,54 @@ export function otherFolders(
   }
   if (cwd !== undefined) all.delete(cwd);
   return [...all];
+}
+
+/** Whether a session waits for a parent not known yet: its own, or one further up its chain.
+ * Where a session's parent is its tree's root standing in (`parent_stand_in`), its own parent
+ * may be another session under that root that passes down what the root does not (capture
+ * turned off, a pause that stopped it, an exclusion, a folder the root was not in). Otherwise the
+ * root decides as its own parent would. The sessions on the chain itself are left out, and those
+ * under the link that stands in: neither can be the parent it is missing. */
+export function waitsForParent(state: CaptureState, agent: string, session: SessionState): boolean {
+  const chain: SessionState[] = [];
+  const onChain = new Set<string>();
+  for (let at: SessionState | undefined = session; at && !onChain.has(at.session_id); ) {
+    onChain.add(at.session_id);
+    chain.push(at);
+    at = at.parent_session_id ? state.sessions[sessionKey(agent, at.parent_session_id)] : undefined;
+  }
+  const folders = (s: SessionState | undefined) => [
+    ...(s?.folders ?? []),
+    ...(s?.cwd ? [s.cwd] : []),
+  ];
+  const standsIn = (link: SessionState) => {
+    const root = link.parent_session_id;
+    if (!link.parent_stand_in || root === undefined) return false;
+    const top = state.sessions[sessionKey(agent, root)];
+    const roots = new Set(folders(top));
+    const passesDown = (other: SessionState) =>
+      other.toggle === "off" ||
+      (other.frozen !== undefined && top?.frozen === undefined) ||
+      (other.excluded !== undefined && top?.excluded === undefined) ||
+      folders(other).some((folder) => !roots.has(folder));
+    /** The sessions above `other`, as far as the state knows them. */
+    const above = (other: SessionState) => {
+      const ids = new Set<string>();
+      let parent = other.parent_session_id;
+      while (parent !== undefined && !ids.has(parent)) {
+        ids.add(parent);
+        parent = state.sessions[sessionKey(agent, parent)]?.parent_session_id;
+      }
+      return ids;
+    };
+    return Object.values(state.sessions).some((other) => {
+      if (other.agent !== agent || onChain.has(other.session_id) || !passesDown(other))
+        return false;
+      const ids = above(other);
+      return ids.has(root) && !ids.has(link.session_id);
+    });
+  };
+  return chain.some(standsIn);
 }
 
 /** Add `cwd` to the folders `session` was seen in, and make it the current one. */

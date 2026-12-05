@@ -1,0 +1,52 @@
+[
+  {
+    "id": "call-1",
+    "model": "gemini-verify",
+    "started_at": "2026-11-20T10:00:01Z",
+    "usage": {
+      "input_tokens": 9800,
+      "output_tokens": 90,
+      "cache_read_input_tokens": 0
+    }
+  },
+  {
+    "id": "call-3",
+    "model": "gemini-verify",
+    "started_at": "2026-11-20T10:00:04Z",
+    "usage": {
+      "input_tokens": 2300,
+      "output_tokens": 160,
+      "cache_read_input_tokens": 7900
+    }
+  },
+  {
+    "id": "call-6",
+    "model": "gemini-verify",
+    "started_at": "2026-11-20T10:05:02Z",
+    "usage": {
+      "input_tokens": 2400,
+      "output_tokens": 210,
+      "cache_read_input_tokens": 8100
+    }
+  },
+  {
+    "id": "call-8",
+    "model": "gemini-verify",
+    "started_at": "2026-11-20T10:05:05Z",
+    "usage": {
+      "input_tokens": 2500,
+      "output_tokens": 180,
+      "cache_read_input_tokens": 8300
+    }
+  },
+  {
+    "id": "call-12",
+    "model": "gemini-verify",
+    "started_at": "2026-11-20T10:05:13Z",
+    "usage": {
+      "input_tokens": 2600,
+      "output_tokens": 120,
+      "cache_read_input_tokens": 8500
+    }
+  }
+]

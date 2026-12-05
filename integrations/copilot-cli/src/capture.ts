@@ -376,6 +376,7 @@ export const COPILOT_CLI_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyCopilotLog,
+  folders: copilotFolders,
   locate: locateCopilotLog,
   installer: copilotCliInstaller,
 };
