@@ -64,3 +64,52 @@ export async function passUntilSettled(
   }
   return undefined;
 }
+
+export interface BatchOptions extends Omit<SettleOptions, "giveUpAt" | "onPass"> {
+  /** Sessions per batch: the most `only` holds in one `passUntilSettled`. */
+  batch: number;
+  /** After each pass, with what it did and how many it sent so far. */
+  onPass?: (summary: PassSummary, sent: number) => void;
+  /** After each batch, with how many of `keys` it has been through. */
+  onBatch?: (done: number) => void;
+}
+
+/** Send `keys` in batches of `batch`, in order (a backfill, newest first), each with
+ * `passUntilSettled`. The busy-server window runs from the last pass that sent something, not
+ * from the start: a long backfill (`seshi upload --all`, years of sessions) that the server
+ * keeps taking in is never cut short. Once the server has been busy for a whole window, it
+ * sends nothing more (`gaveUp`) and leaves the rest to the background uploader, which backs off
+ * on its own, instead of trying every batch left once, back to back. Stops too on sign-in, a
+ * cancel, or the lock taken over. */
+export async function sendInBatches(
+  uploader: Uploader,
+  lock: HeldUploaderLock,
+  keys: readonly string[],
+  options: BatchOptions,
+): Promise<{ sent: number; gaveUp: boolean; signIn?: string }> {
+  const now = options.now ?? Date.now;
+  const windowMs = options.busyWindowMs ?? BUSY_WINDOW_MS;
+  const { batch, onPass, onBatch, ...settle } = options;
+  let sent = 0;
+  let progressAt = now();
+  let busy = false;
+  for (let i = 0; i < keys.length; i += batch) {
+    if (options.signal?.aborted) break;
+    busy = false;
+    const signIn = await passUntilSettled(uploader, lock, new Set(keys.slice(i, i + batch)), {
+      ...settle,
+      giveUpAt: progressAt + windowMs,
+      onPass: (pass) => {
+        busy = pass.busyMs !== undefined;
+        if (pass.uploaded > 0) progressAt = now();
+        sent += pass.uploaded;
+        onPass?.(pass, sent);
+      },
+    });
+    if (signIn) return { sent, gaveUp: false, signIn };
+    // Still busy when the batch returned: the window ran out, or the lock was taken over.
+    if (busy && !options.signal?.aborted) return { sent, gaveUp: true };
+    onBatch?.(Math.min(i + batch, keys.length));
+  }
+  return { sent, gaveUp: false };
+}
