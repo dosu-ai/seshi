@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -11,6 +13,7 @@ import {
   statSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -29,7 +32,7 @@ import {
   type Upload,
   VERSION,
 } from "@seshi/model";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CaptureRulesAnswer, readOrgRules } from "./org-rules";
 import { type CapturePaths, capturePaths } from "./paths";
 import { DEFAULT_RULES, decide } from "./rules";
@@ -47,6 +50,22 @@ import {
 import { sessionWord } from "./status";
 import { type PreRedactor, retractHash, Uploader, type UploaderOptions } from "./uploader";
 import { acquireUploaderLock, type HeldUploaderLock } from "./uploader-lock";
+
+/** Called after each read of a file, with where and how much it asked for, until it says it is
+ * done: to write over bytes the uploader has just read. */
+let afterRead: ((position: unknown, length: unknown) => boolean) | undefined;
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readSync: ((...args: unknown[]) => {
+      const n = (fs.readSync as (...all: unknown[]) => number)(...args);
+      if (afterRead?.(args[4], args[3])) afterRead = undefined;
+      return n;
+    }) as typeof fs.readSync,
+  };
+});
 
 /** A server in memory that keeps the upload protocol (X6.3, X4.6): a session's whole log until
  * it holds one with `minLines` lines, then chunks at its offset; a whole log that does not
@@ -574,6 +593,33 @@ describe("the upload protocol", () => {
     expect(statSync(transcript()).mtimeMs).toBe(at.getTime());
     await uploader().pass();
     expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos"));
+  });
+
+  it("sends nothing of bytes written over in place between reading them and checking them", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    const sent = Buffer.byteLength(line("one") + line("two"));
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    // Just after the new line is read, the same number of bytes is written over it.
+    const other = line("THREE");
+    afterRead = (position, length) => {
+      if (position !== sent || length !== Buffer.byteLength(line("three"))) return false;
+      const fd = openSync(transcript(), "r+");
+      try {
+        writeSync(fd, other, sent);
+      } finally {
+        closeSync(fd);
+      }
+      return true;
+    };
+    await uploader().pass();
+    expect(afterRead).toBeUndefined();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two"));
+    // The next pass sends what the file holds now.
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two") + other);
   });
 
   it("appends nothing from a file that took the transcript's place after it was found pending", async () => {

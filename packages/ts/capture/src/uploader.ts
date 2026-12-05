@@ -289,12 +289,18 @@ function mustSendWhole(
 
 const CHECK_BYTES = 4096;
 
-/** The check `sent_check` keeps of the open file `fd` up to `end`. */
-function fdCheck(fd: number, end: number): SentCheck {
+/** The check `sent_check` keeps of the open file `fd` up to `end`. With `held`, bytes of it
+ * already read from `start`: of those, what was read, not what the file holds now. */
+function fdCheck(fd: number, end: number, held?: { bytes: Buffer; start: number }): SentCheck {
   const hash = (at: number, length: number) => {
-    const buffer = Buffer.alloc(length);
-    const read = readSync(fd, buffer, 0, length, at);
-    return createHash("sha256").update(buffer.subarray(0, read)).digest("hex");
+    const fromFile = held ? Math.max(0, Math.min(length, held.start - at)) : length;
+    const buffer = Buffer.alloc(fromFile);
+    const read = readSync(fd, buffer, 0, fromFile, at);
+    const parts: Buffer[] = [buffer.subarray(0, read)];
+    if (held && fromFile < length) {
+      parts.push(held.bytes.subarray(at + fromFile - held.start, at + length - held.start));
+    }
+    return createHash("sha256").update(Buffer.concat(parts)).digest("hex");
   };
   const length = Math.min(CHECK_BYTES, end);
   const { mtimeMs, ctimeMs } = fstatSync(fd);
@@ -1269,7 +1275,7 @@ export class Uploader {
 
   /** `sent`: the check of what the server has, when this piece goes on from it, and whatever is
    * sent of a `paused` session (whose server copy is kept); `"replaced"` when the file opened is
-   * not the one those bytes came from. */
+   * not the one those bytes came from, or its bytes were written over while they were read. */
   private piece(
     path: string,
     start: number,
@@ -1293,6 +1299,8 @@ export class Uploader {
         const now = fdCheck(fd, sent.end);
         if (now.head !== sent.head || now.seam !== sent.seam) return "replaced";
       }
+      // Its times from before the read: a write after it makes the next pass compare the bytes.
+      const { mtimeMs, ctimeMs } = fstatSync(fd);
       while (read < length) {
         const n = readSync(fd, buffer, read, length - read, start + read);
         if (n === 0) break;
@@ -1315,8 +1323,13 @@ export class Uploader {
         cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
       }
       const end = start + cut + 1;
-      // The check of the bytes sent, read from the file they came from, not the path again.
-      return { text: bytes.subarray(0, cut + 1).toString("utf8"), end, check: fdCheck(fd, end) };
+      // The check of the bytes sent, read from the file they came from, not the path again. It
+      // must describe them: written over in place since they were read, nothing goes this pass.
+      const check = fdCheck(fd, end);
+      const sending = fdCheck(fd, end, { bytes, start });
+      if (sending.head !== check.head || sending.seam !== check.seam) return "replaced";
+      const text = bytes.subarray(0, cut + 1).toString("utf8");
+      return { text, end, check: { ...check, mtime: mtimeMs, ctime: ctimeMs } };
     } finally {
       closeSync(fd);
     }
