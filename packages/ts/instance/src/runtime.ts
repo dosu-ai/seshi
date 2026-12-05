@@ -743,15 +743,22 @@ export class RuntimeConfig {
       );
       if (gone.length > 0) {
         const undo = { ifMatch: put.etag ?? "" };
-        await (previous
-          ? this.store.put(docKey, previous, { contentType: "application/toml", ...undo })
-          : this.store.delete(docKey, undo)
-        ).catch(() => undefined);
+        let failed: string | undefined;
+        try {
+          await (previous
+            ? this.store.put(docKey, previous, { contentType: "application/toml", ...undo })
+            : this.store.delete(docKey, undo));
+        } catch (err) {
+          failed = message(err);
+        }
         await this.sync();
+        // When it cannot go back, say so: the doc as written names a key that is not there.
         throw new RuntimeChangeError(
           "invalid",
-          gone.map(
-            (k) => `stored review key '${k}' was removed meanwhile; the change was not kept`,
+          gone.map((k) =>
+            failed === undefined
+              ? `stored review key '${k}' was removed meanwhile; the change was not kept`
+              : `stored review key '${k}' was removed meanwhile, and taking the change back failed (${failed}): config/seshi.toml names it; put the key again or change the policy`,
           ),
         );
       }

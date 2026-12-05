@@ -266,6 +266,35 @@ describe("RuntimeConfig", () => {
     expect(rt.reviewKeys()).toEqual([]);
   });
 
+  it("says so when it cannot take back a policy whose key was removed meanwhile", async () => {
+    const rt = runtime(new Keyring({ k1: K1 }));
+    const other = runtime(new Keyring({ k1: K1 }));
+    await rt.putReviewKey("raced", "v", {}, ok);
+    await other.sync();
+    type Call = (...a: unknown[]) => Promise<unknown>;
+    const store = (rt as unknown as { store: { put: Call; delete: Call } }).store;
+    const put = store.put.bind(store);
+    let once = true;
+    store.put = async (...args: unknown[]) => {
+      if (once && String(args[0]).endsWith("seshi.toml")) {
+        once = false;
+        await other.deleteReviewKey("raced", {});
+      }
+      return put(...args);
+    };
+    // Taking the change back (no doc before it, so a delete) fails.
+    store.delete = async () => {
+      throw new Error("bucket unreachable");
+    };
+    const patch = rt.patchDoc(
+      { set: { "review.policies": [{ id: "p", decision: { api_key: { stored: "raced" } } }] } },
+      {},
+      ok,
+    );
+    await expect(patch).rejects.toMatchObject({ code: "invalid" });
+    await expect(patch).rejects.toThrow(/taking the change back failed/);
+  });
+
   it("names a review key it cannot unseal, and still removes a broken one", async () => {
     const rt = runtime(new Keyring({ k1: K1 }));
     await rt.putReviewKey("lost", "v", {}, ok);
