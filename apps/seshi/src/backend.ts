@@ -298,6 +298,15 @@ export class ServerlessBackend implements Backend {
       : viewerFor(this.principal(), this.instance.auth.aliases);
   }
 
+  /** The viewer for reads of the laptop's index. Owner-only sessions are in it only at
+   * `search.scope = "all"`, so `--include-private` widens the viewer only there. Anywhere else
+   * the usual rule applies, which also rechecks each hit's live visibility. */
+  private indexViewer(): Viewer {
+    return this.includePrivate && this.searchScope === "all"
+      ? LOCAL_VIEWER
+      : viewerFor(this.principal(), this.instance.auth.aliases);
+  }
+
   private readable(metadata: SessionMetadata | null): SessionMetadata | null {
     if (metadata === null) return null;
     return this.viewer().canRead({
@@ -420,10 +429,10 @@ export class ServerlessBackend implements Backend {
   }
   async search(request: SearchRequest, hooks: SearchHooks = {}): Promise<SearchResults> {
     if (this.includePrivate) requirePrivateIndex(this.searchScope);
-    return (await this.index(hooks)).search(this.viewer(), request);
+    return (await this.index(hooks)).search(this.indexViewer(), request);
   }
   async searchSessions(request: SessionListRequest, hooks: SearchHooks = {}): Promise<SessionList> {
-    return (await this.index(hooks)).listSessions(this.viewer(), request);
+    return (await this.index(hooks)).listSessions(this.indexViewer(), request);
   }
   /** Decoded traces this process has read, for reads of one session a range at a time. */
   private readonly traceCache = new TraceCache(8);
@@ -456,7 +465,7 @@ export class ServerlessBackend implements Backend {
   /** `sql` over the laptop's own index (T11), with the visibility rule `search` follows: the
    * user's own sessions and the org's, owner-only ones too with `--include-private`. */
   private sqlCaller(): SqlCaller {
-    return { viewer: this.viewer(), as: this.owner, role: "local", key: this.owner };
+    return { viewer: this.indexViewer(), as: this.owner, role: "local", key: this.owner };
   }
 
   private localSql() {

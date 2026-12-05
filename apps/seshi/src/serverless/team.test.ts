@@ -244,6 +244,20 @@ describe("two laptops on one bucket (F11.4, F11.5)", () => {
     expect(privateDirs()).toEqual(before);
   });
 
+  it("lists only own and org sessions from the index at visible scope, even with include-private", async () => {
+    const bob = await laptop("bob", member("bob"));
+    await bob.bucket.instance.localSessions("bob", "claimed").ingest(upload("flip"));
+    const alice = await laptop("alice", member("alice"), { includePrivate: true, write: false });
+    const listed = async () =>
+      (await alice.backend.searchSessions({ since: "2000-01-01T00:00:00Z" })).sessions.map(
+        (s) => s.session_id,
+      );
+    expect(await listed()).toEqual(["flip"]);
+    // Bob makes it owner-only. Alice's index still holds it until its next refresh.
+    await bob.backend.setVisibility("claude-code", "flip", "owner");
+    expect(await listed()).toEqual([]);
+  });
+
   it.each([false, true])(
     "reads the schema of a cold index without catching up (includePrivate=%s)",
     async (includePrivate) => {
