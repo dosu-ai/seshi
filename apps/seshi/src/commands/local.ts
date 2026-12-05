@@ -44,6 +44,7 @@ import { openServerless, serverlessBucketUrl } from "../serverless/open";
 import { expandHome, serverlessOf, serverlessOwner, serverlessPaths } from "../serverless/settings";
 import {
   type BackfillResult,
+  backfillCommand,
   backfillSinceProblem,
   offerBackfill,
   SETUP_BACKFILL_SINCE,
@@ -63,7 +64,7 @@ import { run as runUploadCmd } from "./upload";
 const USAGE = [
   "usage: seshi local [--port <n>] [--dir <path>] [--no-open] [--json]",
   "       seshi local <command> [args…]          run a read/inspect command against the sandbox",
-  "       seshi local capture [--yes] [--backfill <30d> | --no-backfill] [--json]",
+  "       seshi local capture [--yes] [--backfill <30d | all> | --no-backfill] [--json]",
   "                                              preview (default) or enable real agent capture; with --yes",
   "                                              on a terminal it then offers to make past sessions searchable",
   "       seshi local reset [--yes] [--dir <path>] [--json]",
@@ -250,7 +251,7 @@ export function parseLocalArgs(argv: readonly string[]): ParsedLocalArgs | strin
       else if (sub === "capture" && (w === "--backfill" || w.startsWith("--backfill="))) {
         const value = w.includes("=") ? w.slice(w.indexOf("=") + 1) : rest[j + 1];
         if (value === undefined || value.startsWith("--"))
-          return "--backfill needs a duration (30d)";
+          return "--backfill needs a duration (30d) or all";
         const problem = backfillSinceProblem(value);
         if (problem) return problem;
         backfill = value;
@@ -1342,7 +1343,7 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
         "      are captured, redacted locally before write.",
         "    - To make past sessions searchable at once, the apply step offers an opt-in backfill:",
         `      it counts them here first (sessions, repos, dates), sends nothing unless you say yes,`,
-        "      and stores them private to you. Scripts: --backfill 30d, or --no-backfill.",
+        "      and stores them private to you. Scripts: --backfill 30d (or all), or --no-backfill.",
         "",
         "  How to pause, retract, or undo anytime:",
         "    Pause capture:           seshi capture pause 2h   (resume: seshi capture resume)",
@@ -1522,9 +1523,7 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
       backfill = { state: "failed", since: args.backfill ?? SETUP_BACKFILL_SINCE, reason };
       if (!args.json) {
         ctx.stdout(`  The backfill stopped: ${printable(reason)}`);
-        ctx.stdout(
-          `  Make past sessions searchable later:  seshi upload --since ${backfill.since} --private`,
-        );
+        ctx.stdout(`  Make past sessions searchable later:  ${backfillCommand(backfill.since)}`);
       }
     }
   }

@@ -11,8 +11,12 @@ import { collect, previewLines, type UploadPreview, withInterrupt } from "./uplo
 export const SETUP_BACKFILL_SINCE = "30d";
 export const SETUP_BACKFILL_LIMIT = 200;
 
+/** `--backfill all`: every past session, however old, with no cap (asked for by name). */
+export const BACKFILL_ALL = "all";
+
 export interface BackfillRequest {
-  /** Backfill this far back without asking (`--backfill 30d`): the scripted path. */
+  /** Backfill this far back without asking (`--backfill 30d`), or everything (`all`): the
+   * scripted path. */
   since?: string;
   /** Do not offer (`--no-backfill`): print how to do it later. */
   skip?: boolean;
@@ -36,15 +40,23 @@ export interface BackfillResult {
   reason?: string;
 }
 
-/** Whether `since` is a duration `seshi upload --since` takes. */
+/** Whether `since` is a duration `seshi upload --since` takes, or `all`. */
 export function backfillSinceProblem(since: string): string | undefined {
-  return parseDuration(since) === undefined
-    ? `--backfill takes a duration (7d, 30d), not '${since}'`
-    : undefined;
+  return since === BACKFILL_ALL || parseDuration(since) !== undefined
+    ? undefined
+    : `--backfill takes a duration (7d, 30d) or all, not '${since}'`;
 }
 
+/** The `seshi upload` command that backfills `since` (a duration, or `all`), owner-only. */
+export function backfillCommand(since: string): string {
+  return `seshi upload ${since === BACKFILL_ALL ? "--all" : `--since ${since}`} --private`;
+}
+
+/** "the last 30d", or "all time" for `all`. */
+const windowOf = (since: string) => (since === BACKFILL_ALL ? "all time" : `the last ${since}`);
+
 const laterHint = (since: string) =>
-  `  Make past sessions searchable later:  seshi upload --since ${since} --private --dry-run   (then without --dry-run)`;
+  `  Make past sessions searchable later:  ${backfillCommand(since)} --dry-run   (then without --dry-run${since === BACKFILL_ALL ? "" : "; --all for every session"})`;
 
 /** The opt-in step at the end of setup that makes past sessions searchable at once: preview what
  * a backfill would send (counted on this machine; nothing leaves it), ask, send it in the
@@ -57,24 +69,30 @@ export async function offerBackfill(
 ): Promise<BackfillResult> {
   const { json } = request;
   const since = request.since ?? SETUP_BACKFILL_SINCE;
-  const sinceMs = parseDuration(since);
+  const all = since === BACKFILL_ALL;
+  const sinceMs = all ? undefined : parseDuration(since);
   const say = (...lines: string[]) => {
     if (!json) for (const line of lines) ctx.stdout(line);
   };
   const interactive =
     request.since === undefined && !json && ctx.tty?.stdin === true && ctx.terminal !== undefined;
-  if (request.skip || sinceMs === undefined || (request.since === undefined && !interactive)) {
+  if (
+    request.skip ||
+    (!all && sinceMs === undefined) ||
+    (request.since === undefined && !interactive)
+  ) {
     say("", laterHint(since));
     return { state: "skipped", since };
   }
 
   const agents = await allCaptureAgents();
+  // `all` was asked for by name: every session, so no cap. The offer and a duration keep it.
   const base = {
     agents,
     positionals: [],
     sinceMs,
     private: true,
-    limit: SETUP_BACKFILL_LIMIT,
+    ...(all ? { all: true } : { limit: SETUP_BACKFILL_LIMIT }),
   };
   // Quiet: a preview that cannot run is reported as a failed backfill, not as setup failing.
   const quiet: CommandContext = { ...ctx, stdout: () => {}, stderr: () => {} };
@@ -91,7 +109,7 @@ export async function offerBackfill(
   if (preview.sessions === 0) {
     say(
       "",
-      `  No past sessions from the last ${since} to add: new ones are searchable as you work.`,
+      `  No past sessions from ${windowOf(since)} to add: new ones are searchable as you work.`,
     );
     return { state: "none", since, preview };
   }
@@ -100,7 +118,7 @@ export async function offerBackfill(
   if (interactive) {
     say(
       "",
-      `Make your past sessions searchable now? (last ${since}, counted on this machine; nothing has been sent)`,
+      `Make your past sessions searchable now? (${windowOf(since)}, counted on this machine; nothing has been sent)`,
       ...previewLines(preview, previewed.outcomes, style).map((l) => `  ${l}`),
       "  They are redacted here first and stored private to you (seshi share <session> to show one to your team).",
     );
@@ -119,7 +137,7 @@ export async function offerBackfill(
   } else {
     say(
       "",
-      `Backfilling ${preview.sessions} past session${preview.sessions === 1 ? "" : "s"} (last ${since}), stored private to you:`,
+      `Backfilling ${preview.sessions} past session${preview.sessions === 1 ? "" : "s"} (${windowOf(since)}), stored private to you:`,
     );
   }
 
@@ -179,7 +197,12 @@ async function showSearchable(
   const { run: search } = await import("./search");
   const shown: Pick<BackfillResult, "recent" | "search"> = {};
 
-  const recentArgs = ["recent", "--since", since, "--limit", "5"];
+  // `all`: back to the oldest session sent, in days, so the newest five are among them.
+  const days = preview.from
+    ? Math.ceil((Date.now() - Date.parse(preview.from)) / 86_400_000) + 1
+    : undefined;
+  const window = since !== BACKFILL_ALL ? since : days !== undefined ? `${days}d` : undefined;
+  const recentArgs = ["recent", ...(window ? ["--since", window] : []), "--limit", "5"];
   if (json) {
     if ((await sessions({ ...captureCtx, argv: [...recentArgs, "--json"] })) === EXIT.ok) {
       try {
