@@ -68,9 +68,12 @@ review was skipped; never the text. The policy hash covers the prompts, models, 
 categories, `drop_when` and scope, so a policy change shows. `GET /v1/sessions/:format/:session_id/reviews`
 gives admins the whole record and the session's readers only each write's label.
 
-**Saying what to drop.** seshi's default drops only generic cases: a dump of customer or user
-records, a conversation about a person's private matters, content marked confidential to a
-small group. To name your own, list them in `drop_when`, one plain-language case each. The
+**Saying what to drop.** Drop is for what a session is about, not how much sensitive text it
+holds. seshi's default drops four cases: an HR matter about a named person, such as a
+performance review; salaries or payroll for named people; personal matters unrelated to work,
+such as taxes or health; and board, fundraising or acquisition material. Everything else is
+redacted, even a query result full of customer rows, because what the work was doing is worth
+keeping. To name your own, list them in `drop_when`, one plain-language case each. The
 redactor's `categories` stay the backstop for everything else, and seshi writes both lists into
 the decision prompt for you, so what counts as text to remove is written once:
 
@@ -78,8 +81,8 @@ the decision prompt for you, so what counts as text to remove is written once:
 [[review.policies]]
 id = "default"
 drop_when = [
-  "a dump of customer or user records",
-  "HR or legal discussion about a named person",
+  "a performance review, disciplinary matter or other HR matter about a named person",
+  "a security incident that is restricted to the security team",
   "anything about Project Falcon",
 ]
 decision = { api_key = { env = "ANTHROPIC_API_KEY" } }
