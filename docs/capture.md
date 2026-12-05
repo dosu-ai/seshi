@@ -272,9 +272,13 @@ One decision function judges every session, the same for hooks, the sweep, the s
    remote matches); and a repo's own committed `.seshi/config.toml` with `capture = false`. They hold for every folder a session was seen
    in: a session that worked in an excluded repo and then moved into a captured one (a nested
    repo, `--add-dir`) carries that work in its transcript, so it is not uploaded, and nothing
-   more of a captured session is sent once it works in an excluded repo. A subagent is judged
+   more of a captured session is sent once it works in an excluded repo. Its folders are the ones
+   its hooks reported and, for an agent whose transcript names them (each Codex turn's), the ones
+   its transcript does, read before more of it is sent; folder rules go by the last. The sweep
+   and `seshi upload` judge it the same way. A subagent is judged
    by its parent's folders too (and the parent's parent's): what the parent did in an excluded
-   repo reaches the subagent through its task, so it is not uploaded, wherever it runs. What
+   repo reaches the subagent through its task, so it is not uploaded, wherever it runs. A parent
+   this machine has no record of is read from its log, where the agent keeps one. What
    it uploaded before stays (rule changes do not retract). A session an entry of the exclude
    list turned off stays off for good: it is recorded as `excluded` in the state file, and a
    later change of its folder (another remote) or of the list does not send it.

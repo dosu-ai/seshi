@@ -25,6 +25,16 @@ import {
   VERSION,
 } from "@seshi/model";
 import { appendLog } from "./files";
+import {
+  type History,
+  historyFacts,
+  keepHistory,
+  type LogRead,
+  type ScanCache,
+  scannedBytes,
+  sessionHistory,
+  unchangedLog,
+} from "./history";
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
@@ -285,6 +295,12 @@ function mustSendWhole(
     !agent.chunkable ||
     replacedSince(session, from, offset)
   );
+}
+
+/** Every folder `text` names is one `session` was judged by. */
+function namesOnlyJudged(agent: CaptureAgent, text: string, session: SessionState): boolean {
+  const judged = new Set(session.folders ?? (session.cwd ? [session.cwd] : []));
+  return (agent.folders?.(text) ?? []).every((folder) => judged.has(folder));
 }
 
 const CHECK_BYTES = 4096;
@@ -685,6 +701,7 @@ export class Uploader {
     let succeeded = false;
     let snapshot = initial;
     let orgChecked = false;
+    const scans: ScanCache = new Map();
     for (const key of keys) {
       if (summary.signIn) break;
       let session = state.sessions[key];
@@ -720,8 +737,13 @@ export class Uploader {
         if (org.changed) snapshot = await this.rulesOf();
       }
       session = await this.startOf(key, session, agent, path, state);
+      // Judged by its whole history: the folders its transcript says it moved to, and its
+      // parents', read now, from the state as it is (an earlier session may have changed it).
+      const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
+      if (history.unreadable) continue;
+      session = await this.keepHistory(key, history, session);
       const place = placeOf(session.cwd);
-      const decision = this.decision(snapshot, session, place, state);
+      const decision = this.judged(snapshot, history, agent);
       if (decision.excluded) {
         const excluded = decision.excluded;
         const at = this.now().toISOString();
@@ -754,12 +776,21 @@ export class Uploader {
         ? this.composed(key, agent, session, path)
         : (agent.compose?.path(session.session_id, this.host) ?? path);
       if (from === undefined) continue;
-      const size = this.sizeOf(from);
+      const measured = this.sizeOf(from);
+      // No more than its history was read to, as this decision read it: a line written since
+      // waits for the next pass, as does a newer read another process saved meanwhile.
+      const read = history.session.folders_read;
+      const checked =
+        agent.folders && from === path ? (read?.path === path ? read.offset : 0) : undefined;
+      const size =
+        measured === undefined || checked === undefined ? measured : Math.min(measured, checked);
       if (size === undefined || !this.pending(session, size, from)) continue;
       if (!this.stillHeld()) break;
       const outcome = await this.sync(key, agent, place, path, size, {
         from,
         redactToolCalls: decision.redact_tool_calls !== undefined,
+        parentLogs: history.parentLogs,
+        scanned: agent.folders && from === path && read?.path === path ? read : undefined,
       });
       summary.uploaded += outcome.uploaded;
       if (outcome.uploaded > 0) succeeded = true;
@@ -858,6 +889,9 @@ export class Uploader {
     const state = readState(this.paths);
     const additions: SessionState[] = [];
     const paths = new Map<string, string>();
+    // What finds' histories learned of parents the state knows (a parent link read from a log).
+    const parents = new Map<string, SessionState>();
+    const scans: ScanCache = new Map();
     for (const agent of this.agents.values()) {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
@@ -882,19 +916,37 @@ export class Uploader {
           continue;
         }
         const started = new Date(found.startedMs).toISOString();
+        const history = sessionHistory(
+          agent,
+          this.host,
+          state,
+          {
+            agent: agent.name,
+            session_id: found.info.session_id,
+            ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+            ...(found.info.parent_session_id
+              ? { parent_session_id: found.info.parent_session_id }
+              : {}),
+            first_seen: now.toISOString(),
+            started_at: started,
+          },
+          found.keep ? undefined : found.path,
+          scans,
+        );
+        if (history.unreadable) continue;
+        for (const [key, found] of history.parents) parents.set(key, found);
+        const { cwd, folders, folders_read, parent_session_id } = history.session;
+        const learned = {
+          ...(cwd ? { cwd } : {}),
+          ...(folders ? { folders } : {}),
+          ...(folders_read ? { folders_read } : {}),
+          ...(parent_session_id ? { parent_session_id } : {}),
+        };
         const decision = decide(
           {
             rules: snapshot.rules,
             ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-            place: placeOf(found.info.cwd),
-            ...stateFacts(state, agent.name, undefined, now, found.info.parent_session_id),
-            seen: otherFolders(
-              state,
-              agent.name,
-              undefined,
-              found.info.cwd,
-              found.info.parent_session_id,
-            ).map(placeOf),
+            ...historyFacts(agent, history, now),
             started,
           },
           this.host.platform,
@@ -908,7 +960,7 @@ export class Uploader {
             agent: agent.name,
             session_id: found.info.session_id,
             ...(found.keep ? {} : { path: found.path }),
-            ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+            ...learned,
             first_seen: at,
             last_seen: new Date(found.mtimeMs).toISOString(),
             started_at: started,
@@ -923,13 +975,10 @@ export class Uploader {
           agent: agent.name,
           session_id: found.info.session_id,
           path: found.path,
-          ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+          ...learned,
           // No hook saw it: its labels come from this process's environment and its folder.
-          labels: this.resolveLabels(snapshot, placeOf(found.info.cwd)),
+          labels: this.resolveLabels(snapshot, placeOf(cwd)),
           labels_by: "uploader",
-          ...(found.info.parent_session_id
-            ? { parent_session_id: found.info.parent_session_id }
-            : {}),
           first_seen: now.toISOString(),
           last_seen: new Date(found.mtimeMs).toISOString(),
           started_at: started,
@@ -947,6 +996,10 @@ export class Uploader {
       for (const [key, path] of paths) {
         const session = st.sessions[key];
         if (session) session.path = path;
+      }
+      for (const [key, found] of parents) {
+        const session = st.sessions[key];
+        if (session) keepHistory(session, found);
       }
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;
@@ -1093,6 +1146,32 @@ export class Uploader {
       },
       this.host.platform,
     );
+  }
+
+  private judged(snapshot: RulesSnapshot, history: History, agent: CaptureAgent): Decision {
+    return decide(
+      {
+        rules: snapshot.rules,
+        ...(snapshot.error ? { rulesError: snapshot.error } : {}),
+        ...historyFacts(agent, history, this.now()),
+      },
+      this.host.platform,
+    );
+  }
+
+  /** Save what `history` found: the session's folders and parent, and its parents'. Nothing is
+   * written when it found nothing new (the same entry back), as for a session held pass after
+   * pass. */
+  private async keepHistory(
+    key: string,
+    history: History,
+    session: SessionState,
+  ): Promise<SessionState> {
+    for (const [parent, found] of history.parents) {
+      await this.save(parent, (s) => keepHistory(s, found));
+    }
+    if (history.session === session) return session;
+    return (await this.save(key, (s) => keepHistory(s, history.session))) ?? history.session;
   }
 
   private off(state: CaptureState, session: SessionState): boolean {
@@ -1273,24 +1352,26 @@ export class Uploader {
     await this.save(key, this.refusedStep(code, text, size));
   }
 
-  /** `sent`: the check of what the server has, when this piece goes on from it, and whatever is
-   * sent of a `paused` session (whose server copy is kept); `"replaced"` when the file opened is
-   * not the one those bytes came from, or its bytes were written over while they were read. */
+  /** `scanned`: the file whose history was read, and what was read of it; `"changed"` when
+   * `path` is another file now, or that part of it is not as it was read. `sent`: the check of
+   * what the server has, when this piece goes on from it, and whatever is sent of a `paused`
+   * session (whose server copy is kept); `"replaced"` when the file opened is not the one those
+   * bytes came from, or its bytes were written over while they were read. */
   private piece(
     path: string,
     start: number,
     size: number,
     encoding: "jsonl" | "json",
     whole: boolean,
+    scanned?: NonNullable<SessionState["folders_read"]>,
     sent?: SentCheck,
     paused = false,
-  ): { text: string; end: number; check?: SentCheck } | null | "replaced" {
+  ): { text: string; end: number; check?: SentCheck } | null | "changed" | "replaced" {
     const length = size - start;
     if (length <= 0) return null;
-    const buffer = Buffer.alloc(length);
     const fd = openSync(path, "r");
-    let read = 0;
     try {
+      if (scanned?.ino !== undefined && fstatSync(fd).ino !== scanned.ino) return "changed";
       // Checked on the file it reads, not the path again: another file can take its place
       // between the check that the session was pending and this read. A paused session's whole
       // rebuild too, so it never replaces the server's copy with another file.
@@ -1301,12 +1382,29 @@ export class Uploader {
       }
       // Its times from before the read: a write after it makes the next pass compare the bytes.
       const { mtimeMs, ctimeMs } = fstatSync(fd);
-      while (read < length) {
-        const n = readSync(fd, buffer, read, length - read, start + read);
-        if (n === 0) break;
-        read += n;
+      let bytes: Buffer;
+      if (scanned?.hash !== undefined) {
+        // One read for the check and the piece: what is sent is what was checked, whatever is
+        // written to the file meanwhile.
+        const checked = scannedBytes(
+          fd,
+          { offset: scanned.offset, hash: scanned.hash },
+          start,
+          size,
+        );
+        if (checked === "changed") return "changed";
+        bytes = checked;
+      } else {
+        const buffer = Buffer.alloc(length);
+        let got = 0;
+        while (got < length) {
+          const n = readSync(fd, buffer, got, length - got, start + got);
+          if (n === 0) break;
+          got += n;
+        }
+        bytes = buffer.subarray(0, got);
       }
-      const bytes = buffer.subarray(0, read);
+      const read = bytes.length;
       if (encoding === "json") {
         const text = bytes.toString("utf8");
         try {
@@ -1413,10 +1511,19 @@ export class Uploader {
     place: Place,
     path: string,
     size: number,
-    how: { from?: string; redactToolCalls?: boolean } = {},
+    how: {
+      from?: string;
+      redactToolCalls?: boolean;
+      parentLogs?: readonly LogRead[];
+      /** What of the log the decision read (`folders_read`), for every piece and retry: not the
+       * state's, which another process can save meanwhile. */
+      scanned?: NonNullable<SessionState["folders_read"]>;
+    } = {},
   ): Promise<SyncOutcome> {
     const from = how.from ?? path;
     const redactToolCalls = how.redactToolCalls === true;
+    const parentLogs = how.parentLogs ?? [];
+    const scanned = how.scanned;
     let uploaded = 0;
     let retry: Retry = { replace: false, forceWhole: false, recoveries: 0 };
     let rebuilding = false;
@@ -1433,7 +1540,7 @@ export class Uploader {
       const prepared = await this.prepare(
         key,
         agent,
-        { path, from, redactToolCalls },
+        { path, from, redactToolCalls, parentLogs, scanned },
         size,
         session,
         retry,
@@ -1462,7 +1569,19 @@ export class Uploader {
   private async prepare(
     key: string,
     agent: CaptureAgent,
-    { path, from, redactToolCalls }: { path: string; from: string; redactToolCalls: boolean },
+    {
+      path,
+      from,
+      redactToolCalls,
+      parentLogs,
+      scanned,
+    }: {
+      path: string;
+      from: string;
+      redactToolCalls: boolean;
+      parentLogs: readonly LogRead[];
+      scanned: NonNullable<SessionState["folders_read"]> | undefined;
+    },
     size: number,
     session: SessionState,
     retry: Retry,
@@ -1493,17 +1612,31 @@ export class Uploader {
       await this.refuse(key, "tool_calls_not_redactable", why, size);
       return { stop: { failed: true } };
     }
+    // A parent's log that changed since it was read for this session: the next pass reads it
+    // again and judges the session by what it says now.
+    if (parentLogs.some((log) => !unchangedLog(log))) return { stop: {} };
+    // Only from the file its history was read from, as it was read for this decision: the next
+    // pass reads it again first. Another file that took its place since it was found pending:
+    // the next pass sends it whole.
     const piece = this.piece(
       from,
       whole ? 0 : fileOffset,
       limit,
       agent.encoding,
       whole,
+      scanned,
       session.sent_check,
       session.frozen !== undefined && session.sent_path === path,
     );
-    // Another file took its place since it was found pending: the next pass sends it whole.
-    if (!piece || piece === "replaced") return { stop: {} };
+    if (!piece || piece === "changed" || piece === "replaced") return { stop: {} };
+    // What goes up names only folders the session was judged by. Bytes rewritten in place since
+    // its history was read can name another: the next pass reads the file again from its start.
+    if (scanned !== undefined && !namesOnlyJudged(agent, piece.text, session)) {
+      await this.save(key, (s) => {
+        delete s.folders_read;
+      });
+      return { stop: {} };
+    }
     let secret = session.secret;
     if (!secret || !session.sent) {
       secret ??= newSecret();

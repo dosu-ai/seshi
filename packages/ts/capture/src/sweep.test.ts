@@ -1,0 +1,34 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { FIRST_LINE_BYTES, HEAD_BYTES, readHead } from "./sweep";
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "seshi-sweep-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("readHead", () => {
+  it("reads a first line longer than the head whole, and no more than it needs", () => {
+    const path = join(dir, "log.jsonl");
+    const first = `${JSON.stringify({ pad: "x".repeat(HEAD_BYTES * 3) })}\n`;
+    writeFileSync(path, `${first}${"y".repeat(HEAD_BYTES * 8)}\n`);
+    const head = readHead(path);
+    expect(head.startsWith(first)).toBe(true);
+    expect(head.length).toBeLessThan(first.length * 2);
+  });
+
+  it("reads up to its limit of a first line that never ends", () => {
+    const path = join(dir, "log.json");
+    writeFileSync(path, "z".repeat(FIRST_LINE_BYTES * 2));
+    expect(readHead(path)).toHaveLength(FIRST_LINE_BYTES);
+  });
+
+  it("reads the head of a file with short lines as before", () => {
+    const path = join(dir, "log.jsonl");
+    writeFileSync(path, "a\n".repeat(HEAD_BYTES));
+    expect(readHead(path)).toHaveLength(HEAD_BYTES);
+  });
+});

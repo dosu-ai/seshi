@@ -8,22 +8,24 @@ import {
   captureRules,
   decide,
   freeze,
+  historyFacts,
   identifySafely,
-  otherFolders,
+  keepHistory,
   placeOf,
   readHead,
   readState,
   resolveLabels,
+  type ScanCache,
   type SessionState,
   StateUnreadable,
-  seenIn,
   sendLimit,
+  sessionHistory,
   sessionKey,
   sessionToggle,
   sessionWord,
-  stateFacts,
   sweepAgent,
   updateState,
+  withFound,
 } from "@seshi/capture";
 import { parseDuration } from "@seshi/config";
 import type { CaptureAgent, TranscriptInfo } from "@seshi/kit";
@@ -440,6 +442,8 @@ async function upload(
   const state = readState(paths);
   const keys = new Map<string, string>();
   const additions: SessionState[] = [];
+  // What candidates' histories learned of parents the state knows (a parent link read from a log).
+  const parents = new Map<string, SessionState>();
   const stopped: { session: SessionState; offset: number }[] = [];
   const seen = new Set<string>();
   let overLimit = 0;
@@ -449,21 +453,45 @@ async function upload(
   const agentCounts: Record<string, number> = {};
   let fromMs: number | undefined;
   let toMs: number | undefined;
+  const scans: ScanCache = new Map();
   for (const { path, agent, info, activeMs, keep } of candidates) {
     const key = sessionKey(agent.name, info.session_id);
     if (seen.has(key)) continue;
     seen.add(key);
     const known = state.sessions[key];
-    const cwd = info.cwd ?? known?.cwd;
+    // Judged by its whole history, as the uploader judges it: the folder its transcript says it
+    // is in now, every one it was in, and its parents', read from their logs if need be.
+    const history = sessionHistory(
+      agent,
+      host,
+      state,
+      // What the find says (OpenCode's database for a session with no log to read) fills what
+      // the state's entry lacks.
+      known
+        ? withFound(known, info)
+        : {
+            agent: agent.name,
+            session_id: info.session_id,
+            ...(info.cwd ? { cwd: info.cwd } : {}),
+            ...(info.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
+            first_seen: now.toISOString(),
+          },
+      keep ? undefined : path,
+      scans,
+    );
+    if (history.unreadable) {
+      outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
+      continue;
+    }
+    if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
+    const cwd = history.session.cwd;
     const place = placeOf(cwd);
     const decision = decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        place,
-        ...stateFacts(state, agent.name, known, now, info.parent_session_id),
+        ...historyFacts(agent, history, now),
         ...(info.started_at ? { started: info.started_at } : {}),
-        seen: otherFolders(state, agent.name, known, cwd, info.parent_session_id).map(placeOf),
       },
       host.platform,
     );
@@ -476,8 +504,7 @@ async function upload(
             agent: agent.name,
             session_id: info.session_id,
             path,
-            ...(info.cwd ? { cwd: info.cwd } : {}),
-            ...(info.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
+            ...learned(history.session),
             first_seen: now.toISOString(),
             last_seen: now.toISOString(),
           },
@@ -533,8 +560,7 @@ async function upload(
       ...(options.private && !known?.stored && !known?.sent
         ? { visibility: "owner" as const }
         : {}),
-      ...(info.cwd ? { cwd: info.cwd } : {}),
-      ...(info.parent_session_id ? { parent_session_id: info.parent_session_id } : {}),
+      ...learned(history.session),
       first_seen: now.toISOString(),
       last_seen: now.toISOString(),
     });
@@ -567,6 +593,10 @@ async function upload(
       freeze(session, now.toISOString(), offset);
       st.sessions[key] = session;
     }
+    for (const [key, found] of parents) {
+      const session = st.sessions[key];
+      if (session) keepHistory(session, found);
+    }
     for (const addition of additions) {
       const key = sessionKey(addition.agent, addition.session_id);
       const session = st.sessions[key] ?? addition;
@@ -575,7 +605,7 @@ async function upload(
       if (addition.visibility && !session.stored && !session.sent) {
         session.visibility = addition.visibility;
       }
-      if (addition.cwd) seenIn(session, addition.cwd);
+      keepHistory(session, addition);
       delete session.error;
       delete session.next_attempt_at;
       delete session.failures;
@@ -699,5 +729,16 @@ async function upload(
     ...(overLimit > 0 ? { overLimit } : {}),
     ...(cancelled && cancelled.forgotten > 0 ? { cancelled } : {}),
     ...(signIn ? { signIn, held: held as string } : {}),
+  };
+}
+
+/** What a session's history found of it, to keep in its state entry. */
+function learned(session: SessionState): Partial<SessionState> {
+  const { cwd, folders, folders_read, parent_session_id } = session;
+  return {
+    ...(cwd ? { cwd } : {}),
+    ...(folders ? { folders } : {}),
+    ...(folders_read ? { folders_read } : {}),
+    ...(parent_session_id ? { parent_session_id } : {}),
   };
 }
