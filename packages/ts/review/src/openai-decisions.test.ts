@@ -14,6 +14,7 @@ interface Received {
 
 type Reply = {
   status?: number;
+  raw?: string;
   body?: unknown;
   headers?: Record<string, string>;
   delayMs?: number;
@@ -42,6 +43,7 @@ function serve(reply: (received: Received) => Reply) {
       requests.push(received);
       const r = reply(received);
       if (r.delayMs) await Bun.sleep(r.delayMs);
+      if (r.raw !== undefined) return new Response(r.raw, { status: r.status ?? 200 });
       return Response.json(r.body ?? {}, {
         status: r.status ?? 200,
         ...(r.headers ? { headers: r.headers } : {}),
@@ -205,7 +207,8 @@ describe("OpenAiDecisions", () => {
         "invalid_answer",
         true,
       ],
-      [{ body: "not json" }, "invalid_answer", true],
+      [{ body: "a string" }, "invalid_answer", true],
+      [{ raw: "not json" }, "invalid_response", true],
       [{ delayMs: 300, ...answered(ALLOW) }, "timeout", true],
     ];
     for (const [reply, code, retryable] of cases) {

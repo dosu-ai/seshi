@@ -295,7 +295,7 @@ export function resolveSteps(policy: ReviewPolicy): {
       ? { max_input_tokens: d.max_input_tokens ?? DEFAULT_MAX_INPUT_TOKENS }
       : {}),
     ...(decisionProvider === "typesafe" ? { long_context: d.long_context ?? false } : {}),
-    ...(scored ? { thresholds: { ...scored, ...d.thresholds } } : {}),
+    ...(scored ? { thresholds: thresholdsOf(scored, d.thresholds) } : {}),
   };
   const r = policy.redactor;
   // A decision model writes no text, so a redactor never inherits one: it must name its own.
@@ -328,6 +328,13 @@ export function resolveSteps(policy: ReviewPolicy): {
 }
 
 type DecisionStepConfig = ReviewPolicy["decision"];
+
+/** The policy's thresholds over the provider's. A policy that lowers only `drop` below the
+ * provider's `redact` brings `redact` down with it, so a likely drop is still redacted. */
+function thresholdsOf(defaults: Thresholds, own: Partial<Thresholds> | undefined): Thresholds {
+  const drop = own?.drop ?? defaults.drop;
+  return { drop, redact: own?.redact ?? Math.min(defaults.redact, drop) };
+}
 
 function decisionTimeoutOf(provider: ReviewProvider, longContext: boolean | undefined): number {
   if (!decidesOnly(provider)) return DEFAULT_REVIEW_TIMEOUT_MS;

@@ -726,6 +726,22 @@ describe("review", () => {
       thresholds: { drop: 0.9, redact: 0.85 },
     });
     expect(d.long_context).toBeUndefined();
+    // Lowering only drop below the default redact brings redact down with it.
+    const lower = ok({
+      review: {
+        policies: [
+          {
+            id: "low",
+            decision: { ...luna, thresholds: { drop: 0.8 } },
+            redactor: { provider: "anthropic", api_key: "sk-ant" },
+          },
+        ],
+      },
+    });
+    expect(resolveSteps(lower.review.policies[0] as ReviewPolicy).decision.thresholds).toEqual({
+      drop: 0.8,
+      redact: 0.8,
+    });
     expect(r).toMatchObject({ provider: "anthropic", model: DEFAULT_REVIEW_MODEL });
     expect(maxInputCharsOf(config.review.policies[0] as ReviewPolicy)).toBe(
       DEFAULT_MAX_INPUT_CHARS,

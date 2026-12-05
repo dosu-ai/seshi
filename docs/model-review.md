@@ -114,7 +114,8 @@ seshi writes the question from `drop_when` and the redactor's `categories` (or a
 with `thresholds`: drop at `drop` (0.9) or above, otherwise redact when the chance that something
 must be removed is at least `redact` (0.5 for Jev, 0.85 for OpenAI, whose probabilities run
 higher on the same parts), otherwise allow. A likely drop below its
-threshold is redacted, never allowed. The review record keeps each part's two scores and the
+threshold is still redacted when its drop score reaches `redact`, even if the model scored `flag`
+lower. The review record keeps each part's two scores and the
 model version that answered (`typesafe/jev-1.14.0`), never text. By default Jev keeps its
 32k-token limit and seshi splits envelopes into 40,000-character parts. `long_context = true`
 sends Jev's long-context header (262k tokens a question) and keeps 100,000-character parts. On
