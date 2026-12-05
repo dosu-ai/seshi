@@ -1,3 +1,29 @@
+# [0.56.0](https://github.com/dosu-ai/seshi/compare/v0.55.0...v0.56.0) (2026-12-05)
+
+
+### Bug Fixes
+
+* **capture:** send a transcript whole again when another file takes its place ([#165](https://github.com/dosu-ai/seshi/issues/165)) ([a9825e8](https://github.com/dosu-ai/seshi/commit/a9825e8193190ba82119af51299e545e2704a0b8))
+* **deploy:** let member keys list seshi.json, and record the AWS policy test ([#172](https://github.com/dosu-ai/seshi/issues/172)) ([d31da40](https://github.com/dosu-ai/seshi/commit/d31da406b6981851454381a2eb22db49e07a3eb4))
+* **prices:** refresh model prices from Tokedex 7bba138 ([#169](https://github.com/dosu-ai/seshi/issues/169)) ([4c6aee5](https://github.com/dosu-ai/seshi/commit/4c6aee5469468b40e2f1c6a944511e55bd7e5c7e))
+* **search:** include owner-only sessions in serverless queries ([#176](https://github.com/dosu-ai/seshi/issues/176)) ([0f2b720](https://github.com/dosu-ai/seshi/commit/0f2b720e44c3df71ac2467f7ecc8ceb766351eee))
+* **sessions:** keep a key's current version while an older 404 delete is unconfirmed ([#179](https://github.com/dosu-ai/seshi/issues/179)) ([3287205](https://github.com/dosu-ai/seshi/commit/32872054ef63a9d29ea86c43c49eafad1a63efc9))
+
+
+### Features
+
+* **antigravity:** capture Google Antigravity (agy) sessions ([#154](https://github.com/dosu-ai/seshi/issues/154)) ([c21f0ee](https://github.com/dosu-ai/seshi/commit/c21f0eed2a825055c86419669411ba534c37749e))
+* **capture:** judge a session by its whole folder and parent history ([#164](https://github.com/dosu-ai/seshi/issues/164)) ([69ab61e](https://github.com/dosu-ai/seshi/commit/69ab61ecabc1773d8ab32d348c6b64a422f9e234))
+* **copilot-cli:** capture GitHub Copilot CLI sessions ([#153](https://github.com/dosu-ai/seshi/issues/153)) ([feb801e](https://github.com/dosu-ai/seshi/commit/feb801e6035ba3bb83a398431f423c4b384950c1)), closes [#164](https://github.com/dosu-ai/seshi/issues/164)
+* **copilot-cli:** keep comments in Copilot's settings.json ([#166](https://github.com/dosu-ai/seshi/issues/166)) ([eaec4b2](https://github.com/dosu-ai/seshi/commit/eaec4b2dd66b6e5c9264b359daea8988fede5f0c)), closes [#164](https://github.com/dosu-ai/seshi/issues/164)
+* **deploy:** OpenTofu modules for Render and Cloudflare R2 ([#160](https://github.com/dosu-ai/seshi/issues/160)) ([57cf107](https://github.com/dosu-ai/seshi/commit/57cf1072db2921b7818ed78e20925c724914cfc3))
+* **review:** decide() seam for the decision step, and drop_when lists ([#170](https://github.com/dosu-ai/seshi/issues/170)) ([0f21b1e](https://github.com/dosu-ai/seshi/commit/0f21b1e2a425ee914421e41d5548c2e095f3933d))
+* **review:** keep each anthropic call within max_input_tokens ([#175](https://github.com/dosu-ai/seshi/issues/175)) ([02ee592](https://github.com/dosu-ai/seshi/commit/02ee5925e4998db852fec10f55a52c6884c595f8))
+* **review:** openai-decisions decision provider ([#178](https://github.com/dosu-ai/seshi/issues/178)) ([257e109](https://github.com/dosu-ai/seshi/commit/257e109197e1ce2a528af624e8f579dc5f318e26))
+* **review:** typesafe (Jev) decision provider ([#173](https://github.com/dosu-ai/seshi/issues/173)) ([ba6f340](https://github.com/dosu-ai/seshi/commit/ba6f34006081e766eb03cf8c1189bd816c50a169)), closes [#170](https://github.com/dosu-ai/seshi/issues/170)
+* **sessions:** add --purge to erase object versions on versioned buckets ([#177](https://github.com/dosu-ai/seshi/issues/177)) ([651087d](https://github.com/dosu-ai/seshi/commit/651087df06f924dc554e62684d506d9aa607e221))
+* **upload:** backfill every past session with --all or --backfill all ([#168](https://github.com/dosu-ai/seshi/issues/168)) ([23daad3](https://github.com/dosu-ai/seshi/commit/23daad3da7f8b2dbb7d990af59c4be2f69accfdd))
+
 # [0.55.0](https://github.com/dosu-ai/seshi/compare/v0.54.0...v0.55.0) (2026-12-04)
 
 
