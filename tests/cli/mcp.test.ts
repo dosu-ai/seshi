@@ -540,6 +540,10 @@ describe("seshi mcp on a serverless laptop", () => {
       expect(ordinary.isError).toBeFalsy();
       expect(textOf(ordinary)).not.toContain("trajectory/private");
       const normalSql = await normal.callTool({ name: "sql", arguments: { sql: COUNT } });
+      expect(normalSql.isError).toBeFalsy();
+      // Without the flag Bob's private session is never counted: one org session, or none at mine.
+      if (scope === "mine") expect(textOf(normalSql)).not.toContain("| bob |");
+      else expect(textOf(normalSql)).toContain("| bob | 1 |");
       expect(textOf(normalSql)).toContain(
         `this machine's index: ${scope === "mine" ? "own sessions only" : "own + org"}`,
       );

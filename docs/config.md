@@ -917,7 +917,7 @@ in any of them.
 | Key | Default | |
 |---|---|---|
 | `enabled` | the shared config's `search.enabled` | Keep a search index on this machine. `seshi init --serverless` writes the shared config's value here |
-| `scope` | `"visible"` | What the laptop indexes. `"mine"` holds only your sessions. `seshi init --serverless` selects it when the key can list only its own folder. `"visible"` holds yours and the team's. `"all"` holds every session the key can read. Changing scope or owner rebuilds the index. |
+| `scope` | `"visible"` | What the laptop indexes. `"mine"` holds only your sessions. `seshi init --serverless` selects it when the key can list only its own folder. `"visible"` holds yours and the team's. `"all"` holds every session the key can read. Changing scope rebuilds the index, and so does changing the owner at `"mine"` or `"visible"`. |
 
 To include other owners' private sessions in `search`, `sql` or `sessions recent`, set
 `scope = "all"` under `[search]` and pass `--include-private`. At `"visible"` or `"mine"`

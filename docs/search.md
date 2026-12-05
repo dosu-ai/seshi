@@ -60,7 +60,8 @@ Where it searches:
   before each search, and built from scratch the first time (which reads every change entry
   once). In serverless mode the index holds what `[search] scope` lets in, the daemon keeps it
   caught up, and a search reuses it when it caught up within twice `search.interval`; a change
-  of scope or owner empties it and builds it again. To search other owners' private sessions,
+  of scope empties it and builds it again, and so does a change of owner at `"mine"` or
+  `"visible"`. To search other owners' private sessions,
   set `scope = "all"` under `[search]` in the CLI config and pass `--include-private`. At
   `"visible"`, a flagged query exits 3 and names the setting. At `"mine"`, only your sessions
   are in the index, so the flag has nothing more to show. `seshi search --status` says where the index file is and what it holds;
