@@ -499,7 +499,7 @@ The first policy whose scope names an envelope reviews it.
 | `on_failure` | `"drop"` | After the last retry: `drop` the envelope (a drop record, `review_failed`), or `skip` (store it with regex redaction only, recorded as `skipped`) (F3.4) |
 | `retries` | `3` | Retries of a failed call, or of an answer that does not fit, with backoff (up to 10) |
 | `max_input_chars` | `100000` | Record text per model call; a longer envelope is split by turn (F3.7) |
-| `drop_when` | `[]` (seshi's generic cases) | What must never be stored, one plain-language case each; seshi writes them, with the redactor's `categories`, into the decision prompt ([model-review.md](model-review.md)). Not with a decision `prompt` or `prompt_file` |
+| `drop_when` | `[]` (seshi's four default cases) | What must never be stored, one plain-language case each; seshi writes them, with the redactor's `categories`, into the decision prompt ([model-review.md](model-review.md)). Not with a decision `prompt` or `prompt_file` |
 | `decision`, `redactor` | | The two steps (below) |
 
 Each step takes:
