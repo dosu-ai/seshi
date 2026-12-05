@@ -1045,7 +1045,7 @@
                   "max_input_tokens": {
                     "description": "anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. 100000 by default.",
                     "type": "integer",
-                    "minimum": 1000,
+                    "minimum": 10000,
                     "maximum": 9007199254740991
                   },
                   "long_context": {
@@ -1183,7 +1183,7 @@
                   "max_input_tokens": {
                     "description": "anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. 100000 by default.",
                     "type": "integer",
-                    "minimum": 1000,
+                    "minimum": 10000,
                     "maximum": 9007199254740991
                   },
                   "categories": {

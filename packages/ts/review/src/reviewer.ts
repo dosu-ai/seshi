@@ -26,6 +26,17 @@ export function modelName(step: { provider: { kind: string; model: string } }): 
 
 type CallResult<T> = { ok: true; value: T } | { ok: false; failure: ReviewFailure };
 
+/** Record characters per part: the policy's, or less when a token budget would leave a full part
+ * just over its byte bound, so ordinary text needs no count and only dense text is counted. */
+function charBudget(maxInputChars: number, budgets: readonly Budget[]): number {
+  let chars = maxInputChars;
+  for (const budget of budgets) {
+    const overhead = tokenBound(budget.request([]));
+    chars = Math.min(chars, Math.max(1_000, budget.maxInputTokens - overhead));
+  }
+  return chars;
+}
+
 /** A step whose calls must stay within an input-token budget, and how to count one. */
 interface Budget {
   role: "decision" | "redactor";
@@ -70,7 +81,13 @@ export class ModelReviewer implements Reviewer {
       policy_hash: policy.hash,
       decision_model: modelName(policy.decision),
     };
-    const fitted = await this.fit(policy, partsOf(input.records, policy.maxInputChars));
+    const budgets = this.budgets(policy);
+    const decisionBudget = budgets.filter((b) => b.role === "decision");
+    const fitted = await this.fit(
+      policy,
+      decisionBudget,
+      partsOf(input.records, charBudget(policy.maxInputChars, decisionBudget)),
+    );
     if (!fitted.ok) return this.failed(policy, base, fitted.failure, 0, []);
     const parts = fitted.value;
     if (parts.length === 0) {
@@ -107,8 +124,18 @@ export class ModelReviewer implements Reviewer {
       };
     }
 
+    // The redactor's budget is checked only for the parts it is shown, split further if need be.
+    const redactorBudget = budgets.filter((b) => b.role === "redactor");
+    const shown = await this.fit(
+      policy,
+      redactorBudget,
+      flagged.map((l) => l.part),
+    );
+    if (!shown.ok) {
+      return this.failed(policy, base, shown.failure, parts.length, aligned ? scores : []);
+    }
     const answers: { findings: RawFinding[]; shown: Entry[] }[] = [];
-    for (const { part } of flagged) {
+    for (const part of shown.value) {
       const result = await this.call(policy, "redactor", () => this.redact(policy, part));
       if (!result.ok) {
         return this.failed(policy, base, result.failure, parts.length, aligned ? scores : []);
@@ -140,7 +167,9 @@ export class ModelReviewer implements Reviewer {
     scores: readonly DecisionScores[],
   ): ReviewDecision {
     this.log?.warn(
-      `review policy '${policy.id}': the ${failure.step} model failed after ${failure.attempts} call(s) (${failure.code}); on_failure = ${policy.onFailure}`,
+      failure.code === "too_long" && failure.attempts === 0
+        ? `review policy '${policy.id}': a field is too long to send the ${failure.step} model within max_input_tokens (too_long); on_failure = ${policy.onFailure}`
+        : `review policy '${policy.id}': the ${failure.step} model failed after ${failure.attempts} call(s) (${failure.code}); on_failure = ${policy.onFailure}`,
     );
     const redactor =
       failure.step === "redactor" ? { redactor_model: modelName(policy.redactor) } : {};
@@ -209,8 +238,11 @@ export class ModelReviewer implements Reviewer {
 
   /** The parts, each split until every call it may make stays within its step's input-token
    * budget. A request small enough in bytes needs no count; a larger one is counted. */
-  private async fit(policy: Policy, parts: Entry[][]): Promise<CallResult<Entry[][]>> {
-    const budgets = this.budgets(policy);
+  private async fit(
+    policy: Policy,
+    budgets: readonly Budget[],
+    parts: Entry[][],
+  ): Promise<CallResult<Entry[][]>> {
     if (budgets.length === 0) return { ok: true, value: parts };
     const out: Entry[][] = [];
     const queue = [...parts];
@@ -223,7 +255,8 @@ export class ModelReviewer implements Reviewer {
       }
       const halves = splitPart(part);
       if (!halves) {
-        return { ok: false, failure: { step: over.value, code: "too_long", attempts: 1 } };
+        // No model call was made: the part could not be sent within the budget at all.
+        return { ok: false, failure: { step: over.value, code: "too_long", attempts: 0 } };
       }
       queue.unshift(...halves);
     }

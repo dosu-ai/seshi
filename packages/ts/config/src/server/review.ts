@@ -127,7 +127,7 @@ const modelStep = z.strictObject({
     ),
   max_input_tokens: z
     .int()
-    .min(1_000)
+    .min(10_000)
     .optional()
     .describe(
       `anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. ${DEFAULT_MAX_INPUT_TOKENS} by default.`,

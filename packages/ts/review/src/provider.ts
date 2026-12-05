@@ -18,12 +18,18 @@ export interface ModelProvider {
   countTokens?(request: CompletionRequest): Promise<number>;
 }
 
-/** Bytes of what a request sends, plus room for the message framing and the output format.
- * Each token covers at least one byte, so a request within this many tokens needs no count. */
+const BOUND_SLACK = 3_000;
+
+/** Bytes of what a request sends, plus room for the message framing and the structured-output
+ * instructions the API adds. Each token covers at least one byte, so a request within this many
+ * tokens needs no count. */
 export function tokenBound(request: CompletionRequest): number {
   const bytes = (text: string) => Buffer.byteLength(text, "utf8");
   return (
-    bytes(request.system) + bytes(request.user) + bytes(JSON.stringify(request.schema)) + 1_000
+    bytes(request.system) +
+    bytes(request.user) +
+    bytes(JSON.stringify(request.schema)) +
+    BOUND_SLACK
   );
 }
 

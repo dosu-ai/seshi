@@ -474,40 +474,50 @@ describe("ModelReviewer", () => {
   });
 
   it("splits a part until each call is within its input-token budget, counting only what may be over", async () => {
-    // One token per character of the records: the budget fits about 3,000 characters.
-    const tokens = (request: { user: string }) => request.user.length;
+    // Dense text: two tokens a character, under the three bytes each takes in UTF-8.
+    const tokens = (request: { user: string }) => request.user.length * 2;
     const decision = new FakeProvider({ model: "judge", keywords: KEYWORDS, countTokens: tokens });
     const redactor = new FakeProvider({ model: "finder", keywords: KEYWORDS, countTokens: tokens });
     const p = policy({}, { decision, redactor });
     const budgeted: Policy = {
       ...p,
-      decision: { ...p.decision, maxInputTokens: 3_000 },
-      redactor: { ...p.redactor, maxInputTokens: 3_000 },
+      decision: { ...p.decision, maxInputTokens: 20_000 },
+      redactor: { ...p.redactor, maxInputTokens: 20_000 },
     };
-    const long = `${"words ".repeat(1_000)}Tangerine-1987 ${"more ".repeat(500)}`;
+    const long = `${"日本語".repeat(5_000)} Tangerine-1987 ${"日本語".repeat(3_000)}`;
     const result = await new ModelReviewer({ policies: [budgeted] }).review(
       input([user("first"), reply(long), user("short"), reply("fine")]),
     );
     expect(result.action).toBe("redact");
+    expect(decision.counted.length).toBeGreaterThan(0);
     for (const r of [...decision.calls("decision"), ...redactor.calls("findings")]) {
-      expect(r.user.length).toBeLessThanOrEqual(3_000);
+      expect(tokens(r)).toBeLessThanOrEqual(20_000);
     }
     expect(result.action === "redact" && result.note?.parts).toBeGreaterThan(1);
     expect(result.action === "redact" && JSON.stringify(result.records)).toContain(
       "[redacted:secret]",
     );
-    // A small request is within the budget by its bytes alone, so it is never counted.
-    const small = await new ModelReviewer({ policies: [budgeted] }).review(
-      input([user("hello"), reply("hi")]),
+    // Ordinary text small enough in bytes is never counted, and parts are sized to stay so.
+    const counted = decision.counted.length;
+    const plain = await new ModelReviewer({ policies: [budgeted] }).review(
+      input([user("hello"), reply("words ".repeat(5_000))]),
     );
-    expect(small.action).toBe("allow");
-    expect(decision.counted.filter((r) => r.user.includes("hello"))).toEqual([]);
+    expect(plain.action).toBe("allow");
+    expect(decision.counted.length).toBe(counted);
   });
 
   it("drops with review_failed (too_long) when one entry cannot be split under the budget", async () => {
     const decision = new FakeProvider({ keywords: KEYWORDS, countTokens: () => 1_000_000 });
     const p = policy({ retries: 0 }, { decision });
-    const budgeted: Policy = { ...p, decision: { ...p.decision, maxInputTokens: 1_000 } };
+    // A prompt as long as the budget: no part, however small, is within it by its bytes alone.
+    const budgeted: Policy = {
+      ...p,
+      decision: {
+        provider: new LlmDecision(decision, "judge ".repeat(2_000), 100),
+        timeoutMs: 1_000,
+        maxInputTokens: 10_000,
+      },
+    };
     const result = await new ModelReviewer({ policies: [budgeted] }).review(
       input([user("x".repeat(5_000))]),
     );

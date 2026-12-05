@@ -78,11 +78,11 @@ export function splitPart(part: readonly Entry[], minChars = 1_000): Entry[][] |
   }
   const [entry] = part;
   if (!entry || entry.text.length < minChars) return undefined;
-  // Windows of a window keep their place in the record: number them within the parent's.
   const halves = windows(entry, Math.ceil(entry.text.length / 2) + 100 + ENTRY_OVERHEAD);
   if (halves.length < 2) return undefined;
-  const prefix = entry.part ? `${entry.part}.` : "";
-  return halves.map((h) => [{ ...h, part: `${prefix}${h.part}` }]);
+  // Each half goes to its own call; a window already numbered keeps its number, so the label
+  // stays the plain "part" number the prompt describes.
+  return halves.map((h) => [entry.part ? { ...h, part: entry.part } : h]);
 }
 
 export function partsOf(records: readonly NormalizedRecord[], budget: number): Entry[][] {
