@@ -40,6 +40,7 @@ export {
 } from "./filter";
 export {
   APPLIED_KEPT,
+  assertPurgeStoreUrl,
   finishTombstone,
   getSession,
   getTrace,
@@ -48,6 +49,12 @@ export {
   type IngestResult,
   ingest,
   listSessions,
+  type PurgeFailureReason,
+  PurgeIncompleteError,
+  type PurgePartialResult,
+  type PurgeSessionInput,
+  type PurgeSessionResult,
+  purgeSession,
   recordProgress,
   type SetVisibilityInput,
   type StoredTrace,

@@ -28,7 +28,7 @@ import {
   type StoredTrace,
   type Visibility,
 } from "@seshi/model";
-import type { StoreSeshi } from "@seshi/pipeline";
+import { assertPurgeStoreUrl, type PurgeSessionResult, type StoreSeshi } from "@seshi/pipeline";
 import {
   LOCAL_VIEWER,
   readSessionEvents,
@@ -131,6 +131,11 @@ export interface Backend {
     sessionId: string,
     options?: OwnerOption,
   ): Promise<{ removed: number } | null>;
+  purge(
+    format: string,
+    sessionId: string,
+    options?: OwnerOption,
+  ): Promise<PurgeSessionResult | null>;
   setVisibility(
     format: string,
     sessionId: string,
@@ -186,6 +191,13 @@ export class ServerBackend implements Backend {
   tombstone(format: string, sessionId: string, options: OwnerOption = {}) {
     return this.db.tombstone(format, sessionId, options);
   }
+  async purge(
+    _format: string,
+    _sessionId: string,
+    _options: OwnerOption = {},
+  ): Promise<PurgeSessionResult | null> {
+    throw purgeNeedsServerless();
+  }
   setVisibility(
     format: string,
     sessionId: string,
@@ -229,6 +241,14 @@ export class ServerBackend implements Backend {
     return this.db.revokeOwnerTokens(owner, kind);
   }
   async close(): Promise<void> {}
+}
+
+function purgeNeedsServerless(): Refused {
+  return new Refused(
+    EXIT.config,
+    "needs_serverless",
+    "--purge works only in serverless mode: the server API does not erase old object versions",
+  );
 }
 
 function requirePrivateIndex(scope: SearchScope): void {
@@ -384,6 +404,10 @@ export class ServerlessBackend implements Backend {
     this.writable();
     return this.refused(() => this.sessionsAs(options.owner).tombstone(format, sessionId));
   }
+  async purge(format: string, sessionId: string, options: OwnerOption = {}) {
+    this.writable();
+    return this.refused(() => this.sessionsAs(options.owner).purge(format, sessionId));
+  }
   async setVisibility(
     format: string,
     sessionId: string,
@@ -528,7 +552,7 @@ export type OpenBackendOptions = {
   includePrivate?: boolean;
 } & (
   | { purpose?: Exclude<Purpose, "delete"> }
-  | { purpose: "delete"; confirmed: DeleteConfirmation }
+  | { purpose: "delete"; confirmed: DeleteConfirmation; purge?: boolean }
 );
 
 export async function openBackend(
@@ -539,7 +563,10 @@ export async function openBackend(
   if (options.server === undefined && isServerless(account.cli)) {
     if (options.indexedQuery && options.includePrivate)
       requirePrivateIndex(account.cli.search.scope);
-    const { openServerless } = await import("./serverless/open");
+    const { openServerless, serverlessBucketUrl } = await import("./serverless/open");
+    if (options.purpose === "delete" && options.purge) {
+      assertPurgeStoreUrl(serverlessBucketUrl(account.cli, account.env, account.home));
+    }
     const bucket = await openServerless({
       cli: account.cli,
       env: account.env,
@@ -554,6 +581,9 @@ export async function openBackend(
   }
   const server = serverOf(account, options.server);
   if (server === undefined) throw new NotSignedIn(undefined);
+  if (options.purpose === "delete" && options.purge) {
+    throw purgeNeedsServerless();
+  }
   const credential = await accountCredential(account, server, options.purpose ?? "read");
   if (credential.fallback) ctx.stderr(`seshi: warning: ${credential.fallback}`);
   return new ServerBackend(

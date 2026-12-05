@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { publishObject } from "./publish";
 import { S3Store } from "./s3";
-import { PreconditionFailed, StoreError, updateObject } from "./store";
+import {
+  AccessDenied,
+  PreconditionFailed,
+  StoreError,
+  StoreUnsupported,
+  updateObject,
+} from "./store";
 
 interface Seen {
   method: string;
@@ -372,5 +378,417 @@ describe("publishObject on S3 under SSE-KMS", () => {
     expect(createHash("md5").update(body).digest("hex")).not.toBe(KMS_ETAG);
     expect(await publishObject(store, "t.json.gz", body, "application/gzip")).toBe("written");
     expect(seen).toEqual(["HEAD", "PUT", "HEAD", "GET"]);
+  });
+});
+
+describe("S3Store object versions", () => {
+  it("lists versions and delete markers with prefix stripping and pagination markers", async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>true</IsTruncated>
+        <NextKeyMarker>p/owners/a/sessions/s1/trace.1.json.gz</NextKeyMarker>
+        <NextVersionIdMarker>v2</NextVersionIdMarker>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v3</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>false</IsLatest>
+        </Version>
+        <DeleteMarker>
+          <Key>p/owners/a/sessions/s1/trace.1.json.gz</Key>
+          <VersionId>v2</VersionId>
+          <IsLatest>true</IsLatest>
+        </DeleteMarker>
+      </ListVersionsResult>`;
+    const { fetch, seen } = fakeFetch(() => new Response(xml));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    const page = await store.listVersions("owners/a/sessions/s1/", {
+      keyMarker: "owners/a/sessions/s1/a",
+      versionIdMarker: "v0",
+      limit: 50,
+    });
+    expect(page).toEqual({
+      versions: [
+        {
+          key: "owners/a/sessions/s1/metadata.json",
+          versionId: "v3",
+          isLatest: true,
+          deleteMarker: false,
+        },
+        {
+          key: "owners/a/sessions/s1/metadata.json",
+          versionId: "v1",
+          isLatest: false,
+          deleteMarker: false,
+        },
+        {
+          key: "owners/a/sessions/s1/trace.1.json.gz",
+          versionId: "v2",
+          isLatest: true,
+          deleteMarker: true,
+        },
+      ],
+      truncated: true,
+      nextKeyMarker: "owners/a/sessions/s1/trace.1.json.gz",
+      nextVersionIdMarker: "v2",
+    });
+    const url = new URL(seen[0]?.url as string);
+    expect(url.searchParams.has("versions")).toBe(true);
+    expect(url.searchParams.get("prefix")).toBe("p/owners/a/sessions/s1/");
+    expect(url.searchParams.get("max-keys")).toBe("50");
+    expect(url.searchParams.get("key-marker")).toBe("p/owners/a/sessions/s1/a");
+    expect(url.searchParams.get("version-id-marker")).toBe("v0");
+  });
+
+  it("deletes a specific object version and distinguishes 204 from 404", async () => {
+    const { fetch, seen } = fakeFetch(({ url }) =>
+      url.includes("versionId=gone")
+        ? new Response(null, { status: 404 })
+        : new Response(null, { status: 204 }),
+    );
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    expect(await store.deleteVersion("owners/a/sessions/s1/trace.1.json.gz", "v1+abc/def")).toBe(
+      "deleted",
+    );
+    expect(await store.deleteVersion("owners/a/sessions/s1/trace.1.json.gz", "gone")).toBe(
+      "not_found",
+    );
+    expect(seen[0]?.method).toBe("DELETE");
+    const first = new URL(seen[0]?.url as string);
+    expect(first.pathname).toBe("/p/owners/a/sessions/s1/trace.1.json.gz");
+    expect(first.searchParams.get("versionId")).toBe("v1+abc/def");
+  });
+
+  it("decodes XML entities only once in ListObjectVersions keys and markers", async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>false</IsTruncated>
+        <Version>
+          <Key>p/owners/a/sessions/s1/notes&amp;amp;details.txt</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+        <Version>
+          <Key>p/owners/a/sessions/s1/tag&amp;lt;/Key&amp;gt;x</Key>
+          <VersionId>v2</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+      </ListVersionsResult>`;
+    const { fetch } = fakeFetch(() => new Response(xml));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    const page = await store.listVersions("owners/a/sessions/s1/");
+    expect(page.versions.map((v) => v.key)).toEqual([
+      "owners/a/sessions/s1/notes&amp;details.txt",
+      "owners/a/sessions/s1/tag&lt;/Key&gt;x",
+    ]);
+  });
+
+  it("rejects keys with literal dot segments before sending any DELETE", async () => {
+    const { fetch, seen } = fakeFetch(() => new Response(null, { status: 204 }));
+    const store = S3Store.fromUrl("s3://b/p", {
+      endpoint: "http://127.0.0.1:9000",
+      credentials,
+      fetch,
+    });
+    await expect(
+      store.deleteVersion("owners/a/sessions/s1/../s2/trace.json.gz", "null"),
+    ).rejects.toBeInstanceOf(StoreError);
+    await expect(
+      store.deleteVersion("owners/a/sessions/s1/./trace.json.gz", "v1"),
+    ).rejects.toBeInstanceOf(StoreError);
+    await expect(store.deleteVersion("owners/a/sessions/s1/..", "v1")).rejects.toBeInstanceOf(
+      StoreError,
+    );
+    expect(seen).toHaveLength(0);
+  });
+
+  it("rejects truncated ListObjectVersions XML missing NextKeyMarker", async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>true</IsTruncated>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+      </ListVersionsResult>`;
+    const { fetch } = fakeFetch(() => new Response(xml));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    await expect(store.listVersions("owners/a/sessions/s1/")).rejects.toBeInstanceOf(StoreError);
+  });
+
+  it("rejects truncated ListObjectVersions XML missing NextVersionIdMarker", async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>true</IsTruncated>
+        <NextKeyMarker>p/owners/a/sessions/s1/metadata.json</NextKeyMarker>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+      </ListVersionsResult>`;
+    const { fetch } = fakeFetch(() => new Response(xml));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    await expect(store.listVersions("owners/a/sessions/s1/")).rejects.toBeInstanceOf(StoreError);
+  });
+
+  it("rejects interrupted HTTP 200 ListObjectVersions bodies and embedded errors", async () => {
+    const badBodies = [
+      // Interrupted right after IsTruncated (no closing root element).
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated>`,
+      // Interrupted mid-Version block.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/metadata.json</Key>`,
+      // Unclosed Version inside closed root.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/metadata.json</Key></ListVersionsResult>`,
+      // Mid-stream S3 200 Error element.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Error><Code>InternalError</Code><Message>boom</Message></Error></ListVersionsResult>`,
+    ];
+    for (const xml of badBodies) {
+      const { fetch } = fakeFetch(() => new Response(xml, { status: 200 }));
+      const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+      await expect(store.listVersions("owners/a/sessions/s1/")).rejects.toBeInstanceOf(StoreError);
+    }
+  });
+
+  it("rejects Version or DeleteMarker entries missing or invalid IsLatest", async () => {
+    const missingVersionIsLatest = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>false</IsTruncated>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v1</VersionId>
+        </Version>
+      </ListVersionsResult>`;
+    const missingMarkerIsLatest = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>false</IsTruncated>
+        <DeleteMarker>
+          <Key>p/owners/a/sessions/s1/trace.1.json.gz</Key>
+          <VersionId>dm1</VersionId>
+        </DeleteMarker>
+      </ListVersionsResult>`;
+    const invalidIsLatest = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>false</IsTruncated>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>yes</IsLatest>
+        </Version>
+      </ListVersionsResult>`;
+    for (const xml of [missingVersionIsLatest, missingMarkerIsLatest, invalidIsLatest]) {
+      const { fetch } = fakeFetch(() => new Response(xml));
+      const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+      await expect(store.listVersions("owners/a/sessions/s1/")).rejects.toBeInstanceOf(StoreError);
+    }
+  });
+
+  it("rejects ListObjectVersions keys outside the store prefix", async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>false</IsTruncated>
+        <Version>
+          <Key>other/owners/a/sessions/s1/metadata.json</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+      </ListVersionsResult>`;
+    const { fetch } = fakeFetch(() => new Response(xml));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    await expect(store.listVersions("owners/a/sessions/s1/")).rejects.toBeInstanceOf(StoreError);
+  });
+
+  it("tags AccessDenied with aws-s3 only for AWS endpoints and s3-compatible otherwise", async () => {
+    const denied = () =>
+      new Response("<Error><Code>AccessDenied</Code><Message>denied</Message></Error>", {
+        status: 403,
+      });
+    const awsStore = S3Store.fromUrl("s3://b", {
+      credentials,
+      env: {},
+      fetch: async () => denied(),
+    });
+    const awsErr = (await awsStore
+      .listVersions("owners/a/")
+      .catch((e: unknown) => e)) as AccessDenied;
+    expect(awsErr).toBeInstanceOf(AccessDenied);
+    expect(awsErr.provider).toBe("aws-s3");
+
+    const compatStore = S3Store.fromUrl("s3://b", {
+      endpoint: "http://127.0.0.1:9000",
+      credentials,
+      fetch: async () => denied(),
+    });
+    const compatErr = (await compatStore
+      .deleteVersion("owners/a/k", "v1")
+      .catch((e: unknown) => e)) as AccessDenied;
+    expect(compatErr).toBeInstanceOf(AccessDenied);
+    expect(compatErr.provider).toBe("s3-compatible");
+  });
+
+  it("maps 403 to AccessDenied with list_versions / delete_version operations", async () => {
+    const { fetch } = fakeFetch(
+      () =>
+        new Response("<Error><Code>AccessDenied</Code><Message>denied</Message></Error>", {
+          status: 403,
+        }),
+    );
+    const store = S3Store.fromUrl("s3://b", { credentials, fetch });
+    const listErr = await store.listVersions("owners/a/").catch((e: unknown) => e);
+    expect(listErr).toBeInstanceOf(AccessDenied);
+    expect((listErr as AccessDenied).operation).toBe("list_versions");
+    expect((listErr as AccessDenied).key).toBe("owners/a/");
+
+    const delErr = await store.deleteVersion("owners/a/k", "v1").catch((e: unknown) => e);
+    expect(delErr).toBeInstanceOf(AccessDenied);
+    expect((delErr as AccessDenied).operation).toBe("delete_version");
+    expect((delErr as AccessDenied).key).toBe("owners/a/k");
+  });
+
+  it("accepts the extra scalar fields MinIO and Ceph RGW put in version listings", async () => {
+    // MinIO puts ETag, Size and StorageClass on delete markers; Ceph RGW adds Type to versions.
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+        <Name>b</Name><Prefix>p/owners/a/sessions/s1/</Prefix><KeyMarker></KeyMarker>
+        <VersionIdMarker></VersionIdMarker><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>
+        <Version>
+          <Key>p/owners/a/sessions/s1/metadata.json</Key><VersionId>v2</VersionId>
+          <IsLatest>true</IsLatest><LastModified>2026-12-05T00:00:00.000Z</LastModified>
+          <ETag>&quot;abc&quot;</ETag><Size>12</Size><StorageClass>STANDARD</StorageClass>
+          <Type>Normal</Type>
+          <Owner><ID>o</ID><DisplayName>o</DisplayName></Owner>
+        </Version>
+        <DeleteMarker>
+          <Key>p/owners/a/sessions/s1/trace.1.json.gz</Key><VersionId>v3</VersionId>
+          <IsLatest>true</IsLatest><LastModified>2026-12-05T00:00:00.000Z</LastModified>
+          <ETag></ETag><Size>0</Size><StorageClass>STANDARD</StorageClass>
+          <Owner><ID>o</ID><DisplayName>o</DisplayName></Owner>
+        </DeleteMarker>
+      </ListVersionsResult>`;
+    const { fetch } = fakeFetch(() => new Response(xml));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    const page = await store.listVersions("owners/a/sessions/s1/");
+    expect(page.versions).toEqual([
+      expect.objectContaining({
+        key: "owners/a/sessions/s1/metadata.json",
+        versionId: "v2",
+        isLatest: true,
+        deleteMarker: false,
+      }),
+      expect.objectContaining({
+        key: "owners/a/sessions/s1/trace.1.json.gz",
+        versionId: "v3",
+        isLatest: true,
+        deleteMarker: true,
+      }),
+    ]);
+  });
+
+  it("rejects namespace-prefixed elements, mismatched or unbalanced tags, and unexpected structure", async () => {
+    const badBodies = [
+      // Namespace-prefixed Version element (must fail closed, never return 0 versions).
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated><s3:Version><s3:Key>p/owners/a/sessions/s1/metadata.json</s3:Key><s3:VersionId>v1</s3:VersionId><s3:IsLatest>true</s3:IsLatest></s3:Version></ListVersionsResult>`,
+      // Namespace-prefixed root element.
+      `<?xml version="1.0" encoding="UTF-8"?><s3:ListVersionsResult xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/"><s3:IsTruncated>false</s3:IsTruncated></s3:ListVersionsResult>`,
+      // Namespace-prefixed child inside Version.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><s3:Key>p/owners/a/sessions/s1/metadata.json</s3:Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Mismatched tag inside ListVersionsResult.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><Name>b</Wrong><IsTruncated>false</IsTruncated></ListVersionsResult>`,
+      // Mismatched Version/DeleteMarker closing tag.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/metadata.json</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></DeleteMarker></ListVersionsResult>`,
+      // Interleaved/crossed tags.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/metadata.json</Version></Key></ListVersionsResult>`,
+      // Unexpected sibling element.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Unexpected>foo</Unexpected></ListVersionsResult>`,
+      // Unexpected CommonPrefixes element (grouped keys not enumerated).
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>p/owners/a/</Prefix></CommonPrefixes></ListVersionsResult>`,
+      // Nested element inside leaf Key.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key><Nested>p/k</Nested></Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Stray non-whitespace text directly in ListVersionsResult.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated>stray</ListVersionsResult>`,
+      // Self-closing Version element.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version/></ListVersionsResult>`,
+    ];
+    for (const xml of badBodies) {
+      const { fetch } = fakeFetch(() => new Response(xml, { status: 200 }));
+      const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+      await expect(store.listVersions("owners/a/sessions/s1/"), xml).rejects.toBeInstanceOf(
+        StoreError,
+      );
+    }
+  });
+
+  it("rejects bare ampersands and undeclared entities in ListObjectVersions character data while decoding valid entities once", async () => {
+    const validXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>false</IsTruncated>
+        <Version>
+          <Key>p/owners/a/sessions/s1/&amp;&lt;&gt;&quot;&apos;&#38;&#x26;&amp;lt;.txt</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+      </ListVersionsResult>`;
+    const okFetch = fakeFetch(() => new Response(validXml, { status: 200 }));
+    const okStore = S3Store.fromUrl("s3://b/p", { credentials, fetch: okFetch.fetch });
+    const page = await okStore.listVersions("owners/a/sessions/s1/");
+    expect(page.versions[0]?.key).toBe(`owners/a/sessions/s1/&<>"'&&&lt;.txt`);
+
+    const badEntities = [
+      // Bare ampersand in Key.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&b</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Trailing bare ampersand.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Undeclared named entity.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&nbsp;b</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Wrong-case predefined entity.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&AMP;b</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Out-of-range numeric character reference.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&#x110000;b</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Bare ampersand in Name.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><Name>a&b</Name><IsTruncated>false</IsTruncated></ListVersionsResult>`,
+    ];
+    for (const xml of badEntities) {
+      const { fetch } = fakeFetch(() => new Response(xml, { status: 200 }));
+      const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+      await expect(store.listVersions("owners/a/sessions/s1/"), xml).rejects.toBeInstanceOf(
+        StoreError,
+      );
+    }
+  });
+
+  it("maps 501 NotImplemented on s3:// compatible endpoints to StoreUnsupported", async () => {
+    const { fetch } = fakeFetch(
+      () =>
+        new Response(
+          "<Error><Code>NotImplemented</Code><Message>not implemented</Message></Error>",
+          {
+            status: 501,
+          },
+        ),
+    );
+    const store = S3Store.fromUrl("s3://b", {
+      endpoint: "http://127.0.0.1:9000",
+      credentials,
+      fetch,
+    });
+    await expect(store.listVersions("owners/a/")).rejects.toBeInstanceOf(StoreUnsupported);
+    await expect(store.deleteVersion("owners/a/k", "v1")).rejects.toBeInstanceOf(StoreUnsupported);
+  });
+
+  it("refuses r2:// version operations by scheme before any HTTP request, even with a custom endpoint", async () => {
+    const { fetch, seen } = fakeFetch(() => new Response("<ListVersionsResult/>", { status: 200 }));
+    const store = S3Store.fromUrl("r2://b", {
+      endpoint: "http://127.0.0.1:9000",
+      credentials,
+      fetch,
+    });
+    await expect(store.listVersions("owners/a/")).rejects.toBeInstanceOf(StoreUnsupported);
+    await expect(store.deleteVersion("owners/a/k", "v1")).rejects.toBeInstanceOf(StoreUnsupported);
+    expect(seen).toHaveLength(0);
   });
 });

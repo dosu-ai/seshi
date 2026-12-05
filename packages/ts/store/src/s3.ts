@@ -4,9 +4,12 @@ import { FetchS3Client, S3HttpError } from "./s3-fetch";
 import {
   AccessDenied,
   type DeleteOptions,
+  type DeleteVersionOutcome,
   type ListedKey,
   type ListOptions,
   type ListResult,
+  type ListVersionsOptions,
+  type ListVersionsResult,
   type ObjectStat,
   PreconditionFailed,
   type PutOptions,
@@ -14,6 +17,8 @@ import {
   type Store,
   type StoredObject,
   StoreError,
+  type StoreProvider,
+  StoreUnsupported,
   storeFailure,
 } from "./store";
 
@@ -53,6 +58,10 @@ function denied(err: unknown): boolean {
   return err instanceof S3HttpError && err.status === 403;
 }
 
+function notImplemented(err: unknown): boolean {
+  return err instanceof S3HttpError && (err.status === 501 || err.code === "NotImplemented");
+}
+
 function conditionFailed(err: unknown): boolean {
   return (
     err instanceof S3HttpError &&
@@ -64,10 +73,13 @@ export class S3Store implements Store {
   readonly url: string;
   readonly bucket: string;
   readonly prefix: string;
+  private readonly scheme: "s3" | "r2";
+  private readonly provider: StoreProvider;
   private readonly client: FetchS3Client;
 
   constructor(options: S3StoreOptions) {
     const scheme = options.scheme ?? (options.accountId ? "r2" : "s3");
+    this.scheme = scheme;
     this.bucket = options.bucket;
     this.prefix = (options.prefix ?? "").replace(/^\/+|\/+$/g, "");
     this.url = `${scheme}://${this.bucket}${this.prefix ? `/${this.prefix}` : ""}`;
@@ -89,12 +101,13 @@ export class S3Store implements Store {
       (scheme === "r2" && options.accountId
         ? `https://${options.accountId}.r2.cloudflarestorage.com`
         : (env.S3_ENDPOINT ?? env.AWS_ENDPOINT));
+    const aws = scheme === "s3" && isAwsEndpoint(endpoint);
+    this.provider = aws ? "aws-s3" : "s3-compatible";
     let signWith: AwsCredentialSource | S3Credentials;
     if (accessKeyId && secretAccessKey) {
       signWith = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
     } else {
       // A role's keys are for AWS: an S3-compatible service is never sent them.
-      const aws = scheme === "s3" && isAwsEndpoint(endpoint);
       const role = aws ? roleCredentials(env, { fetch: options.fetch }) : undefined;
       if (!role) {
         throw new StoreError(
@@ -156,7 +169,7 @@ export class S3Store implements Store {
     } catch (err) {
       if (denied(err)) {
         if (await this.missing(key)) return null;
-        throw new AccessDenied("read", key, err);
+        throw new AccessDenied("read", key, err, this.provider);
       }
       throw storeFailure(`read ${key}`, err);
     }
@@ -182,7 +195,7 @@ export class S3Store implements Store {
       if (options.ifMatch !== undefined && err instanceof S3HttpError && err.status === 404) {
         throw new PreconditionFailed(key, "no object to replace");
       }
-      if (denied(err)) throw new AccessDenied("write", key, err);
+      if (denied(err)) throw new AccessDenied("write", key, err, this.provider);
       throw storeFailure(`write ${key}`, err);
     }
   }
@@ -193,7 +206,7 @@ export class S3Store implements Store {
     } catch (err) {
       if (denied(err)) {
         if (await this.missing(key)) return null;
-        throw new AccessDenied("stat", key, err);
+        throw new AccessDenied("stat", key, err, this.provider);
       }
       throw storeFailure(`stat ${key}`, err);
     }
@@ -206,7 +219,7 @@ export class S3Store implements Store {
       if (conditionFailed(err)) {
         throw new PreconditionFailed(key, "the object changed since it was read");
       }
-      if (denied(err)) throw new AccessDenied("delete", key, err);
+      if (denied(err)) throw new AccessDenied("delete", key, err, this.provider);
       throw storeFailure(`delete ${key}`, err);
     }
   }
@@ -222,7 +235,7 @@ export class S3Store implements Store {
       const strip = this.prefix ? this.prefix.length + 1 : 0;
       return { keys: response.keys.map((k) => k.slice(strip)), truncated: response.truncated };
     } catch (err) {
-      if (denied(err)) throw new AccessDenied("list", prefix, err);
+      if (denied(err)) throw new AccessDenied("list", prefix, err, this.provider);
       throw storeFailure(`list ${prefix}`, err);
     }
   }
@@ -246,8 +259,95 @@ export class S3Store implements Store {
       });
       return { keys: objects.map((o) => o.key), truncated: response.truncated, objects };
     } catch (err) {
-      if (denied(err)) throw new AccessDenied("list", prefix, err);
+      if (denied(err)) throw new AccessDenied("list", prefix, err, this.provider);
       throw storeFailure(`list ${prefix}`, err);
+    }
+  }
+
+  verifyVersionKey(key: string): void {
+    this.client.verifiedUrl(this.keyOf(key));
+  }
+
+  private stripStorePrefix(fullKey: string, label: string): string {
+    if (!this.prefix) return fullKey;
+    const root = `${this.prefix}/`;
+    if (!fullKey.startsWith(root)) {
+      throw new StoreError(
+        `${label} returned key ${JSON.stringify(fullKey)} outside store prefix ${JSON.stringify(root)}`,
+      );
+    }
+    return fullKey.slice(root.length);
+  }
+
+  async listVersions(
+    prefix: string,
+    options: ListVersionsOptions = {},
+  ): Promise<ListVersionsResult> {
+    if (this.scheme !== "s3") {
+      throw new StoreUnsupported(
+        "list_versions",
+        `object version listing is only supported on s3:// buckets (got ${this.url})`,
+      );
+    }
+    try {
+      const response = await this.client.listVersions({
+        prefix: this.keyOf(prefix),
+        maxKeys: options.limit ?? 1000,
+        keyMarker: options.keyMarker === undefined ? undefined : this.keyOf(options.keyMarker),
+        versionIdMarker: options.versionIdMarker,
+      });
+      return {
+        versions: response.versions.map((v) => ({
+          ...v,
+          key: this.stripStorePrefix(v.key, `list versions ${prefix}`),
+        })),
+        truncated: response.truncated,
+        ...(response.nextKeyMarker
+          ? {
+              nextKeyMarker: this.stripStorePrefix(
+                response.nextKeyMarker,
+                `list versions ${prefix} NextKeyMarker`,
+              ),
+            }
+          : {}),
+        ...(response.nextVersionIdMarker
+          ? { nextVersionIdMarker: response.nextVersionIdMarker }
+          : {}),
+      };
+    } catch (err) {
+      if (denied(err)) throw new AccessDenied("list_versions", prefix, err, this.provider);
+      if (notImplemented(err)) {
+        throw new StoreUnsupported(
+          "list_versions",
+          `${this.url} does not support listing object versions`,
+          err,
+        );
+      }
+      if (err instanceof StoreError) throw err;
+      throw storeFailure(`list versions ${prefix}`, err);
+    }
+  }
+
+  async deleteVersion(key: string, versionId: string): Promise<DeleteVersionOutcome> {
+    if (this.scheme !== "s3") {
+      throw new StoreUnsupported(
+        "delete_version",
+        `object version deletion is only supported on s3:// buckets (got ${this.url})`,
+      );
+    }
+    try {
+      return await this.client.deleteVersion(this.keyOf(key), versionId);
+    } catch (err) {
+      if (denied(err)) throw new AccessDenied("delete_version", key, err, this.provider);
+      if (notImplemented(err)) {
+        throw new StoreUnsupported(
+          "delete_version",
+          `${this.url} does not support deleting object versions`,
+          err,
+        );
+      }
+      if (err instanceof StoreError) throw err;
+      throw storeFailure(`delete version ${key}`, err);
     }
   }
 }

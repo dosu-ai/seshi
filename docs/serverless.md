@@ -282,8 +282,8 @@ not. `init` sets it when the key can't list `owners/`, and `doctor` reports the 
 
 Everything under the prefix: the marker (`seshi init --serverless --admin`, `seshi admin mode`,
 `seshi admin layout`), the shared settings (`seshi admin config push`), every owner's folder
-(`seshi sessions rm --owner`, `seshi redact backfill`), and listing all of it
-(`seshi store check`).
+(`seshi sessions rm --owner`, `seshi sessions rm --owner <id> --purge`, `seshi redact backfill`),
+and listing all of it (`seshi store check`).
 
 ```json
 {
@@ -292,7 +292,7 @@ Everything under the prefix: the marker (`seshi init --serverless --admin`, `ses
     {
       "Sid": "ListThePrefix",
       "Effect": "Allow",
-      "Action": "s3:ListBucket",
+      "Action": ["s3:ListBucket", "s3:ListBucketVersions"],
       "Resource": "arn:aws:s3:::acme-seshi",
       "Condition": {
         "StringLike": {
@@ -303,12 +303,83 @@ Everything under the prefix: the marker (`seshi init --serverless --admin`, `ses
     {
       "Sid": "ReadAndWriteThePrefix",
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
       "Resource": "arn:aws:s3:::acme-seshi/seshi/*"
     }
   ]
 }
 ```
+
+### Deleting sessions on a versioned bucket
+
+The bucket module enables versioning so a member cannot permanently destroy data. That changes
+what deletion does:
+
+- **`seshi sessions rm <format> <id>`** tombstones the session and deletes its trace and span
+  objects. On a versioned bucket, S3 adds delete markers and keeps the earlier object versions
+  unless a lifecycle rule (`noncurrent_version_days`) expires them. Member policies
+  (`org` and `own`) do not grant `s3:ListBucketVersions` or `s3:DeleteObjectVersion`, so members
+  cannot remove old versions.
+- **`seshi sessions rm <format> <id> --owner <owner> --purge`** is for admins who need to erase a
+  session immediately, such as one that captured a secret. It validates the full version listing
+  first, then writes a minimal redacted `metadata.json` tombstone (including when upgrading a prior
+  `rm` tombstone or when a session folder has spans or review notes without live metadata). It then
+  deletes every other object version and delete marker under the session folder (traces, spans,
+  review notes, and any other objects) and `assembly/pending/<archive>`, keeping only that live
+  minimal tombstone so laptops cannot upload the session again and `seshi store check` stays clean.
+  Before returning success, it verifies that one latest minimal redacted tombstone remains. On an
+  unversioned `s3://` bucket, `--purge` deletes every other object in the session folder and leaves
+  the same minimal tombstone.
+
+**What a purge tombstone keeps.** The live `metadata.json` left by `--purge` keeps only the fields
+required by `seshi/metadata/1`:
+
+- `schema`: `"seshi/metadata/1"`
+- `owner`: the owner id (already the folder name `owners/<owner>/`, so admins know whose session was erased)
+- `archive_id`: the session's SHA-256 archive id
+- `session_id`: `redacted-<archive_id>` (non-identifying replacement for the user-supplied session id; re-upload blocking checks `archive_id` and `status`)
+- `format`: the format adapter name (for example, `claude-code`)
+- `status`: `"redacted"`
+- `traces`: `[]`
+- `writer`: `{"kind": "admin", "principal": "redacted", "source_id": "purge"}` (no writer email, username, or credential id)
+- `owner_basis`: the prior owner basis (`verified`, `claimed`, or `service`)
+- `visibility`: `"owner"`
+- `created_at` and `updated_at`: the purge timestamp
+
+`--purge` removes all optional fields (`claims`, `labels`, `project`, `branch`, `repo`, `provenance`,
+`parent_session_id`, `native_session_id`, `models`, `redaction`, and `applied`).
+
+`--purge` supports only `s3://` stores (AWS S3 and S3-compatible buckets such as MinIO and RustFS
+via `--endpoint`). Every other scheme refuses with exit 3 before any store I/O. Local `file://`
+stores keep no old versions, so plain `seshi sessions rm` removes traces without leaving prior
+versions behind, but it keeps live `metadata.json` fields such as `repo`, `labels`, and `claims`.
+Plain `rm` on `file://` is not equivalent to `--purge`. Google Cloud Storage
+(`gs://`) and Azure Blob Storage (`az://`) refuse because soft delete or retention policies on those
+providers can keep deleted versions; use the provider's console or tools to erase versions there.
+Cloudflare R2 (`r2://`) also refuses by scheme before any store I/O, even with a custom endpoint.
+S3-compatible `s3://` endpoints that answer `501 NotImplemented` on version listing refuse with
+exit 3 as well.
+
+After `--purge`, `seshi sessions ls` prints `owner/archive_id` for the purged row, because the
+tombstone drops the original `session_id`. Passing that `owner/archive_id` to `seshi sessions read`
+resolves the tombstone and reports it as redacted.
+
+On AWS S3, running `--purge` with a key that lacks `s3:ListBucketVersions` or
+`s3:DeleteObjectVersion` fails with exit 5 and names the missing permission. On other
+S3-compatible stores, exit 5 says the store refused version listing or version deletion. If
+deletion fails partway through, `--purge` reports what was erased, what remains (or that remaining
+versions are unknown if verification failed), that the session is already tombstoned for readers,
+and to rerun `--purge` with an admin key.
+
+**Concurrent uploads.** Before purging, stop the owner's laptop uploads for that session if
+possible (for example, `seshi capture pause` or `seshi capture off --session <id>`). `--purge`
+writes the tombstone first so new uploads are refused, then sweeps and re-lists up to three times
+with a short delay. An in-flight upload that started before the tombstone landed can still finish after the final sweep.
+It can write a review note (`review/`) after `--purge` exits 0, or finish writing a trace and clean
+it up with an ordinary delete, which leaves a version behind a delete marker.
+If the last pass still sees new versions, `--purge` exits 6 and asks you to rerun it once uploads
+stop. If uploads may have overlapped with the purge, rerun `--purge` once uploads stop even after
+exit 0.
 
 ### Owners that are not IAM user names
 
