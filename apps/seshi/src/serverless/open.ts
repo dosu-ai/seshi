@@ -18,7 +18,12 @@ import { buildInstance, type Instance, readRedactionPacks } from "@seshi/instanc
 import type { Integration } from "@seshi/kit";
 import { type LayoutMarker, type OwnerBasis, type StorageView, VERSION } from "@seshi/model";
 import { noHealth, type Reviewer } from "@seshi/pipeline";
-import { ProviderError, providerFactory, reviewerFromConfig } from "@seshi/review";
+import {
+  decisionModelFactory,
+  ProviderError,
+  providerFactory,
+  reviewerFromConfig,
+} from "@seshi/review";
 import { defaultIndexPath, SearchService } from "@seshi/search";
 import {
   FsStore,
@@ -242,6 +247,9 @@ async function reviewerFor(
     keyless.has(p.id) ? { ...p, on_failure: "skip" as const, retries: 0 } : p,
   );
   const real = providerFactory();
+  const realDecisionModels = decisionModelFactory();
+  const noKey = (provider: string) =>
+    new ProviderError("no_key", false, `no ${provider} key on this machine`);
   return reviewerFromConfig(
     { review: { policies } },
     {
@@ -252,7 +260,18 @@ async function reviewerFor(
           model: step.model,
           endpoint: step.base_url ?? "",
           complete: async () => {
-            throw new ProviderError("no_key", false, `no ${step.provider} key on this machine`);
+            throw noKey(step.provider);
+          },
+        };
+      },
+      decisionModels: (step, instructions, policy) => {
+        if (!keyless.has(policy)) return realDecisionModels(step, instructions, policy);
+        return {
+          kind: step.provider,
+          model: step.model,
+          endpoint: step.base_url ?? "",
+          decide: async () => {
+            throw noKey(step.provider);
           },
         };
       },

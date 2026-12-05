@@ -228,13 +228,20 @@ export { type RecordsSection, recordsSection } from "./records";
 export { type RedactionSection, redactionSection } from "./redaction";
 export {
   BUILT_PROVIDERS,
+  DECISION_PROVIDERS,
   DEFAULT_BASE_URLS,
   DEFAULT_DECISION_MAX_TOKENS,
+  DEFAULT_DECISION_MODEL_TIMEOUT_MS,
   DEFAULT_MAX_INPUT_CHARS,
+  DEFAULT_MAX_INPUT_TOKENS,
+  DEFAULT_MODELS,
   DEFAULT_REDACTOR_MAX_TOKENS,
   DEFAULT_REVIEW_MODEL,
   DEFAULT_REVIEW_TIMEOUT_MS,
+  DEFAULT_THRESHOLDS,
+  decidesOnly,
   EFFORTS,
+  maxInputCharsOf,
   PROVIDERS,
   type ResolvedStep,
   type ReviewCategory,
@@ -245,6 +252,8 @@ export {
   resolveSteps,
   reviewPromptFiles,
   reviewSection,
+  type Thresholds,
+  TYPESAFE_SHORT_CONTEXT_CHARS,
 } from "./review";
 export {
   type LanceSection,

@@ -263,7 +263,16 @@ export interface ReviewRecord {
   unmatched?: number;
   /** How many parts the envelope was split into to fit the model's input (F3.7). */
   parts?: number;
+  /** A decision model's scores, part by part up to the part that decided; absent for an LLM. */
+  scores?: ReviewScores[];
   failure?: ReviewFailure;
+}
+
+/** A decision model's two numbers for one part (F3.1): the chance something must be removed,
+ * and the chance the part must not be stored at all. Never text. */
+export interface ReviewScores {
+  flag: number;
+  drop: number;
 }
 
 export interface ReviewFailure {
