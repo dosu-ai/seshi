@@ -179,6 +179,11 @@ users named for their owners. It did not cover [the tag variant](#owners-that-ar
 roles or SSO. When a key lacks a permission, `seshi init --serverless` and `seshi doctor` say which
 request the bucket refused and which kind of key it takes.
 
+A second test on a real AWS account in December 2026 ran `seshi sessions rm --purge` with these
+policies. The admin key purged a live session and a deleted one, and S3 then held only the
+redacted `metadata.json`. The `org` and `own` keys exited 5, and S3 refused their direct requests
+to list or delete object versions.
+
 S3 answers a read of a missing object with `404` only when the key's `s3:ListBucket` grant
 covers that object. S3 checks the object's key against the grant's `s3:prefix` patterns, so the
 policies below list `seshi.json`, `config/` and the owners' folders. A read of a missing object
@@ -348,6 +353,10 @@ required by `seshi/metadata/1`:
 
 `--purge` removes all optional fields (`claims`, `labels`, `project`, `branch`, `repo`, `provenance`,
 `parent_session_id`, `native_session_id`, `models`, `redaction`, and `applied`).
+
+`--purge` does not change the change log. Earlier entries under `owners/<owner>/changes/` for the
+session keep its original `session_id`, its writer and its content hashes. They hold no transcript
+text.
 
 `--purge` supports only `s3://` stores (AWS S3 and S3-compatible buckets such as MinIO and RustFS
 via `--endpoint`). Every other scheme refuses with exit 3 before any store I/O. Local `file://`
