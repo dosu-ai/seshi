@@ -1,0 +1,101 @@
+# syntax=docker/sandbox-kit:3@sha256:fcd2684c83ae7b17dd4b757d8ff1ab207908453cd457e013c21cc574fd6e20cd
+# seshi for Docker Sandboxes: a mixin for the stock claude and codex agents. It installs a
+# released seshi, hooks it into the agents when the sandbox is created, and keeps it signed in
+# on every boot, so every session the agent runs is captured, redacted in the sandbox, and
+# uploaded to a seshi server. deploy/sandbox/README.md explains each part.
+schemaVersion: "3"
+kind: mixin
+displayName: seshi session capture
+description: >-
+  Captures every Claude Code and Codex session in the sandbox, redacts it, and uploads it to
+  your seshi server.
+sourceUrl: https://github.com/dosu-ai/seshi
+licenses: [MIT]
+
+args:
+  version:
+    # The seshi release this kit installs. scripts/release-version.ts rewrites it, and the
+    # pattern that admits only it, with each release, so the kit at tag vX.Y.Z installs seshi
+    # X.Y.Z. The Dockerfile checks the archive against the digests committed for that release
+    # alone, so no other version is offered: another release needs that release's kit.
+    default: "0.55.0"
+    pattern: '^0\.55\.0$'
+    description: seshi release to install (this kit's release only)
+    buildArg: SESHI_VERSION
+  server:
+    # Plain HTTP only to a server on this machine; anything that crosses a network must be
+    # HTTPS. From sbx 0.55 the proxy adds the stored token only to HTTPS requests, so a sandbox
+    # using a server on this machine is signed in inside it (`seshi-sandbox login`).
+    default: "http://host.docker.internal:7200"
+    pattern: '^(http://host\.docker\.internal|https://[A-Za-z0-9.-]+)(:[0-9]{1,5})?$'
+    description: The seshi server's URL, as the sandbox reaches it (https, or http://host.docker.internal for this machine)
+  host:
+    # The proxy on the host rewrites host.docker.internal to localhost, so a server on this
+    # machine is localhost:<port> here. A remote HTTPS server is its DNS name with :443 (or its
+    # custom port). Always include the port so the network rule and token injection are scoped.
+    default: "localhost:7200"
+    pattern: '^[A-Za-z0-9.-]+:[0-9]{1,5}$'
+    description: The seshi server as the sandbox proxy sees it (host:port, e.g. localhost:7200 or seshi.example.com:443)
+
+provides: ["seshi@${{ kit.args.version }}"]
+
+# Orders this kit's hooks after the agent's own: the claude and codex workloads write
+# settings.json and config.toml in their install hooks, and seshi adds its hooks to those.
+integrates: ["claude", "codex"]
+
+capabilities:
+  # The seshi server, and nothing else. Only sandboxes created with this kit get the rule.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - "${{ kit.args.host }}"
+
+  # The upload credential, kept on the host: `sbx secret set seshi`. The sandbox sees a
+  # placeholder in SESHI_TOKEN, and the proxy puts the real token in the Authorization header
+  # of requests to the server (HTTPS only from sbx 0.55). Optional: without it, the kit still
+  # captures, and a person signs in inside the sandbox with `seshi-sandbox login`.
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: seshi upload token (a device token from `seshi tokens create device`)
+    config:
+      service: seshi
+      phase: runtime
+      apiKey:
+        name: SESHI_TOKEN
+        proxyManaged: true
+        inject:
+          - domain: "${{ kit.args.host }}"
+            header: Authorization
+            format: "Bearer %s"
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: [/usr/local/bin/seshi-sandbox, setup]
+          user: agent
+          env: [CODEX_HOME, CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME, XDG_STATE_HOME]
+          description: Add seshi's capture hooks to Claude Code and Codex
+      startup:
+        - command:
+            - /usr/local/bin/seshi-sandbox
+            - start
+            - "--server=${{ kit.args.server }}"
+            - "--host=${{ kit.args.host }}"
+          user: agent
+          background: true
+          env:
+            - SESHI_TOKEN
+            - CODEX_HOME
+            - CLAUDE_CONFIG_DIR
+            - XDG_CONFIG_HOME
+            - XDG_STATE_HOME
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+            - NODE_EXTRA_CA_CERTS
+            - SSL_CERT_FILE
+          description: Sign in to the seshi server and send sessions an earlier run left queued
