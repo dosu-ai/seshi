@@ -1,6 +1,7 @@
-/** Every push to main that carries a Conventional Commit is a release (F8.4, X3.8).
- * semantic-release reads the commits since the last `vX.Y.Z` tag and picks the next version;
- * then, in this order:
+/** Releases run as a weekly train, Wednesdays, and by hand (ci.yml's `release` job), not on every
+ * push to main (F8.4, X3.8). Each run that finds a release-triggering commit (feat, fix, perf,
+ * or a breaking change) since the last tag is a release: semantic-release reads the commits since the last `vX.Y.Z` tag and picks the next
+ * version; then, in this order:
  *
  * 1. prepare: scripts/release-version.ts writes it into packages/ts/model/package.json (the
  *    repository's one version: what traces record as their normalizer, what /healthz and

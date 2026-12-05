@@ -37,12 +37,13 @@ import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
 import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
-import { BUSY_WINDOW_MS, passUntilSettled } from "./passes";
+import { sendInBatches } from "./passes";
 
 const USAGE = [
   "usage: seshi upload <path>… [--agent <agent>] [--private] [--json]",
-  "       seshi upload --since <duration> [--agent <agent>] [--limit <n>] [--private] [--dry-run] [--json]",
+  "       seshi upload (--since <duration> | --all) [--agent <agent>] [--limit <n>] [--private] [--dry-run] [--json]",
   "",
+  "  --all       every past session of the installed agents, however old (no date range)",
   "  --dry-run   count what would be sent (sessions, repos, dates); reads transcripts here, sends nothing",
   "  --limit     send only the <n> most recently active sessions not yet stored",
   "  --private   store the sessions it adds owner-only (seshi share makes one visible later)",
@@ -120,6 +121,8 @@ export interface UploadOptions {
   agents: CaptureAgent[];
   positionals: string[];
   sinceMs: number | undefined;
+  /** Every past session of the agents, however old: `--all`, a backfill with no date range. */
+  all?: boolean;
   /** New sessions are stored owner-only. */
   private?: boolean;
   limit?: number;
@@ -175,6 +178,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   let values: {
     agent?: string;
     since?: string;
+    all?: boolean;
     limit?: string;
     private?: boolean;
     "dry-run"?: boolean;
@@ -186,6 +190,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       options: {
         agent: { type: "string" },
         since: { type: "string" },
+        all: { type: "boolean" },
         limit: { type: "string" },
         private: { type: "boolean" },
         "dry-run": { type: "boolean" },
@@ -196,11 +201,14 @@ export async function run(ctx: CommandContext): Promise<number> {
   } catch (err) {
     return helpOrUsageError(ctx, json, (err as Error).message, USAGE);
   }
-  if (positionals.length === 0 && values.since === undefined) {
+  if (values.all && values.since !== undefined) {
+    return helpOrUsageError(ctx, json, "give --since or --all, not both", USAGE);
+  }
+  if (positionals.length === 0 && values.since === undefined && !values.all) {
     return helpOrUsageError(
       ctx,
       json,
-      "name a transcript or a folder, or --since <duration>",
+      "name a transcript or a folder, or --since <duration>, or --all",
       USAGE,
     );
   }
@@ -236,6 +244,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     agents,
     positionals,
     sinceMs,
+    ...(values.all ? { all: true } : {}),
     ...(values.private ? { private: true } : {}),
     ...(limit !== undefined ? { limit } : {}),
     ...(values["dry-run"] ? { dryRun: true } : {}),
@@ -408,8 +417,9 @@ async function upload(
         });
     }
   }
-  if (options.sinceMs !== undefined) {
-    const floor = now.getTime() - options.sinceMs;
+  if (options.all || options.sinceMs !== undefined) {
+    // `--all`: from the epoch, so every transcript the agents still keep, however old.
+    const floor = options.all ? 0 : now.getTime() - (options.sinceMs as number);
     for (const agent of agents) {
       const found = await sweepAgent(agent, host, floor, {
         onProblem: (problem) =>
@@ -638,29 +648,29 @@ async function upload(
         // Progress on stderr: a backfill of many sessions takes minutes, more when the server
         // is busy, and the list of outcomes only comes at the end. Sent in batches, most
         // recently active first, so a cancel stops soon and keeps the newest.
-        let sent = 0;
         let lastLine = 0;
-        // One busy-server window for the whole run, not one per batch.
-        const giveUpAt = Date.now() + BUSY_WINDOW_MS;
         if (progress && all.length > 1) ctx.stderr(`seshi: uploading ${all.length} sessions…`);
-        for (let i = 0; i < all.length && !signIn && !signal?.aborted; i += BATCH) {
-          const batch = new Set(all.slice(i, i + BATCH));
-          signIn = await passUntilSettled(runtime.uploader, lock, batch, {
-            giveUpAt,
-            ...(signal ? { signal } : {}),
-            onPass: (pass) => {
-              sent += pass.uploaded;
-              if (!progress || pass.busyMs === undefined || Date.now() - lastLine < 10_000) return;
-              lastLine = Date.now();
-              ctx.stderr(
-                `seshi: the server is busy; ${sent} sent so far, trying again in ${Math.ceil(pass.busyMs / 1000)}s`,
-              );
-            },
-          });
-          const done = Math.min(i + BATCH, all.length);
-          if (progress && all.length > BATCH && done < all.length) {
-            ctx.stderr(`seshi: ${done} of ${all.length} sessions done (Ctrl-C to stop)`);
-          }
+        const sent = await sendInBatches(runtime.uploader, lock, all, {
+          batch: BATCH,
+          ...(signal ? { signal } : {}),
+          onPass: (pass, sentSoFar) => {
+            if (!progress || pass.busyMs === undefined || Date.now() - lastLine < 10_000) return;
+            lastLine = Date.now();
+            ctx.stderr(
+              `seshi: the server is busy; ${sentSoFar} sent so far, trying again in ${Math.ceil(pass.busyMs / 1000)}s`,
+            );
+          },
+          onBatch: (done) => {
+            if (progress && all.length > BATCH && done < all.length) {
+              ctx.stderr(`seshi: ${done} of ${all.length} sessions done (Ctrl-C to stop)`);
+            }
+          },
+        });
+        signIn = sent.signIn;
+        if (sent.gaveUp && progress) {
+          ctx.stderr(
+            `seshi: the server stayed busy; ${sent.sent} sent, the rest is left to the background uploader`,
+          );
         }
         await forgetUnsent();
       } finally {

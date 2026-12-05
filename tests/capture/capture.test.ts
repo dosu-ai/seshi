@@ -1102,6 +1102,29 @@ describe("seshi upload (F8.1)", () => {
     expect((await stored())?.status).toBe("stored");
     expect((await machine.seshi(["upload"])).code).toBe(2);
     expect((await machine.seshi(["upload", "--since", "lots"])).code).toBe(2);
+    expect((await machine.seshi(["upload", "--since", "7d", "--all"])).code).toBe(2);
+  });
+
+  it("backfills every past session with --all, however old", async () => {
+    const old = "3a2e3d4c-5b6a-4789-9abc-def012345678";
+    const oldFile = join(file, "..", `${old}.jsonl`);
+    // Started twenty years before the fixture: past any date range a person would type.
+    writeFileSync(oldFile, HEAD.replaceAll('"2026-', '"2006-'));
+    const past = new Date("2006-09-01T00:00:00Z");
+    utimesSync(oldFile, past, past);
+    const ranged = JSON.parse(
+      (await machine.seshi(["upload", "--since", "3650d", "--dry-run", "--json"])).out,
+    );
+    expect(ranged.preview.sessions).toBe(1);
+    const preview = JSON.parse(
+      (await machine.seshi(["upload", "--all", "--dry-run", "--json"])).out,
+    );
+    expect(preview.preview).toMatchObject({ sessions: 2, over_limit: 0 });
+    const run = await machine.seshi(["upload", "--all", "--agent", "claude-code", "--private"]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain("Collected 2 sessions");
+    expect(await stored(old)).toMatchObject({ status: "stored", visibility: "owner" });
+    expect(await stored()).toMatchObject({ status: "stored", visibility: "owner" });
   });
 
   it("previews a backfill with --dry-run, sending and recording nothing", async () => {
