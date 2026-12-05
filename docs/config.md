@@ -917,7 +917,12 @@ in any of them.
 | Key | Default | |
 |---|---|---|
 | `enabled` | the shared config's `search.enabled` | Keep a search index on this machine. `seshi init --serverless` writes the shared config's value here |
-| `scope` | `"visible"` | What the index holds: `"mine"` (your sessions only; the scope for a key that reads only its own folder, which `seshi init --serverless` sets for such a key), `"visible"` (yours and every `org` session), or `"all"` (every session the key can read). To see other owners' private sessions in results, pass `--include-private`. At the default scope the flag builds a temporary index for that command. Changing it (or the owner) empties the index and builds it again |
+| `scope` | `"visible"` | What the laptop indexes. `"mine"` holds only your sessions. `seshi init --serverless` selects it when the key can list only its own folder. `"visible"` holds yours and the team's. `"all"` holds every session the key can read. Changing scope or owner rebuilds the index. |
+
+To include other owners' private sessions in `search`, `sql` or `sessions recent`, set
+`scope = "all"` under `[search]` and pass `--include-private`. At `"visible"` or `"mine"`
+those queries reject the flag. The same applies to MCP's `search` and `sql` tools.
+Bucket reads such as `sessions ls` and `sessions read` accept the flag at any scope.
 
 **`[local]`** is the old name of `[serverless]` (F11.1), from local mode, and is still read:
 `local.config` (`SESHI_LOCAL__CONFIG`) names a server config whose `[store]` gives the bucket,

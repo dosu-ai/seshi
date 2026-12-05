@@ -15,7 +15,8 @@ import { USER_AGENT } from "../user-agent";
 import type { CommandContext } from "./index";
 
 const USAGE = `usage: seshi mcp [--server <url>] [--token <token> [--user <name>]] [--tools ${TOOL_NAMES.join(",")}]
-                 [--include-private]   serverless mode: owner-only sessions too
+                 [--include-private]   serverless: read other owners' private sessions
+  With this flag, search and sql require search.scope = "all". list_sessions uses the configured index.
   An MCP server on stdin and stdout for coding agents, with this machine's seshi login
   (or --token, or SESHI_TOKEN). For example: claude mcp add seshi -- seshi mcp`;
 

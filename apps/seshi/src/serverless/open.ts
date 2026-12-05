@@ -1,7 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import {
   type BaseLayer,
   type CliConfig,
@@ -12,6 +10,7 @@ import {
   loadServerlessConfig,
   resolveSteps,
   revealBucketCredentials,
+  type SearchScope,
   type ServerConfig,
   secretsIn,
 } from "@seshi/config";
@@ -20,13 +19,7 @@ import type { Integration } from "@seshi/kit";
 import { type LayoutMarker, type OwnerBasis, type StorageView, VERSION } from "@seshi/model";
 import { noHealth, type Reviewer } from "@seshi/pipeline";
 import { ProviderError, providerFactory, reviewerFromConfig } from "@seshi/review";
-import {
-  defaultIndexPath,
-  MEMORY_INDEX,
-  type OpenIndex,
-  SearchService,
-  SqliteIndex,
-} from "@seshi/search";
+import { defaultIndexPath, SearchService } from "@seshi/search";
 import {
   FsStore,
   NoLayout,
@@ -100,6 +93,7 @@ export interface ServerlessOpenOptions {
 }
 
 export interface ServerlessBucket {
+  searchScope: SearchScope;
   includePrivate: boolean;
   instance: Instance;
   owner: string;
@@ -485,15 +479,7 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
   const reviewer = options.write ? await reviewerFor(config, resolved.missing, log) : undefined;
 
   const searchOn = options.search ?? options.cli.search.enabled ?? config.search.enabled;
-  const includePrivate = options.includePrivate ?? false;
-  const widen = includePrivate && options.cli.search.scope === "visible";
-  const scope = widen ? "all" : options.cli.search.scope;
-  // Keep the daemon's index at its configured scope. A SQL worker needs a file it can open.
-  let privateDir: string | undefined;
-  const openPrivateIndex: OpenIndex = async (index) => {
-    privateDir ??= mkdtempSync(join(tmpdir(), "seshi-private-search-"));
-    return new SqliteIndex({ ...index, path: join(privateDir, "index.sqlite") });
-  };
+  const scope = options.cli.search.scope;
   const records = new FsStore(paths.records);
 
   let instance: Instance;
@@ -518,7 +504,6 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
         ? new SearchService({
             store,
             deployment: marker.deployment_id,
-            ...(widen && config.search.path !== MEMORY_INDEX ? { open: openPrivateIndex } : {}),
             scope: scope === "all" ? "all" : `${scope}:${owner}`,
             settings: {
               path:
@@ -570,7 +555,8 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
 
   return {
     instance,
-    includePrivate,
+    includePrivate: options.includePrivate ?? false,
+    searchScope: scope,
     owner,
     marker,
     settings,
@@ -581,12 +567,6 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
     review: { required, missing: resolved.missing },
     writable,
     ...(storage_ ? { storage: storage_ } : {}),
-    close: async () => {
-      try {
-        await instance.close();
-      } finally {
-        if (privateDir) rmSync(privateDir, { recursive: true, force: true });
-      }
-    },
+    close: () => instance.close(),
   };
 }

@@ -7,6 +7,7 @@ import {
   type TokenKind,
   type TokenRequest,
 } from "@seshi/client";
+import type { SearchScope } from "@seshi/config";
 import type { Instance } from "@seshi/instance";
 import {
   type Identity,
@@ -114,6 +115,7 @@ export function sessionRefText(ref: SessionRef): string {
 
 export interface Backend {
   readonly includePrivate?: boolean;
+  readonly searchScope?: SearchScope;
   mode: "server" | "serverless";
   where: string;
   me(): Promise<Identity>;
@@ -144,7 +146,7 @@ export interface Backend {
   /** One read-only SELECT over the index's views: the server's `POST /v1/sql`, or a local
    * worker over a serverless laptop's own index. */
   sql(request: SqlRequest, hooks?: SearchHooks): Promise<SqlResult>;
-  sqlSchema(window?: { since?: string; until?: string }, hooks?: SearchHooks): Promise<SqlSchema>;
+  sqlSchema(window?: { since?: string; until?: string }): Promise<SqlSchema>;
   /** Sessions by who, where and when, from the search index (`list_sessions`). */
   searchSessions(request: SessionListRequest, hooks?: SearchHooks): Promise<SessionList>;
   /** Part of a session's events (`read_session`). */
@@ -229,6 +231,15 @@ export class ServerBackend implements Backend {
   async close(): Promise<void> {}
 }
 
+function requirePrivateIndex(scope: SearchScope): void {
+  if (scope === "all") return;
+  const message =
+    scope === "mine"
+      ? 'This index holds only your sessions (search.scope = "mine"). --include-private has nothing more to show.'
+      : `This index holds only your sessions and the team's. To search other owners' private sessions, set scope = "all" under [search] in your CLI config.toml.`;
+  throw new Refused(EXIT.config, "search_scope", message);
+}
+
 /** Serverless mode (F11): this machine reads and writes the bucket as a member of its owner.
  * The visibility rule is applied here (F11.5); what the key may do is the bucket's to decide
  * (F11.4), and a refusal becomes a message. */
@@ -236,6 +247,10 @@ export class ServerlessBackend implements Backend {
   readonly mode = "serverless";
 
   constructor(readonly bucket: ServerlessBucket) {}
+
+  get searchScope(): SearchScope {
+    return this.bucket.searchScope;
+  }
 
   get includePrivate(): boolean {
     return this.bucket.includePrivate;
@@ -404,6 +419,7 @@ export class ServerlessBackend implements Backend {
     return search;
   }
   async search(request: SearchRequest, hooks: SearchHooks = {}): Promise<SearchResults> {
+    if (this.includePrivate) requirePrivateIndex(this.searchScope);
     return (await this.index(hooks)).search(this.viewer(), request);
   }
   async searchSessions(request: SessionListRequest, hooks: SearchHooks = {}): Promise<SessionList> {
@@ -456,18 +472,14 @@ export class ServerlessBackend implements Backend {
   }
 
   async sql(request: SqlRequest, hooks: SearchHooks = {}): Promise<SqlResult> {
+    if (this.includePrivate) requirePrivateIndex(this.searchScope);
     const sql = this.localSql();
     await this.index(hooks);
     return sql.query(this.sqlCaller(), request);
   }
 
-  async sqlSchema(
-    window: { since?: string; until?: string } = {},
-    hooks: SearchHooks = {},
-  ): Promise<SqlSchema> {
-    const sql = this.localSql();
-    await this.index(hooks);
-    return sql.schema(this.sqlCaller(), window);
+  sqlSchema(window: { since?: string; until?: string } = {}): Promise<SqlSchema> {
+    return this.localSql().schema(this.sqlCaller(), window);
   }
   private noTokens(): never {
     throw new Refused(
@@ -500,6 +512,8 @@ export interface DeleteConfirmation {
 }
 
 export type OpenBackendOptions = {
+  /** Check the laptop's scope before opening the bucket for an indexed query. */
+  indexedQuery?: boolean;
   server?: string;
   /** Serverless mode: read owner-only sessions too (`--include-private`). */
   includePrivate?: boolean;
@@ -514,6 +528,8 @@ export async function openBackend(
   options: OpenBackendOptions = {},
 ): Promise<Backend> {
   if (options.server === undefined && isServerless(account.cli)) {
+    if (options.indexedQuery && options.includePrivate)
+      requirePrivateIndex(account.cli.search.scope);
     const { openServerless } = await import("./serverless/open");
     const bucket = await openServerless({
       cli: account.cli,

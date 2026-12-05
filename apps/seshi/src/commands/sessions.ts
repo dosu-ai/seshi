@@ -40,8 +40,9 @@ const USAGE = `usage: seshi sessions ls [--owner <id>] [--limit N] [--after <cur
        seshi sessions export <format> <session-id> [--format seshi|letta|otlp|atif] [--hash <h>] [-o <file>] [--owner <id>]
        seshi sessions rm <format> <session-id> [--owner <id>] [--yes]
        seshi sessions visibility <format> <session-id> org|owner [--owner <id>]
-       (each also takes --server <url> and --json; in serverless mode, ls, show and export
-        take --include-private to read others' owner-only sessions too)`;
+       (each also takes --server <url> and --json)
+       In serverless mode, ls, read, show and export take --include-private.
+       For recent, --include-private requires search.scope = "all".`;
 
 const OPTIONS = {
   server: { type: "string" },
@@ -739,6 +740,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     account = openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     const server = {
+      indexedQuery: sub === "recent",
       ...(values.server ? { server: values.server } : {}),
       ...(values["include-private"] ? { includePrivate: true } : {}),
     };

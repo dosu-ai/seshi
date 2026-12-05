@@ -46,7 +46,7 @@ const USAGE = [
   "                    [--since <time|7d>] [--until <time|7d>] [--sort relevance|recent]",
   "                    [--limit <n>] [--matches <n>] [--cursor <c>]",
   "                    [--server <url>] [--token <t> [--user <name>]] [--config <file>] [--set path=value]… [--json]",
-  "                    [--include-private]   serverless mode: owner-only sessions too",
+  '                    [--include-private]   serverless: include other owners\' private sessions (requires search.scope = "all")',
   "       seshi search --status | --rebuild [--wait] | --scrub [--config <file>] [--set path=value]… [--json]",
   "       seshi search --status --server <url> [--token <t>] [--config <file>]…   with that server's sql workers",
 ].join("\n");
@@ -707,6 +707,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       // Spelled as the uploader records its target (capture-runtime's serverless sink).
       const searched = `serverless: ${serverlessOf(cli)?.url ?? "the bucket"}`;
       backend = await openBackend(ctx, account, {
+        indexedQuery: mode === "query",
         includePrivate: mode === "query" && values["include-private"] === true,
       });
       if (mode === "query") {

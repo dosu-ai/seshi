@@ -113,6 +113,7 @@ repository's code.
 | `doctor --config <file> [--set path=value]… [--server <url>]` | A server's own checks, where its config is: its search index can be read, the worker's keys can write its location (LanceDB), it caught up recently, and (LanceDB) it holds fewer than 10M records ([search.md](search.md#a-shared-index-lancedb)). `--server` adds the running server's sql workers (an admin's login). `--json`: `{server: [checks]}`. Changes nothing but a probe object it writes and deletes. Exit 8 when a check failed |
 | `explore [--port <n>] [--no-open] [--server <url>] [--since <duration>] [--include-private]` | A local, read-only web page for the same three views as `doctor`, side by side: every session seen in the past 7 days (`--since`), and for one session its checks, the pipeline (transcript bytes → records → redacted → sent → stored), the local transcript (re-normalized and redacted with this machine's rules, never raw) beside the stored records, a timeline and the raw evidence. Serves on 127.0.0.1 only and prints the address with a one-time token (open it as printed); opens the browser unless `--no-open`; runs until Ctrl-C. Changes nothing ([capture.md](capture.md#exploring-sessions-in-a-browser)) |
 | `search <words…> [filters] [--include-private] [--json]`, `search --status\|--rebuild [--wait]\|--scrub` | Search what you may read (F10); see [search.md](search.md). In serverless mode it searches this machine's index ([serverless.md](serverless.md#search)). With a server config and `search.backend = "lance"`, `--rebuild` asks the worker to rebuild (`--wait` follows it to the switch, and gives up when nothing moves and no worker runs) and `--scrub` asks the worker to remove deleted text from the index's files now; both only record the request ([search.md](search.md#a-shared-index-lancedb)) |
+| `sql "<statement>" [--include-private] [--json]`, `sql --schema` | Run a read-only query over the session index. On a serverless laptop, `--include-private` requires `search.scope = "all"`. Schema discovery skips index catch-up. See [SQL](search.md#sql). |
 | `redact test [<file> \| -] [--pack <file>]… [--config]` | Check rule packs' test strings, and show how often each rule fires on a transcript or text and where, never what matched ([redaction.md](redaction.md#trying-and-applying-rules)) |
 | `redact backfill (--since <30d> \| --all) [--dry-run]` | Apply the server's current rules to stored sessions (F2.5, [redaction.md](redaction.md#trying-and-applying-rules)). Exit 8 when a session changed while it ran |
 | `redact sweep [--owner <id>]… [--dry-run]` | Delete the trace objects no session names that are over an hour old, as the worker does daily (F2.5, [redaction.md](redaction.md#trying-and-applying-rules)). Exit 1 when a session could not be swept |
@@ -146,8 +147,13 @@ the rest (F11.4):
 
 - Reads (`sessions ls`, `show`, `export`, `search`, `explore`, `doctor`) apply the server's
   rule: your own sessions and every `org` session. `sessions --owner bob` shows bob's `org`
-  sessions; `--limit` counts only sessions shown, so a page is short only at the end. `--include-private` on `sessions`, `search`, `sql`, `mcp` and `explore` shows owner-only sessions
-  too. It is not a permission: a key that can read the bucket can read every session.
+  sessions. `--limit` counts only sessions shown.
+- `--include-private` on `sessions ls`, `read`, `show`, `export` and `explore` includes private
+  sessions the key can read. For `search`, `sql` and `sessions recent`, set `scope = "all"`
+  under `[search]` in the CLI config and pass the flag. At `"visible"` or `"mine"`, those
+  commands exit 3 with the flag. `seshi mcp --include-private` starts at any scope. Its
+  `search` and `sql` tools follow the same rule. `list_sessions` uses the configured index,
+  and `read_session` reads the bucket directly.
 - Writes and deletes of your own sessions need no sign-in. For another owner's session
   (`sessions rm --owner bob`, `sessions visibility --owner bob`) the CLI tries, and a bucket
   refusal is exit 5 with a message that says which key it takes: `this key can't change

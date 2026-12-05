@@ -2,7 +2,7 @@
  * key the bucket limits, and the shared settings in `config/`. The bucket's permissions are
  * the only roles; a refusal becomes a message. */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliConfigSchema } from "@seshi/config";
@@ -20,7 +20,7 @@ import {
   type Store,
   setLayout,
 } from "@seshi/store";
-import { afterEach, assert, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MemorySecrets } from "../account/secrets";
 import { ServerlessBackend } from "../backend";
 import { Refused } from "../cli/failures";
@@ -66,6 +66,7 @@ interface KeyPolicy {
 class LimitedStore implements Store {
   /** Every prefix listed, in order. */
   readonly listed: string[] = [];
+  readonly reads: string[] = [];
   constructor(
     readonly inner: FsStore,
     readonly policy: KeyPolicy,
@@ -77,10 +78,12 @@ class LimitedStore implements Store {
     return this.policy[kind].some((p) => key.startsWith(p));
   }
   async get(key: string) {
+    this.reads.push(key);
     if (!this.may("read", key)) throw new AccessDenied("read", key);
     return this.inner.get(key);
   }
   async stat(key: string) {
+    this.reads.push(key);
     if (!this.may("read", key)) throw new AccessDenied("stat", key);
     return this.inner.stat(key);
   }
@@ -208,21 +211,53 @@ describe("two laptops on one bucket (F11.4, F11.5)", () => {
       sql: "SELECT DISTINCT s.session_id FROM sessions s JOIN events e USING (archive_id) ORDER BY 1",
       since: "400d",
     };
-    const alice = await laptop("alice", member("alice"), { write: false });
+    const alice = await laptop("alice", member("alice"), { scope: "all", write: false });
     expect((await alice.backend.sql(request)).rows).toEqual([["open"]]);
     expect((await bob.backend.sql(request)).rows).toEqual([["open"], ["private"]]);
     const curious = await laptop("alice", member("alice"), {
       includePrivate: true,
+      scope: "all",
       write: false,
     });
     expect((await curious.backend.sql(request)).rows).toEqual([["open"], ["private"]]);
-    const index = await curious.bucket.instance.search?.status();
-    assert.isDefined(index);
-    expect(index.sessions).toBe(2);
-    expect((await alice.bucket.instance.search?.status())?.sessions).toBe(1);
-    await curious.backend.close();
-    expect(existsSync(index.location)).toBe(false);
+    expect((await alice.backend.sql(request)).rows).toEqual([["open"]]);
   });
+
+  it("refuses a private query at visible scope before reading session data or creating a temporary index", async () => {
+    const privateDirs = () =>
+      readdirSync(tmpdir()).filter((name) => name.startsWith("seshi-private-search-"));
+    const before = privateDirs();
+    const { backend, store } = await laptop("alice", member("alice"), {
+      includePrivate: true,
+      write: false,
+    });
+    const refusal = {
+      exit: 3,
+      code: "search_scope",
+      message: expect.stringContaining('set scope = "all" under [search]'),
+    };
+    await expect(backend.search({ q: "work" })).rejects.toMatchObject(refusal);
+    await expect(backend.sql({ sql: "SELECT 1" })).rejects.toMatchObject(refusal);
+    expect([...store.reads, ...store.listed].filter((key) => key.startsWith("owners/"))).toEqual(
+      [],
+    );
+    expect(privateDirs()).toEqual(before);
+  });
+
+  it.each([false, true])(
+    "reads the schema of a cold index without catching up (includePrivate=%s)",
+    async (includePrivate) => {
+      const { backend, bucket, store } = await laptop("alice", member("alice"), {
+        includePrivate,
+        write: false,
+      });
+      expect((await backend.sqlSchema()).dialect).toBe("sqlite");
+      expect((await bucket.instance.search?.status())?.ready).toBe(false);
+      expect([...store.reads, ...store.listed].filter((key) => key.startsWith("owners/"))).toEqual(
+        [],
+      );
+    },
+  );
 
   it("fills a page past sessions the viewer may not read", async () => {
     const alice = await laptop("alice", member("alice"));
@@ -270,10 +305,24 @@ describe("two laptops on one bucket (F11.4, F11.5)", () => {
   it("searches its own sessions with scope mine, without listing other owners", async () => {
     const alice = await laptop("alice", member("alice"));
     await alice.bucket.instance.localSessions("alice", "claimed").ingest(upload("a1"));
-    const bob = await laptop("bob", ownOnly("bob"), { scope: "mine", includePrivate: true });
+    const bob = await laptop("bob", ownOnly("bob"), { scope: "mine" });
     await bob.bucket.instance.localSessions("bob", "claimed").ingest(upload("b1"));
     const found = await bob.backend.search({ q: "auth flow" });
     expect(found.results.map((r) => `${r.owner}/${r.session_id}`)).toEqual(["bob/b1"]);
+  });
+
+  it("explains why include-private adds nothing at mine scope", async () => {
+    const { backend } = await laptop("bob", ownOnly("bob"), {
+      scope: "mine",
+      includePrivate: true,
+      write: false,
+    });
+    await expect(backend.search({ q: "work" })).rejects.toMatchObject({
+      exit: 3,
+      code: "search_scope",
+      message:
+        'This index holds only your sessions (search.scope = "mine"). --include-private has nothing more to show.',
+    });
   });
 
   it("forgets other owners' sessions when the scope narrows to mine", async () => {

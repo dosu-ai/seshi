@@ -93,16 +93,41 @@ describe("a serverless machine", () => {
     try {
       const init = await bob.seshi(["init", "--serverless", "--url", url, "--owner", "bob"]);
       expect(init.code, init.err).toBe(0);
-      const search = async (...flags: string[]) => {
-        const run = await bob.seshi(["search", "auth flow", "--json", ...flags]);
-        expect(run.code, run.err).toBe(0);
-        return JSON.parse(run.out).results;
-      };
-      expect(await search()).toEqual([]);
-      expect(await search("--include-private")).toMatchObject([
-        { owner: "alice", session_id: "private-session" },
-      ]);
-      expect(await search()).toEqual([]);
+      for (const flags of [[], ["--include-private"]]) {
+        const schema = await bob.seshi(["sql", "--schema", "--json", ...flags]);
+        expect(schema.code, schema.err).toBe(0);
+        expect(JSON.parse(schema.out).index).toEqual({ backend: "sqlite", dialect: "sqlite" });
+      }
+      const commands = [
+        { args: ["search", "auth flow"], field: "results" },
+        {
+          args: ["sql", "SELECT owner, session_id FROM sessions", "--since", "400d"],
+          field: "rows",
+        },
+        { args: ["sessions", "recent", "--since", "400d"], field: "sessions" },
+      ];
+      for (const { args } of commands) {
+        const refused = await bob.seshi([...args, "--include-private", "--json"]);
+        expect(refused.code, refused.err).toBe(3);
+        expect(JSON.parse(refused.err).error).toEqual({
+          code: "search_scope",
+          message: `This index holds only your sessions and the team's. To search other owners' private sessions, set scope = "all" under [search] in your CLI config.toml.`,
+        });
+      }
+      const path = join(bob.configDir, "config.toml");
+      bob.cliConfig(readFileSync(path, "utf8").replace('scope = "visible"', 'scope = "all"'));
+      for (const { args, field } of commands) {
+        const flagged = await bob.seshi([...args, "--include-private", "--json"]);
+        expect(flagged.code, flagged.err).toBe(0);
+        expect(JSON.parse(flagged.out)[field]).toMatchObject(
+          field === "rows"
+            ? [["alice", "private-session"]]
+            : [{ owner: "alice", session_id: "private-session" }],
+        );
+        const normal = await bob.seshi([...args, "--json"]);
+        expect(normal.code, normal.err).toBe(0);
+        expect(JSON.parse(normal.out)[field]).toEqual([]);
+      }
     } finally {
       bob.cleanup();
     }
@@ -110,6 +135,15 @@ describe("a serverless machine", () => {
 
   it("refuses an ordinary command against a bucket nobody set up", async () => {
     machine.cliConfig(`[serverless]\nurl = "${url}-other"\nowner = "alice"\n`);
+    for (const args of [
+      ["search", "work"],
+      ["sql", "SELECT 1"],
+      ["sessions", "recent"],
+    ]) {
+      const refused = await machine.seshi([...args, "--include-private", "--json"]);
+      expect(refused.code, refused.err).toBe(3);
+      expect(JSON.parse(refused.err).error.code).toBe("search_scope");
+    }
     const ls = await machine.seshi(["sessions", "ls"]);
     expect(ls.code).toBe(3);
     expect(ls.err).toContain(`no seshi bucket at ${url}-other: run seshi init --serverless`);
