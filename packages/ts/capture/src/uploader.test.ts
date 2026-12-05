@@ -575,6 +575,31 @@ describe("the upload protocol", () => {
     expect(server.uploads[1]?.transcript).toBe(long + short("end"));
   });
 
+  it.each([
+    ["any agent", agent],
+    [
+      "an agent that cuts its own pieces",
+      { ...agent, chunkOf: (text: string) => text.slice(0, text.lastIndexOf("\n") + 1) },
+    ],
+  ])("ends a piece at its bytes when a line isn't UTF-8, for %s", async (_, which) => {
+    // 0xff decodes to U+FFFD, three bytes for one: the next piece must still start after it.
+    const bad = Buffer.concat([
+      Buffer.from('{"text":"a'),
+      Buffer.from([0xff]),
+      Buffer.from('b"}\n'),
+    ]);
+    writeFileSync(transcript(), Buffer.concat([Buffer.from(line("one")), bad]));
+    hooked();
+    await uploader({ agents: [which] }).pass();
+    const size = Buffer.byteLength(line("one")) + bad.length;
+    expect(session().file_offset).toBe(size);
+    appendFileSync(transcript(), line("two"));
+    hooked();
+    await uploader({ agents: [which] }).pass();
+    expect(server.uploads.at(-1)?.transcript).toBe(line("two"));
+    expect(session().file_offset).toBe(size + Buffer.byteLength(line("two")));
+  });
+
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
     // Found by the scenario explorer (33): a chunk landed but its answer was lost; the retry was
     // told the server's offset, which is the transcript's end, so nothing more went and no

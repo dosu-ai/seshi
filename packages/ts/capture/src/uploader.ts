@@ -212,6 +212,23 @@ export function rebuildKey(): string {
   return `rebuild-${randomUUID()}`;
 }
 
+function newlines(text: string): number {
+  let count = 0;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count++;
+  return count;
+}
+
+/** Where the first `lines` lines of `bytes` end: just past the newline ending the last. */
+function linesEnd(bytes: Buffer, lines: number): number {
+  let end = 0;
+  for (let i = 0; i < lines; i++) {
+    const at = bytes.indexOf(0x0a, end);
+    if (at === -1) break;
+    end = at + 1;
+  }
+  return end;
+}
+
 function transient(err: unknown): boolean {
   if (err instanceof ServerError) {
     return err.status >= 500 || err.status === 408 || err.status === 429;
@@ -1276,17 +1293,21 @@ export class Uploader {
       cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
     }
     // Only as far as the agent's log may be cut (Antigravity's: past a turn's answers), whole
-    // or not: the next piece goes on from where this one ends.
-    const upTo = (last: number, first?: boolean) => {
-      const text = bytes.subarray(0, last + 1).toString("utf8");
-      return agent.chunkOf ? agent.chunkOf(text, first) : text;
+    // or not: the next piece goes on from where this one ends. Where, in bytes: a byte that
+    // isn't UTF-8 decodes longer than it is, so the kept text's lines are counted instead.
+    const upTo = (last: number, first?: boolean): number => {
+      if (!agent.chunkOf) return last + 1;
+      return linesEnd(
+        bytes,
+        newlines(agent.chunkOf(bytes.subarray(0, last + 1).toString("utf8"), first)),
+      );
     };
-    let kept = upTo(cut);
+    let end = upTo(cut);
     // Nowhere it may be cut within the cap (a turn's answers longer than it): the first place
     // past it that it may be, not the last.
-    if (kept === "" && cut < full) kept = upTo(full, true);
-    if (kept === "") return null;
-    return { text: kept, end: start + Buffer.byteLength(kept) };
+    if (end === 0 && cut < full) end = upTo(full, true);
+    if (end === 0) return null;
+    return { text: bytes.subarray(0, end).toString("utf8"), end: start + end };
   }
 
   /** A session's labels, resolved by the uploader: with its own environment, for a session no
