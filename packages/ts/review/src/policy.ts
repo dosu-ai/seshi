@@ -120,8 +120,9 @@ export type DecisionModelFactory = (
 
 export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFactory {
   return (step, instructions) => {
-    const apiKey = step.api_key?.reveal();
-    if (step.provider === "typesafe" && step.base_url) {
+    if (step.provider === "typesafe") {
+      if (!step.base_url) throw new ReviewSetupError("typesafe needs a base_url");
+      const apiKey = step.api_key?.reveal();
       if (!apiKey) throw new ReviewSetupError("typesafe needs an api_key");
       return new TypeSafeDecision({
         model: step.model,

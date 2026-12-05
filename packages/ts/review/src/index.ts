@@ -23,7 +23,9 @@ export {
 } from "./eval";
 export { type OpenAiCompatibleOptions, OpenAiCompatibleProvider } from "./openai";
 export {
+  type DecisionModelFactory,
   type DecisionStep,
+  decisionModelFactory,
   type LoadOptions,
   loadPolicies,
   loadPolicy,

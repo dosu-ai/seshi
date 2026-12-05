@@ -125,7 +125,7 @@ describe("loadPolicy", () => {
     const policy = await loadPolicy(one({ ...jev, drop_when: ["anything about Project Falcon"] }));
     expect(policy.decision.provider).toBeInstanceOf(TypeSafeDecision);
     expect(policy.decision).toMatchObject({
-      timeoutMs: 10_000,
+      timeoutMs: 30_000,
       thresholds: { drop: 0.9, redact: 0.5 },
     });
     expect(policy.decision.provider).toMatchObject({

@@ -56,6 +56,9 @@ export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresho
 /** A decision model's call is fast; a hung one should fail over to a retry sooner. */
 export const DEFAULT_DECISION_MODEL_TIMEOUT_MS = 10_000;
 
+/** Jev with long context reads parts up to 100,000 characters and answers more slowly. */
+export const DEFAULT_LONG_CONTEXT_TIMEOUT_MS = 30_000;
+
 /** Record text per call to Jev without long context: its default limit is 32k tokens a
  * question, and 40,000 characters stayed under it on the densest parts measured. */
 export const TYPESAFE_SHORT_CONTEXT_CHARS = 40_000;
@@ -270,11 +273,7 @@ export function resolveSteps(policy: ReviewPolicy): {
     prompt_file: d.prompt_file,
     max_tokens: d.max_tokens ?? DEFAULT_DECISION_MAX_TOKENS,
     effort: d.effort,
-    timeout_ms:
-      d.timeout ??
-      (decidesOnly(decisionProvider)
-        ? DEFAULT_DECISION_MODEL_TIMEOUT_MS
-        : DEFAULT_REVIEW_TIMEOUT_MS),
+    timeout_ms: d.timeout ?? decisionTimeoutOf(decisionProvider, d.long_context),
     ...(decisionProvider === "typesafe" ? { long_context: d.long_context ?? true } : {}),
     ...(scored ? { thresholds: { ...scored, ...d.thresholds } } : {}),
   };
@@ -301,6 +300,12 @@ export function resolveSteps(policy: ReviewPolicy): {
 }
 
 type DecisionStepConfig = ReviewPolicy["decision"];
+
+function decisionTimeoutOf(provider: ReviewProvider, longContext: boolean | undefined): number {
+  if (!decidesOnly(provider)) return DEFAULT_REVIEW_TIMEOUT_MS;
+  if (provider === "typesafe" && longContext !== false) return DEFAULT_LONG_CONTEXT_TIMEOUT_MS;
+  return DEFAULT_DECISION_MODEL_TIMEOUT_MS;
+}
 
 function stepProblem(
   step: ResolvedStep,
@@ -340,6 +345,9 @@ function stepProblem(
   if (decisionOwn?.long_context !== undefined && step.provider !== "typesafe") {
     return "long_context applies to typesafe only";
   }
+  if (step.thresholds && step.thresholds.redact > step.thresholds.drop) {
+    return `thresholds.redact (${step.thresholds.redact}) is above thresholds.drop (${step.thresholds.drop}): a likely drop would be allowed`;
+  }
   return undefined;
 }
 
@@ -351,6 +359,18 @@ export const reviewPolicy = policyBase
     const redactor = stepProblem(steps.redactor, policy.redactor, "redactor");
     if (redactor && redactor !== decision) {
       ctx.addIssue({ code: "custom", path: ["redactor"], message: redactor });
+    }
+    if (
+      steps.decision.provider === "typesafe" &&
+      steps.decision.long_context === false &&
+      policy.max_input_chars !== undefined &&
+      policy.max_input_chars > TYPESAFE_SHORT_CONTEXT_CHARS
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["max_input_chars"],
+        message: `typesafe without long_context reads at most ${TYPESAFE_SHORT_CONTEXT_CHARS} characters a call: lower max_input_chars, or set long_context = true`,
+      });
     }
     if (
       policy.drop_when.length > 0 &&

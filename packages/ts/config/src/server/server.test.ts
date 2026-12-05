@@ -688,7 +688,7 @@ describe("review", () => {
       provider: "typesafe",
       model: "jev-latest",
       base_url: "https://api.typesafe.ai",
-      timeout_ms: 10_000,
+      timeout_ms: 30_000,
       long_context: true,
       thresholds: { drop: 0.9, redact: 0.5 },
     });
@@ -696,6 +696,7 @@ describe("review", () => {
     expect(r.api_key?.reveal()).toBe("sk-ant");
     expect(maxInputCharsOf(jev)).toBe(DEFAULT_MAX_INPUT_CHARS);
     expect(resolveSteps(short).decision).toMatchObject({
+      timeout_ms: 10_000,
       long_context: false,
       thresholds: { drop: 0.9, redact: 0.3 },
     });
@@ -731,6 +732,17 @@ describe("review", () => {
               decision: { ...ts, thresholds: { redact: 0 } },
               redactor: { provider: "anthropic", api_key: "k" },
             },
+            {
+              id: "g",
+              decision: { ...ts, thresholds: { redact: 0.95 } },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "h",
+              max_input_chars: 100_000,
+              decision: { ...ts, long_context: false },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
           ],
         },
       }),
@@ -741,6 +753,8 @@ describe("review", () => {
       "review.policies.3.decision: thresholds apply to decision models only (typesafe): an LLM answers with its own label",
       "review.policies.4.decision: long_context applies to typesafe only",
       "review.policies.5.decision.thresholds.redact: Too small: expected number to be >0",
+      "review.policies.6.decision: thresholds.redact (0.95) is above thresholds.drop (0.9): a likely drop would be allowed",
+      "review.policies.7.max_input_chars: typesafe without long_context reads at most 40000 characters a call: lower max_input_chars, or set long_context = true",
     ]);
   });
 

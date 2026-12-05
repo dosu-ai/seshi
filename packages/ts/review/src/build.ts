@@ -9,9 +9,10 @@ export async function reviewerFromConfig(
   options: ReviewerOptions = {},
 ): Promise<ModelReviewer | undefined> {
   if (config.review.policies.length === 0) return undefined;
-  const { providers, fetch, readFile, ...rest } = options;
+  const { providers, decisionModels, fetch, readFile, ...rest } = options;
   const policies = await loadPolicies(config.review.policies, {
     ...(providers ? { providers } : {}),
+    ...(decisionModels ? { decisionModels } : {}),
     ...(fetch ? { fetch } : {}),
     ...(readFile ? { readFile } : {}),
   });

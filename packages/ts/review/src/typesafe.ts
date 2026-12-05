@@ -97,6 +97,8 @@ export class TypeSafeDecision implements DecisionProvider {
       // Read only to choose the code: the body can echo the input, so it is never kept.
       const text = response.status === 400 ? await response.text().catch(() => "") : "";
       if (!text) await response.body?.cancel().catch(() => {});
+      if (request.signal?.aborted) throw new ProviderError("aborted", false, "aborted");
+      if (timeout.aborted) throw new ProviderError("timeout", true, "the call timed out");
       if (text.includes("max_tokens_exceeded")) {
         throw new ProviderError("too_long", false, "the part is longer than the model's context");
       }

@@ -513,9 +513,9 @@ Each step takes:
 | `prompt`, `prompt_file` | seshi's default prompt | One or the other; the file is read at start and again on every reload ([Reloading](#reloading)) |
 | `max_tokens` | `4096` (decision), `16000` (redactor) | Output cap of one call, the model's thinking included. Not for `typesafe`, which writes no text |
 | `effort` | the model's own | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max` |
-| `timeout` | `"60s"`; `"10s"` for `typesafe` | How long one call may take |
+| `timeout` | `"60s"`; `"30s"` for `typesafe` (`"10s"` with `long_context = false`) | How long one call may take |
 | `long_context` | `true` | Decision step, `typesafe` only: send Jev's long-context header (262k tokens a question), so parts stay 100,000 characters. `false` keeps Jev's default 32k limit, and parts default to 40,000 characters |
-| `thresholds` | `{ drop = 0.9, redact = 0.5 }` on `typesafe` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1] |
+| `thresholds` | `{ drop = 0.9, redact = 0.5 }` on `typesafe` | Decision step, decision models only: drop a part whose drop score is at least `drop`; otherwise redact one whose flag or drop score is at least `redact`; otherwise allow. Each in (0, 1], and `redact` no higher than `drop` |
 
 The redactor also takes `categories` (`name`, `description`, `examples`): what it looks for, and
 the name redacted text is marked with (`[redacted:<name>]`). Seshi's defaults are `secret`,
