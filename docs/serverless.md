@@ -317,7 +317,7 @@ what deletion does:
 
 - **`seshi sessions rm <format> <id>`** tombstones the session and deletes its trace and span
   objects. On a versioned bucket, S3 adds delete markers and keeps the earlier object versions
-  until the bucket's lifecycle rule (`noncurrent_version_days`) expires them. Member policies
+  unless a lifecycle rule (`noncurrent_version_days`) expires them. Member policies
   (`org` and `own`) do not grant `s3:ListBucketVersions` or `s3:DeleteObjectVersion`, so members
   cannot remove old versions.
 - **`seshi sessions rm <format> <id> --owner <owner> --purge`** is for admins who need to erase a
@@ -351,7 +351,9 @@ required by `seshi/metadata/1`:
 
 `--purge` supports only `s3://` stores (AWS S3 and S3-compatible buckets such as MinIO and RustFS
 via `--endpoint`). Every other scheme refuses with exit 3 before any store I/O. Local `file://`
-stores keep no old versions, so plain `seshi sessions rm` removes the session. Google Cloud Storage
+stores keep no old versions, so plain `seshi sessions rm` removes traces without leaving prior
+versions behind, but it keeps live `metadata.json` fields such as `repo`, `labels`, and `claims`.
+Plain `rm` on `file://` is not equivalent to `--purge`. Google Cloud Storage
 (`gs://`) and Azure Blob Storage (`az://`) refuse because soft delete or retention policies on those
 providers can keep deleted versions; use the provider's console or tools to erase versions there.
 Cloudflare R2 (`r2://`) also refuses by scheme before any store I/O, even with a custom endpoint.

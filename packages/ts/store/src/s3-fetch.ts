@@ -13,6 +13,7 @@ interface XmlElement {
 
 const XML_LOCAL_NAME = /^[A-Za-z_][A-Za-z0-9._-]*$/;
 const XML_ATTR_NAME = /^[A-Za-z_:][A-Za-z0-9._:-]*$/;
+const STRICT_XML_ENTITY = /^&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/;
 
 const LIST_VERSIONS_LEAF_TAGS = new Set([
   "Name",
@@ -49,6 +50,32 @@ function isXmlSpace(ch: string | undefined): boolean {
 
 function failXml(label: string, detail: string): never {
   throw new StoreError(`invalid ListObjectVersions response for ${label}: ${detail}`);
+}
+
+function validateStrictXmlText(rawText: string, label: string): void {
+  let pos = rawText.indexOf("&");
+  while (pos !== -1) {
+    const match = STRICT_XML_ENTITY.exec(rawText.slice(pos));
+    if (!match) {
+      failXml(label, "malformed or undeclared entity reference in character data");
+    }
+    const entity = match[1] as string;
+    if (entity[0] === "#") {
+      const code =
+        entity[1] === "x"
+          ? Number.parseInt(entity.slice(2), 16)
+          : Number.parseInt(entity.slice(1), 10);
+      if (
+        !Number.isFinite(code) ||
+        code <= 0 ||
+        code > 0x10ffff ||
+        (code >= 0xd800 && code <= 0xdfff)
+      ) {
+        failXml(label, `invalid numeric character reference ${JSON.stringify(match[0])}`);
+      }
+    }
+    pos = rawText.indexOf("&", pos + match[0].length);
+  }
 }
 
 /** Strict fail-closed XML parser for `ListObjectVersions`: rejects namespace-prefixed elements,
@@ -188,6 +215,7 @@ function parseStrictXml(xml: string, label: string): XmlElement {
     } else {
       const parent = stack[stack.length - 1] as XmlElement;
       if (rawText.trim() !== "") parent.hasText = true;
+      validateStrictXmlText(rawText, label);
       parent.text += decodeXml(rawText);
     }
     i = end;

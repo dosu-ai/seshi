@@ -898,6 +898,27 @@ function uniqueKeys(versions: readonly ObjectVersion[]): string[] {
   return [...new Set(versions.map((v) => v.key))];
 }
 
+/** Order deletion targets so each key's noncurrent versions are deleted before its current version
+ * or delete marker. Preserves key encounter order; if deleting an older version fails, the sweep
+ * stops before removing the current delete marker so older data does not become current again. */
+function orderDeletionTargets(targets: readonly ObjectVersion[]): ObjectVersion[] {
+  const byKey = new Map<string, { older: ObjectVersion[]; current: ObjectVersion[] }>();
+  for (const v of targets) {
+    let group = byKey.get(v.key);
+    if (!group) {
+      group = { older: [], current: [] };
+      byKey.set(v.key, group);
+    }
+    if (v.isLatest) group.current.push(v);
+    else group.older.push(v);
+  }
+  const ordered: ObjectVersion[] = [];
+  for (const group of byKey.values()) {
+    ordered.push(...group.older, ...group.current);
+  }
+  return ordered;
+}
+
 function incompleteFromError(err: unknown, partial: PurgePartialResult): PurgeIncompleteError {
   if (err instanceof PurgeIncompleteError) return err;
   const denied = accessDeniedIn(err);
@@ -1051,11 +1072,14 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
   const passDelayMs = Math.max(0, input.passDelayMs ?? DEFAULT_PURGE_DELAY_MS);
   const sleep = input.sleep ?? defaultPurgeSleep;
 
-  const listState = async (): Promise<{
+  interface ListedPurgeState {
     targets: ObjectVersion[];
     liveMetadataCount: number;
     latestMetadataCount: number;
-  }> => {
+    latestMetadataVersionId: string | null;
+  }
+
+  const listState = async (): Promise<ListedPurgeState> => {
     const sessionVersions = await listAllVersions(store, sessionPrefix);
     validateSessionVersions(store, sessionPrefix, sessionVersions);
     const pendingVersions = (await listAllVersions(store, pendingKey)).filter(
@@ -1064,19 +1088,26 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     if (pendingVersions.length > 0) assertSafeVersionKey(store, pendingKey);
     let liveMetadataCount = 0;
     let latestMetadataCount = 0;
+    let latestMetadataVersionId: string | null = null;
     const targets: ObjectVersion[] = [];
     for (const v of sessionVersions) {
       if (v.key === metadataKey && v.isLatest) {
         latestMetadataCount++;
         if (!v.deleteMarker) {
           liveMetadataCount++;
+          latestMetadataVersionId = v.versionId;
           continue;
         }
       }
       targets.push(v);
     }
     targets.push(...pendingVersions);
-    return { targets, liveMetadataCount, latestMetadataCount };
+    return {
+      targets: orderDeletionTargets(targets),
+      liveMetadataCount,
+      latestMetadataCount,
+      latestMetadataVersionId,
+    };
   };
 
   let removed = 0;
@@ -1108,11 +1139,7 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     }
   };
 
-  const verifyTombstone = async (
-    liveMetadataCount: number,
-    latestMetadataCount: number,
-    pass: number,
-  ): Promise<void> => {
+  const verifyTombstone = async (before: ListedPurgeState, pass: number): Promise<void> => {
     let liveRaw: unknown;
     try {
       const bytes = await getBytes(store, metadataKey);
@@ -1132,13 +1159,16 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
         ? (liveRaw as { status?: unknown }).status
         : undefined;
     if (
-      liveMetadataCount !== 1 ||
-      latestMetadataCount !== 1 ||
+      before.liveMetadataCount !== 1 ||
+      before.latestMetadataCount !== 1 ||
+      before.latestMetadataVersionId === null ||
       !isMinimalTombstone(liveRaw, owner, archive)
     ) {
       const detail =
-        liveMetadataCount !== 1 || latestMetadataCount !== 1
-          ? `expected exactly 1 latest version of metadata.json, found ${liveMetadataCount} live (${latestMetadataCount} latest)`
+        before.liveMetadataCount !== 1 ||
+        before.latestMetadataCount !== 1 ||
+        before.latestMetadataVersionId === null
+          ? `expected exactly 1 latest version of metadata.json, found ${before.liveMetadataCount} live (${before.latestMetadataCount} latest)`
           : "live redacted tombstone metadata.json is missing or invalid";
       throw new PurgeIncompleteError(
         "error",
@@ -1153,6 +1183,61 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
         `purge verification failed: ${detail}. ${removed} object(s) and ${versionsRemoved} version(s) erased, remaining versions are unknown (verification failed). Run sessions rm --purge again to finish.`,
       );
     }
+
+    // Re-list after GET to confirm the metadata version we checked is still the exact single
+    // latest version and no concurrent write landed between the pre-GET listing and GET.
+    let after: ListedPurgeState;
+    try {
+      after = await listState();
+    } catch (err) {
+      throw incompleteFromError(err, {
+        tombstoned: status === "redacted",
+        removed,
+        versions_removed: versionsRemoved,
+        versions_remaining: null,
+        remaining_keys: [],
+        passes: pass,
+      });
+    }
+    if (after.targets.length > 0) {
+      throw new PurgeIncompleteError(
+        "concurrent_writes",
+        {
+          tombstoned: status === "redacted",
+          removed,
+          versions_removed: versionsRemoved,
+          versions_remaining: after.targets.length,
+          remaining_keys: uniqueKeys(after.targets),
+          passes: pass,
+        },
+        `new object versions appeared during purge verification (${after.targets.length} version(s) remain). The session is already tombstoned (deleted for readers): ${removed} object(s) and ${versionsRemoved} version(s) erased. Run sessions rm --purge again to finish.`,
+      );
+    }
+    if (
+      after.liveMetadataCount !== 1 ||
+      after.latestMetadataCount !== 1 ||
+      after.latestMetadataVersionId !== before.latestMetadataVersionId
+    ) {
+      const changed =
+        after.liveMetadataCount === 1 &&
+        after.latestMetadataCount === 1 &&
+        after.latestMetadataVersionId !== before.latestMetadataVersionId;
+      const detail = changed
+        ? `metadata.json version changed during verification (${before.latestMetadataVersionId} -> ${after.latestMetadataVersionId ?? "none"})`
+        : `expected exactly 1 latest version of metadata.json, found ${after.liveMetadataCount} live (${after.latestMetadataCount} latest)`;
+      throw new PurgeIncompleteError(
+        changed ? "concurrent_writes" : "error",
+        {
+          tombstoned: status === "redacted",
+          removed,
+          versions_removed: versionsRemoved,
+          versions_remaining: null,
+          remaining_keys: [metadataKey],
+          passes: pass,
+        },
+        `purge verification failed: ${detail}. ${removed} object(s) and ${versionsRemoved} version(s) erased, remaining versions are unknown (verification failed). Run sessions rm --purge again to finish.`,
+      );
+    }
   };
 
   // 3. Delete exactly the validated (key, versionId) pairs, re-list, and repeat (bounded).
@@ -1160,11 +1245,7 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     passes = pass;
     if (pass > 1 && passDelayMs > 0) await sleep(passDelayMs);
 
-    let state: {
-      targets: ObjectVersion[];
-      liveMetadataCount: number;
-      latestMetadataCount: number;
-    };
+    let state: ListedPurgeState;
     try {
       state = await listState();
     } catch (err) {
@@ -1180,8 +1261,14 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
 
     reconcileNotFound(state.targets, passes);
 
+    // Reject an inconsistent listing lacking a single latest live metadata.json (for example,
+    // the tombstone listed with isLatest: false) before deleting any version.
+    if (state.liveMetadataCount !== 1 || state.latestMetadataCount !== 1) {
+      await verifyTombstone(state, passes);
+    }
+
     if (state.targets.length === 0) {
-      await verifyTombstone(state.liveMetadataCount, state.latestMetadataCount, passes);
+      await verifyTombstone(state, passes);
       return { removed, versions_removed: versionsRemoved };
     }
 
@@ -1213,11 +1300,7 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
   // the last pass, checks whether concurrent uploads are still adding versions, and verifies the
   // live redacted tombstone.
   if (passDelayMs > 0) await sleep(passDelayMs);
-  let finalState: {
-    targets: ObjectVersion[];
-    liveMetadataCount: number;
-    latestMetadataCount: number;
-  };
+  let finalState: ListedPurgeState;
   try {
     finalState = await listState();
   } catch (err) {
@@ -1232,6 +1315,10 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
   }
 
   reconcileNotFound(finalState.targets, passes);
+
+  if (finalState.liveMetadataCount !== 1 || finalState.latestMetadataCount !== 1) {
+    await verifyTombstone(finalState, passes);
+  }
 
   if (finalState.targets.length > 0) {
     throw new PurgeIncompleteError(
@@ -1248,7 +1335,7 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     );
   }
 
-  await verifyTombstone(finalState.liveMetadataCount, finalState.latestMetadataCount, passes);
+  await verifyTombstone(finalState, passes);
   return { removed, versions_removed: versionsRemoved };
 }
 

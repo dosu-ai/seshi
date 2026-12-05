@@ -196,11 +196,7 @@ export class ServerBackend implements Backend {
     _sessionId: string,
     _options: OwnerOption = {},
   ): Promise<PurgeSessionResult | null> {
-    throw new Refused(
-      EXIT.config,
-      "needs_serverless",
-      "--purge works only in serverless mode: the server API does not erase old object versions",
-    );
+    throw purgeNeedsServerless();
   }
   setVisibility(
     format: string,
@@ -245,6 +241,14 @@ export class ServerBackend implements Backend {
     return this.db.revokeOwnerTokens(owner, kind);
   }
   async close(): Promise<void> {}
+}
+
+function purgeNeedsServerless(): Refused {
+  return new Refused(
+    EXIT.config,
+    "needs_serverless",
+    "--purge works only in serverless mode: the server API does not erase old object versions",
+  );
 }
 
 function requirePrivateIndex(scope: SearchScope): void {
@@ -577,6 +581,9 @@ export async function openBackend(
   }
   const server = serverOf(account, options.server);
   if (server === undefined) throw new NotSignedIn(undefined);
+  if (options.purpose === "delete" && options.purge) {
+    throw purgeNeedsServerless();
+  }
   const credential = await accountCredential(account, server, options.purpose ?? "read");
   if (credential.fallback) ctx.stderr(`seshi: warning: ${credential.fallback}`);
   return new ServerBackend(

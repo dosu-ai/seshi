@@ -608,7 +608,11 @@ describe("S3Store object versions", () => {
       new Response("<Error><Code>AccessDenied</Code><Message>denied</Message></Error>", {
         status: 403,
       });
-    const awsStore = S3Store.fromUrl("s3://b", { credentials, fetch: async () => denied() });
+    const awsStore = S3Store.fromUrl("s3://b", {
+      credentials,
+      env: {},
+      fetch: async () => denied(),
+    });
     const awsErr = (await awsStore
       .listVersions("owners/a/")
       .catch((e: unknown) => e)) as AccessDenied;
@@ -711,6 +715,44 @@ describe("S3Store object versions", () => {
       `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version/></ListVersionsResult>`,
     ];
     for (const xml of badBodies) {
+      const { fetch } = fakeFetch(() => new Response(xml, { status: 200 }));
+      const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+      await expect(store.listVersions("owners/a/sessions/s1/"), xml).rejects.toBeInstanceOf(
+        StoreError,
+      );
+    }
+  });
+
+  it("rejects bare ampersands and undeclared entities in ListObjectVersions character data while decoding valid entities once", async () => {
+    const validXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListVersionsResult>
+        <IsTruncated>false</IsTruncated>
+        <Version>
+          <Key>p/owners/a/sessions/s1/&amp;&lt;&gt;&quot;&apos;&#38;&#x26;&amp;lt;.txt</Key>
+          <VersionId>v1</VersionId>
+          <IsLatest>true</IsLatest>
+        </Version>
+      </ListVersionsResult>`;
+    const okFetch = fakeFetch(() => new Response(validXml, { status: 200 }));
+    const okStore = S3Store.fromUrl("s3://b/p", { credentials, fetch: okFetch.fetch });
+    const page = await okStore.listVersions("owners/a/sessions/s1/");
+    expect(page.versions[0]?.key).toBe(`owners/a/sessions/s1/&<>"'&&&lt;.txt`);
+
+    const badEntities = [
+      // Bare ampersand in Key.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&b</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Trailing bare ampersand.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Undeclared named entity.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&nbsp;b</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Wrong-case predefined entity.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&AMP;b</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Out-of-range numeric character reference.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>p/owners/a/sessions/s1/a&#x110000;b</Key><VersionId>v1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+      // Bare ampersand in Name.
+      `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><Name>a&b</Name><IsTruncated>false</IsTruncated></ListVersionsResult>`,
+    ];
+    for (const xml of badEntities) {
       const { fetch } = fakeFetch(() => new Response(xml, { status: 200 }));
       const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
       await expect(store.listVersions("owners/a/sessions/s1/"), xml).rejects.toBeInstanceOf(

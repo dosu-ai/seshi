@@ -353,6 +353,15 @@ describe("ServerBackend.purge", () => {
       code: "needs_serverless",
     });
   });
+
+  it("refuses --purge with needs_serverless in server mode before asking the user to sign in", async () => {
+    writeCliConfig('server = "https://seshi.example.com"\n');
+    const res = await runSeshi(["sessions", "rm", "trajectory/s1", "--purge", "--yes", "--json"]);
+    expect(res.code).toBe(EXIT.config);
+    const parsed = JSON.parse(res.err) as { error: { code: string; message: string } };
+    expect(parsed.error.code).toBe("needs_serverless");
+    expect(parsed.error.message).toMatch(/serverless mode/i);
+  });
 });
 
 describe("seshi sessions rm and --purge CLI paths", () => {
@@ -362,7 +371,8 @@ describe("seshi sessions rm and --purge CLI paths", () => {
     await ensureLayout(store, { createdBy: "test", mode: "serverless" });
     writeCliConfig(`[serverless]\nurl = "file://${bucket}"\nowner = "alice"\n`);
 
-    // Plain rm prompt mentions versioned buckets and does not claim it cannot be undone.
+    // Plain rm prompt mentions versioned buckets, says old versions remain unless a lifecycle rule
+    // expires them, and does not claim it cannot be undone.
     const rmAsked: string[] = [];
     const rmDeclined = await runSeshi(["sessions", "rm", "trajectory/s1"], {
       asked: rmAsked,
@@ -371,7 +381,14 @@ describe("seshi sessions rm and --purge CLI paths", () => {
     });
     expect(rmDeclined.code).toBe(EXIT.failure);
     expect(rmAsked[0]).toMatch(/versioned/i);
+    expect(rmAsked[0]).toMatch(/unless a lifecycle rule expires them/i);
     expect(rmAsked[0]).not.toMatch(/cannot be undone/i);
+
+    // Non-TTY error for plain rm also says old versions remain unless a lifecycle rule expires them.
+    const rmNonTty = await runSeshi(["sessions", "rm", "trajectory/s1"]);
+    expect(rmNonTty.code).toBe(EXIT.usage);
+    expect(rmNonTty.err).toMatch(/unless a lifecycle rule expires them/i);
+    expect(rmNonTty.err).toContain("add --yes");
 
     // --purge prompt warns every version and delete marker is permanently deleted.
     const purgeAsked: string[] = [];
@@ -414,6 +431,25 @@ describe("seshi sessions rm and --purge CLI paths", () => {
     // Session was not touched.
     const archive = archiveId("alice", "trajectory", "s1");
     expect((await readMetadata(store, "alice", archive))?.status).toBe("stored");
+
+    // A file:// bucket with no layout marker still returns store_unsupported (not no_bucket),
+    // proving the refusal happens before opening the bucket.
+    const uninitialized = join(dir, "uninitialized-bucket");
+    mkdirSync(uninitialized, { recursive: true });
+    writeCliConfig(`[serverless]\nurl = "file://${uninitialized}"\nowner = "alice"\n`);
+    const uninitRes = await runSeshi([
+      "sessions",
+      "rm",
+      "trajectory/s1",
+      "--purge",
+      "--yes",
+      "--json",
+    ]);
+    expect(uninitRes.code).toBe(EXIT.config);
+    const uninitParsed = JSON.parse(uninitRes.err) as {
+      error: { code: string; message: string };
+    };
+    expect(uninitParsed.error.code).toBe("store_unsupported");
   });
 
   it("refuses r2:// with a custom endpoint and s3:// prefixes with .. before any HTTP request", async () => {
@@ -530,12 +566,21 @@ describe("seshi sessions rm and --purge CLI paths", () => {
         },
       );
       expect(adminPurge.code, adminPurge.err).toBe(EXIT.ok);
-      expect(JSON.parse(adminPurge.out)).toMatchObject({
+      const adminPurgeJson = JSON.parse(adminPurge.out) as {
+        format: string;
+        session_id: string;
+        removed: number;
+        versions_removed: number;
+        advice?: string;
+      };
+      expect(adminPurgeJson).toMatchObject({
         format: "trajectory",
         session_id: "s1",
         removed: 0,
       });
-      expect(JSON.parse(adminPurge.out).versions_removed).toBeGreaterThanOrEqual(3);
+      expect(adminPurgeJson.versions_removed).toBeGreaterThanOrEqual(3);
+      expect(adminPurgeJson.advice).toMatch(/rerun.*--purge/i);
+      expect(adminPurgeJson.advice).toMatch(/upload/i);
 
       // Only the single redacted metadata.json version remains under the session folder.
       const sessionVersions = [...s3.objects.entries()].filter(([k]) =>

@@ -626,12 +626,12 @@ async function confirmDelete(
     throw new UsageError(
       values.purge
         ? `purging ${name} deletes every version of its objects and cannot be undone: add --yes`
-        : `deleting ${name} tombstones the session and removes its traces (on a versioned bucket, old versions remain until lifecycle rules expire them): add --yes`,
+        : `deleting ${name} tombstones the session and removes its traces; on a versioned bucket, old versions remain unless a lifecycle rule expires them: add --yes`,
     );
   }
   const question = values.purge
     ? `Purge ${name}? Every version and delete marker of its objects will be permanently deleted and cannot be undone.`
-    : `Delete ${name}? Its traces are tombstoned; on a versioned bucket, old versions remain until lifecycle rules expire them.`;
+    : `Delete ${name}? Its traces are tombstoned. On a versioned bucket, old versions remain unless a lifecycle rule expires them.`;
   const yes = await confirm(ctx, question);
   return yes ? confirmation : null;
 }
@@ -649,11 +649,12 @@ async function rm(
   if (values.purge) {
     const result = await backend.purge(ref.format, ref.sessionId, ownerOpt);
     if (!result) throw new Refused(EXIT.notFound, "not_found", `no session ${name}`);
-    emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result }, () => [
+    const advice = "If the session was still being uploaded, rerun --purge once uploads stop.";
+    emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result, advice }, () => [
       result.versions_removed > 0
         ? `${style.status("Purged", "success")} ${name} (${result.removed} object(s), ${result.versions_removed} version(s) removed).`
         : `${style.status("Purged", "success")} ${name} (${result.removed} object(s) removed).`,
-      style.muted("If the session was still being uploaded, rerun --purge once uploads stop."),
+      style.muted(advice),
     ]);
     return EXIT.ok;
   }
