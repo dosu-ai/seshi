@@ -1240,8 +1240,11 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
     }
   };
 
-  // 3. Delete exactly the validated (key, versionId) pairs, re-list, and repeat (bounded).
-  for (let pass = 1; pass <= maxPasses; pass++) {
+  // 3. Delete exactly the validated (key, versionId) pairs, re-list, and repeat (bounded). A pass
+  // that defers a current version (see below) earns at most one extra pass so the deferral can
+  // finish after its re-list.
+  let passLimit = maxPasses;
+  for (let pass = 1; pass <= passLimit; pass++) {
     passes = pass;
     if (pass > 1 && passDelayMs > 0) await sleep(passDelayMs);
 
@@ -1272,18 +1275,28 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
       return { removed, versions_removed: versionsRemoved };
     }
 
+    // Keys with an older version whose delete returned 404 this pass. A 404 does not prove the
+    // version is gone, and deleting the key's current version or delete marker would make that
+    // older version current again, so the current one waits for the next pass's re-list.
+    const unconfirmedKeys = new Set<string>();
+    const deferred: ObjectVersion[] = [];
     for (let i = 0; i < state.targets.length; i++) {
       const v = state.targets[i] as ObjectVersion;
+      if (v.isLatest && unconfirmedKeys.has(v.key)) {
+        deferred.push(v);
+        continue;
+      }
       try {
         const outcome = await deleteVersion.call(store, v.key, v.versionId);
         if (outcome === "not_found") {
           unconfirmedNotFound.set(versionIdentity(v), v);
+          if (!v.isLatest) unconfirmedKeys.add(v.key);
         } else {
           versionsRemoved++;
           if (v.isLatest && !v.deleteMarker && v.key !== metadataKey) removed++;
         }
       } catch (err) {
-        const remaining = [...unconfirmedNotFound.values(), ...state.targets.slice(i)];
+        const remaining = [...unconfirmedNotFound.values(), ...deferred, ...state.targets.slice(i)];
         throw incompleteFromError(err, {
           tombstoned: true,
           removed,
@@ -1294,6 +1307,7 @@ export async function purgeSession(input: PurgeSessionInput): Promise<PurgeSessi
         });
       }
     }
+    if (deferred.length > 0 && pass === passLimit && passLimit === maxPasses) passLimit++;
   }
 
   // 4. Final verification listing after the bounded sweep passes: confirms any 404 deletes from
