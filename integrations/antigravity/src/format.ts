@@ -153,8 +153,8 @@ const failed = (status: unknown) =>
   typeof status === "string" && /ERROR|FAIL|CANCEL|ABORT/i.test(status);
 
 /** The conversation that sent a system message (`sender=<id>` in it): a subagent's report, or
- * agy itself (`sender=system`). */
-function sender(content: string): string | undefined {
+ * a subagent's opening instruction from its parent; none from agy itself (`sender=system`). */
+export function messageSender(content: string): string | undefined {
   const match = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27,})\b/i.exec(content);
   return match?.[1];
 }
@@ -180,7 +180,7 @@ function stepRecords(step: Json, context: Context): NormalizedRecord[] {
     case "USER_INPUT":
       return [{ role: "user", content: request(content), timestamp } as UserRecord];
     case "SYSTEM_MESSAGE": {
-      const from = sender(content);
+      const from = messageSender(content);
       // A subagent's log opens with its parent's instruction (sent by the parent): its user turn,
       // not the person's. A notice from agy itself stays a system message.
       if (index === 0 && from) {

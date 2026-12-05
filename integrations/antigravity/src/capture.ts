@@ -41,7 +41,7 @@ import {
   writeJsonConfig,
 } from "@seshi/kit";
 
-import { antigravityChunk } from "./format";
+import { antigravityChunk, messageSender } from "./format";
 import type { Summary } from "./summaries";
 
 export const AGENT = "antigravity";
@@ -207,13 +207,21 @@ export function identifyAntigravityLog(path: string, head: string): TranscriptIn
   const started = row.created_at;
   const id = basename(dirname(generated));
   const summary = summaryOf(path, id);
+  const parent = summary?.parent ?? openingSender(row, first ?? "");
   return {
     session_id: id,
     ...(summary?.cwd ? { cwd: summary.cwd } : {}),
     ...(summary?.folders && summary.folders.length > 1 ? { folders: summary.folders } : {}),
     ...(typeof started === "string" ? { started_at: started } : {}),
-    ...(summary?.parent ? { parent_session_id: summary.parent } : {}),
+    ...(parent && parent !== id ? { parent_session_id: parent } : {}),
   };
+}
+
+/** Who sent a log's opening message: a subagent's log opens with its parent's instruction
+ * (`sender=<parent>`), which names the parent before the summaries do. */
+function openingSender(row: Record<string, unknown>, line: string): string | undefined {
+  if (row.step_index !== 0 || row.type !== "SYSTEM_MESSAGE") return undefined;
+  return messageSender(typeof row.content === "string" ? row.content : line);
 }
 
 /** What the surface's summaries say of conversation `id`, whose step log is `path`

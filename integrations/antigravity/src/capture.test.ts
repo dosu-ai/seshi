@@ -124,6 +124,26 @@ describe("Antigravity's logs", () => {
     });
   });
 
+  it("takes a subagent's parent from its opening message when the summaries don't name it", () => {
+    const opening = (content: string) =>
+      `${JSON.stringify({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: "t0", content })}\n`;
+    const instruction = `<SYSTEM_MESSAGE>\n[Message] timestamp=t0 sender=${CONV} priority=MESSAGE_PRIORITY_HIGH content=List the helpers.\n</SYSTEM_MESSAGE>`;
+    expect(identifyAntigravityLog(brain(SUB), opening(instruction))).toEqual({
+      session_id: SUB,
+      started_at: "t0",
+      parent_session_id: CONV,
+    });
+    // A notice from agy itself names no parent.
+    expect(
+      identifyAntigravityLog(brain(SUB), opening("[Message] sender=system content=Restarted.")),
+    ).toEqual({ session_id: SUB, started_at: "t0" });
+    // An opening longer than the head read names it near its start.
+    const long = opening(`${instruction}${"x".repeat(70_000)}`);
+    expect(identifyAntigravityLog(brain(SUB), long.slice(0, 64 * 1024))).toMatchObject({
+      parent_session_id: CONV,
+    });
+  });
+
   it("sweeps the CLI's, app's and IDE's conversations, and only their logs", () => {
     expect(ANTIGRAVITY_CAPTURE.sweep.map((s) => s.root)).toEqual([
       "~/.gemini/antigravity-cli/brain",
@@ -273,6 +293,9 @@ describe("Antigravity's files", () => {
         started_at: "t0",
         parent_session_id: CONV,
       });
+      // The summaries win over the opening message.
+      const sent = `${JSON.stringify({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: "t0", content: "[Message] sender=0c1f9a2e-7b3d-4e8a-9f61-5d2c8b7a4e10 content=Go." })}\n`;
+      expect(identifyAntigravityLog(log, sent)).toMatchObject({ parent_session_id: CONV });
       const other = log.replace(SUB, CONV);
       expect(identifyAntigravityLog(other, head)).toEqual({ session_id: CONV, started_at: "t0" });
     } finally {
