@@ -89,8 +89,8 @@ package is missing, rather than ship one without it).
 
 `scripts/release/targets.ts` is the one list: darwin-arm64, darwin-x64, linux-x64, linux-arm64
 (glibc), windows-x64 and windows-arm64. x64 builds use Bun's `-baseline` target. The install
-scripts and the npm launcher map machines onto the same ids, and tests keep them in step
-(`scripts/install/install.test.ts`, `scripts/release/release-config.test.ts`). Adding a
+scripts and the npm launcher map machines onto the same ids, and `scripts/install/install.test.ts`
+keeps the install scripts in step. Adding a
 target (musl, say) means a line there, a runner in the `binaries` and `verify` matrices, and
 the install script's detection.
 

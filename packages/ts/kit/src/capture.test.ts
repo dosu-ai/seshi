@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { apiUrlOverride } from "./connector";
 import {
   applyFileChanges,
   type CaptureAgent,
@@ -194,5 +195,18 @@ describe("onPath", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("apiUrlOverride", () => {
+  it("takes an https API URL, or http to localhost only", () => {
+    expect(apiUrlOverride(undefined, "x", "the key")).toBeUndefined();
+    expect(apiUrlOverride("https://api.example.com", "x", "the key")).toBe(
+      "https://api.example.com",
+    );
+    expect(apiUrlOverride("http://127.0.0.1:8080", "x", "the key")).toBe("http://127.0.0.1:8080");
+    expect(() => apiUrlOverride("http://example.com", "x", "the key")).toThrow("must be https");
+    expect(() => apiUrlOverride("ftp://example.com", "x", "the key")).toThrow("must be https");
+    expect(() => apiUrlOverride("not a url", "x", "the key")).toThrow("is not a URL");
   });
 });

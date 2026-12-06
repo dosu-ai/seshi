@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { publishObject } from "./publish";
-import { S3Store } from "./s3";
+import { parseS3Url, S3Store } from "./s3";
 import {
   AccessDenied,
   PreconditionFailed,
@@ -790,5 +790,40 @@ describe("S3Store object versions", () => {
     await expect(store.listVersions("owners/a/")).rejects.toBeInstanceOf(StoreUnsupported);
     await expect(store.deleteVersion("owners/a/k", "v1")).rejects.toBeInstanceOf(StoreUnsupported);
     expect(seen).toHaveLength(0);
+  });
+
+  it("parses s3:// and r2:// URLs and rejects other schemes", () => {
+    expect(parseS3Url("s3://b/p/q/")).toEqual({ scheme: "s3", bucket: "b", prefix: "p/q" });
+    expect(parseS3Url("r2://b")).toEqual({ scheme: "r2", bucket: "b", prefix: "" });
+    expect(() => parseS3Url("gs://b")).toThrow();
+  });
+
+  it("treats a 403 as missing only when listing that key is allowed and finds nothing", async () => {
+    const denied = () => new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+    const listing = (keys: string[]) =>
+      new Response(
+        `<ListBucketResult><IsTruncated>false</IsTruncated>${keys
+          .map((k) => `<Contents><Key>${k}</Key></Contents>`)
+          .join("")}</ListBucketResult>`,
+      );
+    const makeStore = (respond: (url: URL) => Response) =>
+      S3Store.fromUrl("s3://b/seshi", {
+        endpoint: "http://s3.test",
+        region: "us-east-1",
+        credentials,
+        fetch: fakeFetch((req) => respond(new URL(req.url))).fetch,
+      });
+
+    const missing = makeStore((u) => (u.searchParams.has("list-type") ? listing([]) : denied()));
+    expect(await missing.get("owners/alice/x.json")).toBeNull();
+    expect(await missing.stat("owners/alice/x.json")).toBeNull();
+
+    const bothDenied = makeStore(() => denied());
+    await expect(bothDenied.get("owners/bob/x.json")).rejects.toBeInstanceOf(AccessDenied);
+
+    const present = makeStore((u) =>
+      u.searchParams.has("list-type") ? listing(["seshi/owners/bob/x.json"]) : denied(),
+    );
+    await expect(present.stat("owners/bob/x.json")).rejects.toBeInstanceOf(AccessDenied);
   });
 });
