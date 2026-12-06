@@ -897,7 +897,8 @@ container or a headless machine whose keychain prompts or hangs instead of refus
 On macOS the keychain asks "seshi wants to use your confidential information stored in
 "seshi"" the first time a seshi binary reads each credential. Choose **Always Allow**: plain
 **Allow** trusts one read, and the next seshi process asks again. A running seshi remembers
-what it read until the logins file changes, so it asks at most once per credential. Release
+what it read for up to 15 minutes, or until the logins file changes, so it reads each
+credential again only then; with Always Allow those reads ask nothing. Release
 binaries are ad-hoc signed, so macOS sees each new version as a new app and asks once more
 after an update; `keychain = false` avoids the dialog altogether.
 

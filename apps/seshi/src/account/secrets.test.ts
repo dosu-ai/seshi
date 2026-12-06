@@ -140,6 +140,56 @@ describe("remembered keychain reads", () => {
     expect(keychain.reads).toBe(3);
   });
 
+  it("shares one keychain read between concurrent reads of a secret", async () => {
+    const keychain = countingKeychain();
+    await keychain.set("device", "tok");
+    const secrets = rememberedSecrets(keychain);
+    const values = await Promise.all([1, 2, 3].map(() => secrets.get("device")));
+    expect(values).toEqual(["tok", "tok", "tok"]);
+    expect(keychain.reads).toBe(1);
+  });
+
+  it("does not remember a read that a sign-in elsewhere or a write here overtook", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const keychain = countingKeychain();
+    await keychain.set("device", "old");
+    const get = keychain.get;
+    keychain.get = async (name: string) => {
+      const value = await get(name);
+      await gate;
+      return value;
+    };
+    const logins = join(dir, "logins.json");
+    const secrets = rememberedSecrets(keychain, { stamp: () => fileStamp(logins) });
+    const slow = secrets.get("device");
+    await keychain.set("device", "new");
+    writePrivateFile(logins, "{}\n");
+    release();
+    expect(await slow).toBe("old");
+    keychain.get = get;
+    expect(await secrets.get("device")).toBe("new");
+
+    // A write by this process while a read waits wins over that read.
+    const own = rememberedSecrets(keychain);
+    let open: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    keychain.get = async (name: string) => {
+      const value = await get(name);
+      await held;
+      return value;
+    };
+    const pending = own.get("device");
+    await own.set("device", "mine");
+    open();
+    expect(await pending).toBe("new");
+    expect(await own.get("device")).toBe("mine");
+  });
+
   it("does not remember a failed read, so a locked keychain is asked again", async () => {
     let locked = true;
     const keychain: SecretBackend = {

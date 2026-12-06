@@ -60,7 +60,11 @@ export function rememberedSecrets(
   const ttlMs = options.ttlMs ?? REMEMBER_MS;
   const now = options.now ?? Date.now;
   const known = new Map<string, { value: string | null; at: number }>();
+  /** Reads under way, so concurrent misses for one name share a single keychain read. */
+  const reading = new Map<string, Promise<string | null>>();
   let stamp = options.stamp?.();
+  /** Counts this process's writes and deletes: a read that overlaps one is not remembered. */
+  let writes = 0;
   const current = () => {
     const next = options.stamp?.();
     if (next !== stamp) {
@@ -78,18 +82,38 @@ export function rememberedSecrets(
       current();
       const hit = known.get(name);
       if (hit && now() - hit.at < ttlMs) return hit.value;
-      const value = await backend.get(name);
-      remember(name, value);
-      return value;
+      const pending = reading.get(name);
+      if (pending) return pending;
+      const stampBefore = stamp;
+      const writesBefore = writes;
+      const read = backend
+        .get(name)
+        .then((value) => {
+          // The logins file changed or this process wrote while the read waited (a keychain
+          // dialog can hold it): the value may be the old one, so answer it but keep nothing.
+          if (options.stamp?.() === stampBefore && writes === writesBefore) remember(name, value);
+          return value;
+        })
+        .finally(() => {
+          if (reading.get(name) === read) reading.delete(name);
+        });
+      reading.set(name, read);
+      return read;
     },
     async set(name, value) {
       known.delete(name);
+      reading.delete(name);
+      writes++;
       await backend.set(name, value);
+      writes++;
       remember(name, value);
     },
     async delete(name) {
       known.delete(name);
+      reading.delete(name);
+      writes++;
       const deleted = await backend.delete(name);
+      writes++;
       remember(name, null);
       return deleted;
     },
