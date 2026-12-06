@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   KIT_COMPOSE_FILE,
   PYTHON_VERSION_FILE,
+  SANDBOX_KIT_FILE,
   setVersion,
   syncKitImage,
   syncLock,
   syncPythonVersion,
+  syncSandboxKitVersion,
   syncTofuPins,
   VERSIONED,
 } from "./release-version";
@@ -16,6 +18,17 @@ import {
 const KIT =
   // biome-ignore lint/suspicious/noTemplateCurlyInString: Compose variable syntax, meant literally
   "services:\n  seshi:\n    image: ${KIT_IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${KIT_IMAGE_TAG:-0.9.0}\n";
+
+const SANDBOX_KIT = `args:
+  version:
+    default: "0.9.0"
+    pattern: '^0\\.9\\.0$'
+    buildArg: SESHI_VERSION
+  server:
+    default: "http://host.docker.internal:7200"
+  host:
+    default: "localhost:7200"
+`;
 
 const TOFU = 'variable "image_tag" {\n  default = "0.9.0" # seshi-release\n}\n';
 
@@ -59,6 +72,8 @@ describe("setVersion", () => {
     writeFileSync(join(root, PYTHON_VERSION_FILE), '"""The release."""\n\n__version__ = "0.9.0"\n');
     mkdirSync(join(root, "deploy/compose"), { recursive: true });
     writeFileSync(join(root, KIT_COMPOSE_FILE), KIT);
+    mkdirSync(join(root, "deploy/sandbox/seshi-sandbox-kit"), { recursive: true });
+    writeFileSync(join(root, SANDBOX_KIT_FILE), SANDBOX_KIT);
     mkdirSync(join(root, "deploy/tofu/aws/fargate"), { recursive: true });
     writeFileSync(join(root, "deploy/tofu/aws/fargate/variables.tf"), TOFU);
   });
@@ -77,6 +92,9 @@ describe("setVersion", () => {
       '"""The release."""\n\n__version__ = "1.0.0"\n',
     );
     expect(readFileSync(join(root, KIT_COMPOSE_FILE), "utf8")).toBe(KIT.replace("0.9.0", "1.0.0"));
+    expect(readFileSync(join(root, SANDBOX_KIT_FILE), "utf8")).toBe(
+      SANDBOX_KIT.replace("0.9.0", "1.0.0").replace("0\\.9\\.0", "1\\.0\\.0"),
+    );
     expect(readFileSync(join(root, "deploy/tofu/aws/fargate/variables.tf"), "utf8")).toBe(
       TOFU.replace("0.9.0", "1.0.0"),
     );
@@ -126,6 +144,24 @@ describe("setVersion", () => {
         'default = "0.11.0"',
         "",
       ].join("\n"),
+    );
+  });
+
+  it("names the Docker Sandboxes kit's descriptor, which installs the same version", () => {
+    const root = resolve(import.meta.dirname, "..");
+    const kit = readFileSync(join(root, SANDBOX_KIT_FILE), "utf8");
+    const model = JSON.parse(readFileSync(join(root, "packages/ts/model/package.json"), "utf8"));
+    expect(syncSandboxKitVersion(kit, model.version)).toBe(kit);
+    expect(() => syncSandboxKitVersion("args: {}\n", "1.0.0")).toThrow(/0 version defaults/);
+    expect(() => syncSandboxKitVersion(`${SANDBOX_KIT}${SANDBOX_KIT}`, "1.0.0")).toThrow(
+      /2 version defaults/,
+    );
+    // The pattern moves with the default, so the kit offers its own release and no other.
+    expect(() =>
+      syncSandboxKitVersion(SANDBOX_KIT.replace(/^ +pattern: .*\n/m, ""), "1.0.0"),
+    ).toThrow(/0 version patterns/);
+    expect(syncSandboxKitVersion(SANDBOX_KIT, "1.2.3-rc.1")).toContain(
+      "pattern: '^1\\.2\\.3-rc\\.1$'",
     );
   });
 

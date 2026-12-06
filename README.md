@@ -145,7 +145,8 @@ curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh 
 The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
 [deploy/compose/](deploy/compose/README.md) runs it with Docker Compose, and the Helm chart
 [`oci://ghcr.io/dosu-ai/charts/seshi`](deploy/helm/seshi)
-runs it on Kubernetes.
+runs it on Kubernetes. For agents that run in Docker Sandboxes,
+[deploy/sandbox/](deploy/sandbox/README.md) is a kit that captures them there.
 
 **2. Serverless.** Nothing to run: each laptop runs the pipeline and writes its own folder of a
 shared bucket with its own key. Use it when the team trusts its laptops

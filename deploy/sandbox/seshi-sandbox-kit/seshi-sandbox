@@ -1,0 +1,1582 @@
+#!/bin/sh
+# seshi's part of a Docker sandbox's life. The seshi sandbox kit runs `setup` once, when the
+# sandbox is created, and `start` on every boot. `login` signs in with a token typed into the
+# sandbox, `status` checks hooks, capture and sign-in, and `flush` is for you, or an environment
+# file's preRemove, before the sandbox is deleted.
+#
+#   seshi-sandbox setup                                    # add capture hooks to the agents here
+#   seshi-sandbox start --server=<url> [--host=<host:port>] # sign in with a device token, drain queue
+#   seshi-sandbox login --server=<url>                     # sign in with a device token on stdin
+#   seshi-sandbox status                                   # check hooks, capture, sign-in; exit 1 if broken
+#   seshi-sandbox flush [--moved-ok]                       # send everything; exit 1 if any is left
+#
+# The only credential it keeps is a device token (`seshi tokens create device`). A sign-in with
+# anything else (an admin or static token, say) is signed out again, and `status` fails on one.
+#
+# Everything it uploads goes to the one server it checked. Its own `seshi upload` and `seshi
+# daemon` run with SESHI_SERVER set to that server. The capture hooks' uploader uses seshi's
+# default server (SESHI_SERVER, else `server` in config.toml), so `login` and `start` set
+# config.toml's `server` to it, and `status` and `flush` fail unless the default sign-in is that
+# server with a device token too. A sign-in made by hand (`seshi login`) moves the default, and
+# one made with SESHI_SERVER set stores a credential config.toml never names: `login` and `start`
+# sign out of every server but the checked one (logins.json), and stop a running uploader, which
+# keeps the server it started with; `status` and `flush` fail while another is stored. A server
+# the hooks may have sent sessions to before such a repair is written down, and `flush` names it
+# and exits 1 until `flush --moved-ok` says it is known.
+#
+# setup and start always exit 0: a capture kit must never stop a sandbox from starting, so
+# they print what went wrong instead. The sandbox keeps a hook's output in its log.
+set -u
+
+SESHI=/usr/local/bin/seshi
+
+say() { printf 'seshi-sandbox: %s\n' "$*"; }
+
+# Hooks get a minimal environment. HOME is in it, but make sure it is the agent's.
+if [ -z "${HOME:-}" ] || [ "$HOME" = / ]; then
+  HOME=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)
+  HOME=${HOME:-/home/agent}
+  export HOME
+fi
+
+state_dir_of() {
+  printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/seshi"
+}
+
+config_dir_of() {
+  printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/seshi"
+}
+
+# Check once in the parent shell whether `timeout` (GNU/BusyBox coreutils) is available.
+# Calling this before any subshell/pipeline ensures the note is logged at most once while the
+# wall-clock deadline check between tries still bounds retries.
+HAS_TIMEOUT=""
+check_timeout() {
+  [ -z "$HAS_TIMEOUT" ] || return 0
+  if command -v timeout >/dev/null 2>&1; then
+    HAS_TIMEOUT=1
+  else
+    HAS_TIMEOUT=0
+    say "note: 'timeout' is not on PATH; individual login/status tries are not bounded (wall-clock retry deadline still applies between tries)"
+  fi
+}
+
+# Run a command with a wall-clock timeout when `timeout` is present, so a hung HTTP connection
+# cannot stretch retries across hours (the client default timeout is 120 s).
+run_with_timeout() {
+  secs=$1
+  shift
+  if [ "${HAS_TIMEOUT:-0}" = 1 ]; then
+    timeout "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+
+# Extract the first string value for a JSON key from pretty-printed `seshi --json` output.
+json_string_field() {
+  printf '%s\n' "$2" | awk -v key="\"$1\":" '
+    {
+      idx = index($0, key)
+      if (idx == 0) next
+      rest = substr($0, idx + length(key))
+      if (rest !~ /^[[:space:]]*"/) next
+      sub(/^[[:space:]]*"/, "", rest)
+      sub(/"[[:space:]]*,?[[:space:]]*$/, "", rest)
+      print rest
+      exit
+    }
+  '
+}
+
+# Read a plain `key=value` entry from the sandbox profile file without sourcing or eval.
+profile_get() {
+  [ -r "$2" ] || return 0
+  awk -v prefix="$1=" '
+    index($0, prefix) == 1 {
+      print substr($0, length(prefix) + 1)
+      exit
+    }
+  ' "$2"
+}
+
+# The fields of `seshi whoami --json` ($1) the sign-in check needs, read by their place in the
+# JSON and nowhere else: the top-level "where", and "owner", "kind", "role" and "scopes" of the
+# top-level "identity" object. Prints `where=`, `owner=`, `kind=`, `role=` lines for the strings
+# that are there, then `scopes=list` and one `scope=` line per scope, or `scopes=missing`. Prints
+# only `error=<why>` when the text is not one JSON object, a field is there twice, one of these
+# fields has the wrong type, or one of their strings holds an escape or a control character: a
+# value that cannot be read plainly is not trusted. A tokenizer, not a pattern search, so a key
+# of the same name elsewhere (in "login", or nested inside "identity") is never taken for it,
+# and neither is a top-level key that only looks like a path ("identity.kind").
+whoami_fields() {
+  printf '%s\n' "$1" | awk -v mode=whoami "$JSON_AWK"
+}
+
+# The keys of the top-level "logins" object of logins.json on stdin, one per line, read with the
+# same tokenizer, or only `error=<why>`: a key twice, a key that is not a plain string, a login
+# that is not an object, or text that is not one JSON object.
+json_logins_keys() {
+  awk -v mode=logins "$JSON_AWK"
+}
+
+# The JSON tokenizer whoami_fields and json_logins_keys share; `mode` picks what it prints.
+# shellcheck disable=SC2016 # an awk program, not shell
+JSON_AWK='
+    function fail(why) { if (err == "") err = why }
+    # Where the value just started sits: path is "" (top), "where", "identity",
+    # "identity.<owner|kind|role|scopes>" or "identity.scopes[]"; any other key, at any depth,
+    # is "-" and ignored.
+    function path_here(   p) {
+      if (depth == 0) return ""
+      if (mode == "logins") {
+        if (depth == 1 && ctype[1] == "o") return (ckey[1] == "logins" ? "logins" : "-")
+        if (depth == 2 && ctype[1] == "o" && ckey[1] == "logins" && ctype[2] == "o") return "login"
+        return "-"
+      }
+      if (depth == 1 && ctype[1] == "o") {
+        if (ckey[1] == "where" || ckey[1] == "identity") return ckey[1]
+        return "-"
+      }
+      if (depth == 2 && ctype[1] == "o" && ckey[1] == "identity" && ctype[2] == "o") {
+        if (ckey[2] == "owner" || ckey[2] == "kind" || ckey[2] == "role" || ckey[2] == "scopes") return "identity." ckey[2]
+        return "-"
+      }
+      if (depth == 3 && ckey[1] == "identity" && ckey[2] == "scopes" && ctype[2] == "o" && ctype[3] == "a") return "identity.scopes[]"
+      return "-"
+    }
+    function value(kind, str, plain,   p) {
+      if (depth == 0) {
+        if (want[0] != "value") { fail("more than one JSON value"); return }
+        if (kind != "object") fail("not a JSON object")
+        want[0] = "end"
+        return
+      }
+      if (ctype[depth] == "o" && want[depth] != "value") { fail("a value where a key belongs"); return }
+      if (ctype[depth] == "a" && want[depth] != "value" && want[depth] != "value_or_end") { fail("a value without a comma before it"); return }
+      want[depth] = "comma_or_end"
+      p = path_here()
+      if (p == "logins") {
+        if (seen[p]++) { fail("logins is there twice"); return }
+        if (kind != "object") fail("logins is not an object")
+      } else if (p == "login") {
+        if (seenkey[ckey[2]]++) { fail("a login is there twice"); return }
+        if (kind != "object") { fail("a login is not an object"); return }
+        keys[++nkeys] = ckey[2]
+      } else if (p == "where" || p == "identity.owner" || p == "identity.kind" || p == "identity.role") {
+        if (seen[p]++) { fail(p " is there twice"); return }
+        if (kind != "string") { fail(p " is not a string"); return }
+        if (!plain) { fail(p " holds an escape or a control character"); return }
+        val[p] = str
+      } else if (p == "identity") {
+        if (seen[p]++) { fail("identity is there twice"); return }
+        if (kind != "object") fail("identity is not an object")
+      } else if (p == "identity.scopes") {
+        if (seen[p]++) { fail("identity.scopes is there twice"); return }
+        if (kind != "array") fail("identity.scopes is not a list")
+      } else if (p == "identity.scopes[]") {
+        if (kind != "string") { fail("identity.scopes holds something other than a string"); return }
+        if (!plain) { fail("a scope holds an escape or a control character"); return }
+        scopes[++nscopes] = str
+      }
+    }
+    function open_(kind, t) {
+      value(kind, "", 1)
+      depth++
+      ctype[depth] = t
+      ckey[depth] = ""
+      want[depth] = (t == "o" ? "key_or_end" : "value_or_end")
+    }
+    function close_(t) {
+      if (depth == 0 || ctype[depth] != t) { fail("a bracket that does not match"); return }
+      if (t == "o" && want[depth] != "key_or_end" && want[depth] != "comma_or_end") { fail("an object that ends early"); return }
+      if (t == "a" && want[depth] != "value_or_end" && want[depth] != "comma_or_end") { fail("a list that ends after a comma"); return }
+      depth--
+    }
+    { text = text $0 "\n" }
+    END {
+      for (k = 1; k < 32; k++) ctrl = ctrl sprintf("%c", k)
+      ws = " \t\r\n"
+      n = length(text)
+      depth = 0
+      want[0] = "value"
+      i = 1
+      while (i <= n && err == "") {
+        c = substr(text, i, 1)
+        if (index(ws, c)) { i++; continue }
+        if (c == "{") { open_("object", "o"); i++; continue }
+        if (c == "[") { open_("array", "a"); i++; continue }
+        if (c == "}") { close_("o"); i++; continue }
+        if (c == "]") { close_("a"); i++; continue }
+        if (c == ":") {
+          if (depth == 0 || ctype[depth] != "o" || want[depth] != "colon") fail("a colon out of place")
+          else want[depth] = "value"
+          i++
+          continue
+        }
+        if (c == ",") {
+          if (depth == 0 || want[depth] != "comma_or_end") fail("a comma out of place")
+          else want[depth] = (ctype[depth] == "o" ? "key" : "value")
+          i++
+          continue
+        }
+        if (c == "\"") {
+          str = ""
+          plain = 1
+          i++
+          closed = 0
+          while (i <= n) {
+            c = substr(text, i, 1)
+            if (c == "\"") { closed = 1; i++; break }
+            if (c == "\\") { plain = 0; str = str substr(text, i, 2); i += 2; continue }
+            if (index(ctrl, c)) plain = 0
+            str = str c
+            i++
+          }
+          if (!closed) { fail("a string that does not end"); break }
+          if (depth > 0 && ctype[depth] == "o" && (want[depth] == "key" || want[depth] == "key_or_end")) {
+            if (!plain) { fail("a key holds an escape or a control character"); break }
+            ckey[depth] = str
+            want[depth] = "colon"
+          } else {
+            value("string", str, plain)
+          }
+          continue
+        }
+        word = ""
+        while (i <= n) {
+          c = substr(text, i, 1)
+          if (index("{}[]:,\"", c) || index(ws, c)) break
+          word = word c
+          i++
+        }
+        if (word == "true" || word == "false" || word == "null" ||
+          word ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?$/) value("literal", word, 1)
+        else fail("something that is not JSON")
+      }
+      if (err == "" && (depth != 0 || want[0] != "end")) fail("the JSON ends early")
+      if (err != "") { print "error=" err; exit }
+      if (mode == "logins") {
+        for (k = 1; k <= nkeys; k++) print keys[k]
+        exit
+      }
+      if ("where" in val) print "where=" val["where"]
+      if ("identity.owner" in val) print "owner=" val["identity.owner"]
+      if ("identity.kind" in val) print "kind=" val["identity.kind"]
+      if ("identity.role" in val) print "role=" val["identity.role"]
+      if (seen["identity.scopes"]) {
+        print "scopes=list"
+        for (k = 1; k <= nscopes; k++) print "scope=" scopes[k]
+      } else print "scopes=missing"
+    }
+'
+
+
+# The value of the first `key=` line in $2 (whoami_fields output).
+field_of() {
+  printf '%s\n' "$2" | awk -v p="$1=" 'index($0, p) == 1 { print substr($0, length(p) + 1); exit }'
+}
+
+# Record the capture profile (HOME, state dir, config dir, and once signed in, server URL and
+# owner) in `$state_dir/sandbox-profile` (0600), so `flush` can verify it is flushing the same
+# capture state and signed-in profile that hooks and `start` use. `moved` lists, space-separated,
+# the servers the capture hooks may have sent sessions to before `login` or `start` repaired the
+# sign-in (see note_moved), and `moved_known` those `flush --moved-ok` was told about;
+# PROFILE_MOVED and PROFILE_KNOWN, when set, replace them.
+write_profile() {
+  prof_server=${1:-}
+  prof_owner=${2:-}
+  prof_moved=""
+  prof_known=""
+  state_dir=$(state_dir_of)
+  config_dir=$(config_dir_of)
+  profile_file="$state_dir/sandbox-profile"
+  mkdir -p "$state_dir" || return 1
+  if [ -r "$profile_file" ]; then
+    existing_home=$(profile_get home "$profile_file")
+    existing_state=$(profile_get state_dir "$profile_file")
+    existing_config=$(profile_get config_dir "$profile_file")
+    if [ "$existing_home" = "$HOME" ] && [ "$existing_state" = "$state_dir" ] &&
+      [ "$existing_config" = "$config_dir" ]; then
+      [ -n "$prof_server" ] || prof_server=$(profile_get server "$profile_file")
+      [ -n "$prof_owner" ] || prof_owner=$(profile_get owner "$profile_file")
+      prof_moved=$(profile_get moved "$profile_file")
+      prof_known=$(profile_get moved_known "$profile_file")
+    fi
+  fi
+  [ -z "${PROFILE_MOVED+set}" ] || prof_moved=$PROFILE_MOVED
+  [ -z "${PROFILE_KNOWN+set}" ] || prof_known=$PROFILE_KNOWN
+  unset PROFILE_MOVED PROFILE_KNOWN
+  tmp="$profile_file.tmp.$$"
+  (
+    umask 077
+    printf 'home=%s\nstate_dir=%s\nconfig_dir=%s\nserver=%s\nowner=%s\nmoved=%s\nmoved_known=%s\n' \
+      "$HOME" "$state_dir" "$config_dir" "$prof_server" "$prof_owner" "$prof_moved" \
+      "$prof_known" >"$tmp"
+  ) && mv "$tmp" "$profile_file"
+}
+
+# Write down that the capture hooks may have sent sessions to $1 before this repair: a sign-in
+# there was signed out, or seshi's default server moved away from it. `flush` reports each
+# server listed until told it is known (flush --moved-ok). A URL with a space is not one seshi
+# takes, so a space separates them.
+note_moved() {
+  case "$1" in "" | *[[:space:]]*) return 0 ;; esac
+  current=$(profile_get moved "$(state_dir_of)/sandbox-profile")
+  for m in $current; do
+    if same_server "$m" "$1"; then return 0; fi
+  done
+  PROFILE_MOVED="${current:+$current }$1"
+  write_profile "" "" || say "warning: could not record that sessions may have gone to $1"
+}
+
+# The servers seshi keeps a sign-in for: the keys of "logins" in logins.json beside config.toml
+# (seshi's own record of its sign-ins, written by `seshi login` whatever SESHI_SERVER says), one
+# per line. Prints nothing when there is no logins.json; returns 1 when it cannot be read as one.
+stored_logins() {
+  logins_file="$(config_dir_of)/logins.json"
+  [ -e "$logins_file" ] || return 0
+  [ -r "$logins_file" ] || return 1
+  out=$(json_logins_keys <"$logins_file") || return 1
+  case "$out" in error=*) return 1 ;; esac
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+# Extract `uploader.target` from `state.json` (pretty-printed JSON).
+state_uploader_target() {
+  [ -r "$1" ] || return 0
+  awk '
+    !in_uploader && $0 ~ /^ +"uploader":[[:space:]]*\{$/ {
+      match($0, /^ +/)
+      u_indent = RLENGTH
+      in_uploader = 1
+      next
+    }
+    in_uploader {
+      match($0, /^ */)
+      if (RLENGTH == u_indent && $0 ~ /^ +\},?$/) {
+        in_uploader = 0
+        next
+      }
+      if (RLENGTH == u_indent * 2 && $0 ~ /^ +"target":[[:space:]]*"/) {
+        line = $0
+        sub(/^ +"target":[[:space:]]*"/, "", line)
+        sub(/"[[:space:]]*,?[[:space:]]*$/, "", line)
+        print line
+        exit
+      }
+    }
+  ' "$1"
+}
+
+# List sessions from `seshi upload --since <FLUSH_SINCE> --json` whose result is refused or
+# held/not stored.
+# Emits `category<TAB>result<TAB>key<TAB>path` where category is `refused` or `held`.
+upload_unsettled_sessions() {
+  printf '%s\n' "$1" | awk '
+    function flush_item() {
+      if (res == "") return
+      cat = ""
+      if (res ~ /^refused/ || res == "retraction refused") {
+        cat = "refused"
+      } else if (res == "too small yet" || res == "dropped by review" ||
+                 res == "waiting" || res == "retrying" ||
+                 res == "resending" || res == "retracting" || res == "forgotten") {
+        cat = "held"
+      }
+      if (cat != "") {
+        printf "%s\t%s\t%s\t%s\n", cat, res, (key != "" ? key : path), path
+      }
+      key = ""; path = ""; res = ""
+    }
+    !in_sessions && $0 ~ /^ +"sessions":[[:space:]]*\[$/ {
+      in_sessions = 1
+      next
+    }
+    in_sessions && $0 ~ /^ +\],?$/ {
+      flush_item()
+      in_sessions = 0
+      next
+    }
+    in_sessions {
+      if ($0 ~ /^ +\{$/) {
+        key = ""; path = ""; res = ""
+        next
+      }
+      if ($0 ~ /^ +\},?$/) {
+        flush_item()
+        next
+      }
+      if ($0 ~ /^ +"key":[[:space:]]*"/) {
+        v = $0; sub(/^ +"key":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); key = v
+      } else if ($0 ~ /^ +"path":[[:space:]]*"/) {
+        v = $0; sub(/^ +"path":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); path = v
+      } else if ($0 ~ /^ +"result":[[:space:]]*"/) {
+        v = $0; sub(/^ +"result":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); res = v
+      }
+    }
+  '
+}
+
+# Inspect every session in `state.json` (not truncated to 5 like `seshi capture status --json`)
+# for permanently refused, held (`too small yet`), or dropped sessions.
+# Emits `category<TAB>state<TAB>key<TAB>path`.
+state_unsettled_sessions() {
+  [ -r "$1" ] || return 0
+  awk '
+    function flush_session() {
+      if (skey == "") return
+      if (retract == "failed") {
+        printf "refused\tretraction refused\t%s\t%s\n", skey, spath
+      } else if (toggle == "off" || has_excluded || has_frozen) {
+        # Intentionally not captured
+      } else if (perm_err) {
+        printf "refused\trefused (%s)\t%s\t%s\n", (err_code != "" ? err_code : "permanent"), skey, spath
+      } else if (!stored && last_status == "filtered") {
+        printf "held\ttoo small yet\t%s\t%s\n", skey, spath
+      } else if (!stored && last_status == "dropped") {
+        printf "held\tdropped by review\t%s\t%s\n", skey, spath
+      }
+      skey = ""; spath = ""; stored = 0; last_status = ""; toggle = ""; retract = ""
+      has_excluded = 0; has_frozen = 0; perm_err = 0; err_code = ""; in_err = 0
+    }
+    !in_sessions && $0 ~ /^ +"sessions":[[:space:]]*\{$/ {
+      match($0, /^ +/)
+      unit = RLENGTH
+      in_sessions = 1
+      next
+    }
+    in_sessions {
+      match($0, /^ */)
+      ind = RLENGTH
+      if (ind == unit && $0 ~ /^ +\},?$/) {
+        flush_session()
+        in_sessions = 0
+        next
+      }
+      if (ind == unit * 2 && $0 ~ /^ +"[^"]+":[[:space:]]*\{$/) {
+        flush_session()
+        k = $0
+        sub(/^ +"/, "", k)
+        sub(/":[[:space:]]*\{$/, "", k)
+        skey = k
+        next
+      }
+      if (ind == unit * 2 && $0 ~ /^ +\},?$/) {
+        flush_session()
+        next
+      }
+      if (skey == "") next
+      if (ind == unit * 3) {
+        if ($0 ~ /^ +\},?$/) { in_err = 0; next }
+        if ($0 ~ /^ +"error":[[:space:]]*\{$/) { in_err = 1; next }
+        if ($0 ~ /^ +"excluded":[[:space:]]*\{$/) { has_excluded = 1; next }
+        if ($0 ~ /^ +"frozen":[[:space:]]*\{$/) { has_frozen = 1; next }
+        if ($0 ~ /^ +"stored":[[:space:]]*true,?$/) { stored = 1; next }
+        if ($0 ~ /^ +"last_status":[[:space:]]*"/) {
+          v = $0; sub(/^ +"last_status":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); last_status = v; next
+        }
+        if ($0 ~ /^ +"toggle":[[:space:]]*"/) {
+          v = $0; sub(/^ +"toggle":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); toggle = v; next
+        }
+        if ($0 ~ /^ +"retract":[[:space:]]*"/) {
+          v = $0; sub(/^ +"retract":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); retract = v; next
+        }
+        if ($0 ~ /^ +"path":[[:space:]]*"/) {
+          v = $0; sub(/^ +"path":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); spath = v; next
+        }
+      } else if (in_err && ind == unit * 4) {
+        if ($0 ~ /^ +"permanent":[[:space:]]*true,?$/) { perm_err = 1; next }
+        if ($0 ~ /^ +"code":[[:space:]]*"/) {
+          v = $0; sub(/^ +"code":[[:space:]]*"/, "", v); sub(/"[[:space:]]*,?[[:space:]]*$/, "", v); err_code = v; next
+        }
+      }
+    }
+  ' "$1"
+}
+
+# Server URLs are the same server when they differ only by trailing slashes. Any other
+# difference (an IP address for a host name, another port) is another server to seshi, with a
+# sign-in of its own, so it counts as one here too.
+same_server() {
+  a=$1
+  b=$2
+  while [ "${a%/}" != "$a" ]; do a=${a%/}; done
+  while [ "${b%/}" != "$b" ]; do b=${b%/}; done
+  [ -n "$a" ] && [ "$a" = "$b" ]
+}
+
+config_file_of() {
+  printf '%s/config.toml' "$(config_dir_of)"
+}
+
+# The top-level `$1 = ...` line of config.toml (the key bare, or quoted as "$1" or '$1', which
+# TOML takes for the same key), as it is written; nothing when there is none. $1 is a plain word.
+config_line() {
+  config=$(config_file_of)
+  [ -r "$config" ] || return 0
+  KEY=$1 awk '
+    BEGIN { k = ENVIRON["KEY"]; q = sprintf("%c", 39) }
+    /^[[:space:]]*\[/ { exit }
+    {
+      s = $0
+      sub(/^[[:space:]]*/, "", s)
+      if (substr(s, 1, length(k)) == k) s = substr(s, length(k) + 1)
+      else if (substr(s, 1, length(k) + 2) == "\"" k "\"" || substr(s, 1, length(k) + 2) == q k q) s = substr(s, length(k) + 3)
+      else next
+      if (s ~ /^[[:space:]]*=/) { print; exit }
+    }
+  ' "$config"
+}
+
+config_server_line() { config_line server; }
+
+# The string a `key = "value"` (or 'value') line $1 holds; nothing for no line.
+line_value() {
+  printf '%s\n' "$1" | awk '
+    NF == 0 { exit }
+    {
+      v = $0
+      sub(/^[^=]*=[[:space:]]*/, "", v)
+      q = substr(v, 1, 1)
+      if (q == "\"" || q == sprintf("%c", 39)) { v = substr(v, 2); sub(q ".*$", "", v) }
+      else sub(/[[:space:]#].*$/, "", v)
+      print v
+      exit
+    }'
+}
+
+# The server config.toml names (its `server`); nothing when it names none.
+config_server() { line_value "$(config_server_line)"; }
+
+# Rewrite config.toml with the top-level `$1` line $2 in place of the one there (empty $2: none):
+# before the first [table], every other line left byte for byte as it was, a missing last newline
+# included. A config.toml that is a symlink is written through it, so the link stays.
+put_config_line() {
+  config=$(config_file_of)
+  mkdir -p "$(dirname "$config")" || return 1
+  [ -e "$config" ] || [ -L "$config" ] || [ -n "$2" ] || return 0
+  if [ -L "$config" ]; then
+    target=$(readlink -f "$config") || {
+      say "$config is a symlink that leads nowhere; left it as it is"
+      return 1
+    }
+  else
+    target=$config
+  fi
+  noeol=0
+  if [ -s "$target" ] && [ "$(tail -c 1 "$target" | od -An -tx1 | tr -d ' \n')" != 0a ]; then
+    noeol=1
+  fi
+  tmp="$target.seshi-sandbox.$$"
+  (
+    umask 077
+    { [ ! -e "$target" ] || cat "$target"; } | KEY=$1 LINE=$2 NOEOL=$noeol awk '
+      BEGIN { k = ENVIRON["KEY"]; line = ENVIRON["LINE"]; q = sprintf("%c", 39) }
+      function is_key(   s) {
+        s = $0
+        sub(/^[[:space:]]*/, "", s)
+        if (substr(s, 1, length(k)) == k) s = substr(s, length(k) + 1)
+        else if (substr(s, 1, length(k) + 2) == "\"" k "\"" || substr(s, 1, length(k) + 2) == q k q) s = substr(s, length(k) + 3)
+        else return 0
+        return s ~ /^[[:space:]]*=/
+      }
+      function put(s) { out[++n] = s }
+      !intable && /^[[:space:]]*\[/ {
+        if (!done && line != "") { put(line); added = n }
+        done = 1
+        intable = 1
+      }
+      !intable && is_key() {
+        if (!done && line != "") put(line)
+        done = 1
+        next
+      }
+      { put($0) }
+      END {
+        if (!done && line != "") { put(line); added = n }
+        for (i = 1; i <= n; i++) {
+          printf "%s", out[i]
+          # The last line keeps the newline it had; one this adds at the end gets one.
+          if (i < n || ENVIRON["NOEOL"] != 1 || added == n) printf "\n"
+        }
+      }
+    ' >"$tmp"
+  ) && mv "$tmp" "$target"
+}
+
+put_config_server_line() { put_config_line server "$1"; }
+
+# Make $1, a server this kit checked, seshi's default (config.toml's `server`), which the
+# capture hooks' uploader sends to. Its URL comes from `seshi whoami`, whose strings hold no
+# quote or backslash, so it is written as a TOML string as it is.
+set_default_server() {
+  case "$1" in
+    "" | *'"'* | *\\*) return 1 ;;
+  esac
+  [ "$(config_server)" = "$1" ] && return 0
+  DEFAULT_MOVED=1
+  put_config_server_line "server = \"$1\""
+}
+
+# Credentials in credentials.json (0600) beside the CLI config, never a keychain: a sandbox has
+# no secret service, and a login would hang or fail looking for one. A `keychain` already there
+# that is not false is set to false.
+keychain_off() {
+  [ "$(line_value "$(config_line keychain)")" = false ] && return 0
+  put_config_line keychain "keychain = false"
+}
+
+# The agents this sandbox has: the claude and codex workloads put their programs on PATH, or
+# in ~/.local/bin, and their config folders in HOME.
+agents() {
+  found=""
+  if command -v claude >/dev/null 2>&1 || [ -x "$HOME/.local/bin/claude" ] ||
+    [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
+    found="claude-code"
+  fi
+  if command -v codex >/dev/null 2>&1 || [ -d "${CODEX_HOME:-$HOME/.codex}" ]; then
+    found="$found codex"
+  fi
+  printf '%s' "$found"
+}
+
+# Whether `seshi capture status --json` reports `agent` as installed.
+agent_installed() {
+  printf '%s' "$2" | tr -d ' \n\r\t' | grep -q "\"agent\":\"$1\",\"installed\":true"
+}
+
+# Check installed capture hooks per detected agent and print one verdict line per agent.
+# Returns 0 when every detected agent has hooks installed (or none are present), 1 otherwise.
+check_hooks() {
+  found=$(agents)
+  if [ -z "$found" ]; then
+    say "hooks: no Claude Code or Codex here"
+    return 0
+  fi
+  status_json=$("$SESHI" capture status --json 2>/dev/null)
+  if [ -z "$status_json" ]; then
+    for agent in $found; do
+      say "hooks MISSING: $agent (could not read 'seshi capture status --json')"
+    done
+    return 1
+  fi
+  bad=0
+  for agent in $found; do
+    if agent_installed "$agent" "$status_json"; then
+      say "hooks ok: $agent"
+    else
+      say "hooks MISSING: $agent"
+      bad=1
+    fi
+  done
+  return "$bad"
+}
+
+# Derive the proxy host:port corresponding to --server (host.docker.internal maps to localhost,
+# and omitted ports default to 80 for http and 443 for https).
+expected_host_for_server() {
+  url=$1
+  case "$url" in
+    http://*) scheme=http; rest=${url#http://} ;;
+    https://*) scheme=https; rest=${url#https://} ;;
+    *) return 1 ;;
+  esac
+  authority=${rest%%/*}
+  case "$authority" in
+    *:*)
+      h=${authority%:*}
+      p=${authority##*:}
+      ;;
+    *)
+      h=$authority
+      if [ "$scheme" = https ]; then p=443; else p=80; fi
+      ;;
+  esac
+  if [ "$h" = host.docker.internal ]; then h=localhost; fi
+  printf '%s:%s' "$h" "$p"
+}
+
+# Validate --host has an explicit port and matches --server; warn at once if not.
+check_server_host() {
+  server=$1
+  host=$2
+  [ -n "$host" ] || return 0
+  case "$host" in
+    *:*)
+      port=${host##*:}
+      case "$port" in
+        '' | *[!0-9]*)
+          say "warning: --host=$host must include a numeric port (e.g. localhost:7200 or seshi.example.com:443)"
+          return 0
+          ;;
+      esac
+      ;;
+    *)
+      say "warning: --host=$host is missing a port (use :443 for HTTPS servers, e.g. ${host}:443)"
+      return 0
+      ;;
+  esac
+  if expected=$(expected_host_for_server "$server"); then
+    if [ "$host" != "$expected" ]; then
+      say "warning: --server=$server expects --host=$expected, but got --host=$host; the proxy's network rule and token injection will not match"
+    fi
+  fi
+}
+
+setup() {
+  keychain_off || say "could not write the seshi CLI config"
+  found=$(agents)
+  if [ -z "$found" ]; then
+    say "no Claude Code or Codex here; nothing to capture"
+    return 0
+  fi
+  # Idempotent: a second install changes nothing. Its words are split on purpose.
+  # shellcheck disable=SC2086
+  "$SESHI" capture install $found
+  install_code=$?
+  if [ "$install_code" -ne 0 ]; then
+    say "capture install exited $install_code (see above); checking installed hooks"
+  fi
+  write_profile "" "" || say "warning: could not record sandbox capture profile"
+  check_hooks || true
+}
+
+# Why the credential whoami_fields ($1) describes is not one this kit keeps, or nothing when it
+# is. The kit takes a device token (`seshi tokens create device`): it uploads, and reads back
+# only its owner's sessions. Anything that can mint tokens, delete sessions or administer the
+# server (an admin token, a static token, a person's session) does not belong in a sandbox whose
+# agent can read every file seshi keeps there. A field that is missing counts against it.
+credential_problem() {
+  cred_kind=$(field_of kind "$1")
+  if [ "$cred_kind" != device ]; then
+    printf '%s' "the credential is ${cred_kind:-of no kind the server names}, not a device token"
+    return 0
+  fi
+  cred_role=$(field_of role "$1")
+  if [ -z "$cred_role" ]; then
+    printf '%s' "the server names no role for the device token"
+    return 0
+  fi
+  if [ "$cred_role" = admin ]; then
+    printf '%s' "the device token has the admin role"
+    return 0
+  fi
+  if [ "$(field_of scopes "$1")" != list ]; then
+    printf '%s' "the server lists no scopes for the device token"
+    return 0
+  fi
+  extra=$(printf '%s\n' "$1" | awk '
+    index($0, "scope=") == 1 {
+      s = substr($0, 7)
+      if (s != "sessions:write" && s != "sessions:read" && s != "search") { print s; exit }
+    }')
+  [ -z "$extra" ] || printf '%s' "the device token has the $extra scope"
+}
+
+# `seshi whoami --json` for $2: a server URL (asked with --server), `@default` (no --server: the
+# server the capture hooks upload to, SESHI_SERVER or else config.toml's `server`) or `@config`
+# (no --server and no SESHI_SERVER: config.toml's alone). $1 is the timeout in seconds.
+run_whoami() {
+  case "$2" in
+    @default) run_with_timeout "$1" "$SESHI" whoami --json 2>&1 ;;
+    @config) (
+      unset SESHI_SERVER
+      run_with_timeout "$1" "$SESHI" whoami --json 2>&1
+    ) ;;
+    *) run_with_timeout "$1" "$SESHI" whoami --server "$2" --json 2>&1 ;;
+  esac
+}
+
+# The most of `seshi whoami --json` the kit reads. A real answer is well under 1 KiB; a bigger
+# one is refused unread, since reading it in awk takes seconds per megabyte.
+WHOAMI_MAX=${WHOAMI_MAX:-65536}
+
+# Reads `seshi whoami --json` for $2 (as run_whoami takes it) into WHO_SERVER, WHO_OWNER,
+# WHO_CODE, WHO_OUT and WHO_PROBLEM. A server URL is named explicitly, so the profile checked
+# is the one for it, whatever SESHI_SERVER or the CLI config name. Returns 0 only for a seshi
+# server (it names an owner) and a credential this kit keeps. Call it directly, not in $(...),
+# so the variables reach the caller.
+read_identity() {
+  WHO_SERVER=""
+  WHO_OWNER=""
+  WHO_PROBLEM=""
+  WHO_OUT=$(run_whoami "${1:-15}" "$2")
+  WHO_CODE=$?
+  if [ "$WHO_CODE" -ne 0 ]; then
+    WHO_PROBLEM="not signed in"
+    [ "${#WHO_OUT}" -le "$WHOAMI_MAX" ] || WHO_OUT="(more than $WHOAMI_MAX bytes of output)"
+    return 1
+  fi
+  case "$2" in
+    @*) unread="the server it names" ;;
+    *) unread=$2 ;;
+  esac
+  if [ "${#WHO_OUT}" -gt "$WHOAMI_MAX" ]; then
+    WHO_SERVER=$unread
+    WHO_OWNER="an owner it did not read"
+    WHO_PROBLEM="'seshi whoami --json' printed ${#WHO_OUT} bytes, more than the $WHOAMI_MAX it reads"
+    WHO_OUT=""
+    return 1
+  fi
+  fields=$(whoami_fields "$WHO_OUT")
+  why=$(field_of error "$fields")
+  if [ -n "$why" ]; then
+    WHO_SERVER=$unread
+    WHO_OWNER="an owner it could not read"
+    WHO_PROBLEM="'seshi whoami --json' could not be read ($why)"
+    return 1
+  fi
+  WHO_SERVER=$(field_of where "$fields")
+  WHO_OWNER=$(field_of owner "$fields")
+  if [ -z "$WHO_SERVER" ] || [ -z "$WHO_OWNER" ]; then
+    WHO_PROBLEM="no owner"
+    return 1
+  fi
+  WHO_PROBLEM=$(credential_problem "$fields")
+  [ -z "$WHO_PROBLEM" ]
+}
+
+# Sign out of $1, the server read_identity was asked about (or `@default`, seshi's default
+# server, for a sign-in found there), which removes the credential seshi stored for it from
+# credentials.json. Only that one: never a server named by what came back. Then ask seshi
+# whether a credential for it is still stored, and set SIGNED_OUT to what it says: `yes` when
+# seshi says it is not signed in there (seshi decides that from what it stores, before any
+# request), `no` when it still is, `unknown` otherwise. Returns 0 only for `yes`.
+sign_out() {
+  case "$1" in
+    @default) "$SESHI" logout >/dev/null 2>&1 ;;
+    @config) (
+      unset SESHI_SERVER
+      "$SESHI" logout >/dev/null 2>&1
+    ) ;;
+    *) "$SESHI" logout --server "$1" >/dev/null 2>&1 ;;
+  esac
+  out_code=$?
+  out_check=$(run_whoami "${LOGIN_TIMEOUT:-15}" "$1")
+  check_code=$?
+  if [ "$check_code" -eq 0 ]; then
+    SIGNED_OUT=no
+  else
+    case "$check_code:$out_check" in
+      '5:{"error":{"code":"not_signed_in",'*) SIGNED_OUT=yes ;;
+      *) SIGNED_OUT=unknown ;;
+    esac
+  fi
+  [ "$SIGNED_OUT" = yes ] && return 0
+  case "$1" in
+    @default) by_hand="seshi logout" ;;
+    @config) by_hand="env -u SESHI_SERVER seshi logout" ;;
+    *) by_hand="seshi logout --server $1" ;;
+  esac
+  if [ "$SIGNED_OUT" = no ]; then
+    say "could not sign out: '$by_hand' exited $out_code and the credential is still stored. Remove it by hand: $by_hand"
+  else
+    say "could not tell whether the credential is gone: '$by_hand' exited $out_code, then 'seshi whoami' exited $check_code. Check with seshi whoami, and run $by_hand"
+  fi
+  return 1
+}
+
+# What sign_out did, for the end of a sentence.
+signed_out_words() {
+  case "${SIGNED_OUT:-unknown}" in
+    yes) printf '%s' "signed out again and removed the stored credential" ;;
+    no) printf '%s' "but could NOT remove the stored credential (see above)" ;;
+    *) printf '%s' "but could not confirm the stored credential is gone (see above)" ;;
+  esac
+}
+
+# Say why the sign-in read_identity just checked is not kept; the caller has signed out.
+explain_identity() {
+  server=$1
+  case "$WHO_PROBLEM" in
+    "no owner")
+      say "$server accepted the sign-in, but 'seshi whoami' names no owner there; $(signed_out_words). Is a seshi server listening at $server?"
+      ;;
+    "not signed in")
+      say "$server accepted the sign-in, but 'seshi whoami' then failed (exit $WHO_CODE): ${WHO_OUT:-timed out}; $(signed_out_words)"
+      ;;
+    *)
+      say "refused to keep the sign-in to $WHO_SERVER as $WHO_OWNER: $WHO_PROBLEM. A sandbox takes only a device token (seshi tokens create device --owner <you> --expires 7d); $(signed_out_words)"
+      ;;
+  esac
+}
+
+# After `seshi login` exits 0: the server must name an owner and the credential must be a device
+# token, or the sign-in is not recorded and the credential is dropped, so the uploader sends
+# nothing to whatever answered and the sandbox keeps no credential that can do more than upload.
+# `seshi login` has made the server its default by then; a refused one is put back as it was
+# ($3, the config.toml `server` line from before, or none).
+record_sign_in() {
+  server=$1
+  if read_identity "$2" "$server"; then
+    write_profile "$WHO_SERVER" "$WHO_OWNER" ||
+      say "warning: could not record signed-in sandbox profile"
+    CHECKED_SERVER=$WHO_SERVER
+    say "signed in to $WHO_SERVER as $WHO_OWNER"
+    return 0
+  fi
+  sign_out "$server" || true
+  explain_identity "$server"
+  if [ "$(config_server_line)" != "$3" ]; then
+    if put_config_server_line "$3"; then
+      say "put seshi's default server back as it was (${3:-none})"
+    else
+      say "warning: could not put seshi's default server back; config.toml still names $server"
+    fi
+  fi
+  return 1
+}
+
+# The sign-in the capture hooks use, checked against $1, the server this kit signed in to and
+# checked: `seshi whoami --json` with no --server, which asks seshi's default server
+# (SESHI_SERVER, else config.toml's `server`), and with SESHI_SERVER set, config.toml's alone as
+# well, since a hook may run without it. Each must be $1 and pass the device-token check. Sets
+# DEFAULT_PROBLEM and DEFAULT_SOURCE (`@default` or `@config`) for the first that does not, and
+# returns 1 then. $2 is the timeout in seconds.
+check_default() {
+  DEFAULT_PROBLEM=""
+  DEFAULT_SOURCE=""
+  for source in @default @config; do
+    if [ "$source" = @config ] && [ -z "${SESHI_SERVER:-}" ]; then continue; fi
+    if [ "$source" = @default ] && [ -n "${SESHI_SERVER:-}" ]; then
+      named="seshi's default sign-in (SESHI_SERVER=$SESHI_SERVER)"
+    else
+      named="seshi's default sign-in (server in $(config_file_of))"
+    fi
+    DEFAULT_SOURCE=$source
+    if read_identity "$2" "$source"; then
+      if same_server "$WHO_SERVER" "$1"; then continue; fi
+      DEFAULT_PROBLEM="$named is $WHO_OWNER on $WHO_SERVER, not $1; the capture hooks would upload there"
+      return 1
+    fi
+    case "$WHO_PROBLEM" in
+      "not signed in")
+        DEFAULT_PROBLEM="$named is not signed in (exit $WHO_CODE): ${WHO_OUT:-timed out}; the capture hooks cannot upload"
+        ;;
+      "no owner")
+        DEFAULT_PROBLEM="$named names no owner at ${WHO_SERVER:-its server}"
+        ;;
+      *)
+        if [ -n "$WHO_SERVER" ] && [ "$WHO_SERVER" != "the server it names" ] &&
+          ! same_server "$WHO_SERVER" "$1"; then
+          DEFAULT_PROBLEM="$named is $WHO_OWNER on $WHO_SERVER, not $1, and $WHO_PROBLEM"
+        else
+          DEFAULT_PROBLEM="$named is $WHO_OWNER on ${WHO_SERVER:-its server}, but $WHO_PROBLEM"
+        fi
+        ;;
+    esac
+    return 1
+  done
+  return 0
+}
+
+# Sign out of a sign-in at seshi's default server (SESHI_SERVER's, and config.toml's) that is
+# not a device token: one made by hand with `seshi login`, say. $1 is the timeout.
+drop_default_strays() {
+  for source in @default @config; do
+    if [ "$source" = @config ] && [ -z "${SESHI_SERVER:-}" ]; then continue; fi
+    if read_identity "$1" "$source" || [ "$WHO_PROBLEM" = "not signed in" ]; then continue; fi
+    bad="the sign-in to $WHO_SERVER as $WHO_OWNER at seshi's default server ($WHO_PROBLEM)"
+    # Where the hooks sent what they sent with it: the server the default names.
+    if [ "$source" = @default ] && [ -n "${SESHI_SERVER:-}" ]; then
+      note_moved "$SESHI_SERVER"
+    else
+      note_moved "$(config_server)"
+    fi
+    DEFAULT_MOVED=1
+    sign_out "$source" || true
+    say "refused to keep $bad; $(signed_out_words)"
+  done
+}
+
+# Sign out of every server seshi keeps a sign-in for (logins.json) but $1, the one this kit
+# checked: a hook run with SESHI_SERVER set to one of them would upload there with it, and
+# nothing in config.toml shows that. Each is noted for `flush` (note_moved).
+drop_other_logins() {
+  if ! others=$(stored_logins); then
+    say "warning: could not read $(config_dir_of)/logins.json, so could not check for sign-ins to other servers"
+    return 1
+  fi
+  for other in $others; do
+    if same_server "$other" "$1"; then continue; fi
+    note_moved "$other"
+    DEFAULT_MOVED=1
+    if sign_out "$other"; then
+      say "signed out of $other: a sandbox keeps a sign-in to $1 only"
+    fi
+  done
+}
+
+# Whether seshi keeps a sign-in for any server but $1 (logins.json). Sets LOGINS_PROBLEM and
+# returns 1 when it does, or when logins.json cannot be read.
+check_logins() {
+  LOGINS_PROBLEM=""
+  if ! others=$(stored_logins); then
+    LOGINS_PROBLEM="$(config_dir_of)/logins.json cannot be read, so sign-ins to other servers cannot be ruled out"
+    return 1
+  fi
+  extra=""
+  for other in $others; do
+    same_server "$other" "$1" || extra="${extra:+$extra, }$other"
+  done
+  [ -z "$extra" ] && return 0
+  LOGINS_PROBLEM="seshi is also signed in to $extra; a capture hook run with SESHI_SERVER set to it uploads there"
+  return 1
+}
+
+# The server seshi's default names now: SESHI_SERVER, else config.toml's `server`.
+default_server_now() {
+  if [ -n "${SESHI_SERVER:-}" ]; then printf '%s' "$SESHI_SERVER"; else config_server; fi
+}
+
+# After `login` or `start` has checked $1: make it seshi's default server, so the capture hooks
+# upload there with the device token this kit checked, and sign out of anything else found at
+# the default or stored for another server. A default that was another server before this
+# command (DEFAULT_BEFORE) is noted for `flush`. Then the default is checked as `status` checks
+# it, and a warning says what is still wrong, unless $3 is `quiet`. $2 is the timeout.
+pin_default() {
+  drop_default_strays "$2"
+  if ! set_default_server "$1"; then
+    say "warning: could not make $1 seshi's default server in $(config_file_of); the capture hooks may upload elsewhere"
+  fi
+  if [ -n "${DEFAULT_BEFORE:-}" ] && ! same_server "$DEFAULT_BEFORE" "$1"; then
+    note_moved "$DEFAULT_BEFORE"
+    DEFAULT_MOVED=1
+  fi
+  drop_other_logins "$1" || true
+  [ "${3:-}" != quiet ] || return 0
+  if ! check_default "$1" "$2"; then
+    if [ "$DEFAULT_SOURCE" = @default ] && [ -n "${SESHI_SERVER:-}" ]; then
+      say "warning: $DEFAULT_PROBLEM. Unset SESHI_SERVER, or set it to $1"
+    else
+      say "warning: $DEFAULT_PROBLEM"
+    fi
+    return 1
+  fi
+  return 0
+}
+
+# Why a server refused the credential (exit 2, 3 or 5), and what to do. $2 is where the
+# credential came from: `stdin` (seshi-sandbox login) or `env` (SESHI_TOKEN, which sbx's proxy
+# fills in from `sbx secret set seshi`).
+explain_refusal() {
+  server=$1
+  if [ "$2" = stdin ]; then
+    say "$server refused the device token on stdin: the server does not know it, or it has expired or been revoked. Make a new one on the host and pipe it in: seshi tokens create device --owner <you> --expires 7d --json | jq -r .token | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server"
+    return
+  fi
+  case "$server" in
+    http://*)
+      bound=$(expected_host_for_server "$server" || printf '%s' "<host:port>")
+      say "$server refused the token in SESHI_TOKEN. Over plain http://, sbx 0.55 and later never put a token stored with 'sbx secret set seshi' on a request (the server got the sandbox's placeholder), and without a 'seshi' binding for $bound in ~/.config/sbx/credentials.yaml they strip the Authorization header altogether. Add that binding on the host, then sign in inside the sandbox: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server (or use an https:// server)"
+      ;;
+    *)
+      say "$server refused the token in SESHI_TOKEN. Store a device token (org keys are not supported in sandboxes) with 'sbx secret set seshi', approve it for this server, then run: seshi-sandbox start --server=$server"
+      ;;
+  esac
+}
+
+# Sign in with $2 (a device token from $4: `stdin` or `env`), trying up to $3 or LOGIN_TRIES
+# times. Device tokens only: `seshi login --token -` never sends X-Seshi-User, so an org key is
+# refused by the server with exit 5, and record_sign_in drops any other credential the server
+# takes. LOGIN_TRIES, LOGIN_WAIT, LOGIN_TIMEOUT and LOGIN_DEADLINE are overridable for tests.
+# Returns 0 once signed in with an owner, 1 otherwise.
+login_with() {
+  server=$1
+  token=$2
+  max_tries=${3:-${LOGIN_TRIES:-60}}
+  token_source=${4:-env}
+  check_timeout
+  wait_secs=${LOGIN_WAIT:-15}
+  try_timeout=${LOGIN_TIMEOUT:-15}
+  deadline=$(($(date +%s) + ${LOGIN_DEADLINE:-900}))
+  tries=0
+  last_code=0
+  last_out=""
+  while :; do
+    # `seshi login` makes the server it signs in to the default; one this kit then refuses is
+    # put back to this.
+    before=$(config_server_line)
+    out=$(printf '%s' "$token" | run_with_timeout "$try_timeout" "$SESHI" login --server "$server" --token - 2>&1)
+    code=$?
+    case "$code" in
+      0)
+        [ -n "$out" ] && printf '%s\n' "$out"
+        record_sign_in "$server" "$try_timeout" "$before"
+        return
+        ;;
+      2 | 3 | 5)
+        [ -n "$out" ] && printf '%s\n' "$out"
+        explain_refusal "$server" "$token_source"
+        return 1
+        ;;
+    esac
+    tries=$((tries + 1))
+    last_code=$code
+    last_out=$out
+    if [ "$max_tries" -le 1 ]; then
+      say "sign-in to $server failed (exit $code): ${out:-timed out}"
+      return 1
+    fi
+    if [ "$tries" -eq 1 ]; then
+      say "sign-in to $server failed (attempt 1, exit $code): ${out:-timed out}; retrying for up to 15 minutes"
+    fi
+    now=$(date +%s)
+    if [ "$tries" -ge "$max_tries" ] || [ "$now" -ge "$deadline" ]; then
+      if [ "$tries" -gt 1 ]; then
+        say "sign-in to $server failed (attempt $tries, exit $last_code): ${last_out:-timed out}"
+      fi
+      say "could not reach $server; sessions wait in the queue. The next boot tries again, or run: seshi-sandbox start --server=$server"
+      return 1
+    fi
+    sleep "$wait_secs"
+  done
+}
+
+# The startup hook's sign-in. A sandbox already signed in to this server (by an earlier boot, or
+# by hand with `seshi-sandbox login`) stays as it is. Runs in the background so it can wait out a
+# server that is down or still starting; sessions queue meanwhile and upload once signed in.
+# Returns 0 once signed in with a device token, with CHECKED_SERVER set to the server's URL.
+login() {
+  server=$1
+  check_timeout
+  CHECKED_SERVER=""
+  if read_identity "${LOGIN_TIMEOUT:-15}" "$server"; then
+    write_profile "$WHO_SERVER" "$WHO_OWNER" ||
+      say "warning: could not record signed-in sandbox profile"
+    CHECKED_SERVER=$WHO_SERVER
+    say "signed in to $WHO_SERVER as $WHO_OWNER"
+    return 0
+  elif [ "$WHO_PROBLEM" != "not signed in" ] && [ "$WHO_PROBLEM" != "no owner" ]; then
+    # Signed in to this server already, by hand, with something that is not a device token.
+    sign_out "$server" || true
+    explain_identity "$server"
+  fi
+  if [ -z "${SESHI_TOKEN:-}" ]; then
+    say "not signed in, and no SESHI_TOKEN. Sign in inside the sandbox: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server (or, for an https:// server, store the token on the host with 'sbx secret set seshi')"
+    return 1
+  fi
+  login_with "$server" "$SESHI_TOKEN" "" env
+}
+
+# `seshi-sandbox login --server=<url>`: a device token typed or piped into the sandbox. The token
+# is then stored in the sandbox (credentials.json, 0600), unlike one the proxy adds.
+login_cmd() {
+  server=""
+  for arg in "$@"; do
+    case "$arg" in
+      --server=*) server=${arg#--server=} ;;
+      *) say "unknown argument $arg"; return 2 ;;
+    esac
+  done
+  if [ -z "$server" ]; then
+    say "usage: <device token> | seshi-sandbox login --server=<url>"
+    return 2
+  fi
+  token=$(cat)
+  token=$(printf '%s' "$token" | tr -d ' \r\n\t')
+  if [ -z "$token" ]; then
+    say "no token on stdin: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server"
+    return 2
+  fi
+  keychain_off || say "could not write the seshi CLI config"
+  CHECKED_SERVER=""
+  # Before `seshi login`, which makes the server it signs in to the default: what the default
+  # was, and anything at it that is not a device token, while it is still the default.
+  check_timeout
+  DEFAULT_BEFORE=$(default_server_now)
+  drop_default_strays "${LOGIN_TIMEOUT:-15}"
+  login_with "$server" "$token" 1 stdin || return 1
+  pin_default "$CHECKED_SERVER" "${LOGIN_TIMEOUT:-15}" || true
+  # A running uploader keeps the server and credential it started with, whichever they were.
+  restart_uploader always || true
+  # To the server just checked, whatever SESHI_SERVER says.
+  SESHI_SERVER=$CHECKED_SERVER "$SESHI" daemon --once >/dev/null 2>&1 ||
+    say "the uploader exited $?; 'seshi capture status' says why"
+}
+
+start() {
+  server=""
+  host=""
+  for arg in "$@"; do
+    case "$arg" in
+      --server=*) server=${arg#--server=} ;;
+      --host=*) host=${arg#--host=} ;;
+      --user=*)
+        say "org-key mode (--user) is not supported in sandboxes; use a device token instead"
+        return 0
+        ;;
+      *) say "unknown argument $arg" ;;
+    esac
+  done
+  if [ -n "$server" ]; then
+    # Before setup, whose `seshi capture install` says where sessions go: seshi's default
+    # server. One signed in by hand goes now, and when this server is already signed in with a
+    # device token it becomes the default; login below checks both again either way. What the
+    # default was before any of it, `seshi login` included, is kept for pin_default.
+    check_timeout
+    DEFAULT_BEFORE=$(default_server_now)
+    if read_identity "${LOGIN_TIMEOUT:-15}" "$server"; then
+      pin_default "$WHO_SERVER" "${LOGIN_TIMEOUT:-15}" quiet
+    else
+      drop_default_strays "${LOGIN_TIMEOUT:-15}"
+    fi
+  fi
+  # Again on every boot, as a repair: the agent's own install hooks rewrite its settings when
+  # the sandbox is recreated.
+  setup
+  if [ -z "$server" ]; then
+    say "no --server given; not signing in"
+    return 0
+  fi
+  check_server_host "$server" "$host"
+  if ! login "$server"; then
+    # Not signed in here yet, but a sign-in kept for another server is still not this kit's.
+    drop_other_logins "$server" || true
+    restart_uploader || true
+    say "not uploading what is queued until signed in with a device token"
+    return 0
+  fi
+  pin_default "$CHECKED_SERVER" "${LOGIN_TIMEOUT:-15}" || true
+  # A running uploader keeps the server and credential it started with, whichever they were.
+  restart_uploader always || true
+  # What the uploader had not sent when the sandbox last stopped, to the server just checked,
+  # whatever SESHI_SERVER says.
+  SESHI_SERVER=$CHECKED_SERVER "$SESHI" daemon --once ||
+    say "the uploader exited $?; 'seshi-sandbox status' and 'seshi capture status' say why"
+}
+
+# Whether capture is on: `seshi capture status --json` puts its decision for this folder
+# first, under "here", and says when it is paused.
+check_capture() {
+  status_json=$("$SESHI" capture status --json 2>/dev/null)
+  flat=$(printf '%s' "$status_json" | tr -d '\n')
+  # The first "capture" key is the one under "here".
+  here=$(printf '%s\n' "$status_json" |
+    awk '/"capture":[[:space:]]*(true|false)/ { sub(/.*"capture":[[:space:]]*/, ""); sub(/[^a-z].*/, ""); print; exit }')
+  case "$here" in
+    true) on=1 ;;
+    false) on=0 ;;
+    *)
+      say "capture UNKNOWN: could not read 'seshi capture status --json'"
+      return 1
+      ;;
+  esac
+  reason=$(json_string_field reason "$status_json")
+  if [ "$on" = 1 ]; then
+    say "capture ok: ${reason:-on}"
+    return 0
+  fi
+  until=$(printf '%s' "$flat" | sed -n 's/.*"paused": *{[^}]*"until": *"\([^"]*\)".*/\1/p')
+  if [ -n "$until" ]; then
+    say "capture PAUSED until $until: ${reason:-paused} (seshi capture resume)"
+  else
+    say "capture OFF: ${reason:-off} (seshi capture on)"
+  fi
+  return 1
+}
+
+status() {
+  check_timeout
+  bad=0
+  if ! check_hooks; then
+    bad=1
+  fi
+  if ! check_capture; then
+    bad=1
+  fi
+  # The same check `login` and `start` make: a seshi server that names an owner, and a device
+  # token. A 200 from something else, or an admin token signed in by hand, is not ok. It asks
+  # about the server this kit signed in to, as the sandbox profile records it, and then about
+  # seshi's default sign-in, which the capture hooks upload with: it must be the same server.
+  server=$(profile_get server "$(state_dir_of)/sandbox-profile")
+  if [ -z "$server" ]; then
+    say "sign-in FAILED: seshi-sandbox has not signed in to a server here yet (seshi-sandbox login --server=<url>, or start --server=<url>)"
+    return 1
+  fi
+  if ! read_identity "${STATUS_TIMEOUT:-15}" "$server"; then
+    case "$WHO_PROBLEM" in
+      "not signed in") say "sign-in FAILED (exit $WHO_CODE): ${WHO_OUT:-timed out}" ;;
+      "no owner") say "sign-in FAILED: 'seshi whoami' names no owner at ${WHO_SERVER:-the server}; is a seshi server listening there?" ;;
+      *) say "sign-in REFUSED: signed in to $WHO_SERVER as $WHO_OWNER, but $WHO_PROBLEM. Sign out (seshi logout --server $server) and sign in with a device token: seshi-sandbox login --server=$server" ;;
+    esac
+    return 1
+  fi
+  who=$WHO_OWNER
+  # The sign-in the capture hooks upload with must be the same one.
+  if ! check_default "$server" "${STATUS_TIMEOUT:-15}"; then
+    say "sign-in FAILED: $who on $server has a device token, but $DEFAULT_PROBLEM. Run seshi-sandbox start --server=$server, which makes $server the default again"
+    return 1
+  fi
+  if ! check_logins "$server"; then
+    say "sign-in FAILED: $who on $server has a device token, but $LOGINS_PROBLEM. Run seshi-sandbox start --server=$server, which signs out of the others"
+    return 1
+  fi
+  say "sign-in ok: $who on $server (device token), the server the capture hooks upload to"
+  moved=$(profile_get moved "$(state_dir_of)/sandbox-profile")
+  [ -z "$moved" ] ||
+    say "note: before a repair, sessions may have gone to $moved; seshi-sandbox flush says more"
+  return "$bad"
+}
+
+# The process ids of the background uploaders a hook started for this profile, one per line:
+# the program /usr/local/bin/seshi itself (its /proc/<pid>/exe, not only its command line), run
+# as `seshi daemon` and nothing more (a hook adds no flag; `--once` is a pass someone ran, and
+# `--keep-alive` a service's), by this user, with this profile's state folder (from its HOME and
+# XDG_STATE_HOME). Read from /proc, so it needs no procps in the agent's image. PROC_ROOT is for
+# tests.
+uploader_pids() {
+  proc=${PROC_ROOT:-/proc}
+  want_exe=$(readlink -f "$SESHI" 2>/dev/null) || return 0
+  me=$(id -u)
+  mine=$(state_dir_of)
+  for dir in "$proc"/[0-9]*; do
+    cmd=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null) || continue
+    [ "$cmd" = "$SESHI daemon " ] || continue
+    [ "$(stat -c %u "$dir" 2>/dev/null)" = "$me" ] || continue
+    [ "$(readlink "$dir/exe" 2>/dev/null)" = "$want_exe" ] || continue
+    env_of=$(tr '\0' '\n' <"$dir/environ" 2>/dev/null) || continue
+    p_home=$(printf '%s\n' "$env_of" | sed -n 's/^HOME=//p' | head -n 1)
+    [ -n "$p_home" ] && [ "$p_home" != / ] || p_home=$(getent passwd "$me" 2>/dev/null | cut -d: -f6)
+    p_xdg=$(printf '%s\n' "$env_of" | sed -n 's/^XDG_STATE_HOME=//p' | head -n 1)
+    [ "${p_xdg:-$p_home/.local/state}/seshi" = "$mine" ] || continue
+    printf '%s\n' "${dir##*/}"
+  done
+}
+
+# Ask the background uploaders uploader_pids finds to stop. Each finishes the pass it is in,
+# then exits.
+stop_uploader() {
+  for pid in $(uploader_pids); do
+    kill -TERM "$pid" 2>/dev/null
+  done
+}
+
+# Whether a background uploader uploader_pids finds is running.
+uploader_running() {
+  [ -n "$(uploader_pids)" ]
+}
+
+# A background uploader started before keeps the server and the credential it read when it
+# started, so stop it and wait (up to UPLOADER_WAIT seconds) for it to finish its pass; the next
+# hook starts one that reads them again. With $1 `always` (after a sign-in this kit kept), any
+# running one is stopped; otherwise only after the default server moved (DEFAULT_MOVED).
+restart_uploader() {
+  [ "${1:-}" = always ] || [ "${DEFAULT_MOVED:-0}" = 1 ] || return 0
+  uploader_running || return 0
+  stop_uploader
+  waited=0
+  while uploader_running; do
+    if [ "$waited" -ge "${UPLOADER_WAIT:-30}" ]; then
+      say "warning: the uploader started before this sign-in is still running; it stops after its pass"
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  say "stopped the uploader started before this sign-in; the next hook starts one for the server checked here"
+}
+
+# A number from the flat JSON summary `seshi daemon --once --json` prints; empty when absent.
+summary_number() {
+  printf '%s' "$2" | tr -d ' \n' | sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p"
+}
+
+# How far back flush looks for transcripts: every one a sandbox's agents can have written. A
+# sandbox lives days or weeks; a transcript older than 30 days that no hook queued would
+# otherwise be left out unseen. FLUSH_SINCE is for tests.
+FLUSH_SINCE=${FLUSH_SINCE:-36500d}
+
+flush() {
+  moved_ok=0
+  for arg in "$@"; do
+    case "$arg" in
+      --moved-ok) moved_ok=1 ;;
+      *) say "unknown argument $arg"; return 2 ;;
+    esac
+  done
+  check_timeout
+  # Refuse to run as another user or with a different profile/HOME (e.g. `sbx exec --user root`,
+  # or a different signed-in profile for the same uid): an unrelated or empty state directory
+  # would otherwise report 0 queued and let the caller delete the sandbox.
+  state_dir=$(state_dir_of)
+  config_dir=$(config_dir_of)
+  profile_file="$state_dir/sandbox-profile"
+  uid=$(id -u)
+  state_owner=$(stat -c %u "$state_dir" 2>/dev/null || true)
+  if [ ! -d "$state_dir" ] || [ "$state_owner" != "$uid" ]; then
+    say "refusing to flush: capture state at $state_dir is missing or not owned by uid $uid (run flush as the agent user)"
+    return 1
+  fi
+  if [ -e "$state_dir/state.json" ]; then
+    file_owner=$(stat -c %u "$state_dir/state.json" 2>/dev/null || true)
+    if [ "$file_owner" != "$uid" ]; then
+      say "refusing to flush: $state_dir/state.json is not owned by uid $uid (run flush as the agent user)"
+      return 1
+    fi
+  fi
+  prof_owner_uid=$(stat -c %u "$profile_file" 2>/dev/null || true)
+  if [ ! -r "$profile_file" ] || [ "$prof_owner_uid" != "$uid" ]; then
+    say "refusing to flush: $state_dir was not initialized by seshi-sandbox (run flush as the agent user with its HOME and XDG paths)"
+    return 1
+  fi
+  prof_home=$(profile_get home "$profile_file")
+  prof_state=$(profile_get state_dir "$profile_file")
+  prof_config=$(profile_get config_dir "$profile_file")
+  prof_server=$(profile_get server "$profile_file")
+  prof_owner=$(profile_get owner "$profile_file")
+  if [ "$prof_home" != "$HOME" ] || [ "$prof_state" != "$state_dir" ] || [ "$prof_config" != "$config_dir" ]; then
+    say "refusing to flush: capture state at $state_dir belongs to a different profile (expected HOME=$prof_home, config=$prof_config, state=$prof_state)"
+    return 1
+  fi
+  # Confirm the sign-in this kit made and checked: its server must answer, with a device token
+  # for the owner the capture state was recorded for. Every upload below goes to that server.
+  if [ -z "$prof_server" ]; then
+    say "refusing to flush: seshi-sandbox has not signed in to a server here (seshi-sandbox login --server=<url>, or start --server=<url>)"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  if ! read_identity "${STATUS_TIMEOUT:-15}" "$prof_server"; then
+    case "$WHO_PROBLEM" in
+      "not signed in") say "refusing to flush: not signed in to $prof_server or cannot reach it (exit $WHO_CODE): ${WHO_OUT:-timed out}" ;;
+      "no owner") say "refusing to flush: 'seshi whoami' names no owner at $prof_server" ;;
+      *) say "refusing to flush: signed in to $prof_server as $WHO_OWNER, but $WHO_PROBLEM" ;;
+    esac
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  if [ -n "$prof_owner" ] && [ "$prof_owner" != "$WHO_OWNER" ]; then
+    say "refusing to flush: capture state is for owner $prof_owner, but signed in to $prof_server as $WHO_OWNER"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  # The capture hooks' uploader sends to seshi's default server: it must be this one too, or
+  # what they queued may already have gone somewhere else.
+  if ! check_default "$prof_server" "${STATUS_TIMEOUT:-15}"; then
+    say "refusing to flush: $DEFAULT_PROBLEM (seshi-sandbox start --server=$prof_server makes it the default again)"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  if ! check_logins "$prof_server"; then
+    say "refusing to flush: $LOGINS_PROBLEM (seshi-sandbox start --server=$prof_server signs out of the others)"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  # The server the uploader last sent to. One a repair moved away from (listed in `moved`, which
+  # is reported below, or `moved_known`) stays there until something new is sent here.
+  state_target=$(state_uploader_target "$state_dir/state.json")
+  target_known=0
+  for m in $(profile_get moved "$profile_file") $(profile_get moved_known "$profile_file"); do
+    if [ -n "$state_target" ] && same_server "$state_target" "$m"; then target_known=1; fi
+  done
+  if [ -n "$state_target" ] && ! same_server "$state_target" "$prof_server" && [ "$target_known" = 0 ]; then
+    say "refusing to flush: capture state targets $state_target, but this sandbox signed in to $prof_server"
+    say "do not remove this sandbox yet"
+    return 1
+  fi
+  if ! check_hooks >/dev/null 2>&1; then
+    say "warning: one or more agent capture hooks are missing (run 'seshi-sandbox status' for details)"
+  fi
+  # Every installed agent's sessions, however old (FLUSH_SINCE), through the same queue as hooks, so
+  # a session a hook missed is queued too. Do not discard its exit code or permanently refused
+  # outcomes: a permanently refused or held (`too small yet`) session is not "pending" in
+  # `daemon --once`.
+  upload_out=$(SESHI_SERVER=$prof_server "$SESHI" upload --since "$FLUSH_SINCE" --json 2>&1)
+  upload_code=$?
+  upload_issues=$(upload_unsettled_sessions "$upload_out")
+  upload_refused=$(printf '%s\n' "$upload_issues" | awk -F '\t' '$1 == "refused"')
+  if [ "$upload_code" -ne 0 ] || [ -n "$upload_refused" ]; then
+    printf '%s\n' "$upload_out"
+    "$SESHI" capture status || true
+    say "upload failed or sessions were refused (exit $upload_code); do not remove this sandbox yet"
+    return 1
+  fi
+  # Success is only what a pass this command ran says. A running uploader holds the lock, so
+  # ask it to stop: it finishes the pass it is in, then exits, and this command takes over.
+  tries=0
+  while :; do
+    out=$(SESHI_SERVER=$prof_server "$SESHI" daemon --once --json 2>&1)
+    code=$?
+    case "$out" in
+      *'"started":'*false*)
+        tries=$((tries + 1))
+        if [ "$tries" -ge "${FLUSH_TRIES:-90}" ]; then
+          say "the running uploader did not stop; do not remove this sandbox yet"
+          return 1
+        fi
+        stop_uploader
+        sleep 2
+        continue
+        ;;
+    esac
+    break
+  done
+  queued=$(summary_number queued "$out")
+  failed=$(summary_number failed "$out")
+  if [ "$code" -ne 0 ] || [ -z "$queued" ] || [ "$queued" -gt 0 ] || [ "${failed:-0}" -gt 0 ]; then
+    printf '%s\n' "$out"
+    "$SESHI" capture status || true
+    say "not everything was sent; do not remove this sandbox yet"
+    return 1
+  fi
+  # The pass above may have sent a session the first upload reported as waiting, retrying or
+  # resending, so what is held comes from asking again now; refusals from the first upload stand.
+  final_out=$(SESHI_SERVER=$prof_server "$SESHI" upload --since "$FLUSH_SINCE" --json 2>&1)
+  final_code=$?
+  if [ "$final_code" -ne 0 ]; then
+    printf '%s\n' "$final_out"
+    "$SESHI" capture status || true
+    say "upload failed after the uploader's pass (exit $final_code); do not remove this sandbox yet"
+    return 1
+  fi
+  final_issues=$(upload_unsettled_sessions "$final_out")
+  # Inspect every session in state.json (not just the 5 most recent in capture status --json)
+  # plus any unsettled outcomes from `seshi upload --since <FLUSH_SINCE> --json`.
+  state_issues=$(state_unsettled_sessions "$state_dir/state.json")
+  all_issues=$(printf '%s\n%s\n%s\n' "$upload_refused" "$final_issues" "$state_issues" | awk -F '\t' 'NF >= 3 && !seen[$1 FS $3]++')
+  refused_list=$(printf '%s\n' "$all_issues" | awk -F '\t' '$1 == "refused"')
+  held_list=$(printf '%s\n' "$all_issues" | awk -F '\t' '$1 == "held"')
+  if [ -n "$refused_list" ]; then
+    say "sessions permanently refused by the server:"
+    printf '%s\n' "$refused_list" | awk -F '\t' '{ printf "  %s  (%s)%s\n", $3, $2, ($4 != "" && $4 != $3 ? "  " $4 : "") }'
+    "$SESHI" capture status || true
+    say "one or more sessions were permanently refused; do not remove this sandbox yet"
+    return 1
+  fi
+  if [ -n "$held_list" ]; then
+    say "sessions held locally and not on the server:"
+    printf '%s\n' "$held_list" | awk -F '\t' '{ printf "  %s  (%s)%s\n", $3, $2, ($4 != "" && $4 != $3 ? "  " $4 : "") }'
+    "$SESHI" capture status || true
+    say "one or more sessions are held (for example, below the server's minimum size filter) and are not on the server; do not remove this sandbox yet"
+    return 1
+  fi
+  prof_moved=$(profile_get moved "$profile_file")
+  if [ -n "$prof_moved" ] && [ "$moved_ok" != 1 ]; then
+    say "every session here is on $prof_server and nothing is queued, but before seshi-sandbox repaired the sign-in, the capture hooks may have sent sessions elsewhere, or as another owner:"
+    for m in $prof_moved; do
+      printf '  %s\n' "$m"
+    done
+    say "sessions captured before the repair may be only there. Find them on those servers, then run: seshi-sandbox flush --moved-ok"
+    return 1
+  fi
+  if [ -n "$prof_moved" ]; then
+    PROFILE_KNOWN=$(profile_get moved_known "$profile_file")
+    PROFILE_KNOWN="${PROFILE_KNOWN:+$PROFILE_KNOWN }$prof_moved"
+    PROFILE_MOVED=""
+    write_profile "" "" || say "warning: could not clear the record of servers sessions may have gone to"
+  fi
+  say "every session the agents here wrote is on $prof_server (or left out by capture rules); nothing is queued"
+}
+
+case "${1:-}" in
+  setup) setup; exit 0 ;;
+  start) shift; start "$@"; exit 0 ;;
+  login) shift; login_cmd "$@" ;;
+  status) status ;;
+  flush) shift; flush "$@" ;;
+  *)
+    echo "usage: seshi-sandbox setup | start --server=<url> [--host=<host:port>] | login --server=<url> | status | flush [--moved-ok]" >&2
+    exit 2
+    ;;
+esac
