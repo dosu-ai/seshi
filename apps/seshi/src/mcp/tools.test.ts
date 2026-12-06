@@ -15,6 +15,7 @@ import { SQL_DIALECT_HINT, SQL_EXAMPLES, SqlFailed, sqlSchema } from "@seshi/sea
 import { describe, expect, it } from "vitest";
 import { NotSignedIn } from "../account/credential";
 import type { Backend, SessionRef } from "../backend";
+import { SQL_CELL_CHARS, sqlCell } from "./sql";
 import { capped, MAX_RESULT_CHARS, TOOLS, type ToolHost, Tools } from "./tools";
 
 const NOW = new Date("2026-11-25T12:00:00.000Z");
@@ -678,5 +679,14 @@ describe("seshi mcp's sql tool", () => {
     const tools = new Tools({ backend: async () => ({ backend }), now: () => NOW }, ["search"]);
     expect((await tools.list()).map((t) => t.name)).toEqual(["search"]);
     expect(textOf(await tools.call("sql", { sql: "SELECT 1" }))).toContain("no tool sql");
+  });
+
+  it("escapes pipes and newlines in sql cells and reports truncation length", () => {
+    expect(sqlCell("a|b\nc")).toBe("a\\|b\\nc");
+    expect(sqlCell(["x", 1])).toBe('["x",1]');
+    expect(sqlCell(false)).toBe("false");
+    expect(sqlCell("x".repeat(SQL_CELL_CHARS + 1234))).toBe(
+      `${"x".repeat(SQL_CELL_CHARS)}…[+1,234]`,
+    );
   });
 });

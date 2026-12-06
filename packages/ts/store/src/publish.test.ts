@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readChanges } from "./changes";
 import { FsStore } from "./fs";
 import { archiveId, keys } from "./layout";
-import { readMetadata, updateMetadata, updateMetadataWithChange } from "./publish";
+import { appendChange, readMetadata, updateMetadata, updateMetadataWithChange } from "./publish";
 import type { PutOptions } from "./store";
 
 let dir: string;
@@ -129,5 +129,24 @@ describe("reading metadata", () => {
     expect(read).not.toHaveProperty("agent");
     await store.put(keys.metadata("alice", archive), encode(null));
     expect(await readMetadata(store, "alice", archive)).toBeNull();
+  });
+
+  it("reads changes from a boundary timestamp inclusively, excluding earlier milliseconds", async () => {
+    const entry = (stamp: string, sessionId: string): Omit<ChangeEntry, "schema"> => ({
+      kind: "tombstone",
+      at: stamp,
+      owner: "alice",
+      archive_id: archiveId("alice", "trajectory", sessionId),
+      session_id: sessionId,
+      format: "trajectory",
+      content_hash: null,
+      writer: session.writer,
+    });
+    const boundary = "2026-11-14T09:00:00.000Z";
+    await appendChange(store, entry("2026-11-14T08:59:59.999Z", "before"));
+    await appendChange(store, entry(boundary, "at"));
+    await appendChange(store, entry("2026-11-14T09:00:00.001Z", "after"));
+    const page = await readChanges(store, "alice", { since: boundary });
+    expect(page.entries.map((e) => e.entry.session_id)).toEqual(["at", "after"]);
   });
 });

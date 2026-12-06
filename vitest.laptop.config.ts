@@ -16,7 +16,6 @@ import base from "./vitest.config";
 export const LAPTOP_TESTS = [
   "packages/ts/capture/src/**/*.test.ts",
   "packages/ts/kit/src/capture.test.ts",
-  "packages/ts/kit/src/claude-hooks.test.ts",
   "packages/ts/kit/src/jsonc.test.ts",
   "packages/ts/kit/src/skill.test.ts",
   "packages/ts/config/src/cli.test.ts",
@@ -39,7 +38,6 @@ export const LAPTOP_TESTS = [
   "apps/seshi/src/commands/statusline.test.ts",
   "apps/seshi/src/doctor/**/*.test.ts",
   "apps/seshi/src/explore/**/*.test.ts",
-  "apps/seshi/src/integrations.test.ts",
   "apps/seshi/src/main.test.ts",
 ];
 

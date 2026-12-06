@@ -15,6 +15,7 @@ import {
   excludingEntry,
   Forbidden,
   type FormatAdapter,
+  IngestRejected,
   isStub,
   type NormalizedRecord,
   OffsetMismatch,
@@ -42,6 +43,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type UploadEnvelopeOptions, uploadEnvelope } from "./envelope";
 import { getTrace, setVisibility, tombstone } from "./ingest";
 import { Pipeline, type PipelineOptions } from "./pipeline";
+import { storeSession } from "./session";
 import {
   MemoryHealthCounters,
   type ReviewDecision,
@@ -2077,5 +2079,81 @@ describe("stale sessions and rebuilds (X4.9)", () => {
     const tiny = META + user("hi") + reply("hello");
     expect((await submit(pipeline(), upload(tiny, 0, { rebuild: true }))).status).toBe("filtered");
     expect((await submit(pipeline(), upload(HEAD, 0, { rebuild: true }))).status).toBe("stored");
+  });
+
+  it("moves active_at forward on later chunks and never moves it back", async () => {
+    const head =
+      META +
+      line({ role: "user", content: "x".repeat(2000), timestamp: "2026-09-01T10:00:00Z" }) +
+      line({ role: "assistant", content: "done", timestamp: "2026-09-01T10:05:00Z" });
+    const active = async () =>
+      (await readMetadata(store, "alice", archiveId("alice", "trajectory", "s1")))?.active_at;
+    const stored = await submit(pipeline(), upload(head));
+    expect(await active()).toBe("2026-09-01T10:05:00.000Z");
+    const later = line({ role: "assistant", content: "more", timestamp: "2026-09-02T08:00:00Z" });
+    const grown = await submit(pipeline(), upload(later, stored.bytes_total));
+    expect(await active()).toBe("2026-09-02T08:00:00.000Z");
+    const earlier = line({
+      role: "assistant",
+      content: "clock went back",
+      timestamp: "2026-09-01T09:00:00Z",
+    });
+    await submit(pipeline(), upload(earlier, grown.bytes_total));
+    expect(await active()).toBe("2026-09-02T08:00:00.000Z");
+  });
+
+  it("judges the whole session again when what shipped names was never stored", async () => {
+    const short = META + user("hi") + reply("hello");
+    const base = {
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      encoding: "jsonl" as const,
+      offset: 0,
+    };
+    const first = await storeSession({ ...base, transcript: short }, { store, formats });
+    expect(first.status).toBe("filtered");
+    const grown = await storeSession(
+      {
+        ...base,
+        transcript: short + reply("y".repeat(2000)),
+        shipped: { records: 3, prefix_sha256: "0".repeat(64) },
+      },
+      { store, formats },
+    );
+    expect(grown).toMatchObject({ status: "stored", records: grown.records_total });
+  });
+
+  it("setVisibility writes nothing when unchanged, returns null when missing, and refuses redacted sessions", async () => {
+    await submit(pipeline(), upload(HEAD));
+    const before = (await readChanges(store, "alice")).entries.length;
+    const same = await setVisibility({
+      store,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      visibility: "org",
+    });
+    expect(same?.visibility).toBe("org");
+    expect((await readChanges(store, "alice")).entries.length).toBe(before);
+    expect(
+      await setVisibility({
+        store,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "nope",
+        visibility: "owner",
+      }),
+    ).toBeNull();
+    await tombstone({ store, owner: "alice", format: "trajectory", session_id: "s1" });
+    await expect(
+      setVisibility({
+        store,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "s1",
+        visibility: "owner",
+      }),
+    ).rejects.toBeInstanceOf(IngestRejected);
   });
 });

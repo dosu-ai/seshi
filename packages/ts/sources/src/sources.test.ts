@@ -14,6 +14,7 @@ import {
   FsStore,
   PreconditionFailed,
   readCheckpoint,
+  type Store,
   writeCheckpoint,
   writeFailed,
 } from "@seshi/store";
@@ -460,5 +461,35 @@ describe("rewind (X4.9)", () => {
     await expect(s.rewind("dd-prod", { since: NOW })).rejects.toMatchObject({ code: "no_rewind" });
     await expect(s.rewind("upload")).rejects.toMatchObject({ code: "not_polled" });
     await expect(s.rewind("claude")).rejects.toMatchObject({ code: "not_polled" });
+  });
+
+  it("keeps the checkpoint when writing a connector failure record fails transiently", async () => {
+    const broken: Store = {
+      url: store.url,
+      get: (k) => store.get(k),
+      stat: (k) => store.stat(k),
+      list: (p, o) => store.list(p, o),
+      delete: (k, o) => store.delete(k, o),
+      put: async (k, b, o) => {
+        if (k.includes("/failed/")) throw new Error("bucket unavailable");
+        return store.put(k, b, o);
+      },
+    };
+    const s = new Sources({
+      store: broken,
+      pipeline,
+      sources: sources(DD),
+      connectors: [
+        connector(async (ctx) => {
+          await ctx.fail?.({ code: "x", message: "m", idempotency_key: "k" }).catch(() => {});
+          await ctx.checkpoint.write({ v: 1 });
+        }),
+      ],
+      now,
+    });
+    const report = await s.run("dd-prod");
+    expect(report.outcome).toBe("error");
+    expect(report.error).toContain("bucket unavailable");
+    expect(await readCheckpoint(store, "dd-prod")).toBeNull();
   });
 });
