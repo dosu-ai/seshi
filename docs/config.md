@@ -894,6 +894,13 @@ container or a headless machine whose keychain prompts or hangs instead of refus
 `seshi logout` before turning it off: a login made with the keychain cannot be read with
 `keychain = false`, and every command warns about it until it is removed.
 
+On macOS the keychain asks "seshi wants to use your confidential information stored in
+"seshi"" the first time a seshi binary reads each credential. Choose **Always Allow**: plain
+**Allow** trusts one read, and the next seshi process asks again. A running seshi remembers
+what it read until the logins file changes, so it asks at most once per credential. Release
+binaries are ad-hoc signed, so macOS sees each new version as a new app and asks once more
+after an update; `keychain = false` avoids the dialog altogether.
+
 ### Serverless mode
 
 Instead of `server`, the CLI can write a shared bucket directly: it runs the pipeline itself and

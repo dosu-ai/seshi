@@ -12,8 +12,15 @@ import {
 } from "@seshi/config";
 import type { CommandContext } from "../commands/index";
 import { type Credential, credentialFor, type ManagedOrgKey, type Purpose } from "./credential";
-import { Logins, normalizeServer, SECRETS_FILE } from "./logins";
-import { FallbackSecrets, FileSecrets, keychainSecrets, type SecretBackend } from "./secrets";
+import { LOGINS_FILE, Logins, normalizeServer, SECRETS_FILE } from "./logins";
+import {
+  FallbackSecrets,
+  FileSecrets,
+  fileStamp,
+  keychainSecrets,
+  rememberedSecrets,
+  type SecretBackend,
+} from "./secrets";
 import type { ConfiguredUser } from "./user";
 
 export interface Account {
@@ -35,9 +42,16 @@ export function homeOf(env: Record<string, string | undefined>): string {
   return env.HOME || env.USERPROFILE || homedir();
 }
 
-/** The OS keychain, falling back to `credentials.json` (0600) in `dir` (F8.2). */
+/** The OS keychain, falling back to `credentials.json` (0600) in `dir` (F8.2). Keychain reads
+ * are remembered for the process until the logins file changes (a sign-in or a renewal by
+ * another process), so a long-running uploader does not ask the keychain, and on macOS the
+ * person, for every upload. */
 export function defaultSecrets(dir: string): FallbackSecrets {
-  return new FallbackSecrets(keychainSecrets(), new FileSecrets(join(dir, SECRETS_FILE)));
+  const logins = join(dir, LOGINS_FILE);
+  return new FallbackSecrets(
+    rememberedSecrets(keychainSecrets(), { stamp: () => fileStamp(logins) }),
+    new FileSecrets(join(dir, SECRETS_FILE)),
+  );
 }
 
 /** Load the CLI config and open the logins. Throws the loader's `ConfigError` for a CLI config

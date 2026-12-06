@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { ConfigError } from "@seshi/config";
 
@@ -26,6 +34,76 @@ export function keychainSecrets(service = KEYCHAIN_SERVICE): SecretBackend {
       return Bun.secrets.delete({ service, name });
     },
   };
+}
+
+/** How long a remembered keychain answer is trusted when nothing says it changed. */
+export const REMEMBER_MS = 15 * 60 * 1000;
+
+export interface RememberOptions {
+  /** Anything that changes when another process may have rewritten the secrets (the logins
+   * file's mtime and size): a new value forgets everything remembered. */
+  stamp?: () => string;
+  ttlMs?: number;
+  now?: () => number;
+}
+
+/** A backend that answers a repeated read from memory. On macOS every keychain read by a
+ * binary the item's access list does not trust (each new seshi release is a new ad-hoc
+ * signature, and "Allow" rather than "Always Allow" trusts one read) asks for the login
+ * password; the uploader read the device token again for every upload, so the dialog came back
+ * over and over. Values this process writes or deletes are remembered as written. A failed read
+ * is not remembered, so a locked keychain is asked again. */
+export function rememberedSecrets(
+  backend: SecretBackend,
+  options: RememberOptions = {},
+): SecretBackend {
+  const ttlMs = options.ttlMs ?? REMEMBER_MS;
+  const now = options.now ?? Date.now;
+  const known = new Map<string, { value: string | null; at: number }>();
+  let stamp = options.stamp?.();
+  const current = () => {
+    const next = options.stamp?.();
+    if (next !== stamp) {
+      known.clear();
+      stamp = next;
+    }
+  };
+  const remember = (name: string, value: string | null) => {
+    current();
+    known.set(name, { value, at: now() });
+  };
+  return {
+    kind: backend.kind,
+    async get(name) {
+      current();
+      const hit = known.get(name);
+      if (hit && now() - hit.at < ttlMs) return hit.value;
+      const value = await backend.get(name);
+      remember(name, value);
+      return value;
+    },
+    async set(name, value) {
+      known.delete(name);
+      await backend.set(name, value);
+      remember(name, value);
+    },
+    async delete(name) {
+      known.delete(name);
+      const deleted = await backend.delete(name);
+      remember(name, null);
+      return deleted;
+    },
+  };
+}
+
+/** A file's mtime and size, or "-" when it is missing: a `stamp` for `rememberedSecrets`. */
+export function fileStamp(path: string): string {
+  try {
+    const stat = statSync(path);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return "-";
+  }
 }
 
 export function writePrivateFile(path: string, text: string): void {
