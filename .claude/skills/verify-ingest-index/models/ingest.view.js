@@ -37,6 +37,7 @@ export const step = (action, from, to) => {
     case "RefreshGet": return `${w} finds it old and reads it`;
     case "RefreshPut": return `${w} rewrites it (same bytes, same ETag)`;
     case "Put": return `${w} writes its object`;
+    case "Overwrite": return `${w} overwrites it (other bytes, same hash)`;
     case "Verify": return `${w} verifies its object`;
     case "ExpectedEntry": return `${w} writes its change entry`;
     case "Read": return `${w} reads the pointer`;

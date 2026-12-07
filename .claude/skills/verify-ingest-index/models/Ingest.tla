@@ -106,28 +106,34 @@ Go(w, pc) == wpc' = [wpc EXCEPT ![w] = pc]
 
 (* --- A writer --------------------------------------------------------------- *)
 
-(* A continuation's hash covers where it starts (`source@from_record`), so the
-   content `wop[w].hash` exists only on top of the head `wop[w].after`.  Read
-   against another head, the same upload is another envelope with another
-   hash, which this model leaves out (the writer stops). *)
+(* A continuation's hash covers its source, the record it starts at
+   (`source@from_record`) and its own events (parse.ts contentHash), not the
+   prefix.  So the content `wop[w].hash` exists on top of any head in
+   `wop[w].afters`: heads that end at the same record.  Read against another
+   head, the same upload is another envelope with another hash, which this
+   model leaves out (the writer stops). *)
 Start(w) ==
   /\ wpc[w] = "start"
   /\ ParallelSameContent \/
        \A v \in Writers \ {w} : wop[v].hash = wop[w].hash => wpc[v] \in {"start", "done", "gaveup", "failed", "crashed"}
   /\ IF meta.status = "redacted"
-        \/ (wop[w].kind = "publish" /\ HeadOf(meta.traces) # wop[w].after)
+        \/ (wop[w].kind = "publish" /\ HeadOf(meta.traces) \notin wop[w].afters)
      THEN Go(w, "gaveup") /\ UNCHANGED wbefore
      ELSE wbefore' = [wbefore EXCEPT ![w] = meta] /\ Go(w, "stat")
   /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wread, wnext, wentry, wwrote>>
   /\ WFrame
 
 (* publishObject: `before = store.stat(key)`; a young object is reused as it is,
-   an old one is made young (makeYoungEnoughToKeep), a missing one written. *)
+   an old one is made young (makeYoungEnoughToKeep), a missing one written.  A
+   replace is published in `replace` mode: an object with other bytes under
+   the same hash (the same events with other labels, which the hash leaves
+   out) is overwritten. *)
 Stat(w) ==
   /\ wpc[w] = "stat"
   /\ LET h == wop[w].hash IN
        IF h \in objects
-       THEN Go(w, IF clock - modified[h] < Refresh THEN "expected" ELSE "refresh_get")
+       THEN \/ Go(w, IF clock - modified[h] < Refresh THEN "expected" ELSE "refresh_get")
+            \/ wop[w].kind = "replace" /\ Go(w, "overwrite")
        ELSE Go(w, "put")
   /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
   /\ WFrame
@@ -162,6 +168,17 @@ Put(w) ==
             /\ modified' = [modified EXCEPT ![h] = clock]
             /\ wwrote' = [wwrote EXCEPT ![w] = TRUE]
             /\ Go(w, "verify")
+  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry>>
+  /\ WFrame
+
+(* `store.put(key, body, { contentType })` in replace mode: no condition. *)
+Overwrite(w) ==
+  /\ wpc[w] = "overwrite"
+  /\ LET h == wop[w].hash IN
+       /\ objects' = objects \union {h}
+       /\ modified' = [modified EXCEPT ![h] = clock]
+  /\ wwrote' = [wwrote EXCEPT ![w] = TRUE]
+  /\ Go(w, "verify")
   /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry>>
   /\ WFrame
 
@@ -304,7 +321,7 @@ SweepDelete ==
 
 (* --- Time ------------------------------------------------------------------ *)
 
-Between == {"stat", "refresh_get", "refresh_put", "put", "verify", "expected", "read", "cas",
+Between == {"stat", "refresh_get", "refresh_put", "put", "overwrite", "verify", "expected", "read", "cas",
             "unlist_read", "unlist_delete", "replaced"}
 
 Tick ==
@@ -322,7 +339,8 @@ Finished ==
 
 Next ==
   \/ \E w \in Writers :
-       \/ Start(w) \/ Stat(w) \/ RefreshGet(w) \/ RefreshPut(w) \/ Put(w) \/ Verify(w)
+       \/ Start(w) \/ Stat(w) \/ RefreshGet(w) \/ RefreshPut(w) \/ Put(w) \/ Overwrite(w)
+       \/ Verify(w)
        \/ ExpectedEntry(w) \/ Read(w) \/ Cas(w) \/ DeleteReplaced(w)
        \/ UnlistRead(w) \/ UnlistDelete(w) \/ Fail(w) \/ Crash(w)
   \/ SweepList \/ SweepNamed \/ SweepNamedNow \/ SweepStat \/ SweepDelete

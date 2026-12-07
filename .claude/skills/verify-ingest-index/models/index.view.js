@@ -52,7 +52,7 @@ export const step = (action, from, to) => {
     case "AgeSome": return "a notice passes the 5-minute lag";
     case "List": return "the indexer lists the unread notices";
     case "ReadMeta": return "the indexer reads the metadata";
-    case "ReadTraces": return "the indexer reads the traces it names";
+    case "ReadTraces": return to.ipc === "listed" ? "a trace is missing: the indexer reads the metadata again" : "the indexer reads the traces it names";
     case "Commit": return "the indexer commits and marks notices read";
     case "Finished": return null;
     default: return action;

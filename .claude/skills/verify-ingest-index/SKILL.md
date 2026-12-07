@@ -54,7 +54,7 @@ change its lines in `check` (`EXPECT` and `REPLAYS`) to `pass` / `fixed`, and up
   timeout). The first writes the object; the second finds it (`exists`). The first's pointer
   write fails, and `removeTraceUnlessListed` deletes the object, since no pointer lists it yet.
   The second then names it. `ingest.ts` `ingest` catch block. A replace's
-  `for (const hash of replaced) store.delete(...)` has the same shape.
+  `for (const hash of replaced) store.delete(...)` has the same shape (F6).
 - **F3 a visibility change is lost in the index** (`MCIndex.cfg` rule
   `IndexHoldsVisibility`, `replay/index-visibility.ts`). Writer 1 sets owner-only. It writes its
   entry and reads `org`, then its If-Match write waits. Writer 2 sets owner-only and lands. The
@@ -74,14 +74,26 @@ change its lines in `check` (`EXPECT` and `REPLAYS`) to `pass` / `fixed`, and up
   and commits more than 5 minutes after the entry was written, takes the tombstone as done
   against `stored` metadata. The deleted session stays searchable. This needs a pass that is
   minutes slow between reading a session and committing, such as a large `gather.records` build.
+- **F6 a replace deletes the trace a continuation sent again names** (`MCIngestContinue.cfg`,
+  `replay/ingest-continue.ts`). A continuation's hash covers `source@from_record` and its own
+  events, not the prefix (`contentHash` in `packages/ts/model/src/parse.ts`). The session is
+  `h0+h1`. A replace with a log that ends at the same record as `h0` (the same turns with other
+  text, as a redaction leaves them) moves the pointer to `h2`, then deletes `h0` and `h1`. Before
+  it deletes `h1`, the same continuation is sent again on top of `h2`: its hash is `h1`, it finds
+  the object and names it, and the replace then deletes it (`ingest.ts`,
+  `for (const hash of replaced) store.delete(...)`). The replay drives `ingest()` directly; through
+  the upload pipeline it needs a chunk whose offset is where the replaced log ends.
 
 ## Bounds and assumptions
 
 - Three writers on one session, each making one call. `Ingest.tla` uses a clock of three 30-minute
   ticks; the sweep's hour is two ticks and the refresh age one. TLC checks every interleaving
   within these bounds. Nothing outside them is checked.
-- Hashes are abstract, but a continuation's hash is tied to the head it continues (`after` in
-  the ops), as `source@from_record` makes it. The same content may be sent by two writers.
+- Hashes are abstract. A continuation's hash is tied to where it starts, not to the prefix
+  (`source@from_record` and its own events), so it may continue any head in `afters` in the ops:
+  `h0`, or a replace `h2` that ends at the same record. The same content may be sent by two
+  writers, and a replace's object may be overwritten with other bytes under its hash (labels the
+  hash leaves out).
 - Writers move the pointer within the indexer's lag (`FEED_LAG_MS`) of writing their entry (the
   `Age` action waits for the writer to stop), and within 30 minutes of `publishObject` returning
   (the clock does not tick while a writer is between them). Both are the code's own assumptions.
@@ -95,7 +107,8 @@ change its lines in `check` (`EXPECT` and `REPLAYS`) to `pass` / `fixed`, and up
   Neither are span assembly (`assembly/pending`), stubs, redaction backfill and
   `purgeSession`.
 - The `*Rest.cfg` configs leave out exactly what the findings need. Ingest leaves out two
-  writers with the same content at once, and writer steps between the sweep's stat and delete.
+  writers with the same content at once, writer steps between the sweep's stat and delete, and a
+  continuation on top of a replace that ends where `h0` did (`RestOps`).
   Index leaves out writers sending the same content, a replace with content the session already
   holds, three visibility changes, and slow passes. Those must pass, and they are the
   regression check while the findings are open.
@@ -108,10 +121,10 @@ Last confirmed to describe the code at commit **`9bf1bdff1dba4c46e285ce1713749c5
 |---|---|
 | `Start`, `ExpectedEntry`, `Read`, `Cas`, `Fail`, `UnlistRead`/`UnlistDelete`, `DeleteReplaced`/`Cleanup` | `packages/ts/pipeline/src/ingest.ts`: `ingest`, `removeTraceUnlessListed`, `setVisibility`, `tombstone` |
 | `Decide` / `DecidePublish` guard | `packages/ts/pipeline/src/pipeline.ts`: `whole` and `chunk` guards |
-| `Stat`, `RefreshGet`, `RefreshPut`, `Put`, `Verify` | `packages/ts/store/src/publish.ts`: `publishObject`, `youngEnough`, `makeYoungEnoughToKeep` |
+| `Stat`, `RefreshGet`, `RefreshPut`, `Put`, `Overwrite`, `Verify` | `packages/ts/store/src/publish.ts`: `publishObject`, `youngEnough`, `makeYoungEnoughToKeep` |
 | entry first, at most one entry per call, re-decide after 412 | `packages/ts/store/src/publish.ts`: `updateMetadataWithChange`, `movePointerUnlessEntryFirst`, `appendChange`; `packages/ts/store/src/store.ts`: `updateObject` |
 | `SweepList` … `SweepDelete` | `packages/ts/store/src/sweep.ts`: `sweepSession`, `deleteUnlessYoungNow`, `oldAndUnnamed` |
-| `List`, `ReadMeta`, `ReadTraces`, `Commit`, `Shows`, `TracesFrom`, `Age` | `packages/ts/search/src/indexer.ts`: `drain`, `gather`, `plan`, `flush`, `shows`, `tracesFrom`, `currentTraces`, `windowStart`, `FEED_LAG_MS` |
+| `List`, `ReadMeta`, `ReadTraces`, `Commit`, `Shows`, `TracesFrom`, `Age` | `packages/ts/search/src/indexer.ts`: `drain`, `gather`, `plan` (its one retry after a missing trace), `flush`, `shows`, `tracesFrom`, `currentTraces`, `windowStart`, `FEED_LAG_MS` |
 | commit is one transaction, cursor never moves back | `packages/ts/search/src/sqlite.ts`: `commit`, `apply`, `remove`, `advance` |
 | ETag = MD5 of the bytes | `packages/ts/store/src/fs.ts`; S3/R2/MinIO single-part PUT |
 
