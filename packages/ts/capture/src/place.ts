@@ -18,7 +18,7 @@ import {
   tryRealpath,
 } from "./files";
 import { type CheckoutFolder, type DecideInput, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
-import type { KeptPlace } from "./state";
+import { type KeptPlace, readingKey } from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -407,26 +407,27 @@ export function keepablePlaces(
   return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
-/** `folder` as a session last read it (`kept`, from `keptPlaces`), when it reads differently now
- * as `fresh`: its repo gone (a worktree removed before the upload), or another repo found around
- * it. */
+/** `folder` as a session read it before (`kept`, from `keptPlaces`), where it reads differently
+ * now as `fresh`: each reading of another repo or checkout (`readingKey`), as when its repo is gone
+ * (a worktree removed before the upload), another repo is found around it, or another checkout
+ * has the same path. */
 export function lastRead(
-  kept: Record<string, KeptPlace> | undefined,
+  kept: Record<string, KeptPlace[]> | undefined,
   folder: string | undefined,
   fresh: Place,
-): Place | undefined {
-  if (folder === undefined) return undefined;
-  const was = kept?.[folder];
-  if (was === undefined || fresh.repo?.root === was.repo.root) return undefined;
-  const { at: _, ...read } = was;
-  return { ...read, cwd: folder };
+): Place[] {
+  if (folder === undefined) return [];
+  const now = readingKey(fresh);
+  return (kept?.[folder] ?? [])
+    .filter((r) => readingKey(r) !== now)
+    .map(({ at: _, ...read }) => ({ ...read, cwd: folder }));
 }
 
-/** Where a session is judged: `folder` read now (`place`), and as last read when that differs
- * (`was`); each of `others` read now, with its last reading too when that differs (`seen`). `read`
- * is what was read now, for keeping (`keepablePlaces`). */
+/** Where a session is judged: `folder` read now (`place`), and as read before where that differs
+ * (`was`); each of `others` read now, with its other readings too (`seen`). `read` is what was
+ * read now, for keeping (`keepablePlaces`). */
 export function placesFor(
-  kept: Record<string, KeptPlace> | undefined,
+  kept: Record<string, KeptPlace[]> | undefined,
   folder: string | undefined,
   others: readonly string[] = [],
 ): Pick<DecideInput, "place" | "was" | "seen"> & {
@@ -437,11 +438,8 @@ export function placesFor(
   const was = lastRead(kept, folder, place);
   return {
     place,
-    ...(was ? { was } : {}),
-    seen: rest.flatMap(([f, fresh]) => {
-      const then = lastRead(kept, f, fresh);
-      return then ? [fresh, then] : [fresh];
-    }),
+    ...(was.length > 0 ? { was } : {}),
+    seen: rest.flatMap(([f, fresh]) => [fresh, ...lastRead(kept, f, fresh)]),
     read,
   };
 }

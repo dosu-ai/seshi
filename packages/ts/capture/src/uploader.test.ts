@@ -3518,7 +3518,7 @@ describe("a worktree removed before its session is uploaded", () => {
     // Left out, and recorded with what was read of the worktree.
     expect(session()).toMatchObject({
       left_out: clock.toISOString(),
-      places: { [wt]: { checkoutFolders: [main] } },
+      places: { [wt]: [{ checkoutFolders: [main] }] },
     });
     // The worktree goes, the chat goes on, and the next sweep finds it again.
     rmSync(wt, { recursive: true, force: true });
@@ -3528,20 +3528,29 @@ describe("a worktree removed before its session is uploaded", () => {
     expect(server.uploads).toEqual([]);
   });
 
-  it("keeps a left-out session with no file of its own past a day, as an excluded one", async () => {
+  it("keeps a left-out session with no file of its own while its agent's store has it", async () => {
     const day = 24 * 3600 * 1000;
-    const first = new Date(clock.getTime() - 2 * day).toISOString();
+    const ago = (days: number) => new Date(clock.getTime() - days * day).toISOString();
     await updateState(paths, (s) => {
       s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
-      // In an agent's database: no transcript file of its own.
+      // In an agent's database: no transcript file of its own. A sweep found it there lately.
       s.sessions["fake:db-left"] = {
         agent: "fake",
         session_id: "db-left",
-        first_seen: first,
+        first_seen: ago(40),
         cwd: join(dir, "wt"),
-        left_out: first,
+        left_out: ago(40),
+        swept_at: ago(2),
       };
-      s.sessions["fake:db-other"] = { agent: "fake", session_id: "db-other", first_seen: first };
+      // Not found there for longer than LEFT_OUT_KEPT_MS: deleted from the store.
+      s.sessions["fake:db-gone"] = {
+        agent: "fake",
+        session_id: "db-gone",
+        first_seen: ago(40),
+        left_out: ago(40),
+        swept_at: ago(31),
+      };
+      s.sessions["fake:db-other"] = { agent: "fake", session_id: "db-other", first_seen: ago(2) };
     });
     await uploader().pass({ sweep: true });
     expect(Object.keys(readState(paths).sessions)).toEqual(["fake:db-left"]);
@@ -3665,7 +3674,7 @@ describe("a worktree removed before its session is uploaded", () => {
     writeFileSync(transcript(), at(wt, "one"));
     hook();
     await redacting.pass();
-    expect(session().places?.[wt]).toMatchObject({ checkoutFolders: [main] });
+    expect(session().places?.[wt]).toMatchObject([{ checkoutFolders: [main] }]);
     rmSync(wt, { recursive: true, force: true });
     appendFileSync(transcript(), at(wt, "two"));
     hook();
@@ -3674,6 +3683,108 @@ describe("a worktree removed before its session is uploaded", () => {
     expect(server.uploads.length).toBeGreaterThanOrEqual(2);
     for (const upload of server.uploads) expect(upload.transcript).toBe(pass(upload.transcript));
     expect(server.uploads.at(-1)?.transcript).toContain(pass(at(wt, "two")));
+  });
+
+  it("keeps the worktree's reading when a hook after it is gone reads a repo around it", async () => {
+    mkdirSync(join(dir, ".git"));
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const { main, wt } = worktree();
+    const pass = (text: string) => text.replace(/"text":"[^"]*"/g, '"text":"[redacted:tool-call]"');
+    const rules: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, redactToolCalls: [{ entry: "~/payroll", path: main }] },
+    };
+    const redacting = uploader({
+      agents: [{ ...agent, redactToolCalls: pass }],
+      rules: async () => rules,
+    });
+    // Each hook spools what it reads of the folder then, as a hook does.
+    const hook = () => {
+      const places = keepablePlaces([[wt, placeOf(wt)]]);
+      appendSpool(paths, {
+        v: 1,
+        kind: "capture",
+        at: clock.toISOString(),
+        agent: "fake",
+        event: "Stop",
+        session_id: "s1",
+        transcript_path: transcript(),
+        cwd: wt,
+        ...(places ? { places } : {}),
+      });
+    };
+    writeFileSync(transcript(), at(wt, "one"));
+    hook();
+    await redacting.pass();
+    rmSync(wt, { recursive: true, force: true });
+    // The chat's end (archiving it) fires a hook after the worktree went: it reads the home repo.
+    appendFileSync(transcript(), at(wt, "two"));
+    clock = new Date(clock.getTime() + 1000);
+    hook();
+    await redacting.pass();
+    expect(session().places?.[wt]?.map((r) => r.repo.root)).toEqual([dir, wt]);
+    for (const upload of server.uploads) expect(upload.transcript).toBe(pass(upload.transcript));
+    expect(server.uploads.at(-1)?.transcript).toContain(pass(at(wt, "two")));
+  });
+
+  it("keeps a reading of each folder a session is judged by, an earlier one too", async () => {
+    const { main, wt } = worktree();
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    const pass = (text: string) => text.replace(/"text":"[^"]*"/g, '"text":"[redacted:tool-call]"');
+    const rules: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, redactToolCalls: [{ entry: "~/payroll", path: main }] },
+    };
+    const redacting = uploader({
+      agents: [{ ...agent, redactToolCalls: pass }],
+      rules: async () => rules,
+    });
+    // It started in the worktree and moved on; a hook from before seshi kept readings.
+    const hook = () =>
+      appendSpool(paths, {
+        v: 1,
+        kind: "capture",
+        at: clock.toISOString(),
+        agent: "fake",
+        event: "Stop",
+        session_id: "s1",
+        transcript_path: transcript(),
+        cwd: elsewhere,
+        folders: [wt],
+      });
+    writeFileSync(transcript(), at(elsewhere, "one"));
+    hook();
+    await redacting.pass();
+    expect(session().places?.[wt]).toMatchObject([{ checkoutFolders: [main] }]);
+    rmSync(wt, { recursive: true, force: true });
+    appendFileSync(transcript(), at(elsewhere, "two"));
+    hook();
+    await redacting.pass();
+    for (const upload of server.uploads) expect(upload.transcript).toBe(pass(upload.transcript));
+    expect(server.uploads.at(-1)?.transcript).toContain(pass(at(elsewhere, "two")));
+  });
+
+  it("keeps its repo's owner-only visibility when the upload comes after", async () => {
+    const { wt } = worktree();
+    // The worktree's own committed config keeps the repo's sessions to their owner.
+    mkdirSync(join(wt, ".seshi"));
+    writeFileSync(join(wt, ".seshi", "config.toml"), 'visibility = "owner"\n');
+    writeFileSync(transcript(), at(wt, "one") + at(wt, "two"));
+    const places = keepablePlaces([[wt, placeOf(wt)]]);
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: "s1",
+      transcript_path: transcript(),
+      cwd: wt,
+      ...(places ? { places } : {}),
+    });
+    rmSync(wt, { recursive: true, force: true });
+    await uploader().pass();
+    expect(server.uploads[0]).toMatchObject({ session_id: "s1", visibility: "owner" });
+    expect(session().visibility).toBe("owner");
   });
 });
 

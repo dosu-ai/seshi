@@ -21,6 +21,7 @@ import {
   keepPlaces,
   keptPlaces,
   MAX_PAUSES,
+  newReadings,
   newSecret,
   pauseWindows,
   readState,
@@ -324,14 +325,26 @@ describe("the folders a session keeps (places)", () => {
   const place = (root: string) => ({
     repo: { root, name: "app", remotes: ["github.com/acme/app"], config: {} },
   });
-  it("keeps the latest reading of each folder on the session that read it", () => {
+  it("keeps the latest reading of each repo a folder was in, beside other repos', on the session", () => {
     const session: SessionState = { agent: "fake", session_id: "s", first_seen: "x" };
-    keepPlaces(session, { "/w": place("/w") }, "2026-12-02T00:00:00.000Z");
-    keepPlaces(session, { "/w": place("/old") }, "2026-12-01T00:00:00.000Z");
-    keepPlaces(session, { "/v": place("/v") }, "2026-12-03T00:00:00.000Z");
-    expect(session.places).toEqual({
-      "/w": { ...place("/w"), at: "2026-12-02T00:00:00.000Z" },
-      "/v": { ...place("/v"), at: "2026-12-03T00:00:00.000Z" },
+    const changed = { repo: { ...place("/w").repo, config: { capture: false as const } } };
+    keepPlaces(session, { "/w": place("/w") }, "2026-12-01T00:00:00.000Z");
+    // The same repo read again replaces the reading; an older reading of it changes nothing.
+    expect(keepPlaces(session, { "/w": changed }, "2026-12-02T00:00:00.000Z")).toBe(true);
+    expect(keepPlaces(session, { "/w": place("/w") }, "2026-12-01T12:00:00.000Z")).toBe(false);
+    // Another repo at the same path (the worktree gone, a repo around it found) is kept beside it.
+    keepPlaces(session, { "/w": place("/home") }, "2026-12-03T00:00:00.000Z");
+    expect(session.places?.["/w"]).toEqual([
+      { ...place("/home"), at: "2026-12-03T00:00:00.000Z" },
+      { ...changed, at: "2026-12-02T00:00:00.000Z" },
+    ]);
+    // At most MAX_READINGS of one folder, the oldest going.
+    for (const [i, root] of ["/a", "/b", "/c"].entries()) {
+      keepPlaces(session, { "/w": place(root) }, `2026-12-0${4 + i}T00:00:00.000Z`);
+    }
+    expect(session.places?.["/w"]?.map((r) => r.repo.root)).toEqual(["/c", "/b", "/a", "/home"]);
+    expect(newReadings(session, { "/w": place("/c"), "/v": place("/v") })).toEqual({
+      "/v": place("/v"),
     });
   });
 
@@ -358,6 +371,6 @@ describe("the folders a session keeps (places)", () => {
     with_("other", { "/c": place("/c") });
     const kept = keptPlaces(state, "fake", child);
     expect(Object.keys(kept).sort()).toEqual(["/a", "/b"]);
-    expect(kept["/a"]?.repo.root).toBe("/child-a");
+    expect(kept["/a"]?.map((r) => r.repo.root)).toEqual(["/child-a", "/root-a"]);
   });
 });

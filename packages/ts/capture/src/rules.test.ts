@@ -451,7 +451,7 @@ describe("the org's exclude list (capture.exclude)", () => {
     };
     // What kept it out there still does, and its redaction.
     const out: CaptureRules = { ...DEFAULT_RULES, exclude: [folder("/home/me/payroll")] };
-    expect(decide({ rules: out, place: now, was }, "linux")).toMatchObject({
+    expect(decide({ rules: out, place: now, was: [was] }, "linux")).toMatchObject({
       capture: false,
       level: "org",
       reason:
@@ -461,14 +461,14 @@ describe("the org's exclude list (capture.exclude)", () => {
       ...DEFAULT_RULES,
       redactToolCalls: [folder("/home/me/payroll")],
     };
-    expect(decide({ rules: redacted, place: now, was }, "linux")).toMatchObject({
+    expect(decide({ rules: redacted, place: now, was: [was] }, "linux")).toMatchObject({
       capture: true,
       redacted: { entry: "/home/me/payroll" },
     });
     // Nothing there lets it in: the org's remotes admitted the repo, not the folder it is now.
     const allowed: CaptureRules = { ...DEFAULT_RULES, remotes: ["github.com/acme"] };
     expect(decide({ rules: allowed, place: was }, "linux").capture).toBe(true);
-    expect(decide({ rules: allowed, place: now, was }, "linux").capture).toBe(false);
+    expect(decide({ rules: allowed, place: now, was: [was] }, "linux").capture).toBe(false);
   });
 
   const exclude: CaptureRules = {

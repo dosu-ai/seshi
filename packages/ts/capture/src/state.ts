@@ -128,14 +128,19 @@ export interface SessionState {
    * (`403 excluded`, no `entry`). Nothing more of it is sent, whatever later happens to its folder
    * or the list, until `seshi capture resend --session` asks. What was sent before stays. */
   excluded?: { at: string; message: string; entry?: string; from?: "server" | "config" };
-  /** What seshi last read of each of the session's folders that was in a repo, by folder: once a
-   * folder is gone (a worktree removed before the upload), or another repo is found around it,
-   * the session is held to the stricter of it and the folder as read then (`DecideInput.was`). */
-  places?: Record<string, KeptPlace>;
+  /** What seshi read of each of the session's folders that was in a repo, by folder: the latest
+   * reading of each repo and checkout seen there (`readingKey`), at most `MAX_READINGS`. Once a
+   * folder reads differently (a worktree removed before the upload, another repo found around it,
+   * or another checkout at the same path), the session is held to the stricter of the folder as
+   * read now and each other reading (`DecideInput.was`). */
+  places?: Record<string, KeptPlace[]>;
   /** When a rule first kept the session out while its folders were in a repo: recorded (by a hook
    * or the sweep) so that it stays judged by `places` once they are gone, and kept while its
-   * transcript can be found, also one with no file of its own. */
+   * transcript can be found, also one with no file of its own (`swept_at`). */
   left_out?: string;
+  /** When the sweep last found it in its agent's store, for a left-out session with no file of
+   * its own: one not found for `LEFT_OUT_KEPT_MS` is forgotten. */
+  swept_at?: string;
   /** The last refusal. A permanent one waits until the transcript changes. */
   error?: { code: string; message: string; permanent: boolean; at: string; size?: number };
   next_attempt_at?: string;
@@ -184,31 +189,75 @@ export interface KeptPlace {
   };
 }
 
-/** Keep on `session` what was read of `places`' folders at `at`, over anything read before. */
+/** How long a left-out session with no file of its own stays kept once its agent's store no longer
+ * has it (`SessionState.swept_at`). */
+export const LEFT_OUT_KEPT_MS = 30 * 24 * 3600 * 1000;
+
+/** How many readings of one folder a session keeps: past it, the one read longest ago goes. */
+export const MAX_READINGS = 4;
+
+/** Which repo and checkout a reading of a folder is of: a later reading of the same replaces it
+ * (a changed `.seshi/config.toml`), one of another is kept beside it. */
+export function readingKey(place: {
+  repo?: { root: string };
+  checkoutFolders?: readonly string[];
+}): string | undefined {
+  if (place.repo === undefined) return undefined;
+  return [place.repo.root, ...(place.checkoutFolders ?? [])].join("\n");
+}
+
+/** Keep on `session` what was read of `places`' folders at `at`: each reading over an older one
+ * of the same repo and checkout, beside readings of others. Whether anything changed. */
 export function keepPlaces(
   session: SessionState,
   places: Record<string, Omit<KeptPlace, "at">> | undefined,
   at: string,
-): void {
-  if (!places) return;
-  for (const [folder, place] of Object.entries(places)) {
-    const had = session.places?.[folder];
-    if (had && had.at > at) continue;
-    session.places = { ...session.places, [folder]: { ...place, at } };
+): boolean {
+  let changed = false;
+  for (const [folder, place] of Object.entries(places ?? {})) {
+    const readings = [...(session.places?.[folder] ?? [])];
+    const i = readings.findIndex((r) => readingKey(r) === readingKey(place));
+    const had = i >= 0 ? readings[i] : undefined;
+    if (had && had.at >= at) continue;
+    if (had) readings.splice(i, 1);
+    readings.push({ ...place, at });
+    readings.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+    session.places = { ...session.places, [folder]: readings.slice(0, MAX_READINGS) };
+    changed = true;
   }
+  return changed;
 }
 
-/** What was kept of the folders `session` and its parents were in (`places`), by folder: the
- * nearest one's reading of a folder over a parent's. */
+/** The readings of `folders` (`placeOf`'s, by folder) that `session` does not hold yet, of a repo
+ * and checkout it has no reading of there: what to keep (`keepPlaces`). */
+export function newReadings(
+  session: Pick<SessionState, "places">,
+  read: Record<string, Omit<KeptPlace, "at">> | undefined,
+): Record<string, Omit<KeptPlace, "at">> | undefined {
+  const fresh = Object.entries(read ?? {}).filter(
+    ([folder, place]) =>
+      !(session.places?.[folder] ?? []).some((r) => readingKey(r) === readingKey(place)),
+  );
+  return fresh.length > 0 ? Object.fromEntries(fresh) : undefined;
+}
+
+/** What was kept of the folders `session` and its parents were in (`places`), by folder: every
+ * reading, the session's own before its parents', each repo and checkout once. */
 export function keptPlaces(
   state: CaptureState | undefined,
   agent: string,
   session: Pick<SessionState, "places" | "parent_session_id"> | undefined,
   parentId?: string,
-): Record<string, KeptPlace> {
-  const kept: Record<string, KeptPlace> = {};
-  const add = (places: Record<string, KeptPlace> | undefined) => {
-    for (const [folder, place] of Object.entries(places ?? {})) kept[folder] ??= place;
+): Record<string, KeptPlace[]> {
+  const kept: Record<string, KeptPlace[]> = {};
+  const add = (places: Record<string, KeptPlace[]> | undefined) => {
+    for (const [folder, readings] of Object.entries(places ?? {})) {
+      kept[folder] ??= [];
+      const list = kept[folder];
+      for (const r of readings) {
+        if (!list.some((k) => readingKey(k) === readingKey(r))) list.push(r);
+      }
+    }
   };
   add(session?.places);
   const visited = new Set<string>();

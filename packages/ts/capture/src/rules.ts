@@ -149,10 +149,11 @@ export interface DecideInput {
   /** The CLI config could not be read: nothing is captured until it is fixed. */
   rulesError?: string;
   place: Place;
-  /** `place`'s folder as seshi last read it, when it reads differently now (its repo gone with a
-   * removed worktree, or another repo found around it): the session is held to the stricter of
-   * the two, so what kept it out or redacted it there still does, and nothing there lets it in. */
-  was?: Place;
+  /** `place`'s folder as seshi read it before, where it reads differently now (its repo gone with a
+   * removed worktree, another repo found around it, another checkout at the same path): the
+   * session is held to the strictest of all, so what kept it out or redacted it there still does,
+   * and nothing there lets it in. */
+  was?: Place[];
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */
   toggledAt?: string;
@@ -500,9 +501,11 @@ const PRECEDENCE: readonly LevelRule[] = [
 ];
 
 export function decide(input: DecideInput, platform: NodeJS.Platform = process.platform): Decision {
-  const now = decideAt(input, platform);
-  if (input.was === undefined) return now;
-  return stricter(now, decideAt({ ...input, place: input.was }, platform));
+  let decision = decideAt(input, platform);
+  for (const was of input.was ?? []) {
+    decision = stricter(decision, decideAt({ ...input, place: was }, platform));
+  }
+  return decision;
 }
 
 /** The stricter of `now` and `then`, the decision by the folder as last read: off over on, and
