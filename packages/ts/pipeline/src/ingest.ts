@@ -225,7 +225,7 @@ function retractHashIfCreating(
   return existing === null ? retractHash : undefined;
 }
 
-/** After a publish gave up: delete the trace object it wrote, unless the pointer lists it (the
+/** After a publish gave up: delete the trace object it created, unless the pointer lists it (the
  * pointer write may have landed and only its answer been lost) or another publish has written
  * it since, which means to name it (`deleteUnlessWrittenSince`). */
 async function removeTraceUnlessListed(
@@ -316,7 +316,7 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
   }
   input.guard?.(before);
 
-  const { outcome, etag } = await publishObject(
+  const { outcome, created, etag } = await publishObject(
     store,
     keys.trace(owner, archive, trace.content_hash),
     gzipJsonDeterministic(trace),
@@ -442,7 +442,7 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
   try {
     ({ decided } = await updateMetadataWithChange(store, owner, archive, step));
   } catch (err) {
-    if (outcome === "written") {
+    if (created) {
       await removeTraceUnlessListed(store, owner, archive, trace.content_hash, etag);
     }
     throw err;

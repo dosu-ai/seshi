@@ -53,6 +53,10 @@ export type PublishMode = "immutable" | "replace";
 
 export interface Published {
   outcome: PublishOutcome;
+  /** This publish made the object: there was none at the key. Only then may a writer that gives
+   * up delete it, since one that was there is another publish's to name, even when this one
+   * wrote its own content over it (`replace` mode). */
+  created: boolean;
   /** The ETag of the object as this publish left it, when the store says. Another writer's
    * publish of the same key changes it, so a delete with `If-Match` it fails once anyone else
    * means to name the object (`deleteUnlessWrittenSince`). */
@@ -98,7 +102,8 @@ export async function publishObject(
       throw new StoreError(`verification failed after writing ${key}`);
     }
     const etag = put.etag ?? (after.etag === md5(bytes) ? after.etag : undefined);
-    return etag === undefined ? { outcome } : { outcome, etag };
+    const created = current === null;
+    return etag === undefined ? { outcome, created } : { outcome, created, etag };
   }
 }
 

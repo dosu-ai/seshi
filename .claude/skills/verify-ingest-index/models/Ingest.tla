@@ -47,7 +47,7 @@ VARIABLES
   nextEtag,  \* the number the next write gets
   entries,   \* change entries: [w, hash, replace]
   wpc, wop, wbefore, wread, wnext, wentry,
-  wwrote,    \* publishObject returned "written": the writer made the object
+  wwrote,    \* publishObject made the object (`created`): there was none
   wseen,     \* the ETag publishObject read (NULL: no object)
   wmine,     \* the ETag publishObject's write left
   spc,       \* the sweep's place
@@ -111,14 +111,16 @@ Go(w, pc) == wpc' = [wpc EXCEPT ![w] = pc]
 
 (* --- A writer --------------------------------------------------------------- *)
 
-(* A continuation's hash covers where it starts (`source@from_record`), so the
-   content `wop[w].hash` exists only on top of the head `wop[w].after`.  Read
-   against another head, the same upload is another envelope with another
-   hash, which this model leaves out (the writer stops). *)
+(* A continuation's hash covers its source, the record it starts at
+   (`source@from_record`) and its own events (parse.ts contentHash), not the
+   prefix.  So the content `wop[w].hash` exists on top of any head in
+   `wop[w].afters`: heads that end at the same record.  Read against another
+   head, the same upload is another envelope with another hash, which this
+   model leaves out (the writer stops). *)
 Start(w) ==
   /\ wpc[w] = "start"
   /\ IF meta.status = "redacted"
-        \/ (wop[w].kind = "publish" /\ HeadOf(meta.traces) # wop[w].after)
+        \/ (wop[w].kind = "publish" /\ HeadOf(meta.traces) \notin wop[w].afters)
      THEN Go(w, "gaveup") /\ UNCHANGED wbefore
      ELSE wbefore' = [wbefore EXCEPT ![w] = meta] /\ Go(w, "get")
   /\ UNCHANGED <<clock, meta, entries, wop, wread, wnext, wentry, wwrote, wseen, wmine>>
@@ -137,7 +139,10 @@ Get(w) ==
 
 (* The write: If-None-Match for a missing object, else the object's content
    again If-Match the ETag read; either way a stamp of its own, so a new ETag.
-   A 412 reads again. *)
+   A 412 reads again.  A replace (`replace` mode) whose content differs from
+   the object's under the same hash (timestamps and labels the hash leaves
+   out) writes its own instead; either way only a publish that found no
+   object created it (`created`), and only that one deletes it on giving up. *)
 Put(w) ==
   /\ wpc[w] = "put"
   /\ LET h == wop[w].hash

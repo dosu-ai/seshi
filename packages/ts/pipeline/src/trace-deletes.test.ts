@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import { archiveId, FsStore, keys, readMetadata, type Store, sweepTraces } from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ingest } from "./ingest";
 import { StoreSeshi } from "./store-seshi";
 
 const formats = new FormatRegistry(BUILTIN_FORMATS);
@@ -133,5 +134,38 @@ describe("deletes that judged a trace object, against a publish that will name i
     failing.release();
     expect(await one).toBe("socket hang up");
     expect(await traceKeys()).toEqual([]);
+  });
+
+  it("a replace that gave up does not delete the object another replace of the same hash made", async () => {
+    // The same turns at other times: one hash (it leaves times out), other bytes.
+    const turns = (at: string) =>
+      [
+        { role: "meta", source: "trajectory" },
+        { role: "user", content: `please refactor the lexer${PAD}`, timestamp: at },
+        { role: "assistant", content: "done", timestamp: at },
+      ] as never;
+    const replace = (over: Store, at: string) =>
+      ingest({
+        store: over,
+        owner: "alice",
+        records: turns(at),
+        metadata: { session_id: "s1", format: "trajectory" },
+        replace: true,
+      });
+    await upload(store);
+    // The first replace makes the object and stops before its pointer write.
+    const first = holding("put", (k) => k.endsWith("/metadata.json"));
+    const one = replace(first.store, "2026-11-01T11:00:00Z");
+    await first.reached;
+    // The second writes its own bytes over it; its pointer write fails, and it gives up.
+    const second = holding("put", (k) => k.endsWith("/metadata.json"), new Error("socket hang up"));
+    const two = replace(second.store, "2026-11-01T12:00:00Z").catch((err: Error) => err.message);
+    await second.reached;
+    second.release();
+    expect(await two).toBe("socket hang up");
+    first.release();
+    const named = (await one).content_hash;
+    expect((await readMetadata(store, "alice", archive))?.head).toBe(named);
+    expect(await store.stat(keys.trace("alice", archive, named))).not.toBeNull();
   });
 });

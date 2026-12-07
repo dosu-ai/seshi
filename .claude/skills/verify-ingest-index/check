@@ -24,6 +24,7 @@ EXPECT='
 ingest          |MCIngest|MCIngest         |                        |pass
 index           |MCIndex |MCIndex          |                        |pass
 index-chain     |MCIndex |MCIndexChain     |                        |pass
+F6-continue     |MCIngest|MCIngestContinue |NamedTracesExist        |NamedTracesExist
 '
 
 # replay script | expected: "fixed" (exit 0), or "reproduced" (exit 1) while a finding is open
@@ -33,6 +34,7 @@ F2-parallel      ingest-giveup.ts     fixed
 F3-visibility    index-visibility.ts  fixed
 F4-replace-first index-replace.ts     fixed
 F5-slow-pass     index-slow-pass.ts   fixed
+F6-continue      ingest-continue.ts   reproduced
 '
 
 tlc() {

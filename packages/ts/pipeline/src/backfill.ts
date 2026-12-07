@@ -346,7 +346,7 @@ async function backfillSession(
 
   const old = session.traces.map((t) => t.content_hash);
   const reused = old.includes(trace.content_hash);
-  const { outcome: written, etag } = await publishObject(
+  const { created, etag } = await publishObject(
     store,
     keys.trace(owner, archive, trace.content_hash),
     gzipJsonDeterministic(trace),
@@ -398,7 +398,7 @@ async function backfillSession(
       };
     });
   } catch (err) {
-    if (written === "written" && !reused) {
+    if (created && !reused) {
       await deleteUnlessWrittenSince(store, keys.trace(owner, archive, trace.content_hash), etag);
     }
     if (err instanceof Moved) {

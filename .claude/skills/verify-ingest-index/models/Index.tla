@@ -85,13 +85,15 @@ VARIABLES
   ibase,     \* the plan's base (held traces it extends) when it extends
   itoread,   \* the traces the plan reads
   inew,      \* what the commit will write for the session
+  iattempt,  \* plan's `attempt`: 1 once it read the metadata again for a missing trace
+  icache,    \* the traces the pass has read (plan's `cache`)
   index      \* the session's row in the index
 
 vars == <<meta, objects, entries, wpc, wop, wbefore, wread, wnext, wentry, wwrote, wsaw,
-          seen, ipc, ilisted, irepl, imeta, iaged, ibase, itoread, inew, index>>
+          seen, ipc, ilisted, irepl, imeta, iaged, ibase, itoread, inew, iattempt, icache, index>>
 
 WriterVars == <<meta, objects, entries, wpc, wop, wbefore, wread, wnext, wentry, wwrote, wsaw>>
-IndexVars == <<seen, ipc, ilisted, irepl, imeta, iaged, ibase, itoread, inew, index>>
+IndexVars == <<seen, ipc, ilisted, irepl, imeta, iaged, ibase, itoread, inew, iattempt, icache, index>>
 
 Row == [removed : BOOLEAN, traces : Seq(Hashes), vis : Vis]
 
@@ -116,6 +118,8 @@ Init ==
   /\ imeta = NULL
   /\ iaged = {}
   /\ ibase = <<>>
+  /\ iattempt = 0
+  /\ icache = {}
   /\ itoread = <<>>
   /\ inew = NULL
   /\ index = [removed |-> FALSE, traces |-> <<"h0">>, vis |-> "org"]
@@ -285,7 +289,7 @@ List ==
         /\ irepl' = IF repls = {} THEN NULL
                     ELSE (CHOOSE e \in repls : \A f \in repls : f.id <= e.id).hash
   /\ ipc' = "listed"
-  /\ UNCHANGED <<seen, imeta, iaged, ibase, itoread, inew, index>>
+  /\ UNCHANGED <<iattempt, icache, seen, imeta, iaged, ibase, itoread, inew, index>>
   /\ UNCHANGED WriterVars
 
 (* plan: read the metadata now (read_at), and work out what to read from what
@@ -306,17 +310,28 @@ ReadMeta ==
         /\ itoread' = IF Gone(meta) THEN <<>>
                       ELSE IF extends THEN Drop(held, wanted) ELSE wanted
   /\ ipc' = "planned"
-  /\ UNCHANGED <<seen, ilisted, irepl, inew, index>>
+  /\ UNCHANGED <<iattempt, icache, seen, ilisted, irepl, inew, index>>
   /\ UNCHANGED WriterVars
 
-(* plan: read the traces; one that is gone is left out ("indexed without them"). *)
+(* plan: read the traces it does not hold yet.  When one is missing on the
+   first attempt, plan starts again from reading the metadata (attempt 1),
+   keeping the traces it did read; on the second, a trace that is gone is left
+   out ("indexed without them"). *)
 ReadTraces ==
   /\ ipc = "planned"
-  /\ inew' = IF Gone(imeta)
-             THEN [removed |-> TRUE, traces |-> <<>>, vis |-> imeta.vis]
-             ELSE [removed |-> FALSE, traces |-> ibase \o Filter(itoread, objects),
-                   vis |-> imeta.vis]
-  /\ ipc' = "read"
+  /\ LET have == objects \union icache
+         missing == \E i \in 1..Len(itoread) : itoread[i] \notin have
+     IN IF ~Gone(imeta) /\ missing /\ iattempt = 0
+        THEN /\ ipc' = "listed"
+             /\ iattempt' = 1
+             /\ icache' = icache \union (SetOf(itoread) \intersect objects)
+             /\ UNCHANGED inew
+        ELSE /\ inew' = IF Gone(imeta)
+                        THEN [removed |-> TRUE, traces |-> <<>>, vis |-> imeta.vis]
+                        ELSE [removed |-> FALSE, traces |-> ibase \o Filter(itoread, have),
+                              vis |-> imeta.vis]
+             /\ ipc' = "read"
+             /\ UNCHANGED <<iattempt, icache>>
   /\ UNCHANGED <<seen, ilisted, irepl, imeta, iaged, ibase, itoread, index>>
   /\ UNCHANGED WriterVars
 
@@ -326,6 +341,8 @@ Commit ==
   /\ ipc = "read"
   /\ index' = inew
   /\ seen' = seen \union {id \in ilisted : id \in iaged \/ Shows(imeta, EntryOf(id))}
+  /\ iattempt' = 0
+  /\ icache' = {}
   /\ ipc' = "idle"
   /\ ilisted' = {}
   /\ irepl' = NULL
