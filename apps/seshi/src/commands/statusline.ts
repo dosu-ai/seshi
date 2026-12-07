@@ -3,6 +3,7 @@ import {
   captureRules,
   currentSession,
   decide,
+  keptPlaces,
   otherFolders,
   placesFor,
   readRecent,
@@ -174,7 +175,8 @@ export async function run(ctx: CommandContext): Promise<number> {
       process.cwd();
 
   const snapshot = await captureRules(host, paths);
-  const { read: _, ...where } = placesFor(state, cwd, otherFolders(state, agent, known, cwd));
+  const others = otherFolders(state, agent, known, cwd);
+  const { read: _, ...where } = placesFor(keptPlaces(state, agent, known), cwd, others);
   const decision = decide(
     {
       rules: snapshot.rules,

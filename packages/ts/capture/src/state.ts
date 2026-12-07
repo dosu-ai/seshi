@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ShippedPrefix } from "@seshi/model";
 import { readText, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
-import type { DecideInput, PauseWindow, Place } from "./rules";
+import type { DecideInput, PauseWindow, RepoConfig } from "./rules";
 
 export const STATE_SCHEMA = "seshi/capture-state/1";
 
@@ -128,6 +128,14 @@ export interface SessionState {
    * (`403 excluded`, no `entry`). Nothing more of it is sent, whatever later happens to its folder
    * or the list, until `seshi capture resend --session` asks. What was sent before stays. */
   excluded?: { at: string; message: string; entry?: string; from?: "server" | "config" };
+  /** What seshi last read of each of the session's folders that was in a repo, by folder: once a
+   * folder is gone (a worktree removed before the upload), or another repo is found around it,
+   * the session is held to the stricter of it and the folder as read then (`DecideInput.was`). */
+  places?: Record<string, KeptPlace>;
+  /** When a rule first kept the session out while its folders were in a repo: recorded (by a hook
+   * or the sweep) so that it stays judged by `places` once they are gone, and kept while its
+   * transcript can be found, also one with no file of its own. */
+  left_out?: string;
   /** The last refusal. A permanent one waits until the transcript changes. */
   error?: { code: string; message: string; permanent: boolean; at: string; size?: number };
   next_attempt_at?: string;
@@ -146,10 +154,6 @@ export interface CaptureState {
    * stays off when it is first seen after it. */
   pauses?: { at: string; until: string }[];
   sessions: Record<string, SessionState>;
-  /** What seshi last read of each folder in a repo that a session was in, by folder: judged
-   * after the folder is gone (a worktree removed before its session was uploaded), a session is
-   * judged by it rather than by a folder in no repo. */
-  places?: Record<string, KeptPlace>;
   uploader?: {
     last_run?: string;
     last_sweep?: string;
@@ -165,41 +169,57 @@ export interface CaptureState {
   problems?: { sign_in?: Problem; upload?: Problem };
 }
 
-/** A folder as seshi read it while it was there: its repo, links resolved, and the same folder
- * in its main checkout; `at` is when. */
-export type KeptPlace = Omit<Place, "cwd"> & { at: string };
+/** A folder as seshi read it while it was in a repo, with what the rules go by: its repo's root,
+ * name, remotes and the capture settings of its `.seshi/config.toml`, the folder with links
+ * resolved, and the same folder in each main checkout; `at` is when. */
+export interface KeptPlace {
+  at: string;
+  real?: string;
+  checkoutFolders?: string[];
+  repo: {
+    root: string;
+    name: string;
+    remotes: string[];
+    config: Pick<RepoConfig, "capture" | "visibility" | "invalid">;
+  };
+}
 
-/** How many folders `places` keeps: past it, those no session in the state names and none read
- * in the last `PLACE_KEPT_MS` go, the ones read longest ago first. A session the sweep left out
- * is not in the state, and its folder is read again at every sweep while it is there. */
-export const MAX_PLACES = 2000;
-export const PLACE_KEPT_MS = 30 * 24 * 3600 * 1000;
-
-/** Keep what was read of `places`' folders at `at`, over anything read of them before. */
+/** Keep on `session` what was read of `places`' folders at `at`, over anything read before. */
 export function keepPlaces(
-  state: CaptureState,
+  session: SessionState,
   places: Record<string, Omit<KeptPlace, "at">> | undefined,
   at: string,
 ): void {
   if (!places) return;
-  state.places ??= {};
-  const kept = state.places;
   for (const [folder, place] of Object.entries(places)) {
-    const had = kept[folder];
+    const had = session.places?.[folder];
     if (had && had.at > at) continue;
-    kept[folder] = { ...place, at };
+    session.places = { ...session.places, [folder]: { ...place, at } };
   }
-  const all = Object.entries(kept);
-  if (all.length <= MAX_PLACES) return;
-  // A folder a session in the state names stays: what keeps it out or redacts it may go with it.
-  const named = new Set(
-    Object.values(state.sessions).flatMap((s) => [s.cwd, ...(s.folders ?? [])]),
-  );
-  const recent = new Date(Date.parse(at) - PLACE_KEPT_MS).toISOString();
-  const spare = all
-    .filter(([folder, place]) => !named.has(folder) && place.at < recent)
-    .sort(([, a], [, b]) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  for (const [folder] of spare.slice(0, all.length - MAX_PLACES)) delete kept[folder];
+}
+
+/** What was kept of the folders `session` and its parents were in (`places`), by folder: the
+ * nearest one's reading of a folder over a parent's. */
+export function keptPlaces(
+  state: CaptureState | undefined,
+  agent: string,
+  session: Pick<SessionState, "places" | "parent_session_id"> | undefined,
+  parentId?: string,
+): Record<string, KeptPlace> {
+  const kept: Record<string, KeptPlace> = {};
+  const add = (places: Record<string, KeptPlace> | undefined) => {
+    for (const [folder, place] of Object.entries(places ?? {})) kept[folder] ??= place;
+  };
+  add(session?.places);
+  const visited = new Set<string>();
+  let parent = session?.parent_session_id ?? parentId;
+  while (state && parent !== undefined && !visited.has(parent)) {
+    visited.add(parent);
+    const above = state.sessions[sessionKey(agent, parent)];
+    add(above?.places);
+    parent = above?.parent_session_id;
+  }
+  return kept;
 }
 
 /** The state file cannot be read; nothing is captured until it is moved aside. */

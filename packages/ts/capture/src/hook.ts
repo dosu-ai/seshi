@@ -20,6 +20,7 @@ import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
   type KeptPlace,
+  keptPlaces,
   labelsOpen,
   otherFolders,
   readState,
@@ -102,7 +103,8 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       ...(capture.folders ?? []).filter((f) => f !== cwd),
     ];
     // Read now, and kept for when a folder is gone (a worktree removed before the upload).
-    const { read, ...where } = placesFor(state, cwd, others);
+    const kept = keptPlaces(state, run.agent.name, known, capture.parent_session_id);
+    const { read, ...where } = placesFor(kept, cwd, others);
     const decision = decide(
       {
         rules,

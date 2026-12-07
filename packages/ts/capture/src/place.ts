@@ -18,7 +18,7 @@ import {
   tryRealpath,
 } from "./files";
 import { type CheckoutFolder, type DecideInput, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
-import type { CaptureState, KeptPlace } from "./state";
+import type { KeptPlace } from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -373,12 +373,26 @@ export function placeOf(cwd: string | undefined): Place {
   return place;
 }
 
-/** What of `place` is worth keeping for when its folder is gone: its repo and the same folder in
- * its main checkout. None for a folder in no repo, whose rules go by its path alone. */
+/** What of `place` is worth keeping for when its folder is gone, trimmed to what the rules go
+ * by (`KeptPlace`). None for a folder in no repo, whose rules go by its path alone. */
 export function keepable(place: Place): Omit<KeptPlace, "at"> | undefined {
-  if (place.repo === undefined && place.checkoutFolders === undefined) return undefined;
-  const { cwd: _, ...kept } = place;
-  return kept;
+  const repo = place.repo;
+  if (repo === undefined) return undefined;
+  const { capture, visibility, invalid } = repo.config;
+  return {
+    ...(place.real ? { real: place.real } : {}),
+    ...(place.checkoutFolders ? { checkoutFolders: place.checkoutFolders } : {}),
+    repo: {
+      root: repo.root,
+      name: repo.name,
+      remotes: repo.remotes,
+      config: {
+        ...(capture !== undefined ? { capture } : {}),
+        ...(visibility !== undefined ? { visibility } : {}),
+        ...(invalid !== undefined ? { invalid } : {}),
+      },
+    },
+  };
 }
 
 /** `folders` as `placeOf` reads them now, those worth keeping (`keepable`), by folder. */
@@ -393,40 +407,39 @@ export function keepablePlaces(
   return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
-/** `folder` as seshi last read it (`CaptureState.places`), when it reads differently now as
- * `fresh`: its repo gone (a worktree removed before the upload), or another repo found around it. */
+/** `folder` as a session last read it (`kept`, from `keptPlaces`), when it reads differently now
+ * as `fresh`: its repo gone (a worktree removed before the upload), or another repo found around
+ * it. */
 export function lastRead(
-  state: Pick<CaptureState, "places">,
+  kept: Record<string, KeptPlace> | undefined,
   folder: string | undefined,
   fresh: Place,
 ): Place | undefined {
   if (folder === undefined) return undefined;
-  const kept = state.places?.[folder];
-  if (kept === undefined || fresh.repo?.root === kept.repo?.root) return undefined;
-  const { at: _, ...was } = kept;
-  return { ...was, cwd: folder };
+  const was = kept?.[folder];
+  if (was === undefined || fresh.repo?.root === was.repo.root) return undefined;
+  const { at: _, ...read } = was;
+  return { ...read, cwd: folder };
 }
 
 /** Where a session is judged: `folder` read now (`place`), and as last read when that differs
  * (`was`); each of `others` read now, with its last reading too when that differs (`seen`). `read`
  * is what was read now, for keeping (`keepablePlaces`). */
 export function placesFor(
-  state: Pick<CaptureState, "places"> | undefined,
+  kept: Record<string, KeptPlace> | undefined,
   folder: string | undefined,
   others: readonly string[] = [],
 ): Pick<DecideInput, "place" | "was" | "seen"> & {
   read: (readonly [string | undefined, Place])[];
 } {
   const read = [folder, ...others].map((f) => [f, placeOf(f)] as const);
-  const last = (f: string | undefined, fresh: Place) =>
-    state ? lastRead(state, f, fresh) : undefined;
   const [[, place] = [folder, {}], ...rest] = read;
-  const was = last(folder, place);
+  const was = lastRead(kept, folder, place);
   return {
     place,
     ...(was ? { was } : {}),
     seen: rest.flatMap(([f, fresh]) => {
-      const then = last(f, fresh);
+      const then = lastRead(kept, f, fresh);
       return then ? [fresh, then] : [fresh];
     }),
     read,

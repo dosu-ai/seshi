@@ -20,6 +20,7 @@ import {
   repoRemote,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
+import type { KeptPlace } from "./state";
 
 let dir: string;
 beforeEach(() => {
@@ -397,7 +398,7 @@ describe("git files", () => {
     const fresh = placeOf(wt);
     const kept = keepable(fresh);
     expect(kept).toMatchObject({ checkoutFolders: [join(dir, "app")] });
-    const state = { places: { [wt]: { ...(kept as object), at: "2026-12-01T00:00:00Z" } } };
+    const state = { [wt]: { ...(kept as Omit<KeptPlace, "at">), at: "2026-12-01T00:00:00Z" } };
     // The same repo now: read as it is.
     expect(lastRead(state, wt, fresh)).toBeUndefined();
     rmSync(wt, { recursive: true, force: true });

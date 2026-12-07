@@ -19,11 +19,12 @@ import {
   endPause,
   isPaused,
   keepPlaces,
+  keptPlaces,
   MAX_PAUSES,
-  MAX_PLACES,
   newSecret,
   pauseWindows,
   readState,
+  type SessionState,
   StateUnreadable,
   sessionKey,
   stateFacts,
@@ -319,23 +320,44 @@ describe("one uploader per machine", () => {
   });
 });
 
-describe("the folders the state keeps (places)", () => {
-  it("drops past the cap only folders no session names and none read lately, oldest first", () => {
+describe("the folders a session keeps (places)", () => {
+  const place = (root: string) => ({
+    repo: { root, name: "app", remotes: ["github.com/acme/app"], config: {} },
+  });
+  it("keeps the latest reading of each folder on the session that read it", () => {
+    const session: SessionState = { agent: "fake", session_id: "s", first_seen: "x" };
+    keepPlaces(session, { "/w": place("/w") }, "2026-12-02T00:00:00.000Z");
+    keepPlaces(session, { "/w": place("/old") }, "2026-12-01T00:00:00.000Z");
+    keepPlaces(session, { "/v": place("/v") }, "2026-12-03T00:00:00.000Z");
+    expect(session.places).toEqual({
+      "/w": { ...place("/w"), at: "2026-12-02T00:00:00.000Z" },
+      "/v": { ...place("/v"), at: "2026-12-03T00:00:00.000Z" },
+    });
+  });
+
+  it("reads a session's own over its parents', and nothing of another session's", () => {
     const state: CaptureState = { schema: "seshi/capture-state/1", agents: {}, sessions: {} };
-    const place = { repo: { root: "/r", name: "r", config: {}, remotes: [] } };
-    const old = "2026-01-01T00:00:00.000Z";
-    const places: Record<string, typeof place> = {};
-    for (let i = 0; i < MAX_PLACES; i++) places[`/old/${i}`] = place;
-    keepPlaces(state, places, old);
-    state.sessions["fake:s"] = { agent: "fake", session_id: "s", first_seen: old, cwd: "/old/0" };
-    keepPlaces(state, { "/lately/a": place }, "2026-11-20T00:00:00.000Z");
-    keepPlaces(state, { "/now/b": place }, "2026-12-07T00:00:00.000Z");
-    const kept = Object.keys(state.places ?? {});
-    // Two past the cap: two old folders went, not the one a session names, nor a recent one.
-    expect(kept).toHaveLength(MAX_PLACES);
-    expect(kept).toContain("/old/0");
-    expect(kept).toContain("/lately/a");
-    expect(kept).toContain("/now/b");
-    expect(kept).not.toContain("/old/1");
+    const at = "2026-12-01T00:00:00.000Z";
+    const with_ = (
+      id: string,
+      places: Record<string, ReturnType<typeof place>>,
+      parent?: string,
+    ) => {
+      const session: SessionState = {
+        agent: "fake",
+        session_id: id,
+        first_seen: at,
+        ...(parent ? { parent_session_id: parent } : {}),
+      };
+      keepPlaces(session, places, at);
+      state.sessions[sessionKey("fake", id)] = session;
+      return session;
+    };
+    with_("root", { "/a": place("/root-a"), "/b": place("/b") });
+    const child = with_("child", { "/a": place("/child-a") }, "root");
+    with_("other", { "/c": place("/c") });
+    const kept = keptPlaces(state, "fake", child);
+    expect(Object.keys(kept).sort()).toEqual(["/a", "/b"]);
+    expect(kept["/a"]?.repo.root).toBe("/child-a");
   });
 });

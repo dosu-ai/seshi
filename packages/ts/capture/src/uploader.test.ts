@@ -1238,7 +1238,9 @@ describe("the rules apply to the uploader too (F9.3)", () => {
     const pass = await uploader().pass({ sweep: true });
     expect(server.uploads).toHaveLength(0);
     expect(pass.queued).toBe(0);
-    expect(Object.keys(readState(paths).sessions)).not.toContain("fake:agent-b");
+    // Recorded as left out (its folder is a repo), never sent.
+    expect(session("agent-b")).toMatchObject({ left_out: clock.toISOString() });
+    expect(session("agent-b").sent).toBeUndefined();
   });
 });
 
@@ -3071,7 +3073,9 @@ describe("the spool and the sweep", () => {
     write("repo-off", "2026-10-20T00:00:00Z", join(dir, "excluded"));
     const pass = await uploader().pass();
     expect(pass.found).toBe(1);
-    expect(Object.keys(readState(paths).sessions)).toEqual(["fake:new"]);
+    // Found: the new one. The repo's own rule left the other out, and it is recorded so.
+    expect(Object.keys(readState(paths).sessions).sort()).toEqual(["fake:new", "fake:repo-off"]);
+    expect(session("repo-off")).toMatchObject({ left_out: clock.toISOString() });
     expect(server.sessions.has("new")).toBe(true);
     // A backfill on purpose reaches back.
     await uploader().pass({ sweep: true, sweepSince: new Date("2026-09-01T00:00:00Z") });
@@ -3511,13 +3515,36 @@ describe("a worktree removed before its session is uploaded", () => {
     writeFileSync(transcript(), at(wt, "one"));
     await uploader({ rules: async () => rules }).pass();
     expect(server.uploads).toEqual([]);
-    expect(readState(paths).places?.[wt]).toMatchObject({ checkoutFolders: [main] });
+    // Left out, and recorded with what was read of the worktree.
+    expect(session()).toMatchObject({
+      left_out: clock.toISOString(),
+      places: { [wt]: { checkoutFolders: [main] } },
+    });
     // The worktree goes, the chat goes on, and the next sweep finds it again.
     rmSync(wt, { recursive: true, force: true });
     appendFileSync(transcript(), at(wt, "two"));
     clock = new Date(clock.getTime() + 3600 * 1000);
     await uploader({ rules: async () => rules }).pass();
     expect(server.uploads).toEqual([]);
+  });
+
+  it("keeps a left-out session with no file of its own past a day, as an excluded one", async () => {
+    const day = 24 * 3600 * 1000;
+    const first = new Date(clock.getTime() - 2 * day).toISOString();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // In an agent's database: no transcript file of its own.
+      s.sessions["fake:db-left"] = {
+        agent: "fake",
+        session_id: "db-left",
+        first_seen: first,
+        cwd: join(dir, "wt"),
+        left_out: first,
+      };
+      s.sessions["fake:db-other"] = { agent: "fake", session_id: "db-other", first_seen: first };
+    });
+    await uploader().pass({ sweep: true });
+    expect(Object.keys(readState(paths).sessions)).toEqual(["fake:db-left"]);
   });
 
   it("redacts its tool calls by its checkout's entry when the upload comes after", async () => {
@@ -3638,7 +3665,7 @@ describe("a worktree removed before its session is uploaded", () => {
     writeFileSync(transcript(), at(wt, "one"));
     hook();
     await redacting.pass();
-    expect(readState(paths).places?.[wt]).toMatchObject({ checkoutFolders: [main] });
+    expect(session().places?.[wt]).toMatchObject({ checkoutFolders: [main] });
     rmSync(wt, { recursive: true, force: true });
     appendFileSync(transcript(), at(wt, "two"));
     hook();

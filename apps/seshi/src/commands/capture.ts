@@ -10,6 +10,7 @@ import {
   forgetHandedTranscript,
   freeze,
   isPaused,
+  keptPlaces,
   otherFolders,
   placesFor,
   readSpool,
@@ -728,8 +729,9 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     folder: string | undefined,
     facts: ReturnType<typeof stateFacts>,
     seen: string[] = [],
+    kept?: ReturnType<typeof keptPlaces>,
   ) => {
-    const { read: _, ...where } = placesFor(state, folder, seen);
+    const { read: _, ...where } = placesFor(kept, folder, seen);
     return decide(
       {
         rules: snapshot.rules,
@@ -755,6 +757,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
         known?.cwd ?? cwd,
         stateFacts(state, which.agent, known, now),
         otherFolders(state, which.agent, known, known?.cwd ?? cwd),
+        keptPlaces(state, which.agent, known),
       ),
     };
   }

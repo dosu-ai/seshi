@@ -55,6 +55,7 @@ import {
   freeze,
   type KeptPlace,
   keepPlaces,
+  keptPlaces,
   labelsOpen,
   markExcluded,
   newSecret,
@@ -775,10 +776,11 @@ export class Uploader {
       // What was read of its folder, kept for when the folder is gone, where nothing was yet (a
       // session in the state from before seshi kept it).
       const readHere = keepable(place);
-      if (session.cwd && readHere && !history.state.places?.[session.cwd]) {
+      if (session.cwd && readHere && !session.places?.[session.cwd]) {
         const folder = session.cwd;
         const at = this.now().toISOString();
-        await updateState(this.paths, (st) => keepPlaces(st, { [folder]: readHere }, at));
+        session =
+          (await this.save(key, (s) => keepPlaces(s, { [folder]: readHere }, at))) ?? session;
       }
       const decision = this.judged(snapshot, history, agent);
       if (decision.excluded) {
@@ -888,7 +890,9 @@ export class Uploader {
           session_id: entry.session_id,
           first_seen: entry.at,
         };
-        keepPlaces(state, entry.places, entry.at);
+        keepPlaces(session, entry.places, entry.at);
+        // A hook left it out while its folders were in a repo: kept, with what it read there.
+        if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
         if (entry.cwd) seenIn(session, entry.cwd);
@@ -939,9 +943,11 @@ export class Uploader {
     const now = this.now();
     const state = readState(this.paths);
     const additions: SessionState[] = [];
-    // What was read of the folders of sessions judged here, captured or not: a session left out by
-    // its worktree's checkout stays out once the worktree is gone.
-    const read: Record<string, Omit<KeptPlace, "at">> = {};
+    // Sessions a rule left out while their folders were in a repo: recorded, not counted as found,
+    // so that what was read of their folders still holds them once a worktree is gone.
+    const leftOut: SessionState[] = [];
+    // What was read of known sessions' folders, where they kept nothing yet (from before).
+    const knownRead = new Map<string, Record<string, Omit<KeptPlace, "at">>>();
     const paths = new Map<string, string>();
     // What finds say of the parent and folders of sessions the state knows (Antigravity's
     // summaries), which a hook could not tell.
@@ -965,8 +971,9 @@ export class Uploader {
           // for a session still captured.
           // What was read of its folders, where nothing was kept yet (a session from before).
           const folders = [known.cwd ?? found.info.cwd, ...(found.info.folders ?? [])];
-          const unread = folders.filter((f) => f !== undefined && !state.places?.[f]);
-          Object.assign(read, keepablePlaces(unread.map((f) => [f, placeOf(f)] as const)));
+          const unread = folders.filter((f) => f !== undefined && !known.places?.[f]);
+          const places = keepablePlaces(unread.map((f) => [f, placeOf(f)] as const));
+          if (places) knownRead.set(key, places);
           if (found.keep) {
             const folder = known.cwd ?? found.info.cwd;
             if (!this.decision(snapshot, known, folder, state).capture || !this.kept(found)) {
@@ -1017,49 +1024,82 @@ export class Uploader {
           this.host.platform,
         );
         const folderPlaces = [cwd, ...(folders ?? [])].map((f) => [f, placeOf(f)] as const);
-        Object.assign(read, keepablePlaces(folderPlaces));
+        const places = keepablePlaces(folderPlaces);
+        const keep = (session: SessionState) => {
+          keepPlaces(session, places, now.toISOString());
+          return session;
+        };
         // Kept on this machine for good: recorded so that a later change of its folder or of the
         // list does not send it (and never written out of the agent's store).
         if (decision.excluded) {
           const excluded = decision.excluded;
           const at = now.toISOString();
-          additions.push({
-            agent: agent.name,
-            session_id: found.info.session_id,
-            ...(found.keep ? {} : { path: found.path }),
-            ...learned,
-            first_seen: at,
-            last_seen: new Date(found.mtimeMs).toISOString(),
-            started_at: started,
-            excluded: { at, message: decision.reason, entry: excluded.entry, from: excluded.from },
-          });
+          additions.push(
+            keep({
+              agent: agent.name,
+              session_id: found.info.session_id,
+              ...(found.keep ? {} : { path: found.path }),
+              ...learned,
+              first_seen: at,
+              last_seen: new Date(found.mtimeMs).toISOString(),
+              started_at: started,
+              excluded: {
+                at,
+                message: decision.reason,
+                entry: excluded.entry,
+                from: excluded.from,
+              },
+            }),
+          );
           continue;
         }
-        if (!decision.capture && decision.frozen === undefined) continue;
+        if (!decision.capture && decision.frozen === undefined) {
+          const level = decision.level;
+          if (places && (level === "org" || level === "repo" || level === "folder")) {
+            leftOut.push(
+              keep({
+                agent: agent.name,
+                session_id: found.info.session_id,
+                ...(found.keep ? {} : { path: found.path }),
+                ...learned,
+                first_seen: now.toISOString(),
+                last_seen: new Date(found.mtimeMs).toISOString(),
+                started_at: started,
+                left_out: now.toISOString(),
+              }),
+            );
+          }
+          continue;
+        }
         // A session found only in the agent's store is written out for capture alone.
         if (found.keep && (!decision.capture || !this.kept(found))) continue;
-        additions.push({
-          agent: agent.name,
-          session_id: found.info.session_id,
-          path: found.path,
-          ...learned,
-          // No hook saw it: its labels come from this process's environment and its folder.
-          labels: this.resolveLabels(snapshot, placeOf(cwd)),
-          labels_by: "uploader",
-          first_seen: now.toISOString(),
-          last_seen: new Date(found.mtimeMs).toISOString(),
-          started_at: started,
-          ...(decision.frozen !== undefined
-            ? { frozen: { at: now.toISOString(), offset: decision.frozen } }
-            : {}),
-        });
+        additions.push(
+          keep({
+            agent: agent.name,
+            session_id: found.info.session_id,
+            path: found.path,
+            ...learned,
+            // No hook saw it: its labels come from this process's environment and its folder.
+            labels: this.resolveLabels(snapshot, placeOf(cwd)),
+            labels_by: "uploader",
+            first_seen: now.toISOString(),
+            last_seen: new Date(found.mtimeMs).toISOString(),
+            started_at: started,
+            ...(decision.frozen !== undefined
+              ? { frozen: { at: now.toISOString(), offset: decision.frozen } }
+              : {}),
+          }),
+        );
       }
     }
     await updateState(this.paths, (st) => {
-      keepPlaces(st, read, now.toISOString());
-      for (const session of additions) {
+      for (const session of [...additions, ...leftOut]) {
         const key = sessionKey(session.agent, session.session_id);
         st.sessions[key] ??= session;
+      }
+      for (const [key, places] of knownRead) {
+        const session = st.sessions[key];
+        if (session) keepPlaces(session, places, now.toISOString());
       }
       for (const [key, path] of paths) {
         const session = st.sessions[key];
@@ -1097,6 +1137,8 @@ export class Uploader {
         // An excluded session with no file of its own (one in an agent's database) stays recorded:
         // forgotten, a later sweep would find it as new and judge it again.
         if (!session.path && session.excluded?.entry !== undefined) continue;
+        // So does one a rule left out while its folders were in a repo (`left_out`).
+        if (!session.path && session.left_out !== undefined) continue;
         const gone = session.path
           ? !existsSync(session.path)
           : now.getTime() - Date.parse(session.first_seen) > 24 * 3600 * SECOND;
@@ -1220,7 +1262,8 @@ export class Uploader {
     state: CaptureState,
   ): Decision {
     const others = otherFolders(state, session.agent, session, folder);
-    const { read: _, ...where } = placesFor(state, folder, others);
+    const kept = keptPlaces(state, session.agent, session);
+    const { read: _, ...where } = placesFor(kept, folder, others);
     return decide(
       {
         rules: snapshot.rules,

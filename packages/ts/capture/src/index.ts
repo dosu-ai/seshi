@@ -83,6 +83,7 @@ export {
   endPause,
   freeze,
   isPaused,
+  keptPlaces,
   labelsOpen,
   MAX_PAUSES,
   newSecret,

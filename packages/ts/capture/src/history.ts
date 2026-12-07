@@ -11,6 +11,7 @@ import { placesFor } from "./place";
 import type { DecideInput } from "./rules";
 import {
   type CaptureState,
+  keptPlaces,
   otherFolders,
   type SessionState,
   seenIn,
@@ -144,7 +145,8 @@ export function historyFacts(
 ): Pick<DecideInput, "place" | "was" | "seen"> & ReturnType<typeof stateFacts> {
   const { session, state } = history;
   const others = otherFolders(state, agent.name, session, session.cwd);
-  const { read: _, ...where } = placesFor(state, session.cwd, others);
+  const kept = keptPlaces(state, agent.name, session);
+  const { read: _, ...where } = placesFor(kept, session.cwd, others);
   return { ...where, ...stateFacts(state, agent.name, session, now) };
 }
 

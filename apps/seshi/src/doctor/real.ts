@@ -4,6 +4,7 @@ import {
   captureRules,
   decide,
   identifySafely,
+  keptPlaces,
   otherFolders,
   placeOf,
   placesFor,
@@ -159,7 +160,7 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
     judge: (state, agent, entry) => {
       const folder = entry?.cwd ?? (entry ? undefined : cwd);
       const others = otherFolders(state, agent, entry, folder);
-      const { read: _, ...where } = placesFor(state, folder, others);
+      const { read: _, ...where } = placesFor(keptPlaces(state, agent, entry), folder, others);
       return decide(
         {
           rules: snapshot.rules,

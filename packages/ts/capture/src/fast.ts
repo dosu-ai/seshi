@@ -16,6 +16,7 @@ export { appendSpool, spoolCount } from "./spool";
 export {
   type CaptureState,
   isPaused,
+  keptPlaces,
   otherFolders,
   readState,
   StateUnreadable,
