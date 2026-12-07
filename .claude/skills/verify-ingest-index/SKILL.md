@@ -93,7 +93,9 @@ change its lines in `check` (`EXPECT` and `REPLAYS`) to `pass` / `fixed`, and up
   (`source@from_record` and its own events), so it may continue any head in `afters` in the ops:
   `h0`, or a replace `h2` that ends at the same record. The same content may be sent by two
   writers, and a replace's object may be overwritten with other bytes under its hash (labels the
-  hash leaves out).
+  hash leaves out). An object holds one of two byte strings (`obytes`): a write of the same bytes
+  keeps its ETag, so `Verify` and the sweep's `If-Match` delete fail only once another writer's
+  bytes are there.
 - Writers move the pointer within the indexer's lag (`FEED_LAG_MS`) of writing their entry (the
   `Age` action waits for the writer to stop), and within 30 minutes of `publishObject` returning
   (the clock does not tick while a writer is between them). Both are the code's own assumptions.
@@ -126,7 +128,7 @@ Last confirmed to describe the code at commit **`9bf1bdff1dba4c46e285ce1713749c5
 | `SweepList` … `SweepDelete` | `packages/ts/store/src/sweep.ts`: `sweepSession`, `deleteUnlessYoungNow`, `oldAndUnnamed` |
 | `List`, `ReadMeta`, `ReadTraces`, `Commit`, `Shows`, `TracesFrom`, `Age` | `packages/ts/search/src/indexer.ts`: `drain`, `gather`, `plan` (its one retry after a missing trace), `flush`, `shows`, `tracesFrom`, `currentTraces`, `windowStart`, `FEED_LAG_MS` |
 | commit is one transaction, cursor never moves back | `packages/ts/search/src/sqlite.ts`: `commit`, `apply`, `remove`, `advance` |
-| ETag = MD5 of the bytes | `packages/ts/store/src/fs.ts`; S3/R2/MinIO single-part PUT |
+| ETag = MD5 of the bytes (`obytes`, `wbytes`, `sbytes`) | `packages/ts/store/src/fs.ts` (`delete` with `ifMatch`: a missing key is a no-op); S3/R2/MinIO single-part PUT |
 
 To see whether a change needs another look:
 

@@ -41,19 +41,25 @@ F4-replace-first index-replace.ts     reproduced
 F5-slow-pass     index-slow-pass.ts   reproduced
 '
 
-# A path with a slash, made absolute against where check was run: the jobs run TLC from a temp
-# dir. A bare name (`java`) is left for PATH lookup.
-absolute() {
+# The jobs run TLC from a temp dir, so paths are made absolute against where check was run.
+# `absolute_file` is for a file (the jar), bare name included; `absolute` leaves a bare name
+# (`java`) for PATH lookup.
+absolute_file() {
   case "$1" in
     /*) echo "$1" ;;
-    */*) echo "$PWD/$1" ;;
+    *) echo "$PWD/$1" ;;
+  esac
+}
+absolute() {
+  case "$1" in
+    */*) absolute_file "$1" ;;
     *) echo "$1" ;;
   esac
 }
 
 tlc() {
   if [ -n "${TLA2TOOLS:-}" ]; then
-    jar=$(absolute "$TLA2TOOLS")
+    jar=$(absolute_file "$TLA2TOOLS")
     java=$(absolute "${JAVA:-java}")
     return
   fi

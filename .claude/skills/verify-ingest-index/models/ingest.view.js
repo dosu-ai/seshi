@@ -20,7 +20,7 @@ export const colors = { consistent: "teal", "named trace missing": "orange" };
 
 // The writer whose own variables changed: a step can leave its pc alone (a read that
 // appends the change entry, say), so compare all of them.
-const WRITER = ["wpc", "wentry", "wread", "wsaw", "wnext", "wwrote", "wop", "wbefore"];
+const WRITER = ["wpc", "wentry", "wread", "wsaw", "wnext", "wwrote", "wbytes", "wop", "wbefore"];
 const changed = (from, to) =>
   Object.keys(to.wpc).find((k) =>
     WRITER.some((f) => to[f] && JSON.stringify(to[f][k]) !== JSON.stringify(from[f]?.[k])));
@@ -38,7 +38,10 @@ export const step = (action, from, to) => {
     case "RefreshPut": return `${w} rewrites it (same bytes, same ETag)`;
     case "Put": return `${w} writes its object`;
     case "Overwrite": return `${w} overwrites it (other bytes, same hash)`;
-    case "Verify": return `${w} verifies its object`;
+    case "Verify":
+      return to.wpc[changed(from, to)] === "failed"
+        ? `${w}'s verification fails (gone, or another writer's bytes)`
+        : `${w} verifies its object`;
     case "ExpectedEntry": return `${w} writes its change entry`;
     case "Read": return `${w} reads the pointer`;
     case "Cas": return to.meta.ver !== from.meta.ver ? `${w} moves the pointer` : `${w} gets a 412`;
@@ -51,7 +54,11 @@ export const step = (action, from, to) => {
     case "SweepNamed": return "the sweep reads the pointer";
     case "SweepNamedNow": return "the sweep reads the pointer again";
     case "SweepStat": return "the sweep stats an old unnamed object";
-    case "SweepDelete": return "the sweep deletes it (If-Match holds)";
+    case "SweepDelete":
+      if (to.spc === "idle") return "the sweep's delete gets a 412 (other bytes): the session's sweep errs";
+      return set(to.objects).length < set(from.objects).length
+        ? "the sweep deletes it (If-Match holds)"
+        : "the sweep finds it gone";
     case "Tick": return "30 minutes pass";
     case "Finished": return null;
     default: return action;
