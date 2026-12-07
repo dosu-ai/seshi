@@ -765,7 +765,9 @@ path = "~/code/monorepo/packages/billing"
 **Capture rules** (F9.5, [capture.md](capture.md#what-is-captured)). `capture.enabled` is the
 global level, on by default once capture is installed; `seshi capture off|on` sets it.
 `[[capture.paths]]` are personal folder rules (`seshi capture off|on --path <folder>` adds or
-changes one); the longest matching folder decides. `capture.remotes` is the org rule, meant to
+changes one); the longest matching folder decides. A worktree outside its checkout is also off
+where the checkout's own rule turns capture off; a rule that turns capture on holds only where
+the session runs. `capture.remotes` is the org rule, meant to
 be delivered with a managed CLI config: when it is set, only sessions in a git repo with a
 remote matching one of its patterns are captured (`github.com/acme` matches every repo under
 it; `*` stands for one path segment, `**` for any number, none included). `capture.exclude` is
@@ -782,7 +784,9 @@ which the uploader downloads; this one can only add to it. Each entry is
   everything under it, as in `capture.remotes` (`github.com/acme`: every acme repo there);
 - a folder, starting with `/`, `~`, a drive (`C:\`) or a network share (`\\server`), and
   everything under it: `~/clients` is `~/clients/x`, not `~/clients-old`. Its symbolic links are
-  resolved too (up to its first wildcard).
+  resolved too (up to its first wildcard). A git worktree outside its checkout, such as the
+  ones the GitHub Copilot app makes under `~/.copilot/repos`, is in the folders its checkout is
+  in: `~/work/payroll` also keeps out its worktrees elsewhere, at the same subfolder.
 
 In both, `*` matches within one path segment and `**` across any number of them, none included
 (`~/work/**/secrets` is `~/work/secrets` too). Blank entries and `#` comments are skipped. From

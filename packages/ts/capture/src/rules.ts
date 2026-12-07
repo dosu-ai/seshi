@@ -221,18 +221,22 @@ export function toolCallsRedactedBy(
   return listedIn(rules.redactToolCalls ?? [], place, platform);
 }
 
+/** For a worktree outside its checkout, the same folder of the checkout: what keeps sessions out
+ * there keeps them out here too. Only that: a `.git` file can name any checkout, so nothing
+ * turns capture on through it. */
+function inCheckout(place: Place): Place | undefined {
+  const checkout = place.repo?.checkout;
+  if (checkout === undefined) return undefined;
+  return { cwd: place.repo?.path ? `${checkout}/${place.repo.path}` : checkout };
+}
+
 function listedIn(
   entries: readonly ExcludeRule[],
   place: Place,
   platform: NodeJS.Platform,
 ): ExcludeRule | undefined {
   const remotes = place.repo?.remotes ?? [];
-  // A worktree outside its checkout is in what the same folder of the checkout is in. Only for
-  // lists that keep sessions out: a `.git` file can name any checkout.
-  const checkout = place.repo?.checkout;
-  const mirror: Place | undefined = checkout
-    ? { cwd: place.repo?.path ? `${checkout}/${place.repo.path}` : checkout }
-    : undefined;
+  const mirror = inCheckout(place);
   return entries.find((rule) => {
     const repo = rule.repo;
     if (repo !== undefined) return remotes.some((r) => repoExcluded(r, repo));
@@ -253,8 +257,20 @@ export function folderMatch(
   return longestBase(place, rule, (f, b) => within(f, b, platform))?.length;
 }
 
-/** The folder rule for `place`: the longest one it is in. */
+/** The folder rule for `place`: the longest one it is in. A worktree outside its checkout is
+ * also off where the checkout's own folder rule turns capture off (`inCheckout`). */
 export function folderRule(
+  rules: CaptureRules,
+  place: Place,
+  platform: NodeJS.Platform,
+): PathRule | undefined {
+  const own = longestRule(rules, place, platform);
+  const mirror = inCheckout(place);
+  const checkout = mirror ? longestRule(rules, mirror, platform) : undefined;
+  return checkout?.capture === false && own?.capture !== false ? checkout : own;
+}
+
+function longestRule(
   rules: CaptureRules,
   place: Place,
   platform: NodeJS.Platform,

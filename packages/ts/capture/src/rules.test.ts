@@ -357,13 +357,45 @@ describe("the org's exclude list (capture.exclude)", () => {
       "/home/me/web/secret",
     );
     expect(excludedBy(rules, wt("/home/me/web", "public"), "linux")).toBeUndefined();
+    // Windows: the checkout's folder and the worktree's subfolder use different separators.
+    const win: Place = {
+      cwd: "C:\\Users\\me\\.copilot\\repos\\copilot-worktrees\\payroll\\b1\\api",
+      repo: repo({ checkout: "C:\\Users\\me\\payroll", path: "api" }),
+    };
+    const winRules: CaptureRules = {
+      ...DEFAULT_RULES,
+      exclude: [folder("C:\\Users\\me\\payroll")],
+    };
+    expect(excludedBy(winRules, win, "win32")?.entry).toBe("C:\\Users\\me\\payroll");
     expect(toolCallsRedactedBy(rules, wt("/home/me/labs"), "linux")?.entry).toBe("/home/me/labs");
-    // Folder rules that turn capture on don't follow it.
+    // A folder rule that turns capture off follows it; one that turns capture on doesn't, and
+    // a nested opt-in of the checkout stands.
+    const optout: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [{ path: "/home/me/payroll", capture: false }],
+    };
+    expect(folderRule(optout, wt("/home/me/payroll", "api"), "linux")?.path).toBe(
+      "/home/me/payroll",
+    );
+    expect(decide({ rules: optout, place: wt("/home/me/payroll") }, "linux")).toMatchObject({
+      capture: false,
+      level: "folder",
+    });
     const optin: CaptureRules = {
       ...DEFAULT_RULES,
+      enabled: false,
       paths: [{ path: "/home/me/payroll", capture: true }],
     };
     expect(folderRule(optin, wt("/home/me/payroll"), "linux")).toBeUndefined();
+    const nested: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [
+        { path: "/home/me/work", capture: false },
+        { path: "/home/me/work/app", capture: true },
+      ],
+    };
+    expect(folderRule(nested, wt("/home/me/work/app"), "linux")).toBeUndefined();
+    expect(folderRule(nested, wt("/home/me/work/api"), "linux")?.path).toBe("/home/me/work");
   });
 
   const exclude: CaptureRules = {

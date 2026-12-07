@@ -132,6 +132,25 @@ capture folder, CLI config and agent folders as the hooks), and `install` names 
 setting it sees, which the service will not (put those in the CLI config), and on Windows a
 moved agent folder, which a Task Scheduler task cannot carry.
 
+## The GitHub Copilot app
+
+The GitHub Copilot app keeps its chats where Copilot CLI does (`~/.copilot/session-state`) and
+runs the same hook file, so `seshi capture install copilot-cli` captures both. In the app version
+we tested (1.6.1 on macOS):
+
+- There is no capture indicator: the app has no status line, and nothing seshi writes shows in a
+  chat. Type `/session-capture status` in the chat to check.
+- Archiving or deleting a chat sent `SessionEnd`; quitting the app did not. Each reply's `Stop`
+  uploads the chat so far, and the sweep catches the rest.
+- The app works in git worktrees of its own, `~/.copilot/repos/copilot-worktrees/<repo>/<branch>`
+  (there even when `COPILOT_HOME` moves the rest), and runs a chat with no repository in
+  `~/.copilot/chats/`. A folder in `capture.exclude` keeps out its repo's worktrees too
+  ([config.md](config.md#the-clis-config)).
+- Deleting a chat in the app does not delete seshi's copy. While the chat is open,
+  `/session-capture off` retracts what it uploaded ([below](#retraction-f97)); once it is gone,
+  `seshi sessions rm copilot-cli <id>` deletes it, with the id `seshi sessions ls` shows.
+- Work the app hands to GitHub's cloud agent runs on GitHub and is not captured.
+
 ## Claude Code cloud sessions
 
 Claude Code's cloud sessions (claude.ai/code, `claude --cloud`, cloud routines) run in a VM that
