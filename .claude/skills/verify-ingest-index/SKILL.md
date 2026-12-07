@@ -93,9 +93,10 @@ change its lines in `check` (`EXPECT` and `REPLAYS`) to `pass` / `fixed`, and up
   (`source@from_record` and its own events), so it may continue any head in `afters` in the ops:
   `h0`, or a replace `h2` that ends at the same record. The same content may be sent by two
   writers, and a replace's object may be overwritten with other bytes under its hash (labels the
-  hash leaves out). An object holds one of two byte strings (`obytes`): a write of the same bytes
-  keeps its ETag, so `Verify` and the sweep's `If-Match` delete fail only once another writer's
-  bytes are there.
+  hash leaves out). An object holds one of two byte strings (`obytes`), and a write of the same
+  bytes keeps its ETag. So `Verify` fails when the object is gone (another writer or the sweep
+  deleted it) or holds another writer's bytes. The sweep's `If-Match` delete fails only on other
+  bytes; an object already gone is nothing to delete.
 - Writers move the pointer within the indexer's lag (`FEED_LAG_MS`) of writing their entry (the
   `Age` action waits for the writer to stop), and within 30 minutes of `publishObject` returning
   (the clock does not tick while a writer is between them). Both are the code's own assumptions.
