@@ -37,10 +37,20 @@ F5-slow-pass     index-slow-pass.ts   fixed
 F6-continue      ingest-continue.ts   reproduced
 '
 
+# A path with a slash, made absolute against where check was run: the jobs run TLC from a temp
+# dir. A bare name (`java`) is left for PATH lookup.
+absolute() {
+  case "$1" in
+    /*) echo "$1" ;;
+    */*) echo "$PWD/$1" ;;
+    *) echo "$1" ;;
+  esac
+}
+
 tlc() {
   if [ -n "${TLA2TOOLS:-}" ]; then
-    jar=$TLA2TOOLS
-    java=${JAVA:-java}
+    jar=$(absolute "$TLA2TOOLS")
+    java=$(absolute "${JAVA:-java}")
     return
   fi
   command -v mise >/dev/null 2>&1 || {
@@ -50,7 +60,7 @@ tlc() {
   scratch=$(mktemp -d)
   (cd "$scratch" && MISE_CEILING_PATHS="$scratch" mise install -q "$JAVA_TOOL" "$TLC_TOOL" >&2) || exit 2
   jar="$(cd "$scratch" && MISE_CEILING_PATHS="$scratch" mise where "$TLC_TOOL")/tla2tools.jar"
-  java=${JAVA:-$(cd "$scratch" && MISE_CEILING_PATHS="$scratch" mise which java --tool "$JAVA_TOOL")}
+  java=$(absolute "${JAVA:-$(cd "$scratch" && MISE_CEILING_PATHS="$scratch" mise which java --tool "$JAVA_TOOL")}")
   rm -rf "$scratch"
 }
 
