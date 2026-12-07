@@ -171,13 +171,15 @@ RefreshPut(w) ==
   /\ UNCHANGED <<clock, meta, objects, obytes, entries, wop, wbefore, wread, wnext, wentry, wwrote, wbytes>>
   /\ WFrame
 
-(* `store.put(key, body, { ifNoneMatch: "*" })`; a 412 is "exists".  Its
-   bytes are either: another write under this hash may have had the same ones
-   or others. *)
+(* A publish: `store.put(key, body, { ifNoneMatch: "*" })`; a 412 is
+   "exists".  A replace: `store.put(key, body, { contentType })`, no
+   condition, so it writes over an object another writer made since its stat.
+   Its bytes are either: another write under this hash may have had the same
+   ones or others. *)
 Put(w) ==
   /\ wpc[w] = "put"
   /\ LET h == wop[w].hash IN
-       IF h \in objects
+       IF h \in objects /\ wop[w].kind = "publish"
        THEN Go(w, "expected") /\ UNCHANGED <<objects, modified, obytes, wwrote, wbytes>>
        ELSE \E b \in {1, 2} :
             /\ objects' = objects \union {h}
