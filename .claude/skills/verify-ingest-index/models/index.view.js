@@ -42,16 +42,14 @@ export const step = (action, from, to) => {
   switch (action) {
     case "Start": return `${name} starts`;
     case "WriteObject": return `${name} writes its trace object`;
-    case "ExpectedEntry":
-    case "Read":
-      return unread(to) > unread(from) ? `${name} writes its change notice` : `${name} reads the pointer`;
+    case "Read": return `${name} reads the pointer`;
+    case "WriteEntry": return `${name} writes its change notice`;
     case "Cas":
       return to.meta.ver !== from.meta.ver ? `${name} moves the pointer` : `${name} gets a 412 and reads again`;
     case "Cleanup": return `${name} deletes the traces it dropped`;
     case "Crash": return `${name} dies before the pointer`;
-    case "AgeSome": return "a notice passes the 5-minute lag";
     case "List": return "the indexer lists the unread notices";
-    case "ReadMeta": return "the indexer reads the metadata";
+    case "ReadMeta": return to.iaged.length ? "the indexer reads the metadata (some notices past the lag)" : "the indexer reads the metadata";
     case "ReadTraces": return "the indexer reads the traces it names";
     case "Commit": return "the indexer commits and marks notices read";
     case "Finished": return null;

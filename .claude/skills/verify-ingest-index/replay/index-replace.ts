@@ -1,8 +1,8 @@
-// F4 (Index.tla IndexHoldsCurrentTraces, MCIndex.cfg): a replace whose trace has the hash of the
-// session's first trace (the log as it was before its continuations, sent as a replace). shows()
-// takes a replace entry as shown when the metadata's first trace has its hash, which is already
-// true before the pointer moves, so the indexer indexes the session as it was and never reads
-// it again: the continuation the replace removed stays searchable.
+// F4 (Index.tla IndexHoldsCurrentTraces, MCIndex.cfg), fixed: a replace whose trace has the
+// hash of the session's first trace (the log as it was before its continuations, sent as a
+// replace). shows() used to take a replace as shown when the first trace had its hash, already
+// true before the pointer moved, so the dropped continuation stayed searchable. Now a replace is
+// shown only when the session is that one trace.
 import { Indexer } from "@seshi/search";
 import { readMetadata } from "@seshi/store";
 import {

@@ -14,6 +14,7 @@ import {
 } from "@seshi/model";
 import { type Redactor, redactLlmCalls } from "@seshi/redact";
 import {
+  deleteUnlessWrittenSince,
   gzipJsonDeterministic,
   isOwner,
   keys,
@@ -345,7 +346,7 @@ async function backfillSession(
 
   const old = session.traces.map((t) => t.content_hash);
   const reused = old.includes(trace.content_hash);
-  const written = await publishObject(
+  const { outcome: written, etag } = await publishObject(
     store,
     keys.trace(owner, archive, trace.content_hash),
     gzipJsonDeterministic(trace),
@@ -376,35 +377,29 @@ async function backfillSession(
     return next;
   });
   try {
-    await updateMetadataWithChange(
-      store,
-      owner,
-      archive,
-      (existing) => {
-        const next = rewrite(existing);
-        return {
-          next,
-          change: {
-            kind: "published",
-            at,
-            owner,
-            archive_id: archive,
-            session_id: session.session_id,
-            format: next.format,
-            content_hash: trace.content_hash,
-            writer: options.writer,
-            owner_basis: next.owner_basis,
-            ...(continuation ? { continuation } : {}),
-            replace: true,
-            reason: "redacted",
-          },
-        };
-      },
-      { expected: session },
-    );
+    await updateMetadataWithChange(store, owner, archive, (existing) => {
+      const next = rewrite(existing);
+      return {
+        next,
+        change: {
+          kind: "published",
+          at,
+          owner,
+          archive_id: archive,
+          session_id: session.session_id,
+          format: next.format,
+          content_hash: trace.content_hash,
+          writer: options.writer,
+          owner_basis: next.owner_basis,
+          ...(continuation ? { continuation } : {}),
+          replace: true,
+          reason: "redacted",
+        },
+      };
+    });
   } catch (err) {
     if (written === "written" && !reused) {
-      await store.delete(keys.trace(owner, archive, trace.content_hash));
+      await deleteUnlessWrittenSince(store, keys.trace(owner, archive, trace.content_hash), etag);
     }
     if (err instanceof Moved) {
       return { ...base, outcome: "conflict", message: "the session changed meanwhile" };

@@ -7,11 +7,11 @@ description: Model-check seshi's session ingestion (the publish protocol, its tr
 
 Two TLA+ models check the promises that seshi's session ingestion and search indexing make in
 `spec/layout.md` ("The publish protocol", "Reading"), in every order of steps the bounds allow.
-Replays then drive the real code through each known counterexample. Everything is run from
-one script:
+Replays then drive the real code through each race the models once found, and must find it
+fixed. Everything is run from one script:
 
 ```bash
-.claude/skills/verify-ingest-index/check            # TLC jobs, then replays (about 1.5 min)
+.claude/skills/verify-ingest-index/check            # TLC jobs, then replays (about 2 min)
 .claude/skills/verify-ingest-index/check models     # TLC only
 .claude/skills/verify-ingest-index/check replays    # replays only (bun, a few seconds)
 ```
@@ -30,61 +30,85 @@ set `TLA2TOOLS` and `JAVA`. Replays need `bun install` done.
 | `IndexHoldsVisibility` | `Index.tla` | Under the same condition, the index holds the session's visibility. | Search applies the wrong visibility: an owner-only session can be found org-wide (X5.10). |
 
 `Ingest.tla` covers one session: writers running `ingest()` (read `before`, `publishObject`,
-then `updateMetadataWithChange` with `expected`), failures and crashes at any step, the give-up
-cleanup `removeTraceUnlessListed`, a replace deleting what it replaced, and `sweepSession`
-racing them, on a clock of 30-minute ticks. `Index.tla` covers one session's feed: writers
-calling `ingest()`, `setVisibility()` and `tombstone()` through `updateMetadataWithChange`, and
-one `Indexer` pass (list unread entries, read the metadata, read traces, commit the session and
+then `updateMetadataWithChange`), failures and crashes at any step, the give-up cleanup
+`removeTraceUnlessListed`, a replace deleting what it replaced, and `sweepSession` racing them,
+on a clock of 30-minute ticks. `Index.tla` covers one session's feed: writers calling
+`ingest()`, `setVisibility()` and `tombstone()` through `updateMetadataWithChange`, and the
+`Indexer`'s passes (list unread entries, read the metadata, read traces, commit the session and
 the entries it counts as done).
 
-## Known findings (open at the sync commit)
+| Job | Config | Bounds | States | Time |
+|---|---|---|---|---|
+| `ingest` | `MCIngest.cfg` | three writers, each a continuation or a replace, the same content at once allowed, any step inside the sweep | 8.9M | ~40 s |
+| `index` | `MCIndex.cfg` | three writers, each any of: owner-only, org, a continuation, a replace with the first trace, a replace with new content, a tombstone | 9.0M | ~35 s |
+| `index-chain` | `MCIndexChain.cfg` | the same, with two chained continuations and one replace | 8.2M | ~32 s |
 
-Each is a TLC counterexample replayed against the real code by `replay/<file>.ts`, which prints
-`REPRODUCED` and exits 1 while the bug is there. The check expects them; when one is fixed,
-change its lines in `check` (`EXPECT` and `REPLAYS`) to `pass` / `fixed`, and update this list.
+## Findings, all fixed
 
-- **F1 sweep deletes a refreshed trace** (`MCIngestSweep.cfg`, `replay/ingest-sweep.ts`). An
-  upload writes its trace object and dies before the pointer. Over an hour later the sweep
-  stats the object (old, unnamed). The retried upload's `publishObject` finds it old and
-  rewrites it (`makeYoungEnoughToKeep`), then names it. The sweep's `delete` with `If-Match`
-  still holds, because the same bytes give the same ETag (MD5). Result: the pointer names a
-  trace that is gone. `sweep.ts` `deleteUnlessYoungNow`, `publish.ts` `makeYoungEnoughToKeep`.
-- **F2 a failed upload deletes the object a parallel upload names** (`MCIngestParallel.cfg`,
-  `replay/ingest-giveup.ts`). Two uploads of the same content at once (a retry after a client
-  timeout). The first writes the object; the second finds it (`exists`). The first's pointer
-  write fails, and `removeTraceUnlessListed` deletes the object, since no pointer lists it yet.
-  The second then names it. `ingest.ts` `ingest` catch block. A replace's
-  `for (const hash of replaced) store.delete(...)` has the same shape.
-- **F3 a visibility change is lost in the index** (`MCIndex.cfg` rule
-  `IndexHoldsVisibility`, `replay/index-visibility.ts`). Writer 1 sets owner-only. It writes its
-  entry and reads `org`, then its If-Match write waits. Writer 2 sets owner-only and lands. The
-  indexer reads both entries, finds them shown (`owner`), and marks them seen. Writer 3 sets
-  `org` and the indexer indexes `org`. Writer 1 gets a 412, reads `org`, and moves the pointer
-  to owner-only reusing the entry it already wrote, so no new entry is written
-  (`updateMetadataWithChange` writes at most one entry per call). The index says `org` for good.
-- **F4 a replace with the first trace's content keeps the dropped continuation searchable**
-  (`MCIndex.cfg` rule `IndexHoldsCurrentTraces`, `replay/index-replace.ts`). The session is
-  `h0+h1`. A replace sends `h0` again (the log as it was before its continuation). `shows()`
-  takes a replace entry as shown when `traces[0]` has its hash, which is already true before
-  the pointer moves. So the indexer indexes `h0+h1`, marks the entry seen, and never reads the
-  session again after the pointer becomes `h0`.
-- **F5 a slow pass keeps a deleted session** (`MCIndexSlow.cfg`, `replay/index-slow-pass.ts`).
-  `flush()` counts an entry as done once `now - at >= FEED_LAG_MS` by the clock at commit, not
-  at `plan()`'s metadata read. A pass that reads the metadata just before a tombstone lands,
-  and commits more than 5 minutes after the entry was written, takes the tombstone as done
-  against `stored` metadata. The deleted session stays searchable. This needs a pass that is
-  minutes slow between reading a session and committing, such as a large `gather.records` build.
+The models found five races at commit `85df9f87`. Each was replayed against the real code by
+`replay/<file>.ts`, which prints `REPRODUCED` and exits 1 while the bug is there, and was then
+fixed. The replays stay as regression checks: `check` expects each to print `NOT REPRODUCED`.
+
+- **F1 the sweep deleted a trace a retried upload was about to name** (`replay/ingest-sweep.ts`).
+  The sweep stats an old unnamed object; a retried upload finds the object and names it; the
+  sweep's `If-Match` delete still held, because writing the same bytes again left the ETag (an
+  MD5) as it was. Fix: every trace write is stamped with a random gzip header comment
+  (`store/src/stamp.ts`), so each write has its own ETag; `publishObject` writes an object it
+  finds again, `If-Match` the ETag it read; the sweep deletes with `deleteUnlessWrittenSince`,
+  which takes a `412` as "kept". Test: `pipeline/src/trace-deletes.test.ts`.
+- **F2 a failed upload deleted the object a parallel upload names** (`replay/ingest-giveup.ts`).
+  Two uploads of the same content at once; the first's pointer write fails and
+  `removeTraceUnlessListed` deleted the object the second then named. Fix: the give-up deletes
+  `If-Match` the ETag its own write left (`deleteUnlessWrittenSince`); the second upload's write
+  changed it. Same in `backfill.ts`. Test: `pipeline/src/trace-deletes.test.ts`.
+- **F3 a visibility change was lost in the index** (`replay/index-visibility.ts`).
+  `updateMetadataWithChange` wrote one entry per call, before its first read; a retry after a
+  `412` moved the pointer with that entry, which the indexer may already have taken as shown
+  from another writer's change. Fix: each attempt reads the pointer, appends its own entry, then
+  writes `If-Match` that read, so every entry is written after a read that does not show its
+  change. Tests: `store/src/publish.test.ts`, `search/src/indexer.test.ts`.
+- **F4 a replace with the first trace's content kept the dropped continuation searchable**
+  (`replay/index-replace.ts`). `shows()` took a replace as shown when `traces[0]` had its hash,
+  already true for `h0+h1` before the pointer became `h0`. Fix: a replace shows only when the
+  session is that one trace. Test: `search/src/indexer.test.ts` (X4.6).
+- **F5 a slow pass kept a deleted session** (`replay/index-slow-pass.ts`). `flush()` aged
+  entries by the clock at commit, so a pass that read the metadata just before a tombstone
+  landed and committed after the lag took the tombstone as done. Fix: entries are aged by the
+  plan's `read_at` (`readAtOf`). Test: `search/src/indexer.test.ts`.
+
+Evidence that the rules can fail: each fix was reverted in a scratch copy of the models, and
+the job caught it. A write of an object found there that leaves its ETag as it was, an
+unconditional give-up delete, and an unconditional sweep delete each broke `NamedTracesExist`
+(`ingest`). Reusing an attempt's entry after a `412` broke `IndexHoldsVisibility` (`index`).
+The old `shows()` for a replace broke `IndexHoldsCurrentTraces` (`index`). Aging entries at
+commit broke `IndexHoldsCurrentTraces` (`index`) and `IndexHoldsVisibility` (`index-chain`).
+Each new unit test also fails with its fix reverted in the code.
+
+## Open gap
+
+A replace's cleanup, `for (const hash of replaced) await store.delete(...)` in `ingest.ts`,
+still deletes unconditionally. Replace A moves the pointer from `h0+h1` to `x` and has yet to
+delete `h0` and `h1`. Replace B, planned against `x`, sends `h0` (the log as it first was): it
+finds `h0`, writes it again, A deletes it, and B's pointer write lands naming `h0`, which is
+gone. A writer planned against `h0+h1` is safe: `whole()` and `chunk()` give up once the head
+moved. `Ingest.tla`'s ops leave this out (its only replace has new content). Deferring the
+delete to the sweep would fix it, but a redaction backfill relies on the replace deleting the
+old text promptly, so it needs a decision of its own.
 
 ## Bounds and assumptions
 
 - Three writers on one session, each making one call. `Ingest.tla` uses a clock of three 30-minute
-  ticks; the sweep's hour is two ticks and the refresh age one. TLC checks every interleaving
-  within these bounds. Nothing outside them is checked.
+  ticks; the sweep's hour is two ticks. TLC checks every interleaving within these bounds.
+  Nothing outside them is checked.
 - Hashes are abstract, but a continuation's hash is tied to the head it continues (`after` in
   the ops), as `source@from_record` makes it. The same content may be sent by two writers.
-- Writers move the pointer within the indexer's lag (`FEED_LAG_MS`) of writing their entry (the
-  `Age` action waits for the writer to stop), and within 30 minutes of `publishObject` returning
-  (the clock does not tick while a writer is between them). Both are the code's own assumptions.
+- Every write of a trace object leaves an ETag no earlier write had (the stamp), and a store
+  honours `If-Match` on DELETE (S3, R2, GCS, the folder store).
+- Writers move the pointer within the indexer's lag (`FEED_LAG_MS`) of writing their entry, and
+  within the hour of `publishObject`'s write (the clock does not tick while a writer is between
+  them). Both are the code's own assumptions. So in `Index.tla` an entry may count as past the lag
+  at a pass's metadata read once its writer has stopped, and that read is the only moment its age
+  matters (`ReadMeta` chooses which).
 - Clocks agree, so every unread entry is inside the listing window (`windowStart`). Two
   machines of one owner with skewed clocks (serverless laptops) are not modeled. Entries
   stamped further back than the lag behind the cursor would never be listed.
@@ -92,33 +116,29 @@ change its lines in `check` (`EXPECT` and `REPLAYS`) to `pass` / `fixed`, and up
   names or another writer is publishing. Whether that holds is `Ingest.tla`'s question.
 - One indexer process per index, so `read_at`/`base` refusals never fire. Paging, budgets,
   `gather.bytes`, several owners, the cross-owner feed and the Lance backend are not modeled.
-  Neither are span assembly (`assembly/pending`), stubs, redaction backfill and
-  `purgeSession`.
-- The `*Rest.cfg` configs leave out exactly what the findings need. Ingest leaves out two
-  writers with the same content at once, and writer steps between the sweep's stat and delete.
-  Index leaves out writers sending the same content, a replace with content the session already
-  holds, three visibility changes, and slow passes. Those must pass, and they are the
-  regression check while the findings are open.
+  Neither are span assembly (`assembly/pending`), stubs, the rest of the redaction backfill
+  and `purgeSession`.
 
 ## Coverage and sync
 
-Last confirmed to describe the code at commit **`9bf1bdff1dba4c46e285ce1713749c5ed5b49c2e`**.
+Last confirmed to describe the code at commit **`SYNC_COMMIT`**.
 
 | Model step | Code |
 |---|---|
-| `Start`, `ExpectedEntry`, `Read`, `Cas`, `Fail`, `UnlistRead`/`UnlistDelete`, `DeleteReplaced`/`Cleanup` | `packages/ts/pipeline/src/ingest.ts`: `ingest`, `removeTraceUnlessListed`, `setVisibility`, `tombstone` |
+| `Start`, `Read`, `WriteEntry`, `Cas`, `Fail`, `Crash`, `UnlistRead`/`UnlistDelete`, `DeleteReplaced`/`Cleanup` | `packages/ts/pipeline/src/ingest.ts`: `ingest`, `removeTraceUnlessListed`, `setVisibility`, `tombstone` |
 | `Decide` / `DecidePublish` guard | `packages/ts/pipeline/src/pipeline.ts`: `whole` and `chunk` guards |
-| `Stat`, `RefreshGet`, `RefreshPut`, `Put`, `Verify` | `packages/ts/store/src/publish.ts`: `publishObject`, `youngEnough`, `makeYoungEnoughToKeep` |
-| entry first, at most one entry per call, re-decide after 412 | `packages/ts/store/src/publish.ts`: `updateMetadataWithChange`, `movePointerUnlessEntryFirst`, `appendChange`; `packages/ts/store/src/store.ts`: `updateObject` |
+| `Get`, `Put`, `Verify` (`WriteObject` in `Index.tla`) | `packages/ts/store/src/publish.ts`: `publishObject`, `sameContent`; `packages/ts/store/src/stamp.ts`: `stamped`, `unstamped` |
+| one entry per attempt, after its read; re-decide after 412 | `packages/ts/store/src/publish.ts`: `updateMetadataWithChange`, `appendChange` |
+| `UnlistDelete`, `SweepDelete` (If-Match the ETag judged) | `packages/ts/store/src/publish.ts`: `deleteUnlessWrittenSince`; `packages/ts/pipeline/src/backfill.ts` give-up |
 | `SweepList` … `SweepDelete` | `packages/ts/store/src/sweep.ts`: `sweepSession`, `deleteUnlessYoungNow`, `oldAndUnnamed` |
-| `List`, `ReadMeta`, `ReadTraces`, `Commit`, `Shows`, `TracesFrom`, `Age` | `packages/ts/search/src/indexer.ts`: `drain`, `gather`, `plan`, `flush`, `shows`, `tracesFrom`, `currentTraces`, `windowStart`, `FEED_LAG_MS` |
+| `List`, `ReadMeta`, `ReadTraces`, `Commit`, `Shows`, `TracesFrom` | `packages/ts/search/src/indexer.ts`: `drain`, `gather`, `plan`, `flush`, `readAtOf`, `shows`, `tracesFrom`, `currentTraces`, `windowStart`, `FEED_LAG_MS` |
 | commit is one transaction, cursor never moves back | `packages/ts/search/src/sqlite.ts`: `commit`, `apply`, `remove`, `advance` |
-| ETag = MD5 of the bytes | `packages/ts/store/src/fs.ts`; S3/R2/MinIO single-part PUT |
+| `etag` per write, `If-Match` on put and delete | `packages/ts/store/src/fs.ts`, `s3-fetch.ts`, `gcs.ts` |
 
 To see whether a change needs another look:
 
 ```bash
-git diff --stat 9bf1bdff1dba4c46e285ce1713749c5ed5b49c2e -- packages/ts/pipeline/src/ingest.ts packages/ts/pipeline/src/pipeline.ts packages/ts/store/src/publish.ts packages/ts/store/src/store.ts packages/ts/store/src/sweep.ts packages/ts/store/src/fs.ts packages/ts/search/src/indexer.ts packages/ts/search/src/sqlite.ts spec/layout.md
+git diff --stat SYNC_COMMIT -- packages/ts/pipeline/src/ingest.ts packages/ts/pipeline/src/backfill.ts packages/ts/pipeline/src/pipeline.ts packages/ts/store/src/publish.ts packages/ts/store/src/stamp.ts packages/ts/store/src/store.ts packages/ts/store/src/sweep.ts packages/ts/store/src/fs.ts packages/ts/search/src/indexer.ts packages/ts/search/src/sqlite.ts spec/layout.md
 ```
 
 If the diff touches a function in the table, read the change against the model step it maps to.
@@ -138,7 +158,7 @@ at the new commit, either unchanged or updated as below.
    view: `models/MCIngest.tla` with `models/ingest.view.js`, or `models/MCIndex.tla` with
    `models/index.view.js`. Copy `models/` to a scratch folder first so its output stays out of
    the checkout. For a broken rule it gives the shortest path in plain words, such as "w2
-   (replace with h2) rewrites it (same bytes, same ETag)". The models are millions of states,
+   (replace with h2) writes it again with a new ETag". The models are millions of states,
    so it draws bug paths, not the whole graph.
 5. Tell a real bug from a modeling error. Replay the path against the real code: copy the
    closest `replay/*.ts` and put the real calls in the path's order, using `pauseAt` from
@@ -149,24 +169,17 @@ at the new commit, either unchanged or updated as below.
 
 What the outcomes mean:
 
-- `UNEXPECTED ... -rest` with a rule name: the change broke a promise in an order the findings
-  do not need. That is a new bug, or the model no longer matches the code.
-- `UNEXPECTED F<n>` reading `pass`, with its replay `fixed`: the change fixed finding F<n>.
-  Flip its lines in `check` and update the list above.
-- `UNEXPECTED F<n>` reading `pass` while its replay is still `reproduced`: the model no longer
-  describes the code. Fix the model.
+- `UNEXPECTED ingest`/`index`/`index-chain` with a rule name: the change broke a promise. That
+  is a new bug, or the model no longer matches the code; step 5 tells which.
+- `UNEXPECTED F<n> (code)` reading `reproduced`: the change brought back fixed finding F<n> in
+  the real code. If the model jobs still pass, the model no longer describes the code: fix it.
 - `error`: TLC failed to parse or run. Its first error lines are printed above the table.
-
-Evidence that the rules can fail: each was broken on purpose in a scratch copy at the sync
-commit, and `check`'s rest configs caught it. Writing the entry after the pointer broke
-`EveryNamedTraceAnnounced`. Reusing an existing object without refreshing it broke
-`NamedTracesExist`. Counting every listed entry as done broke `IndexHoldsCurrentTraces`.
-Taking every visibility entry as shown broke `IndexHoldsVisibility`.
 
 The skill was also rehearsed end to end on a scratch break in the real code: `shows()` in
 `indexer.ts` returning `true` for a tombstone. Steps 1 to 5 above went as written. The diff
 touched `shows`, so `Shows` was changed to match. `check` then read `UNEXPECTED index-rest
-IndexHoldsCurrentTraces` and left every other line `ok`. `/statechart` gave an 11-step path:
-the indexer reads the metadata just before a delete moves the pointer, then marks the tombstone
-done. A copy of `replay/index-slow-pass.ts` without its clock advance reproduced that path on
-the broken code and did not reproduce it on the reverted code.
+IndexHoldsCurrentTraces` (the job now called `index`) and left every other line `ok`.
+`/statechart` gave an 11-step path: the indexer reads the metadata just before a delete moves
+the pointer, then marks the tombstone done. A copy of `replay/index-slow-pass.ts` without its
+clock advance reproduced that path on the broken code and did not reproduce it on the reverted
+code.

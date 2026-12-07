@@ -4,40 +4,33 @@
 
    Writers follow ingest() in packages/ts/pipeline/src/ingest.ts: read
    `before`, publishObject (packages/ts/store/src/publish.ts), then
-   updateMetadataWithChange: the change entry first, then the pointer with
-   If-Match, re-deciding after a 412.  A writer whose plan went stale gives up
-   (StalePlan, the guard in pipeline.ts whole()) and, if it wrote the object,
-   removeTraceUnlessListed deletes it unless the pointer lists it.  A replace
-   deletes the traces it replaced after the pointer moves.
+   updateMetadataWithChange: each attempt reads the pointer, appends the entry
+   it wants, then writes the pointer with If-Match the read.  A writer whose
+   plan went stale gives up (StalePlan, the guard in pipeline.ts whole()) and,
+   if it wrote the object, removeTraceUnlessListed deletes it, If-Match the
+   ETag its write left, unless the pointer lists it.  A replace deletes the
+   traces it replaced after the pointer moves.
+
+   publishObject reads the object; a missing one it writes with If-None-Match,
+   one there it writes again with If-Match the ETag read.  Every write is
+   stamped (packages/ts/store/src/stamp.ts), so its bytes and its ETag are its
+   own: `etag` gives each write a fresh number.
 
    The sweep is sweepSession in packages/ts/store/src/sweep.ts: list the
    session's trace objects with their times, read the pointer, read it again,
-   then for each old unnamed object stat it and delete it with If-Match on the
-   ETag it read.
-
-   An object's ETag is the MD5 of its bytes (the folder store, and S3, R2 and
-   MinIO for a single-part PUT), and a trace's bytes are a function of its
-   hash (gzipJsonDeterministic), so writing one again leaves its ETag as it
-   was.  The model has no ETag variable for that reason: an If-Match on a trace
-   object holds whenever the object is there.
+   then for each old unnamed object stat it and delete it with If-Match the
+   ETag the stat read.
 
    Time: one tick of `clock` is half of SWEEP_MIN_AGE_MS.  An object is old
-   for the sweep when it is more than Age ticks old (youngEnoughToKeep), and
-   young enough for a publish to reuse without writing it again when it is
-   less than Refresh ticks old (youngEnough).  The protocol's assumption is that
-   a writer names its object within the half hour: the clock does not move
-   while a writer is between publishObject and its pointer. *)
+   for the sweep when it is more than Age ticks old (youngEnoughToKeep).  The
+   protocol's assumption is that a writer names its object within the hour of
+   writing it: the clock does not move while a writer is between its object
+   write and its pointer. *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
-CONSTANTS Writers, Ops, Hashes, NULL, MaxClock,
-  ParallelSameContent, \* may two writers send the same content at once (an
-                       \* upload and its retry, a rebuild sent twice); FALSE:
-                       \* the same content only once the earlier call stopped
-  SweepRaceWindow      \* may a writer step between the sweep's stat and its
-                       \* delete; FALSE leaves out that interleaving
+CONSTANTS Writers, Ops, Hashes, NULL, MaxClock
 
 Age == 2
-Refresh == 1
 
 ASSUME NULL \notin Hashes
 
@@ -50,30 +43,39 @@ VARIABLES
   meta,      \* metadata.json: status, traces (current hashes), ver (its ETag)
   objects,   \* trace objects present
   modified,  \* each object's last-modified time (meaningful while present)
+  etag,      \* each object's ETag: the number of the write that left it
+  nextEtag,  \* the number the next write gets
   entries,   \* change entries: [w, hash, replace]
   wpc, wop, wbefore, wread, wnext, wentry,
   wwrote,    \* publishObject returned "written": the writer made the object
+  wseen,     \* the ETag publishObject read (NULL: no object)
+  wmine,     \* the ETag publishObject's write left
   spc,       \* the sweep's place
   slisted,   \* the objects the sweep listed, with their times
   scut,      \* the sweep's cutoff (now - SWEEP_MIN_AGE_MS)
   sold,      \* old, unnamed objects it will stat and delete
-  scur       \* the object it is deleting
+  scur,      \* the object it is deleting
+  setag      \* the ETag its stat read
 
-vars == <<clock, meta, objects, modified, entries, wpc, wop, wbefore, wread, wnext,
-          wentry, wwrote, spc, slisted, scut, sold, scur>>
-wvars == <<wpc, wop, wbefore, wread, wnext, wentry, wwrote>>
-svars == <<spc, slisted, scut, sold, scur>>
+vars == <<clock, meta, objects, modified, etag, nextEtag, entries, wpc, wop, wbefore, wread,
+          wnext, wentry, wwrote, wseen, wmine, spc, slisted, scut, sold, scur, setag>>
+wvars == <<wpc, wop, wbefore, wread, wnext, wentry, wwrote, wseen, wmine>>
+svars == <<spc, slisted, scut, sold, scur, setag>>
+(* The store's objects, as one writer's step leaves them alone. *)
+ovars == <<objects, modified, etag, nextEtag>>
 
-(* What a writer's step leaves alone, and when it may run. *)
-WFrame == UNCHANGED svars /\ (SweepRaceWindow \/ spc # "delete")
+(* What a writer's step leaves alone. *)
+WFrame == UNCHANGED svars
 (* What a sweep step leaves alone. *)
-SFrame == UNCHANGED <<clock, meta, modified, entries>> /\ UNCHANGED wvars
+SFrame == UNCHANGED <<clock, meta, modified, etag, nextEtag, entries>> /\ UNCHANGED wvars
 
 Init ==
   /\ clock = 0
   /\ meta = [status |-> "stored", traces |-> <<"h0">>, ver |-> 0]
   /\ objects = {"h0"}
   /\ modified = [h \in Hashes |-> 0]
+  /\ etag = [h \in Hashes |-> 0]
+  /\ nextEtag = 1
   /\ entries = {[w |-> NULL, hash |-> "h0", replace |-> FALSE]}
   /\ wpc = [w \in Writers |-> "start"]
   /\ wop \in [Writers -> Ops]
@@ -82,11 +84,14 @@ Init ==
   /\ wnext = [w \in Writers |-> NULL]
   /\ wentry = [w \in Writers |-> FALSE]
   /\ wwrote = [w \in Writers |-> FALSE]
+  /\ wseen = [w \in Writers |-> NULL]
+  /\ wmine = [w \in Writers |-> NULL]
   /\ spc = "idle"
   /\ slisted = {}
   /\ scut = 0
   /\ sold = {}
   /\ scur = NULL
+  /\ setag = NULL
 
 (* The ingest step (nextPointer + step) with whole()'s guard: the head must be
    the one `before` had.  [throw, next, change]. *)
@@ -112,95 +117,77 @@ Go(w, pc) == wpc' = [wpc EXCEPT ![w] = pc]
    hash, which this model leaves out (the writer stops). *)
 Start(w) ==
   /\ wpc[w] = "start"
-  /\ ParallelSameContent \/
-       \A v \in Writers \ {w} : wop[v].hash = wop[w].hash => wpc[v] \in {"start", "done", "gaveup", "failed", "crashed"}
   /\ IF meta.status = "redacted"
         \/ (wop[w].kind = "publish" /\ HeadOf(meta.traces) # wop[w].after)
      THEN Go(w, "gaveup") /\ UNCHANGED wbefore
-     ELSE wbefore' = [wbefore EXCEPT ![w] = meta] /\ Go(w, "stat")
-  /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wread, wnext, wentry, wwrote>>
+     ELSE wbefore' = [wbefore EXCEPT ![w] = meta] /\ Go(w, "get")
+  /\ UNCHANGED <<clock, meta, entries, wop, wread, wnext, wentry, wwrote, wseen, wmine>>
+  /\ UNCHANGED ovars
   /\ WFrame
 
-(* publishObject: `before = store.stat(key)`; a young object is reused as it is,
-   an old one is made young (makeYoungEnoughToKeep), a missing one written. *)
-Stat(w) ==
-  /\ wpc[w] = "stat"
+(* publishObject: `current = store.get(key)`. *)
+Get(w) ==
+  /\ wpc[w] = "get"
   /\ LET h == wop[w].hash IN
-       IF h \in objects
-       THEN Go(w, IF clock - modified[h] < Refresh THEN "expected" ELSE "refresh_get")
-       ELSE Go(w, "put")
-  /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
+       wseen' = [wseen EXCEPT ![w] = IF h \in objects THEN etag[h] ELSE NULL]
+  /\ Go(w, "put")
+  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry, wwrote, wmine>>
+  /\ UNCHANGED ovars
   /\ WFrame
 
-(* makeYoungEnoughToKeep: `store.get(key)`; null means it is gone: write it. *)
-RefreshGet(w) ==
-  /\ wpc[w] = "refresh_get"
-  /\ Go(w, IF wop[w].hash \in objects THEN "refresh_put" ELSE "put")
-  /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
-  /\ WFrame
-
-(* `store.put(key, current.body, { ifMatch: current.etag })`: the same bytes,
-   so the same ETag; a 412 (gone) falls back to writing it. *)
-RefreshPut(w) ==
-  /\ wpc[w] = "refresh_put"
-  /\ LET h == wop[w].hash IN
-       IF h \in objects
-       THEN /\ modified' = [modified EXCEPT ![h] = clock]
-            /\ Go(w, "expected")
-       ELSE /\ Go(w, "put")
-            /\ UNCHANGED modified
-  /\ UNCHANGED <<clock, meta, objects, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
-  /\ WFrame
-
-(* `store.put(key, body, { ifNoneMatch: "*" })`; a 412 is "exists". *)
+(* The write: If-None-Match for a missing object, else the object's content
+   again If-Match the ETag read; either way a stamp of its own, so a new ETag.
+   A 412 reads again. *)
 Put(w) ==
   /\ wpc[w] = "put"
-  /\ LET h == wop[w].hash IN
-       IF h \in objects
-       THEN Go(w, "expected") /\ UNCHANGED <<objects, modified, wwrote>>
-       ELSE /\ objects' = objects \union {h}
-            /\ modified' = [modified EXCEPT ![h] = clock]
-            /\ wwrote' = [wwrote EXCEPT ![w] = TRUE]
-            /\ Go(w, "verify")
-  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry>>
+  /\ LET h == wop[w].hash
+         ok == IF wseen[w] = NULL THEN h \notin objects
+               ELSE h \in objects /\ etag[h] = wseen[w]
+     IN IF ok
+        THEN /\ objects' = objects \union {h}
+             /\ modified' = [modified EXCEPT ![h] = clock]
+             /\ etag' = [etag EXCEPT ![h] = nextEtag]
+             /\ nextEtag' = nextEtag + 1
+             /\ wmine' = [wmine EXCEPT ![w] = nextEtag]
+             /\ wwrote' = [wwrote EXCEPT ![w] = wseen[w] = NULL]
+             /\ Go(w, "verify")
+        ELSE /\ Go(w, "get")
+             /\ UNCHANGED <<objects, modified, etag, nextEtag, wmine, wwrote>>
+  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry, wseen>>
   /\ WFrame
 
 (* `after = store.stat(key)`: gone means "verification failed": ingest throws
    before it touches the pointer. *)
 Verify(w) ==
   /\ wpc[w] = "verify"
-  /\ Go(w, IF wop[w].hash \in objects THEN "expected" ELSE "failed")
-  /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
+  /\ Go(w, IF wop[w].hash \in objects THEN "read" ELSE "failed")
+  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry, wwrote, wseen, wmine>>
+  /\ UNCHANGED ovars
   /\ WFrame
 
-(* updateMetadataWithChange with `expected: before`. *)
-ExpectedEntry(w) ==
-  /\ wpc[w] = "expected"
-  /\ LET d == Decide(w, wbefore[w]) IN
-       IF ~d.throw /\ d.change # NULL
-       THEN entries' = entries \union {d.change} /\ wentry' = [wentry EXCEPT ![w] = TRUE]
-       ELSE UNCHANGED <<entries, wentry>>
-  /\ Go(w, "read")
-  /\ UNCHANGED <<clock, meta, objects, modified, wop, wbefore, wread, wnext, wwrote>>
-  /\ WFrame
-
+(* One attempt of updateMetadataWithChange: read the pointer and decide. *)
 Read(w) ==
   /\ wpc[w] = "read"
   /\ LET d == Decide(w, meta) IN
        /\ wread' = [wread EXCEPT ![w] = meta]
        /\ IF d.throw
-          THEN Go(w, IF wwrote[w] THEN "unlist_read" ELSE "gaveup")
-               /\ UNCHANGED <<entries, wentry, wnext>>
-          ELSE IF d.change # NULL /\ ~wentry[w]
-          THEN /\ entries' = entries \union {d.change}
-               /\ wentry' = [wentry EXCEPT ![w] = TRUE]
-               /\ UNCHANGED <<wpc, wnext>>
+          THEN Go(w, IF wwrote[w] THEN "unlist_read" ELSE "gaveup") /\ UNCHANGED wnext
           ELSE IF d.next = NULL
-          THEN Go(w, "done") /\ UNCHANGED <<entries, wentry, wnext>>
+          THEN Go(w, "done") /\ UNCHANGED wnext
           ELSE /\ wnext' = [wnext EXCEPT ![w] = d.next]
-               /\ Go(w, "cas")
-               /\ UNCHANGED <<entries, wentry>>
-  /\ UNCHANGED <<clock, meta, objects, modified, wop, wbefore, wwrote>>
+               /\ Go(w, "entry")
+  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wentry, wwrote, wseen, wmine>>
+  /\ UNCHANGED ovars
+  /\ WFrame
+
+(* appendChange: this attempt's entry, after its read. *)
+WriteEntry(w) ==
+  /\ wpc[w] = "entry"
+  /\ entries' = entries \union {Decide(w, wread[w]).change}
+  /\ wentry' = [wentry EXCEPT ![w] = TRUE]
+  /\ Go(w, "cas")
+  /\ UNCHANGED <<clock, meta, wop, wbefore, wread, wnext, wwrote, wseen, wmine>>
+  /\ UNCHANGED ovars
   /\ WFrame
 
 Cas(w) ==
@@ -209,7 +196,8 @@ Cas(w) ==
      THEN /\ meta' = [wnext[w] EXCEPT !.ver = meta.ver + 1]
           /\ Go(w, IF wop[w].kind = "replace" THEN "replaced" ELSE "done")
      ELSE Go(w, "read") /\ UNCHANGED meta
-  /\ UNCHANGED <<clock, objects, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
+  /\ UNCHANGED <<clock, entries, wop, wbefore, wread, wnext, wentry, wwrote, wseen, wmine>>
+  /\ UNCHANGED ovars
   /\ WFrame
 
 (* `for (const hash of replaced) await store.delete(...)`: the traces the
@@ -218,36 +206,43 @@ DeleteReplaced(w) ==
   /\ wpc[w] = "replaced"
   /\ objects' = objects \ (SetOf(wread[w].traces) \ {wop[w].hash})
   /\ Go(w, "done")
-  /\ UNCHANGED <<clock, meta, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
+  /\ UNCHANGED <<clock, meta, modified, etag, nextEtag, entries, wop, wbefore, wread, wnext,
+                 wentry, wwrote, wseen, wmine>>
   /\ WFrame
 
 (* removeTraceUnlessListed: read the pointer, then delete unless it lists it. *)
 UnlistRead(w) ==
   /\ wpc[w] = "unlist_read"
   /\ Go(w, IF InSeq(wop[w].hash, meta.traces) THEN "gaveup" ELSE "unlist_delete")
-  /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
+  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry, wwrote, wseen, wmine>>
+  /\ UNCHANGED ovars
   /\ WFrame
 
+(* deleteUnlessWrittenSince: If-Match the ETag its own write left. *)
 UnlistDelete(w) ==
   /\ wpc[w] = "unlist_delete"
-  /\ objects' = objects \ {wop[w].hash}
+  /\ LET h == wop[w].hash IN
+       objects' = IF h \in objects /\ etag[h] = wmine[w] THEN objects \ {h} ELSE objects
   /\ Go(w, "gaveup")
-  /\ UNCHANGED <<clock, meta, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
+  /\ UNCHANGED <<clock, meta, modified, etag, nextEtag, entries, wop, wbefore, wread, wnext,
+                 wentry, wwrote, wseen, wmine>>
   /\ WFrame
 
-(* The pointer update fails (a network error, a 5xx, or updateObject out of
-   retries): ingest's catch runs removeTraceUnlessListed for an object it wrote. *)
+(* The pointer update fails (a network error, a 5xx, or out of retries):
+   ingest's catch runs removeTraceUnlessListed for an object it wrote. *)
 Fail(w) ==
-  /\ wpc[w] \in {"read", "cas"}
+  /\ wpc[w] \in {"read", "entry", "cas"}
   /\ Go(w, IF wwrote[w] THEN "unlist_read" ELSE "failed")
-  /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
+  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry, wwrote, wseen, wmine>>
+  /\ UNCHANGED ovars
   /\ WFrame
 
 (* The process dies anywhere in the call. *)
 Crash(w) ==
   /\ wpc[w] \notin {"start", "done", "gaveup", "failed", "crashed"}
   /\ Go(w, "crashed")
-  /\ UNCHANGED <<clock, meta, objects, modified, entries, wop, wbefore, wread, wnext, wentry, wwrote>>
+  /\ UNCHANGED <<clock, meta, entries, wop, wbefore, wread, wnext, wentry, wwrote, wseen, wmine>>
+  /\ UNCHANGED ovars
   /\ WFrame
 
 (* --- The sweep -------------------------------------------------------------- *)
@@ -261,7 +256,7 @@ SweepList ==
   /\ slisted' = {[hash |-> h, at |-> modified[h]] : h \in objects}
   /\ scut' = clock - Age
   /\ spc' = "named"
-  /\ UNCHANGED <<sold, scur>> /\ UNCHANGED objects
+  /\ UNCHANGED <<sold, scur, setag>> /\ UNCHANGED objects
   /\ SFrame
 
 (* sweepSession: `named`, then oldAndUnnamed, then `namedNow`. *)
@@ -269,49 +264,52 @@ SweepNamed ==
   /\ spc = "named"
   /\ sold' = {o.hash : o \in {o \in slisted : o.hash \notin Named(meta) /\ o.at < scut}}
   /\ spc' = "named_now"
-  /\ UNCHANGED <<slisted, scut, scur>> /\ UNCHANGED objects
+  /\ UNCHANGED <<slisted, scut, scur, setag>> /\ UNCHANGED objects
   /\ SFrame
 
 SweepNamedNow ==
   /\ spc = "named_now"
   /\ sold' = sold \ Named(meta)
   /\ spc' = "next"
-  /\ UNCHANGED <<slisted, scut, scur>> /\ UNCHANGED objects
+  /\ UNCHANGED <<slisted, scut, scur, setag>> /\ UNCHANGED objects
   /\ SFrame
 
 (* deleteUnlessYoungNow: stat; gone or young now is skipped. *)
 SweepStat ==
   /\ spc = "next"
   /\ IF sold = {}
-     THEN spc' = "idle" /\ slisted' = {} /\ UNCHANGED <<sold, scur>>
+     THEN spc' = "idle" /\ slisted' = {} /\ UNCHANGED <<sold, scur, setag>>
      ELSE \E h \in sold :
             /\ sold' = sold \ {h}
             /\ IF h \in objects /\ modified[h] < scut
-               THEN spc' = "delete" /\ scur' = h
-               ELSE UNCHANGED <<spc, scur>>
+               THEN spc' = "delete" /\ scur' = h /\ setag' = etag[h]
+               ELSE UNCHANGED <<spc, scur, setag>>
             /\ UNCHANGED slisted
   /\ UNCHANGED scut /\ UNCHANGED objects
   /\ SFrame
 
-(* `store.delete(key, { ifMatch: now.etag })`: holds while the object is there. *)
+(* `deleteUnlessWrittenSince(store, key, now.etag)`: holds while no one wrote
+   the object since the stat. *)
 SweepDelete ==
   /\ spc = "delete"
-  /\ objects' = objects \ {scur}
+  /\ objects' = IF scur \in objects /\ etag[scur] = setag THEN objects \ {scur} ELSE objects
   /\ spc' = "next"
   /\ scur' = NULL
+  /\ setag' = NULL
   /\ UNCHANGED <<slisted, scut, sold>>
   /\ SFrame
 
 (* --- Time ------------------------------------------------------------------ *)
 
-Between == {"stat", "refresh_get", "refresh_put", "put", "verify", "expected", "read", "cas",
-            "unlist_read", "unlist_delete", "replaced"}
+Between == {"get", "put", "verify", "read", "entry", "cas", "unlist_read", "unlist_delete",
+            "replaced"}
 
 Tick ==
   /\ clock < MaxClock
   /\ \A w \in Writers : wpc[w] \notin Between
   /\ clock' = clock + 1
-  /\ UNCHANGED <<meta, objects, modified, entries>> /\ UNCHANGED wvars /\ UNCHANGED svars
+  /\ UNCHANGED <<meta, objects, modified, etag, nextEtag, entries>> /\ UNCHANGED wvars
+  /\ UNCHANGED svars
 
 Stopped == {"done", "gaveup", "failed", "crashed"}
 
@@ -322,8 +320,8 @@ Finished ==
 
 Next ==
   \/ \E w \in Writers :
-       \/ Start(w) \/ Stat(w) \/ RefreshGet(w) \/ RefreshPut(w) \/ Put(w) \/ Verify(w)
-       \/ ExpectedEntry(w) \/ Read(w) \/ Cas(w) \/ DeleteReplaced(w)
+       \/ Start(w) \/ Get(w) \/ Put(w) \/ Verify(w)
+       \/ Read(w) \/ WriteEntry(w) \/ Cas(w) \/ DeleteReplaced(w)
        \/ UnlistRead(w) \/ UnlistDelete(w) \/ Fail(w) \/ Crash(w)
   \/ SweepList \/ SweepNamed \/ SweepNamedNow \/ SweepStat \/ SweepDelete
   \/ Tick

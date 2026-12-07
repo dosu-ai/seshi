@@ -98,7 +98,7 @@ worker by mistake) never silently lose each other's update:
 | `tokens/<id>.json` | Created with `If-None-Match: *`; changes (revoke) with `If-Match` |
 | `assembly/pending/<archive_id>` | Touched unconditionally; deleted with `If-Match`, so a batch that arrived meanwhile keeps it |
 | `review/<n>.json`, drop and failure records | Created with `If-None-Match: *` |
-| trace objects | Content-addressed; created with `If-None-Match: *`, so the first object for a hash wins |
+| trace objects | Content-addressed; created with `If-None-Match: *`, so the first object for a hash wins; written again `If-Match` the ETag read by a publish that finds it; deleted by the sweep or a publish that gave up only `If-Match` the ETag it judged |
 | `sources/<id>/health/<day>/<instance>.json` | `If-Match`, by the one process that owns the shard |
 | change entries | Unique keys (stamp, archive id, random suffix); written plainly, before the pointer |
 | `config/*`, `runtime/sources/<id>.json`, `runtime/review-keys/<name>.json` | With the caller's condition: `If-Match` the ETag read, `If-None-Match: *` to create (the admin API, `seshi admin config push`); `412` to the caller |
@@ -127,8 +127,11 @@ start (X1.4), as does one that finds a marker schema or trace format it cannot r
 
 ### `trace.<content_hash>.json.gz` — `seshi/trace/1` ([schema](schemas/trace.schema.json))
 
-The one canonical stored trace (X6.2). Immutable and content-addressed: if the key exists, a
-later publish does not overwrite it, whatever differs outside the hash. Evolved from
+The one canonical stored trace (X6.2). Content-addressed, and its content immutable: if the key
+exists, a later publish writes the content already there again, whatever differs outside the
+hash. Every write carries a stamp of its own, a random gzip header comment `seshi-write:<hex>`
+outside the compressed content, so each write has its own bytes and ETag (see the publish
+protocol); a reader ignores it. Evolved from
 trajectory-v1: its records are trajectory-v1 records with optional fields for what the raw
 transcript used to keep, and the trace adds the session's LLM calls and where it came from.
 Nothing else of a session's content is stored (X6.3): no raw transcript, no payload.
@@ -509,21 +512,25 @@ Deleting a session deletes its span records and marker too.
 
 ## The publish protocol
 
-1. Write the trace object with `If-None-Match: *`; skip if the key exists (a `412` means another
-   writer published the same content first). A replace writes it over an object already there
-   with different bytes (see `traces` above).
+1. Read the trace object. If it is missing, write it with `If-None-Match: *`. If it is there,
+   write its content again `If-Match` the ETag read (a replace with different content writes
+   its own instead, see `traces` above). Either write is stamped, so it leaves a new ETag, and a
+   `412` (another writer got there first) reads again. A delete judged against the object
+   before this write now fails, so the object this publish will name is kept.
 2. Verify: an ETag equal to the body's MD5 settles it (a single-part PUT on S3, R2, MinIO, and
    the folder store); otherwise read the object back and compare. An ETag that only looks like
    an MD5 is not trusted to say the write failed: S3's ETag for an object under SSE-KMS or SSE-C
    is 32 hex digits that are not the body's MD5.
-3. Append the change entry, unless the pointer already lists the trace and its object was there
-   (a duplicate: nothing changes).
-4. Update `metadata.json` with `If-Match` (retrying on `412` from a fresh read). If the
-   session is no longer as the envelope was planned against (another chunk landed, it was
-   tombstoned), give up and delete the object written in step 1 unless the pointer lists it;
-   the entry stays. If a retry finds the pointer needs an entry after all (step 3 skipped one
-   for a duplicate that is not one any more), it is appended before the update is tried again.
-5. For a replace, delete the trace objects the pointer no longer lists.
+3. Read `metadata.json` and decide the change. If the session is no longer as the envelope was
+   planned against (another chunk landed, it was tombstoned), give up: delete the object step 1
+   created unless the pointer lists it, `If-Match` the ETag that write left, so an object
+   another publish wrote since is kept. If the pointer already lists the trace and its object
+   was there (a duplicate), nothing changes.
+4. Append the change entry for that decision, after the read it depends on.
+5. Write `metadata.json` `If-Match` the ETag read in step 3. On `412`, go back to step 3: a
+   fresh read, a fresh decision, and an entry of its own, so every entry was written after a
+   read that did not yet show its change. The entries of failed attempts stay.
+6. For a replace, delete the trace objects the pointer no longer lists.
 
 Every other write under `changes/` keeps the same order, entry first: a tombstone appends its
 entry, marks the session `redacted`, then deletes its objects; a visibility change appends its
@@ -531,8 +538,8 @@ entry, then updates the pointer; a redaction backfill writes its new trace, appe
 `replace` entry, moves the pointer, then deletes the old objects.
 
 So no change is ever made without its entry (at least once). A writer that dies between steps
-leaves an unlisted object (before 3 or 4; the next publish of the same content lists it and
-appends its own entry), or an entry for a change the pointer does not show (between 3 and 4),
+leaves an unlisted object (before 4 or 5; the next publish of the same content lists it and
+appends its own entry), or an entry for a change the pointer does not show (between 4 and 5),
 which a reader that reads the current metadata takes for no change, and which a retry follows
 with an entry of its own. Each envelope is planned against the session as it read it, so of two
 racing on one session one lands and the other is planned again (a whole log) or told where the
@@ -540,10 +547,11 @@ log now ends (a chunk).
 
 A trace object that no `metadata.json` names (in `traces` or as `head`) and that is over an hour
 old by the store's listing is deleted by the server's sweep (F2.5): daily, after a redaction
-backfill and after a replace. So a writer names its object within the hour of writing it, or
-writes it again; a publish that finds its object already there writes it again with its own
-bytes, unless the object is under half an hour old (it then stays under the hour long enough to
-be named), and the sweep checks an object's age once more just before it deletes it.
+backfill and after a replace. So a writer names its object within the hour of its step 1. The
+sweep stats an object just before it deletes it, and deletes
+it `If-Match` the ETag of that stat. A publish that finds the object writes it again (step 1),
+which changes its ETag, so a sweep that judged it before then gets a `412` and keeps it, and a
+writer that names its object after the sweep's stat still finds it there.
 
 ## Reading
 

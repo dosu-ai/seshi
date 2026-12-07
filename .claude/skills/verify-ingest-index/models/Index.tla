@@ -5,32 +5,33 @@
    says now").
 
    Writers follow updateMetadataWithChange (packages/ts/store/src/publish.ts):
-   the change entry is appended before the pointer moves, at most one entry per
-   call, and the pointer is written with If-Match, re-deciding from a fresh read
-   after a 412 (updateObject in packages/ts/store/src/store.ts).  Their steps are
-   ingest's publish path, setVisibility and tombstone
-   (packages/ts/pipeline/src/ingest.ts).
+   each attempt reads the pointer, decides, appends the entry it wants, then
+   writes the pointer with If-Match the read; a 412 starts another attempt,
+   with an entry of its own.  Their steps are ingest's publish path,
+   setVisibility and tombstone (packages/ts/pipeline/src/ingest.ts).
 
    The indexer is one pass of Indexer.drain/gather/plan/flush
    (packages/ts/search/src/indexer.ts) over one session: list the entries it
    has not seen, read the metadata, read the traces it names, then commit the
    session, the entries that count as done, and the cursor in one transaction.
 
-   Time is abstract.  The lag window (FEED_LAG_MS) appears only as "aged": an
-   entry may count as done without its change showing once its writer has
-   stopped, which is the code's assumption that a writer moves the pointer
-   within the lag of writing the entry.  Clocks are taken to agree, so every
-   entry not yet seen is inside the listing window (windowStart).
+   Time is abstract.  The lag window (FEED_LAG_MS) appears only when a pass
+   reads the metadata: flush() takes an entry as done without its change
+   showing once it was past the lag at the plan's read (read_at), and the
+   code assumes a writer moves the pointer within the lag of writing its
+   entry, so any entry whose writer has stopped may be past it then.
+   Clocks are taken to agree, so every entry not yet seen is inside the
+   listing window (windowStart).
 
    Trace objects: a replace and a tombstone delete theirs after the pointer
    moves, as the code does.  A publish that gives up does not delete the object
    it wrote here, and a replace or tombstone leaves alone an object another
-   writer is still publishing or the pointer names again: whether a named trace can go missing is
-   Ingest.tla's question (NamedTracesExist), so this model takes it as given. *)
+   writer is still publishing or the pointer names again: whether a named
+   trace can go missing is Ingest.tla's question (NamedTracesExist), so this
+   model takes it as given. *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
-CONSTANTS Writers, Ops, Hashes, NULL,
-  SlowPass  \* TRUE: a pass may commit more than the lag after it read a session
+CONSTANTS Writers, Ops, Hashes, NULL
 
 ASSUME NULL \notin Hashes
 
@@ -70,27 +71,27 @@ VARIABLES
   wpc,       \* each writer's place in its call
   wop,       \* what each writer was asked to do
   wbefore,   \* ingest's `before`: the metadata read before publishing
-  wread,     \* the metadata the writer's If-Match write is against
+  wread,     \* the metadata the attempt read: its entry and If-Match write follow it
   wnext,     \* the pointer the writer will write
-  wentry,    \* updateMetadataWithChange's `change !== null`: its entry is written
+  wentry,    \* an entry of the writer's is written
   wwrote,    \* publishObject's outcome was "written": the writer made the object
   wsaw,      \* tombstone's tracesEveryAttemptRead
-  aged,      \* entries past the lag window (FEED_LAG_MS)
   seen,      \* the index's `seen` keys
   ipc,       \* the indexer's place in its pass
   ilisted,   \* entries the pass listed and read
   irepl,     \* batch.replaced: the replacing entry's hash, or NULL
   imeta,     \* the metadata the plan read (stampedMetadata)
+  iaged,     \* the listed entries past the lag when the plan read the metadata (read_at)
   ibase,     \* the plan's base (held traces it extends) when it extends
   itoread,   \* the traces the plan reads
   inew,      \* what the commit will write for the session
   index      \* the session's row in the index
 
 vars == <<meta, objects, entries, wpc, wop, wbefore, wread, wnext, wentry, wwrote, wsaw,
-          aged, seen, ipc, ilisted, irepl, imeta, ibase, itoread, inew, index>>
+          seen, ipc, ilisted, irepl, imeta, iaged, ibase, itoread, inew, index>>
 
 WriterVars == <<meta, objects, entries, wpc, wop, wbefore, wread, wnext, wentry, wwrote, wsaw>>
-IndexVars == <<seen, ipc, ilisted, irepl, imeta, ibase, itoread, inew, index>>
+IndexVars == <<seen, ipc, ilisted, irepl, imeta, iaged, ibase, itoread, inew, index>>
 
 Row == [removed : BOOLEAN, traces : Seq(Hashes), vis : Vis]
 
@@ -108,12 +109,12 @@ Init ==
   /\ wentry = [w \in Writers |-> FALSE]
   /\ wwrote = [w \in Writers |-> FALSE]
   /\ wsaw = [w \in Writers |-> {}]
-  /\ aged = {}
   /\ seen = {}
   /\ ipc = "idle"
   /\ ilisted = {}
   /\ irepl = NULL
   /\ imeta = NULL
+  /\ iaged = {}
   /\ ibase = <<>>
   /\ itoread = <<>>
   /\ inew = NULL
@@ -176,7 +177,8 @@ Stopped == {"done", "crashed", "gaveup"}
    anything is written.  A continuation's hash covers where it starts
    (`source@from_record`), so content `hash` exists only on top of the head
    `after`; read against another head, the upload is another envelope with
-   another hash, which this model leaves out (the writer stops).  Visibility and tombstone go straight to the update. *)
+   another hash, which this model leaves out (the writer stops).  Visibility
+   and tombstone go straight to the update. *)
 Start(w) ==
   /\ wpc[w] = "start"
   /\ IF wop[w].kind \in {"publish", "replace"}
@@ -186,32 +188,18 @@ Start(w) ==
           ELSE wbefore' = [wbefore EXCEPT ![w] = meta] /\ wpc' = [wpc EXCEPT ![w] = "object"]
      ELSE wpc' = [wpc EXCEPT ![w] = "read"] /\ UNCHANGED wbefore
   /\ UNCHANGED <<meta, objects, entries, wop, wread, wnext, wentry, wwrote, wsaw>>
-  /\ UNCHANGED <<aged>> /\ UNCHANGED IndexVars
+  /\ UNCHANGED IndexVars
 
 (* publishObject: the trace object is written (or found) before the pointer. *)
 WriteObject(w) ==
   /\ wpc[w] = "object"
   /\ objects' = objects \union {wop[w].hash}
   /\ wwrote' = [wwrote EXCEPT ![w] = wop[w].hash \notin objects]
-  /\ wpc' = [wpc EXCEPT ![w] = "expected"]
-  /\ UNCHANGED <<meta, entries, wop, wbefore, wread, wnext, wentry, wsaw>>
-  /\ UNCHANGED <<aged>> /\ UNCHANGED IndexVars
-
-(* updateMetadataWithChange with `expected: before`: the entry the step wants
-   for `before` is appended before the first read. *)
-ExpectedEntry(w) ==
-  /\ wpc[w] = "expected"
-  /\ LET d == Decide(w, wbefore[w]) IN
-       IF ~d.throw /\ d.change # NULL
-       THEN Append1(d.change) /\ wentry' = [wentry EXCEPT ![w] = TRUE]
-       ELSE UNCHANGED <<entries, wentry>>
   /\ wpc' = [wpc EXCEPT ![w] = "read"]
-  /\ UNCHANGED <<meta, objects, wop, wbefore, wread, wnext, wwrote, wsaw>>
-  /\ UNCHANGED <<aged>> /\ UNCHANGED IndexVars
+  /\ UNCHANGED <<meta, entries, wop, wbefore, wread, wnext, wentry, wsaw>>
+  /\ UNCHANGED IndexVars
 
-(* One read of updateObject's loop, and movePointerUnlessEntryFirst's choice:
-   an entry the step wants and none written yet is appended, then the loop
-   reads again; otherwise the pointer it decided is written next. *)
+(* One attempt of updateMetadataWithChange: read the pointer and decide. *)
 Read(w) ==
   /\ wpc[w] = "read"
   /\ LET d == Decide(w, meta) IN
@@ -220,22 +208,26 @@ Read(w) ==
        /\ IF d.throw
           THEN \* removeTraceUnlessListed is left to Ingest.tla (see the header)
                /\ wpc' = [wpc EXCEPT ![w] = "gaveup"]
-               /\ UNCHANGED <<entries, wentry, objects, wnext>>
-          ELSE IF d.change # NULL /\ ~wentry[w]
-          THEN /\ Append1(d.change)
-               /\ wentry' = [wentry EXCEPT ![w] = TRUE]
-               /\ UNCHANGED <<wpc, objects, wnext>>
+               /\ UNCHANGED wnext
           ELSE IF d.next = NULL
           THEN /\ wpc' = [wpc EXCEPT ![w] = "done"]
-               /\ UNCHANGED <<entries, wentry, objects, wnext>>
+               /\ UNCHANGED wnext
           ELSE /\ wnext' = [wnext EXCEPT ![w] = d.next]
-               /\ wpc' = [wpc EXCEPT ![w] = "cas"]
-               /\ UNCHANGED <<entries, wentry, objects>>
-  /\ UNCHANGED <<meta, wop, wbefore, wwrote>>
-  /\ UNCHANGED <<aged>> /\ UNCHANGED IndexVars
+               /\ wpc' = [wpc EXCEPT ![w] = "entry"]
+  /\ UNCHANGED <<meta, objects, entries, wop, wbefore, wentry, wwrote>>
+  /\ UNCHANGED IndexVars
+
+(* appendChange: this attempt's entry, after its read. *)
+WriteEntry(w) ==
+  /\ wpc[w] = "entry"
+  /\ Append1(Decide(w, wread[w]).change)
+  /\ wentry' = [wentry EXCEPT ![w] = TRUE]
+  /\ wpc' = [wpc EXCEPT ![w] = "cas"]
+  /\ UNCHANGED <<meta, objects, wop, wbefore, wread, wnext, wwrote, wsaw>>
+  /\ UNCHANGED IndexVars
 
 (* The If-Match write: it lands when the ETag is still the one read, else 412
-   and updateObject reads again. *)
+   and another attempt starts. *)
 Cas(w) ==
   /\ wpc[w] = "cas"
   /\ IF meta.ver = wread[w].ver
@@ -245,7 +237,7 @@ Cas(w) ==
      ELSE /\ wpc' = [wpc EXCEPT ![w] = "read"]
           /\ UNCHANGED meta
   /\ UNCHANGED <<objects, entries, wop, wbefore, wread, wnext, wentry, wwrote, wsaw>>
-  /\ UNCHANGED <<aged>> /\ UNCHANGED IndexVars
+  /\ UNCHANGED IndexVars
 
 (* After the pointer moved: a replace deletes the traces it replaced, a
    tombstone every trace any attempt read. *)
@@ -259,31 +251,16 @@ Cleanup(w) ==
      IN objects' = objects \ (gone \ (held \union SetOf(meta.traces)))
   /\ wpc' = [wpc EXCEPT ![w] = "done"]
   /\ UNCHANGED <<meta, entries, wop, wbefore, wread, wnext, wentry, wwrote, wsaw>>
-  /\ UNCHANGED <<aged>> /\ UNCHANGED IndexVars
+  /\ UNCHANGED IndexVars
 
-(* The process dies, or updateObject runs out of retries, after the entry is
-   written and before the pointer moves. *)
+(* The process dies, or updateMetadataWithChange runs out of retries, after an
+   entry is written and before the pointer moves. *)
 Crash(w) ==
-  /\ wpc[w] \in {"read", "cas"}
+  /\ wpc[w] \in {"read", "entry", "cas"}
   /\ wentry[w]
   /\ wpc' = [wpc EXCEPT ![w] = "crashed"]
   /\ UNCHANGED <<meta, objects, entries, wop, wbefore, wread, wnext, wentry, wwrote, wsaw>>
-  /\ UNCHANGED <<aged>> /\ UNCHANGED IndexVars
-
-(* An entry's lag window passes.  Allowed only once its writer has stopped:
-   the code assumes a writer moves the pointer within FEED_LAG_MS.  flush()
-   judges the lag by the clock at commit, not when plan() read the metadata, so
-   with SlowPass an entry can age between the pass's read and its commit. *)
-Age(e) ==
-  /\ e.id \notin aged
-  /\ wpc[e.w] \in Stopped \union {"cleanup"}
-  /\ SlowPass \/ ~(ipc \in {"planned", "read"} /\ e.id \in ilisted)
-  /\ aged' = aged \union {e.id}
-  /\ UNCHANGED <<meta, objects, entries, wpc, wop, wbefore, wread, wnext, wentry, wwrote, wsaw>>
   /\ UNCHANGED IndexVars
-
-(* A named action, so a checker trace calls the step "AgeSome", not "Next". *)
-AgeSome == \E e \in entries : Age(e)
 
 (* --- The indexer ---------------------------------------------------------- *)
 
@@ -294,7 +271,7 @@ Shows(m, e) ==
   IF m.status = "redacted" THEN TRUE
   ELSE IF e.kind = "tombstone" THEN FALSE
   ELSE IF e.kind = "visibility_changed" THEN m.vis = e.vis
-  ELSE IF e.replace THEN Len(m.traces) > 0 /\ m.traces[1] = e.hash
+  ELSE IF e.replace THEN Len(m.traces) = 1 /\ m.traces[1] = e.hash
   ELSE InSeq(e.hash, m.traces)
 
 (* drain: list from the window, drop keys already seen, read the entries.
@@ -308,14 +285,20 @@ List ==
         /\ irepl' = IF repls = {} THEN NULL
                     ELSE (CHOOSE e \in repls : \A f \in repls : f.id <= e.id).hash
   /\ ipc' = "listed"
-  /\ UNCHANGED <<seen, imeta, ibase, itoread, inew, index, aged>>
+  /\ UNCHANGED <<seen, imeta, iaged, ibase, itoread, inew, index>>
   /\ UNCHANGED WriterVars
 
-(* plan: read the metadata now, and work out what to read from what the index
-   holds (extends_ / toRead). *)
+(* plan: read the metadata now (read_at), and work out what to read from what
+   the index holds (extends_ / toRead).  Which listed entries are past the lag
+   at read_at: any whose writer has stopped, since the code assumes a writer
+   moves the pointer within FEED_LAG_MS of writing its entry.  flush() ages
+   entries by read_at, so this is the one moment their age matters; an entry
+   aged here is done at the commit, and one that is not waits for a later
+   pass. *)
 ReadMeta ==
   /\ ipc = "listed"
   /\ imeta' = meta
+  /\ iaged' \in SUBSET {id \in ilisted : wpc[EntryOf(id).w] \in Stopped \union {"cleanup"}}
   /\ LET wanted == IF irepl # NULL THEN TracesFrom(meta, irepl) ELSE meta.traces
          held == IF index.removed THEN NULL ELSE index.traces
          extends == irepl = NULL /\ held # NULL /\ IsPrefix(held, wanted)
@@ -323,7 +306,7 @@ ReadMeta ==
         /\ itoread' = IF Gone(meta) THEN <<>>
                       ELSE IF extends THEN Drop(held, wanted) ELSE wanted
   /\ ipc' = "planned"
-  /\ UNCHANGED <<seen, ilisted, irepl, inew, index, aged>>
+  /\ UNCHANGED <<seen, ilisted, irepl, inew, index>>
   /\ UNCHANGED WriterVars
 
 (* plan: read the traces; one that is gone is left out ("indexed without them"). *)
@@ -334,19 +317,20 @@ ReadTraces ==
              ELSE [removed |-> FALSE, traces |-> ibase \o Filter(itoread, objects),
                    vis |-> imeta.vis]
   /\ ipc' = "read"
-  /\ UNCHANGED <<seen, ilisted, irepl, imeta, ibase, itoread, index, aged>>
+  /\ UNCHANGED <<seen, ilisted, irepl, imeta, iaged, ibase, itoread, index>>
   /\ UNCHANGED WriterVars
 
 (* flush: one commit holds the session's row and the keys done, which are those
-   past the lag or whose change the metadata read shows. *)
+   past the lag when the metadata was read, or whose change it shows. *)
 Commit ==
   /\ ipc = "read"
   /\ index' = inew
-  /\ seen' = seen \union {id \in ilisted : id \in aged \/ Shows(imeta, EntryOf(id))}
+  /\ seen' = seen \union {id \in ilisted : id \in iaged \/ Shows(imeta, EntryOf(id))}
   /\ ipc' = "idle"
   /\ ilisted' = {}
   /\ irepl' = NULL
-  /\ UNCHANGED <<imeta, ibase, itoread, inew, aged>>
+  /\ iaged' = {}
+  /\ UNCHANGED <<imeta, ibase, itoread, inew>>
   /\ UNCHANGED WriterVars
 
 (* Nothing left to do: every writer stopped and every entry seen. *)
@@ -357,9 +341,8 @@ Finished ==
   /\ UNCHANGED vars
 
 Next ==
-  \/ \E w \in Writers : Start(w) \/ WriteObject(w) \/ ExpectedEntry(w) \/ Read(w)
+  \/ \E w \in Writers : Start(w) \/ WriteObject(w) \/ Read(w) \/ WriteEntry(w)
                          \/ Cas(w) \/ Cleanup(w) \/ Crash(w)
-  \/ AgeSome
   \/ List \/ ReadMeta \/ ReadTraces \/ Commit
   \/ Finished
 

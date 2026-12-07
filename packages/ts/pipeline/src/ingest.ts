@@ -33,6 +33,7 @@ import {
   decodeMetadata,
   decodeTrace,
   deleteSpans,
+  deleteUnlessWrittenSince,
   encodeKeyPath,
   ensureLayout,
   getBytes,
@@ -224,15 +225,19 @@ function retractHashIfCreating(
   return existing === null ? retractHash : undefined;
 }
 
+/** After a publish gave up: delete the trace object it wrote, unless the pointer lists it (the
+ * pointer write may have landed and only its answer been lost) or another publish has written
+ * it since, which means to name it (`deleteUnlessWrittenSince`). */
 async function removeTraceUnlessListed(
   store: Store,
   owner: string,
   archive: string,
   contentHash: string,
+  etag: string | undefined,
 ): Promise<void> {
   const now = await readMetadata(store, owner, archive);
   if (!now?.traces.some((t) => t.content_hash === contentHash)) {
-    await store.delete(keys.trace(owner, archive, contentHash));
+    await deleteUnlessWrittenSince(store, keys.trace(owner, archive, contentHash), etag);
   }
 }
 
@@ -311,7 +316,7 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
   }
   input.guard?.(before);
 
-  const outcome = await publishObject(
+  const { outcome, etag } = await publishObject(
     store,
     keys.trace(owner, archive, trace.content_hash),
     gzipJsonDeterministic(trace),
@@ -435,12 +440,10 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
   };
   let decided: IngestDecision;
   try {
-    ({ decided } = await updateMetadataWithChange(store, owner, archive, step, {
-      expected: before,
-    }));
+    ({ decided } = await updateMetadataWithChange(store, owner, archive, step));
   } catch (err) {
     if (outcome === "written") {
-      await removeTraceUnlessListed(store, owner, archive, trace.content_hash);
+      await removeTraceUnlessListed(store, owner, archive, trace.content_hash, etag);
     }
     throw err;
   }

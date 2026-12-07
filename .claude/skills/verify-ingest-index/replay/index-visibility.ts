@@ -1,7 +1,8 @@
-// F3 (Index.tla IndexHoldsVisibility, MCIndex.cfg): updateMetadataWithChange writes one entry per
-// call. A visibility change whose pointer write gets a 412 retries and moves the pointer with the
-// entry it wrote before; if the indexer already took that entry as shown (the metadata happened
-// to hold the same visibility then, from another change), nothing makes it read the session again.
+// F3 (Index.tla IndexHoldsVisibility, MCIndex.cfg), fixed: a visibility change whose pointer
+// write got a 412 used to retry with the entry it wrote before, which the indexer may already
+// have taken as shown (the metadata held that visibility then, from another change), so nothing
+// made it read the session again. Now updateMetadataWithChange writes each attempt's entry after
+// that attempt's read, so the indexer judges it only against a pointer read after it.
 import { setVisibility } from "@seshi/pipeline";
 import { Indexer } from "@seshi/search";
 import { readMetadata } from "@seshi/store";

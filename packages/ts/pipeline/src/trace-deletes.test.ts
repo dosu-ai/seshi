@@ -1,0 +1,137 @@
+/** The deletes that judge a trace object (the orphan sweep, a publish that gave up) against a
+ * publish of the same content that will name it (spec/layout.md, "The publish protocol"): the
+ * publish writes the object again with bytes of its own, and each delete is made `If-Match` the
+ * object it judged, so it fails once that publish has. */
+
+import { mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
+import { archiveId, FsStore, keys, readMetadata, type Store, sweepTraces } from "@seshi/store";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { StoreSeshi } from "./store-seshi";
+
+const formats = new FormatRegistry(BUILTIN_FORMATS);
+const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
+const ts = "2026-11-01T10:00:00Z";
+const PAD = ` ${"context ".repeat(260)}`;
+const LOG =
+  line({ role: "meta", source: "trajectory", cwd: "/work/widget" }) +
+  line({ role: "user", content: `please refactor the parser${PAD}`, timestamp: ts }) +
+  line({ role: "assistant", content: "done", timestamp: "2026-11-01T10:00:05Z" });
+
+let dir: string;
+let store: FsStore;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "seshi-trace-deletes-"));
+  store = new FsStore(dir);
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const archive = archiveId("alice", "trajectory", "s1");
+/** Upload the log; the stored trace's hash. */
+async function upload(over: Store): Promise<string> {
+  const result = await new StoreSeshi({ store: over, owner: "alice", formats }).ingest({
+    format: "trajectory",
+    session_id: "s1",
+    transcript: LOG,
+  });
+  if (result.status !== "stored") throw new Error(`not stored: ${result.status}`);
+  return result.content_hash;
+}
+const traceKeys = async () => (await store.list(`${keys.session("alice", archive)}/trace.`)).keys;
+
+function latch() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, opened };
+}
+
+/** `store`, holding the first `method` call on a key that `match` accepts until `release`:
+ * `reached` opens when it starts. With `fail`, it throws once released, without running. */
+function holding(method: "put" | "delete", match: (key: string) => boolean, fail?: Error) {
+  const reached = latch();
+  const released = latch();
+  let armed = true;
+  const wrapped = new Proxy(store, {
+    get(target, prop, receiver) {
+      const real = Reflect.get(target, prop, receiver);
+      if (prop !== method) return typeof real === "function" ? real.bind(target) : real;
+      return async (key: string, ...rest: unknown[]) => {
+        if (armed && match(key)) {
+          armed = false;
+          reached.open();
+          await released.opened;
+          if (fail) throw fail;
+        }
+        return real.call(target, key, ...rest);
+      };
+    },
+  }) as Store;
+  return { store: wrapped, reached: reached.opened, release: released.open };
+}
+
+describe("deletes that judged a trace object, against a publish that will name it", () => {
+  it("the sweep does not delete an old unnamed object that a publish wrote again since", async () => {
+    // An upload writes its trace object and dies before its pointer write.
+    const dying = holding(
+      "put",
+      (k) => k.endsWith("/metadata.json"),
+      new Error("the process died"),
+    );
+    const dead = upload(dying.store).catch((err: Error) => err.message);
+    await dying.reached;
+    const [key] = await traceKeys();
+    // Two hours on, the sweep finds the object old and unnamed, and is about to delete it.
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(join(dir, key as string), old, old);
+    const sweeping = holding("delete", (k) => k === key);
+    const swept = sweepTraces(sweeping.store, {
+      sessions: [{ owner: "alice", archive_id: archive }],
+    });
+    await sweeping.reached;
+    // The upload is sent again: it finds the object, writes it again, and names it.
+    const retried = await upload(store);
+    sweeping.release();
+    expect(await swept).toMatchObject({ deleted: 0, young: 1, errors: 0 });
+    const head = (await readMetadata(store, "alice", archive))?.head;
+    expect(head).toBe(retried);
+    expect(await store.stat(keys.trace("alice", archive, head as string))).not.toBeNull();
+    // The first upload's own clean-up, once it fails, leaves it too.
+    dying.release();
+    expect(await dead).toBe("the process died");
+    expect(await store.stat(keys.trace("alice", archive, head as string))).not.toBeNull();
+  });
+
+  it("a publish that gave up does not delete the object a parallel publish of it will name", async () => {
+    // The first upload writes the object; its pointer write will fail (a dropped connection).
+    const first = holding("put", (k) => k.endsWith("/metadata.json"), new Error("socket hang up"));
+    const one = upload(first.store).catch((err: Error) => err.message);
+    await first.reached;
+    // Its retry finds the object there, writes it again, and stops before its change entry.
+    const second = holding("put", (k) => k.includes("/changes/"));
+    const two = upload(second.store);
+    await second.reached;
+    // The first one gives up: no pointer lists the object yet, but it is no longer as it left it.
+    first.release();
+    expect(await one).toBe("socket hang up");
+    expect(await traceKeys()).toHaveLength(1);
+    second.release();
+    const stored = await two;
+    expect((await readMetadata(store, "alice", archive))?.head).toBe(stored);
+    expect(await store.stat(keys.trace("alice", archive, stored))).not.toBeNull();
+  });
+
+  it("a publish that gave up still deletes the object it wrote when no one wrote it since", async () => {
+    const failing = holding(
+      "put",
+      (k) => k.endsWith("/metadata.json"),
+      new Error("socket hang up"),
+    );
+    const one = upload(failing.store).catch((err: Error) => err.message);
+    await failing.reached;
+    failing.release();
+    expect(await one).toBe("socket hang up");
+    expect(await traceKeys()).toEqual([]);
+  });
+});
