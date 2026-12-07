@@ -135,7 +135,7 @@ Each new unit test also fails with its fix reverted in the code.
 
 ## Coverage and sync
 
-Last confirmed to describe the code at commit **`43157439c6d0028c8e8f8b423d79ad55da391824`**.
+Last confirmed to describe the code at commit **`1dc19a501c335e008efa7da3c549b3d8d0a9ca0c`**.
 
 | Model step | Code |
 |---|---|
@@ -152,7 +152,7 @@ Last confirmed to describe the code at commit **`43157439c6d0028c8e8f8b423d79ad5
 To see whether a change needs another look:
 
 ```bash
-git diff --stat 43157439c6d0028c8e8f8b423d79ad55da391824 -- packages/ts/pipeline/src/ingest.ts packages/ts/pipeline/src/backfill.ts packages/ts/pipeline/src/pipeline.ts packages/ts/store/src/publish.ts packages/ts/store/src/stamp.ts packages/ts/store/src/store.ts packages/ts/store/src/sweep.ts packages/ts/store/src/fs.ts packages/ts/search/src/indexer.ts packages/ts/search/src/sqlite.ts spec/layout.md
+git diff --stat 1dc19a501c335e008efa7da3c549b3d8d0a9ca0c -- packages/ts/pipeline/src/ingest.ts packages/ts/pipeline/src/backfill.ts packages/ts/pipeline/src/pipeline.ts packages/ts/store/src/publish.ts packages/ts/store/src/stamp.ts packages/ts/store/src/store.ts packages/ts/store/src/sweep.ts packages/ts/store/src/fs.ts packages/ts/search/src/indexer.ts packages/ts/search/src/sqlite.ts spec/layout.md
 ```
 
 If the diff touches a function in the table, read the change against the model step it maps to.
