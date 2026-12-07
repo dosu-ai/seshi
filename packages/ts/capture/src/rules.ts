@@ -82,7 +82,7 @@ export interface Place {
      * root. */
     path?: string;
     /** The repository's main checkout, for a worktree outside it (an app's own copy, such as
-     * the GitHub Copilot app's): the folder its `commondir` names the `.git` of. */
+     * the GitHub Copilot app's): the folder its `commondir` names the `.git` of, links resolved. */
     checkout?: string;
   };
 }

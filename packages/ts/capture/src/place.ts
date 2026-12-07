@@ -2,7 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { repoLabel } from "@seshi/kit";
 import { GIT_CONFIG_MAX_BYTES, REPO_FILE_MAX_BYTES, readUntrustedRepoFile } from "./files";
-import { normalizeRemote, type Place, type RepoConfig } from "./rules";
+import { normalizeRemote, type Place, type RepoConfig, within } from "./rules";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -214,6 +214,22 @@ export function parseRepoConfig(text: string | undefined): RepoConfig {
   return config;
 }
 
+/** The main checkout of a worktree outside it, links resolved: the folder whose `.git` the
+ * worktree's `commondir` names. None for a checkout, for a worktree inside its checkout (its own
+ * folder already has the checkout's rules) or for a git folder kept elsewhere (no `commondir`). */
+function checkoutOutside(repo: {
+  root: string;
+  gitDir: string;
+  commonDir: string;
+}): string | undefined {
+  if (repo.commonDir === repo.gitDir || basename(repo.commonDir) !== ".git") return undefined;
+  let checkout = dirname(repo.commonDir);
+  try {
+    checkout = realpathSync(checkout);
+  } catch {}
+  return within(repo.root, checkout, process.platform) ? undefined : checkout;
+}
+
 /** Where `cwd` is: its repo, the repo's rules, remotes and branch. `cwd` undefined gives a place
  * the rules refuse (unknown). */
 export function placeOf(cwd: string | undefined): Place {
@@ -241,7 +257,7 @@ export function placeOf(cwd: string | undefined): Place {
     const branch = headBranch(head.text);
     const remote = repoRemote(git.text ?? "");
     const path = pathInRepo(repo.root, place.real ?? cwd);
-    const checkout = basename(repo.commonDir) === ".git" ? dirname(repo.commonDir) : undefined;
+    const checkout = checkoutOutside(repo);
     place.repo = {
       root: repo.root,
       name: repoName(repo.root, repo.commonDir),
@@ -250,7 +266,7 @@ export function placeOf(cwd: string | undefined): Place {
       ...(branch ? { branch } : {}),
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),
-      ...(checkout && checkout !== repo.root ? { checkout } : {}),
+      ...(checkout ? { checkout } : {}),
     };
   }
   return place;

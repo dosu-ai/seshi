@@ -173,6 +173,34 @@ describe("git files", () => {
     expect(findRepo(dir)).toBeUndefined();
   });
 
+  it("records a worktree's checkout only when the worktree is outside it, links resolved", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    const worktree = (name: string, at: string, via = "app") => {
+      write(`app/.git/worktrees/${name}/commondir`, "../..\n");
+      write(`app/.git/worktrees/${name}/HEAD`, `ref: refs/heads/${name}\n`);
+      write(`${at}/.git`, `gitdir: ${join(dir, via, ".git/worktrees", name)}\n`);
+      return placeOf(join(dir, at));
+    };
+    // Inside its checkout, the worktree's own folder has the checkout's rules, and a longer one
+    // that turns capture on stands.
+    const inside = worktree("in", "app/.worktrees/in");
+    expect(inside.repo).not.toHaveProperty("checkout");
+    const paths = [
+      { path: join(dir, "app"), capture: false },
+      { path: join(dir, "app/.worktrees"), capture: true },
+    ];
+    expect(decide({ rules: { ...DEFAULT_RULES, paths }, place: inside }).capture).toBe(true);
+    // A git folder kept elsewhere (no commondir) is not a worktree: no checkout.
+    write("meta/.git/HEAD", "ref: refs/heads/main\n");
+    write("own/.git", `gitdir: ${join(dir, "meta/.git")}\n`);
+    expect(placeOf(join(dir, "own")).repo).not.toHaveProperty("checkout");
+    // A checkout named through a link is the folder the link resolves to.
+    if (process.platform !== "win32") {
+      symlinkSync(join(dir, "app"), join(dir, "link"));
+      expect(worktree("viaLink", "out", "link").repo?.checkout).toBe(join(dir, "app"));
+    }
+  });
+
   it("names a repo after its main checkout, from a worktree too", () => {
     expect(repoName("/src/dosu", "/src/dosu/.git")).toBe("dosu");
     expect(repoName("/src/dosu/.claude/worktrees/agent-a1", "/src/dosu/.git")).toBe("dosu");

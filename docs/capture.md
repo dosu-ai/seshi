@@ -144,8 +144,8 @@ we tested (1.6.1 on macOS):
   uploads the chat so far, and the sweep catches the rest.
 - The app works in git worktrees of its own, `~/.copilot/repos/copilot-worktrees/<repo>/<branch>`
   (there even when `COPILOT_HOME` moves the rest), and runs a chat with no repository in
-  `~/.copilot/chats/`. A folder in `capture.exclude` keeps out its repo's worktrees too
-  ([config.md](config.md#the-clis-config)).
+  `~/.copilot/chats/`. A folder in `capture.exclude` also keeps out the same folder of its repo's
+  worktrees ([config.md](config.md#the-clis-config)).
 - Deleting a chat in the app does not delete seshi's copy. While the chat is open,
   `/session-capture off` retracts what it uploaded ([below](#retraction-f97)); once it is gone,
   `seshi sessions rm copilot-cli <id>` deletes it, with the id `seshi sessions ls` shows.
