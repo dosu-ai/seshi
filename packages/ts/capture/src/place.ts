@@ -1,5 +1,15 @@
 import { realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from "node:path";
 import { repoLabel } from "@seshi/kit";
 import { GIT_CONFIG_MAX_BYTES, REPO_FILE_MAX_BYTES, readUntrustedRepoFile } from "./files";
 import { normalizeRemote, type Place, type RepoConfig, within } from "./rules";
@@ -230,22 +240,27 @@ function checkoutOutside(repo: {
   return within(repo.root, checkout, process.platform) ? undefined : checkout;
 }
 
-/** The same folder in the main checkout, for `folder` in a git worktree outside it, links
- * resolved; for a repo nested in such a worktree (a submodule), through the worktree around it. */
-function inMainCheckout(
-  folder: string,
-  repo: NonNullable<ReturnType<typeof findRepo>>,
-): string | undefined {
+/** `checkout`'s subfolder `path` (`/`-separated), joined as `platform` does: a checkout at a drive
+ * or share root (`D:\\`) already ends in a separator. */
+export function inFolder(checkout: string, path: string | undefined, platform: NodeJS.Platform) {
+  if (!path) return checkout;
+  return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
+}
+
+/** The same folder in each main checkout `folder` is in a git worktree of, outside it, links
+ * resolved, nearest first: through a repo nested in such a worktree (a submodule), and through a
+ * worktree nested in another one, each one's checkout. */
+function inMainCheckouts(folder: string, repo: NonNullable<ReturnType<typeof findRepo>>): string[] {
+  const found: string[] = [];
   for (let at: typeof repo | undefined = repo; at !== undefined; ) {
     const checkout = checkoutOutside(at);
     if (checkout !== undefined) {
-      const path = pathInRepo(at.root, folder);
-      return path ? `${checkout}/${path}` : checkout;
+      found.push(inFolder(checkout, pathInRepo(at.root, folder), process.platform));
     }
     const parent = dirname(at.root);
     at = parent === at.root ? undefined : findRepo(parent);
   }
-  return undefined;
+  return found;
 }
 
 /** Where `cwd` is: its repo, the repo's rules, remotes and branch. `cwd` undefined gives a place
@@ -284,8 +299,8 @@ export function placeOf(cwd: string | undefined): Place {
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),
     };
-    const mirror = inMainCheckout(place.real ?? cwd, repo);
-    if (mirror !== undefined) place.checkoutFolder = mirror;
+    const mirrors = inMainCheckouts(place.real ?? cwd, repo);
+    if (mirrors.length > 0) place.checkoutFolders = mirrors;
   }
   return place;
 }

@@ -68,8 +68,9 @@ export interface Place {
   /** `cwd` with symbolic links resolved, when it differs. */
   real?: string;
   /** The same folder in the repo's main checkout, for a folder in a git worktree outside it (an
-   * app's own copy, such as the GitHub Copilot app's), or in a submodule of one: links resolved. */
-  checkoutFolder?: string;
+   * app's own copy, such as the GitHub Copilot app's) or in a submodule of one, links resolved; and
+   * in each further checkout when that worktree is itself in another one's, nearest first. */
+  checkoutFolders?: string[];
   repo?: {
     root: string;
     /** The repository's name: its main checkout's folder, also for a worktree of it. */
@@ -221,11 +222,11 @@ export function toolCallsRedactedBy(
   return listedIn(rules.redactToolCalls ?? [], place, platform);
 }
 
-/** For a worktree outside its checkout, the same folder of the checkout: what keeps sessions out
+/** For a worktree outside its checkout, the same folder of each checkout: what keeps sessions out
  * there keeps them out here too. Only that: a `.git` file can name any checkout, so nothing
  * turns capture on through it. */
-function inCheckout(place: Place): Place | undefined {
-  return place.checkoutFolder === undefined ? undefined : { cwd: place.checkoutFolder };
+function inCheckouts(place: Place): Place[] {
+  return (place.checkoutFolders ?? []).map((cwd) => ({ cwd }));
 }
 
 function listedIn(
@@ -234,14 +235,12 @@ function listedIn(
   platform: NodeJS.Platform,
 ): ExcludeRule | undefined {
   const remotes = place.repo?.remotes ?? [];
-  const mirror = inCheckout(place);
+  const mirrors = inCheckouts(place);
   return entries.find((rule) => {
     const repo = rule.repo;
     if (repo !== undefined) return remotes.some((r) => repoExcluded(r, repo));
     const inside = (f: string, b: string) => folderExcluded(f, b, platform);
-    return [place, mirror].some(
-      (p) => p !== undefined && longestBase(p, rule, inside) !== undefined,
-    );
+    return [place, ...mirrors].some((p) => longestBase(p, rule, inside) !== undefined);
   });
 }
 
@@ -256,16 +255,19 @@ export function folderMatch(
 }
 
 /** The folder rule for `place`: the longest one it is in. A worktree outside its checkout is
- * also off where the checkout's own folder rule turns capture off (`inCheckout`). */
+ * also off where a checkout's own folder rule turns capture off (`inCheckouts`). */
 export function folderRule(
   rules: CaptureRules,
   place: Place,
   platform: NodeJS.Platform,
 ): PathRule | undefined {
   const own = longestRule(rules, place, platform);
-  const mirror = inCheckout(place);
-  const checkout = mirror ? longestRule(rules, mirror, platform) : undefined;
-  return checkout?.capture === false && own?.capture !== false ? checkout : own;
+  if (own?.capture === false) return own;
+  for (const mirror of inCheckouts(place)) {
+    const checkout = longestRule(rules, mirror, platform);
+    if (checkout?.capture === false) return checkout;
+  }
+  return own;
 }
 
 function longestRule(
