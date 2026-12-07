@@ -11,7 +11,12 @@ import {
   win32,
 } from "node:path";
 import { repoLabel } from "@seshi/kit";
-import { GIT_CONFIG_MAX_BYTES, REPO_FILE_MAX_BYTES, readUntrustedRepoFile } from "./files";
+import {
+  GIT_CONFIG_MAX_BYTES,
+  REPO_FILE_MAX_BYTES,
+  readUntrustedRepoFile,
+  tryRealpath,
+} from "./files";
 import { type CheckoutFolder, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
@@ -226,18 +231,17 @@ export function parseRepoConfig(text: string | undefined): RepoConfig {
 
 /** The main checkout of a worktree outside it, links resolved: the folder whose `.git` the
  * worktree's `commondir` names. None for a checkout, for a worktree inside its checkout (its own
- * folder already has the checkout's rules) or for a git folder kept elsewhere (no `commondir`). */
+ * folder already has the checkout's rules), also one reached through a link, or for a git folder
+ * kept elsewhere (no `commondir`). */
 function checkoutOutside(repo: {
   root: string;
   gitDir: string;
   commonDir: string;
 }): string | undefined {
   if (repo.commonDir === repo.gitDir || basename(repo.commonDir) !== ".git") return undefined;
-  let checkout = dirname(repo.commonDir);
-  try {
-    checkout = realpathSync(checkout);
-  } catch {}
-  return within(repo.root, checkout, process.platform) ? undefined : checkout;
+  const checkout = tryRealpath(dirname(repo.commonDir)) ?? dirname(repo.commonDir);
+  const root = tryRealpath(repo.root) ?? repo.root;
+  return within(root, checkout, process.platform) ? undefined : checkout;
 }
 
 /** `checkout`'s subfolder `path` (`/`-separated), joined as `platform` does: a checkout at a drive
@@ -247,11 +251,12 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
-/** The same folder in each main checkout of a git worktree it is in, outside it, links resolved,
- * nearest first: through a repo nested in such a worktree (a submodule), and through a worktree
- * nested in another one, each one's checkout. A folder reached through a link has two names, the
- * one it was reported by and the resolved one (`real`): the walk starts from `repo`, the resolved
- * one's, and from the reported one's own when the link leaves its worktree. */
+/** The same folder in each main checkout of a git worktree it is in, outside it, nearest first:
+ * through a repo nested in such a worktree (a submodule), and through a worktree nested in another
+ * one, each one's checkout. A folder reached through a link has two names, the one it was reported
+ * by and the resolved one (`real`): each is mapped where it is in the worktree, the walk starting
+ * from `repo`, the resolved one's, and from the reported one's own when the link leaves its
+ * worktree. Each is resolved again in the checkout, whose links can differ from the worktree's. */
 function inMainCheckouts(
   cwd: string,
   real: string | undefined,
@@ -263,16 +268,16 @@ function inMainCheckouts(
     for (let at = start; at !== undefined; ) {
       const checkout = checkoutOutside(at);
       const root = at.root;
-      const [named, resolved] = [cwd, real].map((folder) =>
-        checkout !== undefined && folder !== undefined && within(folder, root, platform)
-          ? inFolder(checkout, pathInRepo(root, folder), platform)
-          : undefined,
-      );
-      const folder = named ?? resolved;
-      if (folder !== undefined) {
-        const mirror = {
-          cwd: folder,
-          ...(resolved && resolved !== folder ? { real: resolved } : {}),
+      for (const folder of checkout === undefined ? [] : [cwd, real]) {
+        if (checkout === undefined || folder === undefined || !within(folder, root, platform)) {
+          continue;
+        }
+        const there = inFolder(checkout, pathInRepo(root, folder), platform);
+        const resolved = tryRealpath(there);
+        const mirror: CheckoutFolder = {
+          checkout,
+          cwd: there,
+          ...(resolved !== undefined && resolved !== there ? { real: resolved } : {}),
         };
         found.set(JSON.stringify(mirror), mirror);
       }

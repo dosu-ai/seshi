@@ -346,7 +346,7 @@ describe("the org's exclude list (capture.exclude)", () => {
       const root = `/home/me/.copilot/repos/copilot-worktrees/${checkout.split("/").pop()}/b1`;
       return {
         cwd: path ? `${root}/${path}` : root,
-        checkoutFolders: [{ cwd: path ? `${checkout}/${path}` : checkout }],
+        checkoutFolders: [{ checkout, cwd: path ? `${checkout}/${path}` : checkout }],
         repo: repo({ root, ...(path ? { path } : {}) }),
       };
     };
@@ -361,7 +361,7 @@ describe("the org's exclude list (capture.exclude)", () => {
     // Windows: the checkout's folder and the worktree's subfolder use different separators.
     const win: Place = {
       cwd: "C:\\Users\\me\\.copilot\\repos\\copilot-worktrees\\payroll\\b1\\api",
-      checkoutFolders: [{ cwd: "C:\\Users\\me\\payroll\\api" }],
+      checkoutFolders: [{ checkout: "C:\\Users\\me\\payroll", cwd: "C:\\Users\\me\\payroll\\api" }],
       repo: repo({ path: "api" }),
     };
     const winRules: CaptureRules = {
@@ -403,13 +403,19 @@ describe("the org's exclude list (capture.exclude)", () => {
     const linked: Place = {
       cwd: "/home/me/.copilot/repos/copilot-worktrees/work/b1/link",
       real: "/home/me/.copilot/repos/copilot-worktrees/work/b1/app",
-      checkoutFolders: [{ cwd: "/home/me/work/link", real: "/home/me/work/app" }],
+      checkoutFolders: [
+        { checkout: "/home/me/work", cwd: "/home/me/work/link" },
+        { checkout: "/home/me/work", cwd: "/home/me/work/app" },
+      ],
     };
     expect(folderRule(nested, linked, "linux")).toBeUndefined();
     // In a worktree nested in another's: either checkout's rule keeps it out.
     const both: Place = {
       cwd: "/home/me/.copilot/repos/copilot-worktrees/app/b1/libs/lib",
-      checkoutFolders: [{ cwd: "/home/me/lib" }, { cwd: "/home/me/payroll/libs/lib" }],
+      checkoutFolders: [
+        { checkout: "/home/me/lib", cwd: "/home/me/lib" },
+        { checkout: "/home/me/payroll", cwd: "/home/me/payroll/libs/lib" },
+      ],
     };
     expect(excludedBy(rules, both, "linux")?.entry).toBe("/home/me/payroll");
     expect(folderRule(optout, both, "linux")?.path).toBe("/home/me/payroll");

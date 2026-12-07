@@ -169,7 +169,7 @@ describe("git files", () => {
       branch: "wt-branch",
       remote: "github.com/acme/app",
     });
-    expect(place.checkoutFolders).toEqual([{ cwd: join(dir, "app") }]);
+    expect(place.checkoutFolders).toEqual([{ checkout: join(dir, "app"), cwd: join(dir, "app") }]);
     expect(placeOf(join(dir, "app"))).not.toHaveProperty("checkoutFolders");
     expect(findRepo(dir)).toBeUndefined();
   });
@@ -199,8 +199,13 @@ describe("git files", () => {
     if (process.platform !== "win32") {
       symlinkSync(join(dir, "app"), join(dir, "link"));
       expect(worktree("viaLink", "out", "link").checkoutFolders).toEqual([
-        { cwd: join(dir, "app") },
+        { checkout: join(dir, "app"), cwd: join(dir, "app") },
       ]);
+      // A worktree inside its checkout, reached through a link to the checkout: still inside, and
+      // its opt-in stands.
+      const aliased = placeOf(join(dir, "link/.worktrees/in"));
+      expect(aliased).not.toHaveProperty("checkoutFolders");
+      expect(decide({ rules: { ...DEFAULT_RULES, paths }, place: aliased }).capture).toBe(true);
     }
   });
 
@@ -211,7 +216,7 @@ describe("git files", () => {
     write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
     mkdirSync(join(dir, "wt/api/src"), { recursive: true });
     expect(placeOf(join(dir, "wt/api/src")).checkoutFolders).toEqual([
-      { cwd: join(dir, "app/api/src") },
+      { checkout: join(dir, "app"), cwd: join(dir, "app/api/src") },
     ]);
     // An initialized submodule: its own git folder, no commondir; the worktree around it decides.
     write("app/.git/worktrees/wt/modules/lib/HEAD", "ref: refs/heads/main\n");
@@ -219,7 +224,9 @@ describe("git files", () => {
     mkdirSync(join(dir, "wt/vendor/lib/src"), { recursive: true });
     const sub = placeOf(join(dir, "wt/vendor/lib/src"));
     expect(sub.repo?.root).toBe(join(dir, "wt/vendor/lib"));
-    expect(sub.checkoutFolders).toEqual([{ cwd: join(dir, "app/vendor/lib/src") }]);
+    expect(sub.checkoutFolders).toEqual([
+      { checkout: join(dir, "app"), cwd: join(dir, "app/vendor/lib/src") },
+    ]);
     const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
     expect(decide({ rules, place: sub })).toMatchObject({ capture: false, level: "folder" });
     // The same submodule in the checkout itself: its folder is already the checkout's.
@@ -239,7 +246,8 @@ describe("git files", () => {
       symlinkSync(join(dir, "wt/actual"), join(dir, "wt/link"));
       const place = placeOf(join(dir, "wt/link/sub"));
       expect(place.checkoutFolders).toEqual([
-        { cwd: join(dir, "app/link/sub"), real: join(dir, "app/actual/sub") },
+        { checkout: join(dir, "app"), cwd: join(dir, "app/link/sub") },
+        { checkout: join(dir, "app"), cwd: join(dir, "app/actual/sub") },
       ]);
       // A rule on the name the agent reported holds.
       const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app/link"), capture: false }] };
@@ -270,9 +278,31 @@ describe("git files", () => {
       const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
       for (const name of ["plain", "other"]) {
         const place = placeOf(join(dir, "wt/sub", name));
-        expect(place.checkoutFolders).toEqual([{ cwd: join(dir, "app/sub", name) }]);
+        expect(place.checkoutFolders).toEqual([
+          { checkout: join(dir, "app"), cwd: join(dir, "app/sub", name) },
+        ]);
         expect(decide({ rules, place })).toMatchObject({ capture: false, level: "folder" });
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "resolves the checkout's folder by the checkout's own links, which the worktree's branch lacks",
+    () => {
+      write("app/.git/HEAD", "ref: refs/heads/main\n");
+      write("app/.git/worktrees/wt/commondir", "../..\n");
+      write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+      write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+      // On the checkout's branch docs is a link to a folder elsewhere; on the worktree's, a folder.
+      mkdirSync(join(dir, "secret"));
+      symlinkSync(join(dir, "secret"), join(dir, "app/docs"));
+      mkdirSync(join(dir, "wt/docs"));
+      const place = placeOf(join(dir, "wt/docs"));
+      expect(place.checkoutFolders).toEqual([
+        { checkout: join(dir, "app"), cwd: join(dir, "app/docs"), real: join(dir, "secret") },
+      ]);
+      const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "secret"), capture: false }] };
+      expect(decide({ rules, place })).toMatchObject({ capture: false, level: "folder" });
     },
   );
 
@@ -290,8 +320,8 @@ describe("git files", () => {
     mkdirSync(join(dir, "wt/libs/lib/src"), { recursive: true });
     const place = placeOf(join(dir, "wt/libs/lib/src"));
     expect(place.checkoutFolders).toEqual([
-      { cwd: join(dir, "lib/src") },
-      { cwd: join(dir, "app/libs/lib/src") },
+      { checkout: join(dir, "lib"), cwd: join(dir, "lib/src") },
+      { checkout: join(dir, "app"), cwd: join(dir, "app/libs/lib/src") },
     ]);
     // The outer checkout's rule holds too.
     const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
