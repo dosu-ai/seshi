@@ -116,8 +116,8 @@ Each new unit test also fails with its fix reverted in the code.
   `h0`, or (in `MCOps`) a replace `h2` that ends at the same record. The same content may be sent
   by two writers, and a replace may find its object with other bytes under its hash (labels the
   hash leaves out) and write its own, which counts as "written". An object holds one of two
-  contents (`ocontent`, the bytes less the stamp), and `Verify` fails once another writer's
-  content is there. Only a replace's content varies: a publish whose content differs would only
+  contents (`ocontent`, the bytes less the stamp), and `Verify` fails when the object is gone
+  (another writer or the sweep deleted it) or holds another writer's content. Only a replace's content varies: a publish whose content differs would only
   add verification failures, which end a call as `Crash` does.
 - Every write of a trace object leaves an ETag no earlier write had (the stamp), and a store
   honours `If-Match` on DELETE (S3, R2, GCS, the folder store).
