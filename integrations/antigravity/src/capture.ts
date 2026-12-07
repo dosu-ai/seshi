@@ -152,7 +152,9 @@ export const ANTIGRAVITY_HOOKS: readonly HookHandler[] = [
   {
     // Before each model call. When the person just spoke (a turn's first call, or a message sent
     // while it ran), `/session-capture off|on|status|share|unshare` is carried out here and the
-    // turn ends with seshi's answer: the model never sees it.
+    // turn ends with seshi's answer: the model never sees it. An error step is the only answer the
+    // app (2.38.0) shows as text: a system message's `user_markdown` makes its hook runner panic,
+    // its `renderInfo` is not drawn, and its text reaches the model.
     event: "PreInvocation",
     reply: (message) => ({
       injectSteps: [{ errorMessage: { userMessage: message } }],

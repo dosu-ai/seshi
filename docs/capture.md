@@ -47,6 +47,13 @@ Devin, Grok Build (its editor and its `grok` terminal app) and Copilot can run C
 own. seshi ignores those calls, so they are not filed as Claude Code's, and says why in
 `capture.log` (`claude-code Stop: ignored a call from Devin (DEVIN_PROJECT_DIR is set)`).
 
+The Antigravity app and IDE read the agy CLI's hooks file and keep their chats in
+`~/.gemini/antigravity/` (the IDE runs its agent through the app when the app is open). In the
+versions tested (app 2.38.0 and IDE 2.9.0 on macOS), `/session-capture` works in a chat (its
+answer is labeled as an error, the only way they show a hook's text), and quitting either sends
+nothing: each turn's Stop has uploaded the chat so far. A chat with no project names no folder
+(its agent works in `~/.gemini/antigravity/scratch/`), so it is not captured.
+
 pi and OpenCode run no shell hooks: they load code at start-up, so seshi installs a file each
 loads, written whole (and rewritten by the next `install`, so edits do not last) and removed by
 `uninstall`. It runs `seshi hook pi|opencode <event>` with a JSON payload on stdin, as the other
