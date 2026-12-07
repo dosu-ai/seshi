@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { readFolders } from "./folders";
-import { placeOf } from "./place";
+import { placeIn } from "./place";
 import type { DecideInput } from "./rules";
 import {
   type CaptureState,
@@ -144,9 +144,9 @@ export function historyFacts(
 ): Pick<DecideInput, "place" | "seen"> & ReturnType<typeof stateFacts> {
   const { session, state } = history;
   return {
-    place: placeOf(session.cwd),
+    place: placeIn(state, session.cwd),
     ...stateFacts(state, agent.name, session, now),
-    seen: otherFolders(state, agent.name, session, session.cwd).map(placeOf),
+    seen: otherFolders(state, agent.name, session, session.cwd).map((f) => placeIn(state, f)),
   };
 }
 

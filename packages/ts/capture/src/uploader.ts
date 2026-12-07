@@ -38,7 +38,7 @@ import {
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeOf } from "./place";
+import { headCommitAt, keepablePlaces, placeIn, placeOf } from "./place";
 import {
   type Decision,
   decide,
@@ -53,6 +53,8 @@ import { readSpool, removeSpool, type SpoolEntry } from "./spool";
 import {
   type CaptureState,
   freeze,
+  type KeptPlace,
+  keepPlaces,
   labelsOpen,
   markExcluded,
   newSecret,
@@ -769,7 +771,7 @@ export class Uploader {
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
       if (history.unreadable) continue;
       session = await this.keepHistory(key, history, session);
-      const place = placeOf(session.cwd);
+      const place = placeIn(history.state, session.cwd);
       const decision = this.judged(snapshot, history, agent);
       if (decision.excluded) {
         const excluded = decision.excluded;
@@ -878,6 +880,7 @@ export class Uploader {
           session_id: entry.session_id,
           first_seen: entry.at,
         };
+        keepPlaces(state, entry.places, entry.at);
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
         if (entry.cwd) seenIn(session, entry.cwd);
@@ -928,6 +931,9 @@ export class Uploader {
     const now = this.now();
     const state = readState(this.paths);
     const additions: SessionState[] = [];
+    // What was read of the folders of sessions judged here, captured or not: a session left out by
+    // its worktree's checkout stays out once the worktree is gone.
+    const read: Record<string, Omit<KeptPlace, "at">> = {};
     const paths = new Map<string, string>();
     // What finds say of the parent and folders of sessions the state knows (Antigravity's
     // summaries), which a hook could not tell.
@@ -950,7 +956,7 @@ export class Uploader {
           // A session found newer in the agent's store than seshi's copy: the copy catches up,
           // for a session still captured.
           if (found.keep) {
-            const place = placeOf(known.cwd ?? found.info.cwd);
+            const place = placeIn(state, known.cwd ?? found.info.cwd);
             if (!this.decision(snapshot, known, place, state).capture || !this.kept(found)) {
               continue;
             }
@@ -998,6 +1004,8 @@ export class Uploader {
           },
           this.host.platform,
         );
+        const folderPlaces = [cwd, ...(folders ?? [])].map((f) => [f, placeOf(f)] as const);
+        Object.assign(read, keepablePlaces(folderPlaces));
         // Kept on this machine for good: recorded so that a later change of its folder or of the
         // list does not send it (and never written out of the agent's store).
         if (decision.excluded) {
@@ -1024,7 +1032,7 @@ export class Uploader {
           path: found.path,
           ...learned,
           // No hook saw it: its labels come from this process's environment and its folder.
-          labels: this.resolveLabels(snapshot, placeOf(cwd)),
+          labels: this.resolveLabels(snapshot, placeIn(state, cwd)),
           labels_by: "uploader",
           first_seen: now.toISOString(),
           last_seen: new Date(found.mtimeMs).toISOString(),
@@ -1036,6 +1044,7 @@ export class Uploader {
       }
     }
     await updateState(this.paths, (st) => {
+      keepPlaces(st, read, now.toISOString());
       for (const session of additions) {
         const key = sessionKey(session.agent, session.session_id);
         st.sessions[key] ??= session;
@@ -1105,7 +1114,7 @@ export class Uploader {
         const dir = join(root, id);
         const session = state.sessions[sessionKey(agent.name, id)];
         if (session) {
-          const place = placeOf(session.cwd);
+          const place = placeIn(state, session.cwd);
           if (
             session.excluded !== undefined ||
             turnedOff(this.decision(snapshot, session, place, state))
@@ -1205,7 +1214,7 @@ export class Uploader {
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
         place,
         ...stateFacts(state, session.agent, session, this.now()),
-        seen: otherFolders(state, session.agent, session, place.cwd).map(placeOf),
+        seen: otherFolders(state, session.agent, session, place.cwd).map((f) => placeIn(state, f)),
       },
       this.host.platform,
     );
@@ -1356,7 +1365,7 @@ export class Uploader {
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
-      const decision = this.decision(snapshot, session, placeOf(session.cwd), state);
+      const decision = this.decision(snapshot, session, placeIn(state, session.cwd), state);
       if (!decision.capture && decision.frozen === undefined) continue;
       const judged =
         decision.frozen !== undefined && !session.frozen

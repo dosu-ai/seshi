@@ -18,6 +18,7 @@ import {
   tryRealpath,
 } from "./files";
 import { type CheckoutFolder, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
+import type { CaptureState, KeptPlace } from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -370,4 +371,43 @@ export function placeOf(cwd: string | undefined): Place {
     };
   }
   return place;
+}
+
+/** What of `place` is worth keeping for when its folder is gone: its repo and the same folder in
+ * its main checkout. None for a folder in no repo, whose rules go by its path alone. */
+export function keepable(place: Place): Omit<KeptPlace, "at"> | undefined {
+  if (place.repo === undefined && place.checkoutFolder === undefined) return undefined;
+  const { cwd: _, ...kept } = place;
+  return kept;
+}
+
+/** `folders` as `placeOf` reads them now, those worth keeping (`keepable`), by folder. */
+export function keepablePlaces(
+  places: readonly (readonly [string | undefined, Place])[],
+): Record<string, Omit<KeptPlace, "at">> | undefined {
+  const kept: Record<string, Omit<KeptPlace, "at">> = {};
+  for (const [folder, place] of places) {
+    const keep = folder ? keepable(place) : undefined;
+    if (folder && keep) kept[folder] = keep;
+  }
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/** `fresh`, where `folder` is now; when it is in no repo any more (removed since), as seshi last
+ * read it there (`CaptureState.places`): a removed worktree's checkout rules still hold. */
+export function orKept(
+  state: Pick<CaptureState, "places">,
+  folder: string | undefined,
+  fresh: Place,
+): Place {
+  if (fresh.repo !== undefined || folder === undefined) return fresh;
+  const kept = state.places?.[folder];
+  if (kept === undefined) return fresh;
+  const { at: _, ...was } = kept;
+  return { ...was, cwd: folder };
+}
+
+/** Where `folder` is: `placeOf`, or as last read there when its repo is gone (`orKept`). */
+export function placeIn(state: Pick<CaptureState, "places">, folder: string | undefined): Place {
+  return orKept(state, folder, placeOf(folder));
 }

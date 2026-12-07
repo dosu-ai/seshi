@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ShippedPrefix } from "@seshi/model";
 import { readText, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
-import type { DecideInput, PauseWindow } from "./rules";
+import type { DecideInput, PauseWindow, Place } from "./rules";
 
 export const STATE_SCHEMA = "seshi/capture-state/1";
 
@@ -146,6 +146,10 @@ export interface CaptureState {
    * stays off when it is first seen after it. */
   pauses?: { at: string; until: string }[];
   sessions: Record<string, SessionState>;
+  /** What seshi last read of each folder in a repo that a session was in, by folder: judged
+   * after the folder is gone (a worktree removed before its session was uploaded), a session is
+   * judged by it rather than by a folder in no repo. */
+  places?: Record<string, KeptPlace>;
   uploader?: {
     last_run?: string;
     last_sweep?: string;
@@ -159,6 +163,31 @@ export interface CaptureState {
     last_stale_check?: string;
   };
   problems?: { sign_in?: Problem; upload?: Problem };
+}
+
+/** A folder as seshi read it while it was there: its repo, links resolved, and the same folder
+ * in its main checkout; `at` is when. */
+export type KeptPlace = Omit<Place, "cwd"> & { at: string };
+
+/** How many folders `places` keeps, the ones read longest ago going first. */
+export const MAX_PLACES = 2000;
+
+/** Keep what was read of `places`' folders at `at`, over anything read of them before. */
+export function keepPlaces(
+  state: CaptureState,
+  places: Record<string, Omit<KeptPlace, "at">> | undefined,
+  at: string,
+): void {
+  if (!places) return;
+  for (const [folder, place] of Object.entries(places)) {
+    const had = state.places?.[folder];
+    if (had && had.at > at) continue;
+    state.places = { ...state.places, [folder]: { ...place, at } };
+  }
+  const kept = Object.entries(state.places ?? {});
+  if (kept.length <= MAX_PLACES) return;
+  kept.sort(([, a], [, b]) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  state.places = Object.fromEntries(kept.slice(0, MAX_PLACES));
 }
 
 /** The state file cannot be read; nothing is captured until it is moved aside. */

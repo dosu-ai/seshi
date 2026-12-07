@@ -462,6 +462,29 @@ describe("runHook (F9.1)", () => {
     expect(moved.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
   });
 
+  it("records a session its worktree's checkout keeps out, with what it read of the worktree", async () => {
+    // A worktree elsewhere of ~/payroll, a folder its owner turned off.
+    const main = join(dir, "payroll");
+    const wt = join(dir, "wt");
+    mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
+    writeFileSync(join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "commondir"), "../..\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt\n");
+    mkdirSync(wt);
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    cliConfig(`[[capture.paths]]\npath = "~/payroll"\ncapture = false\n`);
+    const out = await runHook({ agent, event: "Stop", payload: { id: "a", cwd: wt }, host, paths });
+    expect(out.skipped[0]?.decision).toMatchObject({ capture: false, level: "folder" });
+    expect(readSpool(paths).items.map((i) => i.entry)).toEqual([
+      expect.objectContaining({
+        kind: "seen",
+        session_id: "a",
+        cwd: wt,
+        places: { [wt]: expect.objectContaining({ checkoutFolder: main }) },
+      }),
+    ]);
+  });
+
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
     await updateState(paths, (s) => {
       s.sessions["fake:main1"] = {

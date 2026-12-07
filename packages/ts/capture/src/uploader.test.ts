@@ -36,6 +36,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withFound } from "./history";
 import { type CaptureRulesAnswer, readOrgRules } from "./org-rules";
 import { type CapturePaths, capturePaths } from "./paths";
+import { keepablePlaces, placeOf } from "./place";
 import { DEFAULT_RULES, decide } from "./rules";
 import { excludeRule, type RulesSnapshot, withServerLists } from "./rules-cache";
 import { type RetractOutcome, RetractRefused, type SessionSink, SignInNeeded } from "./sink";
@@ -3481,6 +3482,70 @@ describe("resending stale sessions (X4.9)", () => {
     });
     expect(session().rebuild).toBeUndefined();
     expect(session().rebuilt_for).toBeUndefined();
+  });
+});
+
+describe("a worktree removed before its session is uploaded", () => {
+  /** `payroll`, a checkout, and `wt`, a worktree of it elsewhere, as the Copilot app makes. */
+  const worktree = () => {
+    const main = join(dir, "payroll");
+    const wt = join(dir, "wt");
+    mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
+    writeFileSync(join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "commondir"), "../..\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt\n");
+    mkdirSync(wt);
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    return { main, wt };
+  };
+  const at = (cwd: string, text: string) => `${JSON.stringify({ id: "s1", cwd, text })}\n`;
+
+  it("keeps it out by its checkout's folder rule, as a sweep read the worktree", async () => {
+    const { main, wt } = worktree();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, paths: [{ path: main, capture: false }] },
+    };
+    writeFileSync(transcript(), at(wt, "one"));
+    await uploader({ rules: async () => rules }).pass();
+    expect(server.uploads).toEqual([]);
+    expect(readState(paths).places?.[wt]).toMatchObject({ checkoutFolder: main });
+    // The worktree goes, the chat goes on, and the next sweep finds it again.
+    rmSync(wt, { recursive: true, force: true });
+    appendFileSync(transcript(), at(wt, "two"));
+    clock = new Date(clock.getTime() + 3600 * 1000);
+    await uploader({ rules: async () => rules }).pass();
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("redacts its tool calls by its checkout's entry when the upload comes after", async () => {
+    const { main, wt } = worktree();
+    const pass = (text: string) => text.replace(/"text":"[^"]*"/g, '"text":"[redacted:tool-call]"');
+    const rules: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, redactToolCalls: [{ entry: "~/payroll", path: main }] },
+    };
+    writeFileSync(transcript(), at(wt, "secret"));
+    // What the hook spooled while the worktree was there; the uploader runs once it is gone.
+    const places = keepablePlaces([[wt, placeOf(wt)]]);
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: "s1",
+      transcript_path: transcript(),
+      cwd: wt,
+      ...(places ? { places } : {}),
+    });
+    rmSync(wt, { recursive: true, force: true });
+    await uploader({
+      agents: [{ ...agent, redactToolCalls: pass }],
+      rules: async () => rules,
+    }).pass();
+    expect(server.uploads.map((u) => u.transcript)).toEqual([pass(at(wt, "secret"))]);
   });
 });
 
