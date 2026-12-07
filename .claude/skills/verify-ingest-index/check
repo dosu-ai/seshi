@@ -1,0 +1,119 @@
+#!/bin/sh
+# Model-check the ingest and indexing pipelines, then replay each known finding against the
+# real code. Run from anywhere; prints one line per job and exits 1 when any job's outcome is
+# not the one recorded in EXPECT below (a new break, or a known finding gone: see SKILL.md).
+#
+#   .claude/skills/verify-ingest-index/check            every job
+#   .claude/skills/verify-ingest-index/check models     only the TLC jobs
+#   .claude/skills/verify-ingest-index/check replays    only the replays
+#
+# TLC is tla2tools 1.7.4 on Temurin 25, installed by mise on first use. Set TLA2TOOLS (a path
+# to tla2tools.jar) and JAVA (a java binary, 11 or later) to use your own instead.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+what=${1:-all}
+
+TLC_TOOL='http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar,checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88]@1.7.4'
+JAVA_TOOL='java@temurin-25'
+
+# job | spec | config | rule checked (blank: the config's own rules) | expected outcome
+# Expected is "pass", or the rule TLC reports broken. A finding fixed in the code flips its
+# line to "pass"; record it here and in SKILL.md together.
+EXPECT='
+ingest-rest     |MCIngest|MCIngestRest     |                        |pass
+index-rest      |MCIndex |MCIndexRest      |                        |pass
+F1-sweep        |MCIngest|MCIngestSweep    |NamedTracesExist        |NamedTracesExist
+F2-parallel     |MCIngest|MCIngestParallel |NamedTracesExist        |NamedTracesExist
+F3-visibility   |MCIndex |MCIndex          |IndexHoldsVisibility    |IndexHoldsVisibility
+F4-replace-first|MCIndex |MCIndex          |IndexHoldsCurrentTraces |IndexHoldsCurrentTraces
+F5-slow-pass    |MCIndex |MCIndexSlow      |IndexHoldsCurrentTraces |IndexHoldsCurrentTraces
+'
+
+# replay script | expected: "reproduced" (exit 1) while the finding is open, else "fixed"
+REPLAYS='
+F1-sweep         ingest-sweep.ts      reproduced
+F2-parallel      ingest-giveup.ts     reproduced
+F3-visibility    index-visibility.ts  reproduced
+F4-replace-first index-replace.ts     reproduced
+F5-slow-pass     index-slow-pass.ts   reproduced
+'
+
+tlc() {
+  if [ -n "${TLA2TOOLS:-}" ]; then
+    jar=$TLA2TOOLS
+    java=${JAVA:-java}
+    return
+  fi
+  command -v mise >/dev/null 2>&1 || {
+    echo "check: needs mise (https://mise.jdx.dev), or TLA2TOOLS and JAVA set" >&2
+    exit 2
+  }
+  scratch=$(mktemp -d)
+  (cd "$scratch" && MISE_CEILING_PATHS="$scratch" mise install -q "$JAVA_TOOL" "$TLC_TOOL" >&2) || exit 2
+  jar="$(cd "$scratch" && MISE_CEILING_PATHS="$scratch" mise where "$TLC_TOOL")/tla2tools.jar"
+  java=${JAVA:-$(cd "$scratch" && MISE_CEILING_PATHS="$scratch" mise which java --tool "$JAVA_TOOL")}
+  rm -rf "$scratch"
+}
+
+failed=0
+report() { # job outcome expected seconds
+  if [ "$2" = "$3" ]; then mark=ok; else mark=UNEXPECTED; failed=1; fi
+  printf '%-11s %-24s %-24s (expected %s, %ss)\n' "$mark" "$1" "$2" "$3" "$4"
+}
+
+models() {
+  tlc
+  echo "$EXPECT" | while IFS='|' read -r job spec cfg rule want; do
+    job=$(echo "$job" | tr -d ' '); [ -z "$job" ] && continue
+    spec=$(echo "$spec" | tr -d ' '); cfg=$(echo "$cfg" | tr -d ' ')
+    rule=$(echo "$rule" | tr -d ' '); want=$(echo "$want" | tr -d ' ')
+    dir=$(mktemp -d)
+    cp "$here"/models/*.tla "$dir"/
+    if [ -n "$rule" ]; then
+      grep -v '^INVARIANT' "$here/models/$cfg.cfg" > "$dir/run.cfg"
+      printf 'INVARIANT TypeOK\nINVARIANT %s\n' "$rule" >> "$dir/run.cfg"
+    else
+      cp "$here/models/$cfg.cfg" "$dir/run.cfg"
+    fi
+    start=$(date +%s)
+    out=$(cd "$dir" && "$java" -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto \
+      -deadlock -metadir "$dir/states" -config run.cfg "$spec.tla" 2>&1)
+    secs=$(( $(date +%s) - start ))
+    if echo "$out" | grep -q 'Model checking completed. No error has been found.'; then
+      got=pass
+    else
+      got=$(echo "$out" | sed -n 's/^Error: Invariant \([A-Za-z]*\) is violated.*/\1/p' | head -1)
+      [ -z "$got" ] && got=error && echo "$out" | grep -i -m5 'error' >&2
+    fi
+    rm -rf "$dir"
+    report "$job" "$got" "$want" "$secs"
+    [ "$got" = "$want" ] || echo fail >> "${TMPDIR:-/tmp}/seshi-verify-ingest-index.$$"
+  done
+}
+
+replays() {
+  echo "$REPLAYS" | while read -r job file want; do
+    [ -z "$job" ] && continue
+    start=$(date +%s)
+    line=$(cd "$root" && bun "$here/replay/$file" 2>&1 | tail -1)
+    case "$line" in
+      REPRODUCED:*) got=reproduced ;;
+      "NOT REPRODUCED:"*) got=fixed ;;
+      *) got=error; echo "$line" >&2 ;;
+    esac
+    report "$job (code)" "$got" "$want" "$(( $(date +%s) - start ))"
+    [ "$got" = "$want" ] || echo fail >> "${TMPDIR:-/tmp}/seshi-verify-ingest-index.$$"
+  done
+}
+
+rm -f "${TMPDIR:-/tmp}/seshi-verify-ingest-index.$$"
+case "$what" in
+  models) models ;;
+  replays) replays ;;
+  all) models; replays ;;
+  *) echo "usage: check [all|models|replays]" >&2; exit 2 ;;
+esac
+if [ -s "${TMPDIR:-/tmp}/seshi-verify-ingest-index.$$" ]; then failed=1; fi
+rm -f "${TMPDIR:-/tmp}/seshi-verify-ingest-index.$$"
+exit $failed
