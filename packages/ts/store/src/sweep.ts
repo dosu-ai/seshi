@@ -1,7 +1,7 @@
 import type { SessionMetadata } from "@seshi/model";
 import { isOwner, keys, PAST_FOLDER } from "./layout";
 import { listOwners } from "./owners";
-import { readMetadata, SWEEP_MIN_AGE_MS } from "./publish";
+import { deleteUnlessWrittenSince, readMetadata, SWEEP_MIN_AGE_MS } from "./publish";
 import type { ListedKey, Store } from "./store";
 
 export { SWEEP_MIN_AGE_MS };
@@ -174,6 +174,10 @@ function oldAndUnnamed(
   return { old, young: unnamed.length - old.length };
 }
 
+/** Stat the object, and delete it `If-Match` the ETag of the old object the stat found. A
+ * publish of the same content writes the object again with bytes of its own
+ * (`publishObject`), so once one has, the delete fails and the object is kept: that publish
+ * names it next. */
 async function deleteUnlessYoungNow(
   store: Store,
   key: string,
@@ -182,8 +186,7 @@ async function deleteUnlessYoungNow(
   const now = await store.stat(key);
   if (now === null) return "gone";
   if (youngEnoughToKeep(now.modified, cutoff)) return "young";
-  await store.delete(key, now.etag ? { ifMatch: now.etag } : {});
-  return "deleted";
+  return (await deleteUnlessWrittenSince(store, key, now.etag)) ? "deleted" : "young";
 }
 
 function recordSwept(report: SweepReport, options: SweepOptions, swept: SweptObject): void {

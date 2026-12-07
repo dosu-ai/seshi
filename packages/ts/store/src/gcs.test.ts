@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GcsStore, parseGcsUrl, resolveGcsAccess } from "./gcs";
+import { gzipJsonDeterministic } from "./json";
 import { openStore } from "./open";
 import { publishObject } from "./publish";
 import { storageTest } from "./storage-test";
@@ -125,12 +126,12 @@ describe("GcsStore", () => {
 
   it("publishes and replaces, verifying by reading back (a generation is not an MD5)", async () => {
     const s = open();
-    const enc = (v: string) => new TextEncoder().encode(v);
-    expect(await publishObject(s, "t.json", enc('{"a":1}'), "application/json")).toBe("written");
-    expect(await publishObject(s, "t.json", enc('{"a":1}'), "application/json")).toBe("exists");
-    expect(await publishObject(s, "t.json", enc('{"a":2}'), "application/json", "replace")).toBe(
-      "written",
-    );
+    const gz = (a: number) => gzipJsonDeterministic({ a });
+    const publish = async (a: number, mode?: "replace") =>
+      (await publishObject(s, "t.json.gz", gz(a), "application/gzip", mode)).outcome;
+    expect(await publish(1)).toBe("written");
+    expect(await publish(1)).toBe("exists");
+    expect(await publish(2, "replace")).toBe("written");
   });
 
   it("keeps its keys under the prefix", async () => {

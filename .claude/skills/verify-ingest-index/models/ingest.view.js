@@ -20,10 +20,11 @@ export const colors = { consistent: "teal", "named trace missing": "orange" };
 
 // The writer whose own variables changed: a step can leave its pc alone (a read that
 // appends the change entry, say), so compare all of them.
-const WRITER = ["wpc", "wentry", "wread", "wsaw", "wnext", "wwrote", "wbytes", "wop", "wbefore"];
+const WRITER = ["wpc", "wentry", "wread", "wnext", "wwrote", "wseen", "wmine", "wkept", "wold", "wop", "wbefore"];
 const changed = (from, to) =>
   Object.keys(to.wpc).find((k) =>
     WRITER.some((f) => to[f] && JSON.stringify(to[f][k]) !== JSON.stringify(from[f]?.[k])));
+const changedKey = (from, to) => changed(from, to);
 const who = (from, to) => {
   const w = changed(from, to);
   return w ? `${w} (${op(to.wop[w])})` : "a writer";
@@ -33,32 +34,39 @@ export const step = (action, from, to) => {
   const w = who(from, to);
   switch (action) {
     case "Start": return `${w} starts`;
-    case "Stat": return `${w} stats its object`;
-    case "RefreshGet": return `${w} finds it old and reads it`;
-    case "RefreshPut": return `${w} rewrites it (same bytes, same ETag)`;
-    case "Put": return `${w} writes its object`;
-    case "Overwrite": return `${w} overwrites it (other bytes, same hash)`;
+    case "Get": return `${w} reads its object`;
+    case "Put":
+      if (to.wpc[changedKey(from, to)] === "get") return `${w}'s write gets a 412`;
+      return from.wseen?.[changedKey(from, to)] == null
+        ? `${w} writes its object`
+        : `${w} writes it again (a new ETag)`;
     case "Verify":
-      return to.wpc[changed(from, to)] === "failed"
-        ? `${w}'s verification fails (gone, or another writer's bytes)`
+      return to.wpc[changedKey(from, to)] === "failed"
+        ? `${w}'s verification fails (gone, or another writer's content)`
         : `${w} verifies its object`;
-    case "ExpectedEntry": return `${w} writes its change entry`;
+    case "StatOld": return `${w} reads the ETags of the traces it will replace`;
+    case "WriteEntry": return `${w} writes its change entry`;
     case "Read": return `${w} reads the pointer`;
     case "Cas": return to.meta.ver !== from.meta.ver ? `${w} moves the pointer` : `${w} gets a 412`;
-    case "DeleteReplaced": return `${w} deletes the traces it replaced`;
+    case "DeleteReplaced":
+      return set(to.objects).length < set(from.objects).length
+        ? `${w} deletes the traces it replaced (If-Match holds)`
+        : `${w}'s deletes get a 412 (written since): kept`;
     case "Fail": return `${w}'s pointer write fails`;
     case "UnlistRead": return `${w} checks whether the pointer lists its object`;
-    case "UnlistDelete": return `${w} deletes its object (not listed)`;
+    case "UnlistDelete":
+      return set(to.objects).length < set(from.objects).length
+        ? `${w} deletes its object (not listed, If-Match holds)`
+        : `${w}'s delete gets a 412 (written since)`;
     case "Crash": return `${w} dies`;
     case "SweepList": return "the sweep lists the session's objects";
     case "SweepNamed": return "the sweep reads the pointer";
     case "SweepNamedNow": return "the sweep reads the pointer again";
     case "SweepStat": return "the sweep stats an old unnamed object";
     case "SweepDelete":
-      if (to.spc === "idle") return "the sweep's delete gets a 412 (other bytes): the session's sweep errs";
       return set(to.objects).length < set(from.objects).length
         ? "the sweep deletes it (If-Match holds)"
-        : "the sweep finds it gone";
+        : "the sweep's delete gets a 412 (written since)";
     case "Tick": return "30 minutes pass";
     case "Finished": return null;
     default: return action;

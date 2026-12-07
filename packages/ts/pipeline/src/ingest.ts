@@ -33,6 +33,7 @@ import {
   decodeMetadata,
   decodeTrace,
   deleteSpans,
+  deleteUnlessWrittenSince,
   encodeKeyPath,
   ensureLayout,
   getBytes,
@@ -224,15 +225,19 @@ function retractHashIfCreating(
   return existing === null ? retractHash : undefined;
 }
 
+/** After a publish gave up: delete the trace object it created, unless the pointer lists it (the
+ * pointer write may have landed and only its answer been lost) or another publish has written
+ * it since, which means to name it (`deleteUnlessWrittenSince`). */
 async function removeTraceUnlessListed(
   store: Store,
   owner: string,
   archive: string,
   contentHash: string,
+  etag: string | undefined,
 ): Promise<void> {
   const now = await readMetadata(store, owner, archive);
   if (!now?.traces.some((t) => t.content_hash === contentHash)) {
-    await store.delete(keys.trace(owner, archive, contentHash));
+    await deleteUnlessWrittenSince(store, keys.trace(owner, archive, contentHash), etag);
   }
 }
 
@@ -311,7 +316,7 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
   }
   input.guard?.(before);
 
-  const outcome = await publishObject(
+  const { outcome, created, etag } = await publishObject(
     store,
     keys.trace(owner, archive, trace.content_hash),
     gzipJsonDeterministic(trace),
@@ -433,19 +438,33 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
           },
     };
   };
+  // A replace deletes each trace it replaced If-Match the ETag it read just before its pointer
+  // write (F6). A publish that names one of them on top of the replace planned against the
+  // pointer the replace wrote (a plan is refused once the head it read is gone), so it writes the
+  // object again after this read and the delete fails. A trace with no ETag is left for the sweep.
+  const replaceable = new Map<string, string>();
+  const readReplaced = async ({ replaced }: IngestDecision) => {
+    replaceable.clear();
+    for (const hash of replaced) {
+      const stat = await store.stat(keys.trace(owner, archive, hash));
+      if (stat?.etag) replaceable.set(hash, stat.etag);
+    }
+  };
   let decided: IngestDecision;
   try {
     ({ decided } = await updateMetadataWithChange(store, owner, archive, step, {
-      expected: before,
+      beforeWrite: readReplaced,
     }));
   } catch (err) {
-    if (outcome === "written") {
-      await removeTraceUnlessListed(store, owner, archive, trace.content_hash);
+    if (created) {
+      await removeTraceUnlessListed(store, owner, archive, trace.content_hash, etag);
     }
     throw err;
   }
   const { duplicate, replaced } = decided;
-  for (const hash of replaced) await store.delete(keys.trace(owner, archive, hash));
+  for (const hash of replaced) {
+    await deleteUnlessWrittenSince(store, keys.trace(owner, archive, hash), replaceable.get(hash));
+  }
 
   if (input.replace) {
     await sweepTraces(store, { sessions: [{ owner, archive_id: archive }], now });

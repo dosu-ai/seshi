@@ -15,6 +15,8 @@ import {
   archiveId,
   FsStore,
   getBytes,
+  gunzipJson,
+  gzipJsonDeterministic,
   keys,
   publishObject,
   readMetadata,
@@ -25,6 +27,8 @@ import {
   updateMetadata,
 } from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+const gz = (text: string) => gzipJsonDeterministic({ text });
 
 const formats = new FormatRegistry(BUILTIN_FORMATS);
 const HOUR = 60 * 60 * 1000;
@@ -112,12 +116,14 @@ describe.each([
   /** An unnamed trace object in the session's folder, `ms` old. */
   async function orphan(sessionId: string, hash: string, ms: number, owner = "alice") {
     const key = keys.trace(owner, archive(sessionId, owner), hash);
-    await store.put(key, new TextEncoder().encode("left behind"));
+    await store.put(key, gz("left behind"));
     backend.age(key, ms);
     return key;
   }
 
   const exists = async (key: string) => (await getBytes(store, key)) !== null;
+  const textOf = async (key: string) =>
+    gunzipJson<{ text: string }>((await getBytes(store, key)) as Uint8Array).text;
 
   it("lists each object's last change when asked", async () => {
     await store.put("a/one", new Uint8Array([1, 2, 3]));
@@ -151,11 +157,9 @@ describe.each([
   it("a publish that reuses an object writes it again, so its age is now", async () => {
     await upload("s1", meta() + user("hello") + reply("hi"));
     const key = await orphan("s1", "c".repeat(64), 2 * HOUR);
-    const outcome = await publishObject(store, key, new TextEncoder().encode("other"), "x/y");
+    const { outcome } = await publishObject(store, key, gz("other"), "x/y");
     expect(outcome).toBe("exists");
-    expect(new TextDecoder().decode((await getBytes(store, key)) as Uint8Array)).toBe(
-      "left behind",
-    );
+    expect(await textOf(key)).toBe("left behind");
     const modified = Date.parse((await store.stat(key))?.modified as string);
     expect(Date.now() - modified).toBeLessThan(60_000);
     const report = await sweepTraces(store);
@@ -170,7 +174,7 @@ describe.each([
     const racing: Store = Object.create(store);
     racing.list = async (prefix, options) => {
       const page = await store.list(prefix, options);
-      if (options?.details) await publishObject(store, key, new Uint8Array([1]), "x/y");
+      if (options?.details) await publishObject(store, key, gz("again"), "x/y");
       return page;
     };
     const report = await sweepTraces(racing);

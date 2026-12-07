@@ -1,7 +1,8 @@
-// F2 (Ingest.tla NamedTracesExist, MCIngest.cfg): two uploads of the same new session at once
-// (a retry after a client timeout). The first wrote the trace object; its pointer write fails,
-// and removeTraceUnlessListed deletes the object, which the second had found ("exists") and
-// then names.
+// F2 (Ingest.tla NamedTracesExist, MCIngestParallel.cfg), fixed: two uploads of the same new
+// session at once (a retry after a client timeout). The first writes the trace object and its
+// pointer write fails; the second finds the object and names it. removeTraceUnlessListed used to
+// delete it, since no pointer listed it yet. Now the second upload writes the object again with
+// a new ETag, and the give-up deletes only If-Match the ETag its own write left: a 412 keeps it.
 import { readMetadata } from "@seshi/store";
 import { archive, metadataKey, OWNER, pauseAt, tempStore, traceKey, upload, verdict } from "./harness";
 

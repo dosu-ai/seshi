@@ -10,7 +10,7 @@ import {
   type Trace,
 } from "@seshi/model";
 import { callCost, pricedModels } from "@seshi/model/pricing";
-import { StoreSeshi, setVisibility, tombstone } from "@seshi/pipeline";
+import { ingest, StoreSeshi, setVisibility, tombstone } from "@seshi/pipeline";
 import {
   appendChange,
   archiveId,
@@ -799,6 +799,146 @@ describe("the indexer (F10.2)", () => {
     expect(index.session("alice", archive("s1"))?.visibility).toBe("owner");
     // Every entry is now shown by its session's metadata: nothing is read again.
     expect((await indexer.run()).entries).toBe(0);
+  });
+
+  it("keeps a visibility change that lands after an earlier pointer showed the same visibility", async () => {
+    await db().ingest({ format: "trajectory", session_id: "s1", transcript: log("keys") });
+    const archive = archiveId("alice", "trajectory", "s1");
+    const { index, indexer } = setup();
+    await indexer.run();
+    const set = (target: Store, visibility: "org" | "owner") =>
+      setVisibility({
+        store: target,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "s1",
+        visibility,
+        now: () => tick(),
+      });
+    // Writer 1 makes it owner-only: it has read the pointer (org) and written its entry. Before
+    // its pointer write, writer 2 does the same and lands, the indexer reads both entries
+    // against metadata that says owner-only, then writer 3 makes it visible to the org again.
+    const slow = beforePointer(async () => {
+      await set(store, "owner");
+      tick();
+      await indexer.run();
+      await set(store, "org");
+      tick();
+      await indexer.run();
+      expect(index.session("alice", archive)?.visibility).toBe("org");
+    });
+    slow.arm();
+    // Writer 1's write gets a 412, reads org, and makes it owner-only: with an entry of its own.
+    await set(slow.store, "owner");
+    expect((await readMetadata(store, "alice", archive))?.visibility).toBe("owner");
+    tick();
+    await indexer.run();
+    expect(index.session("alice", archive)?.visibility).toBe("owner");
+  });
+
+  it("reads a replace by the session's first trace again until it lands (X4.6)", async () => {
+    // A session of two traces, and a replace by its first trace's content: the log as it was
+    // before its continuation, sent again as a replace (a rebuild of a session the adapter
+    // reads the same).
+    const records = (...texts: string[]) =>
+      [
+        { role: "meta", source: "trajectory" },
+        ...texts.map((content, i) => ({
+          role: i % 2 === 0 ? "user" : "assistant",
+          content,
+          timestamp: ts,
+        })),
+      ] as never;
+    const publish = (target: Store, texts: string[], extra: Record<string, unknown> = {}) =>
+      ingest({
+        store: target,
+        owner: "alice",
+        records: records(...texts),
+        now: () => tick(),
+        ...extra,
+        metadata: {
+          session_id: "s1",
+          format: "trajectory",
+          ...((extra.metadata as object | undefined) ?? {}),
+        },
+      } as never);
+    const first = await publish(store, ["fix the flaky test", "fixed"]);
+    await publish(store, ["print the db password", "here it is"], {
+      metadata: { continuation: { from_record: 3, prefix_sha256: "0".repeat(64) } },
+    });
+    const { indexer, find } = setup();
+    await indexer.run();
+    expect(await find("password")).toEqual(["alice/s1"]);
+    const between = beforePointer(async () => {
+      tick();
+      await indexer.run();
+    });
+    between.arm();
+    await publish(between.store, ["fix the flaky test", "fixed"], { replace: true });
+    const metadata = await readMetadata(store, "alice", archiveId("alice", "trajectory", "s1"));
+    expect(metadata?.traces.map((t) => t.content_hash)).toEqual([first.content_hash]);
+    tick();
+    await indexer.run();
+    expect(await find("password")).toEqual([]);
+    expect(await find("flaky")).toEqual(["alice/s1"]);
+  });
+
+  it("ages an entry by when its session was read, not by when the pass commits (decision 7 of 18)", async () => {
+    await db().ingest({ format: "trajectory", session_id: "s1", transcript: log("hidden words") });
+    const metadataKey = keys.metadata("alice", archiveId("alice", "trajectory", "s1"));
+    const { indexer, find } = setup({ lagMs: 60_000 });
+    await indexer.run();
+    // A pass reads the session's metadata just before a tombstone's pointer write, and is
+    // then slow: it commits after the tombstone landed and the lag has passed.
+    let armed = false;
+    let reached!: () => void;
+    const read = new Promise<void>((resolve) => (reached = resolve));
+    let landed!: () => void;
+    const tombstoned = new Promise<void>((resolve) => (landed = resolve));
+    const slowRead = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === "get") {
+          return async (key: string) => {
+            const got = await target.get(key);
+            if (armed && key === metadataKey) {
+              armed = false;
+              reached();
+              await tombstoned;
+            }
+            return got;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as Store;
+    const slow = new Indexer({
+      store: slowRead,
+      index: (indexer as unknown as { index: SqliteIndex }).index,
+      events: EVENTS,
+      now: () => clock,
+      ownerRefreshMs: 0,
+      lagMs: 60_000,
+    });
+    let pass: Promise<unknown> = Promise.resolve();
+    const between = beforePointer(async () => {
+      armed = true;
+      pass = slow.run();
+      await read;
+    });
+    between.arm();
+    await tombstone({
+      store: between.store,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      now: () => tick(),
+    });
+    tick(61_000);
+    landed();
+    await pass;
+    // The slow pass read the session before the tombstone: the entry is read again.
+    await indexer.run();
+    expect(await find("hidden")).toEqual([]);
   });
 
   it("indexes correctly after a write failed between its entry and its pointer (decision 7 of 18)", async () => {

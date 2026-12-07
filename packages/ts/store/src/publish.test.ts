@@ -75,43 +75,43 @@ describe("updateMetadataWithChange (decision 7 of 18)", () => {
     expect((await readChanges(store, "alice")).entries).toHaveLength(1);
   });
 
-  it("writes the entry a retry finds it needs, once, when the expected pointer needed none", async () => {
+  it("writes each attempt's entry after the read its pointer write depends on", async () => {
     await updateMetadata(store, "alice", archive, () => session);
-    // The caller expected a private session (no entry needed); the pointer says otherwise.
-    const done = await updateMetadataWithChange(store, "alice", archive, makePrivate, {
-      expected: { ...session, visibility: "owner" },
-    });
-    expect(done.change).not.toBeNull();
-    expect((await readChanges(store, "alice")).entries).toHaveLength(1);
-    expect((await readMetadata(store, "alice", archive))?.visibility).toBe("owner");
-  });
-
-  it("keeps the one entry it wrote when another writer makes it retry", async () => {
-    await updateMetadata(store, "alice", archive, () => session);
+    const order: string[] = [];
     let raced = false;
     const racing = new Proxy(store, {
       get(target, prop, receiver) {
         if (prop === "get") {
           return async (key: string) => {
+            if (key === keys.metadata("alice", archive)) order.push("read");
+            const read = await target.get(key);
             if (!raced && key === keys.metadata("alice", archive)) {
               raced = true;
-              const read = await target.get(key);
               // Another writer lands between this read and the conditional write.
               await updateMetadata(target, "alice", archive, (m) =>
                 m ? { ...m, project: "github.com/acme/widget" } : null,
               );
-              return read;
             }
-            return target.get(key);
+            return read;
+          };
+        }
+        if (prop === "put") {
+          return (key: string, body: Uint8Array, options?: PutOptions) => {
+            order.push(key.includes("/changes/") ? "change" : "metadata");
+            return target.put(key, body, options);
           };
         }
         return Reflect.get(target, prop, receiver);
       },
     });
-    await updateMetadataWithChange(racing, "alice", archive, makePrivate, {
+    const done = await updateMetadataWithChange(racing, "alice", archive, makePrivate, {
       sleep: async () => {},
     });
-    expect((await readChanges(store, "alice")).entries).toHaveLength(1);
+    // The first attempt's write got a 412: its entry names a change that did not land then,
+    // and the second attempt writes its own after its own read.
+    expect(order).toEqual(["read", "change", "metadata", "read", "change", "metadata"]);
+    expect(done.attempts).toHaveLength(2);
+    expect((await readChanges(store, "alice")).entries).toHaveLength(2);
     expect(await readMetadata(store, "alice", archive)).toMatchObject({
       visibility: "owner",
       project: "github.com/acme/widget",
