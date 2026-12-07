@@ -480,7 +480,7 @@ describe("runHook (F9.1)", () => {
         kind: "seen",
         session_id: "a",
         cwd: wt,
-        places: { [wt]: expect.objectContaining({ checkoutFolders: [main] }) },
+        places: { [wt]: expect.objectContaining({ checkoutFolders: [{ cwd: main }] }) },
       }),
     ]);
   });

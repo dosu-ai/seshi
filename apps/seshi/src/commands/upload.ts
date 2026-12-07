@@ -488,11 +488,12 @@ async function upload(
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;
     const place = placeOf(cwd);
+    const { read: _, ...facts } = historyFacts(agent, history, now);
     const decision = decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        ...historyFacts(agent, history, now),
+        ...facts,
         ...(info.started_at ? { started: info.started_at } : {}),
       },
       host.platform,

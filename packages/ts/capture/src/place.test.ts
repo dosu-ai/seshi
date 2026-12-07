@@ -397,7 +397,7 @@ describe("git files", () => {
     write("home/.copilot/wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
     const fresh = placeOf(wt);
     const kept = keepable(fresh);
-    expect(kept).toMatchObject({ checkoutFolders: [join(dir, "app")] });
+    expect(kept).toMatchObject({ checkoutFolders: [{ cwd: join(dir, "app") }] });
     const state = { [wt]: [{ ...(kept as Omit<KeptPlace, "at">), at: "2026-12-01T00:00:00Z" }] };
     // The same repo and checkout now: read as it is.
     expect(lastRead(state, wt, fresh)).toEqual([]);
@@ -405,15 +405,41 @@ describe("git files", () => {
     const now = placeOf(wt);
     expect(now.repo?.root).toBe(join(dir, "home"));
     expect(lastRead(state, wt, now)).toMatchObject([
-      { cwd: wt, checkoutFolders: [join(dir, "app")] },
+      { cwd: wt, checkoutFolders: [{ cwd: join(dir, "app") }] },
     ]);
     const { read: _, ...where } = placesFor(state, wt, [wt]);
-    expect(where.was?.map((p) => p.checkoutFolders)).toEqual([[join(dir, "app")]]);
-    expect(where.seen?.map((p) => p.checkoutFolders)).toEqual([undefined, [join(dir, "app")]]);
+    const app = [{ cwd: join(dir, "app") }];
+    expect(where.was?.map((p) => p.checkoutFolders)).toEqual([app]);
+    expect(where.seen?.map((p) => p.checkoutFolders)).toEqual([undefined, app]);
     // As the uploader, status, the status line and doctor judge it: the checkout's rule holds.
     const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
     expect(decide({ rules, ...where })).toMatchObject({ capture: false, level: "folder" });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a folder a worktree's link leads out to by its checkout's folder, though in no repo",
+    () => {
+      write("app/.git/HEAD", "ref: refs/heads/main\n");
+      write("app/.git/worktrees/wt/commondir", "../..\n");
+      write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+      write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+      mkdirSync(join(dir, "plain"));
+      symlinkSync(join(dir, "plain"), join(dir, "wt/plain"));
+      const folder = join(dir, "wt/plain");
+      const kept = keepable(placeOf(folder));
+      expect(kept).toEqual({
+        real: join(dir, "plain"),
+        checkoutFolders: [{ cwd: join(dir, "app/plain") }],
+      });
+      rmSync(join(dir, "wt"), { recursive: true, force: true });
+      const state = {
+        [folder]: [{ ...(kept as Omit<KeptPlace, "at">), at: "2026-12-01T00:00:00Z" }],
+      };
+      const { read: _, ...where } = placesFor(state, folder);
+      const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
+      expect(decide({ rules, ...where })).toMatchObject({ capture: false, level: "folder" });
+    },
+  );
 
   it("gives an earlier reading of another checkout at the same path, its root the same", () => {
     // A worktree of app at wt, then wt reused for a worktree of web: the root's name is the same.
@@ -426,10 +452,10 @@ describe("git files", () => {
     const before = keepable(placeOf(join(dir, "wt"))) as Omit<KeptPlace, "at">;
     write("wt/.git", `gitdir: ${join(dir, "web/.git/worktrees/wt")}\n`);
     const now = placeOf(join(dir, "wt"));
-    expect(now.repo?.root).toBe(before.repo.root);
+    expect(now.repo?.root).toBe(before.repo?.root);
     const kept = { [join(dir, "wt")]: [{ ...before, at: "2026-12-01T00:00:00Z" }] };
     expect(lastRead(kept, join(dir, "wt"), now).map((p) => p.checkoutFolders)).toEqual([
-      [join(dir, "app")],
+      [{ cwd: join(dir, "app") }],
     ]);
     const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
     const { read: _, ...where } = placesFor(kept, join(dir, "wt"));

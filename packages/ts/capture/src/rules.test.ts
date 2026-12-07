@@ -446,7 +446,7 @@ describe("the org's exclude list (capture.exclude)", () => {
     const now: Place = { cwd: "/home/me/.copilot/repos/copilot-worktrees/payroll/b1" };
     const was: Place = {
       ...now,
-      checkoutFolders: ["/home/me/payroll"],
+      checkoutFolders: [{ cwd: "/home/me/payroll" }],
       repo: repo({ root: now.cwd, remotes: ["github.com/acme/payroll"] }),
     };
     // What kept it out there still does, and its redaction.

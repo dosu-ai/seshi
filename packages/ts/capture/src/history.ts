@@ -8,7 +8,6 @@ import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { readFolders } from "./folders";
 import { placesFor } from "./place";
-import type { DecideInput } from "./rules";
 import {
   type CaptureState,
   keptPlaces,
@@ -137,17 +136,20 @@ export function withFound(
   };
 }
 
-/** What `decide` judges `history`'s session by, besides the rules. */
+/** What `decide` judges `history`'s session by, besides the rules; and what was read now of
+ * every folder it is judged by (`read`), its parents' too, to keep (`keepablePlaces`). */
 export function historyFacts(
   agent: CaptureAgent,
   history: History,
   now: Date,
-): Pick<DecideInput, "place" | "was" | "seen"> & ReturnType<typeof stateFacts> {
+): ReturnType<typeof placesFor> & ReturnType<typeof stateFacts> {
   const { session, state } = history;
   const others = otherFolders(state, agent.name, session, session.cwd);
   const kept = keptPlaces(state, agent.name, session);
-  const { read: _, ...where } = placesFor(kept, session.cwd, others);
-  return { ...where, ...stateFacts(state, agent.name, session, now) };
+  return {
+    ...placesFor(kept, session.cwd, others),
+    ...stateFacts(state, agent.name, session, now),
+  };
 }
 
 /** Write what `history` found of a session into `into`, its entry in the state. `found` can be

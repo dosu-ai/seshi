@@ -17,7 +17,14 @@ import {
   readUntrustedRepoFile,
   tryRealpath,
 } from "./files";
-import { type CheckoutFolder, type DecideInput, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
+import {
+  type CheckoutFolder,
+  type DecideInput,
+  normalizeRemote,
+  type Place,
+  type RepoConfig,
+  within,
+} from "./rules";
 import { type KeptPlace, readingKey } from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
@@ -374,24 +381,29 @@ export function placeOf(cwd: string | undefined): Place {
 }
 
 /** What of `place` is worth keeping for when its folder is gone, trimmed to what the rules go
- * by (`KeptPlace`). None for a folder in no repo, whose rules go by its path alone. */
+ * by (`KeptPlace`). None for a folder in no repo and no worktree's checkout, whose rules go by
+ * its path alone. */
 export function keepable(place: Place): Omit<KeptPlace, "at"> | undefined {
   const repo = place.repo;
-  if (repo === undefined) return undefined;
-  const { capture, visibility, invalid } = repo.config;
+  if (repo === undefined && place.checkoutFolders === undefined) return undefined;
+  const config = repo?.config;
   return {
     ...(place.real ? { real: place.real } : {}),
     ...(place.checkoutFolders ? { checkoutFolders: place.checkoutFolders } : {}),
-    repo: {
-      root: repo.root,
-      name: repo.name,
-      remotes: repo.remotes,
-      config: {
-        ...(capture !== undefined ? { capture } : {}),
-        ...(visibility !== undefined ? { visibility } : {}),
-        ...(invalid !== undefined ? { invalid } : {}),
-      },
-    },
+    ...(repo && config
+      ? {
+          repo: {
+            root: repo.root,
+            name: repo.name,
+            remotes: repo.remotes,
+            config: {
+              ...(config.capture !== undefined ? { capture: config.capture } : {}),
+              ...(config.visibility !== undefined ? { visibility: config.visibility } : {}),
+              ...(config.invalid !== undefined ? { invalid: config.invalid } : {}),
+            },
+          },
+        }
+      : {}),
   };
 }
 

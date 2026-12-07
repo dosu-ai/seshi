@@ -338,14 +338,32 @@ describe("the folders a session keeps (places)", () => {
       { ...place("/home"), at: "2026-12-03T00:00:00.000Z" },
       { ...changed, at: "2026-12-02T00:00:00.000Z" },
     ]);
-    // At most MAX_READINGS of one folder, the oldest going.
+    // Every repo it was in stays, however many.
     for (const [i, root] of ["/a", "/b", "/c"].entries()) {
       keepPlaces(session, { "/w": place(root) }, `2026-12-0${4 + i}T00:00:00.000Z`);
     }
-    expect(session.places?.["/w"]?.map((r) => r.repo.root)).toEqual(["/c", "/b", "/a", "/home"]);
-    expect(newReadings(session, { "/w": place("/c"), "/v": place("/v") })).toEqual({
+    expect(session.places?.["/w"]?.map((r) => r.repo?.root)).toEqual([
+      "/c",
+      "/b",
+      "/a",
+      "/home",
+      "/w",
+    ]);
+  });
+
+  it("finds what to keep: a reading of a repo not held there yet, or one that reads differently", () => {
+    const session: SessionState = { agent: "fake", session_id: "s", first_seen: "x" };
+    keepPlaces(session, { "/w": place("/w") }, "2026-12-01T00:00:00.000Z");
+    // The same as held: nothing to write.
+    expect(newReadings(session, { "/w": place("/w") })).toBeUndefined();
+    expect(newReadings(session, { "/w": place("/w"), "/v": place("/v") })).toEqual({
       "/v": place("/v"),
     });
+    // Its repo turned capture off since: the reading replaces the one that allowed it.
+    const off = { repo: { ...place("/w").repo, config: { capture: false as const } } };
+    expect(newReadings(session, { "/w": off })).toEqual({ "/w": off });
+    const moved = { repo: { ...place("/w").repo, remotes: ["github.com/acme/other"] } };
+    expect(newReadings(session, { "/w": moved })).toEqual({ "/w": moved });
   });
 
   it("reads a session's own over its parents', and nothing of another session's", () => {
@@ -371,6 +389,6 @@ describe("the folders a session keeps (places)", () => {
     with_("other", { "/c": place("/c") });
     const kept = keptPlaces(state, "fake", child);
     expect(Object.keys(kept).sort()).toEqual(["/a", "/b"]);
-    expect(kept["/a"]?.map((r) => r.repo.root)).toEqual(["/child-a", "/root-a"]);
+    expect(kept["/a"]?.map((r) => r.repo?.root)).toEqual(["/child-a", "/root-a"]);
   });
 });

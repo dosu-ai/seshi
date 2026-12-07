@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ShippedPrefix } from "@seshi/model";
 import { readText, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
-import type { DecideInput, PauseWindow, RepoConfig } from "./rules";
+import type { CheckoutFolder, DecideInput, PauseWindow, RepoConfig } from "./rules";
 
 export const STATE_SCHEMA = "seshi/capture-state/1";
 
@@ -128,8 +128,8 @@ export interface SessionState {
    * (`403 excluded`, no `entry`). Nothing more of it is sent, whatever later happens to its folder
    * or the list, until `seshi capture resend --session` asks. What was sent before stays. */
   excluded?: { at: string; message: string; entry?: string; from?: "server" | "config" };
-  /** What seshi read of each of the session's folders that was in a repo, by folder: the latest
-   * reading of each repo and checkout seen there (`readingKey`), at most `MAX_READINGS`. Once a
+  /** What seshi read of each of the session's folders that was in a repo or mapped to a checkout,
+   * by folder: the latest reading of each repo and checkout seen there (`readingKey`). Once a
    * folder reads differently (a worktree removed before the upload, another repo found around it,
    * or another checkout at the same path), the session is held to the stricter of the folder as
    * read now and each other reading (`DecideInput.was`). */
@@ -174,14 +174,15 @@ export interface CaptureState {
   problems?: { sign_in?: Problem; upload?: Problem };
 }
 
-/** A folder as seshi read it while it was in a repo, with what the rules go by: its repo's root,
- * name, remotes and the capture settings of its `.seshi/config.toml`, the folder with links
- * resolved, and the same folder in each main checkout; `at` is when. */
+/** A folder as seshi read it while it was in a repo or a worktree's link led out of one, with what
+ * the rules go by: its repo's root, name, remotes and the capture settings of its
+ * `.seshi/config.toml`, the folder with links resolved, and the same folder in each main
+ * checkout; `at` is when. */
 export interface KeptPlace {
   at: string;
   real?: string;
-  checkoutFolders?: string[];
-  repo: {
+  checkoutFolders?: CheckoutFolder[];
+  repo?: {
     root: string;
     name: string;
     remotes: string[];
@@ -189,21 +190,29 @@ export interface KeptPlace {
   };
 }
 
-/** How long a left-out session with no file of its own stays kept once its agent's store no longer
- * has it (`SessionState.swept_at`). */
+/** How long a left-out session with no file of its own stays kept once a sweep that read its
+ * agent's store no longer finds it there (`SessionState.swept_at`). */
 export const LEFT_OUT_KEPT_MS = 30 * 24 * 3600 * 1000;
-
-/** How many readings of one folder a session keeps: past it, the one read longest ago goes. */
-export const MAX_READINGS = 4;
 
 /** Which repo and checkout a reading of a folder is of: a later reading of the same replaces it
  * (a changed `.seshi/config.toml`), one of another is kept beside it. */
 export function readingKey(place: {
   repo?: { root: string };
-  checkoutFolders?: readonly string[];
+  checkoutFolders?: readonly CheckoutFolder[];
 }): string | undefined {
-  if (place.repo === undefined) return undefined;
-  return [place.repo.root, ...(place.checkoutFolders ?? [])].join("\n");
+  if (place.repo === undefined && place.checkoutFolders === undefined) return undefined;
+  return JSON.stringify([place.repo?.root ?? null, place.checkoutFolders ?? []]);
+}
+
+/** All of a reading a decision goes by: two that differ here judge a session differently. */
+function readingText(place: Omit<KeptPlace, "at">): string {
+  const repo = place.repo;
+  const config = repo?.config;
+  return JSON.stringify([
+    readingKey(place),
+    place.real ?? null,
+    repo ? [repo.name, repo.remotes, config?.capture, config?.visibility, config?.invalid] : null,
+  ]);
 }
 
 /** Keep on `session` what was read of `places`' folders at `at`: each reading over an older one
@@ -222,21 +231,25 @@ export function keepPlaces(
     if (had) readings.splice(i, 1);
     readings.push({ ...place, at });
     readings.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-    session.places = { ...session.places, [folder]: readings.slice(0, MAX_READINGS) };
+    session.places = { ...session.places, [folder]: readings };
     changed = true;
   }
   return changed;
 }
 
-/** The readings of `folders` (`placeOf`'s, by folder) that `session` does not hold yet, of a repo
- * and checkout it has no reading of there: what to keep (`keepPlaces`). */
+/** The readings of `read` (`keepablePlaces`, by folder) that `session` does not hold as they are:
+ * of a repo and checkout it has no reading of there, or that reads differently now (its
+ * `.seshi/config.toml` or remotes changed). What to keep (`keepPlaces`); none when nothing
+ * changed. */
 export function newReadings(
   session: Pick<SessionState, "places">,
   read: Record<string, Omit<KeptPlace, "at">> | undefined,
 ): Record<string, Omit<KeptPlace, "at">> | undefined {
   const fresh = Object.entries(read ?? {}).filter(
     ([folder, place]) =>
-      !(session.places?.[folder] ?? []).some((r) => readingKey(r) === readingKey(place)),
+      !(session.places?.[folder] ?? []).some(
+        ({ at: _, ...r }) => readingText(r) === readingText(place),
+      ),
   );
   return fresh.length > 0 ? Object.fromEntries(fresh) : undefined;
 }
