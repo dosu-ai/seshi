@@ -121,7 +121,7 @@ old text promptly, so it needs a decision of its own.
 
 ## Coverage and sync
 
-Last confirmed to describe the code at commit **`SYNC_COMMIT`**.
+Last confirmed to describe the code at commit **`43157439c6d0028c8e8f8b423d79ad55da391824`**.
 
 | Model step | Code |
 |---|---|
@@ -138,7 +138,7 @@ Last confirmed to describe the code at commit **`SYNC_COMMIT`**.
 To see whether a change needs another look:
 
 ```bash
-git diff --stat SYNC_COMMIT -- packages/ts/pipeline/src/ingest.ts packages/ts/pipeline/src/backfill.ts packages/ts/pipeline/src/pipeline.ts packages/ts/store/src/publish.ts packages/ts/store/src/stamp.ts packages/ts/store/src/store.ts packages/ts/store/src/sweep.ts packages/ts/store/src/fs.ts packages/ts/search/src/indexer.ts packages/ts/search/src/sqlite.ts spec/layout.md
+git diff --stat 43157439c6d0028c8e8f8b423d79ad55da391824 -- packages/ts/pipeline/src/ingest.ts packages/ts/pipeline/src/backfill.ts packages/ts/pipeline/src/pipeline.ts packages/ts/store/src/publish.ts packages/ts/store/src/stamp.ts packages/ts/store/src/store.ts packages/ts/store/src/sweep.ts packages/ts/store/src/fs.ts packages/ts/search/src/indexer.ts packages/ts/search/src/sqlite.ts spec/layout.md
 ```
 
 If the diff touches a function in the table, read the change against the model step it maps to.
