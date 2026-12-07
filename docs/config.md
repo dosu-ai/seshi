@@ -786,7 +786,8 @@ which the uploader downloads; this one can only add to it. Each entry is
   everything under it: `~/clients` is `~/clients/x`, not `~/clients-old`. Its symbolic links are
   resolved too (up to its first wildcard). A git worktree outside its checkout, such as the
   ones the GitHub Copilot app makes under `~/.copilot/repos`, is in the folders its checkout is
-  in: `~/work/payroll` also keeps out its worktrees elsewhere, at the same subfolder.
+  in, and so is a submodule in one: `~/work/payroll` also keeps out its worktrees elsewhere, at
+  the same subfolder.
 
 In both, `*` matches within one path segment and `**` across any number of them, none included
 (`~/work/**/secrets` is `~/work/secrets` too). Blank entries and `#` comments are skipped. From

@@ -67,6 +67,9 @@ export interface Place {
   cwd?: string;
   /** `cwd` with symbolic links resolved, when it differs. */
   real?: string;
+  /** The same folder in the repo's main checkout, for a folder in a git worktree outside it (an
+   * app's own copy, such as the GitHub Copilot app's), or in a submodule of one: links resolved. */
+  checkoutFolder?: string;
   repo?: {
     root: string;
     /** The repository's name: its main checkout's folder, also for a worktree of it. */
@@ -81,9 +84,6 @@ export interface Place {
     /** The working folder relative to the root (`packages/api`, `/`-separated); none at the
      * root. */
     path?: string;
-    /** The repository's main checkout, for a worktree outside it (an app's own copy, such as
-     * the GitHub Copilot app's): the folder its `commondir` names the `.git` of, links resolved. */
-    checkout?: string;
   };
 }
 
@@ -225,9 +225,7 @@ export function toolCallsRedactedBy(
  * there keeps them out here too. Only that: a `.git` file can name any checkout, so nothing
  * turns capture on through it. */
 function inCheckout(place: Place): Place | undefined {
-  const checkout = place.repo?.checkout;
-  if (checkout === undefined) return undefined;
-  return { cwd: place.repo?.path ? `${checkout}/${place.repo.path}` : checkout };
+  return place.checkoutFolder === undefined ? undefined : { cwd: place.checkoutFolder };
 }
 
 function listedIn(

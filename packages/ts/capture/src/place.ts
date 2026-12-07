@@ -230,6 +230,24 @@ function checkoutOutside(repo: {
   return within(repo.root, checkout, process.platform) ? undefined : checkout;
 }
 
+/** The same folder in the main checkout, for `folder` in a git worktree outside it, links
+ * resolved; for a repo nested in such a worktree (a submodule), through the worktree around it. */
+function inMainCheckout(
+  folder: string,
+  repo: NonNullable<ReturnType<typeof findRepo>>,
+): string | undefined {
+  for (let at: typeof repo | undefined = repo; at !== undefined; ) {
+    const checkout = checkoutOutside(at);
+    if (checkout !== undefined) {
+      const path = pathInRepo(at.root, folder);
+      return path ? `${checkout}/${path}` : checkout;
+    }
+    const parent = dirname(at.root);
+    at = parent === at.root ? undefined : findRepo(parent);
+  }
+  return undefined;
+}
+
 /** Where `cwd` is: its repo, the repo's rules, remotes and branch. `cwd` undefined gives a place
  * the rules refuse (unknown). */
 export function placeOf(cwd: string | undefined): Place {
@@ -257,7 +275,6 @@ export function placeOf(cwd: string | undefined): Place {
     const branch = headBranch(head.text);
     const remote = repoRemote(git.text ?? "");
     const path = pathInRepo(repo.root, place.real ?? cwd);
-    const checkout = checkoutOutside(repo);
     place.repo = {
       root: repo.root,
       name: repoName(repo.root, repo.commonDir),
@@ -266,8 +283,9 @@ export function placeOf(cwd: string | undefined): Place {
       ...(branch ? { branch } : {}),
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),
-      ...(checkout ? { checkout } : {}),
     };
+    const mirror = inMainCheckout(place.real ?? cwd, repo);
+    if (mirror !== undefined) place.checkoutFolder = mirror;
   }
   return place;
 }

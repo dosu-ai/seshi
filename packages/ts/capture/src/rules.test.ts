@@ -346,7 +346,8 @@ describe("the org's exclude list (capture.exclude)", () => {
       const root = `/home/me/.copilot/repos/copilot-worktrees/${checkout.split("/").pop()}/b1`;
       return {
         cwd: path ? `${root}/${path}` : root,
-        repo: repo({ root, checkout, ...(path ? { path } : {}) }),
+        checkoutFolder: path ? `${checkout}/${path}` : checkout,
+        repo: repo({ root, ...(path ? { path } : {}) }),
       };
     };
     expect(excludedBy(rules, wt("/home/me/payroll"), "linux")?.entry).toBe("/home/me/payroll");
@@ -360,7 +361,8 @@ describe("the org's exclude list (capture.exclude)", () => {
     // Windows: the checkout's folder and the worktree's subfolder use different separators.
     const win: Place = {
       cwd: "C:\\Users\\me\\.copilot\\repos\\copilot-worktrees\\payroll\\b1\\api",
-      repo: repo({ checkout: "C:\\Users\\me\\payroll", path: "api" }),
+      checkoutFolder: "C:\\Users\\me\\payroll/api",
+      repo: repo({ path: "api" }),
     };
     const winRules: CaptureRules = {
       ...DEFAULT_RULES,
