@@ -12,7 +12,7 @@ fixed, and the open one (F6) must still reproduce until it is fixed. Everything 
 script:
 
 ```bash
-.claude/skills/verify-ingest-index/check            # TLC jobs, then replays (about 2 min)
+.claude/skills/verify-ingest-index/check            # TLC jobs, then replays (about 4 min)
 .claude/skills/verify-ingest-index/check models     # TLC only
 .claude/skills/verify-ingest-index/check replays    # replays only (bun, a few seconds)
 ```
@@ -115,7 +115,10 @@ Each new unit test also fails with its fix reverted in the code.
   (`source@from_record` and its own events), so it may continue any head in `afters` in the ops:
   `h0`, or (in `MCOps`) a replace `h2` that ends at the same record. The same content may be sent
   by two writers, and a replace may find its object with other bytes under its hash (labels the
-  hash leaves out) and write its own, which counts as "written".
+  hash leaves out) and write its own, which counts as "written". An object holds one of two
+  contents (`ocontent`, the bytes less the stamp), and `Verify` fails once another writer's
+  content is there. Only a replace's content varies: a publish whose content differs would only
+  add verification failures, which end a call as `Crash` does.
 - Every write of a trace object leaves an ETag no earlier write had (the stamp), and a store
   honours `If-Match` on DELETE (S3, R2, GCS, the folder store).
 - Writers move the pointer within the indexer's lag (`FEED_LAG_MS`) of writing their entry, and
