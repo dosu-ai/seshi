@@ -149,6 +149,10 @@ export interface DecideInput {
   /** The CLI config could not be read: nothing is captured until it is fixed. */
   rulesError?: string;
   place: Place;
+  /** `place`'s folder as seshi last read it, when it reads differently now (its repo gone with a
+   * removed worktree, or another repo found around it): the session is held to the stricter of
+   * the two, so what kept it out or redacted it there still does, and nothing there lets it in. */
+  was?: Place;
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */
   toggledAt?: string;
@@ -496,6 +500,27 @@ const PRECEDENCE: readonly LevelRule[] = [
 ];
 
 export function decide(input: DecideInput, platform: NodeJS.Platform = process.platform): Decision {
+  const now = decideAt(input, platform);
+  if (input.was === undefined) return now;
+  return stricter(now, decideAt({ ...input, place: input.was }, platform));
+}
+
+/** The stricter of `now` and `then`, the decision by the folder as last read: off over on, and
+ * redacted over not. */
+function stricter(now: Decision, then: Decision): Decision {
+  const sends = (d: Decision) => d.capture || d.frozen !== undefined;
+  const lastRead = (reason: string) => `${reason} (its folder as seshi last read it)`;
+  if (!sends(now)) return now;
+  if (!sends(then)) return { ...then, reason: lastRead(then.reason) };
+  if (now.redact_tool_calls !== undefined || then.redact_tool_calls === undefined) return now;
+  return {
+    ...now,
+    redact_tool_calls: lastRead(then.redact_tool_calls),
+    ...(then.redacted ? { redacted: then.redacted } : {}),
+  };
+}
+
+function decideAt(input: DecideInput, platform: NodeJS.Platform): Decision {
   let decision: Decision | undefined;
   for (const level of PRECEDENCE) {
     decision = level(input, platform);

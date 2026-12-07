@@ -10,9 +10,12 @@ import {
   headCommit,
   headCommitAt,
   inFolder,
+  keepable,
+  lastRead,
   parseRepoConfig,
   pathInRepo,
   placeOf,
+  placesFor,
   repoName,
   repoRemote,
 } from "./place";
@@ -381,6 +384,35 @@ describe("git files", () => {
     // The outer checkout's rule holds too.
     const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
     expect(decide({ rules, place })).toMatchObject({ capture: false, level: "folder" });
+  });
+
+  it("gives a folder's last reading when it reads differently now: gone, or another repo around it", () => {
+    // The worktree sits in a home folder that is itself a repo (dotfiles).
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/worktrees/wt/commondir", "../..\n");
+    write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+    write("home/.git/HEAD", "ref: refs/heads/main\n");
+    const wt = join(dir, "home/.copilot/wt");
+    write("home/.copilot/wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+    const fresh = placeOf(wt);
+    const kept = keepable(fresh);
+    expect(kept).toMatchObject({ checkoutFolders: [join(dir, "app")] });
+    const state = { places: { [wt]: { ...(kept as object), at: "2026-12-01T00:00:00Z" } } };
+    // The same repo now: read as it is.
+    expect(lastRead(state, wt, fresh)).toBeUndefined();
+    rmSync(wt, { recursive: true, force: true });
+    const now = placeOf(wt);
+    expect(now.repo?.root).toBe(join(dir, "home"));
+    expect(lastRead(state, wt, now)).toMatchObject({
+      cwd: wt,
+      checkoutFolders: [join(dir, "app")],
+    });
+    const { read: _, ...where } = placesFor(state, wt, [wt]);
+    expect(where.was?.checkoutFolders).toEqual([join(dir, "app")]);
+    expect(where.seen?.map((p) => p.checkoutFolders)).toEqual([undefined, [join(dir, "app")]]);
+    // As the uploader, status, the status line and doctor judge it: the checkout's rule holds.
+    const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
+    expect(decide({ rules, ...where })).toMatchObject({ capture: false, level: "folder" });
   });
 
   it("joins a checkout and its subfolder as the platform does, at a drive or share root too", () => {

@@ -17,7 +17,7 @@ import {
   readUntrustedRepoFile,
   tryRealpath,
 } from "./files";
-import { type CheckoutFolder, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
+import { type CheckoutFolder, type DecideInput, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
 import type { CaptureState, KeptPlace } from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
@@ -376,7 +376,7 @@ export function placeOf(cwd: string | undefined): Place {
 /** What of `place` is worth keeping for when its folder is gone: its repo and the same folder in
  * its main checkout. None for a folder in no repo, whose rules go by its path alone. */
 export function keepable(place: Place): Omit<KeptPlace, "at"> | undefined {
-  if (place.repo === undefined && place.checkoutFolder === undefined) return undefined;
+  if (place.repo === undefined && place.checkoutFolders === undefined) return undefined;
   const { cwd: _, ...kept } = place;
   return kept;
 }
@@ -393,21 +393,42 @@ export function keepablePlaces(
   return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
-/** `fresh`, where `folder` is now; when it is in no repo any more (removed since), as seshi last
- * read it there (`CaptureState.places`): a removed worktree's checkout rules still hold. */
-export function orKept(
+/** `folder` as seshi last read it (`CaptureState.places`), when it reads differently now as
+ * `fresh`: its repo gone (a worktree removed before the upload), or another repo found around it. */
+export function lastRead(
   state: Pick<CaptureState, "places">,
   folder: string | undefined,
   fresh: Place,
-): Place {
-  if (fresh.repo !== undefined || folder === undefined) return fresh;
+): Place | undefined {
+  if (folder === undefined) return undefined;
   const kept = state.places?.[folder];
-  if (kept === undefined) return fresh;
+  if (kept === undefined || fresh.repo?.root === kept.repo?.root) return undefined;
   const { at: _, ...was } = kept;
   return { ...was, cwd: folder };
 }
 
-/** Where `folder` is: `placeOf`, or as last read there when its repo is gone (`orKept`). */
-export function placeIn(state: Pick<CaptureState, "places">, folder: string | undefined): Place {
-  return orKept(state, folder, placeOf(folder));
+/** Where a session is judged: `folder` read now (`place`), and as last read when that differs
+ * (`was`); each of `others` read now, with its last reading too when that differs (`seen`). `read`
+ * is what was read now, for keeping (`keepablePlaces`). */
+export function placesFor(
+  state: Pick<CaptureState, "places"> | undefined,
+  folder: string | undefined,
+  others: readonly string[] = [],
+): Pick<DecideInput, "place" | "was" | "seen"> & {
+  read: (readonly [string | undefined, Place])[];
+} {
+  const read = [folder, ...others].map((f) => [f, placeOf(f)] as const);
+  const last = (f: string | undefined, fresh: Place) =>
+    state ? lastRead(state, f, fresh) : undefined;
+  const [[, place] = [folder, {}], ...rest] = read;
+  const was = last(folder, place);
+  return {
+    place,
+    ...(was ? { was } : {}),
+    seen: rest.flatMap(([f, fresh]) => {
+      const then = last(f, fresh);
+      return then ? [fresh, then] : [fresh];
+    }),
+    read,
+  };
 }

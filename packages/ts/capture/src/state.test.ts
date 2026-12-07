@@ -18,7 +18,9 @@ import {
   emptyState,
   endPause,
   isPaused,
+  keepPlaces,
   MAX_PAUSES,
+  MAX_PLACES,
   newSecret,
   pauseWindows,
   readState,
@@ -314,5 +316,26 @@ describe("one uploader per machine", () => {
     expect(takeOverStaleLock(paths, late, now)).toBe(false);
     expect(next?.held()).toBe(true);
     expect(() => statSync(`${paths.uploaderLock}.takeover`)).toThrow();
+  });
+});
+
+describe("the folders the state keeps (places)", () => {
+  it("drops past the cap only folders no session names and none read lately, oldest first", () => {
+    const state: CaptureState = { schema: "seshi/capture-state/1", agents: {}, sessions: {} };
+    const place = { repo: { root: "/r", name: "r", config: {}, remotes: [] } };
+    const old = "2026-01-01T00:00:00.000Z";
+    const places: Record<string, typeof place> = {};
+    for (let i = 0; i < MAX_PLACES; i++) places[`/old/${i}`] = place;
+    keepPlaces(state, places, old);
+    state.sessions["fake:s"] = { agent: "fake", session_id: "s", first_seen: old, cwd: "/old/0" };
+    keepPlaces(state, { "/lately/a": place }, "2026-11-20T00:00:00.000Z");
+    keepPlaces(state, { "/now/b": place }, "2026-12-07T00:00:00.000Z");
+    const kept = Object.keys(state.places ?? {});
+    // Two past the cap: two old folders went, not the one a session names, nor a recent one.
+    expect(kept).toHaveLength(MAX_PLACES);
+    expect(kept).toContain("/old/0");
+    expect(kept).toContain("/lately/a");
+    expect(kept).toContain("/now/b");
+    expect(kept).not.toContain("/old/1");
   });
 });

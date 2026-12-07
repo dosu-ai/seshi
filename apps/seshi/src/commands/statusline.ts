@@ -4,7 +4,7 @@ import {
   currentSession,
   decide,
   otherFolders,
-  placeOf,
+  placesFor,
   readRecent,
   readState,
   type StatusLine,
@@ -174,13 +174,13 @@ export async function run(ctx: CommandContext): Promise<number> {
       process.cwd();
 
   const snapshot = await captureRules(host, paths);
+  const { read: _, ...where } = placesFor(state, cwd, otherFolders(state, agent, known, cwd));
   const decision = decide(
     {
       rules: snapshot.rules,
       ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-      place: placeOf(cwd),
+      ...where,
       ...(state ? stateFacts(state, agent, known, now) : {}),
-      seen: otherFolders(state, agent, known, cwd).map(placeOf),
     },
     host.platform,
   );

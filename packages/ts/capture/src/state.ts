@@ -169,8 +169,11 @@ export interface CaptureState {
  * in its main checkout; `at` is when. */
 export type KeptPlace = Omit<Place, "cwd"> & { at: string };
 
-/** How many folders `places` keeps, the ones read longest ago going first. */
+/** How many folders `places` keeps: past it, those no session in the state names and none read
+ * in the last `PLACE_KEPT_MS` go, the ones read longest ago first. A session the sweep left out
+ * is not in the state, and its folder is read again at every sweep while it is there. */
 export const MAX_PLACES = 2000;
+export const PLACE_KEPT_MS = 30 * 24 * 3600 * 1000;
 
 /** Keep what was read of `places`' folders at `at`, over anything read of them before. */
 export function keepPlaces(
@@ -179,15 +182,24 @@ export function keepPlaces(
   at: string,
 ): void {
   if (!places) return;
+  state.places ??= {};
+  const kept = state.places;
   for (const [folder, place] of Object.entries(places)) {
-    const had = state.places?.[folder];
+    const had = kept[folder];
     if (had && had.at > at) continue;
-    state.places = { ...state.places, [folder]: { ...place, at } };
+    kept[folder] = { ...place, at };
   }
-  const kept = Object.entries(state.places ?? {});
-  if (kept.length <= MAX_PLACES) return;
-  kept.sort(([, a], [, b]) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-  state.places = Object.fromEntries(kept.slice(0, MAX_PLACES));
+  const all = Object.entries(kept);
+  if (all.length <= MAX_PLACES) return;
+  // A folder a session in the state names stays: what keeps it out or redacts it may go with it.
+  const named = new Set(
+    Object.values(state.sessions).flatMap((s) => [s.cwd, ...(s.folders ?? [])]),
+  );
+  const recent = new Date(Date.parse(at) - PLACE_KEPT_MS).toISOString();
+  const spare = all
+    .filter(([folder, place]) => !named.has(folder) && place.at < recent)
+    .sort(([, a], [, b]) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  for (const [folder] of spare.slice(0, all.length - MAX_PLACES)) delete kept[folder];
 }
 
 /** The state file cannot be read; nothing is captured until it is moved aside. */

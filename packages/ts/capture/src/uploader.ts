@@ -38,7 +38,7 @@ import {
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, keepablePlaces, placeIn, placeOf } from "./place";
+import { headCommitAt, keepable, keepablePlaces, placeOf, placesFor } from "./place";
 import {
   type Decision,
   decide,
@@ -771,7 +771,15 @@ export class Uploader {
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
       if (history.unreadable) continue;
       session = await this.keepHistory(key, history, session);
-      const place = placeIn(history.state, session.cwd);
+      const place = placeOf(session.cwd);
+      // What was read of its folder, kept for when the folder is gone, where nothing was yet (a
+      // session in the state from before seshi kept it).
+      const readHere = keepable(place);
+      if (session.cwd && readHere && !history.state.places?.[session.cwd]) {
+        const folder = session.cwd;
+        const at = this.now().toISOString();
+        await updateState(this.paths, (st) => keepPlaces(st, { [folder]: readHere }, at));
+      }
       const decision = this.judged(snapshot, history, agent);
       if (decision.excluded) {
         const excluded = decision.excluded;
@@ -955,9 +963,13 @@ export class Uploader {
         if (known) {
           // A session found newer in the agent's store than seshi's copy: the copy catches up,
           // for a session still captured.
+          // What was read of its folders, where nothing was kept yet (a session from before).
+          const folders = [known.cwd ?? found.info.cwd, ...(found.info.folders ?? [])];
+          const unread = folders.filter((f) => f !== undefined && !state.places?.[f]);
+          Object.assign(read, keepablePlaces(unread.map((f) => [f, placeOf(f)] as const)));
           if (found.keep) {
-            const place = placeIn(state, known.cwd ?? found.info.cwd);
-            if (!this.decision(snapshot, known, place, state).capture || !this.kept(found)) {
+            const folder = known.cwd ?? found.info.cwd;
+            if (!this.decision(snapshot, known, folder, state).capture || !this.kept(found)) {
               continue;
             }
           }
@@ -1032,7 +1044,7 @@ export class Uploader {
           path: found.path,
           ...learned,
           // No hook saw it: its labels come from this process's environment and its folder.
-          labels: this.resolveLabels(snapshot, placeIn(state, cwd)),
+          labels: this.resolveLabels(snapshot, placeOf(cwd)),
           labels_by: "uploader",
           first_seen: now.toISOString(),
           last_seen: new Date(found.mtimeMs).toISOString(),
@@ -1114,10 +1126,9 @@ export class Uploader {
         const dir = join(root, id);
         const session = state.sessions[sessionKey(agent.name, id)];
         if (session) {
-          const place = placeIn(state, session.cwd);
           if (
             session.excluded !== undefined ||
-            turnedOff(this.decision(snapshot, session, place, state))
+            turnedOff(this.decision(snapshot, session, session.cwd, state))
           ) {
             rmSync(dir, { recursive: true, force: true });
           }
@@ -1205,16 +1216,17 @@ export class Uploader {
   private decision(
     snapshot: RulesSnapshot,
     session: SessionState,
-    place: Place,
+    folder: string | undefined,
     state: CaptureState,
   ): Decision {
+    const others = otherFolders(state, session.agent, session, folder);
+    const { read: _, ...where } = placesFor(state, folder, others);
     return decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        place,
+        ...where,
         ...stateFacts(state, session.agent, session, this.now()),
-        seen: otherFolders(state, session.agent, session, place.cwd).map((f) => placeIn(state, f)),
       },
       this.host.platform,
     );
@@ -1365,7 +1377,7 @@ export class Uploader {
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
-      const decision = this.decision(snapshot, session, placeIn(state, session.cwd), state);
+      const decision = this.decision(snapshot, session, session.cwd, state);
       if (!decision.capture && decision.frozen === undefined) continue;
       const judged =
         decision.frozen !== undefined && !session.frozen

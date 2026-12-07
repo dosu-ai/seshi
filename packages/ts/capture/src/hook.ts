@@ -14,7 +14,7 @@ import { writeRecent } from "./current";
 import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, keepablePlaces, orKept, placeOf } from "./place";
+import { headCommitAt, keepablePlaces, placesFor } from "./place";
 import { type Decision, decide, type Place, turnedOff } from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
@@ -102,19 +102,17 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       ...(capture.folders ?? []).filter((f) => f !== cwd),
     ];
     // Read now, and kept for when a folder is gone (a worktree removed before the upload).
-    const read = [cwd, ...others].map((f) => [f, placeOf(f)] as const);
-    const [place, ...seen] = read.map(([f, fresh]) => orKept(state, f, fresh));
+    const { read, ...where } = placesFor(state, cwd, others);
     const decision = decide(
       {
         rules,
         ...(error !== undefined ? { rulesError: error } : {}),
-        place: place ?? {},
+        ...where,
         ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
-        seen,
       },
       run.host.platform,
     );
-    return { known, decision, place: place ?? {}, places: keepablePlaces(read) };
+    return { known, decision, place: where.place, places: keepablePlaces(read) };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.

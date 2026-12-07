@@ -11,7 +11,7 @@ import {
   freeze,
   isPaused,
   otherFolders,
-  placeOf,
+  placesFor,
   readSpool,
   readState,
   rebuildKey,
@@ -727,18 +727,19 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const judge = (
     folder: string | undefined,
     facts: ReturnType<typeof stateFacts>,
-    seen?: string[],
-  ) =>
-    decide(
+    seen: string[] = [],
+  ) => {
+    const { read: _, ...where } = placesFor(state, folder, seen);
+    return decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        place: placeOf(folder),
+        ...where,
         ...facts,
-        ...(seen ? { seen: seen.map(placeOf) } : {}),
       },
       host.platform,
     );
+  };
   const here = judge(cwd, stateFacts(state, "", undefined, now));
   let session:
     | { agent: string; id: string; state?: SessionState; decision: ReturnType<typeof judge> }

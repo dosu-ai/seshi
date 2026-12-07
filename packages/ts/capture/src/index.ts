@@ -37,6 +37,7 @@ export {
   headBranch,
   parseRepoConfig,
   placeOf,
+  placesFor,
   REPO_CONFIG,
 } from "./place";
 export {

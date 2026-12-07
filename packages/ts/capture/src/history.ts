@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { readFolders } from "./folders";
-import { placeIn } from "./place";
+import { placesFor } from "./place";
 import type { DecideInput } from "./rules";
 import {
   type CaptureState,
@@ -141,13 +141,11 @@ export function historyFacts(
   agent: CaptureAgent,
   history: History,
   now: Date,
-): Pick<DecideInput, "place" | "seen"> & ReturnType<typeof stateFacts> {
+): Pick<DecideInput, "place" | "was" | "seen"> & ReturnType<typeof stateFacts> {
   const { session, state } = history;
-  return {
-    place: placeIn(state, session.cwd),
-    ...stateFacts(state, agent.name, session, now),
-    seen: otherFolders(state, agent.name, session, session.cwd).map((f) => placeIn(state, f)),
-  };
+  const others = otherFolders(state, agent.name, session, session.cwd);
+  const { read: _, ...where } = placesFor(state, session.cwd, others);
+  return { ...where, ...stateFacts(state, agent.name, session, now) };
 }
 
 /** Write what `history` found of a session into `into`, its entry in the state. `found` can be
