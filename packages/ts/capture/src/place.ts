@@ -12,7 +12,7 @@ import {
 } from "node:path";
 import { repoLabel } from "@seshi/kit";
 import { GIT_CONFIG_MAX_BYTES, REPO_FILE_MAX_BYTES, readUntrustedRepoFile } from "./files";
-import { normalizeRemote, type Place, type RepoConfig, within } from "./rules";
+import { type CheckoutFolder, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -247,25 +247,40 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
-/** The same folder in each main checkout `folders` are in a git worktree of, outside it, links
- * resolved, nearest first: through a repo nested in such a worktree (a submodule), and through a
- * worktree nested in another one, each one's checkout. `folders` are one folder by its resolved
- * name and the name it was reported by: a link inside the worktree maps to both. */
+/** The same folder in each main checkout of a git worktree it is in, outside it, links resolved,
+ * nearest first: through a repo nested in such a worktree (a submodule), and through a worktree
+ * nested in another one, each one's checkout. A folder reached through a link has two names, the
+ * one it was reported by and the resolved one (`real`): the walk starts from `repo`, the resolved
+ * one's, and from the reported one's own when the link leaves its worktree. */
 function inMainCheckouts(
-  folders: readonly string[],
-  repo: NonNullable<ReturnType<typeof findRepo>>,
-): string[] {
-  const found = new Set<string>();
-  for (let at: typeof repo | undefined = repo; at !== undefined; ) {
-    const checkout = checkoutOutside(at);
-    for (const folder of folders) {
-      if (checkout === undefined || !within(folder, at.root, process.platform)) continue;
-      found.add(inFolder(checkout, pathInRepo(at.root, folder), process.platform));
+  cwd: string,
+  real: string | undefined,
+  repo: ReturnType<typeof findRepo>,
+): CheckoutFolder[] {
+  const found = new Map<string, CheckoutFolder>();
+  const platform = process.platform;
+  for (const start of real === undefined ? [repo] : [repo, findRepo(cwd)]) {
+    for (let at = start; at !== undefined; ) {
+      const checkout = checkoutOutside(at);
+      const root = at.root;
+      const [named, resolved] = [cwd, real].map((folder) =>
+        checkout !== undefined && folder !== undefined && within(folder, root, platform)
+          ? inFolder(checkout, pathInRepo(root, folder), platform)
+          : undefined,
+      );
+      const folder = named ?? resolved;
+      if (folder !== undefined) {
+        const mirror = {
+          cwd: folder,
+          ...(resolved && resolved !== folder ? { real: resolved } : {}),
+        };
+        found.set(JSON.stringify(mirror), mirror);
+      }
+      const parent = dirname(root);
+      at = parent === root ? undefined : findRepo(parent);
     }
-    const parent = dirname(at.root);
-    at = parent === at.root ? undefined : findRepo(parent);
   }
-  return [...found];
+  return [...found.values()];
 }
 
 /** Where `cwd` is: its repo, the repo's rules, remotes and branch. `cwd` undefined gives a place
@@ -278,6 +293,8 @@ export function placeOf(cwd: string | undefined): Place {
     if (real !== cwd) place.real = real;
   } catch {}
   const repo = findRepo(place.real ?? cwd);
+  const mirrors = inMainCheckouts(cwd, place.real, repo);
+  if (mirrors.length > 0) place.checkoutFolders = mirrors;
   if (repo) {
     if (repo.invalid !== undefined) {
       place.repo = {
@@ -304,8 +321,6 @@ export function placeOf(cwd: string | undefined): Place {
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),
     };
-    const mirrors = inMainCheckouts(place.real ? [place.real, cwd] : [cwd], repo);
-    if (mirrors.length > 0) place.checkoutFolders = mirrors;
   }
   return place;
 }

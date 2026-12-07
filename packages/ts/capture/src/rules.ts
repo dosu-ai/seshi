@@ -63,6 +63,13 @@ export interface RepoConfig {
   invalid?: string;
 }
 
+/** A worktree's folder in a checkout of it, as a session there would have it: by the name it was
+ * reported by, and resolved, where each is in the worktree. */
+export interface CheckoutFolder {
+  cwd: string;
+  real?: string;
+}
+
 export interface Place {
   cwd?: string;
   /** `cwd` with symbolic links resolved, when it differs. */
@@ -70,7 +77,7 @@ export interface Place {
   /** The same folder in the repo's main checkout, for a folder in a git worktree outside it (an
    * app's own copy, such as the GitHub Copilot app's) or in a submodule of one, links resolved; and
    * in each further checkout when that worktree is itself in another one's, nearest first. */
-  checkoutFolders?: string[];
+  checkoutFolders?: CheckoutFolder[];
   repo?: {
     root: string;
     /** The repository's name: its main checkout's folder, also for a worktree of it. */
@@ -226,7 +233,7 @@ export function toolCallsRedactedBy(
  * there keeps them out here too. Only that: a `.git` file can name any checkout, so nothing
  * turns capture on through it. */
 function inCheckouts(place: Place): Place[] {
-  return (place.checkoutFolders ?? []).map((cwd) => ({ cwd }));
+  return place.checkoutFolders ?? [];
 }
 
 function listedIn(
@@ -255,7 +262,8 @@ export function folderMatch(
 }
 
 /** The folder rule for `place`: the longest one it is in. A worktree outside its checkout is
- * also off where a checkout's own folder rule turns capture off (`inCheckouts`). */
+ * also off where a checkout's own folder rule turns capture off (`inCheckouts`): the longest one
+ * its folder there is in, by either name, as in the checkout itself. */
 export function folderRule(
   rules: CaptureRules,
   place: Place,
