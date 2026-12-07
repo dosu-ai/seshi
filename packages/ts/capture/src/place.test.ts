@@ -224,6 +224,26 @@ describe("git files", () => {
     expect(placeOf(join(dir, "app/vendor/lib"))).not.toHaveProperty("checkoutFolders");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "finds the checkout's folder by both names of a folder reached through a link in the worktree",
+    () => {
+      write("app/.git/HEAD", "ref: refs/heads/main\n");
+      write("app/.git/worktrees/wt/commondir", "../..\n");
+      write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+      write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+      mkdirSync(join(dir, "wt/actual/sub"), { recursive: true });
+      symlinkSync(join(dir, "wt/actual"), join(dir, "wt/link"));
+      const place = placeOf(join(dir, "wt/link/sub"));
+      expect(place.checkoutFolders).toEqual([
+        join(dir, "app/actual/sub"),
+        join(dir, "app/link/sub"),
+      ]);
+      // A rule on the name the agent reported holds.
+      const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app/link"), capture: false }] };
+      expect(decide({ rules, place })).toMatchObject({ capture: false, level: "folder" });
+    },
+  );
+
   it("finds each checkout's folder for a worktree nested in another one's worktree", () => {
     // app's worktree at wt, and lib's worktree mounted inside it at wt/libs/lib.
     for (const [repo, name, at] of [

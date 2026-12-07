@@ -247,20 +247,25 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
-/** The same folder in each main checkout `folder` is in a git worktree of, outside it, links
+/** The same folder in each main checkout `folders` are in a git worktree of, outside it, links
  * resolved, nearest first: through a repo nested in such a worktree (a submodule), and through a
- * worktree nested in another one, each one's checkout. */
-function inMainCheckouts(folder: string, repo: NonNullable<ReturnType<typeof findRepo>>): string[] {
-  const found: string[] = [];
+ * worktree nested in another one, each one's checkout. `folders` are one folder by its resolved
+ * name and the name it was reported by: a link inside the worktree maps to both. */
+function inMainCheckouts(
+  folders: readonly string[],
+  repo: NonNullable<ReturnType<typeof findRepo>>,
+): string[] {
+  const found = new Set<string>();
   for (let at: typeof repo | undefined = repo; at !== undefined; ) {
     const checkout = checkoutOutside(at);
-    if (checkout !== undefined) {
-      found.push(inFolder(checkout, pathInRepo(at.root, folder), process.platform));
+    for (const folder of folders) {
+      if (checkout === undefined || !within(folder, at.root, process.platform)) continue;
+      found.add(inFolder(checkout, pathInRepo(at.root, folder), process.platform));
     }
     const parent = dirname(at.root);
     at = parent === at.root ? undefined : findRepo(parent);
   }
-  return found;
+  return [...found];
 }
 
 /** Where `cwd` is: its repo, the repo's rules, remotes and branch. `cwd` undefined gives a place
@@ -299,7 +304,7 @@ export function placeOf(cwd: string | undefined): Place {
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),
     };
-    const mirrors = inMainCheckouts(place.real ?? cwd, repo);
+    const mirrors = inMainCheckouts(place.real ? [place.real, cwd] : [cwd], repo);
     if (mirrors.length > 0) place.checkoutFolders = mirrors;
   }
   return place;
