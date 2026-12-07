@@ -168,4 +168,63 @@ describe("deletes that judged a trace object, against a publish that will name i
     expect((await readMetadata(store, "alice", archive))?.head).toBe(named);
     expect(await store.stat(keys.trace("alice", archive, named))).not.toBeNull();
   });
+
+  describe("a replace's delete of the traces it replaced", () => {
+    const send = (over: Store, texts: string[], extra: Record<string, unknown> = {}) =>
+      ingest({
+        store: over,
+        owner: "alice",
+        records: [
+          { role: "meta", source: "trajectory" },
+          ...texts.map((content, i) => ({
+            role: i % 2 === 0 ? "user" : "assistant",
+            content,
+            timestamp: ts,
+          })),
+        ] as never,
+        metadata: { session_id: "s1", format: "trajectory" },
+        ...extra,
+      });
+    // A continuation's hash covers where it starts and its own turns, not the prefix.
+    const continuation = (over: Store) =>
+      send(over, ["now the migration", "done"], {
+        metadata: {
+          session_id: "s1",
+          format: "trajectory",
+          continuation: { from_record: 3, prefix_sha256: "0".repeat(64) },
+        },
+      });
+    // A replace with a log that ends at the same record: the continuation still fits on top.
+    const redacted = (over: Store) =>
+      send(over, ["fix the flaky test", "fixed (redacted)"], { replace: true });
+
+    it("keeps a replaced trace that the same continuation, sent again on top, names (F6)", async () => {
+      await send(store, ["fix the flaky test", "fixed"]);
+      const h1 = (await continuation(store)).content_hash;
+      // The replace moves the pointer and stops before it deletes h1.
+      const held = holding("delete", (k) => k === keys.trace("alice", archive, h1));
+      const replacing = redacted(held.store);
+      await held.reached;
+      // The continuation sent again has the hash h1: it writes the object again and names it.
+      expect((await continuation(store)).content_hash).toBe(h1);
+      held.release();
+      await replacing;
+      const named = (await readMetadata(store, "alice", archive))?.traces.map(
+        (t) => t.content_hash,
+      );
+      expect(named).toContain(h1);
+      expect(await store.stat(keys.trace("alice", archive, h1))).not.toBeNull();
+    });
+
+    it("still deletes the traces it replaced when no one wrote them since", async () => {
+      const h0 = (await send(store, ["fix the flaky test", "fixed"])).content_hash;
+      const h1 = (await continuation(store)).content_hash;
+      const h2 = (await redacted(store)).content_hash;
+      expect(await store.stat(keys.trace("alice", archive, h0))).toBeNull();
+      expect(await store.stat(keys.trace("alice", archive, h1))).toBeNull();
+      expect(
+        (await readMetadata(store, "alice", archive))?.traces.map((t) => t.content_hash),
+      ).toEqual([h2]);
+    });
+  });
 });

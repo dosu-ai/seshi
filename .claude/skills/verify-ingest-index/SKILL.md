@@ -7,12 +7,11 @@ description: Model-check seshi's session ingestion (the publish protocol, its tr
 
 Two TLA+ models check the promises that seshi's session ingestion and search indexing make in
 `spec/layout.md` ("The publish protocol", "Reading"), in every order of steps the bounds allow.
-Replays then drive the real code through each race the models found: fixed ones must stay
-fixed, and the open one (F6) must still reproduce until it is fixed. Everything is run from one
-script:
+Replays then drive the real code through each race the models found, and each must stay fixed.
+Everything is run from one script:
 
 ```bash
-.claude/skills/verify-ingest-index/check            # TLC jobs, then replays (about 4 min)
+.claude/skills/verify-ingest-index/check            # TLC jobs, then replays (about 6 min)
 .claude/skills/verify-ingest-index/check models     # TLC only
 .claude/skills/verify-ingest-index/check replays    # replays only (bun, a few seconds)
 ```
@@ -40,8 +39,7 @@ the entries it counts as done).
 
 | Job | Config | Bounds | States | Time |
 |---|---|---|---|---|
-| `ingest` | `MCIngest.cfg` | three writers, each a continuation or a replace, the same content at once allowed, any step inside the sweep (`RestOps`) | 8.9M | ~40 s |
-| `F6-continue` | `MCIngestContinue.cfg` | the same, and the continuation may also go on top of the replace (`MCOps`) | stops at the break | ~5 s |
+| `ingest` | `MCIngest.cfg` | three writers, each a continuation (on top of `h0`, or of the replace) or a replace, the same content at once allowed, any step inside the sweep | 46.8M | ~4 min |
 | `index` | `MCIndex.cfg` | three writers, each any of: owner-only, org, a continuation, a replace with the first trace, a replace with new content, a tombstone | 9.0M | ~35 s |
 | `index-chain` | `MCIndexChain.cfg` | the same, with two chained continuations and one replace | 8.2M | ~32 s |
 
@@ -49,8 +47,8 @@ the entries it counts as done).
 
 The models found five races at commit `85df9f87`, and a sixth in review. Each was replayed
 against the real code by `replay/<file>.ts`, which prints `REPRODUCED` and exits 1 while the bug
-is there, and all but F6 were then fixed. The replays stay as regression checks: `check` expects each fixed one to print
-`NOT REPRODUCED`, and F6's to print `REPRODUCED` while it is open.
+is there, and each was then fixed. The replays stay as regression checks: `check` expects each
+to print `NOT REPRODUCED`.
 
 - **F1 the sweep deleted a trace a retried upload was about to name** (`replay/ingest-sweep.ts`).
   The sweep stats an old unnamed object; a retried upload finds the object and names it; the
@@ -81,30 +79,29 @@ is there, and all but F6 were then fixed. The replays stay as regression checks:
   entries by the clock at commit, so a pass that read the metadata just before a tombstone
   landed and committed after the lag took the tombstone as done. Fix: entries are aged by the
   plan's `read_at` (`readAtOf`). Test: `search/src/indexer.test.ts`.
+- **F6 a replace deleted the trace a continuation sent again names** (`replay/ingest-continue.ts`).
+  A continuation's hash covers `source@from_record` and its own events, not the prefix
+  (`contentHash` in `packages/ts/model/src/parse.ts`). The session is `h0+h1`. A replace with a
+  log that ends at the same record as `h0` (the same turns with other text, as a redaction leaves
+  them) moves the pointer to `h2`, then deletes `h0` and `h1`. Before it deleted `h1`, the same
+  continuation sent again on top of `h2` had the hash `h1`, wrote the object again and named it,
+  and the replace's cleanup, which had no condition, deleted it. Fix: just before each attempt's
+  pointer write, a replace reads the ETags of the traces that attempt replaces (`readReplaced` in
+  `ingest.ts`, run by `updateMetadataWithChange`'s `beforeWrite`), and deletes each one
+  `If-Match` that ETag (`deleteUnlessWrittenSince`). A publish that names one of them on top of
+  the replace planned against the replace's pointer (every plan is refused once the head it read
+  is gone: `whole` and `rewrittenByBackfill` in `pipeline.ts`), so it writes the object again
+  after that read, and the delete gets a `412`. Old text is still
+  deleted at once when no one wrote it since. Test: `pipeline/src/trace-deletes.test.ts`.
 
 Evidence that the rules can fail: each fix was reverted in a scratch copy of the models, and
 the job caught it. A write of an object found there that leaves its ETag as it was, an
-unconditional give-up delete, an unconditional sweep delete, and a give-up by a replace that
-only overwrote the object each broke `NamedTracesExist` (`ingest`). Reusing an attempt's entry after a `412` broke `IndexHoldsVisibility` (`index`).
+unconditional give-up delete, an unconditional sweep delete, a give-up by a replace that only
+overwrote the object, and an unconditional delete of the replaced traces each broke
+`NamedTracesExist` (`ingest`). Reusing an attempt's entry after a `412` broke `IndexHoldsVisibility` (`index`).
 The old `shows()` for a replace broke `IndexHoldsCurrentTraces` (`index`). Aging entries at
 commit broke `IndexHoldsCurrentTraces` (`index`) and `IndexHoldsVisibility` (`index-chain`).
 Each new unit test also fails with its fix reverted in the code.
-
-## Open finding
-
-- **F6 a replace deletes the trace a continuation sent again names** (`MCIngestContinue.cfg`,
-  `replay/ingest-continue.ts`). A continuation's hash covers `source@from_record` and its own
-  events, not the prefix (`contentHash` in `packages/ts/model/src/parse.ts`). The session is
-  `h0+h1`. A replace with a log that ends at the same record as `h0` (the same turns with other
-  text, as a redaction leaves them) moves the pointer to `h2`, then deletes `h0` and `h1`. Before
-  it deletes `h1`, the same continuation is sent again on top of `h2`: its hash is `h1`, it writes
-  the object again and names it, and the replace then deletes it, since its cleanup
-  (`for (const hash of replaced) await store.delete(...)` in `ingest.ts`) has no condition. The
-  replay drives `ingest()` directly; through the upload pipeline it needs a chunk whose offset is
-  where the replaced log ends. Deferring the delete to the sweep would fix it, but a redaction
-  backfill relies on the replace deleting the old text promptly, so it needs a decision of its
-  own. When it is fixed, flip its lines in `check` (`EXPECT`, `REPLAYS`), and run the `ingest`
-  job on `MCOps` with the F6 config removed.
 
 ## Bounds and assumptions
 
@@ -113,7 +110,7 @@ Each new unit test also fails with its fix reverted in the code.
   Nothing outside them is checked.
 - Hashes are abstract. A continuation's hash is tied to where it starts, not to the prefix
   (`source@from_record` and its own events), so it may continue any head in `afters` in the ops:
-  `h0`, or (in `MCOps`) a replace `h2` that ends at the same record. The same content may be sent
+  `h0`, or a replace `h2` that ends at the same record (`MCOps`). The same content may be sent
   by two writers, and a replace may find its object with other bytes under its hash (labels the
   hash leaves out) and write its own, which counts as "written". An object holds one of two
   contents (`ocontent`, the bytes less the stamp), and `Verify` fails when the object is gone
@@ -142,10 +139,10 @@ Last confirmed to describe the code at commit **`1dc19a501c335e008efa7da3c549b3d
 
 | Model step | Code |
 |---|---|
-| `Start`, `Read`, `WriteEntry`, `Cas`, `Fail`, `Crash`, `UnlistRead`/`UnlistDelete`, `DeleteReplaced`/`Cleanup` | `packages/ts/pipeline/src/ingest.ts`: `ingest`, `removeTraceUnlessListed`, `setVisibility`, `tombstone` |
+| `Start`, `StatOld`, `Read`, `WriteEntry`, `Cas`, `Fail`, `Crash`, `UnlistRead`/`UnlistDelete`, `DeleteReplaced`/`Cleanup` | `packages/ts/pipeline/src/ingest.ts`: `ingest`, `readReplaced`, `removeTraceUnlessListed`, `setVisibility`, `tombstone` |
 | `Decide` / `DecidePublish` guard | `packages/ts/pipeline/src/pipeline.ts`: `whole` and `chunk` guards |
 | `Get`, `Put`, `Verify` (`WriteObject` in `Index.tla`) | `packages/ts/store/src/publish.ts`: `publishObject` (its `created`), `sameContent`; `packages/ts/store/src/stamp.ts`: `stamped`, `unstamped` |
-| one entry per attempt, after its read; re-decide after 412 | `packages/ts/store/src/publish.ts`: `updateMetadataWithChange`, `appendChange` |
+| one entry per attempt, after its read; `beforeWrite`; re-decide after 412 | `packages/ts/store/src/publish.ts`: `updateMetadataWithChange`, `appendChange` |
 | `UnlistDelete`, `SweepDelete` (If-Match the ETag judged) | `packages/ts/store/src/publish.ts`: `deleteUnlessWrittenSince`; `packages/ts/pipeline/src/backfill.ts` give-up |
 | `SweepList` … `SweepDelete` | `packages/ts/store/src/sweep.ts`: `sweepSession`, `deleteUnlessYoungNow`, `oldAndUnnamed` |
 | `List`, `ReadMeta`, `ReadTraces`, `Commit`, `Shows`, `TracesFrom` | `packages/ts/search/src/indexer.ts`: `drain`, `gather`, `plan` (its one retry after a missing trace), `flush`, `readAtOf`, `shows`, `tracesFrom`, `currentTraces`, `windowStart`, `FEED_LAG_MS` |

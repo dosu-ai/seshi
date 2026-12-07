@@ -20,7 +20,7 @@ export const colors = { consistent: "teal", "named trace missing": "orange" };
 
 // The writer whose own variables changed: a step can leave its pc alone (a read that
 // appends the change entry, say), so compare all of them.
-const WRITER = ["wpc", "wentry", "wread", "wnext", "wwrote", "wseen", "wmine", "wkept", "wop", "wbefore"];
+const WRITER = ["wpc", "wentry", "wread", "wnext", "wwrote", "wseen", "wmine", "wkept", "wold", "wop", "wbefore"];
 const changed = (from, to) =>
   Object.keys(to.wpc).find((k) =>
     WRITER.some((f) => to[f] && JSON.stringify(to[f][k]) !== JSON.stringify(from[f]?.[k])));
@@ -44,10 +44,14 @@ export const step = (action, from, to) => {
       return to.wpc[changedKey(from, to)] === "failed"
         ? `${w}'s verification fails (gone, or another writer's content)`
         : `${w} verifies its object`;
+    case "StatOld": return `${w} reads the ETags of the traces it will replace`;
     case "WriteEntry": return `${w} writes its change entry`;
     case "Read": return `${w} reads the pointer`;
     case "Cas": return to.meta.ver !== from.meta.ver ? `${w} moves the pointer` : `${w} gets a 412`;
-    case "DeleteReplaced": return `${w} deletes the traces it replaced`;
+    case "DeleteReplaced":
+      return set(to.objects).length < set(from.objects).length
+        ? `${w} deletes the traces it replaced (If-Match holds)`
+        : `${w}'s deletes get a 412 (written since): kept`;
     case "Fail": return `${w}'s pointer write fails`;
     case "UnlistRead": return `${w} checks whether the pointer lists its object`;
     case "UnlistDelete":

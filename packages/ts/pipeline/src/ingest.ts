@@ -438,9 +438,23 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
           },
     };
   };
+  // A replace deletes each trace it replaced If-Match the ETag it read just before its pointer
+  // write (F6). A publish that names one of them on top of the replace planned against the
+  // pointer the replace wrote (a plan is refused once the head it read is gone), so it writes the
+  // object again after this read and the delete fails. A trace with no ETag is left for the sweep.
+  const replaceable = new Map<string, string>();
+  const readReplaced = async ({ replaced }: IngestDecision) => {
+    replaceable.clear();
+    for (const hash of replaced) {
+      const stat = await store.stat(keys.trace(owner, archive, hash));
+      if (stat?.etag) replaceable.set(hash, stat.etag);
+    }
+  };
   let decided: IngestDecision;
   try {
-    ({ decided } = await updateMetadataWithChange(store, owner, archive, step));
+    ({ decided } = await updateMetadataWithChange(store, owner, archive, step, {
+      beforeWrite: readReplaced,
+    }));
   } catch (err) {
     if (created) {
       await removeTraceUnlessListed(store, owner, archive, trace.content_hash, etag);
@@ -448,7 +462,9 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
     throw err;
   }
   const { duplicate, replaced } = decided;
-  for (const hash of replaced) await store.delete(keys.trace(owner, archive, hash));
+  for (const hash of replaced) {
+    await deleteUnlessWrittenSince(store, keys.trace(owner, archive, hash), replaceable.get(hash));
+  }
 
   if (input.replace) {
     await sweepTraces(store, { sessions: [{ owner, archive_id: archive }], now });

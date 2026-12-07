@@ -530,7 +530,11 @@ Deleting a session deletes its span records and marker too.
 5. Write `metadata.json` `If-Match` the ETag read in step 3. On `412`, go back to step 3: a
    fresh read, a fresh decision, and an entry of its own, so every entry was written after a
    read that did not yet show its change. The entries of failed attempts stay.
-6. For a replace, delete the trace objects the pointer no longer lists.
+6. For a replace, delete the trace objects the pointer no longer lists, each `If-Match` the
+   ETag the replace read for it just before its write in step 5. A publish that names one of them on
+   top of the replace planned against the replace's pointer (a plan whose head is gone is
+   refused, below), so its step 1 wrote the object since, the delete fails, and the object is
+   kept for it.
 
 Every other write under `changes/` keeps the same order, entry first: a tombstone appends its
 entry, marks the session `redacted`, then deletes its objects; a visibility change appends its
@@ -541,8 +545,9 @@ So no change is ever made without its entry (at least once). A writer that dies 
 leaves an unlisted object (before 4 or 5; the next publish of the same content lists it and
 appends its own entry), or an entry for a change the pointer does not show (between 4 and 5),
 which a reader that reads the current metadata takes for no change, and which a retry follows
-with an entry of its own. Each envelope is planned against the session as it read it, so of two
-racing on one session one lands and the other is planned again (a whole log) or told where the
+with an entry of its own. Each envelope is planned against the session as it read it, and step 3
+refuses the plan once the head it read is gone, so of two racing on one session one lands and
+the other is planned again (a whole log, or a chunk whose offset still fits) or told where the
 log now ends (a chunk).
 
 A trace object that no `metadata.json` names (in `traces` or as `head`) and that is over an hour

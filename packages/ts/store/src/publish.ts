@@ -243,13 +243,16 @@ export interface PointerWithChange<U extends ChangeUpdate = ChangeUpdate>
  *
  * A failure after the entry (the pointer update gives up, the process dies) leaves the entry
  * for a change that did not happen. `step` may run more than once and must depend only on what
- * it is given. */
+ * it is given. `beforeWrite`, when given, runs for each attempt's decision just before its
+ * pointer write. */
 export async function updateMetadataWithChange<U extends ChangeUpdate>(
   store: Store,
   owner: string,
   archive: string,
   step: (current: SessionMetadata | null) => U,
-  options: Omit<UpdateOptions, "contentType"> = {},
+  options: Omit<UpdateOptions, "contentType"> & {
+    beforeWrite?: (decided: U) => Promise<void>;
+  } = {},
 ): Promise<PointerWithChange<U>> {
   const key = keys.metadata(owner, archive);
   const retries = options.retries ?? 8;
@@ -262,6 +265,7 @@ export async function updateMetadataWithChange<U extends ChangeUpdate>(
     attempts.push(decided);
     if (decided.change) change = await appendChange(store, decided.change);
     if (decided.next === null) return { written: false, value: before, change, decided, attempts };
+    await options.beforeWrite?.(decided);
     try {
       await store.put(key, encodeJson(decided.next), {
         contentType: "application/json",
