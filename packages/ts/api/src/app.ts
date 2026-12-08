@@ -129,7 +129,7 @@ function sqlOnBehalf(
     return undefined;
   }
   if (principal.role !== "service") {
-    throw new HttpError(403, "forbidden", "only a service token may send as");
+    throw new Forbidden("only a service token may send as");
   }
   if (!isOwner(as)) throw new HttpError(400, code, "as is not an owner id");
   return { as, ownOnly };

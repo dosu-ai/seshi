@@ -751,7 +751,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         if (kind === "timeout") {
           throw new QueryFailed(
             "timeout",
-            `the query was stopped after ${Math.round(limits.timeout_ms / 100) / 10} s (search.sql.timeout): narrow it, or add LIMIT`,
+            `the query ran past ${Math.round(limits.timeout_ms / 100) / 10} s: narrow it, or add LIMIT`,
           );
         }
         throw new QueryFailed(kind, message);

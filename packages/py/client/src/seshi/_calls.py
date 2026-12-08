@@ -451,9 +451,12 @@ def sql(request: m.SqlRequest) -> Call[m.SqlResult]:
 def sql_schema(
     since: str | None, until: str | None, as_: str | None = None, own_only: bool = False
 ) -> Call[m.SqlSchema]:
-    query: dict[str, QueryValue] = {"since": since, "until": until, "as": as_}
-    if own_only:
-        query["own_only"] = True
+    query: dict[str, QueryValue] = {
+        "since": since,
+        "until": until,
+        "as": as_,
+        "own_only": own_only or None,
+    }
     return Call("sqlSchema", _model(m.SqlSchema), query=query)
 
 

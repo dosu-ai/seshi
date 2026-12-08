@@ -59,9 +59,15 @@ export function sqlCell(value: unknown): string {
   return cut.replaceAll("|", "\\|");
 }
 
+/** `count` (`2 rows`), then what cut the answer and what to do about it, if anything did. */
+export function sqlCountLine(result: SqlResult, count: string): string {
+  const cut = sqlTruncationNote(result);
+  return cut === undefined ? count : `${count}, ${cut}`;
+}
+
 /** What cut an answer, and what to do about it: its row limit (add LIMIT or aggregate) or its
  * bytes (select fewer columns); undefined for a whole answer. */
-export function sqlTruncationNote(result: SqlResult): string | undefined {
+function sqlTruncationNote(result: SqlResult): string | undefined {
   switch (result.truncated_by) {
     case "rows":
       return `cut at max_rows = ${result.limits.max_rows.toLocaleString("en-US")}: add LIMIT or aggregate`;
@@ -87,7 +93,6 @@ export function sqlResultLines(result: SqlResult): string[] {
         ];
   const n = result.rows.length;
   const count = `${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"}`;
-  const cut = sqlTruncationNote(result);
-  lines.push(`${cut === undefined ? count : `${count}, ${cut}`} · ${result.elapsed_ms} ms`);
+  lines.push(`${sqlCountLine(result, count)} · ${result.elapsed_ms} ms`);
   return lines;
 }

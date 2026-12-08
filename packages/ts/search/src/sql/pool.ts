@@ -529,20 +529,12 @@ export class SqlPool {
           return;
         }
         if (this.capacity === 1) {
-          this.kill(
-            slot,
-            "memory",
-            `the query used more than ${mib} MiB (search.sql.worker_memory)`,
-          );
+          this.kill(slot, "memory", `the query used more than ${mib} MiB`);
           return;
         }
         if (slot.cancelDeadline !== undefined) {
           if (Date.now() >= slot.cancelDeadline) {
-            this.kill(
-              slot,
-              "memory",
-              `the sql worker's statements used more than ${mib} MiB (search.sql.worker_memory)`,
-            );
+            this.kill(slot, "memory", `the sql worker's statements used more than ${mib} MiB`);
           }
           return;
         }
@@ -569,7 +561,7 @@ export class SqlPool {
           error: {
             kind: "memory",
             watchdog: true,
-            message: `the sql worker used more than ${mib} MiB (search.sql.worker_memory), and this statement, its oldest, was stopped`,
+            message: `the sql worker used more than ${mib} MiB, and this statement, its oldest, was stopped`,
           },
         });
       });
@@ -599,7 +591,7 @@ export class SqlPool {
         this.kill(
           slot,
           "timeout",
-          `the query was stopped after ${seconds(timeout)} s (search.sql.timeout): narrow it, or add LIMIT`,
+          `the query ran past ${seconds(timeout)} s: narrow it, or add LIMIT`,
           id,
         ),
       timeout + this.options.graceMs,
@@ -652,11 +644,7 @@ export class SqlPool {
     const waiting = this.queue.length - places;
     if (waiting >= this.options.maxQueue) {
       return Promise.reject(
-        new SqlBusy(
-          `the sql workers are busy, with ${waiting} statements waiting; try again shortly`,
-          "queue",
-          this.options.maxQueue,
-        ),
+        new SqlBusy("the sql workers are busy; try again shortly", "queue", this.options.maxQueue),
       );
     }
     this.inFlight.set(principal, mine + 1);

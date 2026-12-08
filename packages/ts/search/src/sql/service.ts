@@ -177,13 +177,20 @@ export class SqlFailed extends Error {
 /** What a caller with the `sql` scope sees: every session for admins and services (the views
  * then carry only the window), else its own and the org's, as search. */
 export function sqlViewerFor(principal: Principal, aliases = new OwnerAliases()): Viewer {
-  const everything = seesEverything(principal);
   const own = aliases.storedAs(principal.owner);
+  if (!seesEverything(principal)) return memberViewer(own, false);
+  return { everything: true, own, canRead: () => true };
+}
+
+/** What a member who stores as `own` reads: their own sessions and the org's, or with
+ * `ownOnly` their own only. */
+function memberViewer(own: readonly string[], ownOnly: boolean): Viewer {
   return {
-    everything,
+    everything: false,
     own,
+    ...(ownOnly ? { ownOnly } : {}),
     canRead: (session: { owner: string; visibility?: Visibility }) =>
-      everything || (session.visibility ?? "org") === "org" || own.includes(session.owner),
+      own.includes(session.owner) || (!ownOnly && (session.visibility ?? "org") === "org"),
   };
 }
 
@@ -203,16 +210,8 @@ export function sqlCallerFor(
 ): SqlCaller {
   if (onBehalf !== undefined) {
     const as = aliases.canonical(onBehalf.as);
-    const own = aliases.storedAs(as);
-    const ownOnly = onBehalf.ownOnly === true;
     return {
-      viewer: {
-        everything: false,
-        own,
-        ...(ownOnly ? { ownOnly } : {}),
-        canRead: (session) =>
-          own.includes(session.owner) || (!ownOnly && (session.visibility ?? "org") === "org"),
-      },
+      viewer: memberViewer(aliases.storedAs(as), onBehalf.ownOnly === true),
       as,
       role: "member",
       // Not a valid owner id, so never a person's own key: each owner the service asks as has
@@ -434,7 +433,7 @@ export class SqlService {
       as: caller.as,
       role: caller.role,
       ...(caller.by !== undefined ? { by: caller.by } : {}),
-      ...(caller.viewer.ownOnly && caller.by !== undefined ? { own_only: true } : {}),
+      ...(caller.viewer.ownOnly ? { own_only: true } : {}),
       since: new Date(window.since).toISOString(),
       until: new Date(window.until).toISOString(),
     };
@@ -509,7 +508,11 @@ export class SqlService {
       rows: response.rows,
       truncated: truncated_by !== null,
       truncated_by,
-      limits: { max_rows: maxRows, max_bytes: SQL_MAX_BYTES, timeout_ms: this.settings.timeout },
+      limits: {
+        max_rows: limits.max_rows,
+        max_bytes: limits.max_bytes,
+        timeout_ms: limits.timeout_ms,
+      },
       elapsed_ms: response.elapsed_ms,
       timings: { server_ms, queue_ms: response.queue_ms, ...response.timings },
     };
@@ -519,7 +522,7 @@ export class SqlService {
   private busy(busy: SqlBusy, caller: SqlCaller): SqlBusy {
     if (busy.reason === "queue") {
       return new SqlBusy(
-        `${busy.message} (${busy.limit} may wait for the ${this.settings.workers} sql workers, search.sql.workers)`,
+        `the sql workers are busy, with ${busy.limit} statements waiting, the most the queue holds for the ${this.settings.workers} workers (search.sql.workers): try again shortly`,
         busy.reason,
         busy.limit,
       );
@@ -537,12 +540,16 @@ export class SqlService {
   }
 
   /** What `caller` is told of a worker's failure. Only callers who see everything get the
-   * engine's own words for the kinds in `SCOPED_MESSAGES`. The watchdog's words name their limit
-   * and quote no row; an engine's `memory` gets the statement's own limit, and for anyone else
-   * only that, whatever the engine said: a misread kind can never carry a value. */
+   * engine's own words for the kinds in `SCOPED_MESSAGES`. A timeout and the watchdog's memory
+   * quote no row and get their setting's name; an engine's `memory` gets the statement's own
+   * limit, and for anyone else only that, whatever the engine said: a misread kind can never
+   * carry a value. */
   private shown(caller: SqlCaller, error: SqlWorkerError): string {
     const { kind, message } = error;
-    if (error.watchdog) return message;
+    if (kind === "timeout") {
+      return `the query was stopped after ${this.settings.timeout / 1000} s (search.sql.timeout): narrow it, or add LIMIT`;
+    }
+    if (error.watchdog) return `${message} (search.sql.worker_memory)`;
     if (kind === "memory") {
       const limit = memoryText(this.settings.memory);
       return caller.viewer.everything
