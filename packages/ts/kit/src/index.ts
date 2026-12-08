@@ -68,6 +68,7 @@ export {
   applyFileChanges,
   commandLine,
   type FileChange,
+  isSeshiCommand,
   isSeshiHook,
   isSeshiStatusline,
   jsonText,
@@ -76,7 +77,6 @@ export {
   plannedText,
   readJsonConfig,
   readTextFile,
-  seshiHookPrograms,
   writeChangedFile,
   writeFileAtomic,
   writeJsonConfig,
@@ -101,6 +101,7 @@ export {
 export { normalizeRemote, repoLabel } from "./remote";
 export {
   captureSkill,
+  installedCommandLines,
   installSkill,
   isOurSkill,
   planSkill,
@@ -113,7 +114,6 @@ export {
   attachStatusLine,
   chainedNote,
   detachStatusLine,
-  formerLines,
   lostNote,
   type StatusLineTarget,
   savedStatusLine,

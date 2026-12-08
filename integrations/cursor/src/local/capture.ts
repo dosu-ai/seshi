@@ -26,7 +26,6 @@ import {
   commandLine,
   detachStatusLine,
   type FileChange,
-  formerLines,
   type HookCapture,
   type HookHandler,
   type InstallContext,
@@ -34,6 +33,7 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsonText,
@@ -206,17 +206,13 @@ function statusLineConfig(context: InstallContext) {
     path,
     config,
     target,
-    ...attachStatusLine(config, context.command, target, also(context)),
+    ...attachStatusLine(
+      config,
+      context.command,
+      target,
+      installedCommandLines(context, skillsDir(context)),
+    ),
   };
-}
-
-/** The command lines seshi's own entries may start with besides `context.command`'s, from the
- * state and from seshi's hooks in `hooks.json`. */
-function also(context: InstallContext): string[] {
-  const path = hooksPath(context);
-  const table = existsSync(path) ? hooksTable(readJsonConfig(path), path) : {};
-  const commands = Object.values(table).flatMap((hooks) => list(hooks).map((h) => h.command));
-  return formerLines(context, commands, AGENT);
 }
 
 /** The change uninstall makes to the CLI's config, worked out without making it. */
@@ -224,7 +220,12 @@ function planStatusLine(context: InstallContext): FileChange[] {
   const path = cliConfigPath(context);
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
-  const status = detachStatusLine(config, statusTarget(context), context.command, also(context));
+  const status = detachStatusLine(
+    config,
+    statusTarget(context),
+    context.command,
+    installedCommandLines(context, skillsDir(context)),
+  );
   if (!status.touched) return [];
   return [{ path, text: jsonText(config) }, ...status.remove.map((file) => ({ path: file }))];
 }
@@ -270,10 +271,11 @@ function planHooks(context: InstallContext): FileChange[] {
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
+  const commands = installedCommandLines(context, skillsDir(context));
   let touched = false;
   for (const event of Object.keys(table)) {
     const hooks = list(table[event]);
-    const kept = hooks.filter((h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)));
+    const kept = hooks.filter((h) => !isSeshiHook(h.command, AGENT, commands));
     if (kept.length === hooks.length) continue;
     touched = true;
     if (kept.length > 0) table[event] = kept;
@@ -287,11 +289,12 @@ function hooksConfig(context: InstallContext): { path: string; config: Record<st
   const path = hooksPath(context);
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
+  const commands = installedCommandLines(context, skillsDir(context));
   for (const event of CURSOR_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
     const hooks = list(table[event]);
     // seshi's hook moves to this command where it is; a second one, from an earlier install, goes.
-    const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commandLine(context.command)));
+    const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commands));
     const kept = hooks.filter((h) => h === ours[0] || !ours.includes(h));
     if (ours[0]) ours[0].command = command;
     else kept.push({ command });
@@ -359,9 +362,9 @@ export const cursorInstaller: Installer = {
     const path = hooksPath(context);
     const present = existsSync(path);
     const table = present ? hooksTable(readJsonConfig(path), path) : {};
+    const commands = installedCommandLines(context, skillsDir(context));
     const missing = CURSOR_EVENTS.filter(
-      (e) =>
-        !list(table[e]).some((h) => isSeshiHook(h.command, AGENT, commandLine(context.command))),
+      (e) => !list(table[e]).some((h) => isSeshiHook(h.command, AGENT, commands)),
     );
     const skill = skillStatus(skillsDir(context));
     return {
@@ -380,7 +383,7 @@ export const cursorInstaller: Installer = {
               statusTarget(context),
               AGENT,
               context.command,
-              also(context),
+              installedCommandLines(context, skillsDir(context)),
             )
           : []),
         ...skill.notes,
