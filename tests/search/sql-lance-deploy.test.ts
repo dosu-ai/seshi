@@ -586,8 +586,8 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
 
       // Only a service may ask as someone.
       await expect(admin.sql({ sql: statement, as: "alice" })).rejects.toMatchObject({
-        status: 403,
         code: "forbidden",
+        message: "only a service token may send as",
       });
       if (variant.storage !== undefined) {
         // A bucket whose sql workers hold the index's own credential, which can write: refused.
