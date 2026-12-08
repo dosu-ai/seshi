@@ -7,6 +7,7 @@ import {
   readLogsExportRequest,
   type SpanGroup,
 } from "@seshi/formats";
+import { inputHoldsCache } from "@seshi/model/pricing";
 import { describe, expect, it } from "vitest";
 import { claudeCodeAttributes } from "./otel";
 
@@ -59,9 +60,10 @@ describe("Claude Code's events", () => {
       ],
     });
     expect(records[4]).toMatchObject({ tool_call_id: "toolu_01Bash", duration_ms: 4400 });
+    // Input as the GenAI conventions count it, cache reads and writes inside: 1200 + 9000 + 400.
     expect(llm_calls.map((c) => [c.request_id, c.usage?.input_tokens, c.cost_usd])).toEqual([
-      ["req_011A", 1200, 0.0123],
-      ["req_011B", 400, 0.0101],
+      ["req_011A", 10600, 0.0123],
+      ["req_011B", 10600, 0.0101],
     ]);
     expect(llm_calls[0]).toMatchObject({
       model: "claude-sonnet-5",
@@ -71,6 +73,22 @@ describe("Claude Code's events", () => {
     });
     expect((records[2] as { llm_call?: string }).llm_call).toBe(llm_calls[0]?.id);
     expect((records[5] as { llm_call?: string }).llm_call).toBe(llm_calls[1]?.id);
+  });
+
+  it("count input with the cache inside, so a request with little cached input is priced right", () => {
+    const groups = logs("events");
+    const request = groups[0]?.spans.find((sp) => sp.name === "claude_code.api_request");
+    if (!request || !groups[0]) throw new Error("no api_request");
+    request.attributes = [
+      ...(request.attributes ?? []).filter(
+        (a) => !a.key.startsWith("cache_") && a.key !== "input_tokens",
+      ),
+      { key: "input_tokens", value: { intValue: 12000 } },
+      { key: "cache_read_tokens", value: { intValue: 400 } },
+    ];
+    const usage = adapter.normalize(request, groups[0].resource).llm_call?.usage;
+    expect(usage).toMatchObject({ input_tokens: 12400, cache_read_input_tokens: 400 });
+    expect(inputHoldsCache(usage ?? {}, OTLP_GENAI)).toBe(true);
   });
 
   it("record the account and organization as claims", () => {

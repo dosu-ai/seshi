@@ -213,6 +213,8 @@ own usage inside a Messages API request is not counted separately yet.
 | `403 … is not an otlp source in [[sources]]` | The token is not a service token for a configured `otlp` source, or it reads instead of writes |
 | `403 … is disabled` | The source has `enabled = false` |
 | `413 … limits.max_otlp_bytes` or `… limits.max_otlp_inflated_bytes` | The request is over the [batch size](#batch-size) caps: send smaller batches, or raise the key named |
+| `404` from the Console | The endpoint ends in `/v1/traces`: give the Console `https://<seshi>/otlp`, it adds `/v1/traces` itself |
+| The Console shows the destination disabled | The Console turns a destination off after a redirect (`3xx`, such as `http` to `https`), an endpoint on a non-public address, or a day of failed deliveries: fix the cause, then re-enable it from the destination's menu |
 | `415` | The exporter sent a `Content-Type` other than `application/x-protobuf` or `application/json` |
 | `partial_success` with "Full content" | The destination is in Metadata only mode, or Claude Code exports without `OTEL_LOG_USER_PROMPTS=1` |
 | Claude Code sessions with empty tool results | Tool output comes only with traces and `OTEL_LOG_TOOL_CONTENT=1` |
