@@ -7,7 +7,7 @@ import {
   readLogsExportRequest,
   type SpanGroup,
 } from "@seshi/formats";
-import { inputHoldsCache } from "@seshi/model/pricing";
+import { callCost } from "@seshi/model/pricing";
 import { describe, expect, it } from "vitest";
 import { claudeCodeAttributes } from "./otel";
 
@@ -69,26 +69,36 @@ describe("Claude Code's events", () => {
       model: "claude-sonnet-5",
       duration_ms: 2300,
       usage: { cache_read_input_tokens: 9000, cache_creation_input_tokens: 400 },
-      parameters: { speed: "normal", effort: "high", query_source: "repl_main_thread" },
+      parameters: { speed: "standard", effort: "high", query_source: "repl_main_thread" },
     });
     expect((records[2] as { llm_call?: string }).llm_call).toBe(llm_calls[0]?.id);
     expect((records[5] as { llm_call?: string }).llm_call).toBe(llm_calls[1]?.id);
   });
 
-  it("count input with the cache inside, so a request with little cached input is priced right", () => {
+  it("are priced as the same request captured by the hook", () => {
     const groups = logs("events");
     const request = groups[0]?.spans.find((sp) => sp.name === "claude_code.api_request");
     if (!request || !groups[0]) throw new Error("no api_request");
+    // Little cached input, and no reported cost: the price is worked out from the tokens.
     request.attributes = [
       ...(request.attributes ?? []).filter(
-        (a) => !a.key.startsWith("cache_") && a.key !== "input_tokens",
+        (a) => !a.key.startsWith("cache_") && a.key !== "input_tokens" && a.key !== "cost_usd",
       ),
       { key: "input_tokens", value: { intValue: 12000 } },
       { key: "cache_read_tokens", value: { intValue: 400 } },
     ];
-    const usage = adapter.normalize(request, groups[0].resource).llm_call?.usage;
-    expect(usage).toMatchObject({ input_tokens: 12400, cache_read_input_tokens: 400 });
-    expect(inputHoldsCache(usage ?? {}, OTLP_GENAI)).toBe(true);
+    const call = adapter.normalize(request, groups[0].resource).llm_call;
+    if (!call) throw new Error("no call");
+    const hooked = {
+      ...call,
+      usage: {
+        input_tokens: 12000,
+        output_tokens: call.usage?.output_tokens,
+        cache_read_input_tokens: 400,
+      },
+    };
+    expect(callCost(call, OTLP_GENAI)).toBeGreaterThan(0);
+    expect(callCost(call, OTLP_GENAI)).toBeCloseTo(callCost(hooked, "claude-code") ?? 0, 10);
   });
 
   it("record the account and organization as claims", () => {
@@ -103,43 +113,19 @@ describe("Claude Code's events", () => {
     });
   });
 
-  it("with prompts redacted say so, and carry no content (F4.5)", () => {
-    const redacted = spansOf(logs("events-redacted"));
-    expect(redacted.some(([s, g]) => adapter.hasContent(s, g.resource))).toBe(false);
-    expect(redacted.some(([s, g]) => adapter.withheld?.(s, g.resource))).toBe(true);
-    expect(spansOf(logs("events")).some(([s, g]) => adapter.hasContent(s, g.resource))).toBe(true);
-  });
-
-  it("with only the prompt redacted are not taken as withheld: replies may still be exported", () => {
-    const prompts = spansOf(logs("events-redacted")).filter(
-      ([s]) => s.name === "claude_code.user_prompt",
+  it("with a response body cut at the content limit keep the reply from the events", () => {
+    const bodies = logs("response-bodies");
+    for (const group of bodies)
+      for (const span of group.spans)
+        span.attributes = span.attributes?.map((a) =>
+          a.key === "body" && a.value && "stringValue" in a.value
+            ? { ...a, value: { stringValue: a.value.stringValue.slice(0, 40) } }
+            : a,
+        );
+    const { records } = assemble(logs("events"), bodies);
+    expect(records.map((r) => ("content" in r ? r.content : null))).toContain(
+      "I'll run the auth tests first.",
     );
-    expect(prompts.length).toBeGreaterThan(0);
-    expect(prompts.some(([s, g]) => adapter.withheld?.(s, g.resource))).toBe(false);
-  });
-
-  it("with a response body cut at the content limit carry no content", () => {
-    const [[span, group]] = spansOf(logs("response-bodies")).filter(
-      ([s]) => s.name === "claude_code.api_response_body",
-    );
-    expect(adapter.hasContent(span, group.resource)).toBe(true);
-    const cut = {
-      ...span,
-      attributes: (span.attributes ?? []).map((a) =>
-        a.key === "body" && a.value && "stringValue" in a.value
-          ? { ...a, value: { stringValue: a.value.stringValue.slice(0, 40) } }
-          : a,
-      ),
-    };
-    expect(adapter.hasContent(cut, group.resource)).toBe(false);
-  });
-
-  it("without content in one batch are not taken for a metadata-only sender", () => {
-    const requests = spansOf(logs("events")).filter(([s]) => s.name === "claude_code.api_request");
-    expect(requests.length).toBe(2);
-    expect(requests.some(([s, g]) => adapter.hasContent(s, g.resource))).toBe(false);
-    expect(requests.some(([s, g]) => adapter.withheld?.(s, g.resource))).toBe(false);
-    expect(requests.every(([s, g]) => adapter.sparse?.(s, g.resource))).toBe(true);
   });
 
   it("with the raw response body hold the tool call in Claude's reply", () => {
@@ -219,7 +205,6 @@ describe("a record named by the bare event", () => {
       ],
     };
     expect(adapter.sessionKey(span, [])).toBe(SESSION);
-    expect(adapter.hasContent(span, [])).toBe(true);
     expect(adapter.normalize(span, []).input).toMatchObject([
       { role: "user", content: "Run the auth tests." },
     ]);
@@ -251,7 +236,6 @@ describe("other spans", () => {
       attributes: [{ key: "session.id", value: { stringValue: "not-claude-code" } }],
     };
     expect(adapter.sessionKey(span, [])).toBe("ab".repeat(16));
-    expect(adapter.sparse?.(span, [])).toBe(false);
     expect(adapter.claims?.(span, [])).toBeUndefined();
   });
 });

@@ -160,6 +160,25 @@ describe("POST /otlp/v1/logs", () => {
     expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(2);
   });
 
+  it("takes a batch whose prompt alone is redacted: replies may still be exported", async () => {
+    const all = fixture("events.otlp-logs.json");
+    const records = all.resourceLogs[0].scopeLogs[0].logRecords;
+    // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
+    const prompt = records.find((r: any) => r.body.stringValue === "claude_code.user_prompt");
+    // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
+    prompt.attributes = prompt.attributes.map((a: any) =>
+      a.key === "prompt" ? { ...a, value: { stringValue: "<REDACTED>" } } : a,
+    );
+    all.resourceLogs[0].scopeLogs[0].logRecords = records.filter(
+      // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
+      (r: any) => r === prompt || r.body.stringValue === "claude_code.api_request",
+    );
+    const response = await send("logs", all, "json");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({});
+    expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(3);
+  });
+
   it("answers a body that is not an ExportLogsServiceRequest with 400", async () => {
     const response = await send("logs", "not a request", "json");
     expect(response.status).toBe(400);

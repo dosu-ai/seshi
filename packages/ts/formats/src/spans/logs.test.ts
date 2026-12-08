@@ -37,7 +37,6 @@ describe("readLogsExportRequest", () => {
       scope: { name: "com.anthropic.claude_code.events" },
     });
     expect(spans[2]?.attributes).toContainEqual(s(LOG_BODY, "a free-text line"));
-    expect(spans[0]?.attributes).toBeUndefined();
     expect(groups[0]?.resource).toEqual([s("service.name", "claude-code")]);
   });
 

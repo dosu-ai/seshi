@@ -180,6 +180,8 @@ function callOf(view: SpanView, part: SpanPart): LlmCall {
     const value = a.string(key);
     if (value) parameters[key] = value;
   }
+  // Claude Code says "normal" for what pricing calls "standard".
+  if (parameters.speed === "normal") parameters.speed = "standard";
   if (Object.keys(parameters).length > 0) call.parameters = parameters;
   return call;
 }
