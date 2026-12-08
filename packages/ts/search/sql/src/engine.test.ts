@@ -259,6 +259,9 @@ describe("the lance extension's signature", () => {
   /** The warm databases an engine holds, to read their settings before a statement locks them. */
   const warmOf = (engine: DuckdbEngine) =>
     (engine as unknown as { ready: { connection: DuckDBConnection }[] }).ready;
+  /** The extension file the engine has checked in this process, if any. */
+  const verifiedOf = (engine: DuckdbEngine) =>
+    (engine as unknown as { verified?: { path: string } }).verified;
   const unsigned = async (connection: DuckDBConnection) =>
     (
       await connection.runAndReadAll("SELECT current_setting('allow_unsigned_extensions')")
@@ -273,23 +276,27 @@ describe("the lance extension's signature", () => {
     await engine.warm();
     const [first] = warmOf(engine);
     expect(await unsigned(first?.connection as DuckDBConnection)).toBe(false);
-    // The first database goes to a statement; the next one opens without checking.
+    const file = verifiedOf(engine)?.path as string;
+    expect(file).toEndWith("lance.duckdb_extension");
+    // The first database goes to a statement; the next one opens without checking, and then
+    // turns the check back on, so nothing else it loads goes unchecked.
     expect(await engine.run(request("a"))).toMatchObject({ ok: true });
     await engine.warm();
     const [second] = warmOf(engine);
-    expect(await unsigned(second?.connection as DuckDBConnection)).toBe(true);
+    expect(await unsigned(second?.connection as DuckDBConnection)).toBe(false);
+    expect(verifiedOf(engine)?.path).toBe(file);
     expect(await engine.run(request("b"))).toMatchObject({ ok: true });
 
     // The file changes: the next database checks it again.
-    const file = join(extensions, "v2.0.1", "linux_amd64", "lance.duckdb_extension");
     const { atime, mtime } = statSync(file);
+    const before = verifiedOf(engine);
     try {
       utimesSync(file, atime, new Date(mtime.getTime() + 1000));
       // One opened before the change may be warm already: use it up.
       while (warmOf(engine).length > 0) await engine.run(request("c"));
       await engine.warm();
-      const [third] = warmOf(engine);
-      expect(await unsigned(third?.connection as DuckDBConnection)).toBe(false);
+      expect(warmOf(engine)).toHaveLength(1);
+      expect(verifiedOf(engine)).not.toEqual(before);
     } finally {
       utimesSync(file, atime, mtime);
     }

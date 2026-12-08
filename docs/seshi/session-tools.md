@@ -383,9 +383,12 @@ API's does not.
    checks the extension's signature as it loads it, which takes about 300 ms over its 300 MB,
    so a worker checks it once: its first database loads it with the check, and later ones load
    the same file, already loaded and checked in the process, with `allow_unsigned_extensions =
-   true` while the file's device, inode, size and modification time are unchanged (read again
-   after the load; a changed file means the database is discarded and the next one checks the
-   signature again). A statement cannot load anything itself: the statement check refuses
+   true` while the file's device, inode, size, modification and change times are unchanged,
+   then set it back to `false` before anything else runs. The file is read again after the
+   load: a changed file means the database is discarded and the next one checks the signature
+   again, and a file changed while the first loaded it is not recorded. This catches an
+   upgrade in place; the extension folder is trusted as the server's own binary is, since
+   whoever can write there can replace the server too. A statement cannot load anything itself: the statement check refuses
    `LOAD` and `INSTALL`, autoloading is off, and the configuration is locked in step 3;
 2. creates the views from `setup.views` that the statement names (a view's name appearing
    anywhere in its text as a word, in any case): a view opens its Lance tables as it is

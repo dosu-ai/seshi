@@ -187,12 +187,14 @@ interface FileId {
   ino: number;
   size: number;
   mtimeMs: number;
+  /** Changed by any write or rename, and not settable as mtime is. */
+  ctimeMs: number;
 }
 
 function fileId(path: string): FileId | undefined {
   try {
-    const { dev, ino, size, mtimeMs } = statSync(path);
-    return { path, dev, ino, size, mtimeMs };
+    const { dev, ino, size, mtimeMs, ctimeMs } = statSync(path);
+    return { path, dev, ino, size, mtimeMs, ctimeMs };
   } catch {
     return undefined;
   }
@@ -205,7 +207,8 @@ function sameFile(was: FileId): boolean {
     now.dev === was.dev &&
     now.ino === was.ino &&
     now.size === was.size &&
-    now.mtimeMs === was.mtimeMs
+    now.mtimeMs === was.mtimeMs &&
+    now.ctimeMs === was.ctimeMs
   );
 }
 
@@ -334,11 +337,15 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
    * that bound a query (memory, threads) and the lock come per query, after the views. */
   private async openWarm(): Promise<void> {
     let instance: DuckDBInstance | undefined;
+    let connection: DuckDBConnection | undefined;
     try {
       // The extension's signature is checked once per process (about 300 ms over its 300 MB):
       // later databases load the same file, already loaded and checked in this process, without
       // checking it again, as long as it is still the same file.
-      const verified = this.verified !== undefined && sameFile(this.verified);
+      // The extension folder is trusted as the server's own binary is: this guards against an
+      // upgrade in place, not against someone who can write there.
+      const was = this.verified;
+      const verified = was !== undefined && sameFile(was);
       instance = await DuckDBInstance.create(":memory:", {
         extension_directory: extensionDirectory(this.env),
         autoinstall_known_extensions: "false",
@@ -348,7 +355,8 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         // Nothing spills to disk: a query past memory_limit fails instead.
         temp_directory: "",
       });
-      const connection = await instance.connect();
+      connection = await instance.connect();
+      const loadAt = Date.now();
       try {
         await connection.run("LOAD lance");
       } catch (err) {
@@ -356,24 +364,31 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
           `DuckDB's lance extension could not be loaded from ${extensionDirectory(this.env)}: ${messageOf(err)}`,
         );
       }
+      // Nothing else this database loads goes unchecked.
+      if (verified) await connection.run("SET allow_unsigned_extensions = false");
       const loaded = await loadedFrom(connection);
-      if (verified) {
-        const was = this.verified as FileId;
+      if (verified && was !== undefined) {
         if (loaded !== was.path || !sameFile(was)) {
           // Changed under us: this database goes, and another checks the signature again.
-          this.verified = undefined;
+          if (this.verified === was) this.verified = undefined;
+          connection.closeSync();
           instance.closeSync();
+          connection = undefined;
           instance = undefined;
           return this.openWarm();
         }
       } else if (loaded !== undefined) {
-        this.verified = fileId(loaded);
+        // Recorded only if it was not changed while it loaded: else the file checked might not
+        // be the one recorded, and the next database checks again.
+        const id = fileId(loaded);
+        if (id !== undefined && id.ctimeMs < loadAt) this.verified = id;
       }
       // Lance's times are UTC; TIMESTAMPTZ shows them so.
       await connection.run("SET TimeZone = 'UTC'");
       this.ready.push({ instance, connection });
       this.failure = undefined;
     } catch (err) {
+      connection?.closeSync();
       instance?.closeSync();
       this.failure = messageOf(err);
     }
