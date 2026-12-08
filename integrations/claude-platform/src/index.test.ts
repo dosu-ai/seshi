@@ -81,12 +81,12 @@ describe("the Claude Platform integration", () => {
   it("finds no content in a metadata-only destination's spans (F4.5)", () => {
     const groups = spansOf("managed-agents-metadata-only");
     expect(groups.flatMap((g) => g.spans).length).toBe(10);
-    expect(groups.some((g) => g.spans.some((sp) => adapter.hasContent(sp, g.resource)))).toBe(
-      false,
-    );
+    expect(
+      groups.some((g) => g.spans.some((sp) => adapter.content(sp, g.resource) === "present")),
+    ).toBe(false);
     expect(
       spansOf("managed-agents-session").some((g) =>
-        g.spans.some((sp) => adapter.hasContent(sp, g.resource)),
+        g.spans.some((sp) => adapter.content(sp, g.resource) === "present"),
       ),
     ).toBe(true);
   });
