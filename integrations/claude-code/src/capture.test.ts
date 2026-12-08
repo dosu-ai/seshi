@@ -436,6 +436,24 @@ describe("the installer (F9.6)", () => {
     expect(existsSync(chain)).toBe(false);
   });
 
+  it("knows its status line by the command install ran it with, whatever its name", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { type: "command", command: "~/.claude/my-line.py" };
+    writeFileSync(settings(), JSON.stringify({ statusLine: theirs }));
+    const wrapped = { ...host, command: ["/opt/tools/session-wrapper"] };
+    await claudeCodeInstaller.install(wrapped);
+    // A second install leaves theirs saved, rather than saving its own line, which would run itself.
+    await claudeCodeInstaller.install(wrapped);
+    const chain = chainedStatusPath(wrapped);
+    expect(JSON.parse(readFileSync(chain, "utf8"))).toEqual({ statusLine: theirs });
+    expect((await claudeCodeInstaller.status(wrapped)).notes).toEqual([
+      expect.stringContaining(`yours is kept in ${chain}`),
+    ]);
+    await claudeCodeInstaller.uninstall(wrapped);
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
   it("removes only its own entries on uninstall", async () => {
     mkdirSync(join(home, ".claude"));
     writeFileSync(

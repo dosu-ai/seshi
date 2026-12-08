@@ -375,7 +375,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   }
   if (Object.keys(table).length === 0) delete settings.hooks;
   else settings.hooks = table;
-  const status = detachStatusLine(settings, statusTarget(context));
+  const status = detachStatusLine(settings, statusTarget(context), context.command);
   return [
     ...status.remove.map((file) => ({ path: file })),
     ...(touched || status.touched ? [{ path, text: jsonText(settings) }] : []),
@@ -461,7 +461,7 @@ export const claudeCodeInstaller: Installer = {
     if (present && missing.length > 0 && missing.length < CLAUDE_CODE_EVENTS.length) {
       notes.push(`hooks missing for ${missing.join(", ")}: run seshi capture install claude-code`);
     }
-    notes.push(...statusLineNotes(settings, statusTarget(context), AGENT));
+    notes.push(...statusLineNotes(settings, statusTarget(context), AGENT, context.command));
     const skill = skillStatus(skillsDir(context));
     return {
       installed: present && missing.length === 0,

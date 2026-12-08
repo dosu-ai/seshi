@@ -119,6 +119,10 @@ describe("hook commands", () => {
     expect(isSeshiHook("my-wrap hook cursor stop", "claude-code", "my-wrap")).toBe(false);
     expect(isSeshiStatusline("/opt/seshi statusline")).toBe(true);
     expect(isSeshiStatusline("my-line")).toBe(false);
+    expect(isSeshiStatusline("my-wrap statusline --chain f")).toBe(false);
+    expect(isSeshiStatusline("my-wrap statusline --chain f", "my-wrap")).toBe(true);
+    expect(isSeshiStatusline("my-wrap statusline", "my-wrap")).toBe(true);
+    expect(isSeshiStatusline("my-wrapper statusline", "my-wrap")).toBe(false);
   });
 });
 

@@ -276,7 +276,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   const path = settingsPath(context);
   if (existsSync(path)) {
     const settings = readJsoncConfig(path);
-    const status = detachStatusLine(settings, statusTarget(context));
+    const status = detachStatusLine(settings, statusTarget(context), context.command);
     if (status.touched) changes.push({ path, text: jsoncConfigText(path, settings) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
@@ -353,7 +353,12 @@ export const copilotCliInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
         ...(existsSync(settings)
-          ? statusLineNotes(readJsoncConfig(settings), statusTarget(context), AGENT)
+          ? statusLineNotes(
+              readJsoncConfig(settings),
+              statusTarget(context),
+              AGENT,
+              context.command,
+            )
           : []),
         ...skill.notes,
       ],

@@ -209,7 +209,7 @@ function planStatusLine(context: InstallContext): FileChange[] {
   const path = cliConfigPath(context);
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
-  const status = detachStatusLine(config, statusTarget(context));
+  const status = detachStatusLine(config, statusTarget(context), context.command);
   if (!status.touched) return [];
   return [{ path, text: jsonText(config) }, ...status.remove.map((file) => ({ path: file }))];
 }
@@ -358,7 +358,12 @@ export const cursorInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install cursor`]
           : []),
         ...(existsSync(cliConfigPath(context))
-          ? statusLineNotes(readJsonConfig(cliConfigPath(context)), statusTarget(context), AGENT)
+          ? statusLineNotes(
+              readJsonConfig(cliConfigPath(context)),
+              statusTarget(context),
+              AGENT,
+              context.command,
+            )
           : []),
         ...skill.notes,
       ],

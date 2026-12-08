@@ -354,7 +354,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   const settings = settingsPath(context);
   if (existsSync(settings)) {
     const config = readJsonConfig(settings);
-    const status = detachStatusLine(config, statusTarget(context));
+    const status = detachStatusLine(config, statusTarget(context), context.command);
     if (status.touched) changes.push({ path: settings, text: jsonText(config) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
@@ -432,7 +432,7 @@ export const antigravityInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
         ...(existsSync(settings)
-          ? statusLineNotes(readJsonConfig(settings), statusTarget(context), AGENT)
+          ? statusLineNotes(readJsonConfig(settings), statusTarget(context), AGENT, context.command)
           : []),
         ...skill.notes,
       ],

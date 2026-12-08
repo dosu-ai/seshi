@@ -139,7 +139,12 @@ export function isSeshiHook(command: unknown, agent: string, own?: string): bool
   );
 }
 
-export function isSeshiStatusline(command: unknown): boolean {
+export function isSeshiStatusline(command: unknown, own?: string): boolean {
   if (typeof command !== "string") return false;
+  if (
+    own !== undefined &&
+    (command === `${own} statusline` || command.startsWith(`${own} statusline `))
+  )
+    return true;
   return /(^|[\\/\s"'])seshi(\.exe)?["']?\s+statusline(\s|$)/.test(command);
 }

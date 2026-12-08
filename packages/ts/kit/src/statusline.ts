@@ -40,6 +40,7 @@ export function attachStatusLine(
   target: StatusLineTarget,
 ): { chain?: Record<string, unknown>; notes: string[] } {
   const status = settings.statusLine as { command?: unknown; padding?: unknown } | undefined;
+  const own = commandLine(command);
   const ours = (chained: boolean) =>
     commandLine([
       ...command,
@@ -51,7 +52,7 @@ export function attachStatusLine(
     settings.statusLine = { type: "command", command: ours(false), padding: 0 };
     return { notes: [] };
   }
-  if (isSeshiStatusline(status.command)) {
+  if (isSeshiStatusline(status.command, own)) {
     settings.statusLine = { ...status, command: ours(savedStatusLine(target.chain) !== undefined) };
     return { notes: [] };
   }
@@ -73,13 +74,17 @@ export function attachStatusLine(
 
 /** Take seshi's status line out of `settings`, putting back one it chained. Changes nothing on
  * disk: returns whether the settings changed, and the files for the caller to remove when it
- * writes them. A saved status line that is not a file throws here, before anything changed. */
+ * writes them. A saved status line that is not a file throws here, before anything changed.
+ * `command` is the one install ran seshi by, so a status line it wrote is known by it too. */
 export function detachStatusLine(
   settings: Record<string, unknown>,
   target: StatusLineTarget,
+  command: readonly string[],
 ): { touched: boolean; remove: string[] } {
   const status = settings.statusLine as { command?: unknown } | undefined;
-  if (!status || !isSeshiStatusline(status.command)) return { touched: false, remove: [] };
+  if (!status || !isSeshiStatusline(status.command, commandLine(command))) {
+    return { touched: false, remove: [] };
+  }
   const kind = fileKind(target.chain);
   if (kind === "other") {
     throw new Error(`${target.chain} is not a file; move it aside, then run again`);
@@ -107,9 +112,10 @@ export function statusLineNotes(
   settings: Record<string, unknown>,
   target: StatusLineTarget,
   installAgent: string,
+  command: readonly string[],
 ): string[] {
   const status = settings.statusLine as { command?: unknown } | undefined;
-  if (status && !isSeshiStatusline(status.command)) {
+  if (status && !isSeshiStatusline(status.command, commandLine(command))) {
     return [
       `${target.label}'s status line is someone else's: run seshi capture install ${installAgent} to show Session Capture after it`,
     ];
