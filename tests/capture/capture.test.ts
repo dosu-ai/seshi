@@ -944,6 +944,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       ["codex", false],
       ["copilot-cli", false],
       ["cursor", true],
+      ["droid", false],
       ["opencode", false],
       ["pi", false],
     ]);
@@ -1354,6 +1355,38 @@ describe("seshi upload (F8.1)", () => {
       expect.objectContaining({ key: `copilot-cli:${moved}`, result: "skipped" }),
     );
     expect(await stored(moved)).toBeNull();
+  });
+
+  it("captures a Droid session and its subagent through Droid's hooks, the subagent linked", async () => {
+    const main = "601ab5bf-c2ff-4805-8f1d-a33c1b66bc28";
+    const sub = "4e61eb71-a405-4b43-b323-e13e3866a53e";
+    const folder = join(machine.dir, ".factory", "sessions", project.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(folder, { recursive: true });
+    const log = (id: string, fixture: string) => {
+      const path = join(folder, `${id}.jsonl`);
+      writeFileSync(path, transcript(fixture).replaceAll("/repo/calc", project));
+      return path;
+    };
+    const mainLog = log(main, "droid-session.droid.jsonl");
+    const subLog = log(sub, "droid-subagent.droid.jsonl");
+    const droid = (event: string, payload: Record<string, unknown>) =>
+      machine.seshi(["hook", "droid", event], {
+        stdin: JSON.stringify({ cwd: project, hook_event_name: event, ...payload }),
+      });
+    // As Droid 1.29 ran them: the subagent's turn ends in its own session, then both end.
+    for (const [event, payload] of [
+      ["SubagentStop", { session_id: sub, transcript_path: subLog, calling_session_id: main }],
+      ["SessionEnd", { session_id: sub, transcript_path: subLog }],
+      ["Stop", { session_id: main, transcript_path: mainLog }],
+      ["SessionEnd", { session_id: main, transcript_path: mainLog }],
+    ] as const) {
+      const run = await droid(event, payload);
+      expect(run.code, run.err).toBe(0);
+    }
+    expect((await daemon()).summary).toMatchObject({ uploaded: 2 });
+    const storedDroid = (id: string) => getSession(server.instance.store, OWNER, "droid", id);
+    expect(await storedDroid(main)).toMatchObject({ status: "stored", project: "app" });
+    expect(await storedDroid(sub)).toMatchObject({ status: "stored", parent_session_id: main });
   });
 
   it("keeps --private for a session a hook recorded but did not send yet", async () => {

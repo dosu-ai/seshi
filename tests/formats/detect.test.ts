@@ -95,6 +95,8 @@ const SAMPLES: [string, string, Source][] = [
   ["gemini-cli", GEMINI_DOCUMENT, "gemini-cli"],
   ["gemini-cli log", read("gemini-log.gemini-cli.jsonl"), "gemini-cli"],
   ["copilot-cli log", read("copilot-log.copilot-cli.jsonl"), "copilot-cli"],
+  ["droid log", read("droid-session.droid.jsonl"), "droid"],
+  ["droid subagent log", read("droid-subagent.droid.jsonl"), "droid"],
   ["antigravity log", read("agy-session.antigravity.jsonl"), "antigravity"],
   ["trajectory", TRAJECTORY_LOG, "trajectory"],
 ];

@@ -9,6 +9,7 @@ export const CAPTURE_AGENTS: Readonly<Record<string, () => Promise<CaptureAgent>
   "copilot-cli": () =>
     import("@seshi/integration-copilot-cli/capture").then((m) => m.COPILOT_CLI_CAPTURE),
   cursor: () => import("@seshi/integration-cursor/capture").then((m) => m.CURSOR_CAPTURE),
+  droid: () => import("@seshi/integration-droid/capture").then((m) => m.DROID_CAPTURE),
   opencode: () => import("@seshi/integration-opencode/capture").then((m) => m.OPENCODE_CAPTURE),
   pi: () => import("@seshi/integration-pi/capture").then((m) => m.PI_CAPTURE),
 };

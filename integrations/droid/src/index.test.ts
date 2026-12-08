@@ -1,0 +1,106 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { asTranscript } from "@seshi/formats";
+import type { NormalizedRecord } from "@seshi/model";
+import { describe, expect, it } from "vitest";
+import { DROID_FORMAT, droidAsClaude } from "./index";
+
+const SESSION = "601ab5bf-c2ff-4805-8f1d-a33c1b66bc28";
+const read = (name: string) =>
+  readFileSync(join(import.meta.dirname, `../testdata/transcripts/${name}.droid.jsonl`), "utf8");
+// Recorded from Droid 1.29.0: a session that ran an explorer subagent, then edited a file.
+const LOG = read("droid-session");
+const LINES = LOG.trimEnd().split("\n");
+
+const records = (transcript: string, chunk?: { offset: number; session_id: string }) =>
+  asTranscript(DROID_FORMAT.normalize(transcript, chunk)).records;
+const text = (r: NormalizedRecord) => ("content" in r ? r.content : undefined);
+const users = (all: readonly NormalizedRecord[]) => all.filter((r) => r.role === "user");
+const said = (all: readonly NormalizedRecord[]) =>
+  users(all)
+    .filter((r) => !("synthetic" in r))
+    .map(text);
+
+describe("Droid's log", () => {
+  it("reads the person's prompts, and labels what Droid added to the conversation", () => {
+    expect(said(records(LOG))).toEqual([
+      "Use an explorer subagent to describe calc.py, then add subtract(a, b) and check it.",
+    ]);
+    // Its reminders to the model, and the background task's report.
+    const added = users(records(LOG)).filter((r) => "synthetic" in r);
+    expect(added.map((r) => String(text(r)).split("\n")[0])).toEqual([
+      "<system-reminder>",
+      "Background task completed.",
+    ]);
+  });
+
+  it("labels a notice Droid shows the person, and reads nothing from a hook's run", () => {
+    const notice = JSON.stringify({
+      type: "message",
+      id: "n1",
+      timestamp: "2026-12-08T20:34:07.900Z",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "Model changed to Opus 5.5." }],
+        systemNotice: true,
+        visibility: "user_only",
+      },
+      seq: 3,
+    });
+    const at = LINES.findIndex((line) => line.includes('"interactionMode"'));
+    const log = `${[...LINES.slice(0, at), notice, ...LINES.slice(at)].join("\n")}\n`;
+    const added = users(records(log)).filter((r) => text(r) === "Model changed to Opus 5.5.");
+    expect(added).toEqual([expect.objectContaining({ synthetic: true })]);
+    expect(said(records(log))).toEqual(said(records(LOG)));
+    // The SessionStart hook's run is a user message with no content.
+    expect(LINES[1]).toContain('"hookEventName":"SessionStart"');
+    expect(records(`${LINES[0]}\n${LINES[1]}\n`, { offset: 0, session_id: SESSION })).toEqual([]);
+  });
+
+  it("keeps each line's time, and the session's model and folder", () => {
+    const all = records(LOG);
+    expect(all[0]).toEqual(
+      expect.objectContaining({
+        role: "meta",
+        source: "droid",
+        model: "claude-opus-5-5",
+        cwd: "/repo/calc",
+      }),
+    );
+    const times = new Set(
+      LINES.map((line) => JSON.parse(line).timestamp).filter((t): t is string => !!t),
+    );
+    for (const record of all.slice(1)) {
+      expect(times).toContain("timestamp" in record ? record.timestamp : undefined);
+    }
+  });
+
+  it("normalizes a chunk as it does inside the whole log", () => {
+    const whole = records(LOG).slice(1);
+    let offset = 0;
+    for (const [i, line] of LINES.entries()) {
+      const rest = `${LINES.slice(i).join("\n")}\n`;
+      const chunk = records(rest, { offset, session_id: SESSION });
+      expect(chunk, line.slice(0, 60)).toEqual(whole.slice(whole.length - chunk.length));
+      offset += Buffer.byteLength(line, "utf8") + 1;
+    }
+  });
+
+  it("rewrites each line at its own byte length", () => {
+    const rewritten = droidAsClaude(LOG).transcript.split("\n");
+    expect(rewritten.map((l) => Buffer.byteLength(l))).toEqual(
+      LOG.split("\n").map((l) => Buffer.byteLength(l)),
+    );
+  });
+
+  it("reads a subagent's log as a session of its own, its handoff the prompt", () => {
+    const sub = records(read("droid-subagent"));
+    expect(said(sub)).toEqual([expect.stringMatching(/^# Task Tool Invocation/)]);
+    expect(sub.at(-1)).toEqual(
+      expect.objectContaining({
+        role: "assistant",
+        content: "calc.py defines one function, add(a, b), which returns a + b.",
+      }),
+    );
+  });
+});

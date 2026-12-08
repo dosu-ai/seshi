@@ -8,7 +8,8 @@ description: Turn Session Capture off or on for this session, show whether it is
 
 seshi uploads this session to the team's session store as it happens. The user controls it.
 In each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in
-Codex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity.
+Codex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,
+`droid` in Factory Droid.
 
 - Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is
   uploaded, and what was already uploaded is retracted from the session store.
@@ -21,8 +22,8 @@ Codex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in An
 - Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may
   read it again.
 
-`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,
-which its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`) and in Copilot CLI
+`--session` with no id means this session. seshi knows it in Claude Code and Droid
+(`SESHI_SESSION_ID`, which their SessionStart hook sets), in Codex (`CODEX_THREAD_ID`) and in Copilot CLI
 (`COPILOT_AGENT_SESSION_ID`). Elsewhere it is the one session of that agent seen in the
 current folder in the past day, so in a session that has not finished a turn yet seshi may not
 know it: say so. When seshi answers that more than one ran
