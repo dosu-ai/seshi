@@ -104,7 +104,7 @@ import {
 } from "@seshi/store";
 import { IngestBusy, IngestGate, type IngestTicket, ingestRetryAfter } from "./admission";
 import { inflateCapped, readCapped } from "./otlp/body";
-import { otlpTraces } from "./otlp/receiver";
+import { otlpReceiver, type ReceiverDeps } from "./otlp/receiver";
 import { eventsRequestOf, searchRequestOf, sessionListRequestOf } from "./search";
 
 export type { StorageView };
@@ -1322,7 +1322,7 @@ export function createApp(instance: Instance) {
     return json(document, 200, { etag, "cache-control": "private, no-cache" });
   });
 
-  const traces = otlpTraces(instance, {
+  const otlpDeps: ReceiverDeps = {
     bearer,
     admit: (request) => ingest.enter(declaredBytes(request)),
     retryAfterS: ingestRetryAfter,
@@ -1332,8 +1332,11 @@ export function createApp(instance: Instance) {
         instance.limits.max_otlp_inflated_bytes ??
         (DEFAULT_LIMITS.max_otlp_inflated_bytes as number),
     },
-  });
-  route("POST", "/otlp/v1/traces", ({ request }) => traces(request));
+  };
+  for (const signal of ["traces", "logs", "metrics"] as const) {
+    const receive = otlpReceiver(instance, otlpDeps, signal);
+    route("POST", `/otlp/v1/${signal}`, ({ request }) => receive(request));
+  }
 
   async function knownSource(id: string, withRecords: boolean): Promise<boolean> {
     if (id === UPLOAD_SOURCE || instance.source(id) !== undefined) return true;

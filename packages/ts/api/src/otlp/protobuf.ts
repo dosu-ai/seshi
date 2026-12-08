@@ -329,6 +329,85 @@ export function decodeExportRequest(bytes: Uint8Array): { resourceSpans: Json[] 
   return { resourceSpans: resourceSpansList };
 }
 
+function logRecord(r: Reader): Json {
+  const out: Json = { attributes: [] as Json[] };
+  r.fields((field, wire) => {
+    switch (field) {
+      case 1:
+        if (wire !== I64) return false;
+        out.timeUnixNano = r.fixed64().toString();
+        return true;
+      case 3:
+        if (wire !== LEN) return false;
+        out.severityText = r.string();
+        return true;
+      case 5:
+        if (wire !== LEN) return false;
+        out.body = anyValue(r.sub(), 0);
+        return true;
+      case 6:
+        if (wire !== LEN) return false;
+        attributesInto(out.attributes as Json[], r);
+        return true;
+      case 9:
+        if (wire !== LEN) return false;
+        out.traceId = hex(r.bytes());
+        return true;
+      case 10:
+        if (wire !== LEN) return false;
+        out.spanId = hex(r.bytes());
+        return true;
+      case 11:
+        if (wire !== I64) return false;
+        out.observedTimeUnixNano = r.fixed64().toString();
+        return true;
+      case 12:
+        if (wire !== LEN) return false;
+        out.eventName = r.string();
+        return true;
+      default:
+        return false;
+    }
+  });
+  return out;
+}
+
+function scopeLogs(r: Reader): Json {
+  const out: Json = { logRecords: [] as Json[] };
+  r.fields((field, wire) => {
+    if (field === 1 && wire === LEN) out.scope = scope(r.sub());
+    else if (field === 2 && wire === LEN) (out.logRecords as Json[]).push(logRecord(r.sub()));
+    else return false;
+    return true;
+  });
+  return out;
+}
+
+function resourceLogs(r: Reader): Json {
+  const out: Json = { scopeLogs: [] as Json[] };
+  r.fields((field, wire) => {
+    if (wire !== LEN) return false;
+    if (field === 1) out.resource = resource(r.sub());
+    // 1000: `instrumentation_library_logs`, OTLP before 0.19; the same shape.
+    else if (field === 2 || field === 1000) (out.scopeLogs as Json[]).push(scopeLogs(r.sub()));
+    else return false;
+    return true;
+  });
+  return out;
+}
+
+/** An `ExportLogsServiceRequest` → its JSON mapping, for `readLogsExportRequest`. */
+export function decodeLogsExportRequest(bytes: Uint8Array): { resourceLogs: Json[] } {
+  const r = new Reader(bytes);
+  const list: Json[] = [];
+  r.fields((field, wire) => {
+    if (field !== 1 || wire !== LEN) return false;
+    list.push(resourceLogs(r.sub()));
+    return true;
+  });
+  return { resourceLogs: list };
+}
+
 class Writer {
   private chunks: number[] = [];
 
@@ -482,6 +561,45 @@ export function encodeExportRequest(request: { resourceSpans: JsonValue[] }): Ui
           pw.message(15, stw);
         }
         sw.message(2, pw);
+      }
+      rw.message(2, sw);
+    }
+    w.message(1, rw);
+  }
+  return w.finish();
+}
+
+/** An `ExportLogsServiceRequest` in its JSON mapping → protobuf (what an exporter sends). */
+export function encodeLogsExportRequest(request: { resourceLogs: JsonValue[] }): Uint8Array {
+  const w = new Writer();
+  for (const rl of request.resourceLogs) {
+    const rw = new Writer();
+    const res = rl.resource as JsonValue | undefined;
+    if (res) {
+      const resw = new Writer();
+      for (const kv of (res.attributes as JsonValue[]) ?? []) resw.message(1, encodeKeyValue(kv));
+      rw.message(1, resw);
+    }
+    for (const sl of (rl.scopeLogs as JsonValue[]) ?? []) {
+      const sw = new Writer();
+      const sc = sl.scope as JsonValue | undefined;
+      if (sc) {
+        const scw = new Writer();
+        if (sc.name) scw.string(1, sc.name as string);
+        if (sc.version) scw.string(2, sc.version as string);
+        sw.message(1, scw);
+      }
+      for (const lr of (sl.logRecords as JsonValue[]) ?? []) {
+        const lw = new Writer();
+        if (lr.timeUnixNano) lw.fixed64(1, BigInt(lr.timeUnixNano as string));
+        if (lr.severityText) lw.string(3, lr.severityText as string);
+        if (lr.body) lw.message(5, encodeAnyValue(lr.body as JsonValue));
+        for (const kv of (lr.attributes as JsonValue[]) ?? []) lw.message(6, encodeKeyValue(kv));
+        if (lr.traceId) lw.bytes(9, idBytes(lr.traceId));
+        if (lr.spanId) lw.bytes(10, idBytes(lr.spanId));
+        if (lr.observedTimeUnixNano) lw.fixed64(11, BigInt(lr.observedTimeUnixNano as string));
+        if (lr.eventName) lw.string(12, lr.eventName as string);
+        sw.message(2, lw);
       }
       rw.message(2, sw);
     }

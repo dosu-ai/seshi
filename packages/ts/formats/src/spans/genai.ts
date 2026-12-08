@@ -28,6 +28,10 @@ export interface SpanAttributeMapper {
   readonly name: string;
   sessionKey?(view: SpanView): string | undefined;
   hasContent?(view: SpanView): boolean;
+  /** See `SpanAdapter.sparse`. */
+  sparse?(view: SpanView): boolean;
+  /** See `SpanAdapter.withheld`. */
+  withheld?(view: SpanView): boolean;
   claims?(view: SpanView): Claims | undefined;
   refine?(part: SpanPart, view: SpanView): SpanPart;
 }

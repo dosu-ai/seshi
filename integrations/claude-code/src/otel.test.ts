@@ -1,0 +1,179 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  OTLP_GENAI,
+  otlpGenAiFormat,
+  readExportRequest,
+  readLogsExportRequest,
+  type SpanGroup,
+} from "@seshi/formats";
+import { describe, expect, it } from "vitest";
+import { claudeCodeAttributes } from "./otel";
+
+const FIXTURES = join(import.meta.dirname, "..", "testdata", "otel");
+const json = (name: string) => JSON.parse(readFileSync(join(FIXTURES, name), "utf8"));
+const logs = (name: string) => readLogsExportRequest(json(`${name}.otlp-logs.json`)).groups;
+const traces = () => readExportRequest(json("traces.otlp.json")).groups;
+
+const spans = otlpGenAiFormat({ name: OTLP_GENAI, mappers: [claudeCodeAttributes] }).spans;
+if (!spans) throw new Error("otlp-genai takes spans");
+const adapter = spans;
+
+const SESSION = "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a";
+
+function assemble(...groups: SpanGroup[][]) {
+  const all = groups.flat();
+  const parts = all.flatMap((g) => g.spans.map((s) => adapter.normalize(s, g.resource)));
+  return adapter.assemble(parts, { source: OTLP_GENAI });
+}
+
+const spansOf = (groups: SpanGroup[]) => groups.flatMap((g) => g.spans.map((s) => [s, g] as const));
+
+describe("Claude Code's events", () => {
+  it("are one session, by Claude Code's session.id", () => {
+    const keys = new Set(
+      spansOf(logs("events")).map(([s, g]) => adapter.sessionKey(s, g.resource)),
+    );
+    expect([...keys]).toEqual([SESSION]);
+  });
+
+  it("assemble into the conversation, with each reply's request", () => {
+    const { records, llm_calls } = assemble(logs("events"));
+    expect(records.map((r) => r.role)).toEqual([
+      "meta",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "assistant",
+    ]);
+    expect(records[0]).toMatchObject({ model: "claude-sonnet-5", agent_version: "2.1.340" });
+    expect(records[1]).toMatchObject({ content: "Run the auth tests and fix whatever fails." });
+    expect(records[3]).toMatchObject({
+      tool_calls: [
+        {
+          id: "toolu_01Bash",
+          name: "Bash",
+          args: '{"command":"bun test auth","description":"Run the auth tests"}',
+        },
+      ],
+    });
+    expect(records[4]).toMatchObject({ tool_call_id: "toolu_01Bash", duration_ms: 4400 });
+    expect(llm_calls.map((c) => [c.request_id, c.usage?.input_tokens, c.cost_usd])).toEqual([
+      ["req_011A", 1200, 0.0123],
+      ["req_011B", 400, 0.0101],
+    ]);
+    expect(llm_calls[0]).toMatchObject({
+      model: "claude-sonnet-5",
+      duration_ms: 2300,
+      usage: { cache_read_input_tokens: 9000, cache_creation_input_tokens: 400 },
+      parameters: { speed: "normal", effort: "high", query_source: "repl_main_thread" },
+    });
+    expect((records[2] as { llm_call?: string }).llm_call).toBe(llm_calls[0]?.id);
+    expect((records[5] as { llm_call?: string }).llm_call).toBe(llm_calls[1]?.id);
+  });
+
+  it("record the account and organization as claims", () => {
+    const [span, group] = spansOf(logs("events"))[0] ?? [];
+    if (!span || !group) throw new Error("no events");
+    expect(adapter.claims?.(span, group.resource)).toEqual({
+      email: "dev@example.com",
+      account_ids: {
+        anthropic: "a1b2c3d4-0000-4000-8000-000000000002",
+        "anthropic-org": "b1c2d3e4-0000-4000-8000-000000000001",
+      },
+    });
+  });
+
+  it("with prompts redacted say so, and carry no content (F4.5)", () => {
+    const redacted = spansOf(logs("events-redacted"));
+    expect(redacted.some(([s, g]) => adapter.hasContent(s, g.resource))).toBe(false);
+    expect(redacted.some(([s, g]) => adapter.withheld?.(s, g.resource))).toBe(true);
+    expect(spansOf(logs("events")).some(([s, g]) => adapter.hasContent(s, g.resource))).toBe(true);
+  });
+
+  it("without content in one batch are not taken for a metadata-only sender", () => {
+    const requests = spansOf(logs("events")).filter(([s]) => s.name === "claude_code.api_request");
+    expect(requests.length).toBe(2);
+    expect(requests.some(([s, g]) => adapter.hasContent(s, g.resource))).toBe(false);
+    expect(requests.some(([s, g]) => adapter.withheld?.(s, g.resource))).toBe(false);
+    expect(requests.every(([s, g]) => adapter.sparse?.(s, g.resource))).toBe(true);
+  });
+
+  it("with the raw response body hold the tool call in Claude's reply", () => {
+    const { records } = assemble(logs("events"), logs("response-bodies"));
+    expect(records.map((r) => r.role)).toEqual(["meta", "user", "assistant", "tool", "assistant"]);
+    expect(records[2]).toMatchObject({
+      content: "I'll run the auth tests first.",
+      tool_calls: [{ id: "toolu_01Bash", name: "Bash" }],
+    });
+    expect(records[3]).toMatchObject({ tool_call_id: "toolu_01Bash", duration_ms: 4400 });
+  });
+});
+
+describe("Claude Code's traces", () => {
+  it("are the same session as its events", () => {
+    const keys = new Set(spansOf(traces()).map(([s, g]) => adapter.sessionKey(s, g.resource)));
+    expect([...keys]).toEqual([SESSION]);
+  });
+
+  it("alone give the prompt and the tool's call and output", () => {
+    const { records } = assemble(traces());
+    expect(records.map((r) => r.role)).toEqual(["meta", "user", "assistant", "tool"]);
+    expect(records[2]).toMatchObject({
+      tool_calls: [{ id: "toolu_01Bash", name: "Bash", args: '{"command":"bun test auth"}' }],
+    });
+    expect(records[3]).toMatchObject({
+      tool_call_id: "toolu_01Bash",
+      content: expect.stringContaining("12 pass"),
+    });
+  });
+
+  it("and events together say each thing once, each from the fuller report", () => {
+    const { records, llm_calls } = assemble(logs("events"), traces(), logs("response-bodies"));
+    expect(records.map((r) => r.role)).toEqual(["meta", "user", "assistant", "tool", "assistant"]);
+    expect(records[2]).toMatchObject({
+      tool_calls: [
+        {
+          id: "toolu_01Bash",
+          args: '{"command":"bun test auth","description":"Run the auth tests"}',
+        },
+      ],
+    });
+    expect(records[3]).toMatchObject({ content: expect.stringContaining("12 pass") });
+    expect(llm_calls.map((c) => [c.request_id, c.stop_reason, c.cost_usd])).toEqual([
+      ["req_011A", "tool_use", 0.0123],
+      ["req_011B", "end_turn", 0.0101],
+    ]);
+  });
+
+  it("read a failed tool execution as a failed call", () => {
+    const groups = traces();
+    for (const span of groups[0]?.spans ?? []) {
+      if (span.name === "claude_code.tool.execution") {
+        span.status = { code: 2 };
+        span.attributes = [
+          ...(span.attributes ?? []).filter((a) => a.key !== "success"),
+          { key: "success", value: { boolValue: false } },
+        ];
+      }
+    }
+    const { records } = assemble(groups);
+    expect(records[3]).toMatchObject({ role: "tool", ok: false });
+  });
+});
+
+describe("other spans", () => {
+  it("are left to the other mappers", () => {
+    const span = {
+      traceId: "ab".repeat(16),
+      spanId: "cd".repeat(8),
+      name: "chat claude-x",
+      startTimeUnixNano: "1793527200000000000",
+      attributes: [{ key: "session.id", value: { stringValue: "not-claude-code" } }],
+    };
+    expect(adapter.sessionKey(span, [])).toBe("ab".repeat(16));
+    expect(adapter.sparse?.(span, [])).toBe(false);
+    expect(adapter.claims?.(span, [])).toBeUndefined();
+  });
+});

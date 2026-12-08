@@ -158,23 +158,93 @@ function runsOf(indexes: readonly number[]): [number, number][] {
   return runs;
 }
 
+/** How much of a response a part's output holds: the fuller of two reports wins. */
+const fullness = (records: readonly NormalizedRecord[] | undefined) =>
+  records
+    ? JSON.stringify(records, (key, value) => (key === "timestamp" ? undefined : value)).length
+    : -1;
+
+/** Two reports of one response (an SDK's client span and the API's server span; Claude Code's
+ * request span, its `api_request` event and its `assistant_response` event): `keep`, with what
+ * only `other` says filled in. */
+function mergeResponse(keep: SpanPart, other: SpanPart): SpanPart {
+  const out: SpanPart = { ...keep, content: keep.content || other.content };
+  if (!out.input && other.input) out.input = other.input;
+  if (fullness(other.output) > fullness(out.output)) out.output = other.output;
+  if (other.llm_call) {
+    out.llm_call = out.llm_call
+      ? {
+          ...other.llm_call,
+          ...out.llm_call,
+          ...(other.llm_call.parameters || out.llm_call.parameters
+            ? { parameters: { ...other.llm_call.parameters, ...out.llm_call.parameters } }
+            : {}),
+        }
+      : other.llm_call;
+  }
+  if (!out.meta && other.meta) out.meta = other.meta;
+  if (!out.thread && other.thread) out.thread = other.thread;
+  return out;
+}
+
+/** Two reports of one tool call (a tool span and its execution span; Claude Code's tool span
+ * and its `tool_result` event): the one that names the tool, with what only the other says
+ * filled in. */
+function mergeTool(a: SpanPart, b: SpanPart): SpanPart {
+  const [keep, other] =
+    (a.tool?.name ?? "") === "" && (b.tool?.name ?? "") !== "" ? [b, a] : [a, b];
+  const tool = { ...(other.tool ?? { name: "" }), ...(keep.tool ?? { name: "" }) };
+  // The fuller of two reports of the arguments or the result (a serialized input over the
+  // command alone).
+  for (const key of ["args", "result"] as const) {
+    const theirs = other.tool?.[key];
+    if (theirs !== undefined && theirs.length > (tool[key]?.length ?? -1)) tool[key] = theirs;
+  }
+  if (other.tool?.ok === false || keep.tool?.ok === false) tool.ok = false;
+  const out: SpanPart = { ...keep, tool, content: keep.content || other.content };
+  if (other.status === "error") out.status = "error";
+  if (!out.thread && other.thread) out.thread = other.thread;
+  return out;
+}
+
 function distinct(parts: readonly SpanPart[]): SpanPart[] {
   const bySpan = new Map<string, SpanPart>();
   for (const part of parts) bySpan.set(`${part.trace_id}-${part.span_id}`, part);
   const byResponse = new Map<string, SpanPart>();
   const dropped = new Set<SpanPart>();
-  for (const part of bySpan.values()) {
+  const merged = new Map<SpanPart, SpanPart>();
+  const current = (part: SpanPart) => merged.get(part) ?? part;
+  for (const part of [...bySpan.values()].sort(byStart)) {
     if (!part.response_id || !(part.input || part.output || part.llm_call)) continue;
     const seen = byResponse.get(part.response_id);
     if (!seen) {
       byResponse.set(part.response_id, part);
       continue;
     }
-    const keep = kindRank(part.kind) < kindRank(seen.kind) ? part : seen;
-    dropped.add(keep === part ? seen : part);
+    const [keep, other] = kindRank(part.kind) < kindRank(seen.kind) ? [part, seen] : [seen, part];
+    dropped.add(other);
+    merged.set(keep, mergeResponse(current(keep), current(other)));
     byResponse.set(part.response_id, keep);
   }
-  return [...bySpan.values()].filter((part) => !dropped.has(part)).sort(byStart);
+  // Parts that only report a tool call, by its id: one tool record, with all they say.
+  const byCall = new Map<string, SpanPart>();
+  for (const part of [...bySpan.values()].sort(byStart)) {
+    if (dropped.has(part)) continue;
+    const id = part.tool?.call_id;
+    if (!id || part.input || part.output || part.llm_call) continue;
+    const seen = byCall.get(id);
+    if (!seen) {
+      byCall.set(id, part);
+      continue;
+    }
+    const joined = mergeTool(current(seen), current(part));
+    dropped.add(part);
+    merged.set(seen, joined);
+  }
+  return [...bySpan.values()]
+    .filter((part) => !dropped.has(part))
+    .map(current)
+    .sort(byStart);
 }
 
 interface Segment {
@@ -210,11 +280,13 @@ export function assembleSpanParts(
     return out;
   };
 
+  // Tool calls a message already holds, and those whose result one does.
+  const called = new Set<string>();
   const covered = new Set<string>();
   for (const part of parts) {
     for (const record of [...(part.input ?? []), ...(part.output ?? [])]) {
       if (record.role === "assistant" && "tool_calls" in record) {
-        for (const call of record.tool_calls ?? []) covered.add(call.id);
+        for (const call of record.tool_calls ?? []) called.add(call.id);
       }
       if (record.role === "tool") covered.add(record.tool_call_id);
     }
@@ -286,6 +358,25 @@ export function assembleSpanParts(
         toolInfo.set(tool.call_id, {
           ...(duration !== undefined ? { duration_ms: duration } : {}),
           ...(failed ? { ok: false } : {}),
+        });
+      } else if (tool.call_id && called.has(tool.call_id)) {
+        // A response named the call and no message holds its result (Claude Code's response
+        // bodies, with no request that sends the result back): the result, from the tool.
+        covered.add(tool.call_id);
+        segments.push({
+          at: endOf(part),
+          phase: 1,
+          seq: seq++,
+          records: [
+            {
+              role: "tool",
+              tool_call_id: tool.call_id,
+              content: tool.result ?? "",
+              ...(failed ? { ok: false } : {}),
+              ...(duration !== undefined ? { duration_ms: duration } : {}),
+              timestamp: part.ended_at ?? part.started_at,
+            } as NormalizedRecord,
+          ],
         });
       } else if (part.content && (tool.args !== undefined || tool.result !== undefined)) {
         const id = tool.call_id ?? `span:${part.span_id}`;
