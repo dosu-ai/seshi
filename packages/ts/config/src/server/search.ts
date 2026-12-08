@@ -261,7 +261,7 @@ export const sqlSection = z
     worker_memory: bytes({ min: 64 * 1024 ** 2 })
       .optional()
       .describe(
-        "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another. A LanceDB worker running several statements (queries_per_worker) first stops its oldest. Default: 2GiB, or queries_per_worker × memory + 512MiB when that is more.",
+        "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another. A LanceDB worker running several statements (queries_per_worker) first stops its oldest. Default: 2GiB, or on a LanceDB index queries_per_worker × memory + 512MiB when that is more.",
       ),
     queries_per_worker: z
       .int()

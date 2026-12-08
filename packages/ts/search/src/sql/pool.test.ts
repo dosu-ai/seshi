@@ -400,6 +400,25 @@ describe("the sql workers (SqlPool)", () => {
       }
       await until(() => workers.status().restarts === 1);
     });
+
+    it("kill a worker whose cancelled statement never stops, at that statement's deadline", async () => {
+      let rss = 10;
+      const workers = pool({
+        command: concurrent("cancel-stuck"),
+        queriesPerWorker: 2,
+        workerMemory: 100,
+        pollMs: 25,
+        rss: async () => rss,
+      });
+      // The fake ignores cancels: this one would run a minute.
+      const stuck = workers.run("ops", request("60000", 300));
+      await new Promise((r) => setTimeout(r, 50));
+      rss = 1_000;
+      expect(await stuck).toMatchObject({ ok: false, error: { kind: "memory" } });
+      rss = 10;
+      expect(workers.status()).toMatchObject({ busy: 1, queries: 1 });
+      await until(() => workers.status().restarts === 1);
+    });
   });
 
   it("answer internal when no worker comes up within startMs", async () => {

@@ -43,8 +43,9 @@ export interface SqlSettings {
   memory: number;
   /** DuckDB's threads per worker (2). */
   threads: number;
-  /** The watchdog kills a worker whose resident memory passes this (2 GiB). */
-  workerMemory: number;
+  /** The watchdog kills a worker whose resident memory passes this. Unset, it is
+   * `defaultWorkerMemory` of the statements one worker runs at once. */
+  workerMemory?: number;
   /** Rows per answer, at most `SQL_MAX_ROWS` (1,000). */
   maxRows: number;
   /** Statements one caller may have running or waiting at once (2). */
@@ -72,7 +73,6 @@ export const DEFAULT_SQL_SETTINGS: SqlSettings = {
   workers: 2,
   timeout: 15_000,
   memory: 1024 ** 3,
-  workerMemory: 2 * 1024 ** 3,
   maxRows: SQL_MAX_ROWS,
   threads: 2,
   perCaller: 2,
@@ -268,13 +268,15 @@ export class SqlService {
 
   private pool(engine: Target["engine"]): SqlPool {
     if (this.closed) throw new SqlUnavailable("sql is shut down");
+    const queriesPerWorker = engine === "duckdb" ? this.settings.queriesPerWorker : 1;
     this.workers ??= new SqlPool({
       command: this.options.command ?? scriptWorkerCommand(),
       workers: this.settings.workers,
-      workerMemory: this.settings.workerMemory,
+      workerMemory:
+        this.settings.workerMemory ?? defaultWorkerMemory(queriesPerWorker, this.settings.memory),
       perPrincipal: this.settings.perCaller,
       maxQueue: sqlMaxQueue(this.settings),
-      queriesPerWorker: engine === "duckdb" ? this.settings.queriesPerWorker : 1,
+      queriesPerWorker,
       graceMs: engine === "duckdb" ? SQL_DUCKDB_GRACE_MS : 0,
       // A DuckDB worker reads a few hundred MB of library and extension as it starts: one at a
       // time, so the first is up as soon as it can be, and the next finds them in the cache.
