@@ -1507,7 +1507,10 @@ class SqlPoolStatus(Response):
     restarts: int
     """Workers killed by the watchdog or that exited, since the pool started."""
     queries: int | None = None
-    """Statements running across the workers, including any being stopped; a DuckDB worker can run several."""
+    """Statements running across the workers, including any being stopped.
+
+    A DuckDB worker can run several.
+    """
 
 
 class JobsStatus(Response):
