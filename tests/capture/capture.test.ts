@@ -1013,6 +1013,53 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       expect(read()).toEqual({ statusLine: mine });
     });
 
+    it("recovers the unrecorded wrapper an older plain reinstall chained and duplicated", async () => {
+      expect((await install("--command", wrapA())).code).toBe(0);
+      const old = state();
+      delete old.agents["claude-code"].command;
+      writeFileSync(join(stateDir(), "state.json"), JSON.stringify(old));
+      const settings = read();
+      writeFileSync(chainFile(), JSON.stringify({ statusLine: settings.statusLine }));
+      settings.statusLine.command = `seshi statusline --chain ${chainFile()}`;
+      for (const [event, groups] of Object.entries(settings.hooks)) {
+        (groups as unknown[]).push({
+          hooks: [{ type: "command", command: `seshi hook claude-code ${event}` }],
+        });
+      }
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      const skill = join(claude(), "skills", "session-capture", "SKILL.md");
+      writeFileSync(skill, readFileSync(skill, "utf8").replaceAll(wrapA(), "seshi"));
+      expect((await install()).code).toBe(0);
+      expect(new Set(programs())).toEqual(new Set(["seshi"]));
+      expect(read().statusLine.command).toBe("seshi statusline");
+      expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+      expect(read()).toEqual({});
+    });
+
+    it("retains legacy install state until a wrapper without ownership evidence is identified", async () => {
+      expect((await install("--command", wrapA())).code).toBe(0);
+      const legacy = state();
+      delete legacy.agents["claude-code"].command;
+      writeFileSync(join(stateDir(), "state.json"), JSON.stringify(legacy));
+      const settings = read();
+      delete settings.statusLine;
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      writeFileSync(join(claude(), "skills", "session-capture", "SKILL.md"), "a different skill");
+      const plain = await machine.seshi(["capture", "uninstall", "claude-code"]);
+      expect(plain.code).not.toBe(0);
+      expect(state().agents["claude-code"]).toBeDefined();
+      expect(read()).toEqual(settings);
+      const named = await machine.seshi([
+        "capture",
+        "uninstall",
+        "claude-code",
+        "--command",
+        wrapA(),
+      ]);
+      expect(named.code).toBe(0);
+      expect(read()).toEqual({});
+    });
+
     it("knows an older install's own status line by the program its hooks run", async () => {
       // No line of the person's, so seshi's runs unchained: only the hooks name the wrapper.
       expect((await install("--command", wrapA())).code).toBe(0);

@@ -120,7 +120,7 @@ is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook), in Codex
 past day.
 
 Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
-the agent's PATH; `--command <program>` names it, and the state records it. seshi knows its hooks by their form (`<program> hook <agent> <event>`), and its status line by the commands it was installed with (the one given, the recorded one, those its hooks run), so `status` and `uninstall` find them, and an install with another command moves them to it in place. A Claude Code plugin with the same hooks and
+the agent's PATH; `--command <program>` names it, and the state records it. Install, status, and uninstall recognize the configured command, the recorded command, and the command in the Seshi-owned skill. For older installs, the installer checks the hook set against the status line or Codex notifier. If it cannot identify a previous wrapper, run `seshi capture uninstall <agent> --command <previous-program>` before reinstalling. A Claude Code plugin with the same hooks and
 skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
 managed settings. To wire up every agent for every user of a fleet's machines, see
 [fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a

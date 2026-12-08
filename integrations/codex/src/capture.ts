@@ -31,6 +31,7 @@ import {
   isSeshiCommand,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
   payloadObject,
   plannedJson,
   plannedText,
@@ -430,6 +431,32 @@ function hasNotice(context: InstallContext): boolean {
 }
 
 export const codexInstaller: Installer = {
+  legacyPrograms(context, strict) {
+    const known = installedCommandLines(context, skillsDir(context));
+    const path = hooksPath(context);
+    const table = hooksTable(readJsonConfig(path), path);
+    const hooks = LIFECYCLE.map(
+      ({ event }) =>
+        [
+          event,
+          groupsOf(table[event]).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
+        ] as const,
+    );
+    const { notify } = readNotify(configPath(context));
+    const evidence = (program: string) => {
+      if (!Array.isArray(notify) || !notify.every((word) => typeof word === "string")) return false;
+      let words = notify;
+      // An older install could nest its previous wrapper under the new notify hook.
+      for (;;) {
+        if (notifyEnd(words, [program]) >= 0 && !isSeshiNotify(words, [], known)) return true;
+        const end = notifyEnd(words, known);
+        if (end < 0) return false;
+        words = words.slice(end + 1);
+      }
+    };
+    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+  },
+
   detect: (host) => existsSync(codexDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {

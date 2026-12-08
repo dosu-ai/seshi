@@ -37,6 +37,8 @@ import {
   installSkill,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   payloadObject,
   plannedJson,
   planSkill,
@@ -304,6 +306,20 @@ function hooksConfig(context: InstallContext): { path: string; config: Record<st
 }
 
 export const cursorInstaller: Installer = {
+  legacyPrograms(context, strict) {
+    const known = installedCommandLines(context, skillsDir(context));
+    const path = hooksPath(context);
+    const table = hooksTable(readJsonConfig(path), path);
+    const hooks = CURSOR_EVENTS.map(
+      (event) => [event, list(table[event]).map((h) => h.command)] as const,
+    );
+    const evidence = legacyStatusLine(
+      readJsonConfig(cliConfigPath(context)),
+      statusTarget(context),
+    );
+    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+  },
+
   detect: (host) => existsSync(cursorDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {

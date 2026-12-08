@@ -38,6 +38,8 @@ import {
   installSkill,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   onPath,
   plannedJson,
   planSkill,
@@ -414,6 +416,21 @@ function prepare(context: InstallContext) {
 }
 
 export const claudeCodeInstaller: Installer = {
+  legacyPrograms(context, strict) {
+    const known = installedCommandLines(context, skillsDir(context));
+    const settings = readJsonConfig(settingsPath(context));
+    const table = hooksOf(settings);
+    const hooks = CLAUDE_CODE_EVENTS.map(
+      (event) =>
+        [
+          event,
+          groupsOf(table, event).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
+        ] as const,
+    );
+    const evidence = legacyStatusLine(settings, statusTarget(context));
+    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+  },
+
   // A Claude Code that was installed but never started has no ~/.claude yet: its binary on the
   // PATH counts too, and install creates the settings file.
   detect: (host) => existsSync(claudeDir(host)) || onPath(host, "claude"),

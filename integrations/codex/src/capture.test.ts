@@ -214,7 +214,8 @@ describe("the installer (F9.6)", () => {
     const wrapped = { ...host, command: ["runner", "--", "capture"] };
     await codexInstaller.install(wrapped);
     await codexInstaller.install(wrapped);
-    const notify = () => Bun.TOML.parse(readFileSync(config(), "utf8")).notify;
+    const notify = () =>
+      (Bun.TOML.parse(readFileSync(config(), "utf8")) as { notify?: string[] }).notify;
     expect(notify()).toEqual([...wrapped.command, "hook", "codex", "notify", "--", ...other]);
     await codexInstaller.uninstall(wrapped);
     expect(notify()).toEqual(other);

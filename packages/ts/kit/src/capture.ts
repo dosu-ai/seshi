@@ -157,6 +157,8 @@ export interface InstallContext extends CaptureHost {
   /** The command an earlier install recorded, when it was another: entries starting with it are
    * seshi's too, and install moves them to `command`. */
   recorded?: readonly string[];
+  /** Commands corroborated by this agent's pre-state installation. */
+  legacyPrograms?: readonly string[];
 }
 
 /** What `install` would do to one file, as `plan` reports it. */
@@ -174,6 +176,8 @@ export interface InstallPlan {
 }
 
 export interface Installer {
+  /** Identify wrappers left by releases that did not record their command. */
+  legacyPrograms?(context: InstallContext, strict: boolean): string[];
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
   /** What `install` would write and remove, read without writing anything; throws as `install`

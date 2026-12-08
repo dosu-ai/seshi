@@ -114,10 +114,13 @@ export {
   attachStatusLine,
   chainedNote,
   detachStatusLine,
+  legacyHookPrograms,
+  legacyStatusLine,
   lostNote,
   type StatusLineTarget,
   savedStatusLine,
   statusLineNotes,
+  usesStatusLineChain,
 } from "./statusline";
 export {
   blankEncoded,

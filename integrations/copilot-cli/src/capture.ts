@@ -29,6 +29,8 @@ import {
   isSeshiHook,
   jsoncConfigText,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   onPath,
   plannedJson,
   plannedJsonc,
@@ -299,6 +301,23 @@ function planUninstall(context: InstallContext): FileChange[] {
 }
 
 export const copilotCliInstaller: Installer = {
+  legacyPrograms(context, strict) {
+    const known = installedCommandLines(context, skillsDir(context));
+    const table = readJsonConfig(hookFilePath(context)).hooks;
+    const hooks = COPILOT_CLI_EVENTS.map((event) => {
+      const entries = isObject(table) ? table[event] : undefined;
+      return [
+        event,
+        Array.isArray(entries) ? entries.map((e) => (isObject(e) ? e.bash : undefined)) : [],
+      ] as const;
+    });
+    const evidence = legacyStatusLine(
+      readJsoncConfig(settingsPath(context)),
+      statusTarget(context),
+    );
+    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+  },
+
   detect: (host) => existsSync(copilotHome(host)) || onPath(host, "copilot"),
 
   async install(context: InstallContext): Promise<InstallReport> {

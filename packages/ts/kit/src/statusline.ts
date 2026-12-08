@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { commandLine, isSeshiStatusline, readTextFile } from "./files";
+import { commandLine, isSeshiCommand, isSeshiStatusline, readTextFile } from "./files";
 
 /** Where an agent's status line setting lives (`settings.statusLine`), and where install keeps a
  * status line someone else set up, which seshi's runs first (`seshi statusline --chain <file>`);
@@ -31,16 +31,75 @@ export function chainedNote(target: StatusLineTarget): string {
   return `${target.label} already had a status line: seshi's now shows after it (yours is kept in ${target.chain}, and seshi capture uninstall puts it back)`;
 }
 
+/** Recover pre-state wrappers only when the installed event set and an independent Seshi
+ * setting agree. A partial or ambiguous install needs the old command to be identified. */
+export function legacyHookPrograms(
+  agent: string,
+  hooks: readonly (readonly [string, readonly unknown[]])[],
+  corroborated: (program: string) => boolean,
+  known: readonly string[],
+  strict: boolean,
+): string[] {
+  const events = new Map<string, Set<string>>();
+  for (const [event, entries] of hooks) {
+    const suffix = ` hook ${agent} ${event}`;
+    for (const entry of entries) {
+      if (typeof entry !== "string" || !entry.endsWith(suffix)) continue;
+      const program = entry.slice(0, -suffix.length);
+      if (!program) continue;
+      const seen = events.get(program) ?? new Set<string>();
+      seen.add(event);
+      events.set(program, seen);
+    }
+  }
+  const recovered: string[] = [];
+  const ambiguous: string[] = [];
+  const recognized = [...events.keys()].some((p) => isSeshiCommand(p, known));
+  for (const [program, seen] of events) {
+    if (isSeshiCommand(program, known)) continue;
+    if (seen.size === hooks.length && corroborated(program)) recovered.push(program);
+    else if (!recognized || seen.size === hooks.length) ambiguous.push(program);
+  }
+  if (strict && ambiguous.length) {
+    throw new Error(
+      `cannot identify the previous ${agent} capture command among ${ambiguous.join(", ")}; run seshi capture uninstall ${agent} --command <previous-program> before reinstalling`,
+    );
+  }
+  return recovered;
+}
+
+/** Exact status-line commands Seshi installed, in either the active settings or its backup. */
+export function legacyStatusLine(
+  settings: Record<string, unknown>,
+  target: StatusLineTarget,
+): (program: string) => boolean {
+  const current = (settings.statusLine as { command?: unknown } | undefined)?.command;
+  const saved = savedStatusLine(target.chain)?.command;
+  return (program) => {
+    const plain = `${program} ${commandLine(["statusline", ...target.args])}`;
+    const chained = `${plain} --chain ${commandLine([target.chain])}`;
+    return [current, saved].some((line) => line === plain || line === chained);
+  };
+}
+
 /** What to say when the status line kept in `target.chain` is seshi's own. */
 export function lostNote(target: StatusLineTarget): string {
   return `the status line seshi kept for you in ${target.chain} is seshi's own, saved there by an earlier seshi run through another command, so ${target.label}'s status line from before is gone: set it again in ${target.label}, then run seshi capture install to show Session Capture after it`;
+}
+
+/** Whether the command explicitly runs the backup at this target. */
+export function usesStatusLineChain(line: unknown, target: StatusLineTarget): boolean {
+  return (
+    typeof line === "string" &&
+    line.endsWith(` ${commandLine(["statusline", ...target.args, "--chain", target.chain])}`)
+  );
 }
 
 /** Whether `line` is seshi's status line: it starts with one of `lines`, or it chains the file
  * seshi keeps someone's status line in. */
 function seshis(line: unknown, lines: readonly string[], target: StatusLineTarget): boolean {
   if (isSeshiStatusline(line, lines)) return true;
-  return typeof line === "string" && line.endsWith(` --chain ${commandLine([target.chain])}`);
+  return usesStatusLineChain(line, target);
 }
 
 /** The status line kept in `target.chain`, unless it is seshi's own: an earlier seshi, run through
@@ -75,9 +134,10 @@ export function attachStatusLine(
   }
   if (seshis(status.command, lines, target)) {
     // Its other settings (padding, `refreshInterval`) stay as they are.
-    const kept = keptLine(target, lines);
+    const chained = usesStatusLineChain(status.command, target);
+    const kept = chained ? keptLine(target, lines) : undefined;
     settings.statusLine = { ...status, command: ours(kept !== undefined) };
-    const lost = !kept && savedStatusLine(target.chain) !== undefined;
+    const lost = chained && !kept && savedStatusLine(target.chain) !== undefined;
     return { notes: lost ? [lostNote(target)] : [] };
   }
   // Its other settings (Copilot's and Claude Code's `refreshInterval`) carry over to seshi's.
@@ -115,7 +175,7 @@ export function detachStatusLine(
   if (kind === "other") {
     throw new Error(`${target.chain} is not a file; move it aside, then run again`);
   }
-  const saved = keptLine(target, lines);
+  const saved = usesStatusLineChain(status.command, target) ? keptLine(target, lines) : undefined;
   if (saved) settings.statusLine = saved;
   else delete settings.statusLine;
   return { touched: true, remove: kind === "file" ? [target.chain] : [] };
@@ -149,6 +209,6 @@ export function statusLineNotes(
     ];
   }
   const saved = savedStatusLine(target.chain);
-  if (!saved) return [];
+  if (!saved || !usesStatusLineChain(status?.command, target)) return [];
   return [keptLine(target, lines) ? chainedNote(target) : lostNote(target)];
 }
