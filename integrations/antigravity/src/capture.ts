@@ -379,7 +379,7 @@ function planUninstall(context: InstallContext): FileChange[] {
 }
 
 export const antigravityInstaller: Installer = {
-  legacyPrograms(context, strict) {
+  legacyPrograms(context) {
     const known = installedCommandLines(context, skillsDir(context));
     const group = readJsonConfig(hooksPath(context))[GROUP];
     const hooks = ANTIGRAVITY_EVENTS.map((event) => {
@@ -390,7 +390,7 @@ export const antigravityInstaller: Installer = {
       ] as const;
     });
     const evidence = legacyStatusLine(readJsonConfig(settingsPath(context)), statusTarget(context));
-    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+    return legacyHookPrograms(AGENT, hooks, evidence, known);
   },
 
   detect: (host) =>

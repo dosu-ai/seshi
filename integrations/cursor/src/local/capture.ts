@@ -306,7 +306,7 @@ function hooksConfig(context: InstallContext): { path: string; config: Record<st
 }
 
 export const cursorInstaller: Installer = {
-  legacyPrograms(context, strict) {
+  legacyPrograms(context) {
     const known = installedCommandLines(context, skillsDir(context));
     const path = hooksPath(context);
     const table = hooksTable(readJsonConfig(path), path);
@@ -317,7 +317,7 @@ export const cursorInstaller: Installer = {
       readJsonConfig(cliConfigPath(context)),
       statusTarget(context),
     );
-    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+    return legacyHookPrograms(AGENT, hooks, evidence, known);
   },
 
   detect: (host) => existsSync(cursorDir(host)),
