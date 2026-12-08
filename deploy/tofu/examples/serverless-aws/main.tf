@@ -31,12 +31,12 @@ variable "members" {
 }
 
 module "bucket" {
-  source = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/bucket?ref=v0.57.0"
+  source = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/bucket?ref=v0.58.0"
   name   = var.bucket_name
 }
 
 module "members" {
-  source      = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/members?ref=v0.57.0"
+  source      = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/members?ref=v0.58.0"
   bucket      = module.bucket.bucket
   prefix      = module.bucket.prefix
   kms_key_arn = module.bucket.kms_key_arn

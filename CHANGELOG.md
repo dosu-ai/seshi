@@ -1,3 +1,29 @@
+# [0.58.0](https://github.com/dosu-ai/seshi/compare/v0.57.0...v0.58.0) (2026-12-08)
+
+
+### Bug Fixes
+
+* **cli:** remember keychain reads so macOS stops asking on every upload ([#183](https://github.com/dosu-ai/seshi/issues/183)) ([25cadeb](https://github.com/dosu-ai/seshi/commit/25cadeb45fd51d245b71ce205bd689a7166cc93f))
+* **deploy:** finish Helm chart OCI hosting migration from helm-charts ([#198](https://github.com/dosu-ai/seshi/issues/198)) ([9bc154d](https://github.com/dosu-ai/seshi/commit/9bc154dc165c9de676b924d7db319cff3cbf80a8))
+* **otlp:** drop a session that goes quiet with no content ([#205](https://github.com/dosu-ai/seshi/issues/205)) ([9c8a82b](https://github.com/dosu-ai/seshi/commit/9c8a82b16f2d886692994ca70e4819123ccff86f))
+
+
+### Features
+
+* **claude-code:** capture every cloud session through the plugin in server-managed settings ([#190](https://github.com/dosu-ai/seshi/issues/190)) ([455f2cc](https://github.com/dosu-ai/seshi/commit/455f2cc43d83772e910febd00af123b86412c11d))
+* **otlp:** ingest Claude Code's own OpenTelemetry events and traces ([#191](https://github.com/dosu-ai/seshi/issues/191)) ([60b5738](https://github.com/dosu-ai/seshi/commit/60b57380711968caab448e2e1a92aab7ecaeb5ea))
+* **search:** make sql's per-caller allowance configurable ([#192](https://github.com/dosu-ai/seshi/issues/192)) ([7fa8f1a](https://github.com/dosu-ai/seshi/commit/7fa8f1a4b97573bb47fb3bda5f2f5900ed363be6))
+* **search:** run several DuckDB sql statements per worker ([#194](https://github.com/dosu-ai/seshi/issues/194)) ([d01bd1c](https://github.com/dosu-ai/seshi/commit/d01bd1c78fe8238a40b455555f031c2afb60f287))
+* **search:** say where a sql statement's time went ([#193](https://github.com/dosu-ai/seshi/issues/193)) ([9757ae5](https://github.com/dosu-ai/seshi/commit/9757ae525080b9c5389b0855dbf356026bf2caae))
+* **sql:** let a service run sql as an owner, and say which limit cut a result ([#204](https://github.com/dosu-ai/seshi/issues/204)) ([31df4c7](https://github.com/dosu-ai/seshi/commit/31df4c7980ee2b042200d259e502f7467c23542a))
+* **trace:** mark LLM calls whose content the source cut as truncated ([#202](https://github.com/dosu-ai/seshi/issues/202)) ([474f792](https://github.com/dosu-ai/seshi/commit/474f792669b960c9912ceda35ed59dafc60b7580))
+
+
+### Performance Improvements
+
+* **search:** cut a DuckDB sql statement's setup ([#195](https://github.com/dosu-ai/seshi/issues/195)) ([36595c5](https://github.com/dosu-ai/seshi/commit/36595c5874e856fd9487a44a1d47f8bc3c8efb7d))
+* **search:** keep one DuckDB database per sql worker, so lance's cache outlives a statement ([#199](https://github.com/dosu-ai/seshi/issues/199)) ([ed8c5d6](https://github.com/dosu-ai/seshi/commit/ed8c5d67c59e179338f0f818efca70d68a09b967))
+
 # [0.57.0](https://github.com/dosu-ai/seshi/compare/v0.56.0...v0.57.0) (2026-12-05)
 
 
