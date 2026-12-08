@@ -15,6 +15,7 @@ import {
   commandLine,
   detachStatusLine,
   type FileChange,
+  formerLines,
   type HookCapture,
   type HookHandler,
   type InstallContext,
@@ -246,21 +247,52 @@ function othersHooks(table: HooksTable, own: string): HooksTable {
   return others;
 }
 
-/** The local settings with seshi's hooks in them, one group per event after anyone else's. */
+/** The local settings with seshi's hooks in them. Each moves to this command where it is,
+ * keeping what someone set on it (a timeout); a second one for an event, from an earlier
+ * install, goes; an event with none gets a group after anyone else's. */
 function withOurHooks(
   settings: Record<string, unknown>,
   context: InstallContext,
 ): Record<string, unknown> {
   const own = commandLine(context.command);
-  const hooks = othersHooks(hooksOf(settings), own);
+  const table = hooksOf(settings);
+  const hooks: HooksTable = { ...table };
   for (const event of DROID_EVENTS) {
-    const ours = {
-      hooks: [{ type: "command", command: `${own} hook ${AGENT} ${event}`, timeout: 30 }],
-    };
-    const others = hooks[event];
-    hooks[event] = [...(Array.isArray(others) ? others : []), ours];
+    const command = `${own} hook ${AGENT} ${event}`;
+    const groups = Array.isArray(table[event]) ? (table[event] as unknown[]) : [];
+    let found = false;
+    const next = groups.flatMap((group) => {
+      const list = isObject(group) ? group.hooks : undefined;
+      if (!Array.isArray(list)) return [group];
+      const kept = list.flatMap((hook) => {
+        if (!isOurs(hook, own)) return [hook];
+        if (found) return [];
+        found = true;
+        return [{ ...(hook as Record<string, unknown>), command }];
+      });
+      return kept.length > 0 || list.length === 0 ? [{ ...(group as HookGroup), hooks: kept }] : [];
+    });
+    if (!found) next.push({ hooks: [{ type: "command", command, timeout: 30 }] });
+    hooks[event] = next;
   }
   return { ...settings, hooks };
+}
+
+/** The command lines seshi's own entries may start with besides `context.command`'s: the
+ * recorded one, and those seshi's hooks in the local settings run it by. */
+function also(context: InstallContext): string[] {
+  const path = hooksPath(context);
+  const table = existsSync(path) ? hooksOf(readJsoncConfig(path)) : {};
+  const commands = Object.values(table).flatMap((groups) =>
+    Array.isArray(groups)
+      ? groups.flatMap((group) =>
+          isObject(group) && Array.isArray(group.hooks)
+            ? group.hooks.map((hook) => (isObject(hook) ? hook.command : undefined))
+            : [],
+        )
+      : [],
+  );
+  return formerLines(context, commands, AGENT);
 }
 
 /** The events whose hooks in `settings` are seshi's. */
@@ -298,13 +330,14 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
  * status line, if any, is for `target.chain`. */
 function prepare(context: InstallContext) {
   const target = statusTarget(context);
+  const former = also(context);
   const localPath = hooksPath(context);
   const userPath = settingsPath(context);
   const local = withOurHooks(readJsoncConfig(localPath), context);
   const user = readJsoncConfig(userPath);
   const inLocal = local.statusLine !== undefined;
-  if (inLocal) detachStatusLine(user, target);
-  const status = attachStatusLine(inLocal ? local : user, context.command, target);
+  if (inLocal) detachStatusLine(user, target, context.command, former);
+  const status = attachStatusLine(inLocal ? local : user, context.command, target, former);
   // A settings.json that is not there is left so, unless the status line goes in it.
   const writeUser = !inLocal || existsSync(userPath);
   return { target, localPath, local, userPath, user, inLocal, writeUser, ...status };
@@ -317,10 +350,11 @@ const empty = (text: string) => text.replace(/^\uFEFF/, "").trim() === "{}";
 function planUninstall(context: InstallContext): FileChange[] {
   const changes: FileChange[] = [];
   const target = statusTarget(context);
+  const former = also(context);
   const local = hooksPath(context);
   if (existsSync(local)) {
     const settings = readJsoncConfig(local);
-    const status = detachStatusLine(settings, target);
+    const status = detachStatusLine(settings, target, context.command, former);
     if (ourEvents(settings, context).length > 0 || status.touched) {
       const hooks = othersHooks(hooksOf(settings), commandLine(context.command));
       const { hooks: _, ...rest } = settings;
@@ -334,7 +368,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   const path = settingsPath(context);
   if (existsSync(path)) {
     const settings = readJsoncConfig(path);
-    const status = detachStatusLine(settings, target);
+    const status = detachStatusLine(settings, target, context.command, former);
     if (status.touched) changes.push({ path, text: jsoncConfigText(path, settings) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
@@ -428,7 +462,9 @@ export const droidInstaller: Installer = {
         ...(ours.length > 0 && missing.length > 0
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
-        ...(shown ? statusLineNotes(shown, statusTarget(context), AGENT) : []),
+        ...(shown
+          ? statusLineNotes(shown, statusTarget(context), AGENT, context.command, also(context))
+          : []),
         ...skill.notes,
       ],
     };

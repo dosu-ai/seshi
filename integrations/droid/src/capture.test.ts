@@ -321,6 +321,26 @@ describe("Droid's files", () => {
     expect(readFileSync(local, "utf8")).toContain("// machine-only settings go here");
   });
 
+  it("moves seshi's entries to another command where they are, keeping a timeout someone set", async () => {
+    const a = { ...context, command: ["/opt/a/run"] };
+    const b = { ...context, command: ["/opt/b/run"] };
+    await droidInstaller.install(a);
+    const local = hooksPath(context);
+    const tuned = JSON.parse(readFileSync(local, "utf8"));
+    tuned.hooks.Stop[0].hooks[0].timeout = 73;
+    writeFileSync(local, JSON.stringify(tuned));
+    await droidInstaller.install(b);
+    const stop = JSON.parse(readFileSync(local, "utf8")).hooks.Stop;
+    expect(stop).toEqual([
+      { hooks: [{ type: "command", command: "/opt/b/run hook droid Stop", timeout: 73 }] },
+    ]);
+    // A's status line is seshi's, known by the program A's hooks ran: no chain to it.
+    expect(JSON.parse(readFileSync(settingsPath(context), "utf8")).statusLine.command).toBe(
+      commandLine(["/opt/b/run", "statusline", "--agent", "droid"]),
+    );
+    expect(existsSync(join(factory(), "seshi-statusline.json"))).toBe(false);
+  });
+
   it("says which hooks are missing", async () => {
     await droidInstaller.install(context);
     const local = hooksPath(context);
