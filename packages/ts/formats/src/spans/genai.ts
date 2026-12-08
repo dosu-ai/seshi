@@ -1,11 +1,14 @@
 import type {
-  Claims,
   LlmCall,
   NormalizedRecord,
   ReceivedSpan,
+  SpanAttributeMapper,
+  SpanAttributes,
+  SpanContent,
   SpanPart,
   SpanResource,
   SpanTool,
+  SpanView,
   TokenUsage,
 } from "@seshi/model";
 import { Attributes, durationMs, isoFromNanos } from "./attributes";
@@ -18,23 +21,7 @@ import {
   textOf,
 } from "./messages";
 
-export interface SpanView {
-  span: ReceivedSpan;
-  attributes: Attributes;
-  resource: Attributes;
-}
-
-export interface SpanAttributeMapper {
-  readonly name: string;
-  sessionKey?(view: SpanView): string | undefined;
-  hasContent?(view: SpanView): boolean;
-  /** See `SpanAdapter.sparse`. */
-  sparse?(view: SpanView): boolean;
-  /** See `SpanAdapter.withheld`. */
-  withheld?(view: SpanView): boolean;
-  claims?(view: SpanView): Claims | undefined;
-  refine?(part: SpanPart, view: SpanView): SpanPart;
-}
+export type { SpanAttributeMapper, SpanView } from "@seshi/model";
 
 const CONTENT_KEYS = [
   "gen_ai.input.messages",
@@ -107,7 +94,7 @@ export function errorOf(view: SpanView): string | undefined {
   return type ?? (message || (view.span.status?.code === 2 ? "error" : undefined));
 }
 
-function usageOf(attrs: Attributes): TokenUsage | undefined {
+function usageOf(attrs: SpanAttributes): TokenUsage | undefined {
   const usage: TokenUsage = {};
   const set = (key: keyof TokenUsage, value: number | undefined) => {
     if (value !== undefined) usage[key] = value;
@@ -131,7 +118,7 @@ function usageOf(attrs: Attributes): TokenUsage | undefined {
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
-function parametersOf(attrs: Attributes): LlmCall["parameters"] {
+function parametersOf(attrs: SpanAttributes): LlmCall["parameters"] {
   const out: NonNullable<LlmCall["parameters"]> = {};
   for (const [key, name] of PARAMETERS) {
     const value = attrs.get(key);
@@ -233,11 +220,7 @@ export function genAiPart(
   resource: SpanResource = [],
   mappers: readonly SpanAttributeMapper[] = [],
 ): SpanPart {
-  const view: SpanView = {
-    span,
-    attributes: new Attributes(span.attributes),
-    resource: new Attributes(resource),
-  };
+  const view = viewOf(span, resource);
   const started = isoFromNanos(span.startTimeUnixNano);
   if (!started) throw new Error(`span ${span.spanId} has no start time`);
   const ended = isoFromNanos(span.endTimeUnixNano);
@@ -248,7 +231,7 @@ export function genAiPart(
     name: span.name,
     started_at: started,
     start_unix_nano: String(span.startTimeUnixNano),
-    content: genAiHasContent(view) || mappers.some((m) => m.hasContent?.(view) === true),
+    content: spanContent(view, mappers) === "present",
   };
   if (span.parentSpanId) part.parent_span_id = span.parentSpanId;
   if (span.kind !== undefined) part.kind = span.kind;
@@ -282,11 +265,7 @@ export function genAiSessionKey(
   resource: SpanResource = [],
   mappers: readonly SpanAttributeMapper[] = [],
 ): string {
-  const view: SpanView = {
-    span,
-    attributes: new Attributes(span.attributes),
-    resource: new Attributes(resource),
-  };
+  const view = viewOf(span, resource);
   for (const mapper of mappers) {
     const key = mapper.sessionKey?.(view);
     if (key) return key;
@@ -294,6 +273,28 @@ export function genAiSessionKey(
   return view.attributes.string("gen_ai.conversation.id") ?? span.traceId;
 }
 
+/** A batch's spans share their resource: its attributes are read once. */
+const resources = new WeakMap<SpanResource, Attributes>();
+
 export function viewOf(span: ReceivedSpan, resource: SpanResource): SpanView {
-  return { span, attributes: new Attributes(span.attributes), resource: new Attributes(resource) };
+  let shared = resources.get(resource);
+  if (!shared) {
+    shared = new Attributes(resource);
+    resources.set(resource, shared);
+  }
+  return { span, attributes: new Attributes(span.attributes), resource: shared };
+}
+
+/** What a span says about content: GenAI content is `present`; else the strongest answer any
+ * mapper gives (`present`, then `withheld`, then `unknown`), else `absent`. */
+export function spanContent(view: SpanView, mappers: readonly SpanAttributeMapper[]): SpanContent {
+  if (genAiHasContent(view)) return "present";
+  let answer: SpanContent = "absent";
+  for (const mapper of mappers) {
+    const said = mapper.content?.(view);
+    if (said === "present") return "present";
+    if (said === "withheld") answer = "withheld";
+    else if (said === "unknown" && answer === "absent") answer = "unknown";
+  }
+  return answer;
 }

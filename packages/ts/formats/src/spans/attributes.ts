@@ -1,6 +1,6 @@
-import type { SpanAttribute, SpanValue } from "@seshi/model";
+import type { PlainValue, SpanAttribute, SpanAttributes, SpanValue } from "@seshi/model";
 
-export type Plain = string | number | boolean | null | Plain[] | { [key: string]: Plain };
+export type Plain = PlainValue;
 
 export function plainValue(value: SpanValue | undefined): Plain {
   if (value === undefined || value === null || typeof value !== "object") return null;
@@ -21,7 +21,7 @@ export function plainValue(value: SpanValue | undefined): Plain {
   return null;
 }
 
-export class Attributes {
+export class Attributes implements SpanAttributes {
   private readonly values = new Map<string, Plain>();
 
   constructor(...lists: (readonly SpanAttribute[] | undefined)[]) {
