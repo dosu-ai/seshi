@@ -221,6 +221,19 @@ describe("the installer (F9.6)", () => {
     expect(notify()).toEqual(other);
   });
 
+  it("flags an unrecorded notify-only wrapper before clearing an old install", async () => {
+    mkdirSync(join(home, ".codex"));
+    const words = ["old-wrapper", "hook", "codex", "notify"];
+    writeFileSync(config(), `notify = ${JSON.stringify(words)}\n`);
+    expect(() => codexInstaller.legacyPrograms?.({ ...host, ...context }, true)).toThrow(
+      "previous Codex notifier",
+    );
+    const explicit = { ...host, command: ["old-wrapper"] };
+    expect(codexInstaller.legacyPrograms?.(explicit, true)).toEqual([]);
+    await codexInstaller.uninstall(explicit);
+    expect(readFileSync(config(), "utf8")).toBe("");
+  });
+
   it("creates the setting when there is none, and removes it all on uninstall", async () => {
     const report = await codexInstaller.install({ ...host, ...context });
     expect(report.changed).toEqual([config(), hooks(), skill()]);

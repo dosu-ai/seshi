@@ -1036,6 +1036,20 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       expect(read()).toEqual({});
     });
 
+    it("recovers an identified legacy wrapper alongside a foreign audit hook", async () => {
+      const audit = { hooks: [{ type: "command", command: "/opt/audit hook claude-code Stop" }] };
+      const original = { hooks: { Stop: [audit] } };
+      writeFileSync(settingsFile(), JSON.stringify(original));
+      expect((await install("--command", wrapA())).code).toBe(0);
+      writeFileSync(join(claude(), "skills", "session-capture", "SKILL.md"), "the user's skill");
+      const legacy = state();
+      delete legacy.agents["claude-code"].command;
+      writeFileSync(join(stateDir(), "state.json"), JSON.stringify(legacy));
+      expect((await install()).code).toBe(0);
+      expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+      expect(read()).toEqual(original);
+    });
+
     it("retains legacy install state until a wrapper without ownership evidence is identified", async () => {
       expect((await install("--command", wrapA())).code).toBe(0);
       const legacy = state();

@@ -443,18 +443,37 @@ export const codexInstaller: Installer = {
         ] as const,
     );
     const { notify } = readNotify(configPath(context));
-    const evidence = (program: string) => {
-      if (!Array.isArray(notify) || !notify.every((word) => typeof word === "string")) return false;
-      let words = notify;
-      // An older install could nest its previous wrapper under the new notify hook.
-      for (;;) {
-        if (notifyEnd(words, [program]) >= 0 && !isSeshiNotify(words, [], known)) return true;
-        const end = notifyEnd(words, known);
-        if (end < 0) return false;
-        words = words.slice(end + 1);
-      }
-    };
-    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+    const candidates = new Set<string>();
+    let words: string[] =
+      Array.isArray(notify) && notify.every((w) => typeof w === "string") ? notify : [];
+    while (words.length) {
+      // An old install could nest several wrappers. Also inspect a notify-only install,
+      // which predates both the lifecycle hooks and the generated skill.
+      const recognized = notifyEnd(words, known);
+      const at =
+        recognized >= 0
+          ? recognized - HOOK_WORDS.length
+          : words.findIndex(
+              (_, i) =>
+                i > 0 &&
+                HOOK_WORDS.every((w, j) => words[i + j] === w) &&
+                (i + HOOK_WORDS.length === words.length || words[i + HOOK_WORDS.length] === "--"),
+            );
+      if (at < 0) break;
+      candidates.add(commandLine(words.slice(0, at)));
+      words = words.slice(at + HOOK_WORDS.length + 1);
+    }
+    const recovered = legacyHookPrograms(AGENT, hooks, (p) => candidates.has(p), known, strict);
+    if (strict) {
+      const unidentified = [...candidates].find(
+        (p) => !isSeshiCommand(p, [...known, ...recovered]),
+      );
+      if (unidentified)
+        throw new Error(
+          `cannot identify the previous Codex notifier ${unidentified}; run seshi capture uninstall codex --command <previous-program> before reinstalling`,
+        );
+    }
+    return recovered;
   },
 
   detect: (host) => existsSync(codexDir(host)),

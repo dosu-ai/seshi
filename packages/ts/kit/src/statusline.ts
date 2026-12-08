@@ -63,14 +63,18 @@ export function legacyHookPrograms(
       events.set(program, seen);
     }
   }
-  const recovered: string[] = [];
-  const ambiguous: string[] = [];
-  const recognized = [...events.keys()].some((p) => isSeshiCommand(p, known));
-  for (const [program, seen] of events) {
-    if (isSeshiCommand(program, known)) continue;
-    if (seen.size === hooks.length && corroborated(program)) recovered.push(program);
-    else if (!recognized || seen.size === hooks.length) ambiguous.push(program);
-  }
+  const candidates = [...events].filter(([program]) => !isSeshiCommand(program, known));
+  const recovered = candidates
+    .filter(([program, seen]) => seen.size === hooks.length && corroborated(program))
+    .map(([program]) => program);
+  const recognized = recovered.length > 0 || candidates.length < events.size;
+  const ambiguous = candidates
+    .filter(
+      ([program, seen]) =>
+        !recovered.includes(program) &&
+        (!recognized || seen.size === hooks.length || corroborated(program)),
+    )
+    .map(([program]) => program);
   if (strict && ambiguous.length) {
     throw new Error(
       `cannot identify the previous ${agent} capture command among ${ambiguous.join(", ")}; run seshi capture uninstall ${agent} --command <previous-program> before reinstalling`,
