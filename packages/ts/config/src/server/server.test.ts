@@ -47,7 +47,7 @@ describe("search.sql", () => {
     expect(ok({}).search.sql).toEqual({
       timeout: 15_000,
       memory: 1024 ** 3,
-      worker_memory: 2 * 1024 ** 3,
+      queries_per_worker: 1,
       max_rows: 1000,
       threads: 2,
       per_caller: 2,

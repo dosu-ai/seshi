@@ -2968,8 +2968,7 @@
               "maximum": 64
             },
             "worker_memory": {
-              "description": "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another.",
-              "default": "2GiB",
+              "description": "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another. A LanceDB worker running several statements (queries_per_worker) first stops its oldest. Default: 2GiB, or queries_per_worker × memory + 512MiB when that is more.",
               "x-seshi-format": "bytes",
               "anyOf": [
                 {
@@ -2982,6 +2981,13 @@
                   "maximum": 9007199254740991
                 }
               ]
+            },
+            "queries_per_worker": {
+              "default": 1,
+              "description": "Statements one worker runs at once, on a LanceDB index (DuckDB): each in its own database with its own memory and threads. A SQLite worker runs one. A worker's worst case is this × memory, and a crash in it fails every statement it was running.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
             },
             "per_caller": {
               "default": 2,

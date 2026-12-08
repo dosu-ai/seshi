@@ -10,6 +10,7 @@ import {
 } from "@duckdb/node-api";
 import {
   type DuckdbRequest,
+  SQL_QUERIES_ENV,
   SQL_STORAGE_FAILURE,
   type SqlColumnInfo,
   type SqlEngine,
@@ -30,6 +31,10 @@ class QueryFailed extends Error {
     super(message);
   }
 }
+
+/** A statement the pool cancelled: its worker passed `[search.sql] worker_memory`. */
+const cancelled = () =>
+  new QueryFailed("memory", "the sql worker ran short of memory, and this statement was stopped");
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -168,31 +173,95 @@ export function typeName(type: DuckDBType): string {
   return type.toString().replace(/\bTIMESTAMP WITH TIME ZONE\b/g, "TIMESTAMPTZ");
 }
 
+/** How many statements a worker runs at once: `SESHI_SQL_QUERIES` (1 to 16), else 1. */
+export function queriesOf(env: NodeJS.ProcessEnv): number {
+  const n = Number.parseInt(env[SQL_QUERIES_ENV] ?? "", 10);
+  return Number.isSafeInteger(n) && n >= 1 ? Math.min(n, 16) : 1;
+}
+
+/** A statement running: its connection, to interrupt it, and why it was, if it was. */
+interface Running {
+  connection: DuckDBConnection;
+  cancelled: boolean;
+}
+
 /** DuckDB for `sql` on a LanceDB index (docs/seshi/session-tools.md, "A DuckDB query"), run
  * inside `seshi sql-worker`. A database serves one query: the configuration lock does not stop
  * `CREATE OR REPLACE VIEW` or `DETACH` (the spike), so none is reused after a caller's
- * statement. */
+ * statement. A worker runs up to `SESHI_SQL_QUERIES` statements at once, each in its own
+ * database with its own `memory_limit`, `threads`, views and lock-down, and keeps that many
+ * warm, opening them side by side while it waits. */
 export class DuckdbEngine implements Omit<SqlEngine, "script"> {
-  private warmed: Warm | undefined;
-  private warming: Promise<void> | undefined;
+  /** Databases warm and waiting for a statement. */
+  private readonly ready: Warm[] = [];
+  /** Databases being opened. */
+  private readonly opening = new Set<Promise<void>>();
+  private readonly running = new Map<string, Running>();
   /** Why the last database could not be made ready (the extension missing): every query is
    * answered `unavailable` with it until one can. */
   private failure: string | undefined;
+  private readonly slots: number;
 
-  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {}
+  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {
+    this.slots = queriesOf(env);
+  }
+
+  /** Have a database warm: the first one is waited for, and the rest, up to the worker's
+   * statements at once, are opened after it, in the background. Nothing when one is warm
+   * already; a failure (the `lance` extension missing) is kept and answered to each query. */
+  async warm(): Promise<void> {
+    this.fill();
+    while (this.ready.length === 0 && this.opening.size > 0) await Promise.race(this.opening);
+  }
+
+  /** Open databases until there are as many warm, opening and running as the worker's
+   * statements at once (`force`: one more all the same, for a statement that found none
+   * warm or opening). They open side by side: DuckDB and `lance` are loaded in the process
+   * already, so each is a fresh catalog and the extension's own setup. After a failure, none
+   * is opened until a statement asks: it tries once more. */
+  private fill(force = false): void {
+    if (force) this.open();
+    while (
+      this.failure === undefined &&
+      this.ready.length + this.opening.size + this.running.size < this.slots
+    ) {
+      this.open();
+    }
+  }
+
+  private open(): void {
+    const opening: Promise<void> = this.openWarm().finally(() => this.opening.delete(opening));
+    this.opening.add(opening);
+  }
+
+  /** A warm database for one statement: one waiting, else the next one opened, else a new
+   * one. Undefined when none can be opened. */
+  private async take(): Promise<Warm | undefined> {
+    let tried = false;
+    for (;;) {
+      const warm = this.ready.shift();
+      if (warm !== undefined) return warm;
+      if (this.opening.size === 0) {
+        if (tried) return undefined;
+        tried = true;
+        this.fill(true);
+      }
+      await Promise.race(this.opening);
+    }
+  }
+
+  /** Interrupt statement `id`: the pool stopped it because the worker passed its memory
+   * limit. It answers `memory`. Nothing when it is not running. */
+  cancel(id: string): void {
+    const running = this.running.get(id);
+    if (running === undefined) return;
+    running.cancelled = true;
+    running.connection.interrupt();
+  }
 
   /** Open an in-memory database with autoloading, community and unsigned extensions off, and
    * `lance` loaded from the extension folder; give it the storage credential and UTC. Settings
    * that bound a query (memory, threads) and the lock come per query, after the views. */
-  async warm(): Promise<void> {
-    if (this.warmed !== undefined) return;
-    if (this.warming !== undefined) return this.warming;
-    this.warming = this.openWarm().finally(() => {
-      this.warming = undefined;
-    });
-    return this.warming;
-  }
-
   private async openWarm(): Promise<void> {
     let instance: DuckDBInstance | undefined;
     try {
@@ -215,7 +284,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       }
       // Lance's times are UTC; TIMESTAMPTZ shows them so.
       await connection.run("SET TimeZone = 'UTC'");
-      this.warmed = { instance, connection };
+      this.ready.push({ instance, connection });
       this.failure = undefined;
     } catch (err) {
       instance?.closeSync();
@@ -226,9 +295,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
   async run(request: DuckdbRequest): Promise<SqlWorkerResponse> {
     const started = performance.now();
     const { id, limits } = request;
-    await this.warm();
-    const warmed = this.warmed;
-    this.warmed = undefined;
+    const warmed = await this.take();
     if (warmed === undefined) {
       return {
         id,
@@ -237,6 +304,8 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       };
     }
     const { instance, connection } = warmed;
+    const running: Running = { connection, cancelled: false };
+    this.running.set(id, running);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let interrupted = false;
     try {
@@ -292,6 +361,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         reader = await prepared.streamAndReadUntil(want);
       } catch (err) {
         const message = messageOf(err);
+        if (running.cancelled) throw cancelled();
         const kind = runtimeKind(message, interrupted);
         if (kind === "timeout") {
           throw new QueryFailed(
@@ -352,14 +422,21 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
           },
         };
       }
+      if (running.cancelled) {
+        const stopped = cancelled();
+        return { id, ok: false, error: { kind: stopped.kind, message: stopped.message } };
+      }
       if (err instanceof QueryFailed) {
         return { id, ok: false, error: { kind: err.kind, message: err.message } };
       }
       return { id, ok: false, error: { kind: "internal", message: messageOf(err) } };
     } finally {
       clearTimeout(timer);
+      this.running.delete(id);
       connection.closeSync();
       instance.closeSync();
+      // Warm the next while the worker waits (or while its other statements run).
+      this.fill();
     }
   }
 }

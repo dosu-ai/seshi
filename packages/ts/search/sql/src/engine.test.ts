@@ -1,6 +1,16 @@
 import { DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
+import { type DuckdbRequest, SQL_QUERIES_ENV } from "@seshi/search";
 import { describe, expect, it } from "vitest";
-import { DuckdbEngine, jsonValue, maskValues, prepareKind, storageSecret } from "./engine";
+import {
+  DuckdbEngine,
+  jsonValue,
+  maskValues,
+  prepareKind,
+  queriesOf,
+  storageSecret,
+} from "./engine";
+import { DUCKDB_EXTENSIONS_ENV } from "./env";
+import { lanceExtensions } from "./testing";
 
 describe("jsonValue", () => {
   it("gives integers as numbers at any depth: lists, arrays, structs, maps, unions", async () => {
@@ -115,4 +125,99 @@ describe("prepareKind", () => {
     ).toBe("runtime");
     expect(prepareKind("Out of Memory Error: failed to allocate")).toBe("memory");
   });
+});
+
+describe("several statements at once (SESHI_SQL_QUERIES)", () => {
+  /** A statement over no table, run by `engine` with these limits. */
+  const run = (
+    engine: DuckdbEngine,
+    id: string,
+    sql: string,
+    limits: Partial<DuckdbRequest["limits"]> = {},
+  ) =>
+    engine.run({
+      id,
+      engine: "duckdb",
+      sql,
+      setup: { tables: { sessions: "", events: "", llm_calls: "" }, views: [] },
+      limits: { max_rows: 10, max_bytes: 65_536, timeout_ms: 30_000, threads: 1, ...limits },
+    });
+  /** `range()` and `generate_series()` are refused by the statement check: count instead. */
+  const upTo = (n: number) =>
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n}) `;
+  /** About a second of one thread. */
+  const SLOW = `${upTo(300_000)}SELECT sum(hash(i)) AS s FROM n`;
+  const FOREVER = `${upTo(1e12)}SELECT count(*) FROM n`;
+
+  async function engineOf(queries: number): Promise<DuckdbEngine> {
+    const engine = new DuckdbEngine({
+      [DUCKDB_EXTENSIONS_ENV]: await lanceExtensions(),
+      [SQL_QUERIES_ENV]: String(queries),
+    });
+    await engine.warm();
+    return engine;
+  }
+
+  it("reads its statements at once from SESHI_SQL_QUERIES, 1 to 16", () => {
+    expect(queriesOf({})).toBe(1);
+    expect(queriesOf({ [SQL_QUERIES_ENV]: "4" })).toBe(4);
+    expect(queriesOf({ [SQL_QUERIES_ENV]: "0" })).toBe(1);
+    expect(queriesOf({ [SQL_QUERIES_ENV]: "99" })).toBe(16);
+  });
+
+  it("runs three at the same time, each in its own database", async () => {
+    const engine = await engineOf(3);
+    const started = performance.now();
+    const answers = await Promise.all(["a", "b", "c"].map((id) => run(engine, id, SLOW)));
+    const wall = performance.now() - started;
+    for (const answer of answers) expect(answer).toMatchObject({ ok: true });
+    // One after the other, the wall time would be their sum.
+    const sum = answers.reduce((n, a) => n + (a.ok ? a.elapsed_ms : 0), 0);
+    expect(wall).toBeLessThan(sum * 0.8);
+    expect(answers.map((a) => a.id)).toEqual(["a", "b", "c"]);
+  }, 60_000);
+
+  it("interrupts one past its timeout while the others finish", async () => {
+    const engine = await engineOf(3);
+    const [late, ...rest] = await Promise.all([
+      run(engine, "late", FOREVER, { timeout_ms: 300 }),
+      run(engine, "b", "SELECT 42 AS n"),
+      run(engine, "c", SLOW),
+    ]);
+    expect(late).toMatchObject({ ok: false, error: { kind: "timeout" } });
+    expect(rest).toMatchObject([
+      { ok: true, rows: [[42]] },
+      { ok: true, rows: [[expect.anything()]] },
+    ]);
+  }, 60_000);
+
+  it("answers one past its own memory_limit memory, and the others normally", async () => {
+    const engine = await engineOf(2);
+    const [big, small] = await Promise.all([
+      run(
+        engine,
+        "big",
+        `${upTo(400_000)}SELECT length(string_agg(i::VARCHAR || '${"x".repeat(60)}', ',')) FROM n`,
+        {
+          memory_bytes: 16 * 1024 ** 2,
+        },
+      ),
+      run(engine, "small", "SELECT 7 AS n"),
+    ]);
+    expect(big).toMatchObject({ ok: false, error: { kind: "memory" } });
+    expect(small).toMatchObject({ ok: true, rows: [[7]] });
+  }, 60_000);
+
+  it("stops a statement the pool cancels, and answers it memory", async () => {
+    const engine = await engineOf(2);
+    const forever = run(engine, "hog", FOREVER);
+    await new Promise((r) => setTimeout(r, 500));
+    engine.cancel("hog");
+    expect(await forever).toMatchObject({
+      ok: false,
+      error: { kind: "memory", message: expect.stringContaining("stopped") },
+    });
+    engine.cancel("not-running");
+    expect(await run(engine, "next", "SELECT 1 AS one")).toMatchObject({ ok: true });
+  }, 60_000);
 });

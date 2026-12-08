@@ -47,7 +47,13 @@ import {
   type RuleSet,
 } from "@seshi/redact";
 import { ReviewSetupError, reviewerFromConfig } from "@seshi/review";
-import { SearchService, SqlService, type SqlSettings, sqlBackend } from "@seshi/search";
+import {
+  defaultWorkerMemory,
+  SearchService,
+  SqlService,
+  type SqlSettings,
+  sqlBackend,
+} from "@seshi/search";
 import { builtinConnectors, Sources } from "@seshi/sources";
 import {
   assertOwner,
@@ -173,7 +179,8 @@ export function sqlSettings(config: ServerConfig, workers: number): SqlSettings 
     workers: sql.workers ?? workers,
     timeout: sql.timeout,
     memory: sql.memory,
-    workerMemory: sql.worker_memory,
+    workerMemory: sql.worker_memory ?? defaultWorkerMemory(sql.queries_per_worker, sql.memory),
+    queriesPerWorker: sql.queries_per_worker,
     maxRows: sql.max_rows,
     threads: sql.threads,
     perCaller: sql.per_caller,
