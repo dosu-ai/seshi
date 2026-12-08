@@ -1,3 +1,5 @@
+import type { SqlTimings } from "@seshi/model";
+
 /** The `sql` worker's protocol (docs/seshi/session-tools.md, "The worker"): one JSON object a
  * line on the worker's stdin and stdout, one request and one response at a time. */
 
@@ -20,6 +22,17 @@ export interface SqlLimits {
 /** Set to `duckdb` in the environment of a pool that serves a LanceDB index: its workers warm
  * DuckDB before they say they are ready. Workers of a SQLite index never load it. */
 export const SQL_ENGINE_ENV = "SESHI_SQL_ENGINE";
+
+/** Set in a DuckDB pool's workers' environment: how many statements one worker runs at once
+ * (`[search.sql] queries_per_worker`, 1 when unset). A SQLite worker runs one. */
+export const SQL_QUERIES_ENV = "SESHI_SQL_QUERIES";
+
+/** A line the pool writes besides a request: stop statement `cancel` now (the worker passed its
+ * memory limit). Its answer, if one still comes, is ignored. Only a DuckDB worker that runs
+ * several statements at once gets it. */
+export interface SqlWorkerCancel {
+  cancel: string;
+}
 
 export interface SqliteRequest {
   id: string;
@@ -92,6 +105,12 @@ export interface SqlWorkerError {
   at?: number;
 }
 
+/** Where a DuckDB worker's time went, in ms (`SqlTimings` in `@seshi/model` says what each
+ * phase covers); a SQLite worker gives none. */
+export type SqlWorkerTimings = Required<
+  Pick<SqlTimings, "setup_ms" | "check_ms" | "prepare_ms" | "execute_ms">
+>;
+
 export type SqlWorkerResponse =
   | {
       id: string;
@@ -100,6 +119,7 @@ export type SqlWorkerResponse =
       rows: unknown[][];
       truncated: boolean;
       elapsed_ms: number;
+      timings?: SqlWorkerTimings;
     }
   | { id: string; ok: false; error: SqlWorkerError };
 

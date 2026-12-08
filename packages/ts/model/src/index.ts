@@ -224,6 +224,7 @@ export type {
   SqlResult,
   SqlSchema,
   SqlScope,
+  SqlTimings,
 } from "./sql";
 export {
   codePoints,
