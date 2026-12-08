@@ -101,6 +101,23 @@ async function trace(): Promise<Trace> {
   return (await response.json()) as Trace;
 }
 
+/** The prompt event, redacted, and the request events: a batch with no content of its own. */
+function redactedPromptBatch() {
+  const all = fixture("events.otlp-logs.json");
+  const records = all.resourceLogs[0].scopeLogs[0].logRecords;
+  // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
+  const prompt = records.find((r: any) => r.body.stringValue === "claude_code.user_prompt");
+  // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
+  prompt.attributes = prompt.attributes.map((a: any) =>
+    a.key === "prompt" ? { ...a, value: { stringValue: "<REDACTED>" } } : a,
+  );
+  all.resourceLogs[0].scopeLogs[0].logRecords = records.filter(
+    // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
+    (r: any) => r === prompt || r.body.stringValue === "claude_code.api_request",
+  );
+  return all;
+}
+
 const said = (t: Trace) =>
   t.records.slice(1).map((r) => [r.role, "content" in r ? r.content : null]);
 
@@ -161,22 +178,27 @@ describe("POST /otlp/v1/logs", () => {
   });
 
   it("takes a batch whose prompt alone is redacted: replies may still be exported", async () => {
-    const all = fixture("events.otlp-logs.json");
-    const records = all.resourceLogs[0].scopeLogs[0].logRecords;
-    // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
-    const prompt = records.find((r: any) => r.body.stringValue === "claude_code.user_prompt");
-    // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
-    prompt.attributes = prompt.attributes.map((a: any) =>
-      a.key === "prompt" ? { ...a, value: { stringValue: "<REDACTED>" } } : a,
-    );
-    all.resourceLogs[0].scopeLogs[0].logRecords = records.filter(
-      // biome-ignore lint/suspicious/noExplicitAny: OTLP JSON
-      (r: any) => r === prompt || r.body.stringValue === "claude_code.api_request",
-    );
-    const response = await send("logs", all, "json");
+    const response = await send("logs", redactedPromptBatch(), "json");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({});
     expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(3);
+  });
+
+  it("drops a session that has carried no content by the time it goes quiet (default settings)", async () => {
+    // Claude Code with no content flags: the prompt is redacted, and no reply or body is sent.
+    expect((await send("logs", redactedPromptBatch(), "json")).status).toBe(200);
+    expect(await publish()).toMatchObject({ published: 0, empty: 1 });
+    expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(0);
+    expect(await readMetadata(booted.store, OWNER, ARCHIVE)).toBeFalsy();
+    await instance.health.flush();
+    const health = await readHealth(booted.store, "claude-code");
+    expect(health.map((d) => d.counts.rejected)).toEqual([1]);
+  });
+
+  it("publishes it when its content arrives before it goes quiet", async () => {
+    expect((await send("logs", redactedPromptBatch(), "json")).status).toBe(200);
+    expect((await send("logs", fixture("events.otlp-logs.json"))).status).toBe(200);
+    expect(await publish()).toMatchObject({ published: 1, empty: 0 });
   });
 
   it("answers a body that is not an ExportLogsServiceRequest with 400", async () => {

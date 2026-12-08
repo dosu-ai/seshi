@@ -174,6 +174,8 @@ export interface AssembleOptions {
   limit?: number;
   /** Reports a session that could not be assembled this pass (kept for the next). */
   onError?: (archive: string, err: unknown) => void;
+  /** Reports an OTLP session dropped for having no content (F4.5), by its source. */
+  onNoContent?: (sourceId: string, archive: string) => void;
 }
 
 export interface AssembleReport {
@@ -189,6 +191,8 @@ export interface AssembleReport {
   errors: number;
   /** Markers removed without publishing (session deleted, or nothing to say who wrote it). */
   dropped: number;
+  /** OTLP sessions dropped, spans and all, because none of their spans carried content. */
+  empty: number;
   /** The pass stopped at `limit`: run again. */
   more: boolean;
   outcomes: Record<string, number>;
@@ -217,6 +221,7 @@ export async function assemblePending(options: AssembleOptions): Promise<Assembl
     retouched: 0,
     errors: 0,
     dropped: 0,
+    empty: 0,
     more: false,
     outcomes: {},
   };
@@ -292,6 +297,17 @@ export async function assemblePending(options: AssembleOptions): Promise<Assembl
     if (records.length === 0) {
       await clear();
       report.dropped++;
+      return "done";
+    }
+    // A session received over OTLP whose spans, all of them, carry no prompt or response is
+    // from a metadata-only sender (F4.5). The receiver refuses such a batch when it can tell;
+    // a producer that spreads content over its records (Claude Code) is only known to send
+    // none once its session has gone quiet. Nothing to read is published, and its spans go.
+    if (envelope.source === "otlp" && !records.some((r) => r.part.content)) {
+      await deleteSpans(store, marker.owner, archive);
+      await clear();
+      report.empty++;
+      options.onNoContent?.(marker.source_id ?? envelope.source_id, archive);
       return "done";
     }
     const assembled = adapter.assemble(

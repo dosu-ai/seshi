@@ -135,7 +135,11 @@ output included, where it can run.
 
 Batches are small (Claude Code exports every 5 s), and the prompt may arrive in one and the
 model requests and tool results in the next: a Claude Code batch without content is stored
-unless one of its records says its content was withheld (a `<REDACTED>` prompt or reply).
+unless one of its records says its content was withheld (a `<REDACTED>` reply). A redacted
+prompt alone does not refuse it, since replies or bodies may still come. If a session has
+still carried no content when it goes quiet (the source's `quiet_period`), as with Claude
+Code's default settings, it is dropped, its stored records with it, and counted as `rejected`
+on the source's health.
 
 ## Metadata only is refused
 
@@ -144,7 +148,9 @@ a destination in "Metadata only" mode sends, is answered with `partial_success` 
 span, with a message saying to switch the destination to Full content (or, for Claude Code, to
 set `OTEL_LOG_USER_PROMPTS=1`), and nothing is stored (F4.5). The Console may not show that message to anyone, so the source's health counts each
 such batch as `rejected`: `seshi sync status console-prod` and `seshi workers status` show it.
-Spans without content in a batch that has some (tool timing, model requests) are kept.
+Spans without content in a batch that has some (tool timing, model requests) are kept. A
+session that has gone quiet with no content in any of its batches is dropped, not published, and
+counted the same way.
 
 Organizations whose agreement with Anthropic restricts data handling (HIPAA, FERPA, K-12) get
 metadata only from destinations whatever their content mode; seshi cannot store their sessions
