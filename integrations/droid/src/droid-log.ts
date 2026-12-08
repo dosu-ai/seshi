@@ -14,9 +14,8 @@ const isObject = (value: unknown): value is Json =>
 
 const SYNTHETIC: RecordLabels = { synthetic: true };
 
-/** How Droid writes a Task subagent's assignment from its parent, its first user message. */
-const HANDOFF = /^# Task Tool Invocation\n|---BEGIN TASK FROM PARENT AGENT---/;
-
+/** A Task subagent's assignment from its parent, its first user message, as Droid writes it:
+ * under its heading, the task between its delimiters. A person quoting a delimiter is not one. */
 const handoff = (content: unknown) =>
   Array.isArray(content) &&
   content.some(
@@ -24,7 +23,9 @@ const handoff = (content: unknown) =>
       isObject(block) &&
       block.type === "text" &&
       typeof block.text === "string" &&
-      HANDOFF.test(block.text),
+      block.text.startsWith("# Task Tool Invocation\n") &&
+      block.text.includes("---BEGIN TASK FROM PARENT AGENT---") &&
+      block.text.includes("---END TASK FROM PARENT AGENT---"),
   );
 
 /** The log as Claude Code's, with a `synthetic` label on what Droid added to the conversation.
@@ -32,7 +33,7 @@ const handoff = (content: unknown) =>
  * - `session_start` names the session and its folder.
  * - A user message with a `visibility` is Droid's, not the person's: the reminders it sends the
  *   model (`llm_only`: tools, skills, the folder's state, a background task's report) and the
- *   notices it shows the person (`user_only`). So is a subagent's task from the agent that started
+ *   notices it shows the person (`user_only`), which are `systemNotice`s with or without one. So is a subagent's task from the agent that started
  *   it, which has none: Droid writes it under a heading of its own. A hook's run, which has no
  *   content, is blanked.
  * - An assistant message names its model (`modelId`).
@@ -74,7 +75,9 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
   const content = message.content;
   if (Array.isArray(content) && content.length === 0) return " ".repeat(size);
   const id = typeof row.id === "string" ? row.id : undefined;
-  if (role === "user" && id && (typeof message.visibility === "string" || handoff(content))) {
+  const droids =
+    typeof message.visibility === "string" || message.systemNotice === true || handoff(content);
+  if (role === "user" && id && droids) {
     labels.set(id, SYNTHETIC);
   }
   const model = role === "assistant" ? message.modelId : undefined;

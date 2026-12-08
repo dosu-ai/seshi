@@ -65,6 +65,11 @@ const rows: Record<string, unknown>[] = [
     ],
   }),
   line(7, { role: "tool", content: [{ type: "text", text: "LEAK tool output" }] }),
+  line(9, {
+    role: "user",
+    content: [{ type: "text", text: "LEAK hook error" }],
+    systemNotice: true,
+  }),
   line(8, { role: "system", content: "LEAK system text" }),
   { type: "agent_turn_outcome", turnId: "t1", reason: "completed", resultKind: "text" },
   { type: "todo_state", todos: [{ content: "LEAK todo" }] },

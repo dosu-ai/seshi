@@ -202,4 +202,47 @@ usage = false
     expect(text).not.toContain("sk_live_report");
     expect(text).toContain("The second explorer is done.");
   });
+
+  it("takes a raw Droid subagent upload's parent from its log, and redacts it whole, chunk by chunk", async () => {
+    booted = await bootInstance(`[capture]\nredact_tool_calls = ["acme/calc"]\n`);
+    // As an S3 source sends it: no parent in the upload.
+    const answer = (n: number, text: string) =>
+      `${JSON.stringify({ type: "message", id: `x${n}`, timestamp: "2026-12-08T20:40:00.000Z", message: { role: "assistant", content: [{ type: "text", text }], modelId: "claude-opus-5-5" }, seq: 40 + n })}\n`;
+    // Long enough that what is left once redacted passes the session filter.
+    const log =
+      transcript("droid-subagent.droid.jsonl") +
+      Array.from({ length: 30 }, (_, i) => answer(100 + i, `CHILD-ANSWER-1 part ${i}`)).join("");
+    const send = (text: string, offset: number) =>
+      booted?.instance.pipeline.submit({
+        ...uploadEnvelope(
+          {
+            owner: "alice",
+            format: "droid",
+            session_id: "sub1",
+            transcript: text,
+            encoding: "jsonl",
+            offset,
+          },
+          { caller: { kind: "static", principal: "alice" }, owner_basis: "verified" },
+        ),
+        repo: "github.com/acme/calc",
+      });
+    const stored = async () => {
+      const archive = archiveId("alice", "droid", "sub1");
+      const meta = await readMetadata(booted?.store as never, "alice", archive);
+      const trace = await getTrace(booted?.store as never, "alice", archive, meta?.head as string);
+      return { meta, text: JSON.stringify(trace?.records ?? []) };
+    };
+    expect(await send(log, 0)).toMatchObject({ status: "stored" });
+    let now = await stored();
+    expect(now.meta?.parent_session_id).toBe("601ab5bf-c2ff-4805-8f1d-a33c1b66bc28");
+    expect(now.text).not.toContain("CHILD-ANSWER-1");
+    // A later chunk has no first line: the parent stored with the first is used.
+    expect(await send(answer(2, "CHILD-ANSWER-2 done."), Buffer.byteLength(log))).toMatchObject({
+      status: "stored",
+    });
+    now = await stored();
+    expect(now.meta?.parent_session_id).toBe("601ab5bf-c2ff-4805-8f1d-a33c1b66bc28");
+    expect(now.text).not.toContain("CHILD-ANSWER-2");
+  });
 });

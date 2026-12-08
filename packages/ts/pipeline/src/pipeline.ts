@@ -465,6 +465,29 @@ export class Pipeline {
     );
   }
 
+  /** A log upload that names no parent, with the one its session has, for a format whose logs
+   * name it (`FormatAdapter.parent`): read from the log's first line, or stored with an earlier
+   * chunk. So a subagent's session sent by a source that does not know its parent (an S3
+   * bucket, the API) is redacted and listed as its parent's. */
+  private async withParent(envelope: LogEnvelope, owner: string): Promise<LogEnvelope> {
+    if (envelope.parent_session_id !== undefined || !this.formats.namesParent(envelope.format)) {
+      return envelope;
+    }
+    const { payload } = envelope;
+    const parent =
+      (payload.offset === 0 ? this.formats.parentOf(envelope.format, payload.text) : undefined) ??
+      (payload.offset > 0
+        ? (
+            await readMetadata(
+              this.store,
+              owner,
+              archiveId(owner, envelope.format, envelope.session_key),
+            )
+          )?.parent_session_id
+        : undefined);
+    return parent ? { ...envelope, parent_session_id: parent } : envelope;
+  }
+
   /** Refuse a session in a repository the org's exclude list names: nothing of it is stored. */
   private checkExcluded(envelope: Envelope): void {
     const repo = envelope.repo;
@@ -499,6 +522,7 @@ export class Pipeline {
       checkEnvelope(envelope);
       this.checkExcluded(envelope);
       const auth = await this.authorizer.authorize(envelope);
+      if (isLogEnvelope(envelope)) envelope = await this.withParent(envelope, auth.owner);
       const split = isLogEnvelope(envelope) ? this.split(envelope) : undefined;
       if (split) return await this.submitSplit(envelope as LogEnvelope, auth, split, options);
       const redactor = this.redactorFor(envelope, options);

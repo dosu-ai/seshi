@@ -100,6 +100,16 @@ export class FormatRegistry {
     return this.adapters.get(source)?.chunkable !== false;
   }
 
+  /** Whether `source`'s logs can name the session that started theirs (`FormatAdapter.parent`). */
+  namesParent(source: string): boolean {
+    return this.adapters.get(source)?.parent !== undefined;
+  }
+
+  /** The session `transcript`, a log in `source`, says started it. */
+  parentOf(source: string, transcript: string): string | undefined {
+    return this.adapters.get(source)?.parent?.(transcript);
+  }
+
   detect(sample: string): string | null {
     return detectFormat([...this.adapters.values()], sample);
   }

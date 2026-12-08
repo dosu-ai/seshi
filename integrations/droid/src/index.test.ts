@@ -58,6 +58,19 @@ describe("Droid's log", () => {
     expect(records(`${LINES[0]}\n${LINES[1]}\n`, { offset: 0, session_id: SESSION })).toEqual([]);
   });
 
+  it("leaves a person's prompt quoting Droid's delimiter theirs, and labels a bare notice", () => {
+    const user = (id: string, text: string, extra: object) =>
+      `${JSON.stringify({ type: "message", id, timestamp: "2026-12-08T20:40:00.000Z", message: { role: "user", content: [{ type: "text", text }], ...extra }, seq: 30 })}\n`;
+    const quoted = "Why does my copied log say ---BEGIN TASK FROM PARENT AGENT--- here?";
+    const log =
+      LOG +
+      user("q1", quoted, { interactionMode: "auto" }) +
+      user("n2", "Hook SessionStart failed: exit 1", { systemNotice: true });
+    expect(said(records(log))).toContain(quoted);
+    const notice = users(records(log)).find((r) => text(r) === "Hook SessionStart failed: exit 1");
+    expect(notice).toMatchObject({ synthetic: true });
+  });
+
   it("keeps each line's time, and the session's model and folder", () => {
     const all = records(LOG);
     expect(all[0]).toEqual(
@@ -85,6 +98,12 @@ describe("Droid's log", () => {
       expect(chunk, line.slice(0, 60)).toEqual(whole.slice(whole.length - chunk.length));
       offset += Buffer.byteLength(line, "utf8") + 1;
     }
+  });
+
+  it("names a subagent's parent from its first line, and no other's", () => {
+    expect(DROID_FORMAT.parent?.(read("droid-subagent"))).toBe(SESSION);
+    expect(DROID_FORMAT.parent?.(LOG)).toBeUndefined();
+    expect(DROID_FORMAT.parent?.(`${LINES.slice(1).join("\n")}\n`)).toBeUndefined();
   });
 
   it("rewrites each line at its own byte length", () => {

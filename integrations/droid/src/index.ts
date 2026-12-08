@@ -1,4 +1,4 @@
-import { lettaAdapter } from "@seshi/formats";
+import { firstJsonlField, lettaAdapter } from "@seshi/formats";
 import { defineIntegration, type FormatAdapter } from "@seshi/kit";
 import { DROID_CAPTURE } from "./capture";
 import { droidAsClaude } from "./droid-log";
@@ -14,13 +14,22 @@ const isDroidLine = (row: Record<string, unknown>) =>
   (row.type === "session_start" && typeof row.id === "string" && typeof row.version === "number") ||
   (row.type === "message" && typeof row.seq === "number" && isObject(row.message));
 
-/** Droid's session log, read by Letta's Claude Code parser once its lines take that shape. */
-export const DROID_FORMAT: FormatAdapter = lettaAdapter({
-  source: "droid",
-  parser: "claude-code",
-  detect: { record: isDroidLine },
-  inject: droidAsClaude,
-});
+/** Droid's session log, read by Letta's Claude Code parser once its lines take that shape. A
+ * subagent's names the session that started it on its first line (`callingSessionId`). */
+export const DROID_FORMAT: FormatAdapter = {
+  ...lettaAdapter({
+    source: "droid",
+    parser: "claude-code",
+    detect: { record: isDroidLine },
+    inject: droidAsClaude,
+  }),
+  parent: (transcript) =>
+    firstJsonlField(
+      transcript,
+      (row) => (row.type === "session_start" ? row.callingSessionId : undefined),
+      1,
+    ),
+};
 
 export const droid = defineIntegration({
   name: "droid",

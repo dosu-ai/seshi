@@ -346,14 +346,18 @@ export const droidInstaller: Installer = {
 
   async install(context: InstallContext): Promise<InstallReport> {
     const plan = prepare(context);
-    const hooked = writeJsoncConfig(plan.localPath, plan.local);
-    const lined = plan.writeUser && writeJsoncConfig(plan.userPath, plan.user);
+    // The person's line is saved before seshi's takes its place, so a run cut short loses
+    // nothing: the file seshi's line leaves first, then the saved line, then the file it goes in.
+    const writeUser = () => plan.writeUser && writeJsoncConfig(plan.userPath, plan.user);
+    const lined = plan.inLocal ? writeUser() : false;
     const chained = plan.chain !== undefined && writeJsonConfig(plan.target.chain, plan.chain);
+    const userLined = plan.inLocal ? lined : writeUser();
+    const hooked = writeJsoncConfig(plan.localPath, plan.local);
     const skill = installSkill(skillsDir(context), context.command);
     return {
       changed: [
         ...(hooked ? [plan.localPath] : []),
-        ...(lined ? [plan.userPath] : []),
+        ...(userLined ? [plan.userPath] : []),
         ...(chained ? [plan.target.chain] : []),
         ...skill.changed,
       ],
