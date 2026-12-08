@@ -130,7 +130,7 @@ function commandWord(word: string): string {
   return `"${body}"`;
 }
 
-/** A known install command or the Seshi binary, optionally invoked by a package runner. */
+/** Whether `program` runs seshi: one of `known`, a `seshi` binary, or `seshi` through a package runner. */
 export function isSeshiCommand(program: string, known: readonly string[]): boolean {
   if (
     known.includes(program) ||

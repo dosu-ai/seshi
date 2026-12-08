@@ -202,7 +202,7 @@ export function locateRollout(sessionId: string, host: CaptureHost): string | un
 
 const HOOK_WORDS = ["hook", AGENT, "notify"];
 
-/** End of the Seshi hook argv, before any chained notifier. A wrapper's own argv may contain --. */
+/** End of seshi's hook words in `words`, before any chained notifier. A wrapper's own argv may contain --. */
 function notifyEnd(words: readonly string[], commands: readonly string[]): number {
   for (let i = 1; i <= words.length - HOOK_WORDS.length; i++) {
     const end = i + HOOK_WORDS.length;
