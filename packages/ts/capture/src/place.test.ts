@@ -18,13 +18,11 @@ import {
   headCommit,
   headCommitAt,
   inFolder,
-  keptOutByRepo,
   parseRepoConfig,
   pathInRepo,
   placeKeys,
   placeOf,
   placesFor,
-  placeWithoutRepo,
   repoName,
   repoRemote,
 } from "./place";
@@ -444,29 +442,6 @@ describe("git files", () => {
       expect(placesFor({ [folder]: Object.values(keys ?? {}) }, folder).moved).toBe(folder);
     },
   );
-
-  it("reads a folder as it would be with its repo gone: in the repo around it, or in none", () => {
-    // home is a repo the org captures; inner, a repo inside it that turns capture off.
-    const remote = (name: string) => `[remote "origin"]\n\turl = git@github.com:acme/${name}.git\n`;
-    write("home/.git/HEAD", "ref: refs/heads/main\n");
-    write("home/.git/config", remote("home"));
-    write("home/inner/.git/HEAD", "ref: refs/heads/main\n");
-    write("home/inner/.git/config", remote("inner"));
-    write("home/inner/.seshi/config.toml", "capture = false\n");
-    write("solo/.git/HEAD", "ref: refs/heads/main\n");
-    write("solo/.git/config", remote("solo"));
-    write("solo/.seshi/config.toml", "capture = false\n");
-    const inner = placeOf(join(dir, "home/inner"));
-    expect(placeWithoutRepo(inner).repo?.root).toBe(join(dir, "home"));
-    expect(placeWithoutRepo(placeOf(join(dir, "solo")))).toEqual({ cwd: join(dir, "solo") });
-    // Where only the org's repos are captured: inner, gone, would read as home and be captured,
-    // so its repo is what keeps it out; solo, gone, would be in no repo and refused anyway.
-    const rules = { ...DEFAULT_RULES, remotes: ["github.com/acme"] };
-    expect(keptOutByRepo({ rules, place: inner })).toBe(true);
-    expect(keptOutByRepo({ rules, place: placeOf(join(dir, "solo")) })).toBe(false);
-    // Where everything is captured, solo's repo is what keeps it out too.
-    expect(keptOutByRepo({ rules: DEFAULT_RULES, place: placeOf(join(dir, "solo")) })).toBe(true);
-  });
 
   it("holds a folder another repo took the path of, though the path is all the same", () => {
     write("app/.git/HEAD", "ref: refs/heads/main\n");

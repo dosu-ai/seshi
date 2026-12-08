@@ -14,7 +14,6 @@ import {
   identifySafely,
   keepHistory,
   keepPlaces,
-  keptOutByRepo,
   markExcluded,
   placeKeys,
   readHead,
@@ -546,12 +545,12 @@ async function upload(
       if (!dryRun && known && decision.excluded) {
         excluded.set(key, { ...decision.excluded, reason: decision.reason });
       }
-      // New, and kept out by its repo or the exclude list: recorded with this run's flags and left
-      // to a later run (`backfill_skipped`).
+      // New, and kept out by a rule while in a repo, or by the exclude list: recorded with this
+      // run's flags and left to a later run (`backfill_skipped`).
       const level = decision.level;
-      const byPlace = level === "org" || level === "repo" || level === "folder";
-      const byRepo = byPlace && places !== undefined && keptOutByRepo(input, host.platform);
-      if (!dryRun && !known && decision.frozen === undefined && (byRepo || decision.excluded)) {
+      const inRepo =
+        places !== undefined && (level === "org" || level === "repo" || level === "folder");
+      if (!dryRun && !known && decision.frozen === undefined && (inRepo || decision.excluded)) {
         const at = now.toISOString();
         const session: SessionState = {
           agent: agent.name,

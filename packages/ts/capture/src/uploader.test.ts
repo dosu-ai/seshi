@@ -3549,21 +3549,75 @@ describe("a worktree removed before its session is uploaded", () => {
     expect(server.uploads).toEqual([]);
   });
 
-  it("records nothing of a session the sweep leaves out where its repo does not matter", async () => {
-    // A repo the org's list does not capture: in no repo, the list refuses it all the same.
-    const mine = join(dir, "mine");
-    mkdirSync(join(mine, ".git"), { recursive: true });
-    writeFileSync(join(mine, ".git", "HEAD"), "ref: refs/heads/main\n");
+  it("holds a session in a submodule of a worktree once the whole worktree goes", async () => {
+    const { main, wt } = worktree();
+    // An initialized submodule in the worktree: its own git folder, no commondir.
+    mkdirSync(join(main, ".git", "worktrees", "wt", "modules", "lib"), { recursive: true });
+    writeFileSync(
+      join(main, ".git", "worktrees", "wt", "modules", "lib", "HEAD"),
+      "ref: refs/heads/main\n",
+    );
+    const lib = join(wt, "vendor", "lib");
+    mkdirSync(lib, { recursive: true });
+    writeFileSync(
+      join(lib, ".git"),
+      `gitdir: ${join(main, ".git", "worktrees", "wt", "modules", "lib")}\n`,
+    );
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, paths: [{ path: main, capture: false }] },
+    };
+    writeFileSync(transcript(), at(lib, "one"));
+    await uploader({ rules: async () => rules }).pass();
+    expect(session()).toMatchObject({
+      left_out: clock.toISOString(),
+      places: { [lib]: expect.any(String) },
+    });
+    rmSync(wt, { recursive: true, force: true });
+    appendFileSync(transcript(), at(lib, "two"));
+    later();
+    await uploader({ rules: async () => rules }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("holds a session in two repos once the one that kept it out goes, the other still there", async () => {
+    // Only the org's repos are captured. home is one; work, a repo in it, turns capture off;
+    // other is one the org captures, with no repo around it.
+    const remote = (name: string) => `[remote "origin"]\n\turl = git@github.com:acme/${name}.git\n`;
+    const repo = (at: string, name: string) => {
+      mkdirSync(join(at, ".git"), { recursive: true });
+      writeFileSync(join(at, ".git", "HEAD"), "ref: refs/heads/main\n");
+      writeFileSync(join(at, ".git", "config"), remote(name));
+    };
+    const home = join(dir, "home");
+    const work = join(home, "work");
+    const other = join(dir, "other");
+    repo(home, "home");
+    repo(work, "work");
+    mkdirSync(join(work, ".seshi"));
+    writeFileSync(join(work, ".seshi", "config.toml"), "capture = false\n");
+    repo(other, "other");
     await updateState(paths, (s) => {
       s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
     });
     const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, remotes: ["github.com/acme"] } };
-    writeFileSync(transcript(), at(mine, "one"));
+    // It runs in other, and worked in work before.
+    const line = (text: string) =>
+      `${JSON.stringify({ id: "s1", cwd: other, folders: [work], text })}\n`;
+    writeFileSync(transcript(), line("one"));
     await uploader({ rules: async () => rules }).pass();
     expect(server.uploads).toEqual([]);
-    expect(readState(paths).sessions).toEqual({});
+    expect(Object.keys(session().places ?? {}).sort()).toEqual([other, work].sort());
+    // work stops being a repo: it reads as home now, which the org captures, as other is.
+    rmSync(join(work, ".git"), { recursive: true, force: true });
+    rmSync(join(work, ".seshi"), { recursive: true, force: true });
+    appendFileSync(transcript(), line("two"));
+    later();
+    await uploader({ rules: async () => rules }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
   });
-
   it("holds a session its repo kept out once it is gone and a repo the org captures is found around it", async () => {
     // The home folder is a repo the org captures; work, a repo in it that turns capture off.
     const remote = (name: string) => `[remote "origin"]\n\turl = git@github.com:acme/${name}.git\n`;

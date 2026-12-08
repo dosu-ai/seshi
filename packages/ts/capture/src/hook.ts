@@ -14,8 +14,8 @@ import { writeRecent } from "./current";
 import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, keptOutByRepo, placeKeys, placesFor } from "./place";
-import { type DecideInput, type Decision, decide, type Place, turnedOff } from "./rules";
+import { headCommitAt, placeKeys, placesFor } from "./place";
+import { type Decision, decide, type Place, turnedOff } from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
@@ -104,14 +104,16 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     // What was recorded of its folders, for when one is gone.
     const kept = keptPlaces(state, run.agent.name, known, capture.parent_session_id);
     const { read, ...where } = placesFor(kept, cwd, others);
-    const input: DecideInput = {
-      rules,
-      ...(error !== undefined ? { rulesError: error } : {}),
-      ...where,
-      ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
-    };
-    const decision = decide(input, run.host.platform);
-    return { known, decision, input, place: where.place, places: placeKeys(read) };
+    const decision = decide(
+      {
+        rules,
+        ...(error !== undefined ? { rulesError: error } : {}),
+        ...where,
+        ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
+      },
+      run.host.platform,
+    );
+    return { known, decision, place: where.place, places: placeKeys(read) };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.
@@ -133,15 +135,13 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     };
   }
   for (const capture of result.captures) {
-    const { known, decision, input, place, places: read } = judge(capture);
-    // Recorded for a captured session, or one its repo keeps out: a path rule needs no record.
-    const places = decision.capture || keptOutByRepo(input, run.host.platform) ? read : undefined;
+    const { known, decision, place, places } = judge(capture);
     if (!decision.capture) {
       if (capture.transcript !== undefined || capture.read)
         forgetHandedTranscript(run.host, run.agent, capture.session_id);
       outcome.skipped.push({ session_id: capture.session_id, decision });
       if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
-      // Spooled when an org or repo rule, or a checkout's folder rule, left it out.
+      // Spooled when an org or repo rule left it out, or a folder rule while it's in a repo.
       const recorded =
         decision.level === "org" ||
         decision.level === "repo" ||

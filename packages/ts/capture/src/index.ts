@@ -35,7 +35,6 @@ export {
   findRepo,
   gitRemotes,
   headBranch,
-  keptOutByRepo,
   parseRepoConfig,
   placeKeys,
   placeOf,

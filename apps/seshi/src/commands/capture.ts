@@ -1221,10 +1221,12 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
           continue;
         }
         delete session.excluded;
-        // Asked for by name: a backfill's skip no longer holds it either.
-        delete session.backfill_skipped;
         marked.push(key);
+        // Asked for by name: a backfill's skip no longer holds it either. One with no copy here
+        // keeps it, and its record with it (owner-only included), until `seshi upload --all`
+        // sends it or finds it gone.
         if (storeOnly) fromStore.push(session);
+        else delete session.backfill_skipped;
         continue;
       }
       const reason = notResendable(st, session);
@@ -1248,10 +1250,9 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
     marked.length > 0
       ? `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`
       : "Nothing to resend.",
-    // The sweep reads only what changed in an agent's store since it was installed.
     ...fromStore.map(
       (s) =>
-        `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; it goes when the sweep next finds it changed, or with seshi upload --all --agent ${s.agent}`,
+        `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; seshi upload --all --agent ${s.agent} sends it`,
     ),
     ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${s.reason}`),
   ]);

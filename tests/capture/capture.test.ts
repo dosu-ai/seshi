@@ -1247,8 +1247,7 @@ describe("seshi upload (F8.1)", () => {
     expect((await stored())?.status).toBe("stored");
   });
 
-  it("records nothing of a session a rule on its folder's path skips", async () => {
-    // Its path alone keeps it out, wherever its repo goes: nothing to hold.
+  it("records a session a rule on its folder skips while that folder is in a repo", async () => {
     mkdirSync(join(project, ".git"));
     writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
     machine.cliConfig(
@@ -1257,9 +1256,11 @@ describe("seshi upload (F8.1)", () => {
     writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
     const run = await machine.seshi(["upload", file, "--json"]);
     expect(JSON.parse(run.out).sessions).toEqual([expect.objectContaining({ result: "skipped" })]);
-    expect(state().sessions[`claude-code:${SESSION}`]).toBeUndefined();
+    expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({
+      backfill_skipped: expect.any(String),
+      places: { [project]: expect.any(String) },
+    });
   });
-
   it("keeps out for good a session it knew when the exclude list skips it", async () => {
     const first = await machine.seshi(["upload", file, "--json"]);
     expect(first.code, first.err).toBe(0);
@@ -1702,7 +1703,7 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     expect(JSON.parse(readFileSync(copy("ses_both"), "utf8")).messages).toHaveLength(4);
   });
 
-  it("releases a chat only in the database when asked for by name, for the next backfill", async () => {
+  it("releases a chat only in the database when asked for by name, owner-only until the next backfill sends it", async () => {
     mkdirSync(join(project, ".git"));
     writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(
@@ -1713,13 +1714,24 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
       machine.cliConfig(`server = "${server.url}"\nuser = "${OWNER}"\n${more}`);
     config('[capture]\nexclude = ["acme/app"]\n');
     writeOpencodeDb(database(), [session("ses_x", Date.now() - DAY)]);
-    const all = async () => {
-      const run = await machine.seshi(["upload", "--all", "--agent", "opencode", "--json"]);
+    const all = async (...more: string[]) => {
+      const run = await machine.seshi([
+        "upload",
+        "--all",
+        "--agent",
+        "opencode",
+        "--json",
+        ...more,
+      ]);
       expect(run.code, run.err).toBe(0);
       return JSON.parse(run.out).sessions as { result: string }[];
     };
-    expect(await all()).toEqual([expect.objectContaining({ result: "skipped" })]);
-    expect(state().sessions["opencode:ses_x"]).toMatchObject({ excluded: expect.any(Object) });
+    // Backfilled owner-only, and kept out by the exclude list.
+    expect(await all("--private")).toEqual([expect.objectContaining({ result: "skipped" })]);
+    expect(state().sessions["opencode:ses_x"]).toMatchObject({
+      excluded: expect.any(Object),
+      visibility: "owner",
+    });
     expect(state().sessions["opencode:ses_x"].path).toBeUndefined();
     config("");
     const resend = await machine.seshi([
@@ -1732,8 +1744,17 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     ]);
     expect(resend.code, resend.err).toBe(0);
     expect(resend.out).toContain("store only");
+    // Released, it keeps its record, owner-only with it, through the daemon's passes.
+    expect(state().sessions["opencode:ses_x"].excluded).toBeUndefined();
+    expect(state().sessions["opencode:ses_x"]).toMatchObject({
+      backfill_skipped: expect.any(String),
+      visibility: "owner",
+    });
+    await daemon();
+    expect(state().sessions["opencode:ses_x"]?.visibility).toBe("owner");
+    // The next backfill, not owner-only itself, sends it owner-only.
     expect(await all()).toEqual([expect.objectContaining({ result: "uploaded" })]);
-    expect((await storedOpencode("ses_x"))?.status).toBe("stored");
+    expect(await storedOpencode("ses_x")).toMatchObject({ status: "stored", visibility: "owner" });
   });
 
   it("forgets a skipped backfill's record of a chat the database no longer has", async () => {

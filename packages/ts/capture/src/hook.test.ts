@@ -486,7 +486,8 @@ describe("runHook (F9.1)", () => {
     ]);
   });
 
-  it("spools no folders of a session the org's list keeps out, which no repo would let in", async () => {
+  it("spools where a session's folder is when a rule keeps it out while it is in a repo", async () => {
+    // Refused by the org's list: recorded all the same, for the day its repo is gone.
     const mine = join(dir, "mine");
     mkdirSync(join(mine, ".git"), { recursive: true });
     writeFileSync(join(mine, ".git", "HEAD"), "ref: refs/heads/main\n");
@@ -500,10 +501,12 @@ describe("runHook (F9.1)", () => {
     });
     expect(out.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
     const [seen] = readSpool(paths).items.map((i) => i.entry);
-    expect(seen).toMatchObject({ kind: "seen", session_id: "a" });
-    expect(seen).not.toHaveProperty("places");
+    expect(seen).toMatchObject({
+      kind: "seen",
+      session_id: "a",
+      places: { [mine]: placeKey(placeOf(mine)) },
+    });
   });
-
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
     await updateState(paths, (s) => {
       s.sessions["fake:main1"] = {

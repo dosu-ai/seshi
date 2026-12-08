@@ -20,7 +20,6 @@ import {
 import {
   type CheckoutFolder,
   type DecideInput,
-  decide,
   normalizeRemote,
   type Place,
   type RepoConfig,
@@ -321,12 +320,10 @@ function inMainCheckouts(
   cwd: string,
   real: string | undefined,
   repo: ReturnType<typeof findRepo>,
-  fromReported = true,
 ): CheckoutFolder[] {
   const found = new Map<string, CheckoutFolder>();
   const platform = process.platform;
-  const starts = real === undefined || !fromReported ? [repo] : [repo, findRepo(cwd)];
-  for (const start of starts) {
+  for (const start of real === undefined ? [repo] : [repo, findRepo(cwd)]) {
     for (let at = start; at !== undefined; ) {
       const checkout = checkoutOutside(at);
       const root = at.root;
@@ -356,49 +353,13 @@ function inMainCheckouts(
  * the rules refuse (unknown). */
 export function placeOf(cwd: string | undefined): Place {
   if (cwd === undefined || cwd === "") return {};
-  const place: Place & { cwd: string } = { cwd };
+  const place: Place = { cwd };
   try {
     const real = realpathSync(cwd);
     if (real !== cwd) place.real = real;
   } catch {}
-  return inRepo(place, findRepo(place.real ?? cwd));
-}
-
-/** `place` as it would read with its repo gone: in the repo around it, if any, else in none. */
-export function placeWithoutRepo(place: Place): Place {
-  if (place.cwd === undefined) return {};
-  if (place.repo === undefined) return { cwd: place.cwd };
-  const parent = dirname(place.repo.root);
-  const around = parent === place.repo.root ? undefined : findRepo(parent);
-  return inRepo({ cwd: place.cwd }, around, false);
-}
-
-/** Whether its repo is what keeps `input`'s session out: with its repos gone (`placeWithoutRepo`),
- * it would be captured. Only then is a record worth keeping. */
-export function keptOutByRepo(
-  input: DecideInput,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  const { moved: _, ...rest } = input;
-  const without = decide(
-    {
-      ...rest,
-      place: placeWithoutRepo(input.place),
-      seen: (input.seen ?? []).map(placeWithoutRepo),
-    },
-    platform,
-  );
-  return without.capture || without.frozen !== undefined;
-}
-
-/** `place` with `repo`'s rules, remotes and branch, and its main-checkout folders. */
-function inRepo(
-  place: Place & { cwd: string },
-  repo: ReturnType<typeof findRepo>,
-  fromReported = true,
-): Place {
-  const cwd = place.cwd;
-  const mirrors = inMainCheckouts(cwd, place.real, repo, fromReported);
+  const repo = findRepo(place.real ?? cwd);
+  const mirrors = inMainCheckouts(cwd, place.real, repo);
   if (mirrors.length > 0) place.checkoutFolders = mirrors;
   if (repo) {
     const id = gitFolderId(repo.commonDir);

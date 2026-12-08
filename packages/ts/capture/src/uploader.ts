@@ -38,7 +38,7 @@ import {
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, keptOutByRepo, placeKeys, placeOf, placesFor } from "./place";
+import { headCommitAt, placeKeys, placeOf, placesFor } from "./place";
 import {
   type DecideInput,
   type Decision,
@@ -1082,10 +1082,9 @@ export class Uploader {
           continue;
         }
         if (!decision.capture && decision.frozen === undefined) {
-          // Kept out by its repo: recorded, to stay held once the repo is gone.
+          // Kept out by a rule while in a repo: recorded, to stay held once the repo is gone.
           const level = decision.level;
-          const byPlace = level === "org" || level === "repo" || level === "folder";
-          if (places && byPlace && keptOutByRepo(input, this.host.platform)) {
+          if (places && (level === "org" || level === "repo" || level === "folder")) {
             leftOut.push(
               keep({
                 agent: agent.name,
