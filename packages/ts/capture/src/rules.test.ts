@@ -346,7 +346,9 @@ describe("the org's exclude list (capture.exclude)", () => {
       const root = `/home/me/.copilot/repos/copilot-worktrees/${checkout.split("/").pop()}/b1`;
       return {
         cwd: path ? `${root}/${path}` : root,
-        checkoutFolders: [{ checkout, cwd: path ? `${checkout}/${path}` : checkout }],
+        checkoutFolders: [
+          { checkout, worktree: root, cwd: path ? `${checkout}/${path}` : checkout },
+        ],
         repo: repo({ root, ...(path ? { path } : {}) }),
       };
     };
@@ -361,7 +363,13 @@ describe("the org's exclude list (capture.exclude)", () => {
     // Windows: the checkout's folder and the worktree's subfolder use different separators.
     const win: Place = {
       cwd: "C:\\Users\\me\\.copilot\\repos\\copilot-worktrees\\payroll\\b1\\api",
-      checkoutFolders: [{ checkout: "C:\\Users\\me\\payroll", cwd: "C:\\Users\\me\\payroll\\api" }],
+      checkoutFolders: [
+        {
+          checkout: "C:\\Users\\me\\payroll",
+          worktree: "C:\\Users\\me\\.copilot\\repos\\copilot-worktrees\\payroll\\b1",
+          cwd: "C:\\Users\\me\\payroll\\api",
+        },
+      ],
       repo: repo({ path: "api" }),
     };
     const winRules: CaptureRules = {
@@ -400,25 +408,37 @@ describe("the org's exclude list (capture.exclude)", () => {
     expect(folderRule(nested, wt("/home/me/work/api"), "linux")?.path).toBe("/home/me/work");
     // A folder reached through a link in the worktree: the longest rule by either of its names
     // in the checkout, as there.
+    const linkedRoot = "/home/me/.copilot/repos/copilot-worktrees/work/b1";
     const linked: Place = {
-      cwd: "/home/me/.copilot/repos/copilot-worktrees/work/b1/link",
-      real: "/home/me/.copilot/repos/copilot-worktrees/work/b1/app",
+      cwd: `${linkedRoot}/link`,
+      real: `${linkedRoot}/app`,
       checkoutFolders: [
-        { checkout: "/home/me/work", cwd: "/home/me/work/link" },
-        { checkout: "/home/me/work", cwd: "/home/me/work/app" },
+        { checkout: "/home/me/work", worktree: linkedRoot, cwd: "/home/me/work/link" },
+        { checkout: "/home/me/work", worktree: linkedRoot, cwd: "/home/me/work/app" },
       ],
     };
     expect(folderRule(nested, linked, "linux")).toBeUndefined();
     // In a worktree nested in another's: either checkout's rule keeps it out.
+    const outer = "/home/me/.copilot/repos/copilot-worktrees/app/b1";
     const both: Place = {
-      cwd: "/home/me/.copilot/repos/copilot-worktrees/app/b1/libs/lib",
+      cwd: `${outer}/libs/lib`,
       checkoutFolders: [
-        { checkout: "/home/me/lib", cwd: "/home/me/lib" },
-        { checkout: "/home/me/payroll", cwd: "/home/me/payroll/libs/lib" },
+        { checkout: "/home/me/lib", worktree: `${outer}/libs/lib`, cwd: "/home/me/lib" },
+        { checkout: "/home/me/payroll", worktree: outer, cwd: "/home/me/payroll/libs/lib" },
       ],
     };
     expect(excludedBy(rules, both, "linux")?.entry).toBe("/home/me/payroll");
     expect(folderRule(optout, both, "linux")?.path).toBe("/home/me/payroll");
+    // Two worktrees of one checkout, one nested in the other: each is judged on its own, so the
+    // inner one's opt-in there does not cancel the outer one's opt-out.
+    const twice: Place = {
+      cwd: `${outer}/sub/inner/api`,
+      checkoutFolders: [
+        { checkout: "/home/me/work", worktree: `${outer}/sub/inner`, cwd: "/home/me/work/app/api" },
+        { checkout: "/home/me/work", worktree: outer, cwd: "/home/me/work/sub/inner/api" },
+      ],
+    };
+    expect(folderRule(nested, twice, "linux")?.path).toBe("/home/me/work");
   });
 
   const exclude: CaptureRules = {

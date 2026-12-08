@@ -251,6 +251,20 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
+/** `path` with the links of as much of it as exists resolved, and the rest as it is: a folder
+ * only one branch has is still under where a link of the other leads. */
+function realAsFarAsItGoes(path: string): string | undefined {
+  const rest: string[] = [];
+  for (let at = path; ; ) {
+    const real = tryRealpath(at);
+    if (real !== undefined) return rest.length > 0 ? join(real, ...rest.reverse()) : real;
+    const parent = dirname(at);
+    if (parent === at) return undefined;
+    rest.push(basename(at));
+    at = parent;
+  }
+}
+
 /** The same folder in each main checkout of a git worktree it is in, outside it, nearest first:
  * through a repo nested in such a worktree (a submodule), and through a worktree nested in another
  * one, each one's checkout. A folder reached through a link has two names, the one it was reported
@@ -268,14 +282,16 @@ function inMainCheckouts(
     for (let at = start; at !== undefined; ) {
       const checkout = checkoutOutside(at);
       const root = at.root;
+      const worktree = tryRealpath(root) ?? root;
       for (const folder of checkout === undefined ? [] : [cwd, real]) {
         if (checkout === undefined || folder === undefined || !within(folder, root, platform)) {
           continue;
         }
         const there = inFolder(checkout, pathInRepo(root, folder), platform);
-        const resolved = tryRealpath(there);
+        const resolved = realAsFarAsItGoes(there);
         const mirror: CheckoutFolder = {
           checkout,
+          worktree,
           cwd: there,
           ...(resolved !== undefined && resolved !== there ? { real: resolved } : {}),
         };

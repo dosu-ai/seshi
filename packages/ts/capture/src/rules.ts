@@ -65,9 +65,11 @@ export interface RepoConfig {
 
 /** A worktree's folder in a main checkout of it (`checkout`), as a session there would have it:
  * its path there, and that path with the checkout's links resolved. A folder reached through a link
- * in the worktree has one for each of its names. */
+ * in the worktree has one for each of its names; `worktree`, the worktree's folder with links
+ * resolved, tells which go together. */
 export interface CheckoutFolder {
   checkout: string;
+  worktree: string;
   cwd: string;
   real?: string;
 }
@@ -231,15 +233,18 @@ export function toolCallsRedactedBy(
   return listedIn(rules.redactToolCalls ?? [], place, platform);
 }
 
-/** For a worktree outside its checkout, the same folder of each checkout, by checkout: what keeps
+/** For a worktree outside its checkout, the same folder of each checkout, by worktree: what keeps
  * sessions out there keeps them out here too. Only that: a `.git` file can name any checkout, so
  * nothing turns capture on through it. */
 function inCheckouts(place: Place): Place[][] {
-  const byCheckout = new Map<string, Place[]>();
-  for (const { checkout, ...folder } of place.checkoutFolders ?? []) {
-    byCheckout.set(checkout, [...(byCheckout.get(checkout) ?? []), folder]);
+  const byWorktree = new Map<string, Place[]>();
+  for (const { worktree, cwd, real } of place.checkoutFolders ?? []) {
+    byWorktree.set(worktree, [
+      ...(byWorktree.get(worktree) ?? []),
+      { cwd, ...(real ? { real } : {}) },
+    ]);
   }
-  return [...byCheckout.values()];
+  return [...byWorktree.values()];
 }
 
 function listedIn(
