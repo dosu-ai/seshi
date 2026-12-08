@@ -81,14 +81,19 @@ outside this workflow.
    (`scripts/release/wait-npm.ts`): npm can take minutes to serve a new package's first
    versions after `npm publish` returns, and npm skips an optional dependency it cannot find,
    which would install a launcher with no binary.
-7. **`helm-bump`** runs after `image` pushes `ghcr.io/<repo>:X.Y.Z`: it runs
-   `scripts/helm-bump.ts` to update `deploy/helm/seshi/Chart.yaml`'s `appVersion` to `X.Y.Z`
-   (and bump the chart `version` minor for a new seshi minor/major, or patch for a seshi patch),
-   then opens or updates a `chore/helm-bump` pull request with the `abbs-bot` token so
-   `.github/workflows/helm.yml` lints, renders and runs the kind e2e matrix against the new image.
-   Merging that pull request publishes the new chart version to `oci://ghcr.io/dosu-ai/charts/seshi`
-   (and creates no GitHub release, so `releases/latest` stays `seshi`'s install scripts). Its
-   `chore(deploy):` commit title avoids triggering a redundant weekly `seshi` release.
+7. **`helm-bump`** runs after `image` pushes `ghcr.io/<repo>:X.Y.Z`. `scripts/helm-bump.ts`
+   sets `appVersion` in `deploy/helm/seshi/Chart.yaml` to `X.Y.Z` and bumps the chart `version`:
+   a minor for a new seshi minor or major, a patch for a seshi patch. The job pushes that commit
+   to a new branch, `chore/helm-bump/X.Y.Z`, opens a pull request for it, and closes an older
+   bump pull request that changes only `Chart.yaml`. It never force-pushes: each release has its
+   own branch, pushed once.
+
+   GitHub starts no workflow for a pull request opened with `GITHUB_TOKEN`, so close and reopen
+   the pull request to run `ci.yml` and `.github/workflows/helm.yml`, which lints and renders the
+   chart and runs the kind matrix against the new image. Merging it publishes the new chart
+   version to `oci://ghcr.io/dosu-ai/charts/seshi`. That creates no GitHub release, so
+   `releases/latest` stays seshi's install scripts, and the `chore(deploy):` title does not
+   count toward a seshi release.
 
 ## Targets
 
@@ -105,11 +110,22 @@ the install script's detection.
 
 ## The workflow's own security
 
-`ci.yml` gives every job a read-only `GITHUB_TOKEN`; `release`, `image` (`packages: write`)
-`npm` (`id-token: write`, for provenance) and `pypi` (`id-token: write`, for PyPI's trusted
-publishing, in the `pypi` environment) grant themselves more. No checkout keeps its
-credentials: semantic-release pushes the release commit and tag with the abbs-bot app token
-it is handed. Every action is pinned to a commit SHA with its release in a trailing comment
+`ci.yml` gives every job a read-only `GITHUB_TOKEN`; `release`, `image` (`packages: write`),
+`npm` (`id-token: write`, for provenance), `pypi` (`id-token: write`, for PyPI's trusted
+publishing, in the `pypi` environment) and `helm-bump` (`contents: write` and
+`pull-requests: write`) grant themselves more. No checkout keeps its credentials:
+semantic-release pushes the release commit and tag with the abbs-bot app token it is handed.
+
+The abbs-bot app is the one actor that bypasses the ruleset on `main`, so its token can push
+there. In `ci.yml` only `release` uses it, to push the release commit and tag. `helm-bump` has
+to push a branch and open a pull request, so it uses its own `GITHUB_TOKEN`: that token expires
+with the job, and the ruleset still stops it from pushing to `main`. Only the step that pushes
+has the token in its environment, and git reads it through `gh`'s credential helper, so it is
+in no remote URL. Do not give a new job the abbs-bot token to make CI run on a pull request it
+opens. If that is worth automating, create a GitHub App with no bypass and only the permissions
+the job uses.
+
+Every action is pinned to a commit SHA with its release in a trailing comment
 (`uses: owner/action@<sha> # vX.Y.Z`), as are the S3 test service image (by digest) and
 awscli. Dependabot (`.github/dependabot.yml`) proposes action updates weekly; to bump one by
 hand, resolve the tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated
