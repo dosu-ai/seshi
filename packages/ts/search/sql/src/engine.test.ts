@@ -1,4 +1,5 @@
-import { DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
+import { statSync, utimesSync } from "node:fs";
+import { type DuckDBConnection, DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
 import { type DuckdbRequest, SQL_QUERIES_ENV } from "@seshi/search";
 import { describe, expect, it } from "vitest";
 import {
@@ -8,6 +9,7 @@ import {
   prepareKind,
   queriesOf,
   storageSecret,
+  viewsNamed,
 } from "./engine";
 import { DUCKDB_EXTENSIONS_ENV } from "./env";
 import { lanceExtensions } from "./testing";
@@ -227,4 +229,85 @@ describe("several statements at once (SESHI_SQL_QUERIES)", () => {
     engine.cancel("early");
     expect(await early).toMatchObject({ ok: false, error: { kind: "memory" } });
   }, 60_000);
+});
+
+describe("viewsNamed", () => {
+  const views = [
+    "CREATE VIEW sessions AS SELECT 1",
+    "CREATE VIEW events AS SELECT 1",
+    "CREATE VIEW llm_calls AS SELECT 1",
+  ];
+  const names = (sql: string) => viewsNamed(views, sql).map((v) => v.split(" ")[2]);
+
+  it("makes only the views a statement names, in any case or quoting", () => {
+    expect(names("SELECT count(*) FROM sessions")).toEqual(["sessions"]);
+    expect(names('SELECT * FROM "LLM_CALLS" c JOIN Sessions s USING (owner)')).toEqual([
+      "sessions",
+      "llm_calls",
+    ]);
+    expect(names("SELECT 1")).toEqual([]);
+    // Another identifier that holds the name is not the name.
+    expect(names("WITH my_events AS (SELECT 1) SELECT * FROM my_events")).toEqual([]);
+    // A mention anywhere makes the view, so one that is read is never left out.
+    expect(names("SELECT 'events' AS word")).toEqual(["events"]);
+    expect(viewsNamed(["CREATE OR REPLACE something"], "SELECT 1")).toHaveLength(1);
+  });
+});
+
+describe("the lance extension's signature", () => {
+  /** The warm databases an engine holds, to read their settings before a statement locks them. */
+  const warmOf = (engine: DuckdbEngine) =>
+    (engine as unknown as { ready: { connection: DuckDBConnection }[] }).ready;
+  /** The extension file the engine has checked in this process, if any. */
+  const verifiedOf = (engine: DuckdbEngine) =>
+    (engine as unknown as { verified?: { path: string } }).verified;
+  const unsigned = async (connection: DuckDBConnection) =>
+    (
+      await connection.runAndReadAll("SELECT current_setting('allow_unsigned_extensions')")
+    ).getRows()[0]?.[0];
+
+  it("is checked by the first database, and not again while the file is the same", async () => {
+    const extensions = await lanceExtensions();
+    const engine = new DuckdbEngine({
+      [DUCKDB_EXTENSIONS_ENV]: extensions,
+      [SQL_QUERIES_ENV]: "1",
+    });
+    await engine.warm();
+    const [first] = warmOf(engine);
+    expect(await unsigned(first?.connection as DuckDBConnection)).toBe(false);
+    const file = verifiedOf(engine)?.path as string;
+    expect(file).toMatch(/lance\.duckdb_extension$/);
+    // The first database goes to a statement; the next one opens without checking, and then
+    // turns the check back on, so nothing else it loads goes unchecked.
+    expect(await engine.run(request("a"))).toMatchObject({ ok: true });
+    await engine.warm();
+    const [second] = warmOf(engine);
+    expect(await unsigned(second?.connection as DuckDBConnection)).toBe(false);
+    expect(verifiedOf(engine)?.path).toBe(file);
+    expect(await engine.run(request("b"))).toMatchObject({ ok: true });
+
+    // The file changes: the next database checks it again.
+    const { atime, mtime } = statSync(file);
+    const before = verifiedOf(engine);
+    try {
+      utimesSync(file, atime, new Date(mtime.getTime() + 1000));
+      // One opened before the change may be warm already: use it up.
+      while (warmOf(engine).length > 0) await engine.run(request("c"));
+      await engine.warm();
+      expect(warmOf(engine)).toHaveLength(1);
+      expect(verifiedOf(engine)).not.toEqual(before);
+    } finally {
+      utimesSync(file, atime, mtime);
+    }
+  }, 60_000);
+
+  function request(id: string): DuckdbRequest {
+    return {
+      id,
+      engine: "duckdb",
+      sql: "SELECT 1 AS one",
+      setup: { tables: { sessions: "", events: "", llm_calls: "" }, views: [] },
+      limits: { max_rows: 1, max_bytes: 1_000, timeout_ms: 5_000 },
+    };
+  }
 });
