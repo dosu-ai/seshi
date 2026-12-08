@@ -88,6 +88,7 @@ export {
   keptPlaces,
   labelsOpen,
   MAX_PAUSES,
+  markExcluded,
   newSecret,
   otherFolders,
   type Problem,

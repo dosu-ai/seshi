@@ -896,6 +896,8 @@ export class Uploader {
           first_seen: entry.at,
         };
         keepPlaces(session, entry.places);
+        // A hook saw it: no longer only a backfill's.
+        delete session.backfill_skipped;
         // A hook left it out while its folders were in a repo: kept, with where they were.
         if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
@@ -954,8 +956,12 @@ export class Uploader {
     // Where known sessions' folders are that they have nothing recorded for (from before).
     const knownRead = new Map<string, Record<string, string>>();
     const sweptAgain = new Set<string>();
-    // Agents whose store this sweep read: a left-out session one no longer has can be forgotten.
+    // Agents with a store this sweep looked in, and those whose store it read: a session with
+    // records one no longer has can be forgotten.
+    const storesSwept = new Set<string>();
     const storesRead = new Set<string>();
+    // Sessions only a skipped backfill had recorded, found by the sweep on its own.
+    const foundOnItsOwn = new Set<string>();
     const paths = new Map<string, string>();
     // What finds say of the parent and folders of sessions the state knows (Antigravity's
     // summaries), which a hook could not tell.
@@ -967,19 +973,25 @@ export class Uploader {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
       if (!floor) continue;
+      if (agent.stored) storesSwept.add(agent.name);
       let storeRead = true;
       const swept = await sweepAgent(agent, this.host, floor.getTime(), {
         onProblem: (problem) => {
           storeRead = false;
           this.logOnce(`sweep: ${problem}`);
         },
-        known: (id) => state.sessions[sessionKey(agent.name, id)] !== undefined,
+        // A backfill's record alone does not let in a session started before the install.
+        known: (id) => {
+          const session = state.sessions[sessionKey(agent.name, id)];
+          return session !== undefined && session.backfill_skipped === undefined;
+        },
       });
       if (storeRead) storesRead.add(agent.name);
       for (const found of swept) {
         const key = sessionKey(agent.name, found.info.session_id);
         const known = state.sessions[key];
         if (known) {
+          if (known.backfill_skipped !== undefined) foundOnItsOwn.add(key);
           // A session found newer in the agent's store than seshi's copy: the copy catches up,
           // for a session still captured.
           // Which repo and checkout the folders it is judged by are in, its parents' too, where
@@ -1125,6 +1137,7 @@ export class Uploader {
         const session = st.sessions[key];
         if (session) keepPlaces(session, places);
       }
+      for (const key of foundOnItsOwn) delete st.sessions[key]?.backfill_skipped;
       for (const key of sweptAgain) {
         const session = st.sessions[key];
         if (session) session.swept_at = now.toISOString();
@@ -1165,11 +1178,14 @@ export class Uploader {
         // An excluded session with no file of its own (one in an agent's database) stays recorded:
         // forgotten, a later sweep would find it as new and judge it again.
         if (!session.path && session.excluded?.entry !== undefined) continue;
+        // So does one only a skipped backfill recorded, with no file of its own: `seshi upload`
+        // forgets it once the agent's store no longer has it.
+        if (!session.path && session.backfill_skipped !== undefined) continue;
         // So does one with records that hold it (`places`, `left_out`) and no copy here, none
         // written or one a hook removed when a rule turned it off, while its agent's store still
         // has it: a sweep finds it there each time (`swept_at`). It goes only once a sweep that
         // read the store has not found it there for a while, not when the store could not be read.
-        if (recordsWithoutCopy(session)) {
+        if (recordsWithoutCopy(session) && storesSwept.has(session.agent)) {
           const seen = Date.parse(session.swept_at ?? session.left_out ?? session.first_seen);
           if (!storesRead.has(session.agent) || now.getTime() - seen <= KEPT_IN_STORE_MS) continue;
         }
@@ -1339,6 +1355,7 @@ export class Uploader {
     return (
       session.retract === "pending" ||
       session.excluded !== undefined ||
+      session.backfill_skipped !== undefined ||
       sessionToggle(state, session.agent, session) === "off"
     );
   }

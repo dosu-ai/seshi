@@ -765,7 +765,10 @@ It sends the most recently active first, in batches of ten with a progress line 
 sent: what was sent stays, and the sessions it added but did not send are forgotten, so the
 background uploader does not send them later. `--private` stores the sessions it adds owner-only
 (`seshi share` shows one to the team later); `--dry-run` reads the transcripts here, sends
-nothing and changes no state.
+nothing and changes no state. A session a rule skips stays skipped: turning its folder on later
+does not send it by itself. A later `seshi upload` does, owner-only if the first run said
+`--private`, or a hook or the sweep that finds it on its own. One the exclude list skipped stays
+out for good.
 
 `seshi local capture --yes` ends with this as an opt-in: on a terminal it shows the dry run for
 the last 30 days and asks before sending (at most 200 sessions, owner-only), then shows

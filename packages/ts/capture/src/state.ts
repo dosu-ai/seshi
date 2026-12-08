@@ -137,6 +137,10 @@ export interface SessionState {
    * the sweep or `seshi upload`) so that it is held by `places` once they are gone, and kept while
    * its transcript can be found, in its agent's store too (`swept_at`). */
   left_out?: string;
+  /** When a `seshi upload` that skipped it by a rule first recorded it: the uploader leaves it
+   * alone until a later `seshi upload` picks it, or a hook or the sweep finds it on its own, so a
+   * rule turned on later does not send an old backfill by itself. */
+  backfill_skipped?: string;
   /** When the sweep last found it in its agent's store, for a session with records (`places`,
    * `left_out`) and no copy of its transcript here: one not found for `KEPT_IN_STORE_MS` is
    * forgotten. */
@@ -179,15 +183,21 @@ export interface CaptureState {
 export const KEPT_IN_STORE_MS = 30 * 24 * 3600 * 1000;
 
 /** Which repo and checkout a folder is in, as `placeOf` reads it: its repo's root and git folder,
- * and the main checkouts of a worktree around it. None for a folder in neither, whose rules go by
- * its path alone. */
+ * the main checkouts of a worktree around it, and where the folder's links lead. None for a folder
+ * in neither, whose rules go by its path alone. */
 export function placeKey(place: {
+  real?: string;
   repo?: { root: string; id?: string };
   checkoutFolders?: readonly { checkout: string }[];
 }): string | undefined {
   const checkouts = [...new Set((place.checkoutFolders ?? []).map((f) => f.checkout))];
   if (place.repo === undefined && checkouts.length === 0) return undefined;
-  return JSON.stringify([place.repo?.root ?? null, place.repo?.id ?? null, checkouts]);
+  return JSON.stringify([
+    place.repo?.root ?? null,
+    place.repo?.id ?? null,
+    checkouts,
+    place.real ?? null,
+  ]);
 }
 
 /** Record on `session` which repo and checkout each of `places`' folders is in (`placeKey`, by

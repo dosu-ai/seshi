@@ -12,6 +12,7 @@ import {
   identifySafely,
   keepHistory,
   keepPlaces,
+  markExcluded,
   placeKeys,
   readHead,
   readState,
@@ -418,14 +419,23 @@ async function upload(
         });
     }
   }
+  // The sessions in each agent's store, for those whose whole store `--all` read: a skipped
+  // backfill's record of one no longer there is forgotten.
+  const inStore = new Map<string, Set<string>>();
   if (options.all || options.sinceMs !== undefined) {
     // `--all`: from the epoch, so every transcript the agents still keep, however old.
     const floor = options.all ? 0 : now.getTime() - (options.sinceMs as number);
     for (const agent of agents) {
+      let read = true;
       const found = await sweepAgent(agent, host, floor, {
-        onProblem: (problem) =>
-          outcomes.push({ path: agent.name, result: "skipped", reason: problem }),
+        onProblem: (problem) => {
+          read = false;
+          outcomes.push({ path: agent.name, result: "skipped", reason: problem });
+        },
       });
+      if (options.all && agent.stored && read) {
+        inStore.set(agent.name, new Set(found.map((f) => f.info.session_id)));
+      }
       for (const f of found)
         candidates.push({
           path: f.path,
@@ -451,6 +461,8 @@ async function upload(
   // sweep records them, so that a later run holds them once those folders are gone.
   const recorded = new Map<string, Record<string, string>>();
   const leftOut: SessionState[] = [];
+  // Known sessions an org's exclude list kept out here, kept out for good as the uploader would.
+  const excluded = new Map<string, Parameters<typeof markExcluded>[1] & { reason: string }>();
   const seen = new Set<string>();
   let overLimit = 0;
   let alreadyStored = 0;
@@ -521,18 +533,29 @@ async function upload(
           },
         });
       }
+      if (!dryRun && known && decision.excluded) {
+        excluded.set(key, { ...decision.excluded, reason: decision.reason });
+      }
+      // Seen here first, left out while its folders were in a repo: recorded so that a later run
+      // holds it once they are gone, with what this run was told (kept out for good, owner-only),
+      // and left to a later run to send (`backfill_skipped`).
       const level = decision.level;
       const byPlace = level === "org" || level === "repo" || level === "folder";
       if (!dryRun && !known && places && decision.frozen === undefined && byPlace) {
-        leftOut.push({
+        const at = now.toISOString();
+        const session: SessionState = {
           agent: agent.name,
           session_id: info.session_id,
           ...(keep ? {} : { path }),
           ...learned(history.session),
-          first_seen: now.toISOString(),
-          last_seen: now.toISOString(),
-          left_out: now.toISOString(),
-        });
+          first_seen: at,
+          last_seen: at,
+          left_out: at,
+          backfill_skipped: at,
+          ...(options.private ? { visibility: "owner" as const } : {}),
+        };
+        if (decision.excluded) markExcluded(session, decision.excluded, decision.reason, at);
+        leftOut.push(session);
       }
       continue;
     }
@@ -632,6 +655,7 @@ async function upload(
         session.visibility = addition.visibility;
       }
       keepHistory(session, addition);
+      delete session.backfill_skipped;
       delete session.error;
       delete session.next_attempt_at;
       delete session.failures;
@@ -641,6 +665,16 @@ async function upload(
     for (const [key, places] of recorded) {
       const session = st.sessions[key];
       if (session) keepPlaces(session, places);
+    }
+    for (const [key, { reason, ...entry }] of excluded) {
+      const session = st.sessions[key];
+      if (session) markExcluded(session, entry, reason, now.toISOString());
+    }
+    for (const [key, session] of Object.entries(st.sessions)) {
+      const listed = inStore.get(session.agent);
+      if (listed && !session.path && session.backfill_skipped !== undefined) {
+        if (!listed.has(session.session_id)) delete st.sessions[key];
+      }
     }
   });
 

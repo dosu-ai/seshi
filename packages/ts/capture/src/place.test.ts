@@ -455,6 +455,25 @@ describe("git files", () => {
     expect(placesFor(kept, app).moved).toBe(app);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "holds a folder whose link now leads elsewhere in the same worktree",
+    () => {
+      write("app/.git/HEAD", "ref: refs/heads/main\n");
+      write("app/.git/worktrees/wt/commondir", "../..\n");
+      write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+      write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+      mkdirSync(join(dir, "wt/secret"));
+      mkdirSync(join(dir, "wt/public"));
+      const link = join(dir, "wt/current");
+      symlinkSync(join(dir, "wt/secret"), link);
+      const kept = { [link]: Object.values(placeKeys([[link, placeOf(link)]]) ?? {}) };
+      expect(placesFor(kept, link)).not.toHaveProperty("moved");
+      rmSync(link);
+      symlinkSync(join(dir, "wt/public"), link);
+      expect(placesFor(kept, link).moved).toBe(link);
+    },
+  );
+
   it("holds a folder another checkout took the path of, its root the same", () => {
     // A worktree of app at wt, then wt reused for a worktree of web.
     for (const repo of ["app", "web"]) {

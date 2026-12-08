@@ -3623,7 +3623,8 @@ describe("a worktree removed before its session is uploaded", () => {
       };
       s.sessions["fake:db-other"] = { agent: "fake", session_id: "db-other", first_seen: ago(2) };
     });
-    await uploader().pass({ sweep: true });
+    // Its agent keeps sessions in a store, read on this sweep.
+    await uploader({ agents: [{ ...agent, stored: async () => [] }] }).pass({ sweep: true });
     expect(Object.keys(readState(paths).sessions)).toEqual(["fake:db-left"]);
   });
 
@@ -3893,6 +3894,92 @@ describe("a worktree removed before its session is uploaded", () => {
     rmSync(wt, { recursive: true, force: true });
     await pass("three");
     expect(server.uploads).toEqual([]);
+  });
+});
+
+describe("a session only a skipped backfill recorded", () => {
+  const backfilled = (extra: Partial<SessionState> = {}): SessionState => ({
+    agent: "fake",
+    session_id: "s1",
+    path: transcript(),
+    cwd: dir,
+    first_seen: clock.toISOString(),
+    left_out: clock.toISOString(),
+    backfill_skipped: clock.toISOString(),
+    ...extra,
+  });
+
+  it("is left to a later seshi upload, until a hook sees it", async () => {
+    writeFileSync(transcript(), line("one"));
+    await updateState(paths, (s) => {
+      s.sessions["fake:s1"] = backfilled();
+    });
+    // Its folder's rules allow it now: the uploader still does not send it on its own.
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+    hooked();
+    await uploader().pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["s1"]);
+    expect(session().backfill_skipped).toBeUndefined();
+  });
+
+  it("is the sweep's once the sweep finds it on its own, started since the install", async () => {
+    writeFileSync(transcript(), line("one"));
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      s.sessions["fake:s1"] = backfilled();
+    });
+    await uploader().pass({ sweep: true });
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["s1"]);
+  });
+
+  it("does not let in a chat from before the install that only it recorded", async () => {
+    // A chat in the agent's database, started before the install and changed since.
+    const text = `${JSON.stringify({ id: "db1", cwd: dir, text: "x".repeat(40) })}\n`;
+    const stored: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        {
+          info: { session_id: "db1", cwd: dir, started_at: "2026-09-01T00:00:00Z" },
+          updatedMs: clock.getTime(),
+          transcript: () => text,
+        },
+      ],
+    };
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // Recorded by a backfill long ago: kept for `seshi upload`, which forgets it once gone.
+      const long = new Date(clock.getTime() - 40 * 24 * 3600 * 1000).toISOString();
+      s.sessions["fake:db1"] = backfilled({
+        session_id: "db1",
+        path: undefined,
+        first_seen: long,
+        left_out: long,
+        backfill_skipped: long,
+      });
+    });
+    await uploader({ agents: [stored] }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+    expect(session("db1").backfill_skipped).toBeDefined();
+    expect(existsSync(handedTranscriptPath(host, agent, "db1") as string)).toBe(false);
+  });
+});
+
+describe("forgetting a session whose transcript is gone", () => {
+  it("forgets one with records once its file is gone, for an agent with no store", async () => {
+    // Uploaded by hand from an agent seshi is not installed for; its transcript deleted since.
+    await updateState(paths, (s) => {
+      s.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        path: transcript(),
+        cwd: dir,
+        first_seen: clock.toISOString(),
+        places: { [dir]: "somewhere" },
+      };
+    });
+    await uploader().pass({ sweep: true });
+    expect(readState(paths).sessions).toEqual({});
   });
 });
 
