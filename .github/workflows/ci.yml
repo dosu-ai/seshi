@@ -744,6 +744,9 @@ jobs:
     needs: release
     if: needs.release.outputs.released == 'true'
     runs-on: ubuntu-latest
+    # Publishing waits for the platform packages before each launcher: up to 15 minutes for the
+    # registry to list them, then the CDN's 5-minute max-age.
+    timeout-minutes: 40
     permissions:
       contents: read
       id-token: write
@@ -896,31 +899,18 @@ jobs:
           if ((& $exe --version) -ne "seshi $env:VERSION") { exit 1 }
           bun run release:smoke $exe --version $env:VERSION --keychain ${{ matrix.keychain }}
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      # Reads the registry origin until it lists the launcher and every platform package, then
+      # waits out the CDN's max-age (scripts/release/wait-npm.ts). After that every npm install
+      # sees the release, so one install that misses the binary is a broken release.
       - name: Wait for npm to serve the release
         shell: bash
         run: bun run release:wait-npm --version "$VERSION"
-      # Even once the wait above sees every package, some of the registry's CDN nodes can
-      # still serve an older list of a platform package's versions for a few minutes; npm then
-      # skips that optional dependency and installs the launcher alone. So each install is
-      # tried again, fetching afresh, before the release counts as broken.
       - name: npm i -g @dosu/seshi
         shell: bash
         run: |
-          for try in 1 2 3 4 5 6; do
-            npm install -g --prefer-online "@dosu/seshi@$VERSION"
-            if [ "$(seshi --version)" = "seshi $VERSION" ]; then break; fi
-            if [ "$try" = 6 ]; then exit 1; fi
-            echo "npm i -g: no binary for this platform yet (try $try), retrying in 30s"
-            npm uninstall -g @dosu/seshi
-            sleep 30
-          done
-          for try in 1 2 3 4 5 6; do
-            if [ "$(npx --yes --prefer-online "@dosu/seshi@$VERSION" --version)" = "seshi $VERSION" ]; then break; fi
-            if [ "$try" = 6 ]; then exit 1; fi
-            echo "npx: no binary for this platform yet (try $try), retrying in 30s"
-            rm -rf "$(npm config get cache)/_npx"
-            sleep 30
-          done
+          npm install -g --prefer-online "@dosu/seshi@$VERSION"
+          test "$(seshi --version)" = "seshi $VERSION"
+          test "$(npx --yes --prefer-online "@dosu/seshi@$VERSION" --version)" = "seshi $VERSION"
 
   # The Docker kit at the release's tag, against the image the release published, pulled
   # without a login as a user would. The release commit is [skip ci], so this is the one run of
