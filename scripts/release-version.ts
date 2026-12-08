@@ -10,6 +10,7 @@
  * that tag's seshi. Exported for its test. */
 
 import { join } from "node:path";
+import { pluginScript } from "@seshi/integration-claude-code/cloud";
 
 export const VERSIONED = ["packages/ts/model", "integrations/cursor/extension"] as const;
 
@@ -36,18 +37,8 @@ export function syncKitImage(source: string, version: string): string {
   return source.replace(KIT_PIN, `$1${version}$2`);
 }
 
-/** The Claude Code plugin's cloud setup script: one `${CLOUD_SESHI_VERSION:-X.Y.Z}` default. */
+/** The Claude Code plugin's cloud setup script, which installs `pluginScript`'s release. */
 export const PLUGIN_SCRIPT = "integrations/claude-code/plugin/hooks/capture.sh";
-
-const PLUGIN_PIN = /(\$\{CLOUD_SESHI_VERSION:-)[^}]+(\})/g;
-
-export function syncPluginScript(source: string, version: string): string {
-  const pins = source.match(PLUGIN_PIN) ?? [];
-  if (pins.length !== 1) {
-    throw new Error(`${PLUGIN_SCRIPT}: ${pins.length} release pins, expected exactly one`);
-  }
-  return source.replace(PLUGIN_PIN, `$1${version}$2`);
-}
 
 /** The OpenTofu files that pin a release: module sources and default image tags. */
 export const TOFU_DIR = "deploy/tofu";
@@ -114,10 +105,7 @@ export async function setVersion(root: string, version: string): Promise<void> {
   }
   if (pins === 0) throw new Error(`${TOFU_DIR}: no release pins (?ref=v… or # seshi-release)`);
   console.log(`${TOFU_DIR}: ${pins} pins at ${version}`);
-  const pluginPath = join(root, PLUGIN_SCRIPT);
-  const plugin = await Bun.file(pluginPath).text();
-  const pluginSynced = syncPluginScript(plugin, version);
-  if (pluginSynced !== plugin) await Bun.write(pluginPath, pluginSynced);
+  await Bun.write(join(root, PLUGIN_SCRIPT), pluginScript(version));
   console.log(`${PLUGIN_SCRIPT}: ${version}`);
 }
 

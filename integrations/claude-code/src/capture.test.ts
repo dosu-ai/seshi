@@ -240,10 +240,18 @@ describe("Claude Code's hooks in a cloud session", () => {
       captures: [],
       ignored: expect.stringContaining(`which capture it to ${SERVER}`),
     });
-    // Their own seshi, in their state folder, captures it.
+    // Their own calls, which say so, capture it.
+    expect(
+      parse(
+        "Stop",
+        stop(project),
+        cloud(project, { SESHI_CLOUD_HOOKS: "1", XDG_STATE_HOME: state }),
+      ).captures,
+    ).toHaveLength(1);
+    // Their seshi, reached through the session's PATH by another hook, is not them.
     expect(
       parse("Stop", stop(project), cloud(project, { XDG_STATE_HOME: state })).captures,
-    ).toHaveLength(1);
+    ).toEqual([]);
     // On a laptop, the person's hooks capture as ever.
     const laptop = { ...host, env: { CLAUDE_PROJECT_DIR: project } };
     expect(parse("Stop", stop(project), laptop).captures).toHaveLength(1);
@@ -262,6 +270,20 @@ describe("Claude Code's hooks in a cloud session", () => {
     expect(parse("Stop", stop(workspace), cloud(workspace)).captures[0]?.folders).toEqual([
       join(workspace, "payments"),
       join(workspace, "web"),
+    ]);
+    // Its subagents too.
+    const transcript = join(home, "agent-a1.jsonl");
+    writeFileSync(transcript, "");
+    const subagent = {
+      ...stop(workspace),
+      hook_event_name: "SubagentStop",
+      agent_id: "a1",
+      agent_transcript_path: transcript,
+    };
+    const { captures } = parse("SubagentStop", subagent, cloud(workspace));
+    expect(captures.map((capture) => capture.folders)).toEqual([
+      [join(workspace, "payments"), join(workspace, "web")],
+      [join(workspace, "payments"), join(workspace, "web")],
     ]);
     // A session in one repository is judged by it, and a laptop's session as ever.
     const one = join(workspace, "web");

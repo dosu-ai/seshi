@@ -27,7 +27,7 @@ import {
   plannedText,
   readJsonConfig,
 } from "@seshi/kit";
-import { AGENT, CLAUDE_CODE_EVENTS, CLOUD_SCRIPT, cloudFolder } from "./capture";
+import { AGENT, CLAUDE_CODE_EVENTS, CLOUD_HOOKS_ENV, CLOUD_SCRIPT, cloudFolder } from "./capture";
 
 const SETTINGS = ".claude/settings.json";
 /** SessionStart may install seshi with npm first. */
@@ -50,20 +50,41 @@ const SAFE_VERSION = /^[0-9A-Za-z.+-]+$/;
 /** A seshi release, as npm names it: never a tag, a URL or an alias. */
 const RELEASE = "[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?";
 
-/** The shell that leaves \`seshi\` (the program \`seshi\` names) at the release \`$version\` names:
- * installed with npm (\`-g\` and \`where\`) unless it already is that release (another may not sign
- * in this way). */
-function install(seshi: string, where: string): string {
+/** The shell that leaves `seshi` (the program `seshi` names) at the release `$version` names:
+ * installed with npm (`-g` and `where`) unless it already is that release (another may not sign
+ * in this way). When npm fails (an environment that blocks package managers but ships seshi),
+ * `fallback` runs instead: it either settles on a seshi already there or exits. */
+function install(seshi: string, where: string, fallback: string): string {
   return `if [ "$(${seshi} --version 2>/dev/null)" != "seshi $version" ]; then
-  npm install -g${where} "@dosu/seshi@$version" >/dev/null 2>&1 ||
-    { say "could not install @dosu/seshi@$version"; exit 0; }
-  [ "$(${seshi} --version 2>/dev/null)" = "seshi $version" ] ||
-    { say "installed @dosu/seshi@$version, but $(command -v ${seshi} || echo "no seshi") is not that release"; exit 0; }
+  if npm install -g${where} "@dosu/seshi@$version" >/dev/null 2>&1; then
+    [ "$(${seshi} --version 2>/dev/null)" = "seshi $version" ] ||
+      { say "installed @dosu/seshi@$version, but $(command -v ${seshi} || echo "no seshi") is not that release"; exit 0; }
+  else
+${indent(indent(fallback))}
+  fi
 fi`;
 }
 
-/** Indents every line of \`text\` by two spaces. */
+/** The shell that signs `seshi` in to `$server` through the proxy, running `failed` if it cannot. */
+function login(seshi: string, failed: string): string {
+  return `${seshi} login --server "$server" --proxy-auth >/dev/null || {
+  say "could not sign in to $server; is its host an allowed domain with a network secret?"
+  ${failed}
+}`;
+}
+
+/** Indents every line of `text` by two spaces. */
 const indent = (text: string) => text.replace(/^/gm, "  ");
+
+/** Without npm, the repository's script uses a seshi on the PATH that is its release, linked into
+ * its state folder so that every later event finds it there. */
+const REPO_FALLBACK = `found=$(command -v seshi) && [ "$("$found" --version 2>/dev/null)" = "seshi $version" ] &&
+  mkdir -p "\${seshi%/*}" && ln -sf "$found" "$seshi" ||
+  { say "could not install @dosu/seshi@$version, and no seshi $version is on PATH"; exit 0; }`;
+
+/** Without npm, the plugin uses whatever seshi the VM has. */
+const PLUGIN_FALLBACK = `command -v seshi >/dev/null 2>&1 || { say "could not install @dosu/seshi@$version"; exit 0; }
+say "could not install @dosu/seshi@$version; using $(seshi --version 2>/dev/null) already on PATH"`;
 
 export function cloudScript(server: string, version: string): string {
   if (!SAFE_SERVER.test(server)) throw new Error(`'${server}' cannot go in the hook script`);
@@ -94,11 +115,8 @@ seshi="$XDG_STATE_HOME/npm/bin/seshi"
 ready="$XDG_STATE_HOME/signed-in"
 if [ "$event" = SessionStart ]; then
   payload=$(cat)
-${indent(install('"$seshi"', ' --prefix "$XDG_STATE_HOME/npm"'))}
-  "$seshi" login --server "$server" --proxy-auth >/dev/null || {
-    say "could not sign in to $server; is its host an allowed domain with a network secret?"
-    [ -f "$ready" ] || exit 0
-  }
+${indent(install('"$seshi"', ' --prefix "$XDG_STATE_HOME/npm"', REPO_FALLBACK))}
+${indent(login('"$seshi"', '[ -f "$ready" ] || exit 0'))}
   mkdir -p "$XDG_STATE_HOME" && : >"$ready"
   # The session's own seshi commands (the /session-capture skill, seshi capture status) use these
   # folders too: Claude Code sets CLAUDE_ENV_FILE's lines for each command it runs, and this puts
@@ -114,12 +132,12 @@ ${indent(install('"$seshi"', ' --prefix "$XDG_STATE_HOME/npm"'))}
     fi
     ;;
   esac
-  printf '%s' "$payload" | "$seshi" hook ${AGENT} SessionStart
+  printf '%s' "$payload" | ${CLOUD_HOOKS_ENV}=1 "$seshi" hook ${AGENT} SessionStart
   exit 0
 fi
 [ -f "$ready" ] || exit 0
 [ -x "$seshi" ] || exit 0
-"$seshi" hook ${AGENT} "$event"
+${CLOUD_HOOKS_ENV}=1 "$seshi" hook ${AGENT} "$event"
 exit 0
 `;
 }
@@ -154,11 +172,13 @@ say() {
 printf '%s\\n' "$version" | grep -Eqx '${RELEASE}' ||
   { say "CLOUD_SESHI_VERSION '$version' is not a seshi release (X.Y.Z)"; exit 0; }
 payload=$(cat)
-${install("seshi", "")}
-seshi login --server "$server" --proxy-auth >/dev/null ||
-  { say "could not sign in to $server; is its host an allowed domain with a network secret?"; exit 0; }
-say "signed in to $server with seshi $version"
-printf '%s' "$payload" | seshi hook ${AGENT} SessionStart
+# The plugin's own SessionStart hook runs beside this one: when it found a seshi, it has started
+# the session, so this starts it only on a VM that had none.
+had=$(command -v seshi)
+${install("seshi", "", PLUGIN_FALLBACK)}
+${login("seshi", "exit 0")}
+say "signed in to $server with $(seshi --version)"
+[ -n "$had" ] || printf '%s' "$payload" | seshi hook ${AGENT} SessionStart
 exit 0
 `;
 }

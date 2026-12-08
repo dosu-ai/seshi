@@ -11,6 +11,9 @@ export const NOT_SETTINGS_ENV: readonly string[] = [
   "SESHI_SESSION_ID",
   "SESHI_AGENT",
   "SESHI_NO_UPLOADER",
+  // Marks the calls of a repository's committed Claude Code cloud hooks (`seshi capture install
+  // claude-code --cloud`).
+  "SESHI_CLOUD_HOOKS",
   // A token scripts pipe to `seshi login --token -`; seshi never reads one from the environment.
   "SESHI_TOKEN",
 ];

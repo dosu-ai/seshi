@@ -36,10 +36,12 @@ Enabled for an organization in Claude's server-managed settings, with the team's
 cloud session (`CLAUDE_CODE_REMOTE=true`) with that server set, its SessionStart's cloud setup:
 
 - installs `@dosu/seshi` at the release the plugin came with, or `CLOUD_SESHI_VERSION`
-  (`X.Y.Z` only), unless the seshi on the PATH is that release;
+  (`X.Y.Z` only), unless the seshi on the PATH is that release (where npm is blocked, it uses the
+  seshi the VM has);
 - signs the VM's own seshi in with `seshi login --server <server> --proxy-auth`: the token is
   the cloud environment's network secret for the server's host, never in the settings;
-- runs `seshi hook claude-code SessionStart`, and logs what it did to
+- runs `seshi hook claude-code SessionStart` when the VM had no seshi for the plugin's own
+  SessionStart hook, and logs what it did to
   `~/.local/state/seshi/cloud-setup.log`;
 - never fails the session: a problem is said on stderr and in that log, and it exits 0.
 

@@ -217,9 +217,10 @@ error at each session start, and capture goes on.
 In a cloud session, the plugin's SessionStart runs `seshi hook claude-code SessionStart` and its
 cloud setup (`hooks/capture.sh`) at once. The setup installs the release (unless the seshi on the
 PATH is that release already: one another hook or a setup script installed is replaced, and if it
-still comes first on the PATH nothing is signed in), signs the VM's own seshi in with
-`seshi login --server <server> --proxy-auth`, and starts the session with
-`seshi hook claude-code SessionStart`. From then on the plugin's hooks capture the session as on
+still comes first on the PATH nothing is signed in; if npm is blocked, it signs in the seshi the
+VM has, whatever its release), signs the VM's own seshi in with
+`seshi login --server <server> --proxy-auth`, and, on a VM that had no seshi for the first hook,
+starts the session with `seshi hook claude-code SessionStart`. From then on the plugin's hooks capture the session as on
 a laptop, and `/session-capture off` and every seshi command in the session act on that same
 seshi. Until the setup has installed seshi, the first hook reports `seshi: not found`. If the
 sign-in fails, nothing is uploaded.
@@ -238,8 +239,8 @@ It writes `.claude/seshi-cloud.sh` and a hook for each of Claude Code's events i
 `.claude/settings.json` that runs it, keeping the repository's own hooks. The script does
 nothing unless `CLAUDE_CODE_REMOTE` is `true`, so on a laptop the person's own hooks capture
 and the committed ones stay out of the way. In a cloud session, SessionStart installs the seshi
-release that wrote the script in a folder of its own and signs it in with `seshi login
---proxy-auth`; every event then goes to that seshi's `hook claude-code`, as on a laptop. It runs
+release that wrote the script in a folder of its own (or, where npm is blocked, uses a seshi on
+the PATH that is that release) and signs it in with `seshi login --proxy-auth`; every event then goes to that seshi's `hook claude-code`, as on a laptop. It runs
 with a CLI config, capture state, spool and uploader of its own for its server
 (`~/.config/seshi-cloud-<host>-<hash>`, `~/.local/state/seshi-cloud-<host>-<hash>`, the hash of
 the whole server URL), so no other seshi on the VM, for this server or another, reads or sends

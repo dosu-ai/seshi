@@ -17,14 +17,22 @@ say() {
 printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' ||
   { say "CLOUD_SESHI_VERSION '$version' is not a seshi release (X.Y.Z)"; exit 0; }
 payload=$(cat)
+# The plugin's own SessionStart hook runs beside this one: when it found a seshi, it has started
+# the session, so this starts it only on a VM that had none.
+had=$(command -v seshi)
 if [ "$(seshi --version 2>/dev/null)" != "seshi $version" ]; then
-  npm install -g "@dosu/seshi@$version" >/dev/null 2>&1 ||
-    { say "could not install @dosu/seshi@$version"; exit 0; }
-  [ "$(seshi --version 2>/dev/null)" = "seshi $version" ] ||
-    { say "installed @dosu/seshi@$version, but $(command -v seshi || echo "no seshi") is not that release"; exit 0; }
+  if npm install -g "@dosu/seshi@$version" >/dev/null 2>&1; then
+    [ "$(seshi --version 2>/dev/null)" = "seshi $version" ] ||
+      { say "installed @dosu/seshi@$version, but $(command -v seshi || echo "no seshi") is not that release"; exit 0; }
+  else
+    command -v seshi >/dev/null 2>&1 || { say "could not install @dosu/seshi@$version"; exit 0; }
+    say "could not install @dosu/seshi@$version; using $(seshi --version 2>/dev/null) already on PATH"
+  fi
 fi
-seshi login --server "$server" --proxy-auth >/dev/null ||
-  { say "could not sign in to $server; is its host an allowed domain with a network secret?"; exit 0; }
-say "signed in to $server with seshi $version"
-printf '%s' "$payload" | seshi hook claude-code SessionStart
+seshi login --server "$server" --proxy-auth >/dev/null || {
+  say "could not sign in to $server; is its host an allowed domain with a network secret?"
+  exit 0
+}
+say "signed in to $server with $(seshi --version)"
+[ -n "$had" ] || printf '%s' "$payload" | seshi hook claude-code SessionStart
 exit 0

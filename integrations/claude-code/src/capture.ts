@@ -65,25 +65,34 @@ export function cloudFolder(server: string): string {
   return `seshi-cloud-${host}-${key}`;
 }
 
-/** In a Claude Code cloud session, a repository's committed cloud hooks capture it once they
- * have signed in on this VM (their `signed-in` file): every other seshi leaves the session to
- * them, so it is uploaded once. Until then (hooks that managed settings keep from running, a
- * sign-in that failed), it is not theirs. */
-function leftToRepository(host: CaptureHost): string | undefined {
-  const project = host.env.CLAUDE_PROJECT_DIR;
-  if (host.env.CLAUDE_CODE_REMOTE !== "true" || !project) return undefined;
-  let folder: string;
-  let server: string | undefined;
+/** Set by a repository's committed cloud hooks on their own `seshi hook` calls, and on nothing
+ * else: the one call in a cloud session that is theirs. */
+export const CLOUD_HOOKS_ENV = "SESHI_CLOUD_HOOKS";
+
+/** The server a repository's committed cloud hooks name, and the folder they keep state in. */
+function repositoryCloudHooks(project: string): { server: string; folder: string } | undefined {
   try {
-    server = /^server='([^']+)'$/m.exec(readFileSync(join(project, CLOUD_SCRIPT), "utf8"))?.[1];
-    if (!server) return undefined;
-    folder = cloudFolder(server);
+    const script = readFileSync(join(project, CLOUD_SCRIPT), "utf8");
+    const server = /^server='([^']+)'$/m.exec(script)?.[1];
+    return server ? { server, folder: cloudFolder(server) } : undefined;
   } catch {
     return undefined;
   }
-  if (basename(host.env.XDG_STATE_HOME ?? "") === folder) return undefined;
-  if (!existsSync(join(host.home, ".local", "state", folder, "signed-in"))) return undefined;
-  return `left to the repository's own cloud hooks (${CLOUD_SCRIPT}), which capture it to ${server}`;
+}
+
+/** In a Claude Code cloud session, a repository's committed cloud hooks capture it once they
+ * have signed in on this VM (their `signed-in` file): every other seshi leaves the session to
+ * them, so it is uploaded once. Until then (hooks that managed settings keep from running, a
+ * sign-in that failed), it is not theirs. Their own calls say so with `CLOUD_HOOKS_ENV`: a
+ * `seshi` that runs their install (the session's PATH, through `CLAUDE_ENV_FILE`) is not them. */
+function leftToRepository(host: CaptureHost): string | undefined {
+  const project = host.env.CLAUDE_PROJECT_DIR;
+  if (host.env.CLAUDE_CODE_REMOTE !== "true" || !project) return undefined;
+  if (host.env[CLOUD_HOOKS_ENV] === "1") return undefined;
+  const hooks = repositoryCloudHooks(project);
+  if (!hooks || !existsSync(join(host.home, ".local", "state", hooks.folder, "signed-in")))
+    return undefined;
+  return `left to the repository's own cloud hooks (${CLOUD_SCRIPT}), which capture it to ${hooks.server}`;
 }
 
 /** A Claude Code cloud session with several repositories starts in the folder above their
@@ -179,6 +188,7 @@ const HOOKS: ClaudeStyleHooks = {
       session_id: subagentSessionId(agentId),
       transcript_path: agentPath,
       ...(parent.cwd ? { cwd: parent.cwd } : {}),
+      ...(parent.folders ? { folders: parent.folders } : {}),
       parent_session_id: parent.session_id,
       final: true,
     };
