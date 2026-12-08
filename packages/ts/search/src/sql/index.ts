@@ -30,6 +30,7 @@ export type {
   SqlWorkerError,
   SqlWorkerRequest,
   SqlWorkerResponse,
+  SqlWorkerTimings,
 } from "./protocol";
 export { SQL_STORAGE_FAILURE } from "./protocol";
 export {

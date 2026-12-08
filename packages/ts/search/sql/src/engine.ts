@@ -16,6 +16,7 @@ import {
   type SqlErrorKind,
   SqlRefused,
   type SqlWorkerResponse,
+  type SqlWorkerTimings,
   sqlString,
 } from "@seshi/search";
 import { checkDuckdb, SqlUnparsed } from "./check-duckdb";
@@ -263,6 +264,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       await connection.run("SET allowed_paths = []");
       await connection.run("SET enable_external_access = false");
       await connection.run("SET lock_configuration = true");
+      const setupAt = performance.now();
 
       try {
         await checkDuckdb(connection, request.sql);
@@ -270,6 +272,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         if (err instanceof SqlUnparsed) throw new QueryFailed("bind", err.message);
         throw err;
       }
+      const checkAt = performance.now();
       // prepare() refuses more than one statement, whatever the check said.
       let prepared: Awaited<ReturnType<DuckDBConnection["prepare"]>>;
       try {
@@ -278,6 +281,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         const message = messageOf(err);
         throw new QueryFailed(prepareKind(message), message);
       }
+      const prepareAt = performance.now();
       timer = setTimeout(() => {
         interrupted = true;
         connection.interrupt();
@@ -320,13 +324,21 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         name,
         type: typeName(types[i] as DuckDBType),
       }));
+      const done = performance.now();
+      const timings: SqlWorkerTimings = {
+        setup_ms: Math.round(setupAt - started),
+        check_ms: Math.round(checkAt - setupAt),
+        prepare_ms: Math.round(prepareAt - checkAt),
+        execute_ms: Math.round(done - prepareAt),
+      };
       return {
         id,
         ok: true,
         columns,
         rows,
         truncated,
-        elapsed_ms: Math.round(performance.now() - started),
+        elapsed_ms: Math.round(done - started),
+        timings,
       };
     } catch (err) {
       if (err instanceof SqlRefused) {

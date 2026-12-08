@@ -1171,6 +1171,18 @@ class SqlColumn(Response):
     type: str
 
 
+class SqlTimings(Response):
+    """Where a statement's time went, in ms: the server's work before a worker has it, the wait
+    for a worker, and on a LanceDB index the worker's setup, check, prepare and execute."""
+
+    server_ms: int
+    queue_ms: int | None = None
+    setup_ms: int | None = None
+    check_ms: int | None = None
+    prepare_ms: int | None = None
+    execute_ms: int | None = None
+
+
 class SqlResult(Response):
     now: str
     scope: SqlScope
@@ -1181,6 +1193,7 @@ class SqlResult(Response):
     truncated: bool
     """It stopped at `max_rows` or 1 MB of rows: add LIMIT or aggregate."""
     elapsed_ms: int
+    timings: SqlTimings | None = None
 
 
 class SqlLimits(Response):

@@ -49,6 +49,20 @@ export interface SqlResult {
   /** It stopped at `max_rows` or 1 MB of rows: add LIMIT or aggregate. */
   truncated: boolean;
   elapsed_ms: number;
+  /** Where the time went, in ms: what the server did before handing the statement to a worker
+   * (`server_ms`: finding the index's tables, minting the credential, writing the views), the
+   * wait for a worker (`queue_ms`), and, on a LanceDB index, the worker's own phases. */
+  timings?: SqlTimings;
+}
+
+/** `SqlResult.timings`, in ms. */
+export interface SqlTimings {
+  server_ms: number;
+  queue_ms?: number;
+  setup_ms?: number;
+  check_ms?: number;
+  prepare_ms?: number;
+  execute_ms?: number;
 }
 
 /** `GET /v1/sql/schema`: what a statement may read, in this server's dialect. */

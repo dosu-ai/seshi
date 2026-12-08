@@ -352,6 +352,7 @@ export class SqlService {
     if (typeof asked?.sql !== "string" || asked.sql.trim() === "") {
       throw new SqlRequestError("sql is required: one SELECT over sessions, events and llm_calls");
     }
+    const started = performance.now();
     const now = this.now();
     const window = sqlWindow(asked, now.getTime());
     const maxRows = maxRowsOf(asked.max_rows, this.settings.maxRows);
@@ -383,6 +384,7 @@ export class SqlService {
             limits: { ...limits, threads: this.settings.threads },
           };
     const { index } = target;
+    const server_ms = Math.round(performance.now() - started);
     const response: SqlWorkerResponse = await this.pool(target.engine).run(
       caller.key,
       request,
@@ -406,6 +408,11 @@ export class SqlService {
       rows: response.rows,
       truncated: response.truncated,
       elapsed_ms: response.elapsed_ms,
+      timings: {
+        server_ms,
+        ...(response.queue_ms !== undefined ? { queue_ms: response.queue_ms } : {}),
+        ...response.timings,
+      },
     };
   }
 

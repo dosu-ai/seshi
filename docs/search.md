@@ -427,7 +427,7 @@ reviewed before members got `sql` ([design](seshi/session-tools.md#the-review-ga
 
 | `POST /v1/sql` answers | |
 |---|---|
-| `200` | `{now, scope: {as, role, since, until}, index: {backend, dialect, updated_at}, columns: [{name, type}], rows: [[…]], truncated, elapsed_ms}` |
+| `200` | `{now, scope: {as, role, since, until}, index: {backend, dialect, updated_at}, columns: [{name, type}], rows: [[…]], truncated, elapsed_ms, timings}`. `timings` says where the time went, in ms: `server_ms` (the server's work before a worker has the statement), `queue_ms` (the wait for a worker), and on a LanceDB index the worker's `setup_ms` (warm database, credential, views, lock-down), `check_ms`, `prepare_ms` (binding, which opens the Lance tables) and `execute_ms` |
 | `400 sql_refused` | The statement check refused it: `message` says what, `at` where |
 | `400 sql_error` | The engine could not compile it: an unknown column, a syntax it does not take |
 | `400 sql_timeout`, `sql_memory` | A limit stopped it |
