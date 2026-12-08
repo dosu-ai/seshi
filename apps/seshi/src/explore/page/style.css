@@ -131,6 +131,31 @@ input {
   padding: 0.3rem 0.6rem;
 }
 
+/* The native arrow ignores padding and sits against the border (Safari most of all), so draw our
+ * own: two half-filled squares make a small downward wedge in the muted ink. Gradients, not an
+ * SVG, because the page's CSP allows no data: images and a gradient can read var(--muted).
+ * Forced-colors mode drops background images: give the native arrow back there. */
+select {
+  appearance: none;
+  padding-right: 1.9rem;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-repeat: no-repeat;
+  background-position:
+    right 0.95rem center,
+    right 0.65rem center;
+  background-size: 5px 5px;
+  cursor: pointer;
+}
+
+@media (forced-colors: active) {
+  select {
+    appearance: auto;
+    padding-right: 0.6rem;
+  }
+}
+
 button {
   cursor: pointer;
 }
@@ -236,6 +261,105 @@ thead th {
 
 .sessions tbody tr:hover {
   background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+/* Line the first lines of a row up on one baseline, whatever their font or size. */
+.sessions td {
+  vertical-align: baseline;
+}
+
+.sessions .checks-cell {
+  min-width: 7rem;
+}
+
+.sessions .capture-cell {
+  min-width: 9rem;
+}
+
+.sessions .id-cell {
+  white-space: nowrap;
+}
+
+/* The folder takes whatever width is left (width: 100% with max-width: 0 lets a table cell
+ * shrink below its content), and cuts the path on the left so its end stays in view. */
+.sessions .folder-cell {
+  width: 100%;
+  max-width: 0;
+}
+
+.sessions .path {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.sessions .path bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* Narrow screens: each session is a card of label and value rows. */
+@media (max-width: 1100px) {
+  .sessions thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .sessions,
+  .sessions tbody,
+  .sessions tr {
+    display: block;
+  }
+
+  /* Short fields sit side by side as the width allows; the session id and folder take a line. */
+  .sessions tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+    padding: 0.55rem 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .sessions .id-cell,
+  .sessions .folder-cell {
+    grid-column: 1 / -1;
+  }
+
+  .sessions tbody tr:last-child {
+    border-bottom: none;
+  }
+
+  .sessions td,
+  .sessions .folder-cell {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    gap: 0.75rem;
+    align-items: baseline;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+    padding: 0.15rem 0.75rem;
+    border-bottom: none;
+  }
+
+  .sessions td::before {
+    content: attr(data-label);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+
+  .sessions .id-cell,
+  .sessions .path {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    direction: ltr;
+  }
 }
 
 /* Session view. */

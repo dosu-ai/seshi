@@ -141,28 +141,47 @@ export function renderList(root: HTMLElement, isCurrent: () => boolean): void {
         return h(
           "tr",
           null,
-          h(
-            "td",
-            null,
+          cell(
+            "Checks",
+            { class: "checks-cell" },
             badge(s.worst),
             s.worst_check ? h("div", { class: "small muted" }, s.worst_check.title) : null,
           ),
-          h(
-            "td",
-            { title: s.decision.reason },
-            h("span", { class: "glyph", "aria-hidden": "true" }, s.decision.glyph),
-            " ",
-            s.decision.capture ? "capturing" : "not capturing",
+          cell(
+            "Capture",
+            { class: "capture-cell", title: s.decision.reason },
+            h(
+              "div",
+              { class: "nowrap" },
+              h("span", { class: "glyph", "aria-hidden": "true" }, s.decision.glyph),
+              " ",
+              s.decision.capture ? "capturing" : "not capturing",
+            ),
             h("div", { class: "small muted" }, s.decision.reason),
           ),
-          h("td", null, s.agent),
-          h("td", { class: "mono" }, h("a", { href }, s.session_id)),
-          h("td", { class: "mono small" }, s.folder ?? ""),
-          h("td", null, s.last_status ?? "—"),
-          h("td", { class: "small" }, when(s.last_seen ?? s.first_seen)),
+          cell("Agent", { class: "nowrap" }, s.agent),
+          cell("Session", { class: "mono id-cell" }, h("a", { href }, s.session_id)),
+          // Long paths keep their tail, the part that tells folders apart: the ellipsis goes on
+          // the left, and the full path is in the tooltip.
+          cell(
+            "Folder",
+            { class: "mono small folder-cell", title: s.folder },
+            h("span", { class: "path" }, h("bdi", null, s.folder ?? "")),
+          ),
+          cell("Last answer", { class: "nowrap" }, s.last_status ?? "—"),
+          cell("Last seen", { class: "small nowrap" }, when(s.last_seen ?? s.first_seen)),
         );
       }),
     );
+  }
+
+  /** A table cell whose label the narrow layout shows beside it, as the rows stack into cards. */
+  function cell(
+    label: string,
+    attrs: Record<string, string | undefined>,
+    ...children: Parameters<typeof h>[2][]
+  ): HTMLTableCellElement {
+    return h("td", { ...attrs, "data-label": label }, h("div", { class: "cell" }, ...children));
   }
 
   async function load(refreshing = false): Promise<void> {
