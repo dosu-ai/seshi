@@ -81,6 +81,10 @@ outside this workflow.
    (`scripts/release/wait-npm.ts`): npm can take minutes to serve a new package's first
    versions after `npm publish` returns, and npm skips an optional dependency it cannot find,
    which would install a launcher with no binary.
+7. **`helm`** calls `.github/workflows/helm.yml` at tag `vX.Y.Z` after `image` finishes:
+   `scripts/release-version.ts` bumped `deploy/helm/seshi/Chart.yaml`'s `appVersion` to `X.Y.Z`
+   (and its chart `version`), and the workflow runs `check` and the `kind` e2e matrix against the
+   published image before pushing the new chart version to `oci://ghcr.io/dosu-ai/charts/seshi`.
 
 ## Targets
 

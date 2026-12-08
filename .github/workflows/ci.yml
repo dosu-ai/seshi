@@ -878,3 +878,13 @@ jobs:
       - run: sh scripts/docker-kit-smoke.sh
         env:
           EXPECT_VERSION: ${{ needs.release.outputs.version }}
+
+  helm:
+    needs: [release, image]
+    if: needs.release.outputs.released == 'true'
+    uses: ./.github/workflows/helm.yml
+    with:
+      ref: v${{ needs.release.outputs.version }}
+    permissions:
+      contents: read
+      packages: write
