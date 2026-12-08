@@ -3,9 +3,11 @@ import type { FormatAdapter } from "@seshi/kit";
 /** Whether a line is one the library reads a pi log by: the header, a message, or an extension's
  * `custom_message` with an id (which `injected` makes a message). */
 function readable(line: string): boolean {
-  if (!/"type"\s*:\s*"(?:session|message|custom_message)"/.test(line)) return false;
+  // Parsed, not matched as text: a key may be written escaped (`"ty\u0070e"`).
+  if (line.trim() === "") return false;
   try {
-    const row = JSON.parse(line) as { type?: unknown; id?: unknown };
+    const row = JSON.parse(line) as { type?: unknown; id?: unknown } | null;
+    if (typeof row !== "object" || row === null) return false;
     if (row.type === "session" || row.type === "message") return true;
     return row.type === "custom_message" && typeof row.id === "string" && row.id !== "";
   } catch {

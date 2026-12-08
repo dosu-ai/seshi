@@ -79,14 +79,22 @@ export function sessionIdOfFile(path: string): string | undefined {
   return /_([\w-]+)\.jsonl$/.exec(basename(path))?.[1];
 }
 
-function capture(agent: string, payload: unknown, final: boolean): HookCapture {
+/** The session a parent's file is, from its path. */
+export type ParentOf = (file: string) => string | undefined;
+
+function capture(
+  agent: string,
+  payload: unknown,
+  final: boolean,
+  parentOf: ParentOf = sessionIdOfFile,
+): HookCapture {
   const object = payloadObject(payload, agent);
   const session = stringField(object, "session_id");
   if (!session) throw new Error(`${agent}: the hook payload has no session_id`);
   const path = stringField(object, "transcript_path");
   const cwd = stringField(object, "cwd");
   const parentFile = stringField(object, "parent_session");
-  const parent = parentFile ? sessionIdOfFile(parentFile) : undefined;
+  const parent = parentFile ? parentOf(parentFile) : undefined;
   return {
     session_id: session,
     ...(path ? { transcript_path: path } : {}),
@@ -101,14 +109,22 @@ export const UNKNOWN_COMMAND = `Session Capture: /${CAPTURE_COMMAND} takes off, 
 /** What the extension prints for a message seshi has for the person: it shows `message`. */
 const reply = (message: string) => ({ message });
 
-/** The hooks the extension calls, for pi or an agent built on it (omp). */
-export function piHooks(agent: string): readonly HookHandler[] {
+/** The hooks the extension calls, for pi or an agent built on it (omp), which reads a parent's
+ * session from its file with `parentOf` (pi: by the file's name). */
+export function piHooks(
+  agent: string,
+  parentOf: ParentOf = sessionIdOfFile,
+): readonly HookHandler[] {
   return [
-    { event: "Stop", reply, parse: (payload) => ({ captures: [capture(agent, payload, false)] }) },
+    {
+      event: "Stop",
+      reply,
+      parse: (payload) => ({ captures: [capture(agent, payload, false, parentOf)] }),
+    },
     {
       event: "SessionEnd",
       reply,
-      parse: (payload) => ({ captures: [capture(agent, payload, true)] }),
+      parse: (payload) => ({ captures: [capture(agent, payload, true, parentOf)] }),
     },
     {
       // `/session-capture off|on|status|share|unshare`, a command the extension registers: pi never

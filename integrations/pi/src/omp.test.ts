@@ -56,5 +56,21 @@ describe("omp's format", () => {
       '{"type":"message","id":"u2","parentId":"k2","timestamp":"2026-12-01T09:00:05.000Z","message":{"role":"user","content":"And the retry?"}}';
     const records = recordsOf(OMP_FORMAT.normalize(`${after}\n${message}\n`, chunk));
     expect(records.map((r) => r.role)).toEqual(["user"]);
+    // Its key written escaped, the message is still read.
+    const escaped = message.replace('"type"', '"ty\\u0070e"');
+    expect(JSON.parse(escaped).type).toBe("message");
+    const fromEscaped = recordsOf(OMP_FORMAT.normalize(`${after}\n${escaped}\n`, chunk));
+    expect(fromEscaped.map((r) => r.role)).toEqual(["user"]);
+  });
+
+  it("omits an extension's message flagged session_capture.omit, as pi's", () => {
+    const flagged = SESSION.replace(
+      '"display":false}',
+      '"display":false,"details":{"session_capture":{"omit":true}}}',
+    );
+    expect(flagged).not.toBe(SESSION);
+    const said = recordsOf(OMP_FORMAT.normalize(flagged)).filter((r) => r.role === "user");
+    expect(said[1]).toMatchObject({ content: "", omitted: 1 });
+    expect(JSON.stringify(said)).not.toContain("Repo rules");
   });
 });

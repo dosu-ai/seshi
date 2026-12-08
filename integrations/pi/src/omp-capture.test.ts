@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -44,7 +45,7 @@ beforeEach(() => {
   cpSync(join(TESTDATA, "sessions"), sessions, { recursive: true });
   parentFile = join(sessions, FOLDER, `${STEM}.jsonl`);
   childFile = join(sessions, FOLDER, STEM, "Review.jsonl");
-  grandchildFile = join(sessions, FOLDER, STEM, "Review", "Deep.jsonl");
+  grandchildFile = join(sessions, FOLDER, STEM, "Review", "Review.Deep.jsonl");
   for (const [file, parent] of [
     [childFile, parentFile],
     [grandchildFile, childFile],
@@ -78,6 +79,14 @@ describe("where omp keeps its files", () => {
     );
   });
 
+  it("takes a profile named default, in any spacing, as the default profile", () => {
+    for (const name of ["default", " default ", "  "]) {
+      const env = { OMP_PROFILE: name, PI_CODING_AGENT_DIR: "/elsewhere" };
+      expect(ompAgentDir({ ...host, env })).toBe("/elsewhere");
+      expect(ompAgentDir({ ...host, env: { PI_PROFILE: name } })).toBe(join(home, ".omp", "agent"));
+    }
+  });
+
   it("takes PI_CODING_AGENT_DIR, PI_CONFIG_DIR and PI_CODING_AGENT_SESSION_DIR", () => {
     expect(ompAgentDir({ ...host, env: { PI_CODING_AGENT_DIR: "~/agent" } })).toBe(
       join(home, "agent"),
@@ -86,6 +95,38 @@ describe("where omp keeps its files", () => {
       join(home, ".omp-dev", "agent"),
     );
     expect(ompSessionsDir({ ...host, env: { PI_CODING_AGENT_SESSION_DIR: "/s" } })).toBe("/s");
+  });
+
+  it("keeps sessions in $XDG_DATA_HOME/omp once omp has moved there, on macOS and Linux", () => {
+    const data = join(home, "data");
+    const env = { XDG_DATA_HOME: data };
+    // Not there yet: the agent folder's.
+    expect(ompSessionsDir({ ...host, env })).toBe(sessions);
+    mkdirSync(join(data, "omp"), { recursive: true });
+    for (const platform of ["linux", "darwin"] as const)
+      expect(ompSessionsDir({ ...host, platform, env })).toBe(join(data, "omp", "sessions"));
+    expect(ompSessionsDir({ ...host, platform: "win32", env })).toBe(sessions);
+    // The extension stays in the agent folder.
+    expect(ompAgentDir({ ...host, env })).toBe(join(home, ".omp", "agent"));
+    // PI_CODING_AGENT_SESSION_DIR wins; an agent folder moved elsewhere keeps its own.
+    const set = { ...env, PI_CODING_AGENT_SESSION_DIR: "/s" };
+    expect(ompSessionsDir({ ...host, env: set })).toBe("/s");
+    const moved = { ...env, PI_CODING_AGENT_DIR: "/a" };
+    expect(ompSessionsDir({ ...host, env: moved })).toBe(join("/a", "sessions"));
+    const same = { ...env, PI_CODING_AGENT_DIR: join(home, ".omp", "agent") };
+    expect(ompSessionsDir({ ...host, env: same })).toBe(join(data, "omp", "sessions"));
+  });
+
+  it("keeps a named profile's sessions in XDG only once its own folder is there", () => {
+    const data = join(home, "data");
+    mkdirSync(join(data, "omp"), { recursive: true });
+    const env = { XDG_DATA_HOME: data, OMP_PROFILE: "work" };
+    const profileAgent = join(home, ".omp", "profiles", "work", "agent");
+    expect(ompSessionsDir({ ...host, env })).toBe(join(profileAgent, "sessions"));
+    mkdirSync(join(data, "omp", "profiles", "work"), { recursive: true });
+    expect(ompSessionsDir({ ...host, env })).toBe(
+      join(data, "omp", "profiles", "work", "sessions"),
+    );
   });
 });
 
@@ -106,6 +147,23 @@ describe("identifying a session file", () => {
     });
   });
 
+  it("links a grandchild to its parent by the parent's header, whatever the parent's name", () => {
+    // omp keeps `_` in a subagent's name, so the name `explore_code.jsonl` is no session id.
+    const renamed = join(sessions, FOLDER, STEM, "explore_code.jsonl");
+    renameSync(childFile, renamed);
+    const text = readFileSync(grandchildFile, "utf8").replace(
+      JSON.stringify(childFile),
+      JSON.stringify(renamed),
+    );
+    writeFileSync(grandchildFile, text);
+    expect(identifyOmpSession(grandchildFile, text)?.parent_session_id).toBe(CHILD);
+  });
+
+  it("falls back to the parent's name when its file is gone", () => {
+    rmSync(parentFile);
+    expect(identifyOmpSession(childFile, head(childFile))?.parent_session_id).toBe(PARENT);
+  });
+
   it("leaves out pi's logs and the other JSONL omp keeps beside its sessions", () => {
     const pi = `{"type":"session","version":3,"id":"${PARENT}","timestamp":"t","cwd":"/r"}\n`;
     expect(identifyOmpSession(join(sessions, "x.jsonl"), pi)).toBeNull();
@@ -119,14 +177,29 @@ describe("finding sessions", () => {
   it("sweeps every session and subagent session below the sessions folder", () => {
     const [path] = OMP_CAPTURE.sweep ?? [];
     expect(path?.resolve?.(host)).toBe(sessions);
-    expect(path?.depths).toEqual([1, 2, 3, 4]);
     expect(path?.match(`${FOLDER}/${STEM}.jsonl`)).toBe(true);
-    expect(path?.match(`${FOLDER}/${STEM}/Review/Deep.jsonl`)).toBe(true);
+    expect(path?.match(`${FOLDER}/${STEM}/Review/Review.Deep.jsonl`)).toBe(true);
+  });
+
+  it("sweeps subagents' sessions deeper than omp's default recursion allows", () => {
+    // task.maxRecursionDepth 3 or more (or -1): a folder per generation below the parent. The
+    // sweep reads a file at the depth its path has below the sessions folder.
+    const [path] = OMP_CAPTURE.sweep ?? [];
+    const generations = Array.from({ length: 12 }, (_, i) => `G${i}`);
+    const relative = [FOLDER, STEM, ...generations, "Leaf.jsonl"].join("/");
+    expect(path?.depths).toContain(relative.split("/").length);
+    expect(path?.match(relative)).toBe(true);
   });
 
   it("locates a session by the id in its file's name", () => {
     expect(locateOmpSession(PARENT, host)).toBe(parentFile);
     expect(locateOmpSession("../etc", host)).toBeUndefined();
+  });
+
+  it("locates a subagent's session, at any depth, by the id in its header", () => {
+    expect(locateOmpSession(CHILD, host)).toBe(childFile);
+    expect(locateOmpSession(GRANDCHILD, host)).toBe(grandchildFile);
+    expect(locateOmpSession("01a20000-0000-7000-8000-0000000000ff", host)).toBeUndefined();
   });
 });
 
@@ -174,5 +247,16 @@ describe("hooks", () => {
       },
     ]);
     expect(() => stop?.parse({}, host)).toThrow(/^omp: /);
+  });
+
+  it("names a grandchild's parent from the parent's header, not its file's name", () => {
+    const renamed = join(sessions, FOLDER, STEM, "explore_code.jsonl");
+    renameSync(childFile, renamed);
+    const stop = OMP_CAPTURE.hooks.find((h) => h.event === "Stop");
+    const parsed = stop?.parse(
+      { session_id: GRANDCHILD, transcript_path: grandchildFile, parent_session: renamed },
+      host,
+    );
+    expect(parsed?.captures[0]?.parent_session_id).toBe(CHILD);
   });
 });
