@@ -63,9 +63,11 @@ export const anthropicAttributes: SpanAttributeMapper = {
 
   sessionKey: (view) => view.attributes.string("anthropic.session.id"),
 
-  hasContent: (view) =>
+  content: (view) =>
     view.attributes.has("anthropic.tool_result.content") ||
-    view.attributes.has("anthropic.session.outcome_evaluation.explanation"),
+    view.attributes.has("anthropic.session.outcome_evaluation.explanation")
+      ? "present"
+      : undefined,
 
   claims(view): Claims | undefined {
     const ids: Record<string, string> = {};

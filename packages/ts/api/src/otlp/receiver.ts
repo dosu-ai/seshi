@@ -15,6 +15,7 @@ import {
   Forbidden,
   type ReceivedSpan,
   SessionRejected,
+  type SpanContent,
   StoreError,
   Unauthorized,
 } from "@seshi/model";
@@ -285,14 +286,14 @@ export function otlpReceiver(instance: Instance, deps: ReceiverDeps, signal: Otl
     const total = groups.reduce((n, g) => n + g.spans.length, 0);
     if (total === 0) return done(encoding, rejected, reason);
 
-    const any = (test: (span: ReceivedSpan, resource: SpanGroup["resource"]) => boolean) =>
-      groups.some((g) => g.spans.some((s) => test(s, g.resource)));
     // A batch with no content is from a metadata-only sender (F4.5), unless its producer puts
     // content on a few spans only and none of them says it was withheld.
-    const metadataOnly =
-      !any((s, r) => adapter.hasContent(s, r)) &&
-      (any((s, r) => adapter.withheld?.(s, r) === true) ||
-        !any((s, r) => adapter.sparse?.(s, r) === true));
+    const said = new Set<SpanContent>();
+    for (const group of groups) {
+      for (const span of group.spans) said.add(adapter.content(span, group.resource));
+      if (said.has("present")) break;
+    }
+    const metadataOnly = !said.has("present") && (said.has("withheld") || !said.has("unknown"));
     if (metadataOnly) {
       instance.pipeline.health.count(sourceId, "rejected");
       return done(encoding, rejected + total, METADATA_ONLY_MESSAGE);
