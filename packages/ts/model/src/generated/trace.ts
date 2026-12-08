@@ -134,6 +134,8 @@ export interface LlmCall {
   };
   /** The error the call ended with, if it failed. */
   error?: string;
+  /** Set when the source cut what it sent of this call's content (a Claude Console span over its size limit, `anthropic.content.truncated`): the call's input or output records may be missing their end. */
+  truncated?: true;
   /** What the call cost in USD as its source reports it (an ATIF step's `cost_usd`). Without it, the cost is worked out from the call's model and tokens. */
   cost_usd?: number;
   /** The records the model was sent, in the order it was sent them, as half-open `[start, end)` runs of record indexes: positions in the session's whole list of records, the meta record being 0 (the numbering `continuation.from_record` counts in), so a continuation's calls can name records an earlier trace holds. A record the call was sent again (a chat request repeats the conversation so far) is named, not copied. Absent when the source does not say what each call was sent. */
@@ -337,6 +339,7 @@ export const JSON_SCHEMA = {
           additionalProperties: { type: ["string", "number", "boolean", "null"] },
         },
         error: { type: "string" },
+        truncated: { const: true },
         cost_usd: { type: "number", minimum: 0 },
         input: { type: "array", items: { $ref: "#/$defs/RecordRun" } },
       },

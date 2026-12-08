@@ -19,4 +19,5 @@ export const duckdbSql: SqlEngine = {
   script: fileURLToPath(new URL("./worker-main.ts", import.meta.url)),
   warm: async () => (await load()).warm(),
   run: async (request) => (await load()).run(request),
+  cancel: (id) => void load().then((engine) => engine.cancel(id)),
 };

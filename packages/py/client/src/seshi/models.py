@@ -648,6 +648,8 @@ class LlmCall(Response):
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None
     error: str | None = None
+    truncated: Literal[True] | None = None
+    """Set when the source cut what it sent of this call's content."""
     cost_usd: float | None = None
     """What the call cost in USD as its source reports it (an ATIF step's ``cost_usd``)."""
     input: list[list[int]] | None = None
@@ -1171,6 +1173,18 @@ class SqlColumn(Response):
     type: str
 
 
+class SqlTimings(Response):
+    """Where a statement's time went, in ms: the server's work before a worker has it, the wait
+    for a worker, and on a LanceDB index the worker's setup, check, prepare and execute."""
+
+    server_ms: int
+    queue_ms: int | None = None
+    setup_ms: int | None = None
+    check_ms: int | None = None
+    prepare_ms: int | None = None
+    execute_ms: int | None = None
+
+
 class SqlResult(Response):
     now: str
     scope: SqlScope
@@ -1181,6 +1195,7 @@ class SqlResult(Response):
     truncated: bool
     """It stopped at `max_rows` or 1 MB of rows: add LIMIT or aggregate."""
     elapsed_ms: int
+    timings: SqlTimings | None = None
 
 
 class SqlLimits(Response):
@@ -1493,6 +1508,11 @@ class SqlPoolStatus(Response):
     queued: int
     restarts: int
     """Workers killed by the watchdog or that exited, since the pool started."""
+    queries: int | None = None
+    """Statements running across the workers, including any being stopped.
+
+    A DuckDB worker can run several.
+    """
 
 
 class JobsStatus(Response):

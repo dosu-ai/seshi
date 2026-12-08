@@ -27,11 +27,18 @@ export type {
   SqlJob,
   SqlLimits,
   SqlTables,
+  SqlWorkerCancel,
   SqlWorkerError,
   SqlWorkerRequest,
   SqlWorkerResponse,
+  SqlWorkerTimings,
 } from "./protocol";
-export { SQL_STORAGE_FAILURE } from "./protocol";
+export {
+  SQL_QUERIES_ENV,
+  SQL_RECYCLE_ENV,
+  SQL_SHARED_ENV,
+  SQL_STORAGE_FAILURE,
+} from "./protocol";
 export {
   DEFAULT_SQL_SETTINGS,
   SQL_DEFAULT_WINDOW_MS,

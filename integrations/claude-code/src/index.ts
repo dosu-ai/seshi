@@ -5,6 +5,7 @@ import { CLAUDE_CODE_CAPTURE } from "./capture";
 import { claudeCodeCalls } from "./claude-calls";
 import { markClaudeInputs, markedAsObservations } from "./claude-inputs";
 import { compactionSummaries } from "./compaction";
+import { claudeCodeAttributes } from "./otel";
 import { claudeCodeToolSizes } from "./tool-sizes";
 
 export { CLAUDE_CODE_CAPTURE } from "./capture";
@@ -41,4 +42,6 @@ export const claudeCode = defineIntegration({
   name: "claude-code",
   formats: [CLAUDE_CODE_FORMAT],
   capture: CLAUDE_CODE_CAPTURE,
+  // Claude Code's own OpenTelemetry events and traces, through the OTLP receiver.
+  spanMappers: [claudeCodeAttributes],
 });

@@ -70,6 +70,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "SqlRequest": m.SqlRequest,
     "SqlPoolStatus": m.SqlPoolStatus,
     "SqlResult": m.SqlResult,
+    "SqlTimings": m.SqlTimings,
     "SqlSchema": m.SqlSchema,
     "SqlScope": m.SqlScope,
     "SqlIndexInfo": m.SqlIndexInfo,

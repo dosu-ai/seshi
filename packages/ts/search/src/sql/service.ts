@@ -15,11 +15,13 @@ import { MAX_SQL_BYTES } from "./check-sqlite";
 import { SqlPool, type SqlPoolStatus, scriptWorkerCommand } from "./pool";
 import {
   SQL_ENGINE_ENV,
+  SQL_QUERIES_ENV,
+  SQL_RECYCLE_ENV,
+  SQL_SHARED_ENV,
   SQL_STORAGE_FAILURE,
   type SqlErrorKind,
   type SqlJob,
   type SqlTables,
-  type SqlWorkerResponse,
 } from "./protocol";
 import { SQL_DIALECT_HINT, SQL_EXAMPLES, type SqlWindow, sqlSchema, sqlViews } from "./views";
 
@@ -43,19 +45,48 @@ export interface SqlSettings {
   memory: number;
   /** DuckDB's threads per worker (2). */
   threads: number;
-  /** The watchdog kills a worker whose resident memory passes this (2 GiB). */
-  workerMemory: number;
+  /** The watchdog kills a worker whose resident memory passes this. Unset, it is
+   * `defaultWorkerMemory` of the statements one worker runs at once. */
+  workerMemory?: number;
   /** Rows per answer, at most `SQL_MAX_ROWS` (1,000). */
   maxRows: number;
+  /** Statements one caller may have running or waiting at once (2). */
+  perCaller: number;
+  /** Statements one DuckDB worker runs at once (1). A SQLite worker runs one. */
+  queriesPerWorker: number;
+  /** A DuckDB worker keeps one database for all its statements, each on its own connection
+   * with its own views, so the `lance` extension's cache outlives a statement (true; false
+   * only for tests that compare the two). Memory and threads are then the worker's,
+   * `queriesPerWorker` × `memory` and × `threads`, and it replaces the database once, idle,
+   * it holds a quarter of `workerMemory` more than when it opened. Not a server setting. */
+  shareDatabase?: boolean;
+  /** `perCaller` for named callers, by `SqlCaller.key` (an owner id: `svc:dashboards`). */
+  callers: Readonly<Record<string, number>>;
+}
+
+/** `[search.sql] worker_memory` when unset: 2 GiB, or room for `queries` statements of
+ * `memory` each and 512 MiB for DuckDB and its `lance` extension, when that is more. */
+export function defaultWorkerMemory(queries: number, memory: number): number {
+  return Math.max(2 * 1024 ** 3, queries * memory + 512 * 1024 ** 2);
+}
+
+/** The queue a pool keeps: at least 8, and room for two callers at the largest allowance. The
+ * queue is shared, so a caller with a large allowance can still be refused while others fill
+ * it. */
+export function sqlMaxQueue(settings: Pick<SqlSettings, "perCaller" | "callers">): number {
+  return Math.max(8, 2 * Math.max(settings.perCaller, ...Object.values(settings.callers)));
 }
 
 export const DEFAULT_SQL_SETTINGS: SqlSettings = {
   workers: 2,
   timeout: 15_000,
   memory: 1024 ** 3,
-  workerMemory: 2 * 1024 ** 3,
   maxRows: SQL_MAX_ROWS,
   threads: 2,
+  perCaller: 2,
+  queriesPerWorker: 1,
+  shareDatabase: true,
+  callers: {},
 };
 
 /** How long past its timeout the watchdog waits for a DuckDB query, which the worker
@@ -246,10 +277,16 @@ export class SqlService {
 
   private pool(engine: Target["engine"]): SqlPool {
     if (this.closed) throw new SqlUnavailable("sql is shut down");
+    const queriesPerWorker = engine === "duckdb" ? this.settings.queriesPerWorker : 1;
+    const workerMemory =
+      this.settings.workerMemory ?? defaultWorkerMemory(queriesPerWorker, this.settings.memory);
     this.workers ??= new SqlPool({
       command: this.options.command ?? scriptWorkerCommand(),
       workers: this.settings.workers,
-      workerMemory: this.settings.workerMemory,
+      workerMemory,
+      perPrincipal: this.settings.perCaller,
+      maxQueue: sqlMaxQueue(this.settings),
+      queriesPerWorker,
       graceMs: engine === "duckdb" ? SQL_DUCKDB_GRACE_MS : 0,
       // A DuckDB worker reads a few hundred MB of library and extension as it starts: one at a
       // time, so the first is up as soon as it can be, and the next finds them in the cache.
@@ -260,7 +297,17 @@ export class SqlService {
           ? // DuckDB's bindings write TIMESTAMPTZ values in the process's time zone; Lance's
             // times are UTC, and so is every answer. A SQLite worker keeps the server's zone
             // ('localtime').
-            { [SQL_ENGINE_ENV]: "duckdb", TZ: "UTC" }
+            {
+              [SQL_ENGINE_ENV]: "duckdb",
+              [SQL_QUERIES_ENV]: String(queriesPerWorker),
+              ...(this.settings.shareDatabase !== false
+                ? {
+                    [SQL_SHARED_ENV]: "1",
+                    [SQL_RECYCLE_ENV]: String(Math.floor(workerMemory / 4)),
+                  }
+                : {}),
+              TZ: "UTC",
+            }
           : {}),
       },
       ...(this.options.log ? { log: this.options.log } : {}),
@@ -337,6 +384,7 @@ export class SqlService {
     if (typeof asked?.sql !== "string" || asked.sql.trim() === "") {
       throw new SqlRequestError("sql is required: one SELECT over sessions, events and llm_calls");
     }
+    const started = performance.now();
     const now = this.now();
     const window = sqlWindow(asked, now.getTime());
     const maxRows = maxRowsOf(asked.max_rows, this.settings.maxRows);
@@ -368,11 +416,10 @@ export class SqlService {
             limits: { ...limits, threads: this.settings.threads },
           };
     const { index } = target;
-    const response: SqlWorkerResponse = await this.pool(target.engine).run(
-      caller.key,
-      request,
-      signal,
-    );
+    // The pool first: on the first statement it starts the workers, the server's own work.
+    const pool = this.pool(target.engine);
+    const server_ms = Math.round(performance.now() - started);
+    const response = await pool.run(caller.key, request, signal, this.allowance(caller.key));
     if (!response.ok) {
       const { kind, message, at } = response.error;
       // Only callers who see everything get the engine's own words for these.
@@ -391,7 +438,16 @@ export class SqlService {
       rows: response.rows,
       truncated: response.truncated,
       elapsed_ms: response.elapsed_ms,
+      timings: { server_ms, queue_ms: response.queue_ms, ...response.timings },
     };
+  }
+
+  /** Statements `key` may have running or waiting at once: its own in `callers`, else
+   * `perCaller`. */
+  private allowance(key: string): number {
+    return Object.hasOwn(this.settings.callers, key)
+      ? (this.settings.callers[key] as number)
+      : this.settings.perCaller;
   }
 
   /** Delegated storage options for a DuckDB query, minted in this process; undefined without
