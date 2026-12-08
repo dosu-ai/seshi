@@ -325,8 +325,9 @@ session whose folder is not known is not captured, since its repo's rule cannot 
 a hook has seen). A chat in the Antigravity app with no project, its default, names no folder
 either, so none of it is captured. Nor is more of a session whose folder no longer reads as the
 repo seshi saw it in (a worktree removed before its upload, another checkout at its path): it is
-held until the folder is that repo again. See [config.md](config.md#the-clis-config) for the
-settings.
+held until the folder is that repo again. Recreating the worktree from the same checkout resumes
+it; a fresh clone at that path doesn't, and `seshi capture resend --session` doesn't release it: a
+new session is captured as usual. See [config.md](config.md#the-clis-config) for the settings.
 
 ```sh
 seshi capture off --session         # this session (from inside the agent: the /session-capture skill)
