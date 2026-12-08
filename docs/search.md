@@ -284,12 +284,16 @@ The `lance` extension keeps what it reads of a table's metadata and indexes on t
 a statement after the first finds the tables it reads already open. Measured on the test index
 in a local S3 server, a statement over `events` that checks `sessions` made 17 requests with a
 fresh database and 6 on a warm one (mostly a listing per table, for its latest version), and
-took about 50 ms instead of 90. The cache has no size limit of its
-own: a worker whose resident memory passes 3/4 of `search.sql.worker_memory` after a statement
-replaces its database, and the cache with it, and says so in the server's log. The next statement
-opens tables cold again, instead of the watchdog killing the worker at `worker_memory`. Isolation
-rests on the statement check, the read-only credential, and each statement's views being its
-own connection's; a statement never reads another's views or sets anything the database keeps.
+took about 50 ms instead of 90. The cache has no size limit of its own, so a worker replaces
+its database, and the cache with it, and says so in the server's log: when, with no statement
+running, its resident memory has grown by a quarter of `search.sql.worker_memory` since the
+database opened; when the watchdog stops one of its statements for memory; and after 30
+minutes, below the hour a delegated storage credential lasts. The next statement opens tables
+cold again. Isolation rests on the statement check, the read-only credential, and each
+statement's views being its own connection's: a statement never reads another's views. The
+storage credential is the database's, and each statement replaces it with the one minted for
+it, which names the same account. A catalog check after each statement replaces the database
+if anything else the database keeps changed, for the statements that start after it.
 
 A DuckDB worker takes a few seconds to start, since it loads DuckDB's library and the `lance`
 extension (about 350 MB on arm64) before it says it is ready, and longer on a machine busy with

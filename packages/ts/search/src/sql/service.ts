@@ -57,8 +57,8 @@ export interface SqlSettings {
   /** A DuckDB worker keeps one database for all its statements, each on its own connection
    * with its own views, so the `lance` extension's cache outlives a statement (true; false
    * only for tests that compare the two). Memory and threads are then the worker's,
-   * `queriesPerWorker` × `memory` and × `threads`, and it replaces the database once it passes
-   * 3/4 of `workerMemory`. Not a server setting. */
+   * `queriesPerWorker` × `memory` and × `threads`, and it replaces the database once, idle,
+   * it holds a quarter of `workerMemory` more than when it opened. Not a server setting. */
   shareDatabase?: boolean;
   /** `perCaller` for named callers, by `SqlCaller.key` (an owner id: `svc:dashboards`). */
   callers: Readonly<Record<string, number>>;
@@ -303,7 +303,7 @@ export class SqlService {
               ...(this.settings.shareDatabase !== false
                 ? {
                     [SQL_SHARED_ENV]: "1",
-                    [SQL_RECYCLE_ENV]: String(Math.floor((workerMemory * 3) / 4)),
+                    [SQL_RECYCLE_ENV]: String(Math.floor(workerMemory / 4)),
                   }
                 : {}),
               TZ: "UTC",

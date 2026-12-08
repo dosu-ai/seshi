@@ -141,17 +141,29 @@ interface Warm {
 interface Shared {
   warm: Warm;
   users: number;
+  /** When it began serving statements (`Date.now()`), for `SHARED_MAX_AGE_MS`. */
+  openedAt: number;
+  /** The worker's resident memory then: `SESHI_SQL_RECYCLE_BYTES` counts from it. */
+  rssAtOpen: number;
   /** Its lock-down, done once, by its first statement. */
   locking?: Promise<void>;
   /** `catalogOf` it once locked down: what every statement must leave it with. */
   catalog?: string;
-  /** The check that the last statement left the catalog as it was; the next waits for it. */
+  /** The check that the last statement left the catalog as it was; statements that start
+   * after it wait for it. */
   checking?: Promise<void>;
 }
 
+/** How long one shared database serves statements before the worker opens another: below the
+ * hour a delegated credential lasts, so nothing `lance` keeps on the database outlives the
+ * credential it was opened with. */
+export const SHARED_MAX_AGE_MS = 30 * 60_000;
+
 /** What a database holds beyond any connection's own temporary objects: its databases,
- * schemas, tables, views, macros, sequences and types. A statement that changed it (which the
- * statement check should make impossible) gets the database replaced before the next. */
+ * schemas, tables, views, macros, sequences, types and secrets (but the storage credential,
+ * which each statement replaces). A statement that changed it (which the statement check should
+ * make impossible) gets the database replaced for the statements that start after it; those
+ * already running alongside it finish on it. */
 const CATALOG = `SELECT coalesce(string_agg(x, ',' ORDER BY x), '') FROM (
   SELECT 'd:' || database_name AS x FROM duckdb_databases() WHERE database_name <> 'temp'
   UNION ALL SELECT 's:' || database_name || '.' || schema_name FROM duckdb_schemas()
@@ -161,12 +173,29 @@ const CATALOG = `SELECT coalesce(string_agg(x, ',' ORDER BY x), '') FROM (
   UNION ALL SELECT 'v:' || database_name || '.' || schema_name || '.' || view_name
     FROM duckdb_views() WHERE NOT internal AND NOT temporary
   UNION ALL SELECT 'f:' || database_name || '.' || schema_name || '.' || function_name
-    FROM duckdb_functions() WHERE NOT internal AND database_name <> 'temp'
+    FROM duckdb_functions()
+    WHERE function_type IN ('macro', 'table_macro') AND NOT internal AND database_name <> 'temp'
   UNION ALL SELECT 'q:' || database_name || '.' || schema_name || '.' || sequence_name
     FROM duckdb_sequences() WHERE NOT temporary
   UNION ALL SELECT 'y:' || database_name || '.' || schema_name || '.' || type_name
     FROM duckdb_types() WHERE NOT internal AND database_name <> 'temp'
+  UNION ALL SELECT 'k:' || name || ':' || type || ':' || array_to_string(scope, ' ')
+    FROM duckdb_secrets() WHERE name <> 'seshi_index'
 )`;
+
+/** A statement's memory and threads, `times` over: the database's own settings. */
+async function setLimits(
+  connection: DuckDBConnection,
+  limits: DuckdbRequest["limits"],
+  times: number,
+): Promise<void> {
+  if (limits.memory_bytes !== undefined && limits.memory_bytes > 0) {
+    await connection.run(`SET memory_limit = '${Math.floor(limits.memory_bytes) * times}B'`);
+  }
+  if (limits.threads !== undefined && limits.threads > 0) {
+    await connection.run(`SET threads = ${Math.floor(limits.threads) * times}`);
+  }
+}
 
 async function catalogOf(instance: DuckDBInstance): Promise<string> {
   const connection = await instance.connect();
@@ -239,6 +268,12 @@ export function queriesOf(env: NodeJS.ProcessEnv): number {
   return Number.isSafeInteger(n) && n >= 1 ? Math.min(n, 16) : 1;
 }
 
+/** `SESHI_SQL_RECYCLE_BYTES` (a whole number of bytes), else no limit. */
+export function recycleBytesOf(env: NodeJS.ProcessEnv): number {
+  const n = Number.parseInt(env[SQL_RECYCLE_ENV] ?? "", 10);
+  return Number.isSafeInteger(n) && n >= 1 ? n : Infinity;
+}
+
 /** Which file a path names, and its size and time: a file replaced or rewritten differs. */
 interface FileId {
   path: string;
@@ -277,7 +312,7 @@ const VIEW_NAMED: Record<string, RegExp> = Object.fromEntries(
   SQL_VIEW_NAMES.map((name) => [name, new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "i")]),
 );
 
-/** The views `sql` names, among `views` (`CREATE VIEW <name> AS …`): only those are made, so a
+/** The views `sql` names, among `views` (`CREATE TEMP VIEW <name> AS …`): only those are made, so a
  * statement does not pay for opening tables it never reads. A name counts wherever it appears
  * as a word, in any case, so a view is never left out of a statement that reads it; one that is
  * merely mentioned is made all the same. A view whose name cannot be read is always made. */
@@ -285,7 +320,7 @@ export function viewsNamed(views: readonly string[], sql: string): string[] {
   return views.filter(
     (view) =>
       !SQL_VIEW_NAMES.some(
-        (name) => view.startsWith(`CREATE VIEW ${name} `) && !VIEW_NAMED[name]?.test(sql),
+        (name) => view.startsWith(`CREATE TEMP VIEW ${name} `) && !VIEW_NAMED[name]?.test(sql),
       ),
   );
 }
@@ -304,7 +339,9 @@ interface Running {
  * table metadata and indexes, which it keeps on the database, outlives a statement. The
  * configuration lock does not stop `CREATE OR REPLACE VIEW` or `DETACH` (the spike), which the
  * statement check refuses: should one get through, the catalog check after each statement
- * replaces the database before the next. So does passing `SESHI_SQL_RECYCLE_BYTES`.
+ * replaces the database for the statements that start after it. So does its growing past
+ * `SESHI_SQL_RECYCLE_BYTES`, a statement stopped for the worker's memory, a failed lock-down,
+ * and `SHARED_MAX_AGE_MS`.
  *
  * Without it, a database serves one statement, with its own `memory_limit`, `threads`, views
  * and lock-down, and the worker keeps that many warm. */
@@ -328,18 +365,16 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
   private readonly shareDatabase: boolean;
   /** The shared database, once open, and how many statements are on it. */
   private shared: Shared | undefined;
-  /** Shared databases replaced (`SESHI_SQL_RECYCLE_BYTES`), closed once their last statement
-   * is done. */
+  /** Shared databases replaced, closed once their last statement is done. */
   private readonly retired = new Set<Shared>();
-  /** `SESHI_SQL_RECYCLE_BYTES`: the resident memory past which the shared database is replaced
-   * after a statement. */
+  /** `SESHI_SQL_RECYCLE_BYTES`: how much the worker's resident memory may grow while the
+   * shared database serves it, measured when no statement runs, before it is replaced. */
   private readonly recycleBytes: number;
 
   constructor(private readonly env: NodeJS.ProcessEnv = process.env) {
     this.slots = queriesOf(env);
     this.shareDatabase = env[SQL_SHARED_ENV] === "1";
-    const recycle = Number(env[SQL_RECYCLE_ENV]);
-    this.recycleBytes = Number.isFinite(recycle) && recycle > 0 ? recycle : Infinity;
+    this.recycleBytes = recycleBytesOf(env);
   }
 
   /** Have a database warm: the first is waited for, and the rest, up to the worker's
@@ -403,58 +438,86 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
    * The `lance` extension keeps its cache of table metadata and indexes on the database, so
    * statements after the first find the tables they read already open. */
   private async connectShared(): Promise<Warm | undefined> {
-    // The last statement's check first: it may replace the database.
-    while (this.shared?.checking !== undefined) await this.shared.checking;
-    if (this.shared === undefined) {
-      if (this.ready.length === 0) {
-        if (this.opening.size === 0) this.open();
-        while (this.ready.length === 0 && this.opening.size > 0) {
-          await Promise.race(this.opening);
+    let opened = false;
+    for (;;) {
+      const shared = this.shared;
+      if (shared === undefined) {
+        const warm = this.ready.shift();
+        if (warm !== undefined) {
+          this.shared = {
+            warm,
+            users: 0,
+            openedAt: Date.now(),
+            rssAtOpen: process.memoryUsage.rss(),
+          };
+          continue;
+        }
+        if (this.opening.size === 0) {
+          if (opened) return undefined;
+          opened = true;
+          this.open();
+        }
+        await Promise.race(this.opening);
+      } else if (shared.checking !== undefined) {
+        // The last statement's check first: it may replace the database.
+        await shared.checking;
+      } else if (Date.now() - shared.openedAt > SHARED_MAX_AGE_MS) {
+        this.retire(shared, `it has served for ${SHARED_MAX_AGE_MS / 60_000} minutes`);
+      } else {
+        shared.users++;
+        try {
+          return {
+            instance: shared.warm.instance,
+            connection: await shared.warm.instance.connect(),
+            shared,
+          };
+        } catch (err) {
+          this.release(shared, false);
+          throw err;
         }
       }
-      // Another statement may have taken it while this one waited.
-      if (this.shared === undefined) {
-        const warm = this.ready.shift();
-        if (warm === undefined) return undefined;
-        this.shared = { warm, users: 0 };
-      }
-    }
-    const shared = this.shared;
-    shared.users++;
-    try {
-      return {
-        instance: shared.warm.instance,
-        connection: await shared.warm.instance.connect(),
-        shared,
-      };
-    } catch (err) {
-      this.release(shared);
-      throw err;
     }
   }
 
-  /** A statement on `shared` is done. Past `SESHI_SQL_RECYCLE_BYTES`, the database is replaced
-   * (the next statement opens another) and closed once no statement is on it. */
-  private release(shared: Shared): void {
+  /** A statement on `shared` is done. The database is replaced (the next statement opens
+   * another, and it closes once no statement is on it) when the statement was stopped for the
+   * worker's memory, or when, with no statement running, the worker's resident memory has grown
+   * past `SESHI_SQL_RECYCLE_BYTES` since it opened. Else its catalog is checked. */
+  private release(shared: Shared, memoryCancelled: boolean): void {
     shared.users--;
-    const rss = shared === this.shared ? process.memoryUsage.rss() : 0;
-    if (rss > this.recycleBytes) {
-      this.retire(
-        shared,
-        `${Math.round(rss / 2 ** 20)} MiB resident, past ${Math.round(this.recycleBytes / 2 ** 20)} MiB: its cache goes with it`,
-      );
-    } else if (shared === this.shared && shared.catalog !== undefined) {
-      // Off the statement's own time: the answer is on its way while this runs.
-      const expected = shared.catalog;
-      const checking: Promise<void> = catalogOf(shared.warm.instance)
-        .then((catalog) => {
-          if (catalog !== expected) this.retire(shared, "a statement changed its catalog");
-        })
-        .catch((err) => this.retire(shared, `its catalog could not be read: ${messageOf(err)}`))
-        .finally(() => {
-          if (shared.checking === checking) shared.checking = undefined;
-        });
-      shared.checking = checking;
+    if (shared === this.shared) {
+      if (memoryCancelled) {
+        this.retire(
+          shared,
+          "a statement was stopped for the worker's memory: its cache goes with it",
+        );
+        return;
+      }
+      // Idle, and no replaced database still running: what is resident is the cache's.
+      const grown =
+        shared.users === 0 && this.retired.size === 0
+          ? process.memoryUsage.rss() - shared.rssAtOpen
+          : 0;
+      if (grown > this.recycleBytes) {
+        this.retire(
+          shared,
+          `${Math.round(grown / 2 ** 20)} MiB more resident than when it opened, past ${Math.round(this.recycleBytes / 2 ** 20)} MiB: its cache goes with it`,
+        );
+        return;
+      }
+      // One check at a time: one that starts after a statement ends sees what it left. Off the
+      // statement's own time: the answer is on its way while this runs.
+      if (shared.catalog !== undefined && shared.checking === undefined) {
+        const expected = shared.catalog;
+        shared.checking = catalogOf(shared.warm.instance)
+          .then((catalog) => {
+            if (catalog !== expected) this.retire(shared, "a statement changed its catalog");
+          })
+          .catch((err) => this.retire(shared, `its catalog could not be read: ${messageOf(err)}`))
+          .finally(() => {
+            shared.checking = undefined;
+          });
+      }
     }
     this.closeIfDone(shared);
   }
@@ -484,18 +547,12 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
   private lockShared(shared: Shared, limits: DuckdbRequest["limits"]): Promise<void> {
     shared.locking ??= (async () => {
       const { connection } = shared.warm;
-      if (limits.memory_bytes !== undefined && limits.memory_bytes > 0) {
-        const bytes = Math.floor(limits.memory_bytes) * this.slots;
-        await connection.run(`SET memory_limit = '${bytes}B'`);
-      }
-      if (limits.threads !== undefined && limits.threads > 0) {
-        await connection.run(`SET threads = ${Math.floor(limits.threads) * this.slots}`);
-      }
+      await setLimits(connection, limits, this.slots);
       await lockDown(connection);
       shared.catalog = await catalogOf(shared.warm.instance);
     })().catch((err) => {
-      // The next statement tries again.
-      shared.locking = undefined;
+      // Part of it may have held (the lock among it): the next statement gets another database.
+      this.retire(shared, `its lock-down failed: ${messageOf(err)}`);
       throw err;
     });
     return shared.locking;
@@ -567,8 +624,9 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         const id = fileId(loaded);
         if (id !== undefined && id.ctimeMs < loadAt) this.verified = id;
       }
-      // Lance's times are UTC; TIMESTAMPTZ shows them so.
-      await connection.run("SET TimeZone = 'UTC'");
+      // Lance's times are UTC; TIMESTAMPTZ shows them so. GLOBAL: for every connection a
+      // shared database gives its statements, not just this one.
+      await connection.run("SET GLOBAL TimeZone = 'UTC'");
       this.ready.push({ instance, connection });
       this.failure = undefined;
     } catch (err) {
@@ -613,24 +671,12 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
           `${SQL_STORAGE_FAILURE} could not be given to DuckDB: ${maskValues(messageOf(err), options)}`,
         );
       }
-      if (shared) {
-        await this.lockShared(shared, limits);
-        // TEMP: the views are this connection's alone, and go with it.
-        for (const view of viewsNamed(request.setup.views, request.sql)) {
-          await connection.run(view.replace(/^CREATE VIEW /, "CREATE TEMP VIEW "));
-        }
-      } else {
-        if (limits.memory_bytes !== undefined && limits.memory_bytes > 0) {
-          await connection.run(`SET memory_limit = '${Math.floor(limits.memory_bytes)}B'`);
-        }
-        if (limits.threads !== undefined && limits.threads > 0) {
-          await connection.run(`SET threads = ${Math.floor(limits.threads)}`);
-        }
-        for (const view of viewsNamed(request.setup.views, request.sql)) {
-          await connection.run(view);
-        }
-        await lockDown(connection);
+      if (shared) await this.lockShared(shared, limits);
+      else await setLimits(connection, limits, 1);
+      for (const view of viewsNamed(request.setup.views, request.sql)) {
+        await connection.run(view);
       }
+      if (!shared) await lockDown(connection);
       stopIfCancelled();
       const setupAt = performance.now();
 
@@ -742,7 +788,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       this.running.delete(id);
       connection.closeSync();
       if (shared) {
-        this.release(shared);
+        this.release(shared, running.cancelled);
       } else {
         instance.closeSync();
         // Warm the next while the worker waits (or while its other statements run).

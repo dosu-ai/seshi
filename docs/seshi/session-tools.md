@@ -384,7 +384,8 @@ API's does not.
    already loaded. The `lance` extension caches what it reads of each table's metadata and
    indexes on the database (its Lance session), so statements after the first do not read them
    from the bucket again; the worker replaces the database, and the cache with it, once its
-   resident memory passes 3/4 of `worker_memory` after a statement. DuckDB
+   resident memory, idle, has grown by a quarter of `worker_memory` since it opened, when a
+   statement is stopped for memory, and after 30 minutes. DuckDB
    checks the extension's signature as it loads it, which takes about 300 ms over its 300 MB,
    so a worker checks it once: its first database loads it with the check, and later ones load
    the same file, already loaded and checked in the process, with `allow_unsigned_extensions =
