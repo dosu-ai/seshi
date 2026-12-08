@@ -93,10 +93,16 @@ export function scriptWorkerCommand(): string[] {
 
 type Request = SqlJob;
 
+/** A worker's answer as the pool gives it: an answer also says how long it waited for a worker
+ * to take it, in ms (the pool's measure, not the worker's). */
+export type SqlPoolResponse =
+  | (Extract<SqlWorkerResponse, { ok: true }> & { queue_ms?: number })
+  | Extract<SqlWorkerResponse, { ok: false }>;
+
 interface Job {
   principal: string;
   request: Request;
-  resolve: (response: SqlWorkerResponse) => void;
+  resolve: (response: SqlPoolResponse) => void;
   /** When it was asked for (`performance.now()`). */
   asked: number;
   /** How long it waited for a worker, in ms, once one took it. */
@@ -365,9 +371,7 @@ export class SqlPool {
 
   private settle(job: Job, response: SqlWorkerResponse): void {
     this.release(job.principal);
-    job.resolve(
-      response.ok && job.queued !== undefined ? { ...response, queue_ms: job.queued } : response,
-    );
+    job.resolve(response.ok ? { ...response, queue_ms: job.queued } : response);
   }
 
   private release(principal: string): void {
@@ -516,7 +520,7 @@ export class SqlPool {
     request: Request,
     signal?: AbortSignal,
     allowed = this.options.perPrincipal,
-  ): Promise<SqlWorkerResponse> {
+  ): Promise<SqlPoolResponse> {
     if (this.closed) return Promise.reject(new Error("the sql workers are shut down"));
     if (signal?.aborted) return Promise.reject(new SqlCancelled());
     const mine = this.inFlight.get(principal) ?? 0;

@@ -1,3 +1,5 @@
+import type { SqlTimings } from "@seshi/model";
+
 /** The `sql` worker's protocol (docs/seshi/session-tools.md, "The worker"): one JSON object a
  * line on the worker's stdin and stdout, one request and one response at a time. */
 
@@ -92,16 +94,11 @@ export interface SqlWorkerError {
   at?: number;
 }
 
-/** Where a worker's time went, in ms (a DuckDB worker's; a SQLite worker gives none).
- * `setup_ms`: waiting for the warm database, the credential, the limits, the views and the
- * lock-down. `check_ms`: the statement check. `prepare_ms`: binding the statement, which opens
- * the Lance tables. `execute_ms`: running it and reading its rows. */
-export interface SqlWorkerTimings {
-  setup_ms: number;
-  check_ms: number;
-  prepare_ms: number;
-  execute_ms: number;
-}
+/** Where a DuckDB worker's time went, in ms (`SqlTimings` in `@seshi/model` says what each
+ * phase covers); a SQLite worker gives none. */
+export type SqlWorkerTimings = Required<
+  Pick<SqlTimings, "setup_ms" | "check_ms" | "prepare_ms" | "execute_ms">
+>;
 
 export type SqlWorkerResponse =
   | {
@@ -112,8 +109,6 @@ export type SqlWorkerResponse =
       truncated: boolean;
       elapsed_ms: number;
       timings?: SqlWorkerTimings;
-      /** How long the query waited for a worker, in ms: the pool's, not the worker's. */
-      queue_ms?: number;
     }
   | { id: string; ok: false; error: SqlWorkerError };
 
