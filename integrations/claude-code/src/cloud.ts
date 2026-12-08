@@ -8,7 +8,7 @@
  *   seshi release that wrote it and signs in with `--proxy-auth`, in folders of its own for its
  *   server; on every event it hands the payload to `seshi hook claude-code <event>`.
  * - For a whole organization, seshi's Claude Code plugin, enabled in Claude's server-managed
- *   settings with the server as `DOSU_SESHI_CLOUD_SERVER` in their `env`. Its hooks are the ones
+ *   settings with the server as `CLOUD_SESHI_SERVER` in their `env`. Its hooks are the ones
  *   the installer writes (`seshi hook claude-code <event>`), and on SessionStart it also runs
  *   `pluginScript()` (`plugin/hooks/capture.sh`), which installs seshi in a cloud session and
  *   signs it in, so that those hooks capture there as on a laptop.
@@ -128,8 +128,8 @@ exit 0
  * SessionStart` (`plugin/hooks/capture.sh`, which `capture.test.ts` keeps equal to this for the
  * repository's version, and `scripts/release-version.ts` writes at each release). Outside a
  * cloud session it does nothing. In one, it installs `version` (or the release the org pins as
- * `DOSU_SESHI_CLOUD_VERSION`) and signs seshi in to the server the org names as
- * `DOSU_SESHI_CLOUD_SERVER`, with the VM's own seshi config: the plugin's hooks, the
+ * `CLOUD_SESHI_VERSION`) and signs seshi in to the server the org names as
+ * `CLOUD_SESHI_SERVER`, with the VM's own seshi config: the plugin's hooks, the
  * `/session-capture` skill and every seshi command in the session then use that sign-in. Neither
  * name starts with `SESHI_`: managed settings' `env` reaches laptops too, where seshi's CLI reads
  * `SESHI_SERVER` as its server and refuses a `SESHI_*` name that is not one of its settings. */
@@ -143,16 +143,16 @@ export function pluginScript(version: string): string {
 # In one, it sets seshi up for the server the org names in its managed settings (env), so that
 # the plugin's hooks capture the session as on a laptop. The token is not in the settings: it is
 # the cloud environment's network secret for the server's host, which its proxy adds.
-server="$DOSU_SESHI_CLOUD_SERVER"
+server="$CLOUD_SESHI_SERVER"
 [ -n "$server" ] || exit 0
-version="\${DOSU_SESHI_CLOUD_VERSION:-${version}}"
+version="\${CLOUD_SESHI_VERSION:-${version}}"
 log="\${XDG_STATE_HOME:-$HOME/.local/state}/seshi/cloud-setup.log"
 say() {
   echo "seshi: $*" >&2
   mkdir -p "\${log%/*}" && echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >>"$log"
 }
 printf '%s\\n' "$version" | grep -Eqx '${RELEASE}' ||
-  { say "DOSU_SESHI_CLOUD_VERSION '$version' is not a seshi release (X.Y.Z)"; exit 0; }
+  { say "CLOUD_SESHI_VERSION '$version' is not a seshi release (X.Y.Z)"; exit 0; }
 payload=$(cat)
 ${install("seshi", "")}
 seshi login --server "$server" --proxy-auth >/dev/null ||

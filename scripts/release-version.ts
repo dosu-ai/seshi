@@ -36,10 +36,10 @@ export function syncKitImage(source: string, version: string): string {
   return source.replace(KIT_PIN, `$1${version}$2`);
 }
 
-/** The Claude Code plugin's cloud setup script: one `${DOSU_SESHI_CLOUD_VERSION:-X.Y.Z}` default. */
+/** The Claude Code plugin's cloud setup script: one `${CLOUD_SESHI_VERSION:-X.Y.Z}` default. */
 export const PLUGIN_SCRIPT = "integrations/claude-code/plugin/hooks/capture.sh";
 
-const PLUGIN_PIN = /(\$\{DOSU_SESHI_CLOUD_VERSION:-)[^}]+(\})/g;
+const PLUGIN_PIN = /(\$\{CLOUD_SESHI_VERSION:-)[^}]+(\})/g;
 
 export function syncPluginScript(source: string, version: string): string {
   const pins = source.match(PLUGIN_PIN) ?? [];

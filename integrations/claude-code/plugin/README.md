@@ -31,11 +31,11 @@ what the installer writes.
 ## Cloud sessions
 
 Enabled for an organization in Claude's server-managed settings, with the team's server as
-`DOSU_SESHI_CLOUD_SERVER` in their `env`, the plugin captures every Claude Code cloud session
+`CLOUD_SESHI_SERVER` in their `env`, the plugin captures every Claude Code cloud session
 (claude.ai/code, `claude --cloud`, routines), sessions with several repositories included. In a
 cloud session (`CLAUDE_CODE_REMOTE=true`) with that server set, its SessionStart's cloud setup:
 
-- installs `@dosu/seshi` at the release the plugin came with, or `DOSU_SESHI_CLOUD_VERSION`
+- installs `@dosu/seshi` at the release the plugin came with, or `CLOUD_SESHI_VERSION`
   (`X.Y.Z` only), unless the seshi on the PATH is that release;
 - signs the VM's own seshi in with `seshi login --server <server> --proxy-auth`: the token is
   the cloud environment's network secret for the server's host, never in the settings;

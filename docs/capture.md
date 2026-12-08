@@ -161,7 +161,7 @@ to look.
 An Owner of the claude.ai organization adds this to [**Organization settings > Claude Code >
 Managed settings**](https://claude.ai/admin-settings/claude-code)
 ([server-managed settings](https://code.claude.com/docs/en/server-managed-settings)), with the
-team's server in `DOSU_SESHI_CLOUD_SERVER` and, in `ref`, the release tag (`vX.Y.Z`) or the full
+team's server in `CLOUD_SESHI_SERVER` and, in `ref`, the release tag (`vX.Y.Z`) or the full
 commit SHA of this repository that you reviewed:
 
 ```json
@@ -175,7 +175,7 @@ commit SHA of this repository that you reviewed:
     "seshi@seshi": true
   },
   "env": {
-    "DOSU_SESHI_CLOUD_SERVER": "https://seshi.acme.com"
+    "CLOUD_SESHI_SERVER": "https://seshi.acme.com"
   }
 }
 ```
@@ -194,9 +194,9 @@ goes in the settings.
   refresh it in the background (some minutes after a session's first message) and update the
   plugin on disk whenever its `version` changes, from then on without anyone looking at it first.
   A pinned `ref` needs no `autoUpdate`: there is nothing to refresh to.
-- `env.DOSU_SESHI_CLOUD_SERVER`: the server cloud sessions upload to. Without it, the plugin sets
+- `env.CLOUD_SESHI_SERVER`: the server cloud sessions upload to. Without it, the plugin sets
   nothing up in a cloud session.
-- `env.DOSU_SESHI_CLOUD_VERSION` (optional): the `@dosu/seshi` release to install, `X.Y.Z` and
+- `env.CLOUD_SESHI_VERSION` (optional): the `@dosu/seshi` release to install, `X.Y.Z` and
   nothing else (no tag, URL or alias). By default, the release the plugin came with: each seshi
   release writes its own version into the plugin's `hooks/capture.sh`, so a `ref` at tag `vX.Y.Z`
   installs seshi X.Y.Z, and `main` the latest release. npm checks the package against the

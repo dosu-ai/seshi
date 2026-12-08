@@ -1,7 +1,7 @@
 # Claude Code cloud sessions through the plugin
 
 An organization enables seshi's Claude Code plugin in Claude's server-managed settings with
-`DOSU_SESHI_CLOUD_SERVER` in their `env`. In a cloud session (`CLAUDE_CODE_REMOTE=true`), the
+`CLOUD_SESHI_SERVER` in their `env`. In a cloud session (`CLAUDE_CODE_REMOTE=true`), the
 plugin's SessionStart cloud setup (`plugin/hooks/capture.sh`) installs seshi, signs it in with
 `--proxy-auth` (the environment's proxy adds the token), and the plugin's own `seshi hook
 claude-code <event>` hooks then capture the session, once: a repository whose committed cloud
@@ -41,14 +41,14 @@ Preconditions:
   ...(r.method === "GET" ? {} : {body: r.body})}); }})' &`.
 - A VM home with no seshi on its PATH: `VM=$RUN/vm; mkdir -p $VM/home $VM/app/.git` and
   `export HOME=$VM/home NPM_CONFIG_PREFIX=$VM/npm PATH=$VM/npm/bin:/usr/local/bin:/usr/bin:/bin
-  CLAUDE_CODE_REMOTE=true DOSU_SESHI_CLOUD_SERVER=http://127.0.0.1:7899 CLAUDE_PROJECT_DIR=$VM/app
+  CLAUDE_CODE_REMOTE=true CLOUD_SESHI_SERVER=http://127.0.0.1:7899 CLAUDE_PROJECT_DIR=$VM/app
   CLAUDE_ENV_FILE=$VM/home/claude-env` in the shell that runs the hooks (not `$C cli`).
 - A transcript: `bun .claude/skills/verify-seshi/scripts/transcript.ts
   "$VM/home/.claude/projects/-vm-app/cl-1.jsonl" cl-1 "$VM/app" --turns 4`; `P` is
   `{"session_id":"cl-1","transcript_path":"<that file>","cwd":"<$VM/app>"}`.
 
 - **Setup.** Run `echo "$P" | sh integrations/claude-code/plugin/hooks/capture.sh`. Exit 0;
-  `seshi --version` prints the release in the script's `DOSU_SESHI_CLOUD_VERSION` default; the
+  `seshi --version` prints the release in the script's `CLOUD_SESHI_VERSION` default; the
   log says `signed in to http://127.0.0.1:7899 with seshi <that release>`; `$CLAUDE_ENV_FILE`
   exports `SESHI_SESSION_ID='cl-1'`.
 - **Capture.** Run `echo "$P" | seshi hook claude-code Stop`, wait ten seconds. As the admin,

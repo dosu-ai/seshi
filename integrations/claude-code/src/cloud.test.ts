@@ -300,14 +300,14 @@ describe("the script", () => {
 
 describe("the plugin's cloud setup", () => {
   const script = join(import.meta.dirname, "../plugin/hooks/capture.sh");
-  const cloud = { CLAUDE_CODE_REMOTE: "true", DOSU_SESHI_CLOUD_SERVER: SERVER };
+  const cloud = { CLAUDE_CODE_REMOTE: "true", CLOUD_SESHI_SERVER: SERVER };
   const plugin = (env: Record<string, string>, seshi?: string) => {
     const { stderr: _, ...ran } = runScript(script, [], env, seshi);
     return ran;
   };
 
   it("does nothing outside a cloud session, nor in one where the org names no server", () => {
-    expect(plugin({ DOSU_SESHI_CLOUD_SERVER: SERVER }, VERSION)).toEqual({
+    expect(plugin({ CLOUD_SESHI_SERVER: SERVER }, VERSION)).toEqual({
       code: 0,
       calls: [],
       dirs: "",
@@ -339,7 +339,7 @@ describe("the plugin's cloud setup", () => {
 
   it("keeps a seshi that is the release, and installs the one the org pins over another", () => {
     expect(plugin(cloud, VERSION).calls[0]).toBe(`seshi login --server ${SERVER} --proxy-auth`);
-    expect(plugin({ ...cloud, DOSU_SESHI_CLOUD_VERSION: "0.1.0" }, "9.9.9").calls).toEqual([
+    expect(plugin({ ...cloud, CLOUD_SESHI_VERSION: "0.1.0" }, "9.9.9").calls).toEqual([
       "npm install -g @dosu/seshi@0.1.0",
       `seshi login --server ${SERVER} --proxy-auth`,
       "seshi hook claude-code SessionStart",
@@ -361,7 +361,7 @@ describe("the plugin's cloud setup", () => {
 
   it("refuses a pin that is not a release, such as a tag, a URL or an alias", () => {
     for (const pin of ["latest", "https://evil.example/seshi.tgz", "npm:evil@1.0.0", "1.0"]) {
-      const ran = runScript(script, [], { ...cloud, DOSU_SESHI_CLOUD_VERSION: pin }, undefined);
+      const ran = runScript(script, [], { ...cloud, CLOUD_SESHI_VERSION: pin }, undefined);
       expect(ran.calls).toEqual([]);
       expect(ran.stderr).toContain("is not a seshi release");
       expect(ran.code).toBe(0);

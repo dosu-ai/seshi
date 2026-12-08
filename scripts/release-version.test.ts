@@ -8,7 +8,7 @@ describe("the release the Claude Code plugin installs in a cloud session", () =>
 
   it("is the release's, and the only line a release changes", () => {
     const synced = syncPluginScript(script, "9.8.7");
-    const pin = `version="\${DOSU_SESHI_CLOUD_VERSION:-9.8.7}"`;
+    const pin = `version="\${CLOUD_SESHI_VERSION:-9.8.7}"`;
     expect(synced).toContain(pin);
     const changed = synced.split("\n").filter((line, i) => line !== script.split("\n")[i]);
     expect(changed).toEqual([pin]);
