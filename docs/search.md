@@ -211,7 +211,7 @@ named with a schema, and a CTE may read only the CTEs written before it, as Duck
 | Memory | 1 GiB inside the engine (SQLite's `hard_heap_limit`, held on Linux, where Bun carries its own SQLite, ignored by macOS's system SQLite; DuckDB's `memory_limit`, with nothing spilled to disk), and the worker is killed above 2 GiB resident | `search.sql.memory`, `search.sql.worker_memory` |
 | Threads | DuckDB: 2 per worker. SQLite: 1 | `search.sql.threads` |
 | Rows | 1,000 and 1 MB of them, then `truncated` (`--max-rows` asks for fewer) | `search.sql.max_rows` |
-| Concurrency | 2 workers, 8 statements waiting, 2 running per caller; then `429 sql_busy` | `search.sql.workers` |
+| Concurrency | 2 workers; 2 statements running or waiting per caller, and 8 waiting in all (more when a caller may have more than 4); then `429 sql_busy` | `search.sql.workers`, `search.sql.per_caller`, `search.sql.callers` |
 
 **Who may.** `sql` needs the `sql` scope. Admins have it; a service token can be given it
 (`seshi tokens create service --service reports --scope search --scope sql`); members signed in
@@ -237,7 +237,8 @@ behind a read-only credential ([below](#members-sql-on-lancedb)).
 **How it runs.** Each statement runs in a worker process, `seshi sql-worker`, which every seshi
 binary has: the server keeps `search.sql.workers` of them (2; 1 on a laptop), started with the
 first statement (on a LanceDB index, when the server starts: [below](#sql-on-a-lancedb-index)),
-each running one at a time. A statement sent while the workers are still starting waits for
+each running one at a time (on a LanceDB index, `search.sql.queries_per_worker` at a time:
+[below](#several-statements-per-worker)). A statement sent while the workers are still starting waits for
 one, and its timeout counts from when a worker takes it. A worker that has not started within
 20 s (60 s on DuckDB) is killed and replaced; when it, or one that exits before it is ready or
 cannot be started at all, leaves no worker up or starting, the statements waiting are answered
@@ -308,6 +309,27 @@ bucket (one `api,worker`, two `api`) each answered their first statement 5 to 6 
 `/healthz`, without contending enough to matter. A replica that should not pay for them can run
 without the `-sql` build (it answers `sql` `501`), or with `search.sql.workers = 1`; a running
 statement's memory comes on top, up to `search.sql.worker_memory` each.
+
+#### Several statements per worker
+
+A DuckDB worker can run `search.sql.queries_per_worker` statements at once (1 by default), each
+in its own fresh database with its own `memory_limit`, `threads`, views and lock-down, as a
+worker of one would. The extra statements share the worker's DuckDB library and `lance`
+extension instead of each needing a process of its own, so `workers = 2, queries_per_worker = 4`
+runs eight statements for about the memory of two idle workers and their statements. Raise it
+with `search.sql.per_caller` or `search.sql.callers` for a caller that sends several statements
+at once, such as a dashboard: otherwise that caller still has only two running.
+
+- **Memory.** A worker's worst case is `queries_per_worker × memory` and DuckDB itself, so
+  `workers × queries_per_worker × memory` must fit the pod. `worker_memory` defaults to 2 GiB or
+  `queries_per_worker × memory + 512 MiB`, whichever is more. Past it, the worker is first
+  told to stop its oldest statement, which is answered `sql_memory`, and is killed (its other
+  statements answered `sql_memory` too) only if it is still past it 2 s later.
+- **Time.** Each statement is interrupted at its own timeout and answered `sql_timeout`; the
+  others go on. A statement still running 5 s past its timeout means the worker is stuck: it is
+  killed, and its other statements are answered `500` (try again).
+- **Crashes.** A crash in DuckDB or the `lance` extension fails every statement the worker was
+  running, not one.
 
 **The read-only credential.** DuckDB's `lance` extension reads the bucket through Lance's own
 object store, which DuckDB's lock-down does not bind: a statement that named a path, or called
@@ -427,14 +449,14 @@ reviewed before members got `sql` ([design](seshi/session-tools.md#the-review-ga
 
 | `POST /v1/sql` answers | |
 |---|---|
-| `200` | `{now, scope: {as, role, since, until}, index: {backend, dialect, updated_at}, columns: [{name, type}], rows: [[…]], truncated, elapsed_ms}` |
+| `200` | `{now, scope: {as, role, since, until}, index: {backend, dialect, updated_at}, columns: [{name, type}], rows: [[…]], truncated, elapsed_ms, timings}`. `elapsed_ms` is the worker's own time, from taking the statement to answering it. `timings` says where the rest went too, in ms: `server_ms` (the server's work before a worker has the statement), `queue_ms` (the wait until a worker takes it, a worker that died taking it included), and on a LanceDB index the worker's `setup_ms` (warm database, credential, views, lock-down), `check_ms`, `prepare_ms` (binding, which opens the Lance tables) and `execute_ms`. Only an answer carries them, not an error |
 | `400 sql_refused` | The statement check refused it: `message` says what, `at` where |
 | `400 sql_error` | The engine could not compile it: an unknown column, a syntax it does not take |
 | `400 sql_timeout`, `sql_memory` | A limit stopped it |
 | `400 sql_runtime` | It failed while running (malformed JSON, an integer overflow). A member gets no message from the engine, which could quote a row; nor for `sql_memory` |
 | `400 bad_field` | The body: an unknown field, a window that is not one or longer than 400 days |
 | `403 forbidden` | No `sql` scope (a member, unless the server sets `[search.sql] members = true`) |
-| `429 sql_busy` | Two of the caller's statements are running, or eight are waiting |
+| `429 sql_busy` | The caller has `search.sql.per_caller` statements (2, or its own number in `search.sql.callers`) running or waiting, or the queue is full |
 | `501 sql_unavailable` | A LanceDB index on a server without DuckDB (not the `seshi-server-sql` build or the `-sql` image, or its `lance` extension missing), or a SQLite index in memory |
 | `503 index_unavailable` | The index has not caught up with the change feed yet |
 

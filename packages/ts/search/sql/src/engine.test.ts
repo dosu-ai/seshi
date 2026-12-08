@@ -1,6 +1,18 @@
-import { DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
+import { statSync, utimesSync } from "node:fs";
+import { type DuckDBConnection, DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
+import { type DuckdbRequest, SQL_QUERIES_ENV } from "@seshi/search";
 import { describe, expect, it } from "vitest";
-import { DuckdbEngine, jsonValue, maskValues, prepareKind, storageSecret } from "./engine";
+import {
+  DuckdbEngine,
+  jsonValue,
+  maskValues,
+  prepareKind,
+  queriesOf,
+  storageSecret,
+  viewsNamed,
+} from "./engine";
+import { DUCKDB_EXTENSIONS_ENV } from "./env";
+import { lanceExtensions } from "./testing";
 
 describe("jsonValue", () => {
   it("gives integers as numbers at any depth: lists, arrays, structs, maps, unions", async () => {
@@ -94,6 +106,12 @@ describe("storageSecret", () => {
       expect(res.error.kind).toBe("unavailable");
     } else {
       expect(res.rows).toEqual([[1]]);
+      // Each phase is timed, and together they are the whole of elapsed_ms (to rounding).
+      const t = res.timings;
+      expect(t).toBeDefined();
+      const sum =
+        (t?.setup_ms ?? 0) + (t?.check_ms ?? 0) + (t?.prepare_ms ?? 0) + (t?.execute_ms ?? 0);
+      expect(Math.abs(sum - res.elapsed_ms)).toBeLessThanOrEqual(3);
     }
   });
 });
@@ -109,4 +127,187 @@ describe("prepareKind", () => {
     ).toBe("runtime");
     expect(prepareKind("Out of Memory Error: failed to allocate")).toBe("memory");
   });
+});
+
+describe("several statements at once (SESHI_SQL_QUERIES)", () => {
+  /** A statement over no table, run by `engine` with these limits. */
+  const run = (
+    engine: DuckdbEngine,
+    id: string,
+    sql: string,
+    limits: Partial<DuckdbRequest["limits"]> = {},
+  ) =>
+    engine.run({
+      id,
+      engine: "duckdb",
+      sql,
+      setup: { tables: { sessions: "", events: "", llm_calls: "" }, views: [] },
+      limits: { max_rows: 10, max_bytes: 65_536, timeout_ms: 30_000, threads: 1, ...limits },
+    });
+  /** `range()` and `generate_series()` are refused by the statement check: count instead. */
+  const upTo = (n: number) =>
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n}) `;
+  /** About a second of one thread. */
+  const SLOW = `${upTo(300_000)}SELECT sum(hash(i)) AS s FROM n`;
+  const FOREVER = `${upTo(1e12)}SELECT count(*) FROM n`;
+
+  async function engineOf(queries: number): Promise<DuckdbEngine> {
+    const engine = new DuckdbEngine({
+      [DUCKDB_EXTENSIONS_ENV]: await lanceExtensions(),
+      [SQL_QUERIES_ENV]: String(queries),
+    });
+    await engine.warm();
+    return engine;
+  }
+
+  it("reads its statements at once from SESHI_SQL_QUERIES, 1 to 16", () => {
+    expect(queriesOf({})).toBe(1);
+    expect(queriesOf({ [SQL_QUERIES_ENV]: "4" })).toBe(4);
+    expect(queriesOf({ [SQL_QUERIES_ENV]: "0" })).toBe(1);
+    expect(queriesOf({ [SQL_QUERIES_ENV]: "99" })).toBe(16);
+  });
+
+  it("runs three at the same time, each in its own database", async () => {
+    const engine = await engineOf(3);
+    const started = performance.now();
+    const answers = await Promise.all(["a", "b", "c"].map((id) => run(engine, id, SLOW)));
+    const wall = performance.now() - started;
+    for (const answer of answers) expect(answer).toMatchObject({ ok: true });
+    // One after the other, the wall time would be their sum.
+    const sum = answers.reduce((n, a) => n + (a.ok ? a.elapsed_ms : 0), 0);
+    expect(wall).toBeLessThan(sum * 0.8);
+    expect(answers.map((a) => a.id)).toEqual(["a", "b", "c"]);
+  }, 60_000);
+
+  it("interrupts one past its timeout while the others finish", async () => {
+    const engine = await engineOf(3);
+    const [late, ...rest] = await Promise.all([
+      run(engine, "late", FOREVER, { timeout_ms: 300 }),
+      run(engine, "b", "SELECT 42 AS n"),
+      run(engine, "c", SLOW),
+    ]);
+    expect(late).toMatchObject({ ok: false, error: { kind: "timeout" } });
+    expect(rest).toMatchObject([
+      { ok: true, rows: [[42]] },
+      { ok: true, rows: [[expect.anything()]] },
+    ]);
+  }, 60_000);
+
+  it("answers one past its own memory_limit memory, and the others normally", async () => {
+    const engine = await engineOf(2);
+    const [big, small] = await Promise.all([
+      run(
+        engine,
+        "big",
+        `${upTo(400_000)}SELECT length(string_agg(i::VARCHAR || '${"x".repeat(60)}', ',')) FROM n`,
+        {
+          memory_bytes: 16 * 1024 ** 2,
+        },
+      ),
+      run(engine, "small", "SELECT 7 AS n"),
+    ]);
+    expect(big).toMatchObject({ ok: false, error: { kind: "memory" } });
+    expect(small).toMatchObject({ ok: true, rows: [[7]] });
+  }, 60_000);
+
+  it("stops a statement the pool cancels, and answers it memory", async () => {
+    const engine = await engineOf(2);
+    const forever = run(engine, "hog", FOREVER);
+    await new Promise((r) => setTimeout(r, 500));
+    engine.cancel("hog");
+    expect(await forever).toMatchObject({
+      ok: false,
+      error: { kind: "memory", message: expect.stringContaining("stopped") },
+    });
+    engine.cancel("not-running");
+    expect(await run(engine, "next", "SELECT 1 AS one")).toMatchObject({ ok: true });
+  }, 60_000);
+
+  it("stops a statement cancelled before it had a database, before it runs", async () => {
+    const engine = await engineOf(1);
+    const early = run(engine, "early", FOREVER);
+    engine.cancel("early");
+    expect(await early).toMatchObject({ ok: false, error: { kind: "memory" } });
+  }, 60_000);
+});
+
+describe("viewsNamed", () => {
+  const views = [
+    "CREATE VIEW sessions AS SELECT 1",
+    "CREATE VIEW events AS SELECT 1",
+    "CREATE VIEW llm_calls AS SELECT 1",
+  ];
+  const names = (sql: string) => viewsNamed(views, sql).map((v) => v.split(" ")[2]);
+
+  it("makes only the views a statement names, in any case or quoting", () => {
+    expect(names("SELECT count(*) FROM sessions")).toEqual(["sessions"]);
+    expect(names('SELECT * FROM "LLM_CALLS" c JOIN Sessions s USING (owner)')).toEqual([
+      "sessions",
+      "llm_calls",
+    ]);
+    expect(names("SELECT 1")).toEqual([]);
+    // Another identifier that holds the name is not the name.
+    expect(names("WITH my_events AS (SELECT 1) SELECT * FROM my_events")).toEqual([]);
+    // A mention anywhere makes the view, so one that is read is never left out.
+    expect(names("SELECT 'events' AS word")).toEqual(["events"]);
+    expect(viewsNamed(["CREATE OR REPLACE something"], "SELECT 1")).toHaveLength(1);
+  });
+});
+
+describe("the lance extension's signature", () => {
+  /** The warm databases an engine holds, to read their settings before a statement locks them. */
+  const warmOf = (engine: DuckdbEngine) =>
+    (engine as unknown as { ready: { connection: DuckDBConnection }[] }).ready;
+  /** The extension file the engine has checked in this process, if any. */
+  const verifiedOf = (engine: DuckdbEngine) =>
+    (engine as unknown as { verified?: { path: string } }).verified;
+  const unsigned = async (connection: DuckDBConnection) =>
+    (
+      await connection.runAndReadAll("SELECT current_setting('allow_unsigned_extensions')")
+    ).getRows()[0]?.[0];
+
+  it("is checked by the first database, and not again while the file is the same", async () => {
+    const extensions = await lanceExtensions();
+    const engine = new DuckdbEngine({
+      [DUCKDB_EXTENSIONS_ENV]: extensions,
+      [SQL_QUERIES_ENV]: "1",
+    });
+    await engine.warm();
+    const [first] = warmOf(engine);
+    expect(await unsigned(first?.connection as DuckDBConnection)).toBe(false);
+    const file = verifiedOf(engine)?.path as string;
+    expect(file).toMatch(/lance\.duckdb_extension$/);
+    // The first database goes to a statement; the next one opens without checking, and then
+    // turns the check back on, so nothing else it loads goes unchecked.
+    expect(await engine.run(request("a"))).toMatchObject({ ok: true });
+    await engine.warm();
+    const [second] = warmOf(engine);
+    expect(await unsigned(second?.connection as DuckDBConnection)).toBe(false);
+    expect(verifiedOf(engine)?.path).toBe(file);
+    expect(await engine.run(request("b"))).toMatchObject({ ok: true });
+
+    // The file changes: the next database checks it again.
+    const { atime, mtime } = statSync(file);
+    const before = verifiedOf(engine);
+    try {
+      utimesSync(file, atime, new Date(mtime.getTime() + 1000));
+      // One opened before the change may be warm already: use it up.
+      while (warmOf(engine).length > 0) await engine.run(request("c"));
+      await engine.warm();
+      expect(warmOf(engine)).toHaveLength(1);
+      expect(verifiedOf(engine)).not.toEqual(before);
+    } finally {
+      utimesSync(file, atime, mtime);
+    }
+  }, 60_000);
+
+  function request(id: string): DuckdbRequest {
+    return {
+      id,
+      engine: "duckdb",
+      sql: "SELECT 1 AS one",
+      setup: { tables: { sessions: "", events: "", llm_calls: "" }, views: [] },
+      limits: { max_rows: 1, max_bytes: 1_000, timeout_ms: 5_000 },
+    };
+  }
 });

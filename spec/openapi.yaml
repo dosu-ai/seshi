@@ -1527,6 +1527,141 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/OtlpStatus" }
 
+  /otlp/v1/logs:
+    post:
+      tags: [otlp]
+      summary: OTLP/HTTP log ingest, for Claude Code's events (F4).
+      operationId: otlpLogs
+      description: |
+        Where an OTLP exporter sends log records, such as Claude Code's events
+        (`OTEL_LOGS_EXPORTER=otlp`): its endpoint is `https://<seshi>/otlp` and it appends
+        `/v1/logs`. The body is an `ExportLogsServiceRequest`, as protobuf or in OTLP's JSON
+        mapping, optionally gzipped; the answer is in the same encoding. Credential, source,
+        caps and busy answers are those of `POST /otlp/v1/traces`.
+
+        Each log record is read as a span with no duration, named by its event name
+        (`eventName`, else a string body, else the `event.name` attribute), at its time, and then
+        takes the same road as spans: grouped into sessions (Claude Code's `session.id` for its
+        `claude_code.*` events), normalized, redacted and stored, and published once quiet. A
+        record joined to a trace becomes a child of that span, so Claude Code's events and its
+        traces are one session. A record sent twice is kept once.
+
+        A batch with no prompt or response content is refused as metadata-only (F4.5) when one
+        of its records says its content was withheld (Claude Code's `<REDACTED>` prompt or
+        reply); a batch of Claude Code events with no content otherwise (its API requests and
+        tool results, whose prompt came in an earlier batch) is taken. Records with no time are
+        rejected while the rest are stored.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              description: An `ExportLogsServiceRequest` in OTLP's JSON mapping.
+              type: object
+              properties:
+                resourceLogs: { type: array, items: { type: object } }
+          application/x-protobuf:
+            schema:
+              description: An `ExportLogsServiceRequest`, protobuf-encoded.
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: |
+            Accepted. `partialSuccess` is present when records were rejected: how many
+            (`rejectedLogRecords`), and why.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpExportResponse" }
+            application/x-protobuf:
+              schema: { type: string, format: binary }
+        "400":
+          description: The body is not an `ExportLogsServiceRequest`, or not valid gzip.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "401":
+          description: No credential, or not one the server accepts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "403":
+          description: The credential is not a writing service token for an enabled `otlp` source.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "413":
+          description: The request body is over an OTLP cap, as for `POST /otlp/v1/traces`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "415":
+          description: A `Content-Type` other than `application/x-protobuf` or `application/json`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "429":
+          description: The server is taking in as many requests as `[limits]` allows; retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "503":
+          description: The bucket failed. Exporters retry; records already stored are kept once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+
+  /otlp/v1/metrics:
+    post:
+      tags: [otlp]
+      summary: OTLP/HTTP metrics, acknowledged and dropped (F4).
+      operationId: otlpMetrics
+      description: |
+        Answers an exporter that sends every signal to `https://<seshi>/otlp`, such as Claude
+        Code with `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_METRICS_EXPORTER=otlp`, so it neither
+        retries nor reports failures. The body is not read and nothing is stored: seshi keeps
+        sessions, and what Claude Code's counters count (tokens, cost, sessions, lines) its
+        events report per request. The credential and source are checked as for
+        `POST /otlp/v1/traces`.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { description: An `ExportMetricsServiceRequest` in OTLP's JSON mapping., type: object }
+          application/x-protobuf:
+            schema: { description: An `ExportMetricsServiceRequest`, protobuf-encoded., type: string, format: binary }
+      responses:
+        "200":
+          description: Acknowledged; an empty `ExportMetricsServiceResponse`.
+          content:
+            application/json:
+              schema: { type: object }
+            application/x-protobuf:
+              schema: { type: string, format: binary }
+        "401":
+          description: No credential, or not one the server accepts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "403":
+          description: The credential is not a writing service token for an enabled `otlp` source.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "415":
+          description: A `Content-Type` other than `application/x-protobuf` or `application/json`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+
   /v1/search:
     get:
       tags: [search]
@@ -1832,8 +1967,9 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "429":
           description: |
-            `sql_busy`: the caller has two statements running already, or eight are waiting for
-            a worker. `Retry-After` says when to ask again.
+            `sql_busy`: the caller has its allowance of statements running or waiting already
+            (`[search.sql] per_caller`, 2, or its own in `[search.sql.callers]`), or the queue is
+            full. `Retry-After` says when to ask again.
           headers:
             Retry-After:
               description: Seconds to wait.
@@ -3161,7 +3297,11 @@ components:
       required: [workers, busy, queued, restarts]
       properties:
         workers: { type: integer, minimum: 0, description: Workers started. }
-        busy: { type: integer, minimum: 0, description: Workers answering a statement. }
+        busy: { type: integer, minimum: 0, description: Workers answering at least one statement. }
+        queries:
+          type: integer
+          minimum: 0
+          description: Statements running across the workers, including any being stopped; a DuckDB worker can run several.
         queued: { type: integer, minimum: 0, description: Statements waiting for a worker. }
         restarts:
           type: integer
@@ -3946,7 +4086,9 @@ components:
           items: { $ref: "#/components/schemas/ReviewDecision" }
 
     OtlpExportResponse:
-      description: An `ExportTraceServiceResponse` in OTLP's JSON mapping (F4.1).
+      description: |
+        An `ExportTraceServiceResponse` or `ExportLogsServiceResponse` in OTLP's JSON mapping
+        (F4.1).
       type: object
       properties:
         partialSuccess:
@@ -3954,6 +4096,10 @@ components:
           properties:
             rejectedSpans:
               description: How many spans were not accepted (an int64, written as a string).
+              type: string
+              pattern: "^[0-9]+$"
+            rejectedLogRecords:
+              description: How many log records were not accepted (an int64, as a string).
               type: string
               pattern: "^[0-9]+$"
             errorMessage: { type: string }
@@ -4033,7 +4179,29 @@ components:
         truncated:
           type: boolean
           description: It stopped at `max_rows` or 1 MB of rows; add LIMIT or aggregate.
-        elapsed_ms: { type: integer, minimum: 0 }
+        elapsed_ms:
+          type: integer
+          minimum: 0
+          description: The worker's own time, without `timings.server_ms` or `timings.queue_ms`.
+        timings: { $ref: "#/components/schemas/SqlTimings" }
+
+    SqlTimings:
+      type: object
+      description: |
+        Where a statement's time went, in ms. `server_ms`: the server's work before a worker
+        has it (finding the index's tables, minting the workers' credential, writing the views).
+        `queue_ms`: waiting until a worker takes it. On a LanceDB index, the worker's phases: `setup_ms`
+        (the warm database, credential, limits, views and lock-down), `check_ms` (the statement
+        check), `prepare_ms` (binding, which opens the Lance tables) and `execute_ms` (running
+        it and reading its rows).
+      required: [server_ms]
+      properties:
+        server_ms: { type: integer, minimum: 0 }
+        queue_ms: { type: integer, minimum: 0 }
+        setup_ms: { type: integer, minimum: 0 }
+        check_ms: { type: integer, minimum: 0 }
+        prepare_ms: { type: integer, minimum: 0 }
+        execute_ms: { type: integer, minimum: 0 }
 
     SqlSchema:
       type: object

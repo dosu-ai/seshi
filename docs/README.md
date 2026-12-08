@@ -28,7 +28,7 @@ Start with the [README](../README.md) for what it is, the
 | [../deploy/compose/](../deploy/compose/README.md) | The Docker kit: the server's image with Docker Compose, with a volume or a bucket, and HTTPS through Caddy |
 | [redaction.md](redaction.md) | The built-in rules, writing your own rule packs, trying them, applying them to stored sessions |
 | [model-review.md](model-review.md) | The optional model stage that drops or redacts what regular expressions miss |
-| [otlp.md](otlp.md) | OpenTelemetry traces: Claude Console destinations and other OTLP/HTTP exporters |
+| [otlp.md](otlp.md) | OpenTelemetry: Claude Console destinations, Claude Code's own telemetry, and other OTLP/HTTP exporters |
 | [datadog.md](datadog.md) | Polling Datadog LLM Observability for Datadog Trajectory's sessions |
 | [s3-sync.md](s3-sync.md) | Polling a bucket other systems write transcripts to |
 | [cursor-cloud.md](cursor-cloud.md) | Polling Cursor's Cloud Agents API for Cursor Cloud agents' sessions |

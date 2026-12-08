@@ -90,6 +90,55 @@ describe("the hostile-statement suite on DuckDB, over a Lance index", () => {
     expect(result.rows).toEqual([[5]]);
   });
 
+  it("holds with several statements per worker: every case, four at a time, members' and admins' mixed", async () => {
+    // One worker running four at once: each statement in its own database, with its own
+    // caller's views and lock-down, so no caller's scope reaches another's statement.
+    const shared = new SqlService({
+      search: {
+        status: async () => ({
+          backend: "lance",
+          location: fixture.uri,
+          ready: true,
+          sessions: 0,
+          events: 0,
+          caught_up_at: new Date(FIXTURE_NOW).toISOString(),
+        }),
+        sqlTables: async () => tables,
+      },
+      now: () => new Date(FIXTURE_NOW),
+      workerEnv: { [DUCKDB_EXTENSIONS_ENV]: extensions },
+      settings: {
+        workers: 1,
+        queriesPerWorker: 4,
+        perCaller: 4,
+        timeout: TIMEOUT_MS,
+        memory: 128 * 1024 ** 2,
+        workerMemory: 2 * 1024 ** 3,
+      },
+    });
+    try {
+      // Members' cases first in each four, so each runs beside an admin's where there are both.
+      const members = CASES.filter((c) => c.as === "member");
+      const admins = CASES.filter((c) => c.as !== "member");
+      const mixed: typeof CASES = [];
+      while (members.length > 0 || admins.length > 0) {
+        for (const from of [members, admins, members, admins]) {
+          const c = from.shift();
+          if (c !== undefined) mixed.push(c);
+        }
+      }
+      for (let i = 0; i < mixed.length; i += 4) {
+        const four = mixed.slice(i, i + 4);
+        const outcomes = await Promise.all(four.map((c) => runCase(shared, c)));
+        four.forEach((c, k) => {
+          expectOutcome(c, outcomes[k] as Awaited<ReturnType<typeof runCase>>);
+        });
+      }
+    } finally {
+      await shared.close();
+    }
+  }, 600_000);
+
   it("prepares every statement the check accepts (unless DuckDB's binder refuses it)", async () => {
     const instance = await DuckDBInstance.create(":memory:", {
       extension_directory: extensions,

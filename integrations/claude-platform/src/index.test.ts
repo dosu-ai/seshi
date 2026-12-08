@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readExportRequest } from "@seshi/formats";
+import { OTLP_GENAI, otlpGenAiFormat, readExportRequest } from "@seshi/formats";
 import type { ReceivedSpan, SpanAttribute } from "@seshi/model";
 import { describe, expect, it } from "vitest";
-import { OTLP_GENAI_FORMAT } from "./index";
+import { anthropicAttributes } from "./index";
+
+const OTLP_GENAI_FORMAT = otlpGenAiFormat({ name: OTLP_GENAI, mappers: [anthropicAttributes] });
 
 const FIXTURES = join(import.meta.dirname, "..", "testdata", "otlp");
 const text = (name: string) => readFileSync(join(FIXTURES, `${name}.otlp.json`), "utf8");
