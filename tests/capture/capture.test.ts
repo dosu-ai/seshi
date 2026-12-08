@@ -1158,12 +1158,11 @@ describe("seshi upload (F8.1)", () => {
     expect(await stored()).toBeNull();
   });
 
-  it("leaves a session it skipped to a later run, owner-only as asked, when its folder is turned on", async () => {
+  it("leaves a session its repo skipped to a later run, owner-only as asked, once the repo allows it", async () => {
     mkdirSync(join(project, ".git"));
     writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
-    const config = (rules: string) =>
-      machine.cliConfig(`server = "${server.url}"\nuser = "${OWNER}"\n${rules}`);
-    config(`[[capture.paths]]\npath = ${JSON.stringify(project)}\ncapture = false\n`);
+    mkdirSync(join(project, ".seshi"));
+    writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
     writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
     const first = await machine.seshi(["upload", file, "--private", "--json"]);
     expect(JSON.parse(first.out).sessions).toEqual([
@@ -1173,8 +1172,8 @@ describe("seshi upload (F8.1)", () => {
       backfill_skipped: expect.any(String),
       visibility: "owner",
     });
-    // The folder is turned on: the uploader does not send the old backfill by itself.
-    config("");
+    // The repo turns capture on: the uploader does not send the old backfill by itself.
+    rmSync(join(project, ".seshi"), { recursive: true, force: true });
     await daemon();
     expect(await stored()).toBeNull();
     // A later run picks it, and it goes owner-only, as the first run was asked.
@@ -1185,19 +1184,57 @@ describe("seshi upload (F8.1)", () => {
     expect(await stored()).toMatchObject({ status: "stored", visibility: "owner" });
   });
 
-  it("keeps a session out for good when the exclude list skipped it, whatever the list says later", async () => {
+  it("keeps a session out for good when the exclude list skipped its repo, whatever the list says later", async () => {
     mkdirSync(join(project, ".git"));
     writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(project, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme/app.git\n',
+    );
     machine.cliConfig(
-      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = ["~/code"]\n`,
+      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = ["acme/app"]\n`,
     );
     writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
     await machine.seshi(["upload", file, "--json"]);
-    expect(state().sessions[`claude-code:${SESSION}`].excluded).toMatchObject({ entry: "~/code" });
+    expect(state().sessions[`claude-code:${SESSION}`].excluded).toMatchObject({
+      entry: "acme/app",
+    });
     machine.cliConfig(`server = "${server.url}"\nuser = "${OWNER}"\n`);
     await machine.seshi(["upload", file, "--json"]);
     await daemon();
     expect(await stored()).toBeNull();
+  });
+
+  it("sends a session a backfill kept out by its repo once asked for by name", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(project, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme/app.git\n',
+    );
+    machine.cliConfig(
+      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = ["acme/app"]\n`,
+    );
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await machine.seshi(["upload", file, "--json"]);
+    machine.cliConfig(`server = "${server.url}"\nuser = "${OWNER}"\n`);
+    const resend = await machine.seshi(["capture", "resend", "--session", SESSION]);
+    expect(resend.code, resend.err).toBe(0);
+    await daemon();
+    expect((await stored())?.status).toBe("stored");
+  });
+
+  it("records nothing of a session a rule on its folder's path skips", async () => {
+    // Its path alone keeps it out, wherever its repo goes: nothing to hold.
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    machine.cliConfig(
+      `server = "${server.url}"\nuser = "${OWNER}"\n[[capture.paths]]\npath = ${JSON.stringify(project)}\ncapture = false\n`,
+    );
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    const run = await machine.seshi(["upload", file, "--json"]);
+    expect(JSON.parse(run.out).sessions).toEqual([expect.objectContaining({ result: "skipped" })]);
+    expect(state().sessions[`claude-code:${SESSION}`]).toBeUndefined();
   });
 
   it("keeps out for good a session it knew when the exclude list skips it", async () => {
@@ -1495,6 +1532,49 @@ describe("seshi upload (F8.1)", () => {
     expect(left).toHaveLength(BATCH);
     expect(left.every((s) => s.stored)).toBe(true);
     expect(process.listeners("SIGINT").length).toBeLessThanOrEqual(1);
+  });
+
+  it("leaves sessions a backfill skipped to a later run again when a run picking them is cancelled", async () => {
+    // Every session ran in a repo that turned capture off: a first backfill skips them all.
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(project, ".seshi"));
+    writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
+    const head = HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`);
+    writeFileSync(file, head);
+    const ids = Array.from(
+      { length: BATCH + 2 },
+      (_, i) => `${String(i).padStart(8, "0")}-5b6a-4789-9abc-def012345678`,
+    );
+    for (const id of ids) writeFileSync(join(file, "..", `${id}.jsonl`), head);
+    const first = await machine.seshi(["upload", "--since", "3650d", "--agent", "claude-code"]);
+    expect(first.code, first.err).toBe(0);
+    const skipped = () =>
+      (Object.values(state().sessions) as { backfill_skipped?: string }[]).filter(
+        (s) => s.backfill_skipped,
+      ).length;
+    expect(skipped()).toBe(BATCH + 3);
+    // The repo allows it now; a second backfill picks them, and is cancelled after a batch.
+    rmSync(join(project, ".seshi"), { recursive: true, force: true });
+    const out: string[] = [];
+    const code = await main(["upload", "--since", "3650d", "--agent", "claude-code"], {
+      env: machine.env,
+      stdout: (line) => out.push(line),
+      stderr: (line) => {
+        if (line.startsWith(`seshi: ${BATCH} of `))
+          (process.listeners("SIGINT").at(-1) as () => void)();
+      },
+      integrations: async () => INTEGRATIONS,
+      secrets: machine.secrets,
+      spawn: async () => {},
+      exec: async () => ({ code: 0, output: "" }),
+    });
+    expect(code).toBe(130);
+    expect(out.join("\n")).toContain("3 skipped before left to a later run again");
+    // Those it did not send wait for a later run again: the uploader leaves them alone.
+    expect(skipped()).toBe(3);
+    await daemon();
+    expect(skipped()).toBe(3);
   });
 
   it("stops a session it is handed during a pause, as a hook would", async () => {

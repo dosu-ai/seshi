@@ -3549,6 +3549,21 @@ describe("a worktree removed before its session is uploaded", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  it("records nothing of a session the sweep leaves out where its repo does not matter", async () => {
+    // A repo the org's list does not capture: in no repo, the list refuses it all the same.
+    const mine = join(dir, "mine");
+    mkdirSync(join(mine, ".git"), { recursive: true });
+    writeFileSync(join(mine, ".git", "HEAD"), "ref: refs/heads/main\n");
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, remotes: ["github.com/acme"] } };
+    writeFileSync(transcript(), at(mine, "one"));
+    await uploader({ rules: async () => rules }).pass();
+    expect(server.uploads).toEqual([]);
+    expect(readState(paths).sessions).toEqual({});
+  });
+
   it("holds a session another checkout took the path of", async () => {
     const { wt } = worktree();
     writeFileSync(transcript(), at(wt, "one"));

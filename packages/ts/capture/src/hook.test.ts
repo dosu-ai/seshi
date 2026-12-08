@@ -486,6 +486,24 @@ describe("runHook (F9.1)", () => {
     ]);
   });
 
+  it("spools no folders of a session the org's list keeps out, which no repo would let in", async () => {
+    const mine = join(dir, "mine");
+    mkdirSync(join(mine, ".git"), { recursive: true });
+    writeFileSync(join(mine, ".git", "HEAD"), "ref: refs/heads/main\n");
+    cliConfig(`[capture]\nremotes = ["github.com/acme"]\n`);
+    const out = await runHook({
+      agent,
+      event: "Stop",
+      payload: { id: "a", cwd: mine },
+      host,
+      paths,
+    });
+    expect(out.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
+    const [seen] = readSpool(paths).items.map((i) => i.entry);
+    expect(seen).toMatchObject({ kind: "seen", session_id: "a" });
+    expect(seen).not.toHaveProperty("places");
+  });
+
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
     await updateState(paths, (s) => {
       s.sessions["fake:main1"] = {

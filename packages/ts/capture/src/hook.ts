@@ -15,7 +15,14 @@ import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
 import { headCommitAt, placeKeys, placesFor } from "./place";
-import { type Decision, decide, type Place, turnedOff } from "./rules";
+import {
+  type DecideInput,
+  type Decision,
+  decide,
+  keptOutByRepo,
+  type Place,
+  turnedOff,
+} from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
@@ -104,16 +111,14 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     // Read now, and recorded for when a folder is gone (a worktree removed before the upload).
     const kept = keptPlaces(state, run.agent.name, known, capture.parent_session_id);
     const { read, ...where } = placesFor(kept, cwd, others);
-    const decision = decide(
-      {
-        rules,
-        ...(error !== undefined ? { rulesError: error } : {}),
-        ...where,
-        ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
-      },
-      run.host.platform,
-    );
-    return { known, decision, place: where.place, places: placeKeys(read) };
+    const input: DecideInput = {
+      rules,
+      ...(error !== undefined ? { rulesError: error } : {}),
+      ...where,
+      ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
+    };
+    const decision = decide(input, run.host.platform);
+    return { known, decision, input, place: where.place, places: placeKeys(read) };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.
@@ -135,7 +140,10 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     };
   }
   for (const capture of result.captures) {
-    const { known, decision, place, places } = judge(capture);
+    const { known, decision, input, place, places: read } = judge(capture);
+    // Where its folders are, recorded for a session kept out only where it is captured, or kept
+    // out by its repo: one whose folder paths alone keep it out needs none.
+    const places = decision.capture || keptOutByRepo(input, run.host.platform) ? read : undefined;
     if (!decision.capture) {
       if (capture.transcript !== undefined || capture.read)
         forgetHandedTranscript(run.host, run.agent, capture.session_id);

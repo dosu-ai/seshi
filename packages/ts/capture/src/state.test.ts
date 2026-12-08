@@ -26,6 +26,7 @@ import {
   pauseWindows,
   placeKey,
   readState,
+  recordBackfillSkip,
   type SessionState,
   StateUnreadable,
   sessionKey,
@@ -319,6 +320,41 @@ describe("one uploader per machine", () => {
     expect(takeOverStaleLock(paths, late, now)).toBe(false);
     expect(next?.held()).toBe(true);
     expect(() => statSync(`${paths.uploaderLock}.takeover`)).toThrow();
+  });
+});
+
+describe("a session a backfill skipped (recordBackfillSkip)", () => {
+  const skipped: SessionState = {
+    agent: "fake",
+    session_id: "s",
+    first_seen: "x",
+    backfill_skipped: "x",
+    visibility: "owner",
+    excluded: { at: "x", message: "excluded", entry: "acme/app", from: "config" },
+  };
+
+  it("records one seshi does not know yet as it is", () => {
+    const state = emptyState();
+    recordBackfillSkip(state, skipped);
+    expect(state.sessions["fake:s"]).toEqual(skipped);
+  });
+
+  it("leaves one a hook or the sweep recorded meanwhile theirs, with what the backfill was told", () => {
+    const state = emptyState();
+    state.sessions["fake:s"] = { agent: "fake", session_id: "s", first_seen: "y", path: "/t" };
+    recordBackfillSkip(state, skipped);
+    expect(state.sessions["fake:s"]).toEqual({
+      agent: "fake",
+      session_id: "s",
+      first_seen: "y",
+      path: "/t",
+      visibility: "owner",
+      excluded: skipped.excluded,
+    });
+    // Already sent to the team: its visibility stays.
+    state.sessions["fake:s"] = { agent: "fake", session_id: "s", first_seen: "y", sent: true };
+    recordBackfillSkip(state, skipped);
+    expect(state.sessions["fake:s"]?.visibility).toBeUndefined();
   });
 });
 

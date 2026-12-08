@@ -1214,6 +1214,8 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
           continue;
         }
         delete session.excluded;
+        // Asked for by name: a backfill that skipped it no longer holds it back either.
+        delete session.backfill_skipped;
         marked.push(key);
         continue;
       }

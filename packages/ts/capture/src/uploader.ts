@@ -43,6 +43,7 @@ import {
   type DecideInput,
   type Decision,
   decide,
+  keptOutByRepo,
   type Place,
   type RepoConfig,
   turnedOff,
@@ -1050,15 +1051,13 @@ export class Uploader {
           ...(parent_session_id ? { parent_session_id } : {}),
         };
         const { read, ...facts } = historyFacts(agent, history, now);
-        const decision = decide(
-          {
-            rules: snapshot.rules,
-            ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-            ...facts,
-            started,
-          },
-          this.host.platform,
-        );
+        const input: DecideInput = {
+          rules: snapshot.rules,
+          ...(snapshot.error ? { rulesError: snapshot.error } : {}),
+          ...facts,
+          started,
+        };
+        const decision = decide(input, this.host.platform);
         // Which repo and checkout every folder it was judged by is in, for when they are gone.
         const places = placeKeys(read);
         const keep = (session: SessionState) => {
@@ -1090,8 +1089,10 @@ export class Uploader {
           continue;
         }
         if (!decision.capture && decision.frozen === undefined) {
+          // Kept out by its repo: recorded, to stay held once the repo is gone.
           const level = decision.level;
-          if (places && (level === "org" || level === "repo" || level === "folder")) {
+          const byPlace = level === "org" || level === "repo" || level === "folder";
+          if (places && byPlace && keptOutByRepo(input, this.host.platform)) {
             leftOut.push(
               keep({
                 agent: agent.name,

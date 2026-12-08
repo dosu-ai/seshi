@@ -12,10 +12,12 @@ import {
   identifySafely,
   keepHistory,
   keepPlaces,
+  keptOutByRepo,
   markExcluded,
   placeKeys,
   readHead,
   readState,
+  recordBackfillSkip,
   resolveLabels,
   type ScanCache,
   type SessionState,
@@ -143,7 +145,8 @@ export interface UploadReport {
   /** Sessions `--limit` left out of a real run. */
   overLimit?: number;
   /** The run was cancelled: how many of the sessions it added it forgot unsent. */
-  cancelled?: { forgotten: number };
+  /** `skipped`: sessions an earlier backfill skipped, left to a later run again. */
+  cancelled?: { forgotten: number; skipped?: number };
   signIn?: string;
   held?: string;
 }
@@ -337,7 +340,13 @@ function emitReport(
     {
       sessions: outcomes,
       ...(report.overLimit ? { over_limit: report.overLimit } : {}),
-      ...(report.cancelled ? { cancelled: true, forgotten: report.cancelled.forgotten } : {}),
+      ...(report.cancelled
+        ? {
+            cancelled: true,
+            forgotten: report.cancelled.forgotten,
+            ...(report.cancelled.skipped ? { skipped_again: report.cancelled.skipped } : {}),
+          }
+        : {}),
       ...(signIn ? { sign_in: signIn, held: held as string } : {}),
     },
     () => [
@@ -374,7 +383,7 @@ function emitReport(
         : []),
       ...(report.cancelled
         ? [
-            `${style.status("Cancelled", "warn")}: ${report.cancelled.forgotten} session${report.cancelled.forgotten === 1 ? "" : "s"} not sent and forgotten; what was sent stays`,
+            `${style.status("Cancelled", "warn")}: ${report.cancelled.forgotten} session${report.cancelled.forgotten === 1 ? "" : "s"} not sent and forgotten${report.cancelled.skipped ? `, ${report.cancelled.skipped} skipped before left to a later run again` : ""}; what was sent stays`,
           ]
         : []),
     ],
@@ -461,6 +470,9 @@ async function upload(
   // sweep records them, so that a later run holds them once those folders are gone.
   const recorded = new Map<string, Record<string, string>>();
   const leftOut: SessionState[] = [];
+  // Sessions an earlier backfill skipped that this run picks: a cancel leaves those it did not
+  // send to a later run again.
+  const reopened = new Map<string, string>();
   // Known sessions an org's exclude list kept out here, kept out for good as the uploader would.
   const excluded = new Map<string, Parameters<typeof markExcluded>[1] & { reason: string }>();
   const seen = new Set<string>();
@@ -509,15 +521,13 @@ async function upload(
     const place = facts.place;
     const places = placeKeys(read);
     if (!dryRun && places) recorded.set(key, places);
-    const decision = decide(
-      {
-        rules: snapshot.rules,
-        ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        ...facts,
-        ...(info.started_at ? { started: info.started_at } : {}),
-      },
-      host.platform,
-    );
+    const input = {
+      rules: snapshot.rules,
+      ...(snapshot.error ? { rulesError: snapshot.error } : {}),
+      ...facts,
+      ...(info.started_at ? { started: info.started_at } : {}),
+    };
+    const decision = decide(input, host.platform);
     if (!decision.capture) {
       outcomes.push({ path, key, result: "skipped", reason: decision.reason });
       if (!dryRun && decision.frozen !== undefined && !known?.frozen) {
@@ -541,7 +551,8 @@ async function upload(
       // and left to a later run to send (`backfill_skipped`).
       const level = decision.level;
       const byPlace = level === "org" || level === "repo" || level === "folder";
-      if (!dryRun && !known && places && decision.frozen === undefined && byPlace) {
+      const byRepo = byPlace && places !== undefined && keptOutByRepo(input, host.platform);
+      if (!dryRun && !known && decision.frozen === undefined && byRepo) {
         const at = now.toISOString();
         const session: SessionState = {
           agent: agent.name,
@@ -588,6 +599,7 @@ async function upload(
     }
     if (dryRun) continue;
     keys.set(key, path);
+    if (known?.backfill_skipped !== undefined) reopened.set(key, known.backfill_skipped);
     // A session no hook saw: its labels come from this environment and the folder its
     // transcript names. A session already known keeps the ones it has.
     let labels: Record<string, string> | undefined;
@@ -644,8 +656,7 @@ async function upload(
       const session = st.sessions[key];
       if (session) keepHistory(session, found);
     }
-    for (const session of leftOut)
-      st.sessions[sessionKey(session.agent, session.session_id)] ??= session;
+    for (const session of leftOut) recordBackfillSkip(st, session);
     for (const addition of additions) {
       const key = sessionKey(addition.agent, addition.session_id);
       const session = st.sessions[key] ?? addition;
@@ -686,6 +697,7 @@ async function upload(
   const forgetUnsent = async () => {
     if (!signal?.aborted || cancelled) return;
     const forgotten = new Set<string>();
+    const leftAgain = new Set<string>();
     await updateState(paths, (st) => {
       for (const key of added) {
         const s = st.sessions[key];
@@ -694,10 +706,20 @@ async function upload(
           forgotten.add(key);
         }
       }
-      return forgotten.size > 0;
+      for (const [key, at] of reopened) {
+        const s = st.sessions[key];
+        if (s && !s.secret && !s.sent && !s.stored && s.backfill_skipped === undefined) {
+          s.backfill_skipped = at;
+          leftAgain.add(key);
+        }
+      }
+      return forgotten.size + leftAgain.size > 0;
     });
-    cancelled = { forgotten: forgotten.size };
-    for (const key of forgotten) {
+    cancelled = {
+      forgotten: forgotten.size,
+      ...(leftAgain.size > 0 ? { skipped: leftAgain.size } : {}),
+    };
+    for (const key of [...forgotten, ...leftAgain]) {
       outcomes.push({ path: keys.get(key) as string, key, result: "cancelled" });
       keys.delete(key);
     }
@@ -784,14 +806,14 @@ async function upload(
           ? EXIT.failure
           : unreachable
             ? EXIT.unavailable
-            : cancelled && cancelled.forgotten > 0
+            : cancelled && cancelled.forgotten + (cancelled.skipped ?? 0) > 0
               ? CANCELLED_EXIT
               : EXIT.ok;
   return {
     code,
     outcomes,
     ...(overLimit > 0 ? { overLimit } : {}),
-    ...(cancelled && cancelled.forgotten > 0 ? { cancelled } : {}),
+    ...(cancelled && cancelled.forgotten + (cancelled.skipped ?? 0) > 0 ? { cancelled } : {}),
     ...(signIn ? { signIn, held: held as string } : {}),
   };
 }

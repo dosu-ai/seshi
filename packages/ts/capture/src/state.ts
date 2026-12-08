@@ -359,6 +359,20 @@ export function markExcluded(
   session.excluded ??= { at, message: reason, entry: excluded.entry, from: excluded.from };
 }
 
+/** Record `skipped`, a session a `seshi upload` skipped by a rule (`backfill_skipped`). One a hook
+ * or the sweep recorded meanwhile stays theirs, with what the backfill was told: kept out for
+ * good, owner-only. */
+export function recordBackfillSkip(state: CaptureState, skipped: SessionState): void {
+  const key = sessionKey(skipped.agent, skipped.session_id);
+  const there = state.sessions[key];
+  if (there === undefined) {
+    state.sessions[key] = skipped;
+    return;
+  }
+  if (skipped.excluded) there.excluded ??= skipped.excluded;
+  if (skipped.visibility === "owner" && !there.stored && !there.sent) there.visibility = "owner";
+}
+
 /** Stop a session where it is (a pause, F9.5); one already stopped keeps its offset. */
 export function freeze(session: SessionState, at: string, offset: number): void {
   session.frozen ??= { at, offset };
