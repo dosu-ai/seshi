@@ -29,6 +29,7 @@ import {
   writeOpencodeDb,
   writeOpencodeDbV2,
 } from "@seshi/integration-opencode/testing";
+import { commandLine } from "@seshi/kit";
 import { VERSION } from "@seshi/model";
 import { getSession } from "@seshi/pipeline";
 import { compileRuleSet, validatePack } from "@seshi/redact";
@@ -669,7 +670,7 @@ describe("the status line (F9.4, B1.6)", () => {
           env: { NO_COLOR: "1" },
         });
       };
-      expect((await chained(script)).out).toBe('dosu: "cwd" · Session Capture ◉');
+      expect((await chained(commandLine([script]))).out).toBe('dosu: "cwd" · Session Capture ◉');
       // Theirs prints nothing, fails, or is gone: seshi's alone.
       expect((await chained("true")).out).toBe("Session Capture ◉");
       expect((await chained("exit 3")).out).toBe("Session Capture ◉");
@@ -927,8 +928,9 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     const chainFile = () => join(claude(), "seshi-statusline.json");
     const read = () => JSON.parse(readFileSync(settingsFile(), "utf8"));
     const mine = { type: "command", command: "echo MY-LINE" };
-    const wrapA = () => join(machine.dir, "tools", "wrap-a");
-    const wrapB = () => join(machine.dir, "tools", "wrap-b");
+    const commandA = commandLine(["/opt/session tools/wrap-a"]);
+    const wrapperB = "/opt/session tools/wrap-b";
+    const commandB = commandLine([wrapperB]);
     const install = (...words: string[]) =>
       machine.seshi(["capture", "install", "claude-code", ...words]);
     const programs = () =>
@@ -940,16 +942,16 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
 
     it("moves them in place, keeping what someone set on them, as the dry run says", async () => {
       writeFileSync(settingsFile(), JSON.stringify({ statusLine: mine }));
-      expect((await install("--command", wrapA())).code).toBe(0);
+      expect((await install("--command", commandA)).code).toBe(0);
       const tuned = read();
       tuned.hooks.Stop[0].hooks[0].timeout = 73;
       tuned.statusLine.padding = 4;
       writeFileSync(settingsFile(), JSON.stringify(tuned));
 
-      const dry = JSON.parse((await install("--command", wrapB(), "--dry-run", "--json")).out);
+      const dry = JSON.parse((await install("--command", commandB, "--dry-run", "--json")).out);
       const plan = dry.agents[0];
-      expect(plan.notes[0]).toBe(`seshi's entries move from ${wrapA()} to ${wrapB()}`);
-      const run = await install("--command", wrapB(), "--json");
+      expect(plan.notes[0]).toBe(`seshi's entries move from ${commandA} to ${commandB}`);
+      const run = await install("--command", commandB, "--json");
       expect(run.code, run.err).toBe(0);
       const changed = JSON.parse(run.out).installed[0].changed;
       expect(
@@ -959,32 +961,32 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
           .sort(),
       ).toEqual([...changed].sort());
 
-      expect(new Set(programs())).toEqual(new Set([wrapB()]));
+      expect(new Set(programs())).toEqual(new Set([commandB]));
       expect(read().hooks.Stop[0].hooks[0].timeout).toBe(73);
       expect(read().statusLine).toMatchObject({ padding: 4 });
-      expect(read().statusLine.command).toContain(`${wrapB()} statusline --chain`);
+      expect(read().statusLine.command).toContain(`${commandB} statusline --chain`);
       expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
-      expect(state().agents["claude-code"].command).toEqual([wrapB()]);
+      expect(state().agents["claude-code"].command).toEqual([wrapperB]);
     });
 
     it("plans no saved line where none is made", async () => {
-      expect((await install("--command", wrapA())).code).toBe(0);
-      const dry = JSON.parse((await install("--command", wrapB(), "--dry-run", "--json")).out);
+      expect((await install("--command", commandA)).code).toBe(0);
+      const dry = JSON.parse((await install("--command", commandB, "--dry-run", "--json")).out);
       expect(dry.agents[0].files.map((f: { path: string }) => f.path)).not.toContain(chainFile());
-      expect((await install("--command", wrapB())).code).toBe(0);
+      expect((await install("--command", commandB)).code).toBe(0);
       expect(existsSync(chainFile())).toBe(false);
-      expect(read().statusLine.command).toBe(`${wrapB()} statusline`);
+      expect(read().statusLine.command).toBe(`${commandB} statusline`);
     });
 
     it("takes out the recorded command's entries when uninstall is given another", async () => {
       writeFileSync(settingsFile(), JSON.stringify({ statusLine: mine }));
-      expect((await install("--command", wrapA())).code).toBe(0);
+      expect((await install("--command", commandA)).code).toBe(0);
       const run = await machine.seshi([
         "capture",
         "uninstall",
         "claude-code",
         "--command",
-        wrapB(),
+        commandB,
       ]);
       expect(run.code, run.err).toBe(0);
       expect(read()).toEqual({ statusLine: mine });
@@ -993,7 +995,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
 
     it("finds an install made before the command was recorded, by its hooks", async () => {
       writeFileSync(settingsFile(), JSON.stringify({ statusLine: mine }));
-      expect((await install("--command", wrapA())).code).toBe(0);
+      expect((await install("--command", commandA)).code).toBe(0);
       const old = state();
       delete old.agents["claude-code"].command;
       writeFileSync(join(stateDir(), "state.json"), JSON.stringify(old), { mode: 0o600 });
@@ -1014,13 +1016,13 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     });
 
     it("recovers the unrecorded wrapper an older plain reinstall chained and duplicated", async () => {
-      expect((await install("--command", wrapA())).code).toBe(0);
+      expect((await install("--command", commandA)).code).toBe(0);
       const old = state();
       delete old.agents["claude-code"].command;
       writeFileSync(join(stateDir(), "state.json"), JSON.stringify(old));
       const settings = read();
       writeFileSync(chainFile(), JSON.stringify({ statusLine: settings.statusLine }));
-      settings.statusLine.command = `seshi statusline --chain ${chainFile()}`;
+      settings.statusLine.command = commandLine(["seshi", "statusline", "--chain", chainFile()]);
       for (const [event, groups] of Object.entries(settings.hooks)) {
         (groups as unknown[]).push({
           hooks: [{ type: "command", command: `seshi hook claude-code ${event}` }],
@@ -1028,7 +1030,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       }
       writeFileSync(settingsFile(), JSON.stringify(settings));
       const skill = join(claude(), "skills", "session-capture", "SKILL.md");
-      writeFileSync(skill, readFileSync(skill, "utf8").replaceAll(wrapA(), "seshi"));
+      writeFileSync(skill, readFileSync(skill, "utf8").replaceAll(commandA, "seshi"));
       expect((await install()).code).toBe(0);
       expect(new Set(programs())).toEqual(new Set(["seshi"]));
       expect(read().statusLine.command).toBe("seshi statusline");
@@ -1040,7 +1042,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       const audit = { hooks: [{ type: "command", command: "/opt/audit hook claude-code Stop" }] };
       const original = { hooks: { Stop: [audit] } };
       writeFileSync(settingsFile(), JSON.stringify(original));
-      expect((await install("--command", wrapA())).code).toBe(0);
+      expect((await install("--command", commandA)).code).toBe(0);
       writeFileSync(join(claude(), "skills", "session-capture", "SKILL.md"), "the user's skill");
       const legacy = state();
       delete legacy.agents["claude-code"].command;
@@ -1051,7 +1053,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     });
 
     it("retains legacy install state until a wrapper without ownership evidence is identified", async () => {
-      expect((await install("--command", wrapA())).code).toBe(0);
+      expect((await install("--command", commandA)).code).toBe(0);
       const legacy = state();
       delete legacy.agents["claude-code"].command;
       writeFileSync(join(stateDir(), "state.json"), JSON.stringify(legacy));
@@ -1068,7 +1070,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
         "uninstall",
         "claude-code",
         "--command",
-        wrapA(),
+        commandA,
       ]);
       expect(named.code).toBe(0);
       expect(read()).toEqual({});
@@ -1076,7 +1078,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
 
     it("knows an older install's own status line by the program its hooks run", async () => {
       // No line of the person's, so seshi's runs unchained: only the hooks name the wrapper.
-      expect((await install("--command", wrapA())).code).toBe(0);
+      expect((await install("--command", commandA)).code).toBe(0);
       const old = state();
       delete old.agents["claude-code"].command;
       writeFileSync(join(stateDir(), "state.json"), JSON.stringify(old), { mode: 0o600 });
@@ -1086,12 +1088,12 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     });
 
     it("knows its status line by the recorded command where its hooks are gone", async () => {
-      expect((await install("--command", wrapA())).code).toBe(0);
+      expect((await install("--command", commandA)).code).toBe(0);
       const handEdited = read();
       delete handEdited.hooks;
       writeFileSync(settingsFile(), JSON.stringify(handEdited));
-      expect((await install("--command", wrapB())).code).toBe(0);
-      expect(read().statusLine.command).toBe(`${wrapB()} statusline`);
+      expect((await install("--command", commandB)).code).toBe(0);
+      expect(read().statusLine.command).toBe(`${commandB} statusline`);
       expect(existsSync(chainFile())).toBe(false);
 
       // And uninstall, given yet another command, still finds it by the recorded one.
@@ -1103,7 +1105,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
         "uninstall",
         "claude-code",
         "--command",
-        wrapA(),
+        commandA,
       ]);
       expect(run.code, run.err).toBe(0);
       expect(read().statusLine).toBeUndefined();
@@ -1111,15 +1113,18 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
 
     it("drops a saved line that is seshi's own, and says the one from before is gone", async () => {
       // What an earlier seshi left after two installs through a wrapper: its own line, saved.
-      const line = { type: "command", command: `${wrapA()} statusline --chain ${chainFile()}` };
+      const line = {
+        type: "command",
+        command: `${commandA} statusline --chain ${commandLine([chainFile()])}`,
+      };
       writeFileSync(settingsFile(), JSON.stringify({ statusLine: line }));
       writeFileSync(chainFile(), JSON.stringify({ statusLine: line }));
-      const run = await install("--command", wrapA(), "--json");
+      const run = await install("--command", commandA, "--json");
       expect(run.code, run.err).toBe(0);
       expect(JSON.parse(run.out).installed[0].notes).toContainEqual(
         expect.stringContaining("Claude Code's status line from before is gone"),
       );
-      expect(read().statusLine.command).toBe(`${wrapA()} statusline`);
+      expect(read().statusLine.command).toBe(`${commandA} statusline`);
       expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
       expect(read().statusLine).toBeUndefined();
       expect(existsSync(chainFile())).toBe(false);
@@ -1228,13 +1233,14 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     mkdirSync(claude, { recursive: true });
     const mine = { type: "command", command: "echo MY-LINE" };
     writeFileSync(join(claude, "settings.json"), JSON.stringify({ statusLine: mine }));
-    const wrapper = join(machine.dir, "tools", "session-wrapper");
+    const wrapper = "/opt/session tools/session-wrapper";
+    const command = commandLine([wrapper]);
     const install = await machine.seshi([
       "capture",
       "install",
       "claude-code",
       "--command",
-      wrapper,
+      command,
     ]);
     expect(install.code, install.err).toBe(0);
     expect(state().agents["claude-code"].command).toEqual([wrapper]);
@@ -1258,7 +1264,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
           ])
         ).out,
       ).state.action;
-    expect(await dry("--command", wrapper)).toBe("unchanged");
+    expect(await dry("--command", command)).toBe("unchanged");
     expect(await dry("--command", "/opt/other/seshi")).toBe("modify");
 
     // No --command: the recorded one finds seshi's hooks and status line.
