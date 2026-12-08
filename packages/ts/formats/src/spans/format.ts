@@ -30,6 +30,14 @@ export function genAiSpanAdapter(mappers: readonly SpanAttributeMapper[] = []): 
       const view = viewOf(span, resource);
       return genAiHasContent(view) || mappers.some((m) => m.hasContent?.(view) === true);
     },
+    sparse(span, resource) {
+      const view = viewOf(span, resource);
+      return mappers.some((m) => m.sparse?.(view) === true);
+    },
+    withheld(span, resource) {
+      const view = viewOf(span, resource);
+      return mappers.some((m) => m.withheld?.(view) === true);
+    },
     claims(span, resource) {
       const view = viewOf(span, resource);
       let merged: ReturnType<NonNullable<SpanAttributeMapper["claims"]>>;
