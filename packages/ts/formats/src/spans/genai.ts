@@ -225,13 +225,15 @@ export function genAiPart(
   if (!started) throw new Error(`span ${span.spanId} has no start time`);
   const ended = isoFromNanos(span.endTimeUnixNano);
   const operation = operationOf(view);
+  const said = spanContent(view, mappers);
   const part: SpanPart = {
     trace_id: span.traceId,
     span_id: span.spanId,
     name: span.name,
     started_at: started,
     start_unix_nano: String(span.startTimeUnixNano),
-    content: spanContent(view, mappers) === "present",
+    content: said === "present",
+    ...(said === "unknown" || said === "withheld" ? { content_unknown: true as const } : {}),
   };
   if (span.parentSpanId) part.parent_span_id = span.parentSpanId;
   if (span.kind !== undefined) part.kind = span.kind;
