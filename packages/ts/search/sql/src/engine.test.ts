@@ -1,5 +1,4 @@
 import { statSync, utimesSync } from "node:fs";
-import { join } from "node:path";
 import { type DuckDBConnection, DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
 import { type DuckdbRequest, SQL_QUERIES_ENV } from "@seshi/search";
 import { describe, expect, it } from "vitest";
@@ -277,7 +276,7 @@ describe("the lance extension's signature", () => {
     const [first] = warmOf(engine);
     expect(await unsigned(first?.connection as DuckDBConnection)).toBe(false);
     const file = verifiedOf(engine)?.path as string;
-    expect(file).toEndWith("lance.duckdb_extension");
+    expect(file).toMatch(/lance\.duckdb_extension$/);
     // The first database goes to a statement; the next one opens without checking, and then
     // turns the check back on, so nothing else it loads goes unchecked.
     expect(await engine.run(request("a"))).toMatchObject({ ok: true });
