@@ -94,6 +94,9 @@ export interface Place {
     /** The working folder relative to the root (`packages/api`, `/`-separated); none at the
      * root. */
     path?: string;
+    /** Which folder on this disk its shared git folder is: tells it from another repo made at the
+     * same path later (`placeKey`). Never sent. */
+    id?: string;
   };
 }
 

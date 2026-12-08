@@ -133,12 +133,13 @@ export interface SessionState {
    * a repo found around it instead, another checkout at its path), the rules seshi went by there
    * can no longer be checked, and the session is held (`DecideInput.moved`). */
   places?: Record<string, string>;
-  /** When a rule first kept the session out while its folders were in a repo: recorded (by a hook
-   * or the sweep) so that it is held by `places` once they are gone, and kept while its transcript
-   * can be found, also one with no file of its own (`swept_at`). */
+  /** When a rule first kept the session out while its folders were in a repo: recorded (by a hook,
+   * the sweep or `seshi upload`) so that it is held by `places` once they are gone, and kept while
+   * its transcript can be found, in its agent's store too (`swept_at`). */
   left_out?: string;
-  /** When the sweep last found it in its agent's store, for a left-out session with no file of
-   * its own: one not found for `LEFT_OUT_KEPT_MS` is forgotten. */
+  /** When the sweep last found it in its agent's store, for a session with records (`places`,
+   * `left_out`) and no copy of its transcript here: one not found for `KEPT_IN_STORE_MS` is
+   * forgotten. */
   swept_at?: string;
   /** The last refusal. A permanent one waits until the transcript changes. */
   error?: { code: string; message: string; permanent: boolean; at: string; size?: number };
@@ -173,20 +174,20 @@ export interface CaptureState {
   problems?: { sign_in?: Problem; upload?: Problem };
 }
 
-/** How long a left-out session with no file of its own stays kept once a sweep that read its
- * agent's store no longer finds it there (`SessionState.swept_at`). */
-export const LEFT_OUT_KEPT_MS = 30 * 24 * 3600 * 1000;
+/** How long a session with records and no copy of its transcript here stays kept once a sweep
+ * that read its agent's store no longer finds it there (`SessionState.swept_at`). */
+export const KEPT_IN_STORE_MS = 30 * 24 * 3600 * 1000;
 
-/** Which repo and checkout a folder is in, as `placeOf` reads it: its repo's root and the main
- * checkouts of a worktree around it. None for a folder in neither, whose rules go by its path
- * alone. */
+/** Which repo and checkout a folder is in, as `placeOf` reads it: its repo's root and git folder,
+ * and the main checkouts of a worktree around it. None for a folder in neither, whose rules go by
+ * its path alone. */
 export function placeKey(place: {
-  repo?: { root: string };
+  repo?: { root: string; id?: string };
   checkoutFolders?: readonly { checkout: string }[];
 }): string | undefined {
   const checkouts = [...new Set((place.checkoutFolders ?? []).map((f) => f.checkout))];
   if (place.repo === undefined && checkouts.length === 0) return undefined;
-  return JSON.stringify([place.repo?.root ?? null, checkouts]);
+  return JSON.stringify([place.repo?.root ?? null, place.repo?.id ?? null, checkouts]);
 }
 
 /** Record on `session` which repo and checkout each of `places`' folders is in (`placeKey`, by

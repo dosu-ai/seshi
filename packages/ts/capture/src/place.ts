@@ -288,6 +288,17 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
+/** Which folder on this disk a repo's shared git folder is (its device, inode and birth time):
+ * another repo made at the same path has another. None when it cannot be read. */
+function gitFolderId(commonDir: string): string | undefined {
+  try {
+    const at = statSync(commonDir, { bigint: true });
+    return `${at.dev}:${at.ino}:${at.birthtimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `path` with its existing part's links resolved and the rest appended, so a folder only the
  * worktree's branch has still lands under the checkout's link. */
 function realAsFarAsItGoes(path: string): string | undefined {
@@ -351,12 +362,14 @@ export function placeOf(cwd: string | undefined): Place {
   const mirrors = inMainCheckouts(cwd, place.real, repo);
   if (mirrors.length > 0) place.checkoutFolders = mirrors;
   if (repo) {
+    const id = gitFolderId(repo.commonDir);
     if (repo.invalid !== undefined) {
       place.repo = {
         root: repo.root,
         name: repoName(repo.root, repo.commonDir),
         config: { invalid: repo.invalid },
         remotes: [],
+        ...(id ? { id } : {}),
       };
       return place;
     }
@@ -375,6 +388,7 @@ export function placeOf(cwd: string | undefined): Place {
       ...(branch ? { branch } : {}),
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),
+      ...(id ? { id } : {}),
     };
   }
   return place;

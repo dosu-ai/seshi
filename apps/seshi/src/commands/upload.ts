@@ -11,7 +11,8 @@ import {
   historyFacts,
   identifySafely,
   keepHistory,
-  placeOf,
+  keepPlaces,
+  placeKeys,
   readHead,
   readState,
   resolveLabels,
@@ -445,6 +446,11 @@ async function upload(
   // What candidates' histories learned of parents the state knows (a parent link read from a log).
   const parents = new Map<string, SessionState>();
   const stopped: { session: SessionState; offset: number }[] = [];
+  // Where the folders of the sessions judged here are, recorded for when they are gone (a worktree
+  // removed); and the sessions a rule left out while their folders were in a repo, recorded as the
+  // sweep records them, so that a later run holds them once those folders are gone.
+  const recorded = new Map<string, Record<string, string>>();
+  const leftOut: SessionState[] = [];
   const seen = new Set<string>();
   let overLimit = 0;
   let alreadyStored = 0;
@@ -487,8 +493,10 @@ async function upload(
     }
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;
-    const place = placeOf(cwd);
-    const { read: _, ...facts } = historyFacts(agent, history, now);
+    const { read, ...facts } = historyFacts(agent, history, now);
+    const place = facts.place;
+    const places = placeKeys(read);
+    if (!dryRun && places) recorded.set(key, places);
     const decision = decide(
       {
         rules: snapshot.rules,
@@ -511,6 +519,19 @@ async function upload(
             first_seen: now.toISOString(),
             last_seen: now.toISOString(),
           },
+        });
+      }
+      const level = decision.level;
+      const byPlace = level === "org" || level === "repo" || level === "folder";
+      if (!dryRun && !known && places && decision.frozen === undefined && byPlace) {
+        leftOut.push({
+          agent: agent.name,
+          session_id: info.session_id,
+          ...(keep ? {} : { path }),
+          ...learned(history.session),
+          first_seen: now.toISOString(),
+          last_seen: now.toISOString(),
+          left_out: now.toISOString(),
         });
       }
       continue;
@@ -600,6 +621,8 @@ async function upload(
       const session = st.sessions[key];
       if (session) keepHistory(session, found);
     }
+    for (const session of leftOut)
+      st.sessions[sessionKey(session.agent, session.session_id)] ??= session;
     for (const addition of additions) {
       const key = sessionKey(addition.agent, addition.session_id);
       const session = st.sessions[key] ?? addition;
@@ -614,6 +637,10 @@ async function upload(
       delete session.failures;
       delete session.held_at_size;
       st.sessions[key] = session;
+    }
+    for (const [key, places] of recorded) {
+      const session = st.sessions[key];
+      if (session) keepPlaces(session, places);
     }
   });
 

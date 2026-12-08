@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -170,7 +178,10 @@ describe("git files", () => {
       remotes: ["github.com/acme/app", "github.com/me/app"],
       branch: "wt-branch",
       remote: "github.com/acme/app",
+      id: expect.any(String),
     });
+    // The worktree's git folder is its checkout's: the same repo.
+    expect(place.repo?.id).toBe(placeOf(join(dir, "app")).repo?.id);
     expect(place.checkoutFolders).toEqual([
       { checkout: join(dir, "app"), worktree: join(dir, "wt"), cwd: join(dir, "app") },
     ]);
@@ -431,6 +442,18 @@ describe("git files", () => {
       expect(placesFor({ [folder]: Object.values(keys ?? {}) }, folder).moved).toBe(folder);
     },
   );
+
+  it("holds a folder another repo took the path of, though the path is all the same", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    const app = join(dir, "app");
+    const kept = { [app]: Object.values(placeKeys([[app, placeOf(app)]]) ?? {}) };
+    expect(placesFor(kept, app)).not.toHaveProperty("moved");
+    // Removed (kept aside here, so its git folder is not reused) and cloned again in its place.
+    renameSync(join(app, ".git"), join(dir, "old-git"));
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    expect(placeOf(app).repo?.root).toBe(app);
+    expect(placesFor(kept, app).moved).toBe(app);
+  });
 
   it("holds a folder another checkout took the path of, its root the same", () => {
     // A worktree of app at wt, then wt reused for a worktree of web.

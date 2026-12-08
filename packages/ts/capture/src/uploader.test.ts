@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
-import type { CaptureAgent, CaptureHost } from "@seshi/kit";
+import { type CaptureAgent, type CaptureHost, handedTranscriptPath } from "@seshi/kit";
 import {
   Forbidden,
   type IngestOptions,
@@ -3613,7 +3613,7 @@ describe("a worktree removed before its session is uploaded", () => {
         left_out: ago(40),
         swept_at: ago(2),
       };
-      // Not found there for longer than LEFT_OUT_KEPT_MS: deleted from the store.
+      // Not found there for longer than KEPT_IN_STORE_MS: deleted from the store.
       s.sessions["fake:db-gone"] = {
         agent: "fake",
         session_id: "db-gone",
@@ -3715,6 +3715,37 @@ describe("a worktree removed before its session is uploaded", () => {
     later();
     await sweep();
     expect(server.uploads).toEqual([]);
+  });
+
+  it("keeps a held session's records when its copy is removed, while its agent's store has it", async () => {
+    const { wt } = worktree();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    // In the agent's database, handed to seshi whole: the sweep copies it out and sends it.
+    let text = at(wt, "one").replace('"s1"', '"db1"');
+    let updated = clock.getTime();
+    const stored: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        { info: { session_id: "db1", cwd: wt }, updatedMs: updated, transcript: () => text },
+      ],
+    };
+    const sweep = () => uploader({ agents: [stored] }).pass({ sweep: true });
+    await sweep();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["db1"]);
+    // The worktree goes, and a hook that holds the chat removes seshi's copy, as it does for a
+    // session not captured. The chat goes on in the database.
+    rmSync(wt, { recursive: true, force: true });
+    rmSync(handedTranscriptPath(host, agent, "db1") as string);
+    later();
+    text += at(wt, "two").replace('"s1"', '"db1"');
+    updated = clock.getTime();
+    await sweep();
+    expect(session("db1").places).toBeDefined();
+    later();
+    await sweep();
+    expect(server.uploads).toHaveLength(1);
   });
 
   it("holds a store-only session's turns the sweep withheld, once its worktree goes", async () => {

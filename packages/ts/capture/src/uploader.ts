@@ -54,9 +54,9 @@ import { readSpool, removeSpool, type SpoolEntry } from "./spool";
 import {
   type CaptureState,
   freeze,
+  KEPT_IN_STORE_MS,
   keepPlaces,
   keptPlaces,
-  LEFT_OUT_KEPT_MS,
   labelsOpen,
   markExcluded,
   newPlaces,
@@ -513,6 +513,13 @@ function onConflictReplaceOwn(retry: Retry): Handled {
     saves: [],
     next: { again: { ...retry, replace: true, recoveries: retry.recoveries + 1 } },
   };
+}
+
+/** Whether `session` holds records (`places`, `left_out`) with no copy of its transcript here: none
+ * written (a session only in its agent's store), or one a hook removed when a rule turned it off. */
+function recordsWithoutCopy(session: SessionState): boolean {
+  const records = session.places !== undefined || session.left_out !== undefined;
+  return records && !(session.path !== undefined && existsSync(session.path));
 }
 
 export class Uploader {
@@ -988,8 +995,8 @@ export class Uploader {
           );
           const places = placeKeys(unread.map((f) => [f, placeOf(f)] as const));
           if (places) knownRead.set(key, places);
-          // Still in its agent's store: a left-out session with no file of its own stays kept.
-          if (!known.path && known.left_out !== undefined) sweptAgain.add(key);
+          // Still in its agent's store: a session with records and no copy here stays kept.
+          if (recordsWithoutCopy(known)) sweptAgain.add(key);
           if (found.keep) {
             const folder = known.cwd ?? found.info.cwd;
             if (!this.decision(snapshot, known, folder, state).capture || !this.kept(found)) {
@@ -1158,13 +1165,13 @@ export class Uploader {
         // An excluded session with no file of its own (one in an agent's database) stays recorded:
         // forgotten, a later sweep would find it as new and judge it again.
         if (!session.path && session.excluded?.entry !== undefined) continue;
-        // So does one a rule left out while its folders were in a repo (`left_out`), while its
-        // agent's store still has it: a sweep finds it there each time (`swept_at`). It goes only
-        // once a sweep that read the store has not found it there for a while, not when the store
-        // could not be read.
-        if (!session.path && session.left_out !== undefined) {
-          const seen = Date.parse(session.swept_at ?? session.left_out);
-          if (!storesRead.has(session.agent) || now.getTime() - seen <= LEFT_OUT_KEPT_MS) continue;
+        // So does one with records that hold it (`places`, `left_out`) and no copy here, none
+        // written or one a hook removed when a rule turned it off, while its agent's store still
+        // has it: a sweep finds it there each time (`swept_at`). It goes only once a sweep that
+        // read the store has not found it there for a while, not when the store could not be read.
+        if (recordsWithoutCopy(session)) {
+          const seen = Date.parse(session.swept_at ?? session.left_out ?? session.first_seen);
+          if (!storesRead.has(session.agent) || now.getTime() - seen <= KEPT_IN_STORE_MS) continue;
         }
         const gone = session.path
           ? !existsSync(session.path)

@@ -1125,6 +1125,38 @@ describe("seshi upload (F8.1)", () => {
     expect(await stored(id)).toBeNull();
   });
 
+  it("records a session it skips by its worktree's checkout, and holds it once the worktree goes", async () => {
+    // A worktree elsewhere of a checkout whose folder rule turns capture off.
+    const main = join(machine.dir, "payroll");
+    const wt = join(machine.dir, "wt");
+    mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
+    writeFileSync(join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "commondir"), "../..\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt\n");
+    mkdirSync(wt);
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    machine.cliConfig(
+      `server = "${server.url}"\nuser = "${OWNER}"\n[[capture.paths]]\npath = ${JSON.stringify(main)}\ncapture = false\n`,
+    );
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(wt)}`));
+    const skipped = async () => {
+      const run = await machine.seshi(["upload", file, "--json"]);
+      expect(run.code, run.err).toBe(0);
+      expect(JSON.parse(run.out).sessions).toEqual([
+        expect.objectContaining({ key: `claude-code:${SESSION}`, result: "skipped" }),
+      ]);
+    };
+    await skipped();
+    expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({
+      left_out: expect.any(String),
+      places: { [wt]: expect.any(String) },
+    });
+    // The worktree goes: nothing names the checkout now, and the session is still held.
+    rmSync(wt, { recursive: true, force: true });
+    await skipped();
+    expect(await stored()).toBeNull();
+  });
+
   it("backfills on purpose with --since, and skips what is not a transcript", async () => {
     const other = join(machine.dir, "notes.json");
     writeFileSync(other, "{}");

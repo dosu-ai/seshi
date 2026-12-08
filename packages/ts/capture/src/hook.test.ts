@@ -16,6 +16,7 @@ import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runHook, shellWord } from "./hook";
 import { type CapturePaths, capturePaths } from "./paths";
+import { placeOf } from "./place";
 import { captureRules, excludeRule } from "./rules-cache";
 import { readSpool, spoolCount } from "./spool";
 import { placeKey, updateState } from "./state";
@@ -480,7 +481,7 @@ describe("runHook (F9.1)", () => {
         kind: "seen",
         session_id: "a",
         cwd: wt,
-        places: { [wt]: placeKey({ repo: { root: wt }, checkoutFolders: [{ checkout: main }] }) },
+        places: { [wt]: placeKey(placeOf(wt)) },
       }),
     ]);
   });
