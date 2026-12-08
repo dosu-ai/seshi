@@ -37,9 +37,8 @@ export function chainedNote(target: StatusLineTarget): string {
   return `${target.label} already had a status line: seshi's now shows after it (yours is kept in ${target.chain}, and seshi capture uninstall puts it back)`;
 }
 
-/** For an install from before the state recorded its command: the programs among `hooks` that
- * ran seshi, known when one has every event and another setting of seshi's names it
- * (`corroborated`), and those in seshi's form that nothing places. */
+/** For installs from before the command was recorded: wrappers with every event that another
+ * seshi setting names (`corroborated`), and programs in seshi's form nothing places. */
 export function legacyHookPrograms(
   agent: string,
   hooks: readonly (readonly [string, readonly unknown[]])[],
@@ -73,8 +72,7 @@ export function legacyHookPrograms(
   return { programs: recovered, unresolved: ambiguous };
 }
 
-/** Whether `settings`' status line, or the one kept in `target.chain`, is exactly the one seshi
- * writes for a program. */
+/** Whether the status line, or the saved one, is exactly what seshi writes for a program. */
 export function legacyStatusLine(
   settings: Record<string, unknown>,
   target: StatusLineTarget,
@@ -93,8 +91,7 @@ export function lostNote(target: StatusLineTarget): string {
   return `the status line seshi kept for you in ${target.chain} is seshi's own, saved there by an earlier seshi run through another command, so ${target.label}'s status line from before is gone: set it again in ${target.label}, then run seshi capture install to show Session Capture after it`;
 }
 
-/** Whether `line` runs seshi's status line with the file in `target.chain` first: its
- * `--chain` names that file, however the path is quoted. */
+/** Whether `line` chains `target.chain`, however the path is quoted. */
 export function usesStatusLineChain(line: unknown, target: StatusLineTarget): boolean {
   if (typeof line !== "string") return false;
   const words = commandWords(line);
@@ -104,24 +101,20 @@ export function usesStatusLineChain(line: unknown, target: StatusLineTarget): bo
   return file !== undefined && commandLine([file]) === commandLine([target.chain]);
 }
 
-/** Whether `line` is seshi's status line: it starts with one of `lines`, or it chains the file
- * seshi keeps someone's status line in. */
+/** Whether `line` is seshi's: it starts with one of `lines`, or chains seshi's saved file. */
 function seshis(line: unknown, lines: readonly string[], target: StatusLineTarget): boolean {
   if (isSeshiStatusline(line, lines)) return true;
   return usesStatusLineChain(line, target);
 }
 
-/** The status line kept in `target.chain`, unless it is seshi's own: an earlier seshi, run through
- * a wrapper, took its own line for someone's and kept it there, where it then ran itself. */
+/** The saved line, unless it is seshi's own (an older seshi run through a wrapper saved itself). */
 function keptLine(target: StatusLineTarget, lines: readonly string[]) {
   const saved = savedStatusLine(target.chain);
   return saved && !seshis(saved.command, lines, target) ? saved : undefined;
 }
 
-/** Point `settings.statusLine` at seshi's, keeping one someone else set up to run first. Writes
- * nothing: returns what to write to `target.chain` when someone else's status line is to be kept
- * there, and its notes. `also`: other command lines seshi's own line may start with
- * (including earlier installs). */
+/** Point `settings.statusLine` at seshi's, chaining someone else's. Writes nothing: returns what
+ * to save in `target.chain`, and notes. `also`: other commands seshi's line may start with. */
 export function attachStatusLine(
   settings: Record<string, unknown>,
   command: readonly string[],
@@ -165,10 +158,9 @@ export function attachStatusLine(
   };
 }
 
-/** Take seshi's status line out of `settings`, putting back one it chained (never one of seshi's
- * own). Changes nothing on disk: returns whether the settings changed, and the files for the
- * caller to remove when it writes them. A saved status line that is not a file throws here,
- * before anything changed. `command` and `also` as `attachStatusLine` takes them. */
+/** Take seshi's status line out of `settings`, restoring the line it chained. Writes nothing:
+ * returns whether `settings` changed and the files to remove; throws if the saved line isn't a
+ * file. */
 export function detachStatusLine(
   settings: Record<string, unknown>,
   target: StatusLineTarget,

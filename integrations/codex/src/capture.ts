@@ -202,7 +202,7 @@ export function locateRollout(sessionId: string, host: CaptureHost): string | un
 
 const HOOK_WORDS = ["hook", AGENT, "notify"];
 
-/** End of seshi's hook words in `words`, before any chained notifier. A wrapper's own argv may contain --. */
+/** Where seshi's hook words end, before a chained notifier (a wrapper's words may hold `--`). */
 function notifyEnd(words: readonly string[], commands: readonly string[]): number {
   for (let i = 1; i <= words.length - HOOK_WORDS.length; i++) {
     const end = i + HOOK_WORDS.length;
@@ -447,8 +447,7 @@ export const codexInstaller: Installer = {
     let words: string[] =
       Array.isArray(notify) && notify.every((w) => typeof w === "string") ? notify : [];
     while (words.length) {
-      // An old install could nest several wrappers. Also inspect a notify-only install,
-      // which predates both the lifecycle hooks and the generated skill.
+      // Walk nested wrappers; a notify-only install predates the hooks and the skill.
       const recognized = notifyEnd(words, known);
       const at =
         recognized >= 0

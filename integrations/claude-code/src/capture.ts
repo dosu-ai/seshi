@@ -394,8 +394,7 @@ function prepare(context: InstallContext) {
   for (const event of CLAUDE_CODE_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
     const matchers = new Set<string | undefined>();
-    // seshi's hook moves to this command where it is, keeping its other settings (a timeout
-    // someone raised); a second one, left by an earlier install, goes.
+    // Move seshi's hook in place, keeping its settings; drop a duplicate under the same matcher.
     const groups = groupsOf(table, event).flatMap((group) => {
       if (group.hooks === undefined) return [group];
       const hooks = group.hooks.filter((hook) => {

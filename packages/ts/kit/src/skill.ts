@@ -83,8 +83,7 @@ export function skillFile(skillsDir: string): string {
   return join(skillsDir, CAPTURE_COMMAND, "SKILL.md");
 }
 
-/** Commands this agent's installer can identify. Before state recorded the command, the
- * skill seshi wrote already named it in its instructions. A missing skill is optional. */
+/** Commands that run seshi for this agent; without a recorded one, the skill seshi wrote names it. */
 export function installedCommandLines(context: InstallContext, skillsDir: string): string[] {
   const lines = [commandLine(context.command), ...(context.legacyPrograms ?? [])];
   if (context.recorded) lines.push(commandLine(context.recorded));
@@ -96,7 +95,7 @@ export function installedCommandLines(context: InstallContext, skillsDir: string
         : undefined;
       if (previous) lines.push(previous);
     } catch {
-      // A linked or unreadable skill is optional. Only claim commands we can identify.
+      // The skill is optional.
     }
   }
   return [...new Set(lines)];

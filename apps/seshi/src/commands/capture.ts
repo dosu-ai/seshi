@@ -624,7 +624,7 @@ export async function applyInstallPlan(
   if (results.length > 0) {
     const now = new Date().toISOString();
     await updateState(paths, (state) => {
-      // Each agent with the command install ran seshi by, which status and uninstall go by.
+      // Record the command, for status and uninstall.
       const changed = results.filter((r) => !sameWords(state.agents[r.agent]?.command, command));
       for (const r of changed) {
         state.agents[r.agent] = {
@@ -698,8 +698,7 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
 export const TEAM_VISIBILITY_NOTE =
   'Your team can read new sessions unless your admin changed default_visibility. To keep one private: /session-capture unshare in the session, or visibility = "owner" in a repo\'s .seshi/config.toml.';
 
-/** What to say when `agent`'s settings run `programs` in seshi's form and nothing shows whose
- * they are. Both answers are uninstall's options, also when it was install that stopped. */
+/** Why install or uninstall stopped on programs it can't place, and uninstall's two answers. */
 function legacyCommandNote(agent: string, programs: string[], installing = false): string {
   return `cannot tell whether ${programs.join(", ")} in ${agent}'s settings runs seshi: for one that does, run seshi capture uninstall ${agent} --command <program>; for another tool's, seshi capture uninstall ${agent} --keep-command <program>${installing ? `; then seshi capture install ${agent} again` : ""}`;
 }
@@ -714,15 +713,13 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   if (args.command && keep.has(commandLine(command))) {
     return helpOrUsageError(ctx, json, "--command and --keep-command name the same program", USAGE);
   }
-  // Without --command, each agent's entries are known by the command its install recorded.
   let recorded: CaptureState | undefined;
   try {
     recorded = readState(paths);
   } catch (err) {
     if (!(err instanceof StateUnreadable)) throw err;
   }
-  // Without --command, each agent's entries are known by the command its install recorded; with
-  // one, by both.
+  // Each agent's entries are found by its recorded command, and by --command when given.
   const contextOf = (agent: string) => {
     const former = recorded && installedCommand(recorded, agent);
     const use = (!args.command && former) || command;
@@ -732,15 +729,13 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       ...(former && !sameWords(former, use) ? { recorded: former } : {}),
     };
   };
-  // The programs an older install's settings run in seshi's form that nothing shows whose they
-  // are, by agent; reading them changes nothing.
+  // Programs an older install left that seshi can't place, by agent (read only).
   const legacyOf = (agent: CaptureAgent) =>
     agent.installer && recorded?.agents[agent.name] && !installedCommand(recorded, agent.name)
       ? agent.installer.legacyPrograms?.(contextOf(agent.name))
       : undefined;
   if (keep.size > 0) {
-    // --keep-command applies to the agents that list the program; one no agent lists is refused
-    // before anything is removed.
+    // Applies where listed; a program no agent lists is refused before anything changes.
     const listed = agents.flatMap((agent) => {
       try {
         return legacyOf(agent)?.unresolved ?? [];
