@@ -1,23 +1,23 @@
-/** Capturing a repository's Claude Code cloud sessions (claude.ai/code, `claude --cloud`,
- * routines), which run in a VM no laptop hook reaches and whose files are gone with it.
+/** Capturing Claude Code cloud sessions (claude.ai/code, `claude --cloud`, routines), which run in
+ * a VM no laptop hook reaches and whose files are gone with it. Two ways, which work together:
  *
- * Claude Code runs a repository's own `.claude/settings.json` hooks in a cloud session, so
- * `seshi capture install claude-code --cloud` commits two files to the repository:
+ * - For one repository, `seshi capture install claude-code --cloud` commits two files to it:
+ *   `.claude/seshi-cloud.sh` (`cloudScript`), and seshi's hooks in `.claude/settings.json`, each
+ *   running that script. The script does nothing unless `CLAUDE_CODE_REMOTE` is `true` (only in a
+ *   cloud session: on a laptop the person's own hooks capture). On SessionStart it installs the
+ *   seshi release that wrote it and signs in with `--proxy-auth`, in folders of its own for its
+ *   server; on every event it hands the payload to `seshi hook claude-code <event>`.
+ * - For a whole organization, seshi's Claude Code plugin, enabled in Claude's server-managed
+ *   settings with the server as `DOSU_SESHI_CLOUD_SERVER` in their `env`. Its hooks are the ones
+ *   the installer writes (`seshi hook claude-code <event>`), and on SessionStart it also runs
+ *   `pluginScript()` (`plugin/hooks/capture.sh`), which installs seshi in a cloud session and
+ *   signs it in, so that those hooks capture there as on a laptop.
  *
- * - `.claude/seshi-cloud.sh`, which does nothing unless `CLAUDE_CODE_REMOTE` is `true` (only
- *   in a cloud session: on a laptop the person's own hooks capture). On SessionStart it installs
- *   the seshi release that wrote it when the VM has none, and signs in with `--proxy-auth`; on
- *   every event it hands the payload to `seshi hook claude-code <event>`.
- * - seshi's hooks in `.claude/settings.json`, each running that script.
- *
- * No secret is committed: the token reaches the server as the cloud environment's network
- * secret, which the environment's proxy adds to each request to the server's host.
- *
- * seshi's Claude Code plugin does the same for an org that enables it in server-managed settings
- * instead: its hooks run `pluginScript()` (`plugin/hooks/capture.sh`), which shares the script's
- * body and reads the server from the settings' `env`. */
+ * In a session where a repository's hooks have signed in, every other seshi leaves the session to
+ * them (`capture.ts`), so it is uploaded once. No secret is committed or set: the token reaches the
+ * server as the cloud environment's network secret, which the environment's proxy adds to each
+ * request to the server's host. */
 
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -27,9 +27,8 @@ import {
   plannedText,
   readJsonConfig,
 } from "@seshi/kit";
-import { AGENT, CLAUDE_CODE_EVENTS } from "./capture";
+import { AGENT, CLAUDE_CODE_EVENTS, CLOUD_SCRIPT, cloudFolder } from "./capture";
 
-export const CLOUD_SCRIPT = ".claude/seshi-cloud.sh";
 const SETTINGS = ".claude/settings.json";
 /** SessionStart may install seshi with npm first. */
 const START_TIMEOUT = 180;
@@ -48,13 +47,28 @@ export interface CloudOptions {
  * reads inside quotes (no quote, `$`, backtick or backslash) and no whitespace. */
 const SAFE_SERVER = /^https?:\/\/[A-Za-z0-9._~:/?#[\]@!&()*+,;=%-]+$/;
 const SAFE_VERSION = /^[0-9A-Za-z.+-]+$/;
+/** A seshi release, as npm names it: never a tag, a URL or an alias. */
+const RELEASE = "[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?";
+
+/** The shell that leaves \`seshi\` (the program \`seshi\` names) at the release \`$version\` names:
+ * installed with npm (\`-g\` and \`where\`) unless it already is that release (another may not sign
+ * in this way). */
+function install(seshi: string, where: string): string {
+  return `if [ "$(${seshi} --version 2>/dev/null)" != "seshi $version" ]; then
+  npm install -g${where} "@dosu/seshi@$version" >/dev/null 2>&1 ||
+    { say "could not install @dosu/seshi@$version"; exit 0; }
+  [ "$(${seshi} --version 2>/dev/null)" = "seshi $version" ] ||
+    { say "installed @dosu/seshi@$version, but $(command -v ${seshi} || echo "no seshi") is not that release"; exit 0; }
+fi`;
+}
+
+/** Indents every line of \`text\` by two spaces. */
+const indent = (text: string) => text.replace(/^/gm, "  ");
 
 export function cloudScript(server: string, version: string): string {
   if (!SAFE_SERVER.test(server)) throw new Error(`'${server}' cannot go in the hook script`);
   if (!SAFE_VERSION.test(version)) throw new Error(`'${version}' is not a seshi version`);
-  // The host to read, and a hash of the whole URL so that no two servers share a directory.
-  const key = createHash("sha256").update(server).digest("hex").slice(0, 16);
-  const host = new URL(server).hostname.replace(/[^A-Za-z0-9.-]/g, "_");
+  const folder = cloudFolder(server);
   return `#!/bin/sh
 # Written by \`seshi capture install ${AGENT} --cloud\`: captures this repository's Claude Code
 # cloud sessions to ${server}. It does nothing outside a cloud session.
@@ -64,72 +78,87 @@ export function cloudScript(server: string, version: string): string {
 server='${server}'
 version='${version}'
 event="$1"
-${cloudCapture(`${host}-${key}`)}`;
-}
-
-/** The script seshi's Claude Code plugin runs on each event, `plugin/hooks/capture.sh`, which
- * `capture.test.ts` keeps equal to this. Outside a cloud session it is the plugin's hook as on a
- * laptop. In one, it captures as `cloudScript` does, to the server the org sets as `SESHI_SERVER`
- * in its managed settings' `env` (a name seshi's CLI reads as its server, and the server ignores),
- * installing the seshi release named by `DOSU_SESHI_VERSION` (not a `SESHI_` name: seshi's CLI
- * refuses a `SESHI_*` variable that is not one of its settings). */
-export function pluginScript(): string {
-  return `#!/bin/sh
-# seshi's Claude Code plugin runs this on each of Claude Code's events. It is pluginScript() in
-# integrations/claude-code/src/cloud.ts: change it there.
-event="$1"
-# Outside a cloud session, the plugin's hook as it always was.
-[ "$CLAUDE_CODE_REMOTE" = "true" ] || exec seshi hook ${AGENT} "$event"
-# A repository with seshi's own cloud hooks (seshi capture install ${AGENT} --cloud) captures
-# through them: both would upload each session twice.
-[ -f "$CLAUDE_PROJECT_DIR/${CLOUD_SCRIPT}" ] && exit 0
-# The server and the seshi release come from the org's managed settings (env). The token does
-# not: it is the cloud environment's network secret for the server's host.
-server="$SESHI_SERVER"
-[ -n "$server" ] || exit 0
-version="\${DOSU_SESHI_VERSION:-latest}"
-# The folder cloudScript() names for this server: its host, and a hash of the whole URL.
-host=\${server#*://}
-host=\${host%%[/?#]*}
-host=$(printf '%s' "\${host%:[0-9]*}" | tr -c 'A-Za-z0-9.-' _)
-key=$(printf '%s' "$server" | { sha256sum || shasum -a 256; } 2>/dev/null | cut -c1-16)
-[ \${#key} -eq 16 ] || { echo "seshi: found neither sha256sum nor shasum" >&2; exit 0; }
-${cloudCapture("$host-$key")}`;
-}
-
-/** What both scripts do in a cloud session once `server`, `version` and `event` are set: sign in
- * on SessionStart, then hand each event to seshi, in the folders `seshi-cloud-<name>`. */
-function cloudCapture(name: string): string {
-  return `# Every seshi command here uploads to this server, with a CLI config, capture state, spool and
+say() { echo "seshi: $*" >&2; }
+# Every seshi command here uploads to this server, with a CLI config, capture state, spool and
 # uploader of its own, kept apart from those of any other server: nothing another seshi on the
-# VM set up reads or sends these sessions.
+# VM set up reads or sends these sessions. It is a seshi of its own too, installed in the state
+# folder, so it stays the release this script names whatever seshi another hook installs.
 SESHI_SERVER="$server"
-XDG_CONFIG_HOME="$HOME/.config/seshi-cloud-${name}"
-XDG_STATE_HOME="$HOME/.local/state/seshi-cloud-${name}"
+XDG_CONFIG_HOME="$HOME/.config/${folder}"
+XDG_STATE_HOME="$HOME/.local/state/${folder}"
 export SESHI_SERVER XDG_CONFIG_HOME XDG_STATE_HOME
+seshi="$XDG_STATE_HOME/npm/bin/seshi"
 # Set once a sign-in to this server succeeded on this VM; no event is captured before then. A
 # later SessionStart (resume, clear, compact) whose sign-in fails keeps it, so one failed retry
 # does not stop the rest of the session.
 ready="$XDG_STATE_HOME/signed-in"
 if [ "$event" = SessionStart ]; then
   payload=$(cat)
-  if ! command -v seshi >/dev/null 2>&1; then
-    npm install -g "@dosu/seshi@$version" >/dev/null 2>&1 ||
-      { echo "seshi: could not install @dosu/seshi@$version" >&2; exit 0; }
-    command -v seshi >/dev/null 2>&1 ||
-      { echo "seshi: installed @dosu/seshi@$version, but seshi is not on PATH" >&2; exit 0; }
-  fi
-  seshi login --server "$server" --proxy-auth >/dev/null || {
-    echo "seshi: could not sign in to $server; is its host an allowed domain with a network secret?" >&2
+${indent(install('"$seshi"', ' --prefix "$XDG_STATE_HOME/npm"'))}
+  "$seshi" login --server "$server" --proxy-auth >/dev/null || {
+    say "could not sign in to $server; is its host an allowed domain with a network secret?"
     [ -f "$ready" ] || exit 0
   }
   mkdir -p "$XDG_STATE_HOME" && : >"$ready"
-  printf '%s' "$payload" | seshi hook ${AGENT} SessionStart
+  # The session's own seshi commands (the /session-capture skill, seshi capture status) use these
+  # folders too: Claude Code sets CLAUDE_ENV_FILE's lines for each command it runs, and this puts
+  # first on their PATH a seshi that runs this one with them.
+  case "$HOME" in
+  *\\'*) say "could not point the session's seshi commands at $server: $HOME has a quote" ;;
+  *)
+    if [ -n "$CLAUDE_ENV_FILE" ] && mkdir -p "$XDG_STATE_HOME/bin"; then
+      printf "#!/bin/sh\\nSESHI_SERVER='%s' XDG_CONFIG_HOME='%s' XDG_STATE_HOME='%s' exec '%s' \\"\\$@\\"\\n" \\
+        "$server" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$seshi" >"$XDG_STATE_HOME/bin/seshi" &&
+        chmod +x "$XDG_STATE_HOME/bin/seshi" &&
+        printf "export PATH='%s':\\"\\$PATH\\"\\n" "$XDG_STATE_HOME/bin" >>"$CLAUDE_ENV_FILE"
+    fi
+    ;;
+  esac
+  printf '%s' "$payload" | "$seshi" hook ${AGENT} SessionStart
   exit 0
 fi
 [ -f "$ready" ] || exit 0
-command -v seshi >/dev/null 2>&1 || exit 0
-seshi hook ${AGENT} "$event"
+[ -x "$seshi" ] || exit 0
+"$seshi" hook ${AGENT} "$event"
+exit 0
+`;
+}
+
+/** The script seshi's Claude Code plugin runs on SessionStart, beside its `seshi hook claude-code
+ * SessionStart` (`plugin/hooks/capture.sh`, which `capture.test.ts` keeps equal to this for the
+ * repository's version, and `scripts/release-version.ts` writes at each release). Outside a
+ * cloud session it does nothing. In one, it installs `version` (or the release the org pins as
+ * `DOSU_SESHI_CLOUD_VERSION`) and signs seshi in to the server the org names as
+ * `DOSU_SESHI_CLOUD_SERVER`, with the VM's own seshi config: the plugin's hooks, the
+ * `/session-capture` skill and every seshi command in the session then use that sign-in. Neither
+ * name starts with `SESHI_`: managed settings' `env` reaches laptops too, where seshi's CLI reads
+ * `SESHI_SERVER` as its server and refuses a `SESHI_*` name that is not one of its settings. */
+export function pluginScript(version: string): string {
+  if (!new RegExp(`^${RELEASE}$`).test(version)) throw new Error(`'${version}' is not a release`);
+  return `#!/bin/sh
+# seshi's Claude Code plugin runs this on SessionStart, beside \`seshi hook ${AGENT} SessionStart\`.
+# It is pluginScript() in integrations/claude-code/src/cloud.ts: change it there.
+# Outside a Claude Code cloud session it does nothing.
+[ "$CLAUDE_CODE_REMOTE" = "true" ] || exit 0
+# In one, it sets seshi up for the server the org names in its managed settings (env), so that
+# the plugin's hooks capture the session as on a laptop. The token is not in the settings: it is
+# the cloud environment's network secret for the server's host, which its proxy adds.
+server="$DOSU_SESHI_CLOUD_SERVER"
+[ -n "$server" ] || exit 0
+version="\${DOSU_SESHI_CLOUD_VERSION:-${version}}"
+log="\${XDG_STATE_HOME:-$HOME/.local/state}/seshi/cloud-setup.log"
+say() {
+  echo "seshi: $*" >&2
+  mkdir -p "\${log%/*}" && echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >>"$log"
+}
+printf '%s\\n' "$version" | grep -Eqx '${RELEASE}' ||
+  { say "DOSU_SESHI_CLOUD_VERSION '$version' is not a seshi release (X.Y.Z)"; exit 0; }
+payload=$(cat)
+${install("seshi", "")}
+seshi login --server "$server" --proxy-auth >/dev/null ||
+  { say "could not sign in to $server; is its host an allowed domain with a network secret?"; exit 0; }
+say "signed in to $server with seshi $version"
+printf '%s' "$payload" | seshi hook ${AGENT} SessionStart
 exit 0
 `;
 }

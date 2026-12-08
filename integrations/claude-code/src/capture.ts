@@ -12,6 +12,7 @@
  * and Claude Code sets them for every command it runs afterwards in that session: that is how
  * `seshi capture off --session` (the `/session-capture` skill) knows which session it is in. */
 
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
@@ -51,6 +52,54 @@ import {
 import { redactClaudeToolCalls } from "./tool-calls";
 
 export const AGENT = "claude-code";
+
+/** The script `seshi capture install claude-code --cloud` commits to a repository. */
+export const CLOUD_SCRIPT = ".claude/seshi-cloud.sh";
+
+/** The folder, under `~/.config` and `~/.local/state`, that a repository's committed cloud hooks
+ * keep seshi's config and state in for `server`: its host to read, and a hash of the whole URL
+ * so that no two servers share one. */
+export function cloudFolder(server: string): string {
+  const key = createHash("sha256").update(server).digest("hex").slice(0, 16);
+  const host = new URL(server).hostname.replace(/[^A-Za-z0-9.-]/g, "_");
+  return `seshi-cloud-${host}-${key}`;
+}
+
+/** In a Claude Code cloud session, a repository's committed cloud hooks capture it once they
+ * have signed in on this VM (their `signed-in` file): every other seshi leaves the session to
+ * them, so it is uploaded once. Until then (hooks that managed settings keep from running, a
+ * sign-in that failed), it is not theirs. */
+function leftToRepository(host: CaptureHost): string | undefined {
+  const project = host.env.CLAUDE_PROJECT_DIR;
+  if (host.env.CLAUDE_CODE_REMOTE !== "true" || !project) return undefined;
+  let folder: string;
+  let server: string | undefined;
+  try {
+    server = /^server='([^']+)'$/m.exec(readFileSync(join(project, CLOUD_SCRIPT), "utf8"))?.[1];
+    if (!server) return undefined;
+    folder = cloudFolder(server);
+  } catch {
+    return undefined;
+  }
+  if (basename(host.env.XDG_STATE_HOME ?? "") === folder) return undefined;
+  if (!existsSync(join(host.home, ".local", "state", folder, "signed-in"))) return undefined;
+  return `left to the repository's own cloud hooks (${CLOUD_SCRIPT}), which capture it to ${server}`;
+}
+
+/** A Claude Code cloud session with several repositories starts in the folder above their
+ * clones, which is no repository: the clones in it, so that seshi judges the session by each of
+ * them and an exclusion that names any one keeps the whole session off. */
+function clonesUnder(cwd: string, host: CaptureHost): string[] | undefined {
+  if (host.env.CLAUDE_CODE_REMOTE !== "true" || existsSync(join(cwd, ".git"))) return undefined;
+  try {
+    return readdirSync(cwd)
+      .map((name) => join(cwd, name))
+      .filter((folder) => existsSync(join(folder, ".git")))
+      .sort();
+  } catch {
+    return undefined;
+  }
+}
 
 export function claudeDir(host: CaptureHost): string {
   const configured = host.env.CLAUDE_CONFIG_DIR;
@@ -135,6 +184,8 @@ const HOOKS: ClaudeStyleHooks = {
     };
   },
   otherAgent,
+  leftTo: leftToRepository,
+  folders: clonesUnder,
 };
 
 /** The events install hooks Claude Code for, in order: checked against `EVENTS`, so a renamed

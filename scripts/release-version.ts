@@ -5,7 +5,9 @@
  * (deploy/compose/compose.yaml), so a checkout of the release's tag runs that release's image, and
  * the OpenTofu pins in deploy/tofu: each example's module sources (`?ref=vX.Y.Z`) and each module's
  * default image tag (a `"X.Y.Z" # seshi-release` default), so a module at a tag runs that tag's
- * image and an example uses the modules of the release it came with. Exported for its test. */
+ * image and an example uses the modules of the release it came with, and the release the Claude
+ * Code plugin installs in a cloud session (its hooks/capture.sh), so a plugin at a tag installs
+ * that tag's seshi. Exported for its test. */
 
 import { join } from "node:path";
 
@@ -32,6 +34,19 @@ export function syncKitImage(source: string, version: string): string {
     throw new Error(`${KIT_COMPOSE_FILE}: ${pins.length} KIT_IMAGE_TAG pins, expected exactly one`);
   }
   return source.replace(KIT_PIN, `$1${version}$2`);
+}
+
+/** The Claude Code plugin's cloud setup script: one `${DOSU_SESHI_CLOUD_VERSION:-X.Y.Z}` default. */
+export const PLUGIN_SCRIPT = "integrations/claude-code/plugin/hooks/capture.sh";
+
+const PLUGIN_PIN = /(\$\{DOSU_SESHI_CLOUD_VERSION:-)[^}]+(\})/g;
+
+export function syncPluginScript(source: string, version: string): string {
+  const pins = source.match(PLUGIN_PIN) ?? [];
+  if (pins.length !== 1) {
+    throw new Error(`${PLUGIN_SCRIPT}: ${pins.length} release pins, expected exactly one`);
+  }
+  return source.replace(PLUGIN_PIN, `$1${version}$2`);
 }
 
 /** The OpenTofu files that pin a release: module sources and default image tags. */
@@ -99,6 +114,11 @@ export async function setVersion(root: string, version: string): Promise<void> {
   }
   if (pins === 0) throw new Error(`${TOFU_DIR}: no release pins (?ref=v… or # seshi-release)`);
   console.log(`${TOFU_DIR}: ${pins} pins at ${version}`);
+  const pluginPath = join(root, PLUGIN_SCRIPT);
+  const plugin = await Bun.file(pluginPath).text();
+  const pluginSynced = syncPluginScript(plugin, version);
+  if (pluginSynced !== plugin) await Bun.write(pluginPath, pluginSynced);
+  console.log(`${PLUGIN_SCRIPT}: ${version}`);
 }
 
 if (import.meta.main) {

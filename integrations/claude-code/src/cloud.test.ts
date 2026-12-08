@@ -11,15 +11,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyFileChanges } from "@seshi/kit";
+import { VERSION } from "@seshi/model";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CLAUDE_CODE_EVENTS } from "./capture";
-import {
-  CLOUD_SCRIPT,
-  cloudInstallChanges,
-  cloudInstallPlan,
-  cloudScript,
-  cloudUninstallChanges,
-} from "./cloud";
+import { CLAUDE_CODE_EVENTS, CLOUD_SCRIPT } from "./capture";
+import { cloudInstallChanges, cloudInstallPlan, cloudScript, cloudUninstallChanges } from "./cloud";
 
 const SERVER = "https://seshi.acme.com";
 let repo: string;
@@ -117,36 +112,65 @@ describe("seshi's cloud hooks in a repository", () => {
 
 const home = () => join(repo, "home");
 const cloudDir = (server: string) => cloudScript(server, "1.0.0").match(/seshi-cloud-[^"/]+/)?.[0];
+const log = () => join(repo, "calls.log");
+const PAYLOAD = '{"session_id":"s1"}';
 
-/** Runs a script with a fake `seshi` and `npm` on PATH, which log how they were called (and
- * seshi the input it was given), as Claude Code runs a hook in the repository. */
-function runScript(script: string, event: string, env: Record<string, string>, withSeshi = true) {
-  const bin = join(repo, "bin");
-  mkdirSync(bin, { recursive: true });
-  const log = join(repo, "calls.log");
-  rmSync(log, { force: true });
-  const fake = (name: string) => {
-    const file = join(bin, name);
-    const exits =
-      name === "seshi"
-        ? 'case "$1" in login) exit "$FAIL_LOGIN";; hook) exit "$HOOK_EXIT";; esac\n'
-        : "";
-    const lines = [
+/** A fake `seshi`, at `release`, in `dir`: it says its version (from `seshi.version` beside it),
+ * and logs every other call (with the server and folders it runs with) and a hook's input. */
+function fakeSeshi(dir: string, release: string) {
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "seshi");
+  writeFileSync(`${file}.version`, release);
+  writeFileSync(
+    file,
+    [
       "#!/bin/sh",
+      'case "$1" in --version) echo "seshi $(cat "$0.version")"; exit 0;; esac',
       '[ -n "$SESHI_SERVER" ] && SENT_TO=" (to $SESHI_SERVER)"',
-      `echo "$XDG_CONFIG_HOME $XDG_STATE_HOME" > '${log}.dirs'`,
-      `echo "${name} $*$SENT_TO" >> '${log}'`,
-      `cat > '${log}.input'`,
-    ].join("\n");
-    writeFileSync(file, `${lines}\n${exits}`);
-    chmodSync(file, 0o755);
-  };
-  if (withSeshi) fake("seshi");
-  fake("npm");
-  const result = spawnSync("sh", [script, event], {
-    input: '{"session_id":"s1"}',
+      `echo "$XDG_CONFIG_HOME $XDG_STATE_HOME" > '${log()}.dirs'`,
+      `echo "seshi $*$SENT_TO" >> '${log()}'`,
+      `if [ "$1" = hook ]; then cat > '${log()}.input'; else cat > /dev/null; fi`,
+      'case "$1" in login) exit "$FAIL_LOGIN";; hook) exit "$HOOK_EXIT";; esac',
+      "",
+    ].join("\n"),
+  );
+  chmodSync(file, 0o755);
+}
+
+/** Runs a script as Claude Code runs a hook, with `npm` on PATH: a fake whose `install -g
+ * [--prefix <dir>] @dosu/seshi@<release>` puts a fake seshi at that release in `<dir>/bin`, or in
+ * `bin` on the PATH, and logs the call. `seshi` names the release already on the PATH, if any. */
+function runScript(
+  script: string,
+  args: string[],
+  env: Record<string, string>,
+  seshi: string | undefined = "1.2.3",
+) {
+  const bin = join(repo, "bin");
+  rmSync(bin, { recursive: true, force: true });
+  if (seshi) fakeSeshi(bin, seshi);
+  const npm = join(repo, "npm-bin");
+  mkdirSync(npm, { recursive: true });
+  writeFileSync(
+    join(npm, "npm"),
+    [
+      "#!/bin/sh",
+      `echo "npm $*" >> '${log()}'`,
+      '[ -z "$FAIL_NPM" ] || exit 1',
+      `dir='${bin}'`,
+      'while [ $# -gt 0 ]; do case "$1" in --prefix) dir="$2/bin"; shift;; @dosu/seshi@*) release=$(echo "$1" | sed "s/.*@//");; esac; shift; done',
+      `mkdir -p "$dir" && cp '${join(repo, "template", "seshi")}' "$dir/seshi"`,
+      'echo "$release" > "$dir/seshi.version"',
+      "",
+    ].join("\n"),
+  );
+  chmodSync(join(npm, "npm"), 0o755);
+  fakeSeshi(join(repo, "template"), "0.0.0");
+  rmSync(log(), { force: true });
+  const result = spawnSync("sh", [script, ...args], {
+    input: PAYLOAD,
     env: {
-      PATH: `${bin}:/usr/bin:/bin`,
+      PATH: `${env.PATH_FIRST ?? ""}${bin}:${npm}:/usr/bin:/bin`,
       HOME: home(),
       CLAUDE_PROJECT_DIR: repo,
       FAIL_LOGIN: "0",
@@ -155,13 +179,23 @@ function runScript(script: string, event: string, env: Record<string, string>, w
     },
     encoding: "utf8",
   });
-  const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
-  const dirs = existsSync(`${log}.dirs`) ? readFileSync(`${log}.dirs`, "utf8").trim() : "";
-  rmSync(`${log}.dirs`, { force: true });
-  return { code: result.status, calls, dirs };
+  const calls = existsSync(log()) ? readFileSync(log(), "utf8").trim().split("\n") : [];
+  const dirs = existsSync(`${log()}.dirs`) ? readFileSync(`${log()}.dirs`, "utf8").trim() : "";
+  rmSync(`${log()}.dirs`, { force: true });
+  return { code: result.status, calls, dirs, stderr: result.stderr };
 }
 
 describe("the script", () => {
+  const folders = (server = SERVER) =>
+    `${home()}/.config/${cloudDir(server)} ${home()}/.local/state/${cloudDir(server)}`;
+  /** Runs the repository's script, its own seshi (in its state folder) already installed. */
+  function run(event: string, env: Record<string, string>, server = SERVER) {
+    install(server);
+    fakeSeshi(join(home(), ".local/state", cloudDir(server) ?? "", "npm/bin"), "1.2.3");
+    const { stderr: _, ...ran } = runScript(join(repo, CLOUD_SCRIPT), [event], env, undefined);
+    return ran;
+  }
+
   it("gives every server URL a directory of its own", () => {
     const dirs = [
       "https://seshi.example.com/a/b",
@@ -172,11 +206,7 @@ describe("the script", () => {
     expect(new Set(dirs).size).toBe(4);
     expect(dirs[0]).toMatch(/^seshi-cloud-seshi\.example\.com-[0-9a-f]{16}$/);
   });
-  /** Runs the script with a fake `seshi` and `npm` on PATH, which log how they were called. */
-  function run(event: string, env: Record<string, string>, withSeshi = true, server = SERVER) {
-    install(server);
-    return runScript(join(repo, CLOUD_SCRIPT), event, env, withSeshi);
-  }
+
   it("does nothing outside a cloud session", () => {
     expect(run("Stop", {})).toEqual({ code: 0, calls: [], dirs: "" });
     expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "false" })).toEqual({
@@ -191,12 +221,13 @@ describe("the script", () => {
     expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "true" })).toEqual({
       code: 0,
       // A config, state, spool and uploader of its own: no other seshi on the VM sends these.
-      dirs: `${home()}/.config/${cloudDir(SERVER)} ${home()}/.local/state/${cloudDir(SERVER)}`,
+      dirs: folders(),
       calls: [
         `seshi login --server ${SERVER} --proxy-auth${to}`,
         `seshi hook claude-code SessionStart${to}`,
       ],
     });
+    expect(readFileSync(`${log()}.input`, "utf8")).toBe(PAYLOAD);
     expect(run("Stop", { CLAUDE_CODE_REMOTE: "true" }).calls).toEqual([
       `seshi hook claude-code Stop${to}`,
     ]);
@@ -225,80 +256,126 @@ describe("the script", () => {
     const other = "https://seshi.other.com:8443/team";
     const remote = { CLAUDE_CODE_REMOTE: "true" };
     // Signed in to the other server first, then this repository names SERVER and its sign-in fails.
-    expect(run("SessionStart", remote, true, other).dirs).toBe(
-      `${home()}/.config/${cloudDir(other)} ${home()}/.local/state/${cloudDir(other)}`,
-    );
+    expect(run("SessionStart", remote, other).dirs).toBe(folders(other));
     run("SessionStart", { ...remote, FAIL_LOGIN: "1" });
     expect(run("Stop", remote).calls).toEqual([]);
     // The other server's own events still go to it alone.
-    expect(run("Stop", remote, true, other).calls).toEqual([
-      `seshi hook claude-code Stop (to ${other})`,
-    ]);
+    expect(run("Stop", remote, other).calls).toEqual([`seshi hook claude-code Stop (to ${other})`]);
   });
 
-  it("installs its own seshi release on a VM without one", () => {
-    const { calls } = run("SessionStart", { CLAUDE_CODE_REMOTE: "true" }, false);
-    expect(calls[0]).toBe(`npm install -g @dosu/seshi@1.2.3 (to ${SERVER})`);
+  it("installs its own release in its state folder, whatever seshi the VM has", () => {
+    install();
+    const state = `${home()}/.local/state/${cloudDir(SERVER)}`;
+    const ran = runScript(
+      join(repo, CLOUD_SCRIPT),
+      ["SessionStart"],
+      {
+        CLAUDE_CODE_REMOTE: "true",
+      },
+      "9.9.9",
+    );
+    expect(ran.calls).toEqual([
+      `npm install -g --prefix ${state}/npm @dosu/seshi@1.2.3`,
+      `seshi login --server ${SERVER} --proxy-auth (to ${SERVER})`,
+      `seshi hook claude-code SessionStart (to ${SERVER})`,
+    ]);
+    expect(readFileSync(`${log()}.input`, "utf8")).toBe(PAYLOAD);
+    expect(existsSync(`${state}/npm/bin/seshi`)).toBe(true);
+  });
+
+  it("points the session's own seshi commands at its folders, so /session-capture off reaches its uploader", () => {
+    const envFile = join(repo, "claude-env");
+    run("SessionStart", { CLAUDE_CODE_REMOTE: "true", CLAUDE_ENV_FILE: envFile });
+    // Claude Code runs each command after the env file's lines; a seshi the VM has comes later.
+    const command = runScript(
+      "-c",
+      [`. '${envFile}' && seshi capture off --session s1`],
+      { CLAUDE_CODE_REMOTE: "true" },
+      "1.2.3",
+    );
+    expect(command.calls).toEqual([`seshi capture off --session s1 (to ${SERVER})`]);
+    expect(command.dirs).toBe(folders());
   });
 });
 
-describe("the plugin's script", () => {
+describe("the plugin's cloud setup", () => {
   const script = join(import.meta.dirname, "../plugin/hooks/capture.sh");
-  const cloud = { CLAUDE_CODE_REMOTE: "true", SESHI_SERVER: SERVER };
-  const to = ` (to ${SERVER})`;
+  const cloud = { CLAUDE_CODE_REMOTE: "true", DOSU_SESHI_CLOUD_SERVER: SERVER };
+  const plugin = (env: Record<string, string>, seshi?: string) => {
+    const { stderr: _, ...ran } = runScript(script, [], env, seshi);
+    return ran;
+  };
 
-  it("is the plugin's hook outside a cloud session, input and exit code as they were", () => {
-    expect(runScript(script, "Stop", { SESHI_SERVER: SERVER, HOOK_EXIT: "3" })).toEqual({
-      code: 3,
-      calls: [`seshi hook claude-code Stop${to}`],
-      // The person's own seshi: its config and state, not a cloud folder.
+  it("does nothing outside a cloud session, nor in one where the org names no server", () => {
+    expect(plugin({ DOSU_SESHI_CLOUD_SERVER: SERVER }, VERSION)).toEqual({
+      code: 0,
+      calls: [],
       dirs: "",
     });
-    expect(readFileSync(join(repo, "calls.log.input"), "utf8")).toBe('{"session_id":"s1"}');
-  });
-
-  it("leaves a cloud session to a repository's own cloud hooks", () => {
-    install();
-    expect(runScript(script, "SessionStart", cloud)).toEqual({ code: 0, calls: [], dirs: "" });
-  });
-
-  it("does nothing in a cloud session when the org names no server", () => {
-    expect(runScript(script, "SessionStart", { CLAUDE_CODE_REMOTE: "true" })).toEqual({
+    expect(plugin({ CLAUDE_CODE_REMOTE: "true" }, VERSION)).toEqual({
       code: 0,
       calls: [],
       dirs: "",
     });
   });
 
-  it("signs in through the proxy and hands each event to seshi, in the per-repo route's folders", () => {
-    expect(runScript(script, "SessionStart", cloud)).toEqual({
+  it("installs the plugin's own release on a VM without seshi, signs it in through the proxy, and starts the session", () => {
+    expect(plugin(cloud)).toEqual({
       code: 0,
-      dirs: `${home()}/.config/${cloudDir(SERVER)} ${home()}/.local/state/${cloudDir(SERVER)}`,
       calls: [
-        `seshi login --server ${SERVER} --proxy-auth${to}`,
-        `seshi hook claude-code SessionStart${to}`,
+        `npm install -g @dosu/seshi@${VERSION}`,
+        `seshi login --server ${SERVER} --proxy-auth`,
+        "seshi hook claude-code SessionStart",
       ],
+      // The VM's own seshi config and state, which the plugin's hooks and the session's seshi
+      // commands use too: no SESHI_SERVER, which a laptop would read as well.
+      dirs: "",
     });
-    expect(runScript(script, "Stop", cloud).calls).toEqual([`seshi hook claude-code Stop${to}`]);
-    const other = "https://seshi.other.com:8443/team";
-    expect(runScript(script, "Stop", { ...cloud, SESHI_SERVER: other }).calls).toEqual([]);
+    expect(readFileSync(`${log()}.input`, "utf8")).toBe(PAYLOAD);
+    expect(readFileSync(join(home(), ".local/state/seshi/cloud-setup.log"), "utf8")).toContain(
+      `signed in to ${SERVER} with seshi ${VERSION}`,
+    );
   });
 
-  it("captures nothing when the sign-in fails", () => {
-    expect(runScript(script, "SessionStart", { ...cloud, FAIL_LOGIN: "1" })).toMatchObject({
+  it("keeps a seshi that is the release, and installs the one the org pins over another", () => {
+    expect(plugin(cloud, VERSION).calls[0]).toBe(`seshi login --server ${SERVER} --proxy-auth`);
+    expect(plugin({ ...cloud, DOSU_SESHI_CLOUD_VERSION: "0.1.0" }, "9.9.9").calls).toEqual([
+      "npm install -g @dosu/seshi@0.1.0",
+      `seshi login --server ${SERVER} --proxy-auth`,
+      "seshi hook claude-code SessionStart",
+    ]);
+  });
+
+  it("signs nothing in when the pinned release is not the seshi on PATH after the install", () => {
+    fakeSeshi(join(repo, "first"), "9.9.9");
+    const ran = runScript(
+      script,
+      [],
+      { ...cloud, PATH_FIRST: `${join(repo, "first")}:` },
+      undefined,
+    );
+    expect(ran.calls).toEqual([`npm install -g @dosu/seshi@${VERSION}`]);
+    expect(ran.stderr).toContain(`is not that release`);
+    expect(ran.code).toBe(0);
+  });
+
+  it("refuses a pin that is not a release, such as a tag, a URL or an alias", () => {
+    for (const pin of ["latest", "https://evil.example/seshi.tgz", "npm:evil@1.0.0", "1.0"]) {
+      const ran = runScript(script, [], { ...cloud, DOSU_SESHI_CLOUD_VERSION: pin }, undefined);
+      expect(ran.calls).toEqual([]);
+      expect(ran.stderr).toContain("is not a seshi release");
+      expect(ran.code).toBe(0);
+    }
+  });
+
+  it("starts nothing when the install or the sign-in fails, and never fails the session", () => {
+    expect(plugin({ ...cloud, FAIL_NPM: "1" })).toMatchObject({
       code: 0,
-      calls: [`seshi login --server ${SERVER} --proxy-auth${to}`],
+      calls: [`npm install -g @dosu/seshi@${VERSION}`],
     });
-    expect(runScript(script, "Stop", cloud).calls).toEqual([]);
-  });
-
-  it("installs the latest seshi on a VM without one, or the release the org pins", () => {
-    expect(runScript(script, "SessionStart", cloud, false).calls[0]).toBe(
-      `npm install -g @dosu/seshi@latest${to}`,
-    );
-    const pinned = { ...cloud, DOSU_SESHI_VERSION: "0.57.0" };
-    expect(runScript(script, "SessionStart", pinned, false).calls[0]).toBe(
-      `npm install -g @dosu/seshi@0.57.0${to}`,
-    );
+    expect(plugin({ ...cloud, FAIL_LOGIN: "1" }, VERSION)).toMatchObject({
+      code: 0,
+      calls: [`seshi login --server ${SERVER} --proxy-auth`],
+    });
   });
 });

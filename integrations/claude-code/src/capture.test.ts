@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, commandLine, hookHandler, SKILL_MARKER } from "@seshi/kit";
+import { VERSION } from "@seshi/model";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CLAUDE_CODE_CAPTURE,
@@ -20,11 +21,12 @@ import {
   chainedStatusPath,
   claudeAccountIds,
   claudeCodeInstaller,
+  cloudFolder,
   identifyClaudeTranscript,
   locateClaudeTranscript,
   sessionCaptureSkill,
 } from "./capture";
-import { pluginScript } from "./cloud";
+import { cloudScript, pluginScript } from "./cloud";
 
 const HOOKS = join(import.meta.dirname, "../testdata/hooks");
 const payload = (name: string) => JSON.parse(readFileSync(join(HOOKS, `${name}.json`), "utf8"));
@@ -211,6 +213,60 @@ describe("Claude Code's hooks run by other agents", () => {
     ]) {
       expect(parse("Stop", { ...stop, transcript_path: path }).ignored).toBeUndefined();
     }
+  });
+});
+
+describe("Claude Code's hooks in a cloud session", () => {
+  const SERVER = "https://seshi.acme.com";
+  const stop = (cwd: string) => ({ hook_event_name: "Stop", session_id: "s1", cwd });
+  const cloud = (project: string, more: Record<string, string> = {}) => ({
+    ...host,
+    env: { CLAUDE_CODE_REMOTE: "true", CLAUDE_PROJECT_DIR: project, ...more },
+  });
+  /** A repository whose committed cloud hooks name SERVER, signed in on this VM or not. */
+  const repository = (signedIn: boolean) => {
+    const project = join(home, "app");
+    mkdirSync(join(project, ".claude"), { recursive: true });
+    writeFileSync(join(project, ".claude", "seshi-cloud.sh"), cloudScript(SERVER, "1.2.3"));
+    const state = join(home, ".local", "state", cloudFolder(SERVER));
+    mkdirSync(state, { recursive: true });
+    if (signedIn) writeFileSync(join(state, "signed-in"), "");
+    return { project, state };
+  };
+
+  it("leaves the session to the repository's own cloud hooks once they have signed in", () => {
+    const { project, state } = repository(true);
+    expect(parse("Stop", stop(project), cloud(project))).toMatchObject({
+      captures: [],
+      ignored: expect.stringContaining(`which capture it to ${SERVER}`),
+    });
+    // Their own seshi, in their state folder, captures it.
+    expect(
+      parse("Stop", stop(project), cloud(project, { XDG_STATE_HOME: state })).captures,
+    ).toHaveLength(1);
+    // On a laptop, the person's hooks capture as ever.
+    const laptop = { ...host, env: { CLAUDE_PROJECT_DIR: project } };
+    expect(parse("Stop", stop(project), laptop).captures).toHaveLength(1);
+  });
+
+  it("captures the session while those hooks have not signed in (blocked, or a failed sign-in)", () => {
+    const { project } = repository(false);
+    expect(parse("Stop", stop(project), cloud(project)).captures).toHaveLength(1);
+  });
+
+  it("judges a session with several repositories by each clone it starts above", () => {
+    const workspace = join(home, "workspace");
+    for (const name of ["payments", "web"])
+      mkdirSync(join(workspace, name, ".git"), { recursive: true });
+    mkdirSync(join(workspace, "notes"));
+    expect(parse("Stop", stop(workspace), cloud(workspace)).captures[0]?.folders).toEqual([
+      join(workspace, "payments"),
+      join(workspace, "web"),
+    ]);
+    // A session in one repository is judged by it, and a laptop's session as ever.
+    const one = join(workspace, "web");
+    expect(parse("Stop", stop(one), cloud(one)).captures[0]?.folders).toBeUndefined();
+    expect(parse("Stop", stop(workspace)).captures[0]?.folders).toBeUndefined();
   });
 });
 
@@ -487,17 +543,19 @@ describe("the installer (F9.6)", () => {
     for (const event of CLAUDE_CODE_EVENTS) {
       expect(hooks[event][0].hooks[0]).toEqual({
         type: "command",
-        command: `sh "\${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh" ${event}`,
-        // SessionStart may install seshi in a cloud session.
-        timeout: event === "SessionStart" ? 180 : 30,
+        command: `seshi hook claude-code ${event}`,
+        timeout: 30,
       });
     }
-    // Outside a cloud session the script runs `seshi hook claude-code <event>`, as the
-    // installer's hooks do; cloud.test.ts runs it.
+    // And on SessionStart the cloud setup, which may install seshi with npm first; it does
+    // nothing outside a cloud session (cloud.test.ts runs it).
+    expect(hooks.SessionStart[0].hooks.slice(1)).toEqual([
+      { type: "command", command: `sh "\${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh"`, timeout: 180 },
+    ]);
     expect(
       readFileSync(join(plugin, "hooks", "capture.sh"), "utf8"),
-      "write plugin/hooks/capture.sh from pluginScript() again (see plugin/README.md)",
-    ).toBe(pluginScript());
+      "write plugin/hooks/capture.sh from pluginScript(VERSION) again (see plugin/README.md)",
+    ).toBe(pluginScript(VERSION));
     expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
       sessionCaptureSkill(["seshi"]),
     );
