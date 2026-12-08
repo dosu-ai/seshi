@@ -154,10 +154,9 @@ export interface InstallStatus {
 
 export interface InstallContext extends CaptureHost {
   command: readonly string[];
-  /** The command an earlier install recorded, when it was another: entries starting with it are
-   * seshi's too, and install moves them to `command`. */
+  /** The command an earlier install recorded, if different: its entries move to `command`. */
   recorded?: readonly string[];
-  /** Commands corroborated by this agent's pre-state installation. */
+  /** Wrappers an install from before the recorded command used (`legacyPrograms`). */
   legacyPrograms?: readonly string[];
 }
 

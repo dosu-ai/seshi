@@ -295,7 +295,7 @@ function hooksConfig(context: InstallContext): { path: string; config: Record<st
   for (const event of CURSOR_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
     const hooks = list(table[event]);
-    // seshi's hook moves to this command where it is; a second one, from an earlier install, goes.
+    // Move seshi's hook in place; drop a duplicate.
     const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commands));
     const kept = hooks.filter((h) => h === ours[0] || !ours.includes(h));
     if (ours[0]) ours[0].command = command;

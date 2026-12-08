@@ -123,8 +123,7 @@ export function commandLine(words: readonly string[]): string {
   return words.map(commandWord).join(" ");
 }
 
-/** The words of a command line as `commandLine` writes it, or as someone quoted it by hand:
- * `"…"` (with `\"` inside) and `'…'` are one word each. */
+/** Split a command line into words, honouring `"…"` (with `\"`) and `'…'`. */
 export function commandWords(line: string): string[] {
   return [...line.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(
     (m) => m[1]?.replace(/\\(["\\])/g, "$1") ?? m[2] ?? (m[3] as string),
@@ -151,7 +150,7 @@ export function isSeshiCommand(program: string, known: readonly string[]): boole
   return /^(?:.*[/\\])?seshi(?:\.exe)?$/i.test(path);
 }
 
-/** Match a complete installed hook command. An unrelated executable can use the same arguments. */
+/** Whether `command` is `<program> hook <agent> <event>` with a program that runs seshi. */
 export function isSeshiHook(
   command: unknown,
   agent: string,
