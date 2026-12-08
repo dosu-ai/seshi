@@ -25,6 +25,7 @@ import {
   payloadObject,
   readJsonConfig,
   stringField,
+  usesStatusLineChain,
   writeFileAtomic,
 } from "./index";
 
@@ -125,6 +126,28 @@ describe("hook commands", () => {
     expect(isSeshiStatusline("my-wrap statusline --chain f", "my-wrap")).toBe(true);
     expect(isSeshiStatusline("my-wrap statusline", "my-wrap")).toBe(true);
     expect(isSeshiStatusline("my-wrapper statusline", "my-wrap")).toBe(false);
+    // The file a status line chains, however its path is quoted.
+    const target = { label: "X", chain: "/h/.x/seshi-statusline.json", args: ["--agent", "x"] };
+    for (const line of [
+      "seshi statusline --agent x --chain /h/.x/seshi-statusline.json",
+      'seshi statusline --agent x --chain "/h/.x/seshi-statusline.json"',
+      "seshi statusline --chain '/h/.x/seshi-statusline.json' --agent x",
+    ]) {
+      expect(usesStatusLineChain(line, target), line).toBe(true);
+    }
+    for (const line of [
+      "seshi statusline --agent x",
+      "seshi statusline --chain /h/.x/other.json",
+      "seshi statusline --chain",
+      "other --chain /h/.x/seshi-statusline.json",
+      undefined,
+    ]) {
+      expect(usesStatusLineChain(line, target), line).toBe(false);
+    }
+    const windows = { ...target, chain: "C:\\Users\\a b\\.x\\seshi-statusline.json" };
+    expect(
+      usesStatusLineChain(`seshi statusline --chain ${commandLine([windows.chain])}`, windows),
+    ).toBe(true);
   });
 });
 

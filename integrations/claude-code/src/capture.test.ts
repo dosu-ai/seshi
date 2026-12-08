@@ -463,6 +463,32 @@ describe("the installer (F9.6)", () => {
     expect(existsSync(chain)).toBe(false);
   });
 
+  it("keeps the line it chains when someone quoted the saved file's path by hand", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { type: "command", command: "~/.claude/my-line.py" };
+    writeFileSync(settings(), JSON.stringify({ statusLine: theirs }));
+    await claudeCodeInstaller.install(context());
+    const chain = chainedStatusPath(context());
+    const quoted = `/opt/seshi/bin/seshi statusline --chain "${chain}"`;
+    const edited = JSON.parse(readFileSync(settings(), "utf8"));
+    writeFileSync(
+      settings(),
+      JSON.stringify({ statusLine: { ...edited.statusLine, command: quoted } }),
+    );
+    // Still chained: install keeps the saved line and seshi's runs it first.
+    await claudeCodeInstaller.install(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine.command).toBe(
+      commandLine(["/opt/seshi/bin/seshi", "statusline", "--chain", chain]),
+    );
+    writeFileSync(
+      settings(),
+      JSON.stringify({ statusLine: { ...edited.statusLine, command: quoted } }),
+    );
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
   it("knows its status line by the command install ran it with, whatever its name", async () => {
     mkdirSync(join(home, ".claude"));
     const theirs = { type: "command", command: "~/.claude/my-line.py" };

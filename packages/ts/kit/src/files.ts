@@ -123,6 +123,14 @@ export function commandLine(words: readonly string[]): string {
   return words.map(commandWord).join(" ");
 }
 
+/** The words of a command line as `commandLine` writes it, or as someone quoted it by hand:
+ * `"…"` (with `\"` inside) and `'…'` are one word each. */
+export function commandWords(line: string): string[] {
+  return [...line.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(
+    (m) => m[1]?.replace(/\\(["\\])/g, "$1") ?? m[2] ?? (m[3] as string),
+  );
+}
+
 function commandWord(word: string): string {
   const w = /^(?:[A-Za-z]:\\|\\\\)/.test(word) ? word.replace(/\\/g, "/") : word;
   if (/^[\w@%+=:,./-]+$/.test(w)) return w;
