@@ -456,15 +456,20 @@ export class Pipeline {
    * batch, an assembled session): the rules, with the tool-call pass first when the org's list
    * names the session (the source's own match, else its `repo`). A subagent's session there is
    * all its parent's tool call. */
-  private redactorFor(envelope: Envelope, options: SubmitOptions, storedRepo?: string): Redactor {
+  private redactorFor(
+    envelope: Envelope,
+    options: SubmitOptions,
+    storedRepo?: string,
+    base = this.redactor,
+  ): Redactor {
     const repo = envelope.repo;
     const entry =
       options.redactToolCalls ??
       (repo === undefined ? undefined : this.toolCallsRedactedFor?.(repo)) ??
       (storedRepo && storedRepo !== repo ? this.toolCallsRedactedFor?.(storedRepo) : undefined);
-    if (entry === undefined) return this.redactor;
+    if (entry === undefined) return base;
     return withToolCallsRedacted(
-      this.redactor,
+      base,
       envelope.parent_session_id !== undefined ? { subagent: true } : {},
     );
   }
@@ -817,7 +822,7 @@ export class Pipeline {
     await this.layout();
     const owner = auth.owner;
     const archive = archiveId(owner, envelope.format, envelope.session_key);
-    const { reviewer } = this;
+    const { reviewer, redactor: base } = this;
     for (let attempt = 1; ; attempt++) {
       const session = await readMetadata(this.store, owner, archive);
       if (session?.status === "redacted") {
@@ -834,7 +839,7 @@ export class Pipeline {
       const parent = envelope.parent_session_id ?? session?.parent_session_id;
       const effective =
         parent === undefined ? envelope : { ...envelope, parent_session_id: parent };
-      const redactor = this.redactorFor(effective, options, session?.repo);
+      const redactor = this.redactorFor(effective, options, session?.repo, base);
       try {
         return {
           result: await body({
