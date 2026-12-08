@@ -20,7 +20,6 @@ import {
   type SqlErrorKind,
   type SqlJob,
   type SqlTables,
-  type SqlWorkerResponse,
 } from "./protocol";
 import { SQL_DIALECT_HINT, SQL_EXAMPLES, type SqlWindow, sqlSchema, sqlViews } from "./views";
 
@@ -62,8 +61,9 @@ export function defaultWorkerMemory(queries: number, memory: number): number {
   return Math.max(2 * 1024 ** 3, queries * memory + 512 * 1024 ** 2);
 }
 
-/** The queue a pool keeps: at least 8, and room for twice the largest caller's allowance, so a
- * caller can always fill its own. */
+/** The queue a pool keeps: at least 8, and room for two callers at the largest allowance. The
+ * queue is shared, so a caller with a large allowance can still be refused while others fill
+ * it. */
 export function sqlMaxQueue(settings: Pick<SqlSettings, "perCaller" | "callers">): number {
   return Math.max(8, 2 * Math.max(settings.perCaller, ...Object.values(settings.callers)));
 }
@@ -273,7 +273,6 @@ export class SqlService {
       workers: this.settings.workers,
       workerMemory: this.settings.workerMemory,
       perPrincipal: this.settings.perCaller,
-      principals: this.settings.callers,
       maxQueue: sqlMaxQueue(this.settings),
       queriesPerWorker: engine === "duckdb" ? this.settings.queriesPerWorker : 1,
       graceMs: engine === "duckdb" ? SQL_DUCKDB_GRACE_MS : 0,
@@ -399,12 +398,10 @@ export class SqlService {
             limits: { ...limits, threads: this.settings.threads },
           };
     const { index } = target;
+    // The pool first: on the first statement it starts the workers, the server's own work.
+    const pool = this.pool(target.engine);
     const server_ms = Math.round(performance.now() - started);
-    const response: SqlWorkerResponse = await this.pool(target.engine).run(
-      caller.key,
-      request,
-      signal,
-    );
+    const response = await pool.run(caller.key, request, signal, this.allowance(caller.key));
     if (!response.ok) {
       const { kind, message, at } = response.error;
       // Only callers who see everything get the engine's own words for these.
@@ -423,12 +420,16 @@ export class SqlService {
       rows: response.rows,
       truncated: response.truncated,
       elapsed_ms: response.elapsed_ms,
-      timings: {
-        server_ms,
-        ...(response.queue_ms !== undefined ? { queue_ms: response.queue_ms } : {}),
-        ...response.timings,
-      },
+      timings: { server_ms, queue_ms: response.queue_ms, ...response.timings },
     };
+  }
+
+  /** Statements `key` may have running or waiting at once: its own in `callers`, else
+   * `perCaller`. */
+  private allowance(key: string): number {
+    return Object.hasOwn(this.settings.callers, key)
+      ? (this.settings.callers[key] as number)
+      : this.settings.perCaller;
   }
 
   /** Delegated storage options for a DuckDB query, minted in this process; undefined without

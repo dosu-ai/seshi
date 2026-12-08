@@ -53,8 +53,6 @@ export interface SqlPoolOptions {
   maxQueue?: number;
   /** Queries one principal may have waiting or running at once (2). */
   perPrincipal?: number;
-  /** `perPrincipal` for named principals (`svc:dashboards`: 8). */
-  principals?: Readonly<Record<string, number>>;
   /** How often the watchdog reads a busy worker's memory, in ms (250). */
   pollMs?: number;
   /** Extra time past a query's `timeout_ms` before the watchdog kills it (0: SQLite has no
@@ -105,10 +103,16 @@ export function scriptWorkerCommand(): string[] {
 
 type Request = SqlJob;
 
+/** A worker's answer as the pool gives it: an answer also says how long it waited for a worker
+ * to take it, in ms (the pool's measure, not the worker's). */
+export type SqlPoolResponse =
+  | (Extract<SqlWorkerResponse, { ok: true }> & { queue_ms?: number })
+  | Extract<SqlWorkerResponse, { ok: false }>;
+
 interface Job {
   principal: string;
   request: Request;
-  resolve: (response: SqlWorkerResponse) => void;
+  resolve: (response: SqlPoolResponse) => void;
   /** When it was asked for (`performance.now()`). */
   asked: number;
   /** How long it waited for a worker, in ms, once one took it. */
@@ -220,7 +224,6 @@ export class SqlPool {
       queriesPerWorker: 1,
       cancelGraceMs: 2_000,
       perPrincipal: 2,
-      principals: {},
       pollMs: 250,
       graceMs: 0,
       startMs: 20_000,
@@ -401,9 +404,7 @@ export class SqlPool {
 
   private settle(job: Job, response: SqlWorkerResponse): void {
     this.release(job.principal);
-    job.resolve(
-      response.ok && job.queued !== undefined ? { ...response, queue_ms: job.queued } : response,
-    );
+    job.resolve(response.ok ? { ...response, queue_ms: job.queued } : response);
   }
 
   private release(principal: string): void {
@@ -607,20 +608,24 @@ export class SqlPool {
     }
   }
 
-  /** Run one request on the next free worker. Throws `SqlBusy` when the caller has its
-   * allowance (`principals`, else `perPrincipal`) in flight already, or `maxQueue` are waiting, and `SqlCancelled`
+  /** Run one request on the next free worker. Throws `SqlBusy` when the caller has `allowed`
+   * (`perPrincipal` unless the caller says) in flight already, or `maxQueue` are waiting, and `SqlCancelled`
    * when `signal` aborts (the caller's request went away) before a worker took it: it leaves
    * the queue then. A query a worker has taken runs on, bounded by its timeout. */
-  run(principal: string, request: Request, signal?: AbortSignal): Promise<SqlWorkerResponse> {
+  run(
+    principal: string,
+    request: Request,
+    signal?: AbortSignal,
+    allowed = this.options.perPrincipal,
+  ): Promise<SqlPoolResponse> {
     if (this.closed) return Promise.reject(new Error("the sql workers are shut down"));
     if (signal?.aborted) return Promise.reject(new SqlCancelled());
     const mine = this.inFlight.get(principal) ?? 0;
-    const allowed = Object.hasOwn(this.options.principals, principal)
-      ? (this.options.principals[principal] as number)
-      : this.options.perPrincipal;
     if (mine >= allowed) {
       return Promise.reject(
-        new SqlBusy(`you have ${mine} sql queries running; wait for one to finish`),
+        new SqlBusy(
+          `you have ${mine} sql queries running or waiting, your most at once; wait for one to finish`,
+        ),
       );
     }
     // Waiting: queued beyond the places of the workers that are up or starting, or yet to

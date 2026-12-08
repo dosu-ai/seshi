@@ -58,6 +58,7 @@ import { builtinConnectors, Sources } from "@seshi/sources";
 import {
   assertOwner,
   ensureLayout,
+  isOwner,
   LayoutError,
   openStore,
   probe,
@@ -175,6 +176,14 @@ export interface InstanceParts {
 /** `[search.sql]` as the sql service takes it. */
 export function sqlSettings(config: ServerConfig, workers: number): SqlSettings {
   const sql = config.search.sql;
+  // A key that is not an owner id would never match a caller: refused, as auth.owner_aliases is.
+  for (const key of Object.keys(sql.callers)) {
+    if (!isOwner(key)) {
+      throw new Error(
+        `search.sql.callers: '${key}' is not an owner id (a person's, or svc:<source-id> in lowercase)`,
+      );
+    }
+  }
   return {
     workers: sql.workers ?? workers,
     timeout: sql.timeout,
