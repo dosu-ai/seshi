@@ -4,11 +4,12 @@
  * anything is stored or indexed. An agent elsewhere is stored as it came. */
 
 import { connectorsOf } from "@seshi/kit";
-import { getTrace } from "@seshi/pipeline";
+import { getTrace, uploadEnvelope } from "@seshi/pipeline";
 import { archiveId, readMetadata } from "@seshi/store";
 import { INTEGRATIONS } from "seshi/integrations";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootInstance } from "../tooling/instance";
+import { transcript } from "../tooling/testdata";
 
 let booted: Awaited<ReturnType<typeof bootInstance>> | undefined;
 afterEach(async () => {
@@ -150,5 +151,55 @@ usage = false
 
     const other = JSON.stringify((await stored("bc-other")).records);
     expect(other).toContain("cat .env.production");
+  });
+
+  it("stores a raw Droid upload in a listed repo with Droid's own text redacted, whole and chunked", async () => {
+    booted = await bootInstance(`[capture]\nredact_tool_calls = ["acme/calc"]\n`);
+    // As a laptop that did not know the list yet sends it: unredacted, then a later chunk.
+    const log = transcript("droid-session.droid.jsonl");
+    const line = (id: string, seq: number, message: object) =>
+      `${JSON.stringify({ type: "message", id, timestamp: "2026-12-08T20:40:00.000Z", message, seq })}\n`;
+    const more =
+      line("r2", 40, {
+        role: "user",
+        content: [{ type: "text", text: "Background task completed.\noutput: KEY=sk_live_report" }],
+        visibility: "llm_only",
+      }) +
+      line("a2", 41, {
+        role: "assistant",
+        content: [{ type: "text", text: "The second explorer is done." }],
+        modelId: "claude-opus-5-5",
+      });
+    const send = (text: string, offset: number) =>
+      booted?.instance.pipeline.submit({
+        ...uploadEnvelope(
+          {
+            owner: "alice",
+            format: "droid",
+            session_id: "s1",
+            transcript: text,
+            encoding: "jsonl",
+            offset,
+          },
+          { caller: { kind: "static", principal: "alice" }, owner_basis: "verified" },
+        ),
+        repo: "github.com/acme/calc",
+      });
+    const stored = async () => {
+      const archive = archiveId("alice", "droid", "s1");
+      const meta = await readMetadata(booted?.store as never, "alice", archive);
+      const trace = await getTrace(booted?.store as never, "alice", archive, meta?.head as string);
+      return JSON.stringify(trace?.records ?? []);
+    };
+    expect(await send(log, 0)).toMatchObject({ status: "stored" });
+    let text = await stored();
+    // The folder's state Droid reminded the model of, and the subagent's report.
+    expect(text).not.toContain("% ls");
+    expect(text).not.toContain("defines one function");
+    expect(text).toContain("Use an explorer subagent to describe calc.py");
+    expect(await send(more, Buffer.byteLength(log))).toMatchObject({ status: "stored" });
+    text = await stored();
+    expect(text).not.toContain("sk_live_report");
+    expect(text).toContain("The second explorer is done.");
   });
 });

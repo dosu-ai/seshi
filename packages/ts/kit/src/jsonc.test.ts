@@ -28,10 +28,40 @@ describe("JSON with comments", () => {
       ...(parseJsonc(SETTINGS) as object),
       statusLine: { type: "command", command: "seshi statusline" },
     });
-    expect(changed.replace(/"statusLine": \{[\s\S]*?\n {2}\}/, "X")).toBe(
-      SETTINGS.replace(/"statusLine": \{[^}]*\}/, "X"),
-    );
-    expect(parseJsonc(changed)).toMatchObject({ statusLine: { command: "seshi statusline" } });
+    // Inside the object too: only its command.
+    expect(changed).toBe(SETTINGS.replace('"command": "mine"', '"command": "seshi statusline"'));
+  });
+
+  it("keeps the comments among an object's keys when the object changes", () => {
+    const text = `{
+  "hooks": {
+    // audit every finished turn
+    "Stop": [{ "hooks": [{ "command": "audit" }] }],
+    "Notification": [] // desktop alerts
+  }
+}
+`;
+    const changed = editJsonc(text, {
+      hooks: {
+        Stop: [{ hooks: [{ command: "audit" }] }, { hooks: [{ command: "seshi" }] }],
+        Notification: [],
+        SessionEnd: [{ hooks: [{ command: "seshi" }] }],
+      },
+    });
+    expect(changed).toContain("// audit every finished turn");
+    expect(changed).toContain("// desktop alerts");
+    expect(parseJsonc(changed)).toEqual({
+      hooks: {
+        Stop: [{ hooks: [{ command: "audit" }] }, { hooks: [{ command: "seshi" }] }],
+        Notification: [],
+        SessionEnd: [{ hooks: [{ command: "seshi" }] }],
+      },
+    });
+    // And back, the comments still there (an array that changed is written whole).
+    const back = editJsonc(changed, parseJsonc(text) as Record<string, unknown>);
+    expect(parseJsonc(back)).toEqual(parseJsonc(text));
+    expect(back).toContain("// audit every finished turn");
+    expect(back).toContain("// desktop alerts");
   });
 
   it("removes a key with its own line, leaving the comments of the keys around it", () => {

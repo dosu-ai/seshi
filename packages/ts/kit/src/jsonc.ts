@@ -1,5 +1,6 @@
 /** JSON with comments, trailing commas and a leading byte-order mark, as Copilot CLI's
- * `settings.json` allows: read, and written by changing only the top-level keys that differ.
+ * `settings.json` allows: read, and written by changing only the keys that differ (inside an
+ * object that holds keys, its own keys, so comments among them stay; an array is written whole).
  * The text is split into tokens, and only whole tokens are removed, so the rest of the file
  * (comments, layout) stays as it was. */
 
@@ -185,8 +186,12 @@ function spaceBefore(text: string, at: number): number {
   return start;
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** `text`, a JSONC object, holding `updated`: each top-level key that differs replaced, added or
- * removed, everything else as it was. */
+ * removed, everything else as it was. An object that holds keys on both sides is edited the same
+ * way inside, so comments among its keys stay. */
 export function editJsonc(text: string, updated: Record<string, unknown>): string {
   const before = parseJsonc(text) as Record<string, unknown>;
   const all = tokens(text);
@@ -231,7 +236,13 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
         end = Math.max(spaceBefore(text, end), m.comma?.end ?? m.valueEnd);
       removed.push({ start, end });
     } else if (JSON.stringify(before[m.key]) !== JSON.stringify(updated[m.key])) {
-      edits.push({ start: m.valueStart, end: m.valueEnd, text: value(updated[m.key]) });
+      const old = before[m.key];
+      const next = updated[m.key];
+      const inside =
+        isObject(old) && isObject(next) && Object.keys(old).length > 0
+          ? editJsonc(text.slice(m.valueStart, m.valueEnd), next)
+          : value(next);
+      edits.push({ start: m.valueStart, end: m.valueEnd, text: inside });
     }
   }
 

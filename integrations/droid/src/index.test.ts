@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { DROID_FORMAT, droidAsClaude } from "./index";
 
 const SESSION = "601ab5bf-c2ff-4805-8f1d-a33c1b66bc28";
+const SUBAGENT = "4e61eb71-a405-4b43-b323-e13e3866a53e";
 const read = (name: string) =>
   readFileSync(join(import.meta.dirname, `../testdata/transcripts/${name}.droid.jsonl`), "utf8");
 // Recorded from Droid 1.29.0: a session that ran an explorer subagent, then edited a file.
@@ -93,9 +94,18 @@ describe("Droid's log", () => {
     );
   });
 
-  it("reads a subagent's log as a session of its own, its handoff the prompt", () => {
-    const sub = records(read("droid-subagent"));
-    expect(said(sub)).toEqual([expect.stringMatching(/^# Task Tool Invocation/)]);
+  it("reads a subagent's log as a session of its own, its task from its parent Droid's", () => {
+    const log = read("droid-subagent");
+    const sub = records(log);
+    expect(said(sub)).toEqual([]);
+    const task = users(sub).filter((r) => String(text(r)).startsWith("# Task Tool Invocation"));
+    expect(task).toEqual([expect.objectContaining({ synthetic: true })]);
+    // In a chunk that starts at the task, without the session's first line, too.
+    const lines = log.trimEnd().split("\n");
+    const at = lines.findIndex((line) => line.includes("# Task Tool Invocation"));
+    const offset = Buffer.byteLength(`${lines.slice(0, at).join("\n")}\n`);
+    const chunk = records(`${lines.slice(at).join("\n")}\n`, { offset, session_id: SUBAGENT });
+    expect(users(chunk)[0]).toMatchObject({ synthetic: true });
     expect(sub.at(-1)).toEqual(
       expect.objectContaining({
         role: "assistant",

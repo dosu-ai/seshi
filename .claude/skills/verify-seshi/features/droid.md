@@ -26,14 +26,16 @@ linked to its parent. It needs a Droid CLI signed in to Factory, so it is not pa
 
 Droid only needs a Factory sign-in, not a plan, when its model is a custom one, so
 `scripts/droid-model.ts` stands in for the Anthropic API on localhost and scripts each turn (its
-header lists the scripts). Install Droid where it touches nothing of yours
-(`npm install --prefix <scratch> droid`), run it once with `HOME` set to the run's home and
-sign in, then:
+header lists the scripts). Install Droid where it touches nothing of yours, start a run, and sign
+in once in the run's home:
 
 ```bash
+npm install --prefix <scratch> droid
+D=<scratch>/node_modules/.bin/droid
 C=.claude/skills/verify-seshi/scripts/control-seshi
 $C up && export VERIFY_SESHI_RUN=<id>
-R=$TMPDIR/seshi-verify/$VERIFY_SESHI_RUN; H=$R/home
+H=$(eval "$($C env)"; echo "$HOME")
+(eval "$($C env)"; "$D")   # choose Login, finish in the browser, then quit
 mkdir -p $H/work/calc && printf 'def add(a, b):\n    return a + b\n' > $H/work/calc/calc.py
 bun .claude/skills/verify-seshi/scripts/droid-model.ts $H/work/calc &
 # In $H/.factory/settings.json: the stand-in, and the folder trusted for the interactive screen.
@@ -42,13 +44,14 @@ bun .claude/skills/verify-seshi/scripts/droid-model.ts $H/work/calc &
 #   "trustedFolders": { "/private<$H>/work/calc": { "trustedAt": "<now>" } }
 $C cli --name install -- capture install droid
 (eval "$($C env)"; export SESHI_NO_UPLOADER=1; unset SESHI_SESSION_ID SESHI_AGENT
- cd $H/work/calc && droid exec --model custom:stand-in --auto high -o json "SESHI-MAIN go")
+ cd $H/work/calc && "$D" exec --model custom:stand-in --auto high -o json "SESHI-MAIN go")
 $C cli --name flush -- daemon --once --json
 $C cli --name ls -- sessions ls --subagents
 ```
 
 - **Stored.** `sessions export droid/<id>` has `source: droid`, the model in its metadata, the
-  prompt as a `user` record and the reminders and the background task's report `synthetic`.
+  prompt as a `user` record, and the reminders and the background task's report `synthetic`. The
+  subagent's task from its parent is `synthetic` too.
 - **Subagent.** `sessions ls --subagents --json` gives the subagent's `parent_session_id`.
 - **Session commands.** `"SESHI-STATUS go"` and `"SESHI-OFF go"` run seshi from Droid's shell; the
   first prints `session droid <id>: capture is on`, and after the second the session is not

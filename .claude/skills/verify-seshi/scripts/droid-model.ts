@@ -75,15 +75,20 @@ interface Message {
   content: string | { type: string; text?: string }[];
 }
 
+const said = (m: Message) =>
+  typeof m.content === "string" ? m.content : m.content.map((b) => b.text ?? "").join("\n");
+
+/** The script the latest prompt that names one asks for, at the turn it has reached since. A
+ * subagent's handoff names SESHI-SUB in its own session only (in its parent's, it is a call). */
 function reply(messages: Message[]): Reply {
-  const said = messages
-    .filter((m) => m.role === "user")
-    .flatMap((m) => (typeof m.content === "string" ? [m.content] : m.content.map((b) => b.text ?? "")))
-    .join("\n");
-  const turn = messages.filter((m) => m.role === "assistant").length;
-  // The main session's handoff to its subagent names SESHI-SUB too: the main script wins.
-  for (const [word, script] of Object.entries(SCRIPTS)) {
-    if (said.includes(word)) return script[Math.min(turn, script.length - 1)] as Reply;
+  for (let at = messages.length - 1; at >= 0; at--) {
+    const message = messages[at] as Message;
+    if (message.role !== "user") continue;
+    const word = Object.keys(SCRIPTS).find((w) => said(message).includes(w));
+    if (!word) continue;
+    const script = SCRIPTS[word] as Reply[];
+    const turn = messages.slice(at).filter((m) => m.role === "assistant").length;
+    return script[Math.min(turn, script.length - 1)] as Reply;
   }
   return say("A stand-in model's reply.");
 }

@@ -14,7 +14,8 @@
   {
     "content": "# Task Tool Invocation\n\nSubagent type: explorer\nTask complexity: light\nTask description: Describe calc py\n\n## Context\nUse supplied context as authoritative. Do not repeat completed work.\nStay within this assignment; if blocked, report the gap.\n\n## Task\n---BEGIN TASK FROM PARENT AGENT---\nRead calc.py in the working folder and report in one sentence what it contains.\n---END TASK FROM PARENT AGENT---",
     "role": "user",
-    "timestamp": "2026-12-08T20:34:08.457Z"
+    "timestamp": "2026-12-08T20:34:08.457Z",
+    "synthetic": true
   },
   {
     "content": null,

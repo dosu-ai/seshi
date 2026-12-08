@@ -7,7 +7,7 @@
  *   string of its content. What the person and the model said is kept.
  * - A user message Droid wrote (`visibility`: its reminders, which quote the folder's state and
  *   a background task's report, and its notices) is blanked like a tool's output; so is a hook's
- *   run (`hookResults`, `hookCommands`).
+ *   run (`hookResults`, `hookCommands`), and a message of any role but user and assistant.
  * - `session_start` keeps the session's ids, folder and title; any other record, role or block
  *   this pass does not know keeps only its type, ids and time.
  *
@@ -62,12 +62,10 @@ const MESSAGE_KEEP = [
 
 function message(value: unknown): unknown {
   if (!isJsonObject(value)) return blankUnknown(value);
-  // Droid's own text: it quotes what commands and tools returned.
-  const droids = typeof value.visibility === "string";
-  return reshape(value, {
-    keep: MESSAGE_KEEP,
-    walk: { content: droids ? blankResult : said },
-  });
+  // Droid's own text quotes what commands and tools returned; so may a role this pass does not know.
+  const spoken =
+    (value.role === "user" || value.role === "assistant") && typeof value.visibility !== "string";
+  return reshape(value, { keep: MESSAGE_KEEP, walk: { content: spoken ? said : blankResult } });
 }
 
 const SESSION_START: RecordShape = {

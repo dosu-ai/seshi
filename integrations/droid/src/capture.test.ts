@@ -263,6 +263,64 @@ describe("Droid's files", () => {
     expect(existsSync(chain)).toBe(false);
   });
 
+  it("puts seshi's status line in the local settings when they set the one Droid shows", async () => {
+    mkdirSync(factory());
+    const local = hooksPath(context);
+    const settings = settingsPath(context);
+    writeFileSync(settings, JSON.stringify({ statusLine: { command: "user-line" } }));
+    await droidInstaller.install(context);
+    // A status line of seshi's in settings.json, chaining the person's.
+    expect(JSON.parse(readFileSync(settings, "utf8")).statusLine.command).toContain("--chain");
+    // Then they set one in the local settings, which Droid shows instead.
+    const withLocal = JSON.parse(readFileSync(local, "utf8"));
+    writeFileSync(local, JSON.stringify({ ...withLocal, statusLine: { command: "local-line" } }));
+    expect((await droidInstaller.status(context)).notes).toContain(
+      "Droid's status line is someone else's: run seshi capture install droid to show Session Capture after it",
+    );
+    await droidInstaller.install(context);
+    const chain = join(factory(), "seshi-statusline.json");
+    expect(JSON.parse(readFileSync(local, "utf8")).statusLine.command).toBe(
+      commandLine(["/opt/seshi/bin/seshi", "statusline", "--agent", "droid", "--chain", chain]),
+    );
+    expect(JSON.parse(readFileSync(chain, "utf8")).statusLine).toEqual({ command: "local-line" });
+    // settings.json has the person's own back.
+    expect(JSON.parse(readFileSync(settings, "utf8")).statusLine).toEqual({ command: "user-line" });
+    expect(await droidInstaller.status(context)).toMatchObject({ installed: true });
+
+    await droidInstaller.uninstall(context);
+    expect(JSON.parse(readFileSync(local, "utf8"))).toEqual({
+      statusLine: { command: "local-line" },
+    });
+    expect(JSON.parse(readFileSync(settings, "utf8")).statusLine).toEqual({ command: "user-line" });
+    expect(existsSync(chain)).toBe(false);
+  });
+
+  it("keeps the comments beside someone else's hooks in the local settings", async () => {
+    mkdirSync(factory());
+    const local = hooksPath(context);
+    writeFileSync(
+      local,
+      '{\n  "hooks": {\n    // audit every finished turn\n    "Stop": [{ "hooks": [{ "type": "command", "command": "/usr/local/bin/audit.sh" }] }],\n    "Notification": [] // desktop alerts\n  }\n}\n',
+    );
+    await droidInstaller.install(context);
+    const text = readFileSync(local, "utf8");
+    expect(text).toContain("// audit every finished turn");
+    expect(text).toMatch(/"Notification": \[\],? \/\/ desktop alerts/);
+    await droidInstaller.uninstall(context);
+    const after = readFileSync(local, "utf8");
+    expect(after).toContain("// audit every finished turn");
+    expect(after).toContain('"Notification": [] // desktop alerts');
+  });
+
+  it("keeps local settings that held only comments, through install and uninstall", async () => {
+    mkdirSync(factory());
+    const local = hooksPath(context);
+    writeFileSync(local, "{\n  // machine-only settings go here\n}\n");
+    await droidInstaller.install(context);
+    await droidInstaller.uninstall(context);
+    expect(readFileSync(local, "utf8")).toContain("// machine-only settings go here");
+  });
+
   it("says which hooks are missing", async () => {
     await droidInstaller.install(context);
     const local = hooksPath(context);

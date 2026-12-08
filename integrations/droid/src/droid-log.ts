@@ -14,12 +14,27 @@ const isObject = (value: unknown): value is Json =>
 
 const SYNTHETIC: RecordLabels = { synthetic: true };
 
+/** How Droid writes a Task subagent's assignment from its parent, its first user message. */
+const HANDOFF = /^# Task Tool Invocation\n|---BEGIN TASK FROM PARENT AGENT---/;
+
+const handoff = (content: unknown) =>
+  Array.isArray(content) &&
+  content.some(
+    (block) =>
+      isObject(block) &&
+      block.type === "text" &&
+      typeof block.text === "string" &&
+      HANDOFF.test(block.text),
+  );
+
 /** The log as Claude Code's, with a `synthetic` label on what Droid added to the conversation.
  *
  * - `session_start` names the session and its folder.
  * - A user message with a `visibility` is Droid's, not the person's: the reminders it sends the
  *   model (`llm_only`: tools, skills, the folder's state, a background task's report) and the
- *   notices it shows the person (`user_only`). A hook's run, which has no content, is blanked.
+ *   notices it shows the person (`user_only`). So is a subagent's task from the agent that started
+ *   it, which has none: Droid writes it under a heading of its own. A hook's run, which has no
+ *   content, is blanked.
  * - An assistant message names its model (`modelId`).
  *
  * Other lines (`agent_turn_outcome`, …) are left; the parser skips them. Lines keep their byte
@@ -59,7 +74,9 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
   const content = message.content;
   if (Array.isArray(content) && content.length === 0) return " ".repeat(size);
   const id = typeof row.id === "string" ? row.id : undefined;
-  if (role === "user" && id && typeof message.visibility === "string") labels.set(id, SYNTHETIC);
+  if (role === "user" && id && (typeof message.visibility === "string" || handoff(content))) {
+    labels.set(id, SYNTHETIC);
+  }
   const model = role === "assistant" ? message.modelId : undefined;
   return fit({
     type: role,
