@@ -81,6 +81,14 @@ outside this workflow.
    (`scripts/release/wait-npm.ts`): npm can take minutes to serve a new package's first
    versions after `npm publish` returns, and npm skips an optional dependency it cannot find,
    which would install a launcher with no binary.
+7. **`helm-bump`** runs after `image` pushes `ghcr.io/<repo>:X.Y.Z`: it runs
+   `scripts/helm-bump.ts` to update `deploy/helm/seshi/Chart.yaml`'s `appVersion` to `X.Y.Z`
+   (and bump the chart `version` minor for a new seshi minor/major, or patch for a seshi patch),
+   then opens or updates a `chore/helm-bump` pull request with the `abbs-bot` token so
+   `.github/workflows/helm.yml` lints, renders and runs the kind e2e matrix against the new image.
+   Merging that pull request publishes the new chart version to `oci://ghcr.io/dosu-ai/charts/seshi`
+   (and creates no GitHub release, so `releases/latest` stays `seshi`'s install scripts). Its
+   `chore(deploy):` commit title avoids triggering a redundant weekly `seshi` release.
 
 ## Targets
 

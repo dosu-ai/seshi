@@ -878,3 +878,76 @@ jobs:
       - run: sh scripts/docker-kit-smoke.sh
         env:
           EXPECT_VERSION: ${{ needs.release.outputs.version }}
+
+  # Proposes a pull request updating deploy/helm/seshi/Chart.yaml's appVersion (and bumping the
+  # chart version) after `image` pushes ghcr.io/<repo>:<version>. Opened with the abbs-bot app
+  # token (like prices.yml) so helm.yml runs its check and kind jobs on the pull request before
+  # merge; the PR uses `chore(deploy):` so merging it does not trigger another seshi release.
+  helm-bump:
+    needs: [release, image]
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - id: bump
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: bun run scripts/helm-bump.ts --version "$VERSION" --write
+      - id: app-token
+        if: steps.bump.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.ABBS_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.ABBS_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - if: steps.bump.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ steps.bump.outputs.seshi }}
+          CHART_VERSION: ${{ steps.bump.outputs.chart }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          branch=chore/helm-bump
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git"
+          title="chore(deploy): bump Helm chart to seshi ${VERSION}"
+          body="Updates \`deploy/helm/seshi/Chart.yaml\` to run \`ghcr.io/${REPOSITORY}:${VERSION}\` (chart \`${CHART_VERSION}\`), following [v${VERSION}](https://github.com/${REPOSITORY}/releases/tag/v${VERSION}). Review the release notes for any new server settings or chart changes before merging; merging publishes \`oci://ghcr.io/${REPOSITORY%%/*}/charts/seshi:${CHART_VERSION}\`."
+          pr_number=$(gh api "repos/${REPOSITORY}/pulls?head=${REPOSITORY%%/*}:${branch}&state=open" --jq '.[0].number // empty')
+          if [ -n "$pr_number" ]; then
+            git fetch --quiet "$remote" "refs/heads/${branch}:refs/remotes/origin/${branch}" || true
+            if git rev-parse --verify "refs/remotes/origin/${branch}" >/dev/null 2>&1; then
+              existing_app=$(git show "refs/remotes/origin/${branch}:deploy/helm/seshi/Chart.yaml" 2>/dev/null | bun -e 'const d = Bun.YAML.parse(await Bun.stdin.text()) as { appVersion?: unknown }; if (d?.appVersion != null) process.stdout.write(String(d.appVersion));')
+              if [ -n "$existing_app" ] && bun -e 'process.exit(Bun.semver.order(process.argv[1], process.argv[2]) <= 0 ? 0 : 1)' "$VERSION" "$existing_app"; then
+                echo "PR #${pr_number} already targets seshi ${existing_app} (>= ${VERSION}); leaving it untouched"
+                exit 0
+              fi
+              other_files=$(git diff --name-only "$(git merge-base HEAD "refs/remotes/origin/${branch}")" "refs/remotes/origin/${branch}" -- ':!deploy/helm/seshi/Chart.yaml')
+              if [ -n "$other_files" ]; then
+                echo "::warning::PR #${pr_number} on ${branch} has changes outside Chart.yaml; leaving it untouched for manual update to seshi ${VERSION}"
+                exit 0
+              fi
+            fi
+          fi
+          git config user.name "seshi-helm[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add deploy/helm/seshi/Chart.yaml
+          git commit -m "$title"
+          git push --force "$remote" "$branch"
+          if [ -n "$pr_number" ]; then
+            gh api -X PATCH "repos/${REPOSITORY}/pulls/${pr_number}" -f title="$title" -f body="$body" >/dev/null
+          else
+            gh api "repos/${REPOSITORY}/pulls" -f title="$title" -f head="$branch" -f base=main -f body="$body" >/dev/null
+          fi
