@@ -26,6 +26,14 @@ export const SQL_ENGINE_ENV = "SESHI_SQL_ENGINE";
 /** Set in a DuckDB pool's workers' environment: how many statements one worker runs at once
  * (`[search.sql] queries_per_worker`, 1 when unset). A SQLite worker runs one. */
 export const SQL_QUERIES_ENV = "SESHI_SQL_QUERIES";
+/** Set to `1` for a DuckDB worker that keeps one database for all its statements, each on its
+ * own connection, so the `lance` extension's cache of table metadata and indexes outlives a
+ * statement. The server always sets it; tests compare with and without. */
+export const SQL_SHARED_ENV = "SESHI_SQL_SHARED";
+/** A worker with one database (`SESHI_SQL_SHARED`) replaces it, its cache with it, once its
+ * resident memory, with no statement running, has grown this many bytes since the database
+ * opened: well before the watchdog's `worker_memory` would kill it. */
+export const SQL_RECYCLE_ENV = "SESHI_SQL_RECYCLE_BYTES";
 
 /** A line the pool writes besides a request: stop statement `cancel` now (the worker passed its
  * memory limit). Its answer, if one still comes, is ignored. Only a DuckDB worker that runs
@@ -68,7 +76,8 @@ export interface DuckdbRequest {
   engine: "duckdb";
   setup: {
     tables: SqlTables;
-    /** `CREATE VIEW` statements over `tables`, the caller's scope written in. */
+    /** `CREATE TEMP VIEW` statements over `tables`, the caller's scope written in: a
+     * connection's own, so statements on one database never see each other's. */
     views: string[];
     /** Short-lived Lance `storage_options` minted by the parent for delegated read-only access
      * (`impersonate_service_account` or `role`), replacing static `SESHI_SQL_STORAGE` when set. */

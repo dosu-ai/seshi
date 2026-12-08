@@ -271,12 +271,29 @@ takes the extension from extensions.duckdb.org and checks it against the SHA-256
 `scripts/duckdb-extensions.json` pins; DuckDB checks its signature when it loads it, and loads
 nothing else: autoloading, community and unsigned extensions are off.
 
-For each statement a worker takes a fresh in-memory DuckDB database, which it opened and warmed
-while idle (`lance` loaded from the extension folder; autoloading, community and unsigned
-extensions off), creates the three views over the Lance tables with the caller's scope and the
-window written in, turns off DuckDB's external access with no folder allowed, locks the
-configuration, checks the statement with DuckDB's own parser (`json_serialize_sql`), prepares it
-(which refuses a second statement) and runs it. It never runs another statement in that database.
+A DuckDB worker keeps one in-memory DuckDB database for all its statements, opened while idle
+(`lance` loaded from the extension folder; autoloading, community and unsigned extensions off)
+and locked down before its first statement: DuckDB's external access off with no folder allowed,
+and the configuration locked. Each statement gets its own connection to it, creates there the
+views it reads over the Lance tables, with the caller's scope and the window written in, as
+temporary views no other connection sees, is checked with DuckDB's own parser
+(`json_serialize_sql`), prepared (which refuses a second statement) and run, and its connection
+closed, its views with it.
+
+The `lance` extension keeps what it reads of a table's metadata and indexes on the database, so
+a statement after the first finds the tables it reads already open. Measured on the test index
+in a local S3 server, a statement over `events` that checks `sessions` made 17 requests with a
+fresh database and 6 on a warm one (mostly a listing per table, for its latest version), and
+took about 50 ms instead of 90. The cache has no size limit of its own, so a worker replaces
+its database, and the cache with it, and says so in the server's log: when, with no statement
+running, its resident memory has grown by a quarter of `search.sql.worker_memory` since the
+database opened; when the watchdog stops one of its statements for memory; and after 30
+minutes, below the hour a delegated storage credential lasts. The next statement opens tables
+cold again. Isolation rests on the statement check, the read-only credential, and each
+statement's views being its own connection's: a statement never reads another's views. The
+storage credential is the database's, and each statement replaces it with the one minted for
+it, which names the same account. A catalog check after each statement replaces the database
+if anything else the database keeps changed, for the statements that start after it.
 
 A DuckDB worker takes a few seconds to start, since it loads DuckDB's library and the `lance`
 extension (about 350 MB on arm64) before it says it is ready, and longer on a machine busy with
@@ -313,8 +330,9 @@ statement's memory comes on top, up to `search.sql.worker_memory` each.
 #### Several statements per worker
 
 A DuckDB worker can run `search.sql.queries_per_worker` statements at once (1 by default), each
-in its own fresh database with its own `memory_limit`, `threads`, views and lock-down, as a
-worker of one would. The extra statements share the worker's DuckDB library and `lance`
+on its own connection with its own views. `memory_limit` and `threads` are the database's, so
+they bound the worker's statements together: `queries_per_worker × memory` and
+`queries_per_worker × threads`. The extra statements share the worker's DuckDB library and `lance`
 extension instead of each needing a process of its own, so `workers = 2, queries_per_worker = 4`
 runs eight statements for about the memory of two idle workers and their statements. Raise it
 with `search.sql.per_caller` or `search.sql.callers` for a caller that sends several statements
