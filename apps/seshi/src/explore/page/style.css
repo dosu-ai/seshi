@@ -24,6 +24,8 @@
   --tone-fail: #b3261e;
   --tone-skip: var(--resting);
   --mark: var(--protected);
+  /* A data URI can't read a custom property, so each theme spells out --muted's colour. */
+  --caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 8'%3E%3Cpath d='M1.5 1.5l5 5 5-5' fill='none' stroke='%234f6267' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   color-scheme: light;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -42,6 +44,7 @@
     --tone-ok: var(--thread-mint);
     --tone-warn: var(--spark);
     --tone-fail: #ff8a80;
+    --caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 8'%3E%3Cpath d='M1.5 1.5l5 5 5-5' fill='none' stroke='%23aab4c4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     color-scheme: dark;
   }
 }
@@ -129,6 +132,25 @@ input {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 0.3rem 0.6rem;
+}
+
+/* The native arrow ignores padding and sits against the border (Safari most of all), so draw our
+ * own in the muted ink. Forced-colors mode drops background images: give the native one back. */
+select {
+  appearance: none;
+  padding-right: 1.9rem;
+  background-image: var(--caret);
+  background-repeat: no-repeat;
+  background-position: right 0.65rem center;
+  background-size: 0.65rem 0.4rem;
+  cursor: pointer;
+}
+
+@media (forced-colors: active) {
+  select {
+    appearance: auto;
+    padding-right: 0.6rem;
+  }
 }
 
 button {
