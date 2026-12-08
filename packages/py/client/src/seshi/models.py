@@ -1214,10 +1214,10 @@ class SqlResult(Response):
     """One list per row, in the order of `columns`; a blob as hex."""
     truncated: bool
     """It stopped at `max_rows` or 1 MB of rows: add LIMIT or aggregate."""
-    truncated_by: Open[SqlTruncatedBy] | None
+    truncated_by: Open[SqlTruncatedBy] | None = None
     """The limit that cut it: `rows` (`limits.max_rows`) or `bytes` (`limits.max_bytes`)."""
-    limits: SqlResultLimits
-    """The limits it ran under."""
+    limits: SqlResultLimits | None = None
+    """The limits it ran under (None from a server that does not send them)."""
     elapsed_ms: int
     timings: SqlTimings | None = None
 

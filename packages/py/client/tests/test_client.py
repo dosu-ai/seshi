@@ -517,6 +517,7 @@ class TestRequests:
             "svc:adx",
             True,
         )
+        assert result.limits is not None
         assert (result.truncated_by, result.limits.max_rows) == ("rows", 2)
 
     def test_reads_the_sql_schema_as_an_owner(self) -> None:

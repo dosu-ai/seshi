@@ -120,18 +120,21 @@ const SQL_FIELDS = new Set(["sql", "since", "until", "max_rows", "as", "own_only
  * ask as someone (403 otherwise), and `own_only` means nothing without `as`. */
 function sqlOnBehalf(
   principal: Principal,
-  as: string | undefined,
+  as: unknown,
   ownOnly: boolean,
   code: string,
 ): SqlOnBehalf | undefined {
-  if (as === undefined) {
+  if (as === undefined || as === null) {
     if (ownOnly) throw new HttpError(400, code, "own_only needs as");
     return undefined;
   }
+  // Who may ask before what they asked: anyone else is refused whatever `as` holds.
   if (principal.role !== "service") {
     throw new Forbidden("only a service token may send as");
   }
-  if (!isOwner(as)) throw new HttpError(400, code, "as is not an owner id");
+  if (typeof as !== "string" || !isOwner(as)) {
+    throw new HttpError(400, code, "as is not an owner id");
+  }
   return { as, ownOnly };
 }
 
@@ -1160,7 +1163,7 @@ export function createApp(instance: Instance) {
       if (!SQL_FIELDS.has(key)) throw new HttpError(400, "bad_field", `unknown field ${key}`);
     }
     const sql = str(body, "sql", true) as string;
-    const onBehalf = sqlOnBehalf(principal, str(body, "as"), bool(body, "own_only"), "bad_field");
+    const onBehalf = sqlOnBehalf(principal, body.as, bool(body, "own_only"), "bad_field");
     return fromSql((service) =>
       service.query(
         sqlCallerFor(principal, aliases, onBehalf),
