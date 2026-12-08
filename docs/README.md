@@ -3,6 +3,8 @@
 seshi is one binary: the server, the CLI, and the hooks that capture coding-agent sessions.
 Start with the [README](../README.md) for what it is, the
 [agents it supports](../README.md#supported-agents) and a quick start; these pages go further.
+They are also published, with search and the HTTP API's reference, at
+[dosu-ai.github.io/seshi](https://dosu-ai.github.io/seshi/).
 
 ## Using it
 
@@ -49,7 +51,6 @@ Start with the [README](../README.md) for what it is, the
 | Page | For |
 |---|---|
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | The repository layout, the checks, the goldens, commits |
-| [releasing.md](releasing.md) | What a release does, and trying one locally |
-| [seshi/design-decisions.html](seshi/design-decisions.html) | Every agreed decision; the IDs in these pages (X4.3, F9.7, B1.5) point into it |
+| [seshi/design-decisions.html](seshi/design-decisions.html) | Every agreed decision; the IDs in these pages (B1.5) point into it |
 | [seshi/build/](seshi/build/README.md) | How the decisions were built, branch by branch |
 | [../brand/](../brand/README.md) | The Threadling brand: glyph, lockups, poses, colour tokens |

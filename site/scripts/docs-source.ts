@@ -1,0 +1,159 @@
+// Turns the Markdown in docs/ into Starlight pages. docs/ stays the source: GitHub renders it as
+// it is, so it has no frontmatter and links to its siblings as `cli.md#flags` and to the rest of
+// the repository as `../spec/layout.md`. This module does the conversion as pure functions;
+// sync-docs.ts does the file system work.
+
+import { posix } from "node:path";
+
+/** Where the site lives and what it links to outside docs/. */
+export interface SiteContext {
+  /** The site's base path, with no trailing slash: "/seshi", or "" at a domain's root. */
+  base: string;
+  /** The repository's web address: https://github.com/dosu-ai/seshi. */
+  repo: string;
+  /** The branch or tag that links outside docs/ point at. */
+  ref: string;
+  /** The Markdown files directly in docs/, by file name: "cli.md", "README.md". */
+  pages: ReadonlySet<string>;
+  /** Other files directly in docs/ that the site serves at its root, by file name. */
+  assets: ReadonlySet<string>;
+  /** Whether a path from the repository root is a directory ("deploy/compose"). */
+  isDir: (repoPath: string) => boolean;
+}
+
+/** The page's URL slug for a file in docs/. README.md, the docs' table of contents, is the
+ * overview; the site's home page is site/src/home.mdx. */
+export function slugFor(fileName: string): string {
+  return fileName === "README.md" ? "overview" : fileName.replace(/\.md$/, "").toLowerCase();
+}
+
+/** Where a link in a docs/ page should go on the site. */
+export function rewriteHref(href: string, site: SiteContext): string {
+  // Absolute URLs (https:, mailto:), anchors on the same page, and site-absolute paths stay.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("#") || href.startsWith("/")) {
+    return href;
+  }
+  const cut = href.search(/[?#]/);
+  const path = cut === -1 ? href : href.slice(0, cut);
+  const suffix = cut === -1 ? "" : href.slice(cut);
+  const repoPath = posix.normalize(posix.join("docs", path)).replace(/\/$/, "");
+  if (repoPath.startsWith("..")) return href;
+
+  const inDocs = repoPath.startsWith("docs/") ? repoPath.slice("docs/".length) : undefined;
+  if (inDocs !== undefined && !inDocs.includes("/")) {
+    if (site.pages.has(inDocs)) {
+      return `${site.base}/${slugFor(inDocs)}/${suffix}`;
+    }
+    if (site.assets.has(inDocs)) return `${site.base}/${inDocs}${suffix}`;
+  }
+  return outsideLink(repoPath, suffix, site);
+}
+
+/** A link to a file the site does not publish: the design notes in docs/seshi/, spec/, deploy/
+ * and the rest of the repository. */
+export function outsideLink(repoPath: string, suffix: string, site: SiteContext): string {
+  const kind = site.isDir(repoPath) ? "tree" : "blob";
+  return `${site.repo}/${kind}/${site.ref}/${repoPath}${suffix}`;
+}
+
+/** Rewrites every inline link and link definition outside code. Fenced blocks and inline code
+ * are copied as they are, so a `[x](y.md)` written as an example stays an example. */
+export function rewriteLinks(markdown: string, site: SiteContext): string {
+  const lines = markdown.split("\n");
+  let fence: string | undefined;
+  return lines
+    .map((line) => {
+      const marker = line.match(/^\s{0,3}(`{3,}|~{3,})/)?.[1];
+      if (fence !== undefined) {
+        if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+        return line;
+      }
+      if (marker) {
+        fence = marker;
+        return line;
+      }
+      const definition = line.match(/^(\s{0,3}\[[^\]]+\]:\s*)(\S+)(.*)$/);
+      if (definition) {
+        return `${definition[1]}${rewriteHref(definition[2] ?? "", site)}${definition[3]}`;
+      }
+      return line
+        .split(/(`+[^`]*`+)/)
+        .map((part, i) =>
+          i % 2 === 1
+            ? part
+            : part.replace(
+                /\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g,
+                (_, target: string, title: string) => `](${rewriteHref(target, site)}${title})`,
+              ),
+        )
+        .join("");
+    })
+    .join("\n");
+}
+
+/** The page's title (its first-level heading), its description (the first paragraph as plain
+ * text), and the body without the heading, which Starlight draws from the title. */
+export function splitPage(markdown: string): { title: string; description?: string; body: string } {
+  const heading = markdown.match(/^# (.+)\n+/m);
+  if (!heading || heading.index === undefined) {
+    throw new Error("a docs page has no first-level heading (# Title) for its title");
+  }
+  const title = heading[1]?.trim() ?? "";
+  const body = markdown.slice(0, heading.index) + markdown.slice(heading.index + heading[0].length);
+  const first = body.split(/\n\s*\n/).find((block) => /^[A-Za-z`*[]/.test(block.trim()));
+  const description = first
+    ?.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  return { title, description: description || undefined, body };
+}
+
+/** The page's Markdown with the frontmatter Starlight needs. JSON strings are valid YAML. */
+export function toStarlightPage(
+  fileName: string,
+  markdown: string,
+  site: SiteContext,
+): string {
+  const { title, description, body } = splitPage(markdown);
+  const front = [
+    "---",
+    `title: ${JSON.stringify(title)}`,
+    ...(description ? [`description: ${JSON.stringify(description)}`] : []),
+    `editUrl: ${JSON.stringify(`${site.repo}/edit/${site.ref}/docs/${fileName}`)}`,
+    "---",
+    "",
+  ];
+  return front.join("\n") + rewriteLinks(body, site);
+}
+
+export interface SidebarGroup {
+  label: string;
+  items: string[];
+}
+
+/** The sidebar, read from the tables in docs/README.md: one group per `## Heading`, one item per
+ * row whose first cell links to a page in docs/. Throws when a page is in no table, so the index
+ * and the sidebar cannot drift apart. */
+export function sidebarFromIndex(index: string, pages: ReadonlySet<string>): SidebarGroup[] {
+  const groups: SidebarGroup[] = [];
+  const listed = new Set<string>();
+  for (const line of index.split("\n")) {
+    const heading = line.match(/^## (.+)$/);
+    if (heading) {
+      groups.push({ label: heading[1]?.trim() ?? "", items: [] });
+      continue;
+    }
+    const target = line.match(/^\|\s*\[[^\]]*\]\(([^)#\s]+)/)?.[1];
+    const group = groups.at(-1);
+    if (!target || !group || !pages.has(target) || target === "README.md") continue;
+    group.items.push(slugFor(target));
+    listed.add(target);
+  }
+  const missing = [...pages].filter((page) => page !== "README.md" && !listed.has(page));
+  if (missing.length > 0) {
+    throw new Error(
+      `docs/README.md does not list ${missing.join(", ")}: add each to one of its tables`,
+    );
+  }
+  return groups.filter((group) => group.items.length > 0);
+}
