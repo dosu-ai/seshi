@@ -29,7 +29,7 @@ import {
   type SpanAttributeMapper,
   type SpanView,
 } from "@seshi/formats";
-import type { Claims, LlmCall, SpanPart, TokenUsage } from "@seshi/model";
+import type { Claims, LlmCall, SpanContent, SpanPart, TokenUsage } from "@seshi/model";
 import { usageOf as messagesUsage } from "./claude-calls";
 
 const PREFIX = "claude_code.";
@@ -202,8 +202,7 @@ function responseBody(view: SpanView, timestamp: string) {
   };
 }
 
-function hasContent(view: SpanView): boolean {
-  const kind = claudeCodeKind(view);
+function hasContent(view: SpanView, kind: string | undefined = claudeCodeKind(view)): boolean {
   if (kind === undefined) return false;
   const a = view.attributes;
   switch (kind) {
@@ -238,21 +237,19 @@ export const claudeCodeAttributes: SpanAttributeMapper = {
     return attr(view, "session.id") ?? attr(view, "ccr.session.id");
   },
 
-  hasContent,
-
-  // The prompt is on one record and the reply on another, exported every few seconds: a
-  // batch of tool events or request spans alone is not a metadata-only sender.
-  sparse: (view) => claudeCodeKind(view) !== undefined,
-
-  // A redacted reply (or, in traces, a redacted interaction) means no content flag is set. A
-  // redacted prompt alone does not: replies or bodies may still be exported
+  // The prompt is on one record and the reply on another, exported every few seconds: a batch
+  // of tool events or request spans alone says nothing about content (`unknown`). A redacted
+  // reply (or, in traces, a redacted interaction) says no content flag is set. A redacted
+  // prompt alone does not: replies or bodies may still be exported
   // (`OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_RAW_API_BODIES`), in this batch or the next.
-  withheld(view) {
+  content(view): SpanContent | undefined {
     const kind = claudeCodeKind(view);
+    if (kind === undefined) return undefined;
+    if (hasContent(view, kind)) return "present";
     const a = view.attributes;
-    if (kind === "interaction") return a.string("user_prompt") === REDACTED;
-    if (kind === "assistant_response") return a.string("response") === REDACTED;
-    return false;
+    if (kind === "interaction" && a.string("user_prompt") === REDACTED) return "withheld";
+    if (kind === "assistant_response" && a.string("response") === REDACTED) return "withheld";
+    return "unknown";
   },
 
   claims(view): Claims | undefined {
@@ -274,7 +271,7 @@ export const claudeCodeAttributes: SpanAttributeMapper = {
     const kind = claudeCodeKind(view);
     if (kind === undefined) return part;
     const a = view.attributes;
-    let out: SpanPart = { ...part, content: part.content || hasContent(view) };
+    let out: SpanPart = { ...part };
     const agent = a.string("agent_id");
     if (agent) out.thread = agent;
     const version =
