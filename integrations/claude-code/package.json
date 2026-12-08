@@ -12,9 +12,6 @@
     },
     "./cloud": {
       "bun": "./src/cloud.ts"
-    },
-    "./otel": {
-      "bun": "./src/otel.ts"
     }
   },
   "dependencies": {
