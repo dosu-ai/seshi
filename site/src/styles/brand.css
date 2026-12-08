@@ -1,8 +1,7 @@
 /* seshi's brand (brand/tokens.json) on Starlight's theme variables. Dark mode is night ink with
  * thread mint; light mode is paper with deep teal, since mint on paper fails contrast
- * (brand/README.md). The hero, the session band and code sit on night ink in both themes. The one
- * flourish is the thread: the sidebar draws a ribbon down its edge and the current page sits on
- * it, instead of in a filled pill. */
+ * (brand/README.md). The hero, the session band and code sit on night ink in both themes, and the
+ * hero is the one place the thread is drawn. */
 
 /* Tokens. Unlayered, so they win over Starlight's own values. */
 :root {
@@ -179,23 +178,20 @@ h1#_top,
   letter-spacing: -0.01em;
 }
 
-/* The thread: one ribbon down the sidebar's top-level list; the current page sits on it. */
-.sidebar-content ul.top-level {
-  border-inline-start: 2px solid color-mix(in srgb, var(--seshi-thread) 35%, transparent);
-  padding-inline-start: 0.25rem;
-}
-
+/* The current page: its name in ink, underlined in the thread's colour, the way a link in prose
+   is marked. No tint or side bar, so the row keeps the same weight as its neighbours. */
 .sidebar-content a[aria-current="page"],
 .sidebar-content a[aria-current="page"]:hover,
 .sidebar-content a[aria-current="page"]:focus {
-  background: transparent;
-  color: var(--sl-color-accent-high);
   font-weight: 700;
-  box-shadow: inset 3px 0 0 var(--seshi-thread);
-}
-
-:root[data-theme="light"] .sidebar-content a[aria-current="page"] {
-  color: var(--sl-color-accent);
+  color: var(--sl-color-white);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--seshi-thread);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.3em;
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Previous and next. */
