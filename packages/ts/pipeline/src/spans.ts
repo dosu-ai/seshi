@@ -12,6 +12,7 @@ import { SessionRejected } from "@seshi/model";
 import { type Redactor, redactLlmCalls } from "@seshi/redact";
 import {
   clearPending,
+  deleteSpanParts,
   deleteSpans,
   isPreconditionFailed,
   listPending,
@@ -175,7 +176,7 @@ export interface AssembleOptions {
   /** Reports a session that could not be assembled this pass (kept for the next). */
   onError?: (archive: string, err: unknown) => void;
   /** Reports an OTLP session dropped for having no content (F4.5), by its source. */
-  onNoContent?: (sourceId: string, archive: string) => void;
+  onNoContent?: (sourceId: string) => void;
 }
 
 export interface AssembleReport {
@@ -299,15 +300,25 @@ export async function assemblePending(options: AssembleOptions): Promise<Assembl
       report.dropped++;
       return "done";
     }
-    // A session received over OTLP whose spans, all of them, carry no prompt or response is
-    // from a metadata-only sender (F4.5). The receiver refuses such a batch when it can tell;
-    // a producer that spreads content over its records (Claude Code) is only known to send
-    // none once its session has gone quiet. Nothing to read is published, and its spans go.
-    if (envelope.source === "otlp" && !records.some((r) => r.part.content)) {
-      await deleteSpans(store, marker.owner, archive);
-      await clear();
+    // A session of a producer that spreads content over its records (Claude Code), none of
+    // whose spans carries a prompt or a response once it has gone quiet, is from a
+    // metadata-only sender (F4.5): the receiver could not tell batch by batch. It is not
+    // published, and the spans it was read from go (any stored since stay for the next pass).
+    // A session already published is assembled as before.
+    if (
+      !session &&
+      !records.some((r) => r.part.content) &&
+      records.some((r) => r.part.content_unknown)
+    ) {
+      if (!(await clear())) return "done";
+      await deleteSpanParts(
+        store,
+        marker.owner,
+        archive,
+        records.map((r) => r.part),
+      );
       report.empty++;
-      options.onNoContent?.(marker.source_id ?? envelope.source_id, archive);
+      options.onNoContent?.(marker.source_id ?? envelope.source_id);
       return "done";
     }
     const assembled = adapter.assemble(

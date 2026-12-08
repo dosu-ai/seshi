@@ -108,6 +108,9 @@ export interface SpanPart {
   response_id?: string;
   /** Whether the span carried prompt or response content (F4.5). */
   content: boolean;
+  /** The span said `unknown` or `withheld` (`SpanContent`): its producer spreads content over
+   * its records (Claude Code). */
+  content_unknown?: true;
   /** The span ends the session (a final span, F4.4): the assembler need not wait the whole
    * quiet period. */
   final?: boolean;
@@ -135,7 +138,9 @@ export type SpanResource = readonly SpanAttribute[];
  * - `absent`: it carries none where content would be.
  *
  * A batch with nothing `present` is refused when something in it is `withheld` or nothing in it
- * is `unknown`. */
+ * is `unknown`. A batch that passes only on `unknown` cannot say whether content will follow,
+ * so the assembler decides for the whole session once it goes quiet: one with parts that said
+ * `unknown` or `withheld` (`SpanPart.content_unknown`) and none with content is not published. */
 export type SpanContent = "present" | "withheld" | "unknown" | "absent";
 
 /** An attribute value in plain JSON (`plainValue` in `@seshi/formats`). */
