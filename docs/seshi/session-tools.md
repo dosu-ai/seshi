@@ -378,10 +378,19 @@ API's does not.
 
 1. takes its pre-warmed database: an in-memory DuckDB opened with `extension_directory`,
    `autoinstall_known_extensions = false`, `autoload_known_extensions = false`,
-   `allow_community_extensions = false`, `allow_unsigned_extensions = false`, `memory_limit`,
-   `threads`, and `temp_directory` set to its private folder, with `lance` already loaded
-   (about 110 ms in the spike, done while idle);
-2. creates the three views from `setup.views`;
+   `allow_community_extensions = false`, `allow_unsigned_extensions = false`, and
+   `temp_directory` empty (nothing spills), with `lance` already loaded, done while idle. DuckDB
+   checks the extension's signature as it loads it, which takes about 300 ms over its 300 MB,
+   so a worker checks it once: its first database loads it with the check, and later ones load
+   the same file, already loaded and checked in the process, with `allow_unsigned_extensions =
+   true` while the file's device, inode, size and modification time are unchanged (read again
+   after the load; a changed file means the database is discarded and the next one checks the
+   signature again). A statement cannot load anything itself: the statement check refuses
+   `LOAD` and `INSTALL`, autoloading is off, and the configuration is locked in step 3;
+2. creates the views from `setup.views` that the statement names (a view's name appearing
+   anywhere in its text as a word, in any case): a view opens its Lance tables as it is
+   created, so a statement that never reads `events` does not pay for opening it. A view left
+   out can only make a statement fail to bind, never read anything else;
 3. sets `allowed_directories = []`, `allowed_paths = []`, `enable_external_access = false`,
    then `lock_configuration = true`;
 4. runs `json_serialize_sql` on the caller's text and the [statement check](#the-statement-check)
