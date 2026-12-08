@@ -29,11 +29,11 @@ on:
         default: false
 
 # Every job's GITHUB_TOKEN can read the repository and nothing more, unless the job grants
-# itself more: release, image, npm, pypi and helm-bump do, each only what it uses. Checkouts
-# keep no credentials in .git/config (persist-credentials: false). Two jobs push: semantic-release
-# pushes the release commit and tag with the GitHub App token it is handed, and helm-bump pushes
-# one new branch with its own GITHUB_TOKEN. Actions are pinned to commit SHAs, the release in
-# the comment; Dependabot (.github/dependabot.yml) proposes the updates.
+# itself more: release, image, npm and pypi do, each only what it uses. Checkouts keep no
+# credentials in .git/config (persist-credentials: false): no job pushes with the checkout's
+# token; semantic-release pushes the release commit and tag with the GitHub App token it is
+# handed. Actions are pinned to commit SHAs, the release in the comment; Dependabot
+# (.github/dependabot.yml) proposes the updates.
 permissions:
   contents: read
 
@@ -879,92 +879,12 @@ jobs:
         env:
           EXPECT_VERSION: ${{ needs.release.outputs.version }}
 
-  # After `image` pushes ghcr.io/<repo>:<version>, propose the chart's move to that release:
-  # scripts/helm-bump.ts sets Chart.yaml's appVersion and bumps the chart version, and the job
-  # opens a pull request for it.
-  #
-  # The job uses its own GITHUB_TOKEN, with contents and pull-requests write for this job only.
-  # That token expires with the job and cannot push to main, which takes pull requests only. The
-  # abbs-bot token stays out of this job: that app is the ruleset's bypass actor, so its token
-  # can write to main. Each release gets a new branch, chore/helm-bump/<version>, pushed once
-  # and never force-pushed, so a commit a reviewer adds to it is never overwritten.
-  #
-  # GitHub starts no workflow for a pull request opened with GITHUB_TOKEN, so a person closes
-  # and reopens it to run ci and helm; the pull request says so. Its `chore(deploy):` title keeps
-  # the merge from counting toward a seshi release.
-  helm-bump:
+  helm:
     needs: [release, image]
     if: needs.release.outputs.released == 'true'
-    concurrency:
-      group: helm-bump
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    uses: ./.github/workflows/helm.yml
+    with:
+      ref: v${{ needs.release.outputs.version }}
     permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - id: bump
-        env:
-          VERSION: ${{ needs.release.outputs.version }}
-        run: bun run scripts/helm-bump.ts --version "$VERSION" --write
-      # The only step that sees the token. git reads it through gh's credential helper, so it is
-      # in no remote URL and no command line.
-      - name: Open the pull request
-        if: steps.bump.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.bump.outputs.seshi }}
-          CHART_VERSION: ${{ steps.bump.outputs.chart }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          branch="chore/helm-bump/${VERSION}"
-          owner="${REPOSITORY%%/*}"
-          title="chore(deploy): bump Helm chart to seshi ${VERSION}"
-          # One pull request per release: an open, merged or closed one means it was proposed.
-          existing=$(gh api "repos/${REPOSITORY}/pulls?head=${owner}:${branch}&state=all" --jq '.[0].number // empty')
-          if [ -n "$existing" ]; then
-            echo "#${existing} already proposes ${branch}"
-            exit 0
-          fi
-          gh auth setup-git
-          # A plain push that creates the branch. A branch left by a run that failed before it
-          # opened the pull request is used as it is.
-          if ! git ls-remote --exit-code --heads origin "refs/heads/${branch}" >/dev/null; then
-            git config user.name "seshi-helm[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git checkout -b "$branch"
-            git commit -m "$title" -- deploy/helm/seshi/Chart.yaml
-            git push origin "HEAD:refs/heads/${branch}"
-          fi
-          body=$(printf '%s\n\n%s\n\n%s' \
-            "Moves \`deploy/helm/seshi/Chart.yaml\` to \`ghcr.io/${REPOSITORY}:${VERSION}\` (chart \`${CHART_VERSION}\`), after [v${VERSION}](https://github.com/${REPOSITORY}/releases/tag/v${VERSION})." \
-            "**Close and reopen this pull request to start CI.** GitHub starts no workflow for a pull request opened with \`GITHUB_TOKEN\`, and merging needs the \`test\` and \`docker\` checks." \
-            "Read the release notes first: a new server setting may belong in the chart or its README. Merging publishes \`oci://ghcr.io/${owner}/charts/seshi:${CHART_VERSION}\`.")
-          new_pr=$(gh api "repos/${REPOSITORY}/pulls" -f title="$title" -f head="$branch" -f base=main -f body="$body" --jq '.number')
-          echo "opened #${new_pr} for ${branch}"
-          # Close each older bump pull request this one replaces. One that changes more than
-          # Chart.yaml carries a person's work and stays open.
-          gh api --paginate "repos/${REPOSITORY}/pulls?state=open&per_page=100" \
-            --jq ".[] | select(.head.repo.full_name == \"${REPOSITORY}\" and (.head.ref | startswith(\"chore/helm-bump/\")) and .head.ref != \"${branch}\") | \"\(.number) \(.head.ref)\"" |
-            while read -r old_pr old_branch; do
-              old_version="${old_branch#chore/helm-bump/}"
-              if ! bun -e 'process.exit(/^\d+\.\d+\.\d+$/.test(process.argv[1]) && Bun.semver.order(process.argv[1], process.argv[2]) < 0 ? 0 : 1)' "$old_version" "$VERSION"; then
-                continue
-              fi
-              other_files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${old_pr}/files?per_page=100" --jq '.[] | select(.filename != "deploy/helm/seshi/Chart.yaml") | .filename')
-              if [ -n "$other_files" ]; then
-                echo "::warning::#${old_pr} (${old_branch}) changes more than Chart.yaml; left open beside #${new_pr}"
-                continue
-              fi
-              gh api "repos/${REPOSITORY}/issues/${old_pr}/comments" -f body="Superseded by #${new_pr} (seshi ${VERSION})." >/dev/null
-              gh api -X PATCH "repos/${REPOSITORY}/pulls/${old_pr}" -f state=closed >/dev/null
-              git push origin --delete "$old_branch" || echo "::warning::could not delete ${old_branch}"
-            done
+      contents: read
+      packages: write
