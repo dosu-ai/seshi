@@ -36,7 +36,7 @@ server-managed settings or with committed hooks ([capture.md](capture.md#claude-
 3. Reload or restart `seshi serve` (with the worker role). `seshi sync status claude` says the
    source is polled; `seshi sync run claude` polls it once.
 
-Sessions belong to the source's service account, `svc:claude` (X5.4). The person the API names
+Sessions belong to the source's service account, `svc:claude`. The person the API names
 (the session's owner, or for a Claude Tag session the person who started it) is recorded as
 claims, `email` and `account_ids.anthropic`, never as the owner. Each session is labelled with
 where it ran: `claude.surface` (`claude_projects`, `cowork_remote`, `claude_tag`, …),

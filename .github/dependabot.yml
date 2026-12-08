@@ -13,6 +13,16 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: ci
+  # The documentation site's own lockfile (site/bun.lock), apart from the workspace's.
+  - package-ecosystem: bun
+    directory: /site
+    schedule:
+      interval: weekly
+    groups:
+      docs-site:
+        patterns: ["*"]
+    commit-message:
+      prefix: build
   - package-ecosystem: docker-compose
     directory: /deploy/compose
     schedule:

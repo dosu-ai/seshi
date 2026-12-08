@@ -1,7 +1,7 @@
 # Installing seshi
 
-seshi is one binary (X2.2): the CLI, the hooks agents call and the server. Every channel ships
-the same compiled file, built once per release (F8.4):
+seshi is one binary: the CLI, the hooks agents call and the server. Every channel ships
+the same compiled file, built once per release:
 
 | Channel | Command | Updates |
 |---|---|---|
@@ -144,7 +144,7 @@ it up for every user: [fleet.md](fleet.md), with ready scripts in
 
 `seshi login` keeps credentials in the OS keychain (macOS Keychain, Windows Credential
 Manager, the Secret Service on Linux), falling back to `credentials.json` (mode 0600) where
-there is none ([cli.md](cli.md#signing-in-f82)). On a CI runner or a container whose keychain
+there is none ([cli.md](cli.md#signing-in)). On a CI runner or a container whose keychain
 prompts or hangs instead of refusing, set `keychain = false` in the CLI config, or
 `SESHI_KEYCHAIN=false`, to use the file directly.
 

@@ -1,15 +1,14 @@
 # The seshi server
 
 `seshi serve` is the server: one process, one config, one bucket. Members' capture uploaders
-and other clients post transcripts to it; it runs each through one pipeline, in memory (X4):
+and other clients post transcripts to it; it runs each through one pipeline, in memory:
 normalize to trajectory-v1, redact, decide whether the session is worth a trace and how much
 of it is new, run model review when a policy applies, and only then write the trace to the
 bucket, in the [layout](../spec/layout.md). Its worker polls the sources you configure (OTLP
-spans, Datadog, an S3 bucket) through the same pipeline. The transcript itself is never stored
-(X6.3): the redacted trace is the only copy. Anything that reads the layout can read the bucket
+spans, Datadog, an S3 bucket) through the same pipeline. The transcript itself is never stored: the redacted trace is the only copy. Anything that reads the layout can read the bucket
 directly: the server is a writer, and no reader depends on it.
 
-The server is optional. In serverless mode ([serverless.md](serverless.md), F11) each
+The server is optional. In serverless mode ([serverless.md](serverless.md)) each
 laptop's CLI builds the same pipeline in-process and writes its owner's folder of a shared
 bucket, for one person or a team. Run a server when laptops should hold no bucket credential,
 when redaction must not be a laptop's to skip, or for what only a server does: sources, OTLP
@@ -25,14 +24,13 @@ worker: Datadog, S3 sources ──poll──▶                              │
                                       readers: the API with a service token, or changes/
 ```
 
-Every caller has an owner ID (X5.8): the username an org-key caller states, the IdP subject
+Every caller has an owner ID: the username an org-key caller states, the IdP subject
 (or email) of a person who signed in, `svc:<source-id>` for a service account, or the name of a
 static token. That owner's sessions are filed under `owners/<owner>/`. Who may read what is the
-session's visibility (X5.10); see [Who sees what](#who-sees-what).
+session's visibility; see [Who sees what](#who-sees-what).
 
-Inside, the server is an Instance (`packages/ts/instance/`, X1.2): the bucket, identity and
-access (`packages/ts/auth/`, X5), the pipeline (`packages/ts/pipeline/`) and the background jobs
-(X7), built from one config, with the HTTP routes (`packages/ts/api/`) over it.
+Inside, the server is an Instance (`packages/ts/instance/`): the bucket, identity and
+access (`packages/ts/auth/`), the pipeline (`packages/ts/pipeline/`) and the background jobs, built from one config, with the HTTP routes (`packages/ts/api/`) over it.
 [`@dosu/seshi-client`](client.md) speaks the API from the other side.
 
 ## Running it
@@ -61,8 +59,7 @@ from the root builds the image from the checkout and hands the container the sam
 run a released image, use the Docker kit ([below](#deploying)).
 
 At boot the server writes the layout marker and a probe object, so a wrong bucket or key fails
-there and not on the first session. On a bucket whose marker says it is used in serverless mode
-(F11.8), the server still starts: it logs, and `seshi workers status` reports, that laptops may
+there and not on the first session. On a bucket whose marker says it is used in serverless mode, the server still starts: it logs, and `seshi workers status` reports, that laptops may
 be writing the bucket directly. Run `seshi admin mode server` once they have moved to the server
 ([serverless.md](serverless.md#switching-modes)). Put TLS in front of it (a reverse proxy, a load balancer,
 Cloud Run): transcripts arrive unredacted, and the server is where that stops being true.
@@ -72,23 +69,23 @@ The settings most servers need ([config.md](config.md) has all of them):
 | Setting | Env | Purpose |
 |---|---|---|
 | `auth.tokens.<name>` | `SESHI_AUTH__TOKENS__<NAME>` | Static tokens, for one person and development: each is everything for its owner (`SESHI_AUTH__TOKENS__ALICE=…`, 16+ characters, `openssl rand -hex 24`). For a team, use `seshi admin init` and the org key or an IdP instead |
-| `auth.oidc.*`, `auth.session_keys.*` | `SESHI_AUTH__OIDC__ISSUER`, `…__CLIENT_ID`, `SESHI_AUTH__SESSION_KEYS__K1` | Sign-in through your IdP (X5.2), Google included, and the key session tokens are signed with (32+ characters) |
+| `auth.oidc.*`, `auth.session_keys.*` | `SESHI_AUTH__OIDC__ISSUER`, `…__CLIENT_ID`, `SESHI_AUTH__SESSION_KEYS__K1` | Sign-in through your IdP, Google included, and the key session tokens are signed with (32+ characters) |
 | `auth.github.*` | `SESHI_AUTH__GITHUB__CLIENT_ID`, `…__CLIENT_SECRET`, `…__ORGS` | Sign-in with GitHub instead, for a team without an IdP ([below](#sign-in-without-okta-or-entra-google-or-github)) |
-| `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | Default `true`: members holding the org key write as the username they state (X5.12) |
+| `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | Default `true`: members holding the org key write as the username they state |
 | `store.url` | `SESHI_STORE__URL` | Required: `r2://bucket/prefix`, `s3://bucket/prefix`, `az://container/prefix` (Azure Blob Storage), `gs://bucket/prefix` (Google Cloud Storage), or `file:///path` |
 | `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | The bucket's keys and where it is. Unset, the standard `AWS_*` / `S3_*` (and `R2_*` for `r2://`) variables apply, then for `s3://` an ECS task's or EC2 instance's role; for `az://`, `AZURE_STORAGE_*`, then workload identity ([config.md](config.md#azure-blob-storage-az)); for `gs://`, Application Default Credentials ([config.md](config.md#google-cloud-storage-gs)) |
 | `redaction.packs` | `SESHI_REDACTION__PACKS` | Your own redaction rule packs (TOML, or today's JSON rule files), on top of the built-in pack ([redaction.md](redaction.md)). The server refuses to start on a pack it cannot use or a rule that fails its own test strings |
-| `store.deployment_id`, `store.org` | `SESHI_STORE__DEPLOYMENT_ID`, `SESHI_STORE__ORG` | Recorded in the bucket's layout marker (`seshi.json`); the server refuses to start against a bucket marked for another deployment or org (X1.4). See [the layout](../spec/layout.md) |
+| `store.deployment_id`, `store.org` | `SESHI_STORE__DEPLOYMENT_ID`, `SESHI_STORE__ORG` | Recorded in the bucket's layout marker (`seshi.json`); the server refuses to start against a bucket marked for another deployment or org. See [the layout](../spec/layout.md) |
 | `server.listen` | `SESHI_SERVER__LISTEN` | Default `:7200`; flag `--listen` |
 
 `PORT` is not read.
 
 ## Roles and background work
 
-`seshi serve` runs two roles (X7.1), chosen with `--roles` or `server.roles`: `api` serves the
+`seshi serve` runs two roles, chosen with `--roles` or `server.roles`: `api` serves the
 HTTP API, and `worker` runs the background jobs. The default runs both in one process, which is
 what one container wants. Any number of instances can run `--roles api`; exactly one should run
-the worker (X7.2). A second worker by mistake corrupts nothing (X7.3: checkpoints are saved
+the worker. A second worker by mistake corrupts nothing (checkpoints are saved
 with `If-Match`, so the run that loses is discarded and anything it submitted is deduplicated),
 and status says when it sees two. An instance without `api` answers `/healthz` and `/readyz`
 only.
@@ -97,11 +94,11 @@ The worker's jobs:
 
 | Job | Every | What it does |
 |---|---|---|
-| `heartbeat` | `worker.heartbeat_interval` (1m) | Writes `worker/heartbeat.json`: who runs, since when, and each job's last run and error (X7.5) |
+| `heartbeat` | `worker.heartbeat_interval` (1m) | Writes `worker/heartbeat.json`: who runs, since when, and each job's last run and error |
 | `retention` | 6h | Prunes drop and failure records and source health days past `[records]` retention |
-| `source:<id>` | the source's `interval` | Polls a source through its connector (X3.11), from its checkpoint (X7.4): Datadog LLM Observability for `type = "datadog"` ([datadog.md](datadog.md)), a bucket for `type = "s3"` ([s3-sync.md](s3-sync.md)), Cursor's Cloud Agents API for `type = "cursor-cloud"` ([cursor-cloud.md](cursor-cloud.md)) |
-| `assembler` | `worker.assembly_interval` (30s) | Publishes sessions whose spans (OTLP, F4; Datadog, F5) have been quiet for their source's `quiet_period`, from the pending markers (X7.4); its backlog is the sessions waiting |
-| `sweep` | 1d, and when the worker starts | Deletes trace objects no session's metadata names that are over an hour old: what a redaction backfill, replace or publish that stopped partway left behind (F2.5, [redaction.md](redaction.md#trying-and-applying-rules)) |
+| `source:<id>` | the source's `interval` | Polls a source through its connector, from its checkpoint: Datadog LLM Observability for `type = "datadog"` ([datadog.md](datadog.md)), a bucket for `type = "s3"` ([s3-sync.md](s3-sync.md)), Cursor's Cloud Agents API for `type = "cursor-cloud"` ([cursor-cloud.md](cursor-cloud.md)) |
+| `assembler` | `worker.assembly_interval` (30s) | Publishes sessions whose spans (OTLP and Datadog) have been quiet for their source's `quiet_period`, from the pending markers; its backlog is the sessions waiting |
+| `sweep` | 1d, and when the worker starts | Deletes trace objects no session's metadata names that are over an hour old: what a redaction backfill, replace or publish that stopped partway left behind ([redaction.md](redaction.md#trying-and-applying-rules)) |
 
 One job runs on every instance with the `api` role instead, worker or not (with
 `search.backend = "lance"`, on the worker instead):
@@ -136,7 +133,7 @@ Where the config and bucket keys are:
   quiet; remove records past retention; checkpoints, record counts and health; the records of
   envelopes that were not stored and why, never their content.
 - `seshi reprocess --source <id> [--since <time>] [--run]`: rewind a source so its sessions are
-  read and written again (X4.9), while the source still has them. Uploads are not polled and
+  read and written again, while the source still has them. Uploads are not polled and
   the server keeps no raw logs: the machines that uploaded them resend them (`rebuild`, below).
 
 From an admin's laptop, signed in with `seshi login`, `seshi workers status` and `seshi sync
@@ -209,11 +206,11 @@ Docker Compose kit for each.
 
 Every release is published as a container image, `ghcr.io/dosu-ai/seshi:<version>`, built
 from `apps/seshi/Dockerfile` in this repository (`docker build -f apps/seshi/Dockerfile .` from the
-root). The image is the compiled `seshi` binary (X2.2) on a slim Debian base, in its server
+root). The image is the compiled `seshi` binary on a slim Debian base, in its server
 build (`bun run build --server`, `apps/seshi/src/main-server.ts`), which also carries the
-LanceDB search backend (F10.6): a release's image holds the very Linux server binaries attached
-to its GitHub release (`seshi-server-linux-*`, `--build-arg BINARY=prebuilt`,
-[releasing.md](releasing.md)), while a build from a checkout compiles its own. The `-sql` image,
+LanceDB search backend: a release's image holds the very Linux server binaries attached
+to its GitHub release (`seshi-server-linux-*`, `--build-arg BINARY=prebuilt`),
+while a build from a checkout compiles its own. The `-sql` image,
 `ghcr.io/dosu-ai/seshi:<version>-sql`, is the same server with DuckDB too, for `sql` on a
 LanceDB index ([search.md](search.md#sql-on-a-lancedb-index)); it is about 400 MB larger, so
 the default image leaves it out (`--build-arg VARIANT=sql` builds it). Outside a container, install the same binary ([install.md](install.md)) and
@@ -299,7 +296,7 @@ up their agents ([cli.md](cli.md#joining-with-an-invite)). Without an IdP, that 
 their own revocable token for the owner the admin named, instead of a shared org key that lets
 anyone state any username; once everyone has joined, `auth.org_key.enabled = false` turns the
 org key off. Members can still sign in with `seshi login`: the org key with `--key`, or through
-the IdP ([cli.md](cli.md#signing-in-f82)).
+the IdP ([cli.md](cli.md#signing-in)).
 
 | Credential | Who holds it | What it can do |
 |---|---|---|
@@ -315,7 +312,7 @@ the IdP ([cli.md](cli.md#signing-in-f82)).
 Every seshi token is `seshi_<id>_<secret>`, stored as a hash at `tokens/<id>.json`, revocable,
 and cached by the server for 30 seconds: a revoked token stops at once on the instance that
 revoked it and within 30 seconds on any other. `POST /v1/tokens/revoke {owner}` revokes all of
-a person's tokens at once (X5.11); their sessions stay. Without an IdP, a member who joined
+a person's tokens at once; their sessions stay. Without an IdP, a member who joined
 with an invite is cut off the same way; for the org key the only cut-off is rotating it, which
 every member then sets again.
 
@@ -372,7 +369,7 @@ it names the server, and the server tells the CLI how to sign in ([fleet.md](fle
 
 ## Who sees what
 
-A session is `org` (the default) or `owner` (X5.10). Its visibility is the upload's
+A session is `org` (the default) or `owner`. Its visibility is the upload's
 `visibility`, else the token's default, else the source's, else `default_visibility`, and the
 owner or an admin can change it later (`PATCH /v1/sessions/:format/:session_id`; `seshi share`
 and `seshi unshare` from the CLI), which writes a `visibility_changed` change entry. The owner
@@ -405,14 +402,13 @@ cannot, but the org key stays a way around it until it is turned off.
 
 A service token writes as its source's service account, `svc:<source-id>`, whichever route it
 uses: what it posts to `POST /v1/sessions` is filed under its own source, not `upload`, so that
-source's `visibility`, `filter` and health apply (X5.4).
+source's `visibility`, `filter` and health apply.
 
 Every write records its writer (caller kind, owner ID, credential ID, source) and how the owner
-was established, `verified`, `claimed` or `service`, on the session and on its change entries
-(X5.5). A leaked token's writes can be found by its credential ID.
+was established, `verified`, `claimed` or `service`, on the session and on its change entries. A leaked token's writes can be found by its credential ID.
 
 To host several teams, run one container per team, each with its own config and its own
-bucket or prefix. Isolation between teams comes from the deployment, not the code (X1.1).
+bucket or prefix. Isolation between teams comes from the deployment, not the code.
 
 ## Readers
 
@@ -420,7 +416,7 @@ A reader reads through the API with a service token (`seshi tokens create servic
 <name>`, or `POST /v1/tokens {kind: "service", service: "<name>"}`) and
 [`@dosu/seshi-client`](client.md): it reads and searches every session, and tails each owner's
 `/v1/changes`, or every owner's at once with `/v1/changes/all` (below). With a server, bucket
-keys stay on the server (X5.6); in serverless mode each
+keys stay on the server; in serverless mode each
 laptop holds one, and the bucket's permissions decide what it may do
 ([serverless.md](serverless.md#credentials)). A read-only bucket credential
 (`s3:ListBucket` on the prefix, `s3:GetObject` under it) still works for a reader that tails
@@ -490,41 +486,41 @@ allow. The org key without `X-Seshi-User` gets `403` on a route it cannot use wi
 |---|---|
 | `GET /healthz` | `{ok, version}`, no auth |
 | `GET /readyz` | `{ok, version}` once this instance can serve: always without search or the `api` role, and otherwise once the search index has caught up once and can be read. `503` `{ok: false, version, reason}` with `Retry-After` before then (`index_building`) or while it cannot be read (`index_unavailable`). No auth |
-| `GET /v1/auth/config` | Which ways in the server takes (X5.7): `org_key`, `oidc` (`issuer`, `client_id`, `audience`, `scopes`) or null, and token lifetimes. No auth |
+| `GET /v1/auth/config` | Which ways in the server takes: `org_key`, `oidc` (`issuer`, `client_id`, `audience`, `scopes`) or null, and token lifetimes. No auth |
 | `POST /v1/auth/exchange` | `{id_token, nonce?, machine?: {id, name?}, visibility?}`: an IdP ID token for a session token, and with `machine` a device token for it (earlier device tokens for that machine are revoked). `401` for an ID token that does not check out, `404 no_idp` without an IdP. No bearer |
 | `GET /v1/me` | `{owner, storage, kind, role, scopes, owner_basis, credential_id, visibility?, expires_at?}`: who the credential is, and which bucket this server writes, so a client can point a reader at it. Never a secret |
 | `GET /v1/owners?limit&after` | The owners the bucket holds sessions for (`sessions:read`) |
 | `POST /v1/sessions` | Store a session (`sessions:write`); see below |
-| `GET /v1/sessions?owner&limit&after` | List an owner's sessions (the caller's own by default), as far as visibility allows; never a stub (F3.4). Any credential lists its own owner's; another owner's need `sessions:read` (`403` without it) |
+| `GET /v1/sessions?owner&limit&after` | List an owner's sessions (the caller's own by default), as far as visibility allows; never a stub. Any credential lists its own owner's; another owner's need `sessions:read` (`403` without it) |
 | `GET /v1/sessions/:format/:session_id?owner` | The session's `metadata.json`; `404` for a stub. Any credential reads its own owner's sessions; another owner's need `sessions:read` (`404` without it). So do its trace, export and reviews |
 | `PATCH /v1/sessions/:format/:session_id?owner` | `{visibility}`: change who may read it. The owner (with `sessions:write` or `sessions:read`, so a device token too) or an admin |
 | `GET /v1/sessions/:format/:session_id/trace?hash&render` | The head trace (or another of the session's `traces`, by hash; `404` for a hash it does not name) as the stored canonical trace (`render=seshi`, the default) or rendered as `letta`, `otlp` or `atif` (until 0.17 also read as `?format=`, its name before 0.16); `400 bad_query` for another render, `404` for a session not stored (a filtered one included), `410` once redacted |
 | `GET /v1/sessions/:format/:session_id/export?hash&render` | The same trace as a download: `Content-Disposition: attachment; filename="<format>-<session>-<hash>.<render>.json"` |
-| `DELETE /v1/sessions/:format/:session_id?owner` | Tombstone: drop the trace objects, append a tombstone change. Irreversible; a later upload of the same session is refused. Needs `sessions:delete`: the owner with a fresh session token or a static token, or an admin. With `X-Seshi-Retract` it is a [retraction](#retraction-f97) by the machine that uploaded the session |
+| `DELETE /v1/sessions/:format/:session_id?owner` | Tombstone: drop the trace objects, append a tombstone change. Irreversible; a later upload of the same session is refused. Needs `sessions:delete`: the owner with a fresh session token or a static token, or an admin. With `X-Seshi-Retract` it is a [retraction](#retraction) by the machine that uploaded the session |
 | `GET /v1/owners/:owner/sessions/:archive_id`, `…/trace?hash&render`, `…/export?hash&render`, `…/reviews` | The same session, trace, download and reviews, by the owner and archive id a change entry, a search result or a listing names: that owner's folder exactly (no `[auth.owner_aliases]` folded in), no default owner. For readers that hold sessions the API gave them; `400 bad_query` for an owner or archive id that is not one, `404` as above |
 | `GET /v1/changes?owner&after&since&limit` | An owner's change feed; another owner's shows the entries of sessions the caller may read, and needs `sessions:read` (`403` without it) |
 | `GET /v1/changes/all?after&since&limit` | Every owner's change feed as one: `{entries: [{owner, key, entry}], cursor?, truncated, through}`, by stamp, then owner, then key ([above](#every-owners-change-feed)). Service tokens and admins only, `403` for anyone else; `400 bad_query`, `404 search_disabled`, `503 index_building` |
 | `POST /v1/tokens` | `{kind: org\|admin\|device\|service, owner?, service?, scopes?, visibility?, expires_at?, label?}`: a new token, shown once (`tokens:admin`) |
 | `GET /v1/tokens?owner&kind&all` | Token records without their hashes (`tokens:admin`) |
 | `DELETE /v1/tokens/:id` | Revoke one (`tokens:admin`) |
-| `POST /v1/tokens/revoke` | `{owner, kind?}`: revoke every live token of an owner (`tokens:admin`, X5.11) |
-| `GET /v1/admin/jobs` | The worker, its jobs and every source, as `seshi workers status --json` prints them (`sources:admin`, X7.5) |
-| `GET /v1/redaction/rules` | The operator's rule packs and the rule-set hash, for redacting before upload (F2.4). Any signed-in caller; `ETag` is the hash, `If-None-Match` gets `304` |
+| `POST /v1/tokens/revoke` | `{owner, kind?}`: revoke every live token of an owner (`tokens:admin`) |
+| `GET /v1/admin/jobs` | The worker, its jobs and every source, as `seshi workers status --json` prints them (`sources:admin`) |
+| `GET /v1/redaction/rules` | The operator's rule packs and the rule-set hash, for redacting before upload. Any signed-in caller; `ETag` is the hash, `If-None-Match` gets `304` |
 | `GET /v1/capture/rules` | The org's exclude list (`[capture] exclude`, every file's entries, as written, blanks and `#` comments left out) and its tool-call redaction list (`[capture] redact_tool_calls`, the same way): `{schema: "seshi/capture-rules/1", exclude: [...], redact_tool_calls: [...]}`, which laptops apply before upload ([config.md](config.md#the-orgs-exclude-list-capture-exclude), [capture.md](capture.md#the-orgs-exclude-list-on-a-laptop)). Any signed-in caller; `ETag` is a hash of the answer, `If-None-Match` gets `304`; a reload changes it at once. A server older than the route answers `404`, which a laptop reads as no list |
-| `GET /v1/sessions/:format/:session_id/reviews?owner` | What model review decided for each stored write (F3.8; another owner's session needs `sessions:read`): the whole audit record for admins, only `n`, `at`, `content_hash` and `decision` for anyone else who may read the session |
-| `POST /otlp/v1/traces` | OTLP/HTTP trace ingest (F4): `ExportTraceServiceRequest` as protobuf or JSON from an OTLP destination's service token. Outside `/v1`, and its errors are OTLP's (`google.rpc.Status`). See [otlp.md](otlp.md) |
+| `GET /v1/sessions/:format/:session_id/reviews?owner` | What model review decided for each stored write (another owner's session needs `sessions:read`): the whole audit record for admins, only `n`, `at`, `content_hash` and `decision` for anyone else who may read the session |
+| `POST /otlp/v1/traces` | OTLP/HTTP trace ingest: `ExportTraceServiceRequest` as protobuf or JSON from an OTLP destination's service token. Outside `/v1`, and its errors are OTLP's (`google.rpc.Status`). See [otlp.md](otlp.md) |
 | `POST /otlp/v1/logs` | OTLP/HTTP log ingest, for Claude Code's events: `ExportLogsServiceRequest`, the same credential and rules as traces. See [otlp.md](otlp.md#set-up-claude-code) |
 | `POST /otlp/v1/metrics` | Acknowledged and dropped, so an exporter sending every signal to one endpoint does not fail |
-| `GET /v1/search?q&owner&agent&repo&branch&source&since&until&sort&limit&matches&cursor` | Keyword search over what the caller may read (F10; [search.md](search.md)); without the `search` scope, over its own owner's sessions only (`403` for `owner=` anyone else): `{query, total, results: [{owner, format, session_id, …, score, hits, matches: [{content_hash, event_index, role, snippet, highlights}]}], cursor?, index}`. `400 bad_query`, `404 search_disabled`, `503 index_building` |
+| `GET /v1/search?q&owner&agent&repo&branch&source&since&until&sort&limit&matches&cursor` | Keyword search over what the caller may read ([search.md](search.md)); without the `search` scope, over its own owner's sessions only (`403` for `owner=` anyone else): `{query, total, results: [{owner, format, session_id, …, score, hits, matches: [{content_hash, event_index, role, snippet, highlights}]}], cursor?, index}`. `400 bad_query`, `404 search_disabled`, `503 index_building` |
 | `POST /v1/sql` | `{sql, since?, until?, max_rows?, as?, own_only?}`: one read-only `SELECT` over the views `sessions`, `events` and `llm_calls` of the search index, in its engine's dialect ([search.md](search.md#sql)); needs the `sql` scope: `{now, scope, index, columns, rows, truncated, truncated_by, limits, elapsed_ms, timings}`. A service token may send `as` (an owner) and `own_only` to answer with what that owner may read ([search.md](search.md#a-service-asking-as-a-member-as)); `403` from anyone else. `400 sql_refused` (with `at`), `sql_error`, `sql_timeout`, `sql_memory`, `sql_runtime`; `404 search_disabled`, `429 sql_busy`, `501 sql_unavailable`, `503 index_unavailable` |
 | `GET /v1/sql/schema?since&until&as&own_only` | What a `sql` statement may read here: `{dialect, hint, ddl, examples, scope, index, limits}`; needs the `sql` scope |
 | `GET /v1/admin/sources?days` | Every configured source and `upload`: checkpoint, drop and failure counts, health over the last `days` (7) days, as `seshi sync status --json` prints them (`sources:admin`) |
 | `GET /v1/admin/sources/:id?days` | One source's status; `404 unknown_source` for an id no source has (`sources:admin`) |
-| `GET /v1/admin/sources/:id/failed`, `…/dropped` `?since&after&limit` | A source's failure or drop records, oldest first, as `seshi sync failed\|dropped --json` prints them; never content. A source no longer configured can still have its records read (`sources:admin`, X6.4) |
-| `POST /v1/admin/reload` | Read the config file, its `seshi.d/` drop-ins and the rule packs again and apply them, all or nothing, as `SIGHUP` does ([config.md](config.md#reloading), F1.5): `{reload, config}`, `reload.outcome` `applied` or `unchanged`; `422 reload_rejected` with `reload.errors` when they do not load or check (the running config stays); `409 not_reloadable` for a server started with no config file (`sources:admin`) |
+| `GET /v1/admin/sources/:id/failed`, `…/dropped` `?since&after&limit` | A source's failure or drop records, oldest first, as `seshi sync failed\|dropped --json` prints them; never content. A source no longer configured can still have its records read (`sources:admin`) |
+| `POST /v1/admin/reload` | Read the config file, its `seshi.d/` drop-ins and the rule packs again and apply them, all or nothing, as `SIGHUP` does ([config.md](config.md#reloading)): `{reload, config}`, `reload.outcome` `applied` or `unchanged`; `422 reload_rejected` with `reload.errors` when they do not load or check (the running config stays); `409 not_reloadable` for a server started with no config file (`sources:admin`) |
 | `GET /v1/admin/reload` | The running config's `generation`, `config_hash`, `rule_set` and `review_set` (changes with a review prompt file), when it was loaded, `restart_required`, and the last reload (`sources:admin`) |
 
-### Retraction (F9.7)
+### Retraction
 
 A person can turn capture off in the middle of a session (`seshi capture off --session`, the
 `/session-capture` skill), and what was already uploaded must go too. The uploader's credentials cannot
@@ -540,7 +536,7 @@ credential (`sessions:write`) and the secret in `X-Seshi-Retract`. The server co
 secret's hash with the stored one (in constant time) and runs the normal delete: trace objects
 removed, the session marked redacted, a tombstone with reason `retracted` and the caller as its
 writer. It acts on the caller's own sessions only (`?owner` is ignored), including those stored
-under an old owner id that `[auth.owner_aliases]` folds into the caller's (X5.8).
+under an old owner id that `[auth.owner_aliases]` folds into the caller's.
 
 | Answer | When |
 |---|---|
@@ -574,10 +570,10 @@ id; turning it back on uploads it as a new session (`<id>~1`).
                                    // (the default), else a chunk from there; see "In chunks"
   "replace": false,                // rewrite a session this upload does not extend; see below
   "rebuild": false,                // build the session again from this whole log; see below
-  "visibility": "org",             // or "owner", for a new session (X5.10)
+  "visibility": "org",             // or "owner", for a new session
   "idempotency_key": "…",          // optional; the Idempotency-Key header wins; see below
   "retract_hash": "<sha256 hex>"   // optional: the uploading machine's retraction secret,
-                                   // hashed (F9.7); see "Retraction" below
+                                   // hashed; see "Retraction" below
 }
 ```
 
@@ -610,7 +606,7 @@ before any other redaction runs.
    `409 conflict`, unless it sets `replace`: then it rewrites the session, which only the
    session's original writer or an admin may (`403 forbidden` otherwise). With the org key a
    stated username proves nothing (anyone holding the key can state it), so the replace must
-   also carry the session's [retraction secret](#retraction-f97) in `X-Seshi-Retract`: only
+   also carry the session's [retraction secret](#retraction) in `X-Seshi-Retract`: only
    the machine that uploaded the session can rewrite it, as only it can retract it. A fork (`fork_of`)
    ships only what it added past the history it copied, when the parent is stored here; that
    is the fork's first trace, so it is judged. `shipped` (what an earlier answer said) is read
@@ -619,7 +615,7 @@ before any other redaction runs.
    drop record says why, never what). A drop moves the log past it, a chunk's, a tail's or a
    first upload's; a dropped `replace` leaves the session as stored and answers with its
    state, so the next upload of that history must replace again. A dropped first upload
-   leaves a **stub** (F3.4): the session's pointer with no trace, holding who wrote it, where
+   leaves a **stub**: the session's pointer with no trace, holding who wrote it, where
    its log ends and a hash of the records before that, never their text. The next upload
    continues from there like any session's (a chunk from `bytes_total`, or a whole log that
    extends it, of which only the tail is reviewed and stored), so the stored trace starts after
@@ -630,7 +626,7 @@ before any other redaction runs.
    first, so no change goes unannounced; a write that fails after it leaves an entry readers
    find already answered by the metadata).
 
-**Rebuilding (X4.9).** `rebuild` builds the session again from the whole log and reviews it
+**Rebuilding.** `rebuild` builds the session again from the whole log and reviews it
 again, even when the log only extends what is stored (where step 4 would answer `unchanged` or
 write only the tail): it replaces the session as `replace` does, with the same permission, the
 retraction secret included for the org key. It is never a chunk (`422 bad_chunk`). Without an
@@ -740,8 +736,7 @@ when it no longer has that. A chunk is whole lines of a `jsonl` log (it ends wit
 break; an OpenCode `json` export and an ATIF document cannot be chunked): `422 bad_chunk`
 otherwise.
 
-Until a session has a trace, the server stores nothing of it and takes only the whole log
-(X6.3): the first upload of a session is the whole log (`offset` 0), and a chunk for a session
+Until a session has a trace, the server stores nothing of it and takes only the whole log: the first upload of a session is the whole log (`offset` 0), and a chunk for a session
 without a trace (never sent, or filtered so far) gets `409` with `expected: 0`. An uploader
 resends the whole log from the start; once the session passes the filter, it sends chunks. A
 session whose first upload model review dropped has a stub instead, and takes chunks from
