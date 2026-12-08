@@ -9,6 +9,7 @@ import {
   endPause,
   forgetHandedTranscript,
   freeze,
+  installedCommand,
   isPaused,
   otherFolders,
   placeOf,
@@ -425,7 +426,10 @@ export async function planCaptureInstall(
   }
   const stateExists = existsSync(paths.state);
   const left = notInstallable({ agents });
-  const adds = agents.some((a) => !left.includes(a) && !recorded[a.agent]);
+  const adds = agents.some(
+    (a) =>
+      !left.includes(a) && (!recorded[a.agent] || !sameWords(recorded[a.agent]?.command, command)),
+  );
   const stateAction =
     stateError !== undefined || !adds ? "unchanged" : stateExists ? "modify" : "create";
   return {
@@ -571,9 +575,15 @@ export async function applyInstallPlan(
   if (results.length > 0) {
     const now = new Date().toISOString();
     await updateState(paths, (state) => {
-      const added = results.filter((r) => !state.agents[r.agent]);
-      for (const r of added) state.agents[r.agent] = { installed_at: now };
-      return added.length > 0;
+      // Each agent with the command install ran seshi by, which status and uninstall go by.
+      const changed = results.filter((r) => !sameWords(state.agents[r.agent]?.command, command));
+      for (const r of changed) {
+        state.agents[r.agent] = {
+          installed_at: state.agents[r.agent]?.installed_at ?? now,
+          command: [...command],
+        };
+      }
+      return changed.length > 0;
     });
   }
   return { results, failed };
@@ -645,12 +655,21 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
   const command = args.command ? splitWords(args.command) : hookCommand();
+  // Without --command, each agent's entries are known by the command its install recorded.
+  let recorded: CaptureState | undefined;
+  try {
+    recorded = readState(paths);
+  } catch (err) {
+    if (!(err instanceof StateUnreadable)) throw err;
+  }
+  const commandOf = (agent: string) =>
+    (!args.command && recorded && installedCommand(recorded, agent)) || command;
   const results: { agent: string; changed: string[]; notes: string[] }[] = [];
   const failed: { agent: string; error: string }[] = [];
   for (const agent of agents) {
     if (!agent.installer) continue;
     try {
-      const report = await agent.installer.uninstall({ ...host, command });
+      const report = await agent.installer.uninstall({ ...host, command: commandOf(agent.name) });
       if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });
     } catch (err) {
@@ -762,7 +781,9 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     [];
   for (const agent of agents) {
     const status = agent.installer
-      ? await agent.installer.status({ ...host, command: hookCommand() }).catch(() => undefined)
+      ? await agent.installer
+          .status({ ...host, command: installedCommand(state, agent.name) ?? hookCommand() })
+          .catch(() => undefined)
       : undefined;
     installs.push({
       agent: agent.name,
@@ -1238,4 +1259,9 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   ]);
   if (!args.all && marked.length === 0) return EXIT.conflict;
   return EXIT.ok;
+}
+
+/** Whether two commands are the same words; none recorded is never the same. */
+function sameWords(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  return a !== undefined && a.length === b.length && a.every((word, i) => word === b[i]);
 }

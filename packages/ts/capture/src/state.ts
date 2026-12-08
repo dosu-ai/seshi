@@ -137,8 +137,9 @@ export interface SessionState {
 export interface CaptureState {
   schema: typeof STATE_SCHEMA;
   /** Agents capture is installed for, and since when: the sweep never reaches back past it
-   * (F9.3, no surprise backfill). */
-  agents: Record<string, { installed_at: string }>;
+   * (F9.3, no surprise backfill). `command` is the one install ran seshi by (`--command`), so
+   * status and uninstall know seshi's entries by it. */
+  agents: Record<string, { installed_at: string; command?: string[] }>;
   /** `seshi capture pause [duration]`: in force until `until`, or until resumed. Sessions seen
    * while it lasts are stopped where they are (`SessionState.frozen`), for good. */
   paused?: { at: string; until?: string };
@@ -210,6 +211,16 @@ export function readState(paths: CapturePaths): CaptureState {
   }
   // An older state has no `agents` yet.
   return { ...state, agents: state.agents ?? {}, sessions: state.sessions } as CaptureState;
+}
+
+/** The command `agent`'s capture was installed with, when the state records one. */
+export function installedCommand(state: CaptureState, agent: string): string[] | undefined {
+  const command: unknown = state.agents[agent]?.command;
+  return Array.isArray(command) &&
+    command.length > 0 &&
+    command.every((word) => typeof word === "string" && word !== "")
+    ? command
+    : undefined;
 }
 
 function isTable(value: unknown): value is Record<string, unknown> {

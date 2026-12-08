@@ -921,6 +921,53 @@ describe("capture rules from the CLI (F9.5)", () => {
 });
 
 describe("seshi capture install|uninstall|status (F9.6)", () => {
+  it("knows an install through --command by the command it recorded, in status and uninstall", async () => {
+    const claude = join(machine.dir, ".claude");
+    mkdirSync(claude, { recursive: true });
+    const mine = { type: "command", command: "echo MY-LINE" };
+    writeFileSync(join(claude, "settings.json"), JSON.stringify({ statusLine: mine }));
+    const wrapper = join(machine.dir, "tools", "session-wrapper");
+    const install = await machine.seshi([
+      "capture",
+      "install",
+      "claude-code",
+      "--command",
+      wrapper,
+    ]);
+    expect(install.code, install.err).toBe(0);
+    expect(state().agents["claude-code"].command).toEqual([wrapper]);
+
+    const status = JSON.parse((await machine.seshi(["capture", "status", "--json"])).out);
+    const claudeCode = status.agents.find((a: { agent: string }) => a.agent === "claude-code");
+    expect(claudeCode.installed).toBe(true);
+    expect(JSON.stringify(claudeCode)).not.toContain("someone else's");
+
+    // A dry run says the state changes only for another command.
+    const dry = async (...command: string[]) =>
+      JSON.parse(
+        (
+          await machine.seshi([
+            "capture",
+            "install",
+            "claude-code",
+            ...command,
+            "--dry-run",
+            "--json",
+          ])
+        ).out,
+      ).state.action;
+    expect(await dry("--command", wrapper)).toBe("unchanged");
+    expect(await dry("--command", "/opt/other/seshi")).toBe("modify");
+
+    // No --command: the recorded one finds seshi's hooks and status line.
+    const uninstall = await machine.seshi(["capture", "uninstall", "claude-code"]);
+    expect(uninstall.code, uninstall.err).toBe(0);
+    expect(JSON.parse(readFileSync(join(claude, "settings.json"), "utf8"))).toEqual({
+      statusLine: mine,
+    });
+    expect(state().agents["claude-code"]).toBeUndefined();
+  });
+
   it("installs for the agents found here, reports, and removes only its own", async () => {
     mkdirSync(join(machine.dir, ".cursor"), { recursive: true });
     const install = await machine.seshi(["capture", "install", "--json"]);
