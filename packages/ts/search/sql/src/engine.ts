@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
   DuckDBArrayType,
   type DuckDBConnection,
@@ -13,6 +14,7 @@ import {
   type DuckdbRequest,
   SQL_QUERIES_ENV,
   SQL_STORAGE_FAILURE,
+  SQL_VIEW_NAMES,
   type SqlColumnInfo,
   type SqlEngine,
   type SqlErrorKind,
@@ -201,15 +203,7 @@ function fileId(path: string): FileId | undefined {
 }
 
 function sameFile(was: FileId): boolean {
-  const now = fileId(was.path);
-  return (
-    now !== undefined &&
-    now.dev === was.dev &&
-    now.ino === was.ino &&
-    now.size === was.size &&
-    now.mtimeMs === was.mtimeMs &&
-    now.ctimeMs === was.ctimeMs
-  );
+  return isDeepStrictEqual(fileId(was.path), was);
 }
 
 /** The file `lance` was loaded from in this database, as DuckDB reports it. */
@@ -221,15 +215,22 @@ async function loadedFrom(connection: DuckDBConnection): Promise<string | undefi
   return typeof path === "string" && path !== "" ? path : undefined;
 }
 
+/** Each view's name as a word, in any case. */
+const VIEW_NAMED: Record<string, RegExp> = Object.fromEntries(
+  SQL_VIEW_NAMES.map((name) => [name, new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "i")]),
+);
+
 /** The views `sql` names, among `views` (`CREATE VIEW <name> AS …`): only those are made, so a
  * statement does not pay for opening tables it never reads. A name counts wherever it appears
  * as a word, in any case, so a view is never left out of a statement that reads it; one that is
  * merely mentioned is made all the same. A view whose name cannot be read is always made. */
 export function viewsNamed(views: readonly string[], sql: string): string[] {
-  return views.filter((view) => {
-    const name = /^CREATE (?:TEMP )?VIEW (\w+) /.exec(view)?.[1];
-    return name === undefined || new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "i").test(sql);
-  });
+  return views.filter(
+    (view) =>
+      !SQL_VIEW_NAMES.some(
+        (name) => view.startsWith(`CREATE VIEW ${name} `) && !VIEW_NAMED[name]?.test(sql),
+      ),
+  );
 }
 
 /** A statement running: its connection, to interrupt it, and why it was, if it was. */
@@ -344,14 +345,14 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       // checking it again, as long as it is still the same file.
       // The extension folder is trusted as the server's own binary is: this guards against an
       // upgrade in place, not against someone who can write there.
-      const was = this.verified;
-      const verified = was !== undefined && sameFile(was);
+      const was =
+        this.verified !== undefined && sameFile(this.verified) ? this.verified : undefined;
       instance = await DuckDBInstance.create(":memory:", {
         extension_directory: extensionDirectory(this.env),
         autoinstall_known_extensions: "false",
         autoload_known_extensions: "false",
         allow_community_extensions: "false",
-        allow_unsigned_extensions: verified ? "true" : "false",
+        allow_unsigned_extensions: was ? "true" : "false",
         // Nothing spills to disk: a query past memory_limit fails instead.
         temp_directory: "",
       });
@@ -365,9 +366,9 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         );
       }
       // Nothing else this database loads goes unchecked.
-      if (verified) await connection.run("SET allow_unsigned_extensions = false");
+      if (was) await connection.run("SET allow_unsigned_extensions = false");
       const loaded = await loadedFrom(connection);
-      if (verified && was !== undefined) {
+      if (was) {
         if (loaded !== was.path || !sameFile(was)) {
           // Changed under us: this database goes, and another checks the signature again.
           if (this.verified === was) this.verified = undefined;
