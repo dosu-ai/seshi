@@ -318,7 +318,8 @@ def _scalar(schema: Any, base: str, annotation: Any, where: str) -> list[str]:
     if not isinstance(schema, dict):
         return []
     problems: list[str] = []
-    allowed = set(schema["enum"]) if "enum" in schema else None
+    # A nullable enum lists null; the model says that with `| None`, which `_types` checks.
+    allowed = set(schema["enum"]) - {None} if "enum" in schema else None
     if "const" in schema:
         allowed = {schema["const"]}
     known = _literals(annotation)

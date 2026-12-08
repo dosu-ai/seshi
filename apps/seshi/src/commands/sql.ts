@@ -28,6 +28,7 @@ import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, Style, styleFor } from "../cli/style";
 import { NotConnected } from "../connect";
+import { sqlTruncationNote } from "../mcp/sql";
 import { isServerless } from "../serverless/settings";
 import { USER_AGENT } from "../user-agent";
 import type { CommandContext } from "./index";
@@ -97,9 +98,10 @@ export function resultLines(result: SqlResult, style: Style = Style.plain()): st
         ];
   const count = `${result.rows.length} ${result.rows.length === 1 ? "row" : "rows"}`;
   const scope = result.scope;
+  const cut = sqlTruncationNote(result);
   lines.push(
     style.muted(
-      `${result.truncated ? `truncated at ${count}: add LIMIT or aggregate` : count} · ${result.elapsed_ms} ms · as ${printable(scope.as)} (${scope.role === "local" ? "local index" : scope.role}) · sessions ${scope.since.slice(0, 10)} → ${scope.until.slice(0, 10)}`,
+      `${cut === undefined ? count : `${count}, ${cut}`} · ${result.elapsed_ms} ms · as ${printable(scope.as)} (${scope.role === "local" ? "local index" : scope.role}) · sessions ${scope.since.slice(0, 10)} → ${scope.until.slice(0, 10)}`,
     ),
   );
   return lines;

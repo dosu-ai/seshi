@@ -1149,13 +1149,22 @@ class SqlRequest(Request):
     """The window's end; now by default. At most 400 days after `since`."""
     max_rows: int | None = None
     """Rows to return at most; the server's `search.sql.max_rows` (1,000) caps it."""
+    as_: str | None = Field(default=None, alias="as")
+    """Answer as this owner, with what they may read (a service token only)."""
+    own_only: bool | None = None
+    """With `as_`: that owner's own sessions only, not the org's."""
 
 
 class SqlScope(Response):
     as_: str = Field(alias="as")
     """The owner the statement was answered as."""
     role: str
-    """`admin`, `service` or `member`; `local` on a serverless laptop's own index."""
+    """`admin`, `service` or `member`; `local` on a serverless laptop's own index. A service
+    that sent `as` is answered as a `member`."""
+    by: str | None = None
+    """The service that sent `as`, when it did."""
+    own_only: bool | None = None
+    """Only `as`'s own sessions, not the org's."""
     since: str
     until: str
 
@@ -1185,6 +1194,17 @@ class SqlTimings(Response):
     execute_ms: int | None = None
 
 
+SqlTruncatedBy = Literal["rows", "bytes"]
+
+
+class SqlResultLimits(Response):
+    max_rows: int
+    """Rows at most: the request's `max_rows`, at most the server's."""
+    max_bytes: int
+    """Bytes of JSON the rows may take."""
+    timeout_ms: int
+
+
 class SqlResult(Response):
     now: str
     scope: SqlScope
@@ -1194,6 +1214,10 @@ class SqlResult(Response):
     """One list per row, in the order of `columns`; a blob as hex."""
     truncated: bool
     """It stopped at `max_rows` or 1 MB of rows: add LIMIT or aggregate."""
+    truncated_by: Open[SqlTruncatedBy] | None
+    """The limit that cut it: `rows` (`limits.max_rows`) or `bytes` (`limits.max_bytes`)."""
+    limits: SqlResultLimits
+    """The limits it ran under."""
     elapsed_ms: int
     timings: SqlTimings | None = None
 

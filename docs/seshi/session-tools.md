@@ -520,8 +520,8 @@ The checks live in `@seshi/search` (`sql/check-sqlite.ts`, with the parser) and 
 | Time | 15 s. DuckDB: `interrupt()`, and the worker is killed at 20 s. SQLite: the worker is killed at 15 s | `[search.sql] timeout` |
 | Memory | DuckDB: 1 GiB per database (`memory_limit`), no spilling. Both: the worker is killed above 2 GiB resident | `memory`, `worker_memory` |
 | Threads | DuckDB: 2 per worker. SQLite: 1 | `threads` |
-| Result | 1,000 rows and 1 MB of JSON, then `truncated` | `max_rows` (the caller can ask for fewer) |
-| Concurrency | 2 workers per instance; 2 queries in flight per principal (`[search.sql.callers]` sets it per principal); 8 queued, or twice the largest allowance, then 429 | `workers`, `per_caller`, `callers` |
+| Result | 1,000 rows and 1 MB of JSON, then `truncated`, with `truncated_by` (`rows` or `bytes`) and the answer's `limits` | `max_rows` (the caller can ask for fewer) |
+| Concurrency | 2 workers per instance; 2 queries in flight per principal (`[search.sql.callers]` sets it per principal), and per owner a service asks `as`; 8 queued, or twice the largest allowance, then 429 | `workers`, `per_caller`, `callers` |
 | Window | `since` and `until`, default the last 30 days, at most 400 days | |
 
 SQLite's `hard_heap_limit` would bound memory inside the worker, but the spike found macOS's
@@ -643,6 +643,18 @@ phase 7 (29 November 2026):
 
 `members` stays off by default; turning it on by default is a separate decision.
 
+**A service asking as a member (`as`).** An application that signs its own users in (Dosu's
+ADX) runs their statements through one service token with `sql`, sending `as` (an owner) and,
+for that owner's sessions only, `own_only`. seshi builds that owner's viewer (`sqlCallerFor`),
+the same views a member session gets, or the `ownOnly` viewer, and reports `as`, `by` and
+`own_only` in `SqlScope`. Only a service token may send it (`403` otherwise), and only where
+members' `sql` would be safe: on LanceDB with `[search.sql.storage]` or a folder index, never on
+SQLite (T11), both `501`. A service token already reads every session, so `as` only narrows it;
+`members` stays off, since the service is the gate. The per-caller limit counts each owner the
+service asks as on their own, with the service's allowance, so one user's statements do not take
+another's places. The hostile suite runs its member cases a second time through a service asking
+as alice.
+
 ### The review (gate 3)
 
 On 29 November 2026 the views (`SQL_VIEWS`, `sqlViews`) and both statement checks (DuckDB's
@@ -738,7 +750,8 @@ POST /v1/sql
      "index": {"backend": "lance", "dialect": "duckdb", "generation": "g…", "updated_at": "…"},
      "columns": [{"name": "owner", "type": "VARCHAR"}, …],
      "rows": [["alice", "…"], …],
-     "truncated": false, "elapsed_ms": 231}
+     "truncated": false, "truncated_by": null,
+     "limits": {"max_rows": 200, "max_bytes": 1048576, "timeout_ms": 15000}, "elapsed_ms": 231}
 
 GET /v1/sql/schema?since=…&until=…    → {"dialect": "duckdb", "ddl": "CREATE VIEW sessions (…",
                                          "examples": ["…"], "scope": {…}}
@@ -748,11 +761,11 @@ GET /v1/sql/schema?since=…&until=…    → {"dialect": "duckdb", "ddl": "CREA
 |---|---|---|
 | 400 | `sql_refused` | The statement check refused it; `message` names what and `at` the character position. |
 | 400 | `sql_error` | The engine's parser or binder (unknown column, wrong types), with its message. |
-| 400 | `sql_timeout`, `sql_memory` | A limit stopped it. |
+| 400 | `sql_timeout`, `sql_memory` | A limit stopped it; the message names the setting and its value (`stopped after 15 s (search.sql.timeout)`). |
 | 400 | `sql_runtime` | It failed while running (a cast, a regex). Members get the error's kind only, never its message, since a message can quote a value; admins get the message. |
-| 403 | `forbidden` | No `sql` scope. |
-| 429 | `sql_busy` | The queue is full or the principal has its `per_caller` in flight (2, or its own number in `[search.sql.callers]`). |
-| 501 | `sql_unavailable` | A LanceDB server without DuckDB (names the `-sql` image), or the extension is missing. |
+| 403 | `forbidden` | No `sql` scope, or `as` from anything but a service token. |
+| 429 | `sql_busy` | The queue is full or the principal (or the service's `as` owner) has its `per_caller` in flight (2, or its own number in `[search.sql.callers]`); the message names which, and its value. |
+| 501 | `sql_unavailable` | A LanceDB server without DuckDB (names the `-sql` image), or the extension is missing; `as` on SQLite, or on a bucket without `[search.sql.storage]`. |
 | 503 | `index_unavailable` | The index is not servable yet. |
 
 `seshi sql "<statement>"` (a table, or `--json`) calls the endpoint, or on a serverless
@@ -956,7 +969,8 @@ now 2026-11-25T12:00:00Z · as alice (member: own + org) · window 2026-10-26 �
   score`), then its matches as `#seq role tool: excerpt` lines, then `capped` when the total is
   a lower bound.
 - **`sql`:** a pipe table with the column names, `NULL` for nulls, each cell cut at 300
-  characters (`…[+n]`), then `n rows · 231 ms`, or `truncated at 200 rows: add LIMIT or
+  characters (`…[+n]`), then `n rows · 231 ms`, or with the limit that cut it, `200 rows, cut
+  at max_rows = 200: add LIMIT or aggregate` or `cut at 1 MB of rows: select fewer columns, or
   aggregate`. The same rows go in `structuredContent` (`columns`, `rows`) for clients that use
   it.
 - **Size:** each result's text stops at 30,000 characters, at a line boundary, saying so.

@@ -503,6 +503,7 @@ export class Instance {
       ...(parts.sqlWorker ? { command: parts.sqlWorker } : {}),
       ...(worker ? { workerEnv: worker.env } : {}),
       ...(worker?.storageOptions ? { storageOptions: worker.storageOptions } : {}),
+      ...(worker?.ownCredential ? { ownCredential: true } : {}),
       now: this.now,
       log: (line) => this.log.warn(line),
     });

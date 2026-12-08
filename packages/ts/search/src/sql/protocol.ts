@@ -1,4 +1,4 @@
-import type { SqlTimings } from "@seshi/model";
+import type { SqlTimings, SqlTruncatedBy } from "@seshi/model";
 
 /** The `sql` worker's protocol (docs/seshi/session-tools.md, "The worker"): one JSON object a
  * line on the worker's stdin and stdout, one request and one response at a time. */
@@ -112,6 +112,9 @@ export interface SqlWorkerError {
   message: string;
   /** For `refused`: where, as a 0-based offset into the statement. */
   at?: number;
+  /** The pool's watchdog wrote `message`, not the worker: it quotes no row, so every caller may
+   * read it. */
+  watchdog?: true;
 }
 
 /** Where a DuckDB worker's time went, in ms (`SqlTimings` in `@seshi/model` says what each
@@ -126,7 +129,8 @@ export type SqlWorkerResponse =
       ok: true;
       columns: SqlColumnInfo[];
       rows: unknown[][];
-      truncated: boolean;
+      /** The limit that cut the rows, or null. */
+      truncated_by: SqlTruncatedBy | null;
       elapsed_ms: number;
       timings?: SqlWorkerTimings;
     }
@@ -136,6 +140,24 @@ export type SqlWorkerResponse =
 export interface SqlWorkerReady {
   ready: true;
   pid: number;
+}
+
+/** At most `max_rows` of `raw` (read one past it, which tells a full answer from a cut one) and
+ * `max_bytes` of their JSON, each value written by `json`; and which of the two cut them. */
+export function capRows(
+  raw: readonly unknown[][],
+  limits: Pick<SqlLimits, "max_rows" | "max_bytes">,
+  json: (value: unknown, column: number) => unknown,
+): { rows: unknown[][]; truncated_by: SqlTruncatedBy | null } {
+  const rows: unknown[][] = [];
+  let bytes = 2;
+  for (const row of raw.slice(0, limits.max_rows)) {
+    const values = row.map(json);
+    bytes += Buffer.byteLength(JSON.stringify(values), "utf8") + 1;
+    if (bytes > limits.max_bytes) return { rows, truncated_by: "bytes" };
+    rows.push(values);
+  }
+  return { rows, truncated_by: raw.length > limits.max_rows ? "rows" : null };
 }
 
 /** A request before the pool gives it an id. */

@@ -10,7 +10,13 @@ import { protocolLine } from "./worker";
 /** The queue is full, or the caller already has its queries in flight (`429 sql_busy`). */
 export class SqlBusy extends Error {
   readonly code = "sql_busy";
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** What was full: the caller's allowance, or the queue. */
+    readonly reason: "caller" | "queue",
+    /** Its size. */
+    readonly limit: number,
+  ) {
     super(message);
     this.name = "SqlBusy";
   }
@@ -471,7 +477,7 @@ export class SqlPool {
     slot.killed = true;
     this.abandon(slot, (id) =>
       culprit === undefined || id === culprit
-        ? { kind, message }
+        ? { kind, message, watchdog: true }
         : {
             kind: "internal",
             message:
@@ -521,12 +527,20 @@ export class SqlPool {
           return;
         }
         if (this.capacity === 1) {
-          this.kill(slot, "memory", `the query used more than ${mib} MiB`);
+          this.kill(
+            slot,
+            "memory",
+            `the query used more than ${mib} MiB (search.sql.worker_memory)`,
+          );
           return;
         }
         if (slot.cancelDeadline !== undefined) {
           if (Date.now() >= slot.cancelDeadline) {
-            this.kill(slot, "memory", `the sql worker's statements used more than ${mib} MiB`);
+            this.kill(
+              slot,
+              "memory",
+              `the sql worker's statements used more than ${mib} MiB (search.sql.worker_memory)`,
+            );
           }
           return;
         }
@@ -552,7 +566,8 @@ export class SqlPool {
           ok: false,
           error: {
             kind: "memory",
-            message: `the sql worker used more than ${mib} MiB, and this statement, its oldest, was stopped`,
+            watchdog: true,
+            message: `the sql worker used more than ${mib} MiB (search.sql.worker_memory), and this statement, its oldest, was stopped`,
           },
         });
       });
@@ -582,7 +597,7 @@ export class SqlPool {
         this.kill(
           slot,
           "timeout",
-          `the query ran past ${seconds(timeout)} s: narrow it, or add LIMIT`,
+          `the query was stopped after ${seconds(timeout)} s (search.sql.timeout): narrow it, or add LIMIT`,
           id,
         ),
       timeout + this.options.graceMs,
@@ -623,6 +638,8 @@ export class SqlPool {
       return Promise.reject(
         new SqlBusy(
           `you have ${mine} sql queries running or waiting, your most at once; wait for one to finish`,
+          "caller",
+          allowed,
         ),
       );
     }
@@ -632,7 +649,13 @@ export class SqlPool {
     const places = this.slots.reduce((n, s) => n + this.room(s), 0) + unstarted * this.capacity;
     const waiting = this.queue.length - places;
     if (waiting >= this.options.maxQueue) {
-      return Promise.reject(new SqlBusy("the sql workers are busy; try again shortly"));
+      return Promise.reject(
+        new SqlBusy(
+          `the sql workers are busy, with ${waiting} statements waiting; try again shortly`,
+          "queue",
+          this.options.maxQueue,
+        ),
+      );
     }
     this.inFlight.set(principal, mine + 1);
     return new Promise((resolve, reject) => {

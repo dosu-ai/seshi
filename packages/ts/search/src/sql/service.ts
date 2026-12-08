@@ -12,7 +12,7 @@ import { MEMORY_INDEX } from "../paths";
 import { type SearchService, SearchUnavailable } from "../service";
 import type { Viewer } from "../viewer";
 import { MAX_SQL_BYTES } from "./check-sqlite";
-import { SqlPool, type SqlPoolStatus, scriptWorkerCommand } from "./pool";
+import { SqlBusy, SqlPool, type SqlPoolStatus, scriptWorkerCommand } from "./pool";
 import {
   SQL_ENGINE_ENV,
   SQL_QUERIES_ENV,
@@ -22,6 +22,7 @@ import {
   type SqlErrorKind,
   type SqlJob,
   type SqlTables,
+  type SqlWorkerError,
 } from "./protocol";
 import { SQL_DIALECT_HINT, SQL_EXAMPLES, type SqlWindow, sqlSchema, sqlViews } from "./views";
 
@@ -105,8 +106,11 @@ export interface SqlCaller {
   as: string;
   /** `admin`, `service`, `member`, or `local` on a serverless laptop. */
   role: string;
-  /** Whose queries count against the per-principal limit. */
+  /** Whose queries count against the per-caller limit: the owner, or for a service that asks
+   * `as` someone, the service and that owner together. */
   key: string;
+  /** The service that asked `as` this owner, whose `[search.sql.callers]` allowance applies. */
+  by?: string;
 }
 
 /** A request `sql` cannot run as given (`400 bad_field`, or `bad_query` for the schema's query
@@ -118,6 +122,10 @@ export class SqlRequestError extends Error {
     this.name = "SqlRequestError";
   }
 }
+
+/** Why `as` is refused on a LanceDB index whose sql workers hold its own credential. */
+const AS_NEEDS_STORAGE =
+  "as needs [search.sql.storage], a read-only credential for the LanceDB index: without one the sql workers hold the index's own, which can write (docs/search.md)";
 
 /** This index cannot answer `sql` (`501 sql_unavailable`). */
 export class SqlUnavailable extends Error {
@@ -140,13 +148,12 @@ const CODES: Record<SqlErrorKind, string> = {
 
 /** What a caller who does not see everything (a member) is told instead of the worker's own
  * message: a runtime error's can quote a value from any row it was evaluated on, and an internal
- * or unavailable one can name the index's location or the server's folders. Memory is here too,
- * whatever the engine says, so a misread kind can never carry a value (the review in
- * docs/seshi/session-tools.md, findings 1 and 2). Refusals and bind errors are about the
- * statement's own text, and stay. */
+ * or unavailable one can name the index's location or the server's folders. Memory gets its own
+ * words with its limit (`SqlService.shown`), whatever the engine says, so a misread kind can never
+ * carry a value (the review in docs/seshi/session-tools.md, findings 1 and 2). Refusals and bind
+ * errors are about the statement's own text, and stay. */
 const SCOPED_MESSAGES: Partial<Record<SqlErrorKind, string>> = {
   runtime: "the statement failed while running",
-  memory: "the statement needed more memory than a query may have: narrow it, or add LIMIT",
   internal: "the sql worker failed while answering: try again, or ask an admin to run seshi doctor",
   unavailable: "sql cannot answer on this server right now: ask an admin to run seshi doctor",
 };
@@ -180,14 +187,53 @@ export function sqlViewerFor(principal: Principal, aliases = new OwnerAliases())
   };
 }
 
-/** The caller of a server request. */
-export function sqlCallerFor(principal: Principal, aliases = new OwnerAliases()): SqlCaller {
+/** Who a service with `sql` asks to answer as (`as`, `own_only`). */
+export interface SqlOnBehalf {
+  as: string;
+  ownOnly?: boolean;
+}
+
+/** The caller of a server request; `onBehalf` for a service that sent `as`, which the route
+ * allows only for a service. The views then hold what that owner may read: their own sessions
+ * and the org's, or with `ownOnly` their own only. Never more than the service itself reads. */
+export function sqlCallerFor(
+  principal: Principal,
+  aliases = new OwnerAliases(),
+  onBehalf?: SqlOnBehalf,
+): SqlCaller {
+  if (onBehalf !== undefined) {
+    const as = aliases.canonical(onBehalf.as);
+    const own = aliases.storedAs(as);
+    const ownOnly = onBehalf.ownOnly === true;
+    return {
+      viewer: {
+        everything: false,
+        own,
+        ...(ownOnly ? { ownOnly } : {}),
+        canRead: (session) =>
+          own.includes(session.owner) || (!ownOnly && (session.visibility ?? "org") === "org"),
+      },
+      as,
+      role: "member",
+      // Not a valid owner id, so never a person's own key: each owner the service asks as has
+      // their own allowance.
+      key: `${principal.owner} as ${as}`,
+      by: principal.owner,
+    };
+  }
   return {
     viewer: sqlViewerFor(principal, aliases),
     as: principal.owner,
     role: principal.role,
     key: principal.owner,
   };
+}
+
+/** Bytes as MiB or GiB, for a message. */
+function memoryText(bytes: number): string {
+  return bytes >= 1024 ** 3 && bytes % 1024 ** 3 === 0
+    ? `${bytes / 1024 ** 3} GiB`
+    : `${Math.round(bytes / 1024 ** 2)} MiB`;
 }
 
 const AGE = /^(\d+)(ms|s|m|h|d|w)$/;
@@ -245,6 +291,9 @@ export interface SqlServiceOptions {
   /** Short-lived storage options minted by the parent before each DuckDB query (delegated
    * `[search.sql.storage]` such as GCP service account impersonation or AWS STS `AssumeRole`). */
   storageOptions?: () => Promise<Record<string, string>>;
+  /** The workers hold a LanceDB bucket's own credential, which can write: no read-only one in
+   * `[search.sql.storage]`. A statement asked `as` someone is refused then, as members' are. */
+  ownCredential?: boolean;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -368,10 +417,24 @@ export class SqlService {
     };
   }
 
+  /** Refuses `as` where the statement check is the only wall: on SQLite (T11), and on a LanceDB
+   * bucket whose workers hold the index's own credential. */
+  private allowOnBehalf(caller: SqlCaller, target: Target): void {
+    if (caller.by === undefined) return;
+    if (target.engine === "sqlite") {
+      throw new SqlUnavailable(
+        "as needs a LanceDB index: on SQLite the statement check is the only wall (docs/seshi/session-tools.md, T11)",
+      );
+    }
+    if (this.options.ownCredential) throw new SqlUnavailable(AS_NEEDS_STORAGE);
+  }
+
   private scope(caller: SqlCaller, window: SqlWindow): SqlScope {
     return {
       as: caller.as,
       role: caller.role,
+      ...(caller.by !== undefined ? { by: caller.by } : {}),
+      ...(caller.viewer.ownOnly && caller.by !== undefined ? { own_only: true } : {}),
       since: new Date(window.since).toISOString(),
       until: new Date(window.until).toISOString(),
     };
@@ -389,6 +452,7 @@ export class SqlService {
     const window = sqlWindow(asked, now.getTime());
     const maxRows = maxRowsOf(asked.max_rows, this.settings.maxRows);
     const target = await this.target();
+    this.allowOnBehalf(caller, target);
     const limits = {
       timeout_ms: this.settings.timeout,
       max_rows: maxRows,
@@ -419,11 +483,17 @@ export class SqlService {
     // The pool first: on the first statement it starts the workers, the server's own work.
     const pool = this.pool(target.engine);
     const server_ms = Math.round(performance.now() - started);
-    const response = await pool.run(caller.key, request, signal, this.allowance(caller.key));
+    const allowed = this.allowance(caller.by ?? caller.key);
+    let response: Awaited<ReturnType<SqlPool["run"]>>;
+    try {
+      response = await pool.run(caller.key, request, signal, allowed);
+    } catch (err) {
+      if (err instanceof SqlBusy) throw this.busy(err, caller);
+      throw err;
+    }
     if (!response.ok) {
       const { kind, message, at } = response.error;
-      // Only callers who see everything get the engine's own words for these.
-      const shown = caller.viewer.everything ? message : (SCOPED_MESSAGES[kind] ?? message);
+      const shown = this.shown(caller, response.error);
       if (shown !== message && (kind === "internal" || kind === "unavailable")) {
         this.options.log?.(`sql: ${kind} answering ${caller.as}: ${message}`);
       }
@@ -436,10 +506,49 @@ export class SqlService {
       index,
       columns: response.columns,
       rows: response.rows,
-      truncated: response.truncated,
+      truncated: response.truncated_by !== null,
+      truncated_by: response.truncated_by,
+      limits: { max_rows: maxRows, max_bytes: SQL_MAX_BYTES, timeout_ms: this.settings.timeout },
       elapsed_ms: response.elapsed_ms,
       timings: { server_ms, queue_ms: response.queue_ms, ...response.timings },
     };
+  }
+
+  /** `busy` again, its message naming the limit that was full and its value. */
+  private busy(busy: SqlBusy, caller: SqlCaller): SqlBusy {
+    if (busy.reason === "queue") {
+      return new SqlBusy(
+        `${busy.message} (${busy.limit} may wait for the ${this.settings.workers} sql workers, search.sql.workers)`,
+        busy.reason,
+        busy.limit,
+      );
+    }
+    const owner = caller.by ?? caller.key;
+    const setting = Object.hasOwn(this.settings.callers, owner)
+      ? `search.sql.callers."${owner}"`
+      : "search.sql.per_caller";
+    const who = caller.by !== undefined ? `${caller.by} as ${caller.as} has` : "you have";
+    return new SqlBusy(
+      `${who} ${busy.limit} sql statements running or waiting, the most at once (${setting} = ${busy.limit}): wait for one to finish`,
+      busy.reason,
+      busy.limit,
+    );
+  }
+
+  /** What `caller` is told of a worker's failure. Only callers who see everything get the
+   * engine's own words for the kinds in `SCOPED_MESSAGES`. The watchdog's words name their limit
+   * and quote no row; an engine's `memory` gets the statement's own limit, and for anyone else
+   * only that, whatever the engine said: a misread kind can never carry a value. */
+  private shown(caller: SqlCaller, error: SqlWorkerError): string {
+    const { kind, message } = error;
+    if (error.watchdog) return message;
+    if (kind === "memory") {
+      const limit = memoryText(this.settings.memory);
+      return caller.viewer.everything
+        ? `${message} (search.sql.memory = ${limit})`
+        : `the statement needed more than ${limit} of memory (search.sql.memory): narrow it, or add LIMIT`;
+    }
+    return caller.viewer.everything ? message : (SCOPED_MESSAGES[kind] ?? message);
   }
 
   /** Statements `key` may have running or waiting at once: its own in `callers`, else
@@ -485,7 +594,9 @@ export class SqlService {
   ): Promise<SqlSchema> {
     const window = sqlWindow(request, this.now().getTime());
     // A laptop can describe its SQLite views before its first index catch-up.
-    const { index } = await this.target(caller.role !== "local");
+    const target = await this.target(caller.role !== "local");
+    this.allowOnBehalf(caller, target);
+    const { index } = target;
     const { dialect } = index;
     return {
       dialect,

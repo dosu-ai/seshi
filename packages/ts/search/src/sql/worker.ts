@@ -8,6 +8,7 @@ import {
   SqlRefused,
 } from "./check-sqlite";
 import {
+  capRows,
   SQL_ENGINE_ENV,
   type SqlColumnInfo,
   type SqlErrorKind,
@@ -116,18 +117,7 @@ export function runSqliteQuery(request: SqliteRequest): SqlWorkerResponse {
       // SQLITE_NOMEM's whole message: a message that merely holds the words is another error's.
       throw new QueryFailed(/^out of memory$/i.test(message) ? "memory" : "runtime", message);
     }
-    let truncated = raw.length > limits.max_rows;
-    const rows: unknown[][] = [];
-    let bytes = 2;
-    for (const row of raw.slice(0, limits.max_rows)) {
-      const values = row.map(jsonValue);
-      bytes += Buffer.byteLength(JSON.stringify(values), "utf8") + 1;
-      if (bytes > limits.max_bytes) {
-        truncated = true;
-        break;
-      }
-      rows.push(values);
-    }
+    const { rows, truncated_by } = capRows(raw, limits, jsonValue);
     const info: SqlColumnInfo[] = columns.map((name, i) => ({
       name,
       type: typeOf(declared[i], raw, i),
@@ -137,7 +127,7 @@ export function runSqliteQuery(request: SqliteRequest): SqlWorkerResponse {
       ok: true,
       columns: info,
       rows,
-      truncated,
+      truncated_by,
       elapsed_ms: Math.round(performance.now() - started),
     };
   } catch (err) {
