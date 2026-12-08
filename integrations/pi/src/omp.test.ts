@@ -39,4 +39,22 @@ describe("omp's format", () => {
       content: "Repo rules: run bun test before committing.",
     });
   });
+
+  it("normalizes a chunk of only omp's own lines to no records, as the whole log does", () => {
+    const after = [
+      '{"type":"model_usage","id":"mu2","parentId":"a1","timestamp":"2026-12-01T09:00:04.000Z","model":"m","input":1,"output":1}',
+      '{"type":"custom","id":"k2","parentId":"mu2","timestamp":"2026-12-01T09:00:04.100Z","customType":"todo","data":{}}',
+    ].join("\n");
+    const chunk = {
+      offset: Buffer.byteLength(SESSION),
+      session_id: "01a20000-0000-7000-8000-000000000001",
+    };
+    for (const format of [OMP_FORMAT, PI_FORMAT])
+      expect(recordsOf(format.normalize(`${after}\n`, chunk))).toEqual([]);
+    // A chunk with a message in it is read as before.
+    const message =
+      '{"type":"message","id":"u2","parentId":"k2","timestamp":"2026-12-01T09:00:05.000Z","message":{"role":"user","content":"And the retry?"}}';
+    const records = recordsOf(OMP_FORMAT.normalize(`${after}\n${message}\n`, chunk));
+    expect(records.map((r) => r.role)).toEqual(["user"]);
+  });
 });
