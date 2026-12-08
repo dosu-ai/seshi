@@ -241,6 +241,42 @@ describe("git files", () => {
     expect(placeOf(join(dir, "app/vendor/lib"))).not.toHaveProperty("checkoutFolders");
   });
 
+  it("finds a submodule's checkout for a worktree of the submodule, and none for a bare repo's", () => {
+    // app's submodule at vendor/lib: its git folder, in app's, names its checkout (core.worktree).
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/HEAD", "ref: refs/heads/main\n");
+    write(
+      "app/.git/modules/lib/config",
+      "[core]\n\tbare = false\n\tworktree = ../../../vendor/lib\n",
+    );
+    write("app/vendor/lib/.git", `gitdir: ${join(dir, "app/.git/modules/lib")}\n`);
+    // A worktree of that submodule, elsewhere.
+    write("app/.git/modules/lib/worktrees/lw/commondir", "../..\n");
+    write("app/.git/modules/lib/worktrees/lw/HEAD", "ref: refs/heads/lw\n");
+    write("lw/.git", `gitdir: ${join(dir, "app/.git/modules/lib/worktrees/lw")}\n`);
+    mkdirSync(join(dir, "lw/src"), { recursive: true });
+    const place = placeOf(join(dir, "lw/src"));
+    expect(place.checkoutFolders).toEqual([
+      {
+        checkout: join(dir, "app/vendor/lib"),
+        worktree: join(dir, "lw"),
+        cwd: join(dir, "app/vendor/lib/src"),
+      },
+    ]);
+    const rules = {
+      ...DEFAULT_RULES,
+      paths: [{ path: join(dir, "app/vendor/lib"), capture: false }],
+    };
+    expect(decide({ rules, place })).toMatchObject({ capture: false, level: "folder" });
+    // A bare repo whose folder is named .git: its folder is no checkout.
+    write("archive/.git/HEAD", "ref: refs/heads/main\n");
+    write("archive/.git/config", "[core]\n\tbare = true\n");
+    write("archive/.git/worktrees/bw/commondir", "../..\n");
+    write("archive/.git/worktrees/bw/HEAD", "ref: refs/heads/bw\n");
+    write("bw/.git", `gitdir: ${join(dir, "archive/.git/worktrees/bw")}\n`);
+    expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+  });
+
   it.skipIf(process.platform === "win32")(
     "finds the checkout's folder by both names of a folder reached through a link in the worktree",
     () => {

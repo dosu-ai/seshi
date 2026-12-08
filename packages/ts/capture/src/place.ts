@@ -229,18 +229,48 @@ export function parseRepoConfig(text: string | undefined): RepoConfig {
   return config;
 }
 
-/** The main checkout of a worktree that lives outside it, links resolved. None for a checkout, a
- * worktree inside its checkout (it already has the checkout's rules), or a git folder kept
- * elsewhere (no `commondir`). */
+/** The main checkout of a worktree that lives outside it, links resolved: the folder its shared
+ * `.git` is in, or a submodule's, which its git folder names in `core.worktree`. None for a
+ * checkout, a worktree inside its checkout (it already has the checkout's rules), a bare repo, or
+ * a git folder kept elsewhere. */
 function checkoutOutside(repo: {
   root: string;
   gitDir: string;
   commonDir: string;
 }): string | undefined {
-  if (repo.commonDir === repo.gitDir || basename(repo.commonDir) !== ".git") return undefined;
-  const checkout = tryRealpath(dirname(repo.commonDir)) ?? dirname(repo.commonDir);
+  if (repo.commonDir === repo.gitDir) return undefined;
+  const config = repoFile(join(repo.commonDir, "config"), "git's config", GIT_CONFIG_MAX_BYTES);
+  const text = config.text ?? "";
+  if (/^(true|yes|on|1)$/i.test(coreSetting(text, "bare") ?? "")) return undefined;
+  const worktree = coreSetting(text, "worktree");
+  const main =
+    worktree !== undefined
+      ? resolve(repo.commonDir, worktree)
+      : basename(repo.commonDir) === ".git"
+        ? dirname(repo.commonDir)
+        : undefined;
+  if (main === undefined) return undefined;
+  const checkout = tryRealpath(main) ?? main;
   const root = tryRealpath(repo.root) ?? repo.root;
   return within(root, checkout, process.platform) ? undefined : checkout;
+}
+
+/** A `[core]` setting of a git config file, the last one written; undefined when unset. */
+function coreSetting(configText: string, key: string): string | undefined {
+  let core = false;
+  let value: string | undefined;
+  for (const raw of configText.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("[")) {
+      core = /^\[core\]/i.test(line);
+      continue;
+    }
+    const setting = core ? /^([A-Za-z][\w-]*)\s*=\s*(.*)$/.exec(line) : null;
+    if (setting?.[1]?.toLowerCase() === key) {
+      value = setting[2]?.trim().replace(/^"(.*)"$/, "$1");
+    }
+  }
+  return value;
 }
 
 /** `checkout`'s subfolder `path` (`/`-separated), joined for `platform`: a drive or share root
