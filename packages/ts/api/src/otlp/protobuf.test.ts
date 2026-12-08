@@ -216,6 +216,7 @@ describe("decodeLogsExportRequest", () => {
   it("reads a hand-encoded record with its event name, ids and an unknown field", () => {
     const record = [
       [0x09, 1, 0, 0, 0, 0, 0, 0, 0], // time_unix_nano (1, fixed64) = 1
+      [0x10, 17], // severity_number (2) = ERROR
       [0x1a, 5, ...Buffer.from("ERROR")], // severity_text (3)
       [0x4a, 16, ...TRACE], // trace_id (9)
       [0x52, 8, ...SPAN], // span_id (10)
@@ -231,6 +232,7 @@ describe("decodeLogsExportRequest", () => {
           logRecords: [
             {
               timeUnixNano: "1",
+              severityNumber: 17,
               severityText: "ERROR",
               traceId: Buffer.from(TRACE).toString("hex"),
               spanId: Buffer.from(SPAN).toString("hex"),

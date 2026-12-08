@@ -84,6 +84,14 @@ describe("readLogsExportRequest", () => {
     expect(rejected).toBe(1);
     expect(reason).toBe("a log record has no timeUnixNano");
     expect(groups[0]?.spans[0]?.status).toEqual({ code: 2 });
+    const numbered = readLogsExportRequest(
+      request(
+        { timeUnixNano: "6", severityNumber: 17, body: { stringValue: "z" } },
+        { timeUnixNano: "7", severityNumber: "SEVERITY_NUMBER_FATAL", body: { stringValue: "w" } },
+        { timeUnixNano: "8", severityNumber: 9, body: { stringValue: "v" } },
+      ),
+    ).groups[0]?.spans;
+    expect(numbered?.map((sp) => sp.status)).toEqual([{ code: 2 }, { code: 2 }, undefined]);
   });
 
   it("refuses a body that is not an object", () => {

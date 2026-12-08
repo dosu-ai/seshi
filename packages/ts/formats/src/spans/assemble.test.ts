@@ -514,4 +514,28 @@ describe("assembleSpanParts", () => {
       { role: "meta", source: "otlp-genai", model: "m1", cwd: "/repo", agent_version: "1.2" },
     ]);
   });
+
+  it("writes a tool's result after the reply that named the call, even when the tool ended first", () => {
+    const reply = part("r", 4, 6, {
+      output: [
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "k", name: "bash", args: "{}" }],
+          timestamp: at(6),
+        },
+      ],
+    });
+    const tool = part("x", 1, 5, {
+      content: false,
+      tool: { name: "bash", call_id: "k", result: "ok" },
+    });
+    const { records } = assemble([tool, reply]);
+    expect(roles(records)).toEqual(["meta:", "assistant:k", "tool:ok"]);
+    const late = part("y", 1, 9, {
+      content: false,
+      tool: { name: "bash", call_id: "k", result: "ok" },
+    });
+    expect(roles(assemble([late, reply]).records)).toEqual(["meta:", "assistant:k", "tool:ok"]);
+  });
 });

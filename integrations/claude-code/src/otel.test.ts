@@ -163,6 +163,42 @@ describe("Claude Code's traces", () => {
   });
 });
 
+describe("a record named by the bare event", () => {
+  it("is read as Claude Code's under its scope", () => {
+    const span = {
+      traceId: "ab".repeat(16),
+      spanId: "cd".repeat(8),
+      name: "user_prompt",
+      startTimeUnixNano: "1793527200000000000",
+      scope: { name: "com.anthropic.claude_code.events" },
+      attributes: [
+        { key: "session.id", value: { stringValue: SESSION } },
+        { key: "prompt", value: { stringValue: "Run the auth tests." } },
+      ],
+    };
+    expect(adapter.sessionKey(span, [])).toBe(SESSION);
+    expect(adapter.hasContent(span, [])).toBe(true);
+    expect(adapter.normalize(span, []).input).toMatchObject([
+      { role: "user", content: "Run the auth tests." },
+    ]);
+    expect(adapter.sessionKey({ ...span, scope: { name: "other" } }, [])).toBe("ab".repeat(16));
+  });
+});
+
+describe("a request span without gen_ai.response.id", () => {
+  it("is joined to the request's events by its request_id", () => {
+    const groups = traces();
+    for (const span of groups[0]?.spans ?? []) {
+      span.attributes = span.attributes?.filter((a) => a.key !== "gen_ai.response.id");
+    }
+    const { llm_calls } = assemble(logs("events"), groups);
+    expect(llm_calls.map((c) => [c.request_id, c.stop_reason])).toEqual([
+      ["req_011A", "tool_use"],
+      ["req_011B", "end_turn"],
+    ]);
+  });
+});
+
 describe("other spans", () => {
   it("are left to the other mappers", () => {
     const span = {

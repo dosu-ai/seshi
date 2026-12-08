@@ -38,10 +38,11 @@ const REDACTED = "<REDACTED>";
 export function claudeCodeKind(view: SpanView): string | undefined {
   const name = view.span.name;
   if (name.startsWith(PREFIX)) return name.slice(PREFIX.length);
-  const scope = view.span.scope?.name ?? "";
-  const event = view.attributes.string("event.name");
-  if (event && /claude[._-]?code/i.test(scope)) return event.replace(/^claude_code\./, "");
-  return undefined;
+  // Under Claude Code's own scope, a record may be named by the bare event (`eventName:
+  // "user_prompt"`), or name none and carry `event.name`.
+  if (!/claude[._-]?code/i.test(view.span.scope?.name ?? "")) return undefined;
+  const event = view.attributes.string("event.name") ?? (name === "" ? undefined : name);
+  return event?.replace(/^claude_code\./, "");
 }
 
 /** An attribute of the span or event, else of its resource (Claude Code sets the standard
@@ -307,6 +308,9 @@ export const claudeCodeAttributes: SpanAttributeMapper = {
       case "llm_request": {
         out.operation = "chat";
         out.llm_call = callOf(view, out);
+        // Joined to the request's events by its id, whether or not gen_ai.response.id is set.
+        const request = a.string("request_id");
+        if (request) out.response_id ??= request;
         const text = exported(a.string("response.model_output"));
         if (text !== undefined) out.output = [{ role: "assistant", content: text, timestamp: at }];
         break;

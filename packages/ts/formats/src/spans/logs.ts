@@ -86,7 +86,17 @@ export function readLogRecord(
   };
   if (parent) span.parentSpanId = parent;
   if (attributes.length > 0) span.attributes = attributes;
-  if (typeof severity === "string" && /^(ERROR|FATAL)/i.test(severity)) {
+  const level = field(raw, "severityNumber");
+  // SEVERITY_NUMBER_ERROR is 17 to 20, FATAL 21 to 24.
+  const levelNumber =
+    typeof level === "number"
+      ? level
+      : typeof level === "string" && /^\d+$/.test(level)
+        ? Number(level)
+        : typeof level === "string" && /^SEVERITY_NUMBER_(ERROR|FATAL)/.test(level)
+          ? 17
+          : 0;
+  if ((typeof severity === "string" && /^(ERROR|FATAL)/i.test(severity)) || levelNumber >= 17) {
     span.status = { code: 2 };
   }
   if (context.scope) span.scope = context.scope;

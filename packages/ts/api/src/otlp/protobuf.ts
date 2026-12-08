@@ -337,6 +337,10 @@ function logRecord(r: Reader): Json {
         if (wire !== I64) return false;
         out.timeUnixNano = r.fixed64().toString();
         return true;
+      case 2:
+        if (wire !== VARINT) return false;
+        out.severityNumber = r.uint();
+        return true;
       case 3:
         if (wire !== LEN) return false;
         out.severityText = r.string();
@@ -592,6 +596,7 @@ export function encodeLogsExportRequest(request: { resourceLogs: JsonValue[] }):
       for (const lr of (sl.logRecords as JsonValue[]) ?? []) {
         const lw = new Writer();
         if (lr.timeUnixNano) lw.fixed64(1, BigInt(lr.timeUnixNano as string));
+        if (lr.severityNumber) lw.tag(2, VARINT).varint(lr.severityNumber as number);
         if (lr.severityText) lw.string(3, lr.severityText as string);
         if (lr.body) lw.message(5, encodeAnyValue(lr.body as JsonValue));
         for (const kv of (lr.attributes as JsonValue[]) ?? []) lw.message(6, encodeKeyValue(kv));

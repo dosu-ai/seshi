@@ -280,13 +280,19 @@ export function assembleSpanParts(
     return out;
   };
 
-  // Tool calls a message already holds, and those whose result one does.
-  const called = new Set<string>();
+  // Tool calls a message already holds (by when it is placed), and those whose result one
+  // does.
+  const called = new Map<string, string>();
   const covered = new Set<string>();
   for (const part of parts) {
-    for (const record of [...(part.input ?? []), ...(part.output ?? [])]) {
+    const placed = [
+      ...(part.input ?? []).map((record) => [record, startOf(part)] as const),
+      ...(part.output ?? []).map((record) => [record, endOf(part)] as const),
+    ];
+    for (const [record, at] of placed) {
       if (record.role === "assistant" && "tool_calls" in record) {
-        for (const call of record.tool_calls ?? []) called.add(call.id);
+        for (const call of record.tool_calls ?? [])
+          if (!called.has(call.id)) called.set(call.id, at);
       }
       if (record.role === "tool") covered.add(record.tool_call_id);
     }
@@ -363,8 +369,12 @@ export function assembleSpanParts(
         // A response named the call and no message holds its result (Claude Code's response
         // bodies, with no request that sends the result back): the result, from the tool.
         covered.add(tool.call_id);
+        // Never before the message that named the call (a tool span may end first): a
+        // nanosecond after it at the earliest.
+        const declared = called.get(tool.call_id) as string;
+        const after = (BigInt(declared) + 1n).toString();
         segments.push({
-          at: endOf(part),
+          at: compareNanos(endOf(part), after) >= 0 ? endOf(part) : after,
           phase: 1,
           seq: seq++,
           records: [
