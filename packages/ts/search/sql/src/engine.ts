@@ -10,6 +10,7 @@ import {
 } from "@duckdb/node-api";
 import {
   type DuckdbRequest,
+  SQL_DUCKDB_GRACE_MS,
   SQL_QUERIES_ENV,
   SQL_STORAGE_FAILURE,
   type SqlColumnInfo,
@@ -379,14 +380,19 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       }
       stopIfCancelled();
       const prepareAt = performance.now();
-      // The timeout counts from when the worker had the statement, setup included, as the
-      // pool's own deadline does: one slow to get a database cannot outlast the pool's.
+      // The statement has its whole timeout to run, unless setup was so slow that would take
+      // it past the pool's deadline (the timeout and SQL_DUCKDB_GRACE_MS, from when the pool
+      // gave it): then it is stopped a second before that, so the worker is not killed.
+      const setup = prepareAt - started;
       timer = setTimeout(
         () => {
           interrupted = true;
           connection.interrupt();
         },
-        Math.max(0, limits.timeout_ms - (prepareAt - started)),
+        Math.max(
+          0,
+          Math.min(limits.timeout_ms, limits.timeout_ms + SQL_DUCKDB_GRACE_MS - 1_000 - setup),
+        ),
       );
       const want = Math.floor(limits.max_rows) + 1;
       let reader: Awaited<ReturnType<typeof prepared.streamAndReadUntil>>;
