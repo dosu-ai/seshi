@@ -71,12 +71,12 @@ provider "helm" {
 }
 
 module "bucket" {
-  source = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/bucket?ref=v0.58.0"
+  source = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/bucket?ref=v0.59.0"
   name   = var.bucket_name
 }
 
 module "seshi" {
-  source            = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/eks?ref=v0.58.0"
+  source            = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/aws/eks?ref=v0.59.0"
   cluster_name      = var.cluster_name
   store_url         = module.bucket.store_url
   store_policy_json = module.bucket.server_policy_json
