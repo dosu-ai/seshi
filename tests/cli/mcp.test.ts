@@ -378,7 +378,7 @@ describe.each(VARIANTS)("seshi mcp against seshi serve, $name", (variant) => {
         name: "sql",
         arguments: { sql: "SELECT owner FROM sessions", max_rows: 1 },
       });
-      expect(textOf(cut)).toMatch(/^truncated at 1 row: add LIMIT or aggregate · \d+ ms$/m);
+      expect(textOf(cut)).toMatch(/^1 row, cut at max_rows = 1: add LIMIT or aggregate · \d+ ms$/m);
     },
     120_000,
   );

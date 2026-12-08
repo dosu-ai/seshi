@@ -1,4 +1,4 @@
-import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
+import { BUILTIN_FORMATS, FormatRegistry, OTLP_GENAI, otlpGenAiFormat } from "@seshi/formats";
 import { antigravity } from "@seshi/integration-antigravity";
 import { claudeCode } from "@seshi/integration-claude-code";
 import { claudePlatform } from "@seshi/integration-claude-platform";
@@ -9,7 +9,7 @@ import { datadogTrajectory } from "@seshi/integration-datadog-trajectory";
 import { geminiCli } from "@seshi/integration-gemini-cli";
 import { opencode } from "@seshi/integration-opencode";
 import { pi } from "@seshi/integration-pi";
-import { formatsOf, type Integration } from "@seshi/kit";
+import { formatsOf, type Integration, spanMappersOf } from "@seshi/kit";
 
 export const INTEGRATIONS: readonly Integration[] = [
   claudeCode,
@@ -24,7 +24,11 @@ export const INTEGRATIONS: readonly Integration[] = [
   claudePlatform,
 ];
 
-/** The format registry for `integrations`: their formats, then the built-in ones. */
+/** The format registry for `integrations`: their formats, the OTLP format with their span
+ * mappers (F4: OpenTelemetry's GenAI conventions, plus Claude Console destinations'
+ * `anthropic.*` attributes and Claude Code's own telemetry when those integrations are listed),
+ * then the built-in ones. */
 export function buildFormats(integrations: readonly Integration[] = INTEGRATIONS): FormatRegistry {
-  return new FormatRegistry([...formatsOf(integrations), ...BUILTIN_FORMATS]);
+  const otlp = otlpGenAiFormat({ name: OTLP_GENAI, mappers: spanMappersOf(integrations) });
+  return new FormatRegistry([...formatsOf(integrations), otlp, ...BUILTIN_FORMATS]);
 }

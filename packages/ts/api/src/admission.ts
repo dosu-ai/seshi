@@ -30,7 +30,7 @@ export interface IngestTicket {
 
 /**
  * Admission for the write routes that take a whole session or span batch into memory
- * (`POST /v1/sessions`, `POST /otlp/v1/traces`): at most `maxRequests` at once, and at most
+ * (`POST /v1/sessions`, `POST /otlp/v1/traces` and `/otlp/v1/logs`): at most `maxRequests` at once, and at most
  * `maxBytes` of their bodies in memory, counted as they are read and inflated (a gzipped body
  * is counted at its inflated size, not its `Content-Length`). A request past the count, or
  * arriving while the bytes are spent, is refused at once, before its body is read; a request

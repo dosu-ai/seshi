@@ -39,8 +39,9 @@ outside this workflow.
    signature (`scripts/release/macho-sign.ts`, no `codesign` needed) before archiving them.
 2. **`release`** runs semantic-release. It picks the version from the commits, writes it into
    `packages/ts/model/package.json`, `bun.lock`, the Python client's
-   `packages/py/client/src/seshi/_version.py` and the image tag the Docker kit pins in
-   `deploy/compose/compose.yaml` (`scripts/release-version.ts`),
+   `packages/py/client/src/seshi/_version.py`, the image tag the Docker kit pins in
+   `deploy/compose/compose.yaml` and the release the Claude Code plugin installs in a cloud
+   session (`integrations/claude-code/plugin/hooks/capture.sh`) (`scripts/release-version.ts`),
    cross-compiles every target with `scripts/release/build.ts` into `dist/release/`, commits the
    version, pushes the tag, and publishes the GitHub release with these assets:
 

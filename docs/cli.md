@@ -208,7 +208,8 @@ the rest (F11.4):
 - **A token the network's proxy adds**: `--proxy-auth`. seshi keeps no secret and sends no
   `Authorization`; the egress proxy adds it to every request to the server, as a Claude Code
   cloud environment's network secret does, and the server says whose it is. Used by the hooks
-  `capture install claude-code --cloud` commits ([capture.md](capture.md#claude-code-cloud-sessions)).
+  `capture install claude-code --cloud` commits, and by seshi's Claude Code plugin in a cloud
+  session ([capture.md](capture.md#claude-code-cloud-sessions)).
 
 Credentials go in the OS keychain through `Bun.secrets` (macOS Keychain, Windows Credential
 Manager, libsecret), one entry per secret under the service `seshi`. Where there is no keychain

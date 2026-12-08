@@ -72,8 +72,10 @@ export {
   genAiSessionKey,
   type SpanAttributeMapper,
   type SpanView,
+  spanContent,
   viewOf,
 } from "./spans/genai";
+export { LOG_BODY, readLogRecord, readLogsExportRequest } from "./spans/logs";
 export { argsOf, jsonAttribute, messagesRecords, systemRecords, textOf } from "./spans/messages";
 export {
   hexId,

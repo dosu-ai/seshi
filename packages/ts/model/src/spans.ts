@@ -108,6 +108,9 @@ export interface SpanPart {
   response_id?: string;
   /** Whether the span carried prompt or response content (F4.5). */
   content: boolean;
+  /** The span said `unknown` or `withheld` (`SpanContent`): its producer spreads content over
+   * its records (Claude Code). */
+  content_unknown?: true;
   /** The span ends the session (a final span, F4.4): the assembler need not wait the whole
    * quiet period. */
   final?: boolean;
@@ -126,6 +129,62 @@ export interface AssembledSpans {
 /** The resource a batch of spans came with (`service.name`, …), as attributes. */
 export type SpanResource = readonly SpanAttribute[];
 
+/** What a span says about prompt or response content, which tells a metadata-only sender
+ * (F4.5) from one that sends content:
+ * - `present`: it carries some.
+ * - `withheld`: it says its content was not exported (Claude Code's `<REDACTED>`).
+ * - `unknown`: it says nothing either way, coming from a producer that puts content on a few
+ *   of its spans only (Claude Code: the prompt on one event, the reply on another).
+ * - `absent`: it carries none where content would be.
+ *
+ * A batch with nothing `present` is refused when something in it is `withheld` or nothing in it
+ * is `unknown`. A batch that passes only on `unknown` cannot say whether content will follow,
+ * so the assembler decides for the whole session once it goes quiet: one with parts that said
+ * `unknown` or `withheld` (`SpanPart.content_unknown`) and none with content is not published. */
+export type SpanContent = "present" | "withheld" | "unknown" | "absent";
+
+/** An attribute value in plain JSON (`plainValue` in `@seshi/formats`). */
+export type PlainValue =
+  | string
+  | number
+  | boolean
+  | null
+  | PlainValue[]
+  | { [key: string]: PlainValue };
+
+/** A span's or a resource's attributes, by key, read as the type asked for (`Attributes` in
+ * `@seshi/formats`). */
+export interface SpanAttributes {
+  has(key: string): boolean;
+  get(key: string): PlainValue | undefined;
+  string(key: string): string | undefined;
+  first(...keys: string[]): string | undefined;
+  count(...keys: string[]): number | undefined;
+  number(key: string): number | undefined;
+  boolean(key: string): boolean | undefined;
+  strings(key: string): string[];
+  keysWith(prefix: string): string[];
+}
+
+/** A span with its attributes and its resource's, read once. */
+export interface SpanView {
+  span: ReceivedSpan;
+  attributes: SpanAttributes;
+  resource: SpanAttributes;
+}
+
+/** What one producer's attributes add to the OTLP GenAI format (`otlpGenAiFormat` in
+ * `@seshi/formats`): an integration lists its mappers (`Integration.spanMappers`), and the app
+ * builds the format with all of them. Each answers only for the spans it knows. */
+export interface SpanAttributeMapper {
+  readonly name: string;
+  sessionKey?(view: SpanView): string | undefined;
+  /** What the span says about content, or undefined for a span the mapper does not know. */
+  content?(view: SpanView): SpanContent | undefined;
+  claims?(view: SpanView): Claims | undefined;
+  refine?(part: SpanPart, view: SpanView): SpanPart;
+}
+
 /** How one span format reads spans (X4.2): a format adapter that takes span sets has one
  * (`FormatAdapter.spans`). The OTLP receiver and pollers group spans into sessions with
  * `sessionKey`, the pipeline normalizes each with `normalize` on arrival, and the assembler
@@ -134,9 +193,8 @@ export interface SpanAdapter {
   /** The session a span belongs to (F4.3), in the source's own naming: for OTLP
    * `anthropic.session.id`, else `gen_ai.conversation.id`, else the trace id. */
   sessionKey(span: ReceivedSpan, resource: SpanResource): string;
-  /** Whether the span carries prompt or response content: a batch where none does is from a
-   * metadata-only destination (F4.5). */
-  hasContent(span: ReceivedSpan, resource: SpanResource): boolean;
+  /** What the span says about prompt or response content (F4.5; see `SpanContent`). */
+  content(span: ReceivedSpan, resource: SpanResource): SpanContent;
   /** Identity the span asserts (X5.5): account ids, a user id. Recorded, never trusted. */
   claims?(span: ReceivedSpan, resource: SpanResource): Claims | undefined;
   /** One span → its part of the session, before redaction. Throws for a span it cannot

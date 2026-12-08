@@ -42,6 +42,12 @@ export interface ClaudeStyleHooks {
   /** Which other agent made the call, if any; its calls are ignored (Devin and Cursor run
    * Claude Code's hooks). */
   otherAgent?(payload: unknown, env: CaptureHost["env"]): string | undefined;
+  /** Why the session is someone else's to capture on this machine, if it is: its calls are
+   * ignored (Claude Code's, when a repository's own cloud hooks capture its cloud session). */
+  leftTo?(host: CaptureHost): string | undefined;
+  /** Other folders the session works in at once, as `HookCapture.folders` (the clones under a
+   * Claude Code cloud session with several repositories). */
+  folders?(cwd: string, host: CaptureHost): string[] | undefined;
 }
 
 /** seshi's handlers for `hooks`, one per event, in the order `events` gives them (an object's key
@@ -53,16 +59,18 @@ export function claudeStyleHooks(hooks: ClaudeStyleHooks): HookHandler[] {
   const transcript = hooks.fields?.transcript ?? "transcript_path";
   const folder = hooks.fields?.cwd ?? "cwd";
 
-  const capture = (payload: unknown, final = false): HookCapture => {
+  const capture = (payload: unknown, host?: CaptureHost, final = false): HookCapture => {
     const object = payloadObject(payload, agent);
     const id = stringField(object, session);
     if (!id) throw new Error(`${agent}: the hook payload has no ${session}`);
     const path = stringField(object, transcript);
     const cwd = stringField(object, folder);
+    const folders = cwd && host ? hooks.folders?.(cwd, host) : undefined;
     return {
       session_id: id,
       ...(path ? { transcript_path: path } : {}),
       ...(cwd ? { cwd } : {}),
+      ...(folders?.length ? { folders } : {}),
       ...(final ? { final } : {}),
     };
   };
@@ -78,13 +86,13 @@ export function claudeStyleHooks(hooks: ClaudeStyleHooks): HookHandler[] {
           : {}),
       };
     },
-    turn: (payload) => ({ captures: [capture(payload)] }),
-    subagent(payload) {
-      const parent = capture(payload);
+    turn: (payload, host) => ({ captures: [capture(payload, host)] }),
+    subagent(payload, host) {
+      const parent = capture(payload, host);
       const child = hooks.subagent?.(payloadObject(payload, agent), parent);
       return { captures: child ? [parent, child] : [parent] };
     },
-    end: (payload) => ({ captures: [capture(payload, true)] }),
+    end: (payload, host) => ({ captures: [capture(payload, host, true)] }),
   };
 
   return Object.entries(hooks.events).map(([event, role]) => {
@@ -100,6 +108,8 @@ export function claudeStyleHooks(hooks: ClaudeStyleHooks): HookHandler[] {
         const other = hooks.otherAgent?.(payload, host.env);
         if (other)
           return { captures: [], ignored: `${agent} ${event}: ignored a call from ${other}` };
+        const leftTo = hooks.leftTo?.(host);
+        if (leftTo) return { captures: [], ignored: `${agent} ${event}: ${leftTo}` };
         return handle(payload, host);
       },
     };
