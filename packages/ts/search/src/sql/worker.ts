@@ -161,7 +161,7 @@ export function runSqliteQuery(request: SqliteRequest): SqlWorkerResponse {
 }
 
 /** One request, whatever arrives: a line that is not a request is answered `internal`, a
- * DuckDB request in a build without DuckDB `unavailable`. */
+ * DuckDB request in a build without DuckDB `unavailable`. Never rejects. */
 export async function handleLine(line: string): Promise<SqlWorkerResponse> {
   let request: SqlWorkerRequest;
   try {
@@ -184,7 +184,11 @@ export async function handleLine(line: string): Promise<SqlWorkerResponse> {
         },
       };
     }
-    return duckdb.run(request);
+    try {
+      return await duckdb.run(request);
+    } catch (err) {
+      return { id, ok: false, error: { kind: "internal", message: messageOf(err) } };
+    }
   }
   return {
     id,
@@ -258,27 +262,11 @@ export async function runSqlWorker(
       continue;
     }
     const answer: Promise<void> = handleLine(line)
-      .catch(
-        (err): SqlWorkerResponse => ({
-          id: idOf(line),
-          ok: false,
-          error: { kind: "internal", message: err instanceof Error ? err.message : String(err) },
-        }),
-      )
       .then((response) => write(protocolLine(response)))
       .finally(() => answering.delete(answer));
     answering.add(answer);
   }
   await Promise.all(answering);
-}
-
-/** The id a request line names, or "" when it names none. */
-function idOf(line: string): string {
-  try {
-    return String((JSON.parse(line) as { id?: unknown } | null)?.id ?? "");
-  } catch {
-    return "";
-  }
 }
 
 /** The id of a `{"cancel": id}` line, else undefined (a request, or not JSON). */

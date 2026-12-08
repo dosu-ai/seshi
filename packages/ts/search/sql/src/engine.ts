@@ -199,6 +199,8 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
   private readonly running = new Map<string, Running>();
   /** Statements cancelled before they had a database: each stops as soon as it gets one. */
   private readonly cancels = new Set<string>();
+  /** Statements waiting in `take` for a database. */
+  private waiting = 0;
   /** Why the last database could not be made ready (the extension missing): every query is
    * answered `unavailable` with it until one can. */
   private failure: string | undefined;
@@ -208,55 +210,57 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
     this.slots = queriesOf(env);
   }
 
-  /** Have a database warm: the first one is waited for, and the rest, up to the worker's
-   * statements at once, are opened after it, in the background. Nothing when one is warm
-   * already; a failure (the `lance` extension missing) is kept and answered to each query. */
+  /** Have a database warm: the first is waited for, and the rest, up to the worker's
+   * statements at once, open after it in the background. Nothing when one is warm already; a
+   * failure (the `lance` extension missing) is kept and answered to each query. */
   async warm(): Promise<void> {
-    // The first alone: it loads DuckDB and `lance` into the process, which the rest then find.
-    if (this.ready.length + this.opening.size + this.running.size === 0) this.open();
-    await this.firstReady();
     this.fill();
-    await this.firstReady();
-  }
-
-  private async firstReady(): Promise<void> {
     while (this.ready.length === 0 && this.opening.size > 0) await Promise.race(this.opening);
   }
 
-  /** Open databases until there are as many warm, opening and running as the worker's
-   * statements at once (`force`: one more all the same, for a statement that found none
-   * warm or opening). They open side by side: once `warm` has opened the first, DuckDB and
-   * `lance` are loaded in the process, so each is a fresh catalog and the extension's own
-   * setup. After a failure, none
-   * is opened until a statement asks: it tries once more. */
-  private fill(force = false): void {
-    if (force) this.open();
-    while (
+  /** Open the next database, while there are fewer warm, opening and running than the
+   * worker's statements at once. One at a time, each starting the next as it is ready: the
+   * first loads DuckDB and `lance` into the process for the rest, and the pool's next worker
+   * starting does not share the disk with several loads at once. After a failure, none is
+   * opened until a statement asks: it tries once more. */
+  private fill(): void {
+    if (
       this.failure === undefined &&
-      this.ready.length + this.opening.size + this.running.size < this.slots
+      this.opening.size === 0 &&
+      this.ready.length + this.running.size < this.slots
     ) {
       this.open();
     }
   }
 
   private open(): void {
-    const opening: Promise<void> = this.openWarm().finally(() => this.opening.delete(opening));
+    const opening: Promise<void> = this.openWarm().finally(() => {
+      this.opening.delete(opening);
+      this.fill();
+    });
     this.opening.add(opening);
   }
 
-  /** A warm database for one statement: one waiting, else the next one opened, else a new
-   * one. Undefined when none can be opened. */
+  /** A warm database for one statement: one waiting, else the next one opened. Statements
+   * that find none open their own side by side, so a burst does not wait on one open after
+   * another. Undefined when none can be opened. */
   private async take(): Promise<Warm | undefined> {
-    let tried = false;
-    for (;;) {
-      const warm = this.ready.shift();
-      if (warm !== undefined) return warm;
-      if (this.opening.size === 0) {
-        if (tried) return undefined;
-        tried = true;
-        this.fill(true);
+    let opened = false;
+    this.waiting++;
+    try {
+      for (;;) {
+        const warm = this.ready.shift();
+        if (warm !== undefined) return warm;
+        if (!opened && this.opening.size < this.waiting) {
+          opened = true;
+          this.open();
+        } else if (this.opening.size === 0) {
+          return undefined;
+        }
+        await Promise.race(this.opening);
       }
-      await Promise.race(this.opening);
+    } finally {
+      this.waiting--;
     }
   }
 
@@ -390,7 +394,6 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         reader = await prepared.streamAndReadUntil(want);
       } catch (err) {
         const message = messageOf(err);
-        if (running.cancelled) throw cancelled();
         const kind = runtimeKind(message, interrupted);
         if (kind === "timeout") {
           throw new QueryFailed(
@@ -451,12 +454,9 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
           },
         };
       }
-      if (running.cancelled) {
-        const stopped = cancelled();
-        return { id, ok: false, error: { kind: stopped.kind, message: stopped.message } };
-      }
-      if (err instanceof QueryFailed) {
-        return { id, ok: false, error: { kind: err.kind, message: err.message } };
+      const failed = running.cancelled ? cancelled() : err;
+      if (failed instanceof QueryFailed) {
+        return { id, ok: false, error: { kind: failed.kind, message: failed.message } };
       }
       return { id, ok: false, error: { kind: "internal", message: messageOf(err) } };
     } finally {

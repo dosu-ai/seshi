@@ -289,7 +289,7 @@ export class SqlService {
             // ('localtime').
             {
               [SQL_ENGINE_ENV]: "duckdb",
-              [SQL_QUERIES_ENV]: String(this.settings.queriesPerWorker),
+              [SQL_QUERIES_ENV]: String(queriesPerWorker),
               TZ: "UTC",
             }
           : {}),

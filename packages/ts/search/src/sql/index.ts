@@ -36,7 +36,6 @@ export type {
 export { SQL_QUERIES_ENV, SQL_STORAGE_FAILURE } from "./protocol";
 export {
   DEFAULT_SQL_SETTINGS,
-  defaultWorkerMemory,
   SQL_DEFAULT_WINDOW_MS,
   SQL_DUCKDB_GRACE_MS,
   SQL_MAX_BYTES,
