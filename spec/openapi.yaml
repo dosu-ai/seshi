@@ -1935,7 +1935,15 @@ paths:
         `SELECT` (set operations, CTEs, subqueries and `VALUES` too) that reads only the three
         views and CTEs, calls only allowed functions and is at most 16 KiB; everything else is
         refused before it runs, with where (`at`). A statement runs at most 15 s and returns at
-        most 1,000 rows and 1 MB of them (`truncated`).
+        most 1,000 rows and 1 MB of them (`truncated`, and which cut it in `truncated_by`).
+
+        A service token may send `as`, an owner (resolved through `auth.owner_aliases`): the
+        views then hold what that owner may read, their own sessions and the org's, never
+        another owner's private ones, or with `own_only` their own only. The answer's `scope`
+        says `as`, `by` (the service) and `own_only`, and each owner `as` names has their own
+        `per_caller` allowance. Any other credential sending `as` is refused (403). `as` needs a
+        LanceDB index whose sql workers hold a read-only credential (`[search.sql.storage]`), or
+        a folder index; elsewhere it answers 501.
       requestBody:
         required: true
         content:
@@ -1954,12 +1962,20 @@ paths:
             take). `sql_timeout`, `sql_memory`: a limit stopped it. `sql_runtime`: it failed
             while running (a member gets no message, which could quote a row). `bad_json`,
             `missing_field`, `bad_field`: the body (an unknown field, a window that is not one,
-            or longer than 400 days).
+            or longer than 400 days, an `as` that is not an owner id, `own_only` without `as`).
+            `sql_timeout`, `sql_memory` name the limit and its value (`search.sql.timeout`,
+            `search.sql.memory`, `search.sql.worker_memory`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        "403":
+          description: |
+            `forbidden`: the credential lacks the `sql` scope, or is not a service token and
+            sent `as`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "404":
           description: "`search_disabled`: this server has `search.enabled = false`."
           content:
@@ -1967,9 +1983,10 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "429":
           description: |
-            `sql_busy`: the caller has its allowance of statements running or waiting already
-            (`[search.sql] per_caller`, 2, or its own in `[search.sql.callers]`), or the queue is
-            full. `Retry-After` says when to ask again.
+            `sql_busy`: the caller (a service's `as` owner counts as their own caller) has its
+            allowance of statements running or waiting already (`[search.sql] per_caller`, 2, or
+            its own in `[search.sql.callers]`), or the queue is full. The message names the
+            limit and its value. `Retry-After` says when to ask again.
           headers:
             Retry-After:
               description: Seconds to wait.
@@ -1986,7 +2003,8 @@ paths:
           description: |
             `sql_unavailable`: this index cannot answer `sql`: a LanceDB index on a server
             without DuckDB (not the `seshi-server-sql` build, or its `lance` extension
-            missing), or a SQLite index kept in memory.
+            missing), or a SQLite index kept in memory. Or it cannot answer `as`: a SQLite
+            index, or a LanceDB bucket without `[search.sql.storage]`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2011,7 +2029,7 @@ paths:
         The dialect, a line on how to write it, the three views' DDL with each column's type
         and comment, examples, the limits, and the scope and window a statement would be
         answered under. Needs the `sql` scope; a client can call it to learn whether this
-        server answers `sql` for this credential.
+        server answers `sql` for this credential. `as` and `own_only` are as for `POST /v1/sql`.
       parameters:
         - name: since
           in: query
@@ -2021,6 +2039,14 @@ paths:
           in: query
           description: The window's end; now by default.
           schema: { type: string }
+        - name: as
+          in: query
+          description: An owner to answer as (a service token only).
+          schema: { type: string }
+        - name: own_only
+          in: query
+          description: With `as`, that owner's own sessions only.
+          schema: { type: boolean }
       responses:
         "200":
           description: The schema.
@@ -2028,12 +2054,16 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SqlSchema" }
         "400":
-          description: "`bad_query`: an unknown parameter, or a window that is not one."
+          description: "`bad_query`: an unknown parameter, a window that is not one, an `as` that is not an owner id, or `own_only` without `as`."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        "403":
+          description: "`forbidden`: the credential lacks the `sql` scope, or is not a service token and sent `as`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "404":
           description: "`search_disabled`: this server has `search.enabled = false`."
           content:
@@ -4131,6 +4161,14 @@ components:
           type: integer
           minimum: 1
           description: Rows to return at most; the server's `search.sql.max_rows` (1,000) caps it.
+        as:
+          type: string
+          description: |
+            Answer as this owner, with what they may read: their own sessions and the org's. A
+            service token only.
+        own_only:
+          type: boolean
+          description: With `as`, that owner's own sessions only, not the org's.
 
     SqlScope:
       type: object
@@ -4139,7 +4177,9 @@ components:
         as: { type: string, description: The owner the statement was answered as. }
         role:
           type: string
-          description: "`admin`, `service` or `member`; `local` on a serverless laptop's own index."
+          description: "`admin`, `service` or `member`; `local` on a serverless laptop's own index. A service that sent `as` is answered as a `member`."
+        by: { type: string, description: "The service that sent `as`, when it did." }
+        own_only: { type: boolean, description: "Only `as`'s own sessions (`own_only`), not the org's." }
         since: { type: string, format: date-time }
         until: { type: string, format: date-time }
 
@@ -4164,7 +4204,7 @@ components:
 
     SqlResult:
       type: object
-      required: [now, scope, index, columns, rows, truncated, elapsed_ms]
+      required: [now, scope, index, columns, rows, truncated, truncated_by, limits, elapsed_ms]
       properties:
         now: { type: string, format: date-time, description: When it was answered. }
         scope: { $ref: "#/components/schemas/SqlScope" }
@@ -4179,6 +4219,18 @@ components:
         truncated:
           type: boolean
           description: It stopped at `max_rows` or 1 MB of rows; add LIMIT or aggregate.
+        truncated_by:
+          type: [string, "null"]
+          enum: [rows, bytes, null]
+          description: The limit that cut it, `rows` (`limits.max_rows`) or `bytes` (`limits.max_bytes`); null when nothing did.
+        limits:
+          type: object
+          description: The limits it ran under; `max_rows` is the request's, at most the server's.
+          required: [max_rows, max_bytes, timeout_ms]
+          properties:
+            max_rows: { type: integer }
+            max_bytes: { type: integer }
+            timeout_ms: { type: integer }
         elapsed_ms:
           type: integer
           minimum: 0

@@ -7,6 +7,7 @@ import type { SearchStatus } from "../service";
 import { SearchUnavailable } from "../service";
 import { buildFixture, DAY, FIXTURE_NOW } from "./fixture";
 import {
+  SQL_MAX_BYTES,
   SQL_MAX_ROWS,
   SqlFailed,
   SqlRequestError,
@@ -152,6 +153,7 @@ describe("SqlService", () => {
       columns: [{ name: "n", type: "INTEGER" }],
       rows: [[5]],
       truncated: false,
+      truncated_by: null,
       // A SQLite worker times no phases: the server's part and the wait for a worker only.
       timings: { server_ms: expect.any(Number), queue_ms: expect.any(Number) },
     });
@@ -163,7 +165,11 @@ describe("SqlService", () => {
       "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n";
     const few = await service().query(admin, { sql, max_rows: 10 });
     expect(few.rows.length).toBe(10);
-    expect(few.truncated).toBe(true);
+    expect(few).toMatchObject({
+      truncated: true,
+      truncated_by: "rows",
+      limits: { max_rows: 10, max_bytes: SQL_MAX_BYTES },
+    });
     const capped = service({}, { maxRows: 20 });
     expect((await capped.query(admin, { sql, max_rows: 500 })).rows.length).toBe(20);
     expect(service({}, { maxRows: 5_000 }).settings.maxRows).toBe(SQL_MAX_ROWS);

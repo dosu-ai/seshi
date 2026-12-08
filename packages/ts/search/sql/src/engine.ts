@@ -11,6 +11,7 @@ import {
   DuckDBUnionType,
 } from "@duckdb/node-api";
 import {
+  capRows,
   type DuckdbRequest,
   SQL_DUCKDB_GRACE_MS,
   SQL_QUERIES_ENV,
@@ -760,18 +761,9 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       const types = reader.columnTypes();
       const names = reader.columnNames();
       const raw = reader.getRowsJson();
-      let truncated = raw.length > limits.max_rows;
-      const rows: unknown[][] = [];
-      let bytes = 2;
-      for (const row of raw.slice(0, limits.max_rows)) {
-        const values = row.map((v, i) => jsonValue(v, types[i] as DuckDBType));
-        bytes += Buffer.byteLength(JSON.stringify(values), "utf8") + 1;
-        if (bytes > limits.max_bytes) {
-          truncated = true;
-          break;
-        }
-        rows.push(values);
-      }
+      const { rows, truncated_by } = capRows(raw, limits, (v, i) =>
+        jsonValue(v, types[i] as DuckDBType),
+      );
       reader.closeSync();
       prepared.destroySync();
       const columns: SqlColumnInfo[] = names.map((name, i) => ({
@@ -790,7 +782,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         ok: true,
         columns,
         rows,
-        truncated,
+        truncated_by,
         elapsed_ms: Math.round(done - started),
         timings,
       };

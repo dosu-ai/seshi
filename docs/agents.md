@@ -114,7 +114,9 @@ Arguments: `sql` (the statement, at most 16 KiB), `since` and `until` (an ISO ti
 `30d`, `12h`; the views hold the sessions overlapping that window, the last 30 days by
 default, at most 400 days) and `max_rows` (200 by default, at most 1,000). The answer is a pipe
 table, `NULL` for nulls, each cell on one line and cut at 300 characters (`…[+n]`), then the
-count and time, or `truncated at 200 rows: add LIMIT or aggregate`:
+count and time, and when a limit cut the rows, which one and what to do: `200 rows, cut at
+max_rows = 200: add LIMIT or aggregate`, or `cut at 1 MB of rows: select fewer columns, or
+aggregate`:
 
 ```
 now 2026-11-25T12:00:00Z · as ops (admin: every session) · sqlite index, sqlite · window 2026-10-26T12:00:00Z → 2026-11-25T12:00:00Z · index updated 40 s ago
@@ -125,7 +127,8 @@ now 2026-11-25T12:00:00Z · as ops (admin: every session) · sqlite index, sqlit
 2 rows · 231 ms
 ```
 
-The same rows go in the result's `structuredContent` (`columns`, `rows`, `truncated`) for
+The same rows go in the result's `structuredContent` (`columns`, `rows`, `truncated`, and `truncated_by`: `rows`, `bytes`, or
+`characters` when the tool's own 30,000-character cap cut it) for
 clients that read it, as far as they fit in the text. The `events` view's `seq` is
 `read_session`'s, so a row (`owner || '/' || archive_id`, `seq`) leads straight to the events
 around it.

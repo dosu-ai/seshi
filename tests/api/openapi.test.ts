@@ -1781,6 +1781,29 @@ describe("sql (docs/seshi/session-tools.md)", () => {
     );
     expect((await call("GET", "/v1/sql/schema", { ...as, token: TOKEN })).status).toBe(403);
 
+    // `as` is a service's: an admin sending it is refused, own_only needs it, and a service's
+    // answers 501 on SQLite, where the statement check is the only wall (T11).
+    expect(
+      await call("POST", "/v1/sql", { ...as, body: { ...statement, as: "alice" } }),
+    ).toMatchObject({ status: 403, body: { error: { code: "forbidden" } } });
+    expect((await call("GET", "/v1/sql/schema?as=alice", as)).status).toBe(403);
+    expect(
+      await call("POST", "/v1/sql", { ...as, body: { ...statement, own_only: true } }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_field" } } });
+    expect((await call("GET", "/v1/sql/schema?own_only=true", as)).status).toBe(400);
+    const adx = await auth.issue(
+      { kind: "service", service: "adx", scopes: ["sql"] },
+      await auth.authenticate(admin?.token as string),
+    );
+    const service = { ...as, token: adx.token };
+    expect(
+      await call("POST", "/v1/sql", { ...service, body: { ...statement, as: "alice" } }),
+    ).toMatchObject({ status: 501, body: { error: { code: "sql_unavailable" } } });
+    expect(
+      await call("POST", "/v1/sql", { ...service, body: { ...statement, as: "not an owner" } }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_field" } } });
+    expect((await call("GET", "/v1/sql/schema?as=alice&own_only=true", service)).status).toBe(501);
+
     // Two statements in flight per principal; the third waits for neither.
     const forever = {
       sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n",
@@ -1793,8 +1816,20 @@ describe("sql (docs/seshi/session-tools.md)", () => {
     const busy = await call("POST", "/v1/sql", { ...as, body: forever });
     expect(busy.status).toBe(429);
     expect(busy.headers.get("retry-after")).toBe("1");
+    expect(busy.body).toMatchObject({
+      error: { code: "sql_busy", message: expect.stringContaining("search.sql.per_caller = 2") },
+    });
     for (const timedOut of await Promise.all(running)) {
-      expect(timedOut).toMatchObject({ status: 400, body: { error: { code: "sql_timeout" } } });
+      expect(timedOut).toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: "sql_timeout",
+            message:
+              "the query was stopped after 1 s (search.sql.timeout): narrow it, or add LIMIT",
+          },
+        },
+      });
     }
     await instance.close();
 

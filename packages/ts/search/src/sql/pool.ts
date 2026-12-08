@@ -10,7 +10,13 @@ import { protocolLine } from "./worker";
 /** The queue is full, or the caller already has its queries in flight (`429 sql_busy`). */
 export class SqlBusy extends Error {
   readonly code = "sql_busy";
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** What was full: the caller's allowance, or the queue. */
+    readonly reason: "caller" | "queue",
+    /** Its size. */
+    readonly limit: number,
+  ) {
     super(message);
     this.name = "SqlBusy";
   }
@@ -375,6 +381,8 @@ export class SqlPool {
       return;
     }
     const response = message as SqlWorkerResponse;
+    // Only the watchdog's own errors say so: never a worker's, whose words may quote a row.
+    if (!response.ok) delete response.error.watchdog;
     const current = slot.jobs.get(response.id);
     if (current === undefined) return;
     clearTimeout(current.timer);
@@ -471,7 +479,7 @@ export class SqlPool {
     slot.killed = true;
     this.abandon(slot, (id) =>
       culprit === undefined || id === culprit
-        ? { kind, message }
+        ? { kind, message, watchdog: true }
         : {
             kind: "internal",
             message:
@@ -552,6 +560,7 @@ export class SqlPool {
           ok: false,
           error: {
             kind: "memory",
+            watchdog: true,
             message: `the sql worker used more than ${mib} MiB, and this statement, its oldest, was stopped`,
           },
         });
@@ -623,6 +632,8 @@ export class SqlPool {
       return Promise.reject(
         new SqlBusy(
           `you have ${mine} sql queries running or waiting, your most at once; wait for one to finish`,
+          "caller",
+          allowed,
         ),
       );
     }
@@ -632,7 +643,9 @@ export class SqlPool {
     const places = this.slots.reduce((n, s) => n + this.room(s), 0) + unstarted * this.capacity;
     const waiting = this.queue.length - places;
     if (waiting >= this.options.maxQueue) {
-      return Promise.reject(new SqlBusy("the sql workers are busy; try again shortly"));
+      return Promise.reject(
+        new SqlBusy("the sql workers are busy; try again shortly", "queue", this.options.maxQueue),
+      );
     }
     this.inFlight.set(principal, mine + 1);
     return new Promise((resolve, reject) => {

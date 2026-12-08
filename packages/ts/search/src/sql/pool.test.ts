@@ -95,7 +95,7 @@ function exitsOnce(name: string): string[] {
   const marker = join(dir, `${name}.started`);
   const [bun, file] = fake(
     name,
-    `answer({ id: request.id, ok: true, columns: [], rows: [[Number(request.sql.split(" ")[1])]], truncated: false, elapsed_ms: 0 });`,
+    `answer({ id: request.id, ok: true, columns: [], rows: [[Number(request.sql.split(" ")[1])]], truncated_by: null, elapsed_ms: 0 });`,
   ) as [string, string];
   writeFileSync(
     file,
@@ -193,7 +193,7 @@ describe("the sql workers (SqlPool)", () => {
       command: fake(
         "dies",
         `if (request.sql === "die") process.exit(3);
-         answer({ id: request.id, ok: true, columns: [], rows: [], truncated: false, elapsed_ms: 0 });`,
+         answer({ id: request.id, ok: true, columns: [], rows: [], truncated_by: null, elapsed_ms: 0 });`,
       ),
     });
     expect(await workers.run("ops", request("die"))).toMatchObject({
@@ -249,7 +249,7 @@ describe("the sql workers (SqlPool)", () => {
       command: fake(
         "slow-answers",
         `const id = request.id;
-         setTimeout(() => answer({ id, ok: true, columns: [], rows: [[request.sql]], truncated: false, elapsed_ms: 600 }), 600);`,
+         setTimeout(() => answer({ id, ok: true, columns: [], rows: [[request.sql]], truncated_by: null, elapsed_ms: 600 }), 600);`,
       ),
       startMs: 1_000,
     });
@@ -286,7 +286,7 @@ describe("the sql workers (SqlPool)", () => {
          if (request.sql === "exit") process.exit(3);
          const { id, sql } = request;
          const ms = Number(sql);
-         if (Number.isFinite(ms)) setTimeout(() => answer({ id, ok: true, columns: [], rows: [[sql]], truncated: false, elapsed_ms: ms }), ms);`,
+         if (Number.isFinite(ms)) setTimeout(() => answer({ id, ok: true, columns: [], rows: [[sql]], truncated_by: null, elapsed_ms: ms }), ms);`,
       );
     }
 
@@ -465,7 +465,7 @@ for await (const chunk of process.stdin) {
     const request = JSON.parse(buffered.slice(0, nl));
     buffered = buffered.slice(nl + 1);
     nl = buffered.indexOf("\\n");
-    answer({ id: request.id, ok: true, columns: [], rows: [[1]], truncated: false, elapsed_ms: 0 });
+    answer({ id: request.id, ok: true, columns: [], rows: [[1]], truncated_by: null, elapsed_ms: 0 });
   }
 }
 `,
@@ -539,7 +539,7 @@ for await (const chunk of process.stdin) {
         ok: true,
         columns: [],
         rows: [[next.proc.pid]],
-        truncated: false,
+        truncated_by: null,
         elapsed_ms: 0,
       });
       return sent;
@@ -728,7 +728,7 @@ for await (const chunk of process.stdin) {
       const workers = pool({
         command: fake(
           "env",
-          `answer({ id: request.id, ok: true, columns: [{ name: "env", type: "TEXT" }], rows: [[JSON.stringify(process.env)]], truncated: false, elapsed_ms: 0 });`,
+          `answer({ id: request.id, ok: true, columns: [{ name: "env", type: "TEXT" }], rows: [[JSON.stringify(process.env)]], truncated_by: null, elapsed_ms: 0 });`,
         ),
       });
       const answer = await workers.run("ops", request("env"));

@@ -85,6 +85,13 @@ describe("the hostile-statement suite on DuckDB, over a Lance index", () => {
     }, 30_000);
   }
 
+  // A service asking as alice (`as`) gets exactly what alice gets as a member.
+  for (const c of CASES.filter((c) => c.as === "member")) {
+    it(`${c.id} (${c.expect}, as a service asking as a member): ${JSON.stringify(c.sql).slice(0, 60)}`, async () => {
+      expectOutcome(c, await runCase(service, c, true));
+    }, 30_000);
+  }
+
   it("answers after a statement it interrupted for time", async () => {
     const result = await service.query(HOSTILE_ADMIN, { sql: "SELECT count(*) FROM sessions" });
     expect(result.rows).toEqual([[5]]);
