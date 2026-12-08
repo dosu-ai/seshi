@@ -756,9 +756,9 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       });
       if (legacy?.unresolved.length) {
         const after = agent.installer.legacyPrograms?.(context);
-        if (after?.nested?.includes(commandLine(context.command))) {
+        if (after?.nested?.some((program) => !after.unresolved.includes(program))) {
           throw new Error(
-            `the specified command is still chained under an unidentified ${agent.name} notifier; remove its reference from the notifier configuration or identify the outer Seshi wrapper first`,
+            `a Seshi command is still chained under an unidentified ${agent.name} notifier; remove its reference from the notifier configuration or identify the outer Seshi wrapper first`,
           );
         }
         const remaining = after?.unresolved ?? [];

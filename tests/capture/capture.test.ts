@@ -1164,6 +1164,19 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     writeFileSync(join(stateDir(), "state.json"), JSON.stringify(legacy));
     const config = join(machine.dir, ".codex", "config.toml");
     const line = 'notify = ["audit", "hook","codex","notify"]\n';
+    writeFileSync(
+      config,
+      'notify = ["audit","hook","codex","notify","--","npx","seshi","hook","codex","notify"]\n',
+    );
+    const nested = await machine.seshi([
+      "capture",
+      "uninstall",
+      "codex",
+      "--keep-command",
+      "audit",
+    ]);
+    expect(nested.code).not.toBe(0);
+    expect(state().agents.codex).toBeDefined();
     writeFileSync(config, line);
     const result = await machine.seshi([
       "capture",
