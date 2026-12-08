@@ -284,6 +284,47 @@ describe("Droid's files", () => {
     expect(JSON.parse(readFileSync(settings, "utf8")).statusLine).toBeUndefined();
   });
 
+  it("puts a kept status line back only in the settings file it came from", async () => {
+    mkdirSync(factory());
+    const local = hooksPath(context);
+    const settings = settingsPath(context);
+    writeFileSync(local, JSON.stringify({ statusLine: { command: "local-line" } }));
+    await droidInstaller.install(context);
+    // seshi's line, chaining the local one, copied into settings.json too.
+    const ours = JSON.parse(readFileSync(local, "utf8")).statusLine;
+    writeFileSync(settings, JSON.stringify({ statusLine: ours }));
+    await droidInstaller.uninstall(context);
+    expect(JSON.parse(readFileSync(local, "utf8")).statusLine).toEqual({ command: "local-line" });
+    expect(JSON.parse(readFileSync(settings, "utf8")).statusLine).toBeUndefined();
+  });
+
+  it("keeps another program's hook in seshi's form, and seshi's under each matcher", async () => {
+    mkdirSync(factory());
+    const local = hooksPath(context);
+    const audit = { type: "command", command: "/opt/team/audit hook droid Stop" };
+    const ours = "/opt/seshi/bin/seshi hook droid SessionStart";
+    const groups = ["startup", "resume"].map((matcher) => ({
+      matcher,
+      hooks: [{ type: "command", command: ours }],
+    }));
+    writeFileSync(
+      local,
+      JSON.stringify({ hooks: { Stop: [{ hooks: [audit] }], SessionStart: groups } }),
+    );
+    await droidInstaller.install(context);
+    await droidInstaller.install(context);
+    const hooks = JSON.parse(readFileSync(local, "utf8")).hooks;
+    expect(hooks.Stop[0].hooks).toEqual([audit]);
+    expect(hooks.SessionStart.map((g: { matcher?: string }) => g.matcher)).toEqual([
+      "startup",
+      "resume",
+    ]);
+    await droidInstaller.uninstall(context);
+    expect(JSON.parse(readFileSync(local, "utf8"))).toEqual({
+      hooks: { Stop: [{ hooks: [audit] }] },
+    });
+  });
+
   it("puts seshi's status line in the local settings when they set the one Droid shows", async () => {
     mkdirSync(factory());
     const local = hooksPath(context);
