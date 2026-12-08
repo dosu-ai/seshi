@@ -112,10 +112,12 @@ credentials: semantic-release pushes the release commit and tag with the abbs-bo
 it is handed. Every action is pinned to a commit SHA with its release in a trailing comment
 (`uses: owner/action@<sha> # vX.Y.Z`), as are the Dockerfile's base images, the S3 test service
 image (by digest) and awscli. Dependabot (`.github/dependabot.yml`) proposes action and
-Docker base-image updates weekly; to bump one by
-hand, resolve the tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated
-tag's object is a tag: follow it through `git/tags/<sha>` to the commit) and update the
-comment with the SHA.
+Docker base-image updates weekly. To bump an action by hand, resolve the tag with
+`gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated tag's object is a tag: follow
+it through `git/tags/<sha>` to the commit) and update the comment with the SHA. To bump a base
+image in `apps/seshi/Dockerfile` by hand, resolve the tag's multi-arch index digest from the
+registry with `docker buildx imagetools inspect <image>:<tag>` and replace its `@sha256:`
+pin; keep `oven/bun`'s tag in step with `.bun-version`.
 
 ## Trying it locally
 

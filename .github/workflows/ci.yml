@@ -672,9 +672,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index,manifest
         with:
           images: ${{ steps.image-name.outputs.name }}
-          annotations-levels: index,manifest
           tags: |
             type=semver,pattern={{version}},value=v${{ needs.release.outputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=v${{ needs.release.outputs.version }}
@@ -701,9 +702,10 @@ jobs:
       # The -sql image: the same tags with -sql (0.31.0-sql, 0.31-sql, latest-sql).
       - id: meta-sql
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index,manifest
         with:
           images: ${{ steps.image-name.outputs.name }}
-          annotations-levels: index,manifest
           flavor: |
             latest=false
             suffix=-sql
