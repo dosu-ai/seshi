@@ -213,6 +213,23 @@ describe("decodeLogsExportRequest", () => {
     expect(readLogsExportRequest(decoded)).toEqual(readLogsExportRequest(fixture));
   });
 
+  it("carries a numeric severity alone through protobuf, read as an error from 17 up", () => {
+    const record = (severityNumber: number) => ({
+      resourceLogs: [
+        {
+          scopeLogs: [
+            { logRecords: [{ timeUnixNano: "1", severityNumber, body: { stringValue: "x" } }] },
+          ],
+        },
+      ],
+    });
+    const status = (n: number) =>
+      readLogsExportRequest(decodeLogsExportRequest(encodeLogsExportRequest(record(n)))).groups[0]
+        ?.spans[0]?.status;
+    expect(status(17)).toEqual({ code: 2 });
+    expect(status(9)).toBeUndefined();
+  });
+
   it("reads a hand-encoded record with its event name, ids and an unknown field", () => {
     const record = [
       [0x09, 1, 0, 0, 0, 0, 0, 0, 0], // time_unix_nano (1, fixed64) = 1
