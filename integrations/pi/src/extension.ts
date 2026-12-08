@@ -8,24 +8,28 @@
 
 import { bridgeRuntime, CAPTURE_COMMAND } from "@seshi/kit";
 
-export const EXTENSION_MARKER = "seshi:pi-extension";
+/** The line that marks the extension as seshi's own, for pi or an agent built on it. */
+export const extensionMarker = (agent: string) => `seshi:${agent}-extension`;
+export const EXTENSION_MARKER = extensionMarker("pi");
 export const EXTENSION_VERSION = 4;
 
-export function piExtension(command: readonly string[]): string {
-  return `// ${EXTENSION_MARKER} v${EXTENSION_VERSION} -- written by "seshi capture install pi", which rewrites
-// it; "seshi capture uninstall pi" removes it, so edits do not last.
+/** The extension for pi, or for an agent built on pi that loads the same extensions (omp): the
+ * hooks it runs are \`seshi hook <agent> <event>\`. */
+export function piExtension(command: readonly string[], agent = "pi"): string {
+  return `// ${extensionMarker(agent)} v${EXTENSION_VERSION} -- written by "seshi capture install ${agent}", which rewrites
+// it; "seshi capture uninstall ${agent}" removes it, so edits do not last.
 //
-// Session Capture for pi: when an agent run ends and when the session ends, pi's session file is
+// Session Capture for ${agent}: when an agent run ends and when the session ends, ${agent}'s session file is
 // handed to seshi, which uploads it to your team's session store, or leaves it out as your
 // capture rules say. The footer shows whether this session is captured;
 // /session-capture off|on|status turns it off or on for this session, and /session-capture
-// share|unshare lets your team read it (or not). pi started with --no-extensions or --no-session
+// share|unshare lets your team read it (or not). ${agent} started with --no-extensions or --no-session
 // captures nothing.
 
 import { spawn } from "node:child_process";
 
 const SESHI = ${JSON.stringify(command)};
-const AGENT = "pi";
+const AGENT = ${JSON.stringify(agent)};
 const STATUS_KEY = "seshi";
 // How long quitting pi waits for seshi to take the session that ended.
 const SHUTDOWN_TIMEOUT_MS = 3000;

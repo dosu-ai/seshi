@@ -19,7 +19,7 @@ export const managedSettingsSchema = z
       .array(z.string().min(1))
       .optional()
       .describe(
-        "The agents seshi managed reconcile wires up for each user, when found on the machine (claude-code, codex, cursor, pi, opencode); every agent found when unset.",
+        "The agents seshi managed reconcile wires up for each user, when found on the machine (claude-code, codex, cursor, pi, omp, opencode); every agent found when unset.",
       ),
     service: z
       .boolean()

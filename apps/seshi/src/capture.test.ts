@@ -460,6 +460,7 @@ describe("seshi capture install --dry-run", () => {
     writeFileSync(at("config", "opencode", "cli.json"), JSON.stringify({ plugins: [] }));
     mkdirSync(at("config", "devin"), { recursive: true });
     mkdirSync(at(".pi", "agent"), { recursive: true });
+    mkdirSync(at(".omp", "agent"), { recursive: true });
   }
 
   beforeEach(() => {
@@ -501,6 +502,7 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "omp",
       "opencode",
       "pi",
     ]);
@@ -563,7 +565,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(8);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(9);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -705,6 +707,7 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "omp",
       "opencode",
     ]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(

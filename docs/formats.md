@@ -22,7 +22,8 @@ adapter where there is none.
 | `droid` | Factory Droid's session log (`~/.factory/sessions/<folder>/<id>.jsonl`), a subagent's in a file of its own | Yes |
 | `cursor-cloud-api` | A Cursor Cloud agent's runs as the Cloud Agents API streams them, one JSONL line per run; what the [Cursor Cloud poller](cursor-cloud.md) writes | Yes, at run boundaries |
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
-| `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
+| `pi` | pi's session log (also its fork OpenClaw) | Yes |
+| `omp` | Oh My Pi's session log: pi's, with a `title` line first and lines of its own, which are left out. Detected over `pi` when a sample has one of omp's lines | Yes |
 | `gemini-cli` | Gemini CLI's session log (JSONL, since v0.39), or the JSON document it wrote before | No: whole logs |
 | `datadog-trajectory` | A [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
 | `atif` | An [ATIF](#atif-documents) document, `format: "json"` | No: whole documents |
@@ -135,7 +136,8 @@ fails when no format reads the file. `seshi upload` and an S3 source with `forma
 detect the same way. Detection reads the start of the file (a last line cut short is ignored;
 an ATIF, OpenCode or Gemini CLI file is read from its opening keys) and refuses a sample
 that more than one format would read. It tells apart every format above, except that pi's
-session format is shared by its forks (OMP, OpenClaw), which it reports as `pi`.
+session format is shared by its forks: OpenClaw, which it reports as `pi`, and omp, which it reports
+as `omp` (the library reads it as pi's).
 
 ## Content an agent or a plugin adds
 

@@ -19,6 +19,9 @@ export function detectFormat(adapters: readonly FormatAdapter[], sample: string)
     for (const adapter of adapters)
       if (adapter.detect?.record?.(row) === true) found.add(adapter.source);
   }
+  // A format that refines another one found too wins: its logs carry the other's lines as well.
+  for (const adapter of adapters)
+    if (adapter.refines && found.has(adapter.source)) found.delete(adapter.refines);
   return found.size === 1 ? [...found][0] : null;
 }
 
