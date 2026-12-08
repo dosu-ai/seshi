@@ -53,8 +53,9 @@ export interface SqlSettings {
   callers: Readonly<Record<string, number>>;
 }
 
-/** The queue a pool keeps: at least 8, and room for twice the largest caller's allowance, so a
- * caller can always fill its own. */
+/** The queue a pool keeps: at least 8, and room for two callers at the largest allowance. The
+ * queue is shared, so a caller with a large allowance can still be refused while others fill
+ * it. */
 export function sqlMaxQueue(settings: Pick<SqlSettings, "perCaller" | "callers">): number {
   return Math.max(8, 2 * Math.max(settings.perCaller, ...Object.values(settings.callers)));
 }
@@ -263,7 +264,6 @@ export class SqlService {
       workers: this.settings.workers,
       workerMemory: this.settings.workerMemory,
       perPrincipal: this.settings.perCaller,
-      principals: this.settings.callers,
       maxQueue: sqlMaxQueue(this.settings),
       graceMs: engine === "duckdb" ? SQL_DUCKDB_GRACE_MS : 0,
       // A DuckDB worker reads a few hundred MB of library and extension as it starts: one at a
@@ -387,6 +387,7 @@ export class SqlService {
       caller.key,
       request,
       signal,
+      this.allowance(caller.key),
     );
     if (!response.ok) {
       const { kind, message, at } = response.error;
@@ -407,6 +408,14 @@ export class SqlService {
       truncated: response.truncated,
       elapsed_ms: response.elapsed_ms,
     };
+  }
+
+  /** Statements `key` may have running or waiting at once: its own in `callers`, else
+   * `perCaller`. */
+  private allowance(key: string): number {
+    return Object.hasOwn(this.settings.callers, key)
+      ? (this.settings.callers[key] as number)
+      : this.settings.perCaller;
   }
 
   /** Delegated storage options for a DuckDB query, minted in this process; undefined without

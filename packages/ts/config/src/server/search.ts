@@ -275,7 +275,7 @@ export const sqlSection = z
       .record(z.string().min(1), z.int().min(1).max(64))
       .default({})
       .describe(
-        'per_caller for named callers, by owner id: a service token is svc:<source-id>, e.g. "svc:dashboards" = 8. The queue holds max(8, twice the largest of these and per_caller) statements.',
+        'per_caller for named callers, by owner id: a service token is svc:<source-id>, e.g. "svc:dashboards" = 8. A person is counted under their current owner id, not an alias. The queue holds max(8, twice the largest of these and per_caller) statements.',
       ),
     max_rows: z
       .int()
