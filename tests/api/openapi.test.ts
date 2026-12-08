@@ -1498,7 +1498,11 @@ type = "otlp"
     expect((await send(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
 
     // Claude Code's events, as log records: the same answers.
-    const log = (prompt: string) =>
+    // A redacted reply is how Claude Code says no content is exported.
+    const log = (
+      text: string,
+      event = text === "<REDACTED>" ? "assistant_response" : "user_prompt",
+    ) =>
       JSON.stringify({
         resourceLogs: [
           {
@@ -1507,10 +1511,13 @@ type = "otlp"
                 logRecords: [
                   {
                     timeUnixNano: "1790000000000000000",
-                    body: { stringValue: "claude_code.user_prompt" },
+                    body: { stringValue: `claude_code.${event}` },
                     attributes: [
                       { key: "session.id", value: { stringValue: "s-1" } },
-                      { key: "prompt", value: { stringValue: prompt } },
+                      {
+                        key: event === "user_prompt" ? "prompt" : "response",
+                        value: { stringValue: text },
+                      },
                     ],
                   },
                 ],

@@ -13,41 +13,24 @@
 import { createHash } from "node:crypto";
 import type { ReceivedSpan, SpanAttribute } from "@seshi/model";
 import { plainValue } from "./attributes";
-import { hexId, nanosString, readAttributes, readValue, type SpanGroup } from "./request";
-
-export interface ReadLogs {
-  groups: SpanGroup[];
-  /** Records that could not be read (no time). */
-  rejected: number;
-  reason?: string;
-}
+import {
+  field,
+  hexId,
+  isObject,
+  list,
+  nanosString,
+  type ReadSpans,
+  readAttributes,
+  readValue,
+  type SpanGroup,
+  scopeOf,
+} from "./request";
 
 /** The attribute a log record's body is kept under when it is not the record's name. */
 export const LOG_BODY = "log.body";
 
-type Json = Record<string, unknown>;
-
-const isObject = (value: unknown): value is Json =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-function field(value: Json, camel: string): unknown {
-  if (camel in value) return value[camel];
-  const snake = camel.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
-  return value[snake];
-}
-
-const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-
 const digest = (text: string, hexChars: number) =>
   createHash("sha256").update(text).digest("hex").slice(0, hexChars);
-
-function scopeOf(raw: unknown): { name?: string; version?: string } | undefined {
-  if (!isObject(raw)) return undefined;
-  const out: { name?: string; version?: string } = {};
-  if (typeof raw.name === "string" && raw.name !== "") out.name = raw.name;
-  if (typeof raw.version === "string" && raw.version !== "") out.version = raw.version;
-  return out.name || out.version ? out : undefined;
-}
 
 export function readLogRecord(
   raw: unknown,
@@ -86,24 +69,20 @@ export function readLogRecord(
   };
   if (parent) span.parentSpanId = parent;
   if (attributes.length > 0) span.attributes = attributes;
-  const level = field(raw, "severityNumber");
   // SEVERITY_NUMBER_ERROR is 17 to 20, FATAL 21 to 24.
-  const levelNumber =
-    typeof level === "number"
-      ? level
-      : typeof level === "string" && /^\d+$/.test(level)
-        ? Number(level)
-        : typeof level === "string" && /^SEVERITY_NUMBER_(ERROR|FATAL)/.test(level)
-          ? 17
-          : 0;
-  if ((typeof severity === "string" && /^(ERROR|FATAL)/i.test(severity)) || levelNumber >= 17) {
+  const level = String(field(raw, "severityNumber") ?? "");
+  if (
+    /^(ERROR|FATAL)/i.test(String(severity ?? "")) ||
+    /^SEVERITY_NUMBER_(ERROR|FATAL)/.test(level) ||
+    (/^\d+$/.test(level) && Number(level) >= 17)
+  ) {
     span.status = { code: 2 };
   }
   if (context.scope) span.scope = context.scope;
   return span;
 }
 
-export function readLogsExportRequest(value: unknown): ReadLogs {
+export function readLogsExportRequest(value: unknown): ReadSpans {
   if (!isObject(value)) throw new Error("an ExportLogsServiceRequest is a JSON object");
   const groups: SpanGroup[] = [];
   let rejected = 0;
@@ -121,7 +100,7 @@ export function readLogsExportRequest(value: unknown): ReadLogs {
       ...list(field(rl, "instrumentationLibraryLogs")),
     ].filter(isObject);
     for (const sl of scopes) {
-      const scope = scopeOf(sl.scope ?? field(sl, "instrumentationLibrary"));
+      const scope = scopeOf(sl);
       for (const raw of list(field(sl, "logRecords"))) {
         const span = readLogRecord(raw, { resourceTrace, ...(scope ? { scope } : {}) });
         if (typeof span === "string") {

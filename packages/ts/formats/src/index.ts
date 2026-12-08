@@ -74,7 +74,7 @@ export {
   type SpanView,
   viewOf,
 } from "./spans/genai";
-export { LOG_BODY, type ReadLogs, readLogRecord, readLogsExportRequest } from "./spans/logs";
+export { LOG_BODY, readLogRecord, readLogsExportRequest } from "./spans/logs";
 export { argsOf, jsonAttribute, messagesRecords, systemRecords, textOf } from "./spans/messages";
 export {
   hexId,

@@ -110,6 +110,30 @@ describe("Claude Code's events", () => {
     expect(spansOf(logs("events")).some(([s, g]) => adapter.hasContent(s, g.resource))).toBe(true);
   });
 
+  it("with only the prompt redacted are not taken as withheld: replies may still be exported", () => {
+    const prompts = spansOf(logs("events-redacted")).filter(
+      ([s]) => s.name === "claude_code.user_prompt",
+    );
+    expect(prompts.length).toBeGreaterThan(0);
+    expect(prompts.some(([s, g]) => adapter.withheld?.(s, g.resource))).toBe(false);
+  });
+
+  it("with a response body cut at the content limit carry no content", () => {
+    const [[span, group]] = spansOf(logs("response-bodies")).filter(
+      ([s]) => s.name === "claude_code.api_response_body",
+    );
+    expect(adapter.hasContent(span, group.resource)).toBe(true);
+    const cut = {
+      ...span,
+      attributes: (span.attributes ?? []).map((a) =>
+        a.key === "body" && a.value && "stringValue" in a.value
+          ? { ...a, value: { stringValue: a.value.stringValue.slice(0, 40) } }
+          : a,
+      ),
+    };
+    expect(adapter.hasContent(cut, group.resource)).toBe(false);
+  });
+
   it("without content in one batch are not taken for a metadata-only sender", () => {
     const requests = spansOf(logs("events")).filter(([s]) => s.name === "claude_code.api_request");
     expect(requests.length).toBe(2);

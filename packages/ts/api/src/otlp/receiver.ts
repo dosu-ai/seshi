@@ -127,7 +127,7 @@ function success(
   encoding: Encoding,
   rejected: number,
   message: string | undefined,
-  rejectedKey = "rejectedSpans",
+  rejectedKey: string,
 ): Response {
   const partial =
     rejected > 0 || message ? { rejected_spans: rejected, error_message: message } : undefined;
@@ -224,12 +224,13 @@ export function otlpReceiver(instance: Instance, deps: ReceiverDeps, signal: Otl
     }
     // Metrics are acknowledged unread, so an exporter sending every signal to one endpoint
     // (Claude Code's OTEL_EXPORTER_OTLP_ENDPOINT) does not retry them or log failures.
-    if (!shape.read) return done(accept, 0, undefined);
+    const read = shape.read;
+    if (!read) return done(accept, 0, undefined);
     // Before the body is read: a refused exporter retries after Retry-After (OTLP/HTTP's 429).
     const ticket = deps.admit ? deps.admit(request) : undefined;
     if (deps.admit && !ticket) return busy(encoding);
     try {
-      return await receive(request, encoding, principal, sourceId, ticket);
+      return await receive(read, request, encoding, principal, sourceId, ticket);
     } finally {
       ticket?.leave();
     }
@@ -247,6 +248,7 @@ export function otlpReceiver(instance: Instance, deps: ReceiverDeps, signal: Otl
   }
 
   async function receive(
+    read: NonNullable<SignalShape["read"]>,
     request: Request,
     encoding: Encoding,
     principal: Principal,
@@ -256,7 +258,6 @@ export function otlpReceiver(instance: Instance, deps: ReceiverDeps, signal: Otl
     let groups: SpanGroup[];
     let rejected: number;
     let reason: string | undefined;
-    const read = shape.read as NonNullable<SignalShape["read"]>;
     try {
       const body = await readOtlpBody(request, deps.caps, ticket?.reach);
       ({ groups, rejected, reason } = read(body, encoding));

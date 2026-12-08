@@ -188,12 +188,11 @@ function mergeResponse(keep: SpanPart, other: SpanPart): SpanPart {
 }
 
 /** Two reports of one tool call (a tool span and its execution span; Claude Code's tool span
- * and its `tool_result` event): the one that names the tool, with what only the other says
- * filled in. */
-function mergeTool(a: SpanPart, b: SpanPart): SpanPart {
-  const [keep, other] =
-    (a.tool?.name ?? "") === "" && (b.tool?.name ?? "") !== "" ? [b, a] : [a, b];
+ * and its `tool_result` event): `keep` (its identity and timing), with the tool's name from
+ * whichever has one and what only `other` says filled in. */
+function mergeTool(keep: SpanPart, other: SpanPart): SpanPart {
   const tool = { ...(other.tool ?? { name: "" }), ...(keep.tool ?? { name: "" }) };
+  if (tool.name === "") tool.name = other.tool?.name ?? "";
   // The fuller of two reports of the arguments or the result (a serialized input over the
   // command alone).
   for (const key of ["args", "result"] as const) {
@@ -210,11 +209,12 @@ function mergeTool(a: SpanPart, b: SpanPart): SpanPart {
 function distinct(parts: readonly SpanPart[]): SpanPart[] {
   const bySpan = new Map<string, SpanPart>();
   for (const part of parts) bySpan.set(`${part.trace_id}-${part.span_id}`, part);
+  const ordered = [...bySpan.values()].sort(byStart);
   const byResponse = new Map<string, SpanPart>();
   const dropped = new Set<SpanPart>();
   const merged = new Map<SpanPart, SpanPart>();
   const current = (part: SpanPart) => merged.get(part) ?? part;
-  for (const part of [...bySpan.values()].sort(byStart)) {
+  for (const part of ordered) {
     if (!part.response_id || !(part.input || part.output || part.llm_call)) continue;
     const seen = byResponse.get(part.response_id);
     if (!seen) {
@@ -226,25 +226,31 @@ function distinct(parts: readonly SpanPart[]): SpanPart[] {
     merged.set(keep, mergeResponse(current(keep), current(other)));
     byResponse.set(part.response_id, keep);
   }
-  // Parts that only report a tool call, by its id: one tool record, with all they say.
+  // Parts that only report a tool call, by its id, while they overlap in time: one tool
+  // record, with all they say. (A producer that reuses call ids across turns keeps them apart.)
+  const keyOf = (part: SpanPart) => `${part.trace_id}-${part.span_id}`;
+  const parents = new Set<string>();
+  for (const part of ordered)
+    if (part.parent_span_id) parents.add(`${part.trace_id}-${part.parent_span_id}`);
   const byCall = new Map<string, SpanPart>();
-  for (const part of [...bySpan.values()].sort(byStart)) {
+  for (const part of ordered) {
     if (dropped.has(part)) continue;
     const id = part.tool?.call_id;
     if (!id || part.input || part.output || part.llm_call) continue;
     const seen = byCall.get(id);
-    if (!seen) {
+    if (!seen || compareNanos(startOf(part), endOf(current(seen))) > 0) {
       byCall.set(id, part);
       continue;
     }
-    const joined = mergeTool(current(seen), current(part));
-    dropped.add(part);
-    merged.set(seen, joined);
+    // Keep the part other spans hang under, else the first seen.
+    const [keep, other] =
+      parents.has(keyOf(part)) && !parents.has(keyOf(seen)) ? [part, seen] : [seen, part];
+    dropped.add(other);
+    merged.set(keep, mergeTool(current(keep), current(other)));
+    byCall.set(id, keep);
   }
-  return [...bySpan.values()]
-    .filter((part) => !dropped.has(part))
-    .map(current)
-    .sort(byStart);
+  // Still in order: a merged part keeps its own start.
+  return ordered.filter((part) => !dropped.has(part)).map(current);
 }
 
 interface Segment {
@@ -280,8 +286,8 @@ export function assembleSpanParts(
     return out;
   };
 
-  // Tool calls a message already holds (by when it is placed), and those whose result one
-  // does.
+  // Tool calls a message already names (by when it is placed), and those whose result one
+  // holds.
   const called = new Map<string, string>();
   const covered = new Set<string>();
   for (const part of parts) {
@@ -365,47 +371,34 @@ export function assembleSpanParts(
           ...(duration !== undefined ? { duration_ms: duration } : {}),
           ...(failed ? { ok: false } : {}),
         });
-      } else if (tool.call_id && called.has(tool.call_id)) {
-        // A response named the call and no message holds its result (Claude Code's response
-        // bodies, with no request that sends the result back): the result, from the tool.
-        covered.add(tool.call_id);
-        // Never before the message that named the call (a tool span may end first): a
-        // nanosecond after it at the earliest.
-        const declared = called.get(tool.call_id) as string;
-        const after = (BigInt(declared) + 1n).toString();
-        segments.push({
-          at: compareNanos(endOf(part), after) >= 0 ? endOf(part) : after,
-          phase: 1,
-          seq: seq++,
-          records: [
-            {
-              role: "tool",
-              tool_call_id: tool.call_id,
-              content: tool.result ?? "",
-              ...(failed ? { ok: false } : {}),
-              ...(duration !== undefined ? { duration_ms: duration } : {}),
-              timestamp: part.ended_at ?? part.started_at,
-            } as NormalizedRecord,
-          ],
-        });
       } else if (part.content && (tool.args !== undefined || tool.result !== undefined)) {
         const id = tool.call_id ?? `span:${part.span_id}`;
         covered.add(id);
+        // A response that named the call (Claude Code's response bodies, with no request that
+        // sends the result back) says the call already; the result is placed after it, even
+        // when the tool span ends first.
+        const declared = called.get(id);
+        let at = endOf(part);
+        if (declared === undefined) {
+          segments.push({
+            at: startOf(part),
+            phase: 0,
+            seq: seq++,
+            records: [
+              {
+                role: "assistant",
+                content: null,
+                tool_calls: [{ id, name: tool.name, args: tool.args ?? "{}" }],
+                timestamp: part.started_at,
+              },
+            ],
+          });
+        } else {
+          const after = (BigInt(declared) + 1n).toString();
+          if (compareNanos(at, after) < 0) at = after;
+        }
         segments.push({
-          at: startOf(part),
-          phase: 0,
-          seq: seq++,
-          records: [
-            {
-              role: "assistant",
-              content: null,
-              tool_calls: [{ id, name: tool.name, args: tool.args ?? "{}" }],
-              timestamp: part.started_at,
-            },
-          ],
-        });
-        segments.push({
-          at: endOf(part),
+          at,
           phase: 1,
           seq: seq++,
           records: [

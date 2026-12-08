@@ -21,13 +21,16 @@
  * default), so the newest messages are the ones lost; the events above say them once. */
 
 import {
+  Attributes,
   argsOf,
+  isoFromNanos,
   jsonAttribute,
   messagesRecords,
   type SpanAttributeMapper,
   type SpanView,
 } from "@seshi/formats";
 import type { Claims, LlmCall, SpanPart, TokenUsage } from "@seshi/model";
+import { usageOf as messagesUsage } from "./claude-calls";
 
 const PREFIX = "claude_code.";
 /** What Claude Code writes in place of content it does not export. */
@@ -61,9 +64,7 @@ function spanEvent(view: SpanView, name: string) {
 }
 
 function eventText(view: SpanView, event: string, key: string): string | undefined {
-  const found = spanEvent(view, event);
-  const value = found?.attributes?.find((a) => a.key === key)?.value;
-  return value && "stringValue" in value ? exported(value.stringValue) : undefined;
+  return exported(new Attributes(spanEvent(view, event)?.attributes).string(key));
 }
 
 /** The prompt an `interaction` span or a `user_prompt` event carries. */
@@ -145,7 +146,7 @@ function lasted(part: SpanPart, ms: number | undefined): SpanPart {
   if (start <= 0n) return part;
   return {
     ...part,
-    started_at: new Date(Number(start / 1_000_000n)).toISOString(),
+    started_at: isoFromNanos(start.toString()) ?? part.started_at,
     start_unix_nano: start.toString(),
     ended_at: part.ended_at ?? part.started_at,
     end_unix_nano: part.end_unix_nano ?? part.start_unix_nano,
@@ -199,19 +200,10 @@ function responseBody(view: SpanView, timestamp: string) {
     timestamp,
     idPrefix: `${view.span.spanId}:out`,
   }).filter((r) => r.role !== "reasoning");
-  const usage: TokenUsage = {};
-  const u = response.usage ?? {};
-  const n = (v: unknown) =>
-    typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
-  if (n(u.input_tokens) !== undefined) usage.input_tokens = n(u.input_tokens);
-  if (n(u.output_tokens) !== undefined) usage.output_tokens = n(u.output_tokens);
-  if (n(u.cache_read_input_tokens) !== undefined)
-    usage.cache_read_input_tokens = n(u.cache_read_input_tokens);
-  if (n(u.cache_creation_input_tokens) !== undefined)
-    usage.cache_creation_input_tokens = n(u.cache_creation_input_tokens);
+  const usage = messagesUsage(response.usage);
   return {
     records,
-    usage: Object.keys(usage).length > 0 ? withCacheInInput(usage) : undefined,
+    usage: usage ? withCacheInInput(usage) : undefined,
     stop: typeof response.stop_reason === "string" ? response.stop_reason : undefined,
     model: typeof response.model === "string" ? response.model : undefined,
   };
@@ -228,12 +220,18 @@ function hasContent(view: SpanView): boolean {
     case "assistant_response":
       return exported(a.string("response")) !== undefined;
     case "api_response_body":
-      return exported(a.string("body")) !== undefined;
+      // A body cut at the content limit no longer parses, and says nothing.
+      return responseBody(view, view.span.startTimeUnixNano) !== undefined;
     case "llm_request":
       return exported(a.string("response.model_output")) !== undefined;
     case "tool":
     case "tool_result":
-      return toolArgs(view) !== undefined || toolResult(view) !== undefined;
+      // The serialized input is checked as it is, without parsing it.
+      return (
+        exported(a.string("tool_input")) !== undefined ||
+        toolArgs(view) !== undefined ||
+        toolResult(view) !== undefined
+      );
     default:
       return false;
   }
@@ -253,11 +251,13 @@ export const claudeCodeAttributes: SpanAttributeMapper = {
   // batch of tool events or request spans alone is not a metadata-only sender.
   sparse: (view) => claudeCodeKind(view) !== undefined,
 
+  // A redacted reply (or, in traces, a redacted interaction) means no content flag is set. A
+  // redacted prompt alone does not: replies or bodies may still be exported
+  // (`OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_RAW_API_BODIES`), in this batch or the next.
   withheld(view) {
     const kind = claudeCodeKind(view);
     const a = view.attributes;
     if (kind === "interaction") return a.string("user_prompt") === REDACTED;
-    if (kind === "user_prompt") return a.string("prompt") === REDACTED;
     if (kind === "assistant_response") return a.string("response") === REDACTED;
     return false;
   },
