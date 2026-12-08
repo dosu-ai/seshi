@@ -32,7 +32,7 @@ import {
 } from "@seshi/capture";
 import { parseDuration } from "@seshi/config";
 import type { CaptureAgent, InstallStatus, PlannedFile } from "@seshi/kit";
-import { expandTilde, handedTranscriptDir } from "@seshi/kit";
+import { commandLine, expandTilde, handedTranscriptDir } from "@seshi/kit";
 import { type Account, openAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
 import {
@@ -354,6 +354,9 @@ export interface CaptureAgentPlan {
   /** Every file install would write is someone else's: install leaves the agent out, and `notes`
    * say whose. */
   blocked?: boolean;
+  /** Another command an earlier install recorded: install takes out the entries it made first,
+   * since an installer knows seshi's entries only by the command it is given. */
+  replaces?: string[];
 }
 
 /** The agents of a plan install would leave out: those it cannot read, and those blocked. */
@@ -423,6 +426,12 @@ export async function planCaptureInstall(
   } catch (err) {
     if (!(err instanceof StateUnreadable)) throw err;
     stateError = err.message;
+  }
+  for (const plan of agents) {
+    const former = installedCommand({ agents: recorded }, plan.agent);
+    if (!former || sameWords(former, command)) continue;
+    plan.replaces = former;
+    plan.notes.push(`takes out what install wrote with ${commandLine(former)} first`);
   }
   const stateExists = existsSync(paths.state);
   const left = notInstallable({ agents });
@@ -566,8 +575,11 @@ export async function applyInstallPlan(
     const agent = agents.find((a) => a.name === planned.agent);
     if (left.includes(planned) || !agent?.installer) continue;
     try {
+      const former = planned.replaces;
+      if (former) await agent.installer.uninstall({ ...host, command: former });
       const report = await agent.installer.install({ ...host, command });
-      results.push({ agent: agent.name, ...report });
+      const took = former ? [`took out what install wrote with ${commandLine(former)}`] : [];
+      results.push({ agent: agent.name, ...report, notes: [...took, ...report.notes] });
     } catch (err) {
       failed.push({ agent: agent.name, error: (err as Error).message });
     }

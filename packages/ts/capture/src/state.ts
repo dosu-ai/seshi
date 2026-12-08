@@ -214,7 +214,10 @@ export function readState(paths: CapturePaths): CaptureState {
 }
 
 /** The command `agent`'s capture was installed with, when the state records one. */
-export function installedCommand(state: CaptureState, agent: string): string[] | undefined {
+export function installedCommand(
+  state: Pick<CaptureState, "agents">,
+  agent: string,
+): string[] | undefined {
   const command: unknown = state.agents[agent]?.command;
   return Array.isArray(command) &&
     command.length > 0 &&

@@ -921,6 +921,44 @@ describe("capture rules from the CLI (F9.5)", () => {
 });
 
 describe("seshi capture install|uninstall|status (F9.6)", () => {
+  it("takes out what an install wrote with another command before installing with this one", async () => {
+    const claude = join(machine.dir, ".claude");
+    mkdirSync(claude, { recursive: true });
+    const mine = { type: "command", command: "echo MY-LINE" };
+    writeFileSync(join(claude, "settings.json"), JSON.stringify({ statusLine: mine }));
+    const old = join(machine.dir, "tools", "session-wrapper");
+    const now = join(machine.dir, "tools", "session-runner");
+    const install = (command: string, ...more: string[]) =>
+      machine.seshi(["capture", "install", "claude-code", "--command", command, ...more]);
+    expect((await install(old)).code).toBe(0);
+    const dry = JSON.parse((await install(now, "--dry-run", "--json")).out);
+    expect(dry.agents[0].notes).toContain(`takes out what install wrote with ${old} first`);
+
+    const switched = await install(now, "--json");
+    expect(switched.code, switched.err).toBe(0);
+    expect(JSON.parse(switched.out).installed[0].notes[0]).toBe(
+      `took out what install wrote with ${old}`,
+    );
+    const settings = JSON.parse(readFileSync(join(claude, "settings.json"), "utf8"));
+    const commands = Object.values(
+      settings.hooks as Record<string, { hooks: { command: string }[] }[]>,
+    )
+      .flat()
+      .flatMap((group) => group.hooks.map((hook) => hook.command));
+    expect(commands.length).toBeGreaterThan(0);
+    expect(commands.filter((c) => !c.startsWith(`${now} hook claude-code `))).toEqual([]);
+    expect(settings.statusLine.command).toContain(`${now} statusline --chain`);
+    expect(
+      JSON.parse(readFileSync(join(claude, "seshi-statusline.json"), "utf8")).statusLine,
+    ).toEqual(mine);
+    expect(state().agents["claude-code"].command).toEqual([now]);
+
+    expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+    expect(JSON.parse(readFileSync(join(claude, "settings.json"), "utf8"))).toEqual({
+      statusLine: mine,
+    });
+  });
+
   it("knows an install through --command by the command it recorded, in status and uninstall", async () => {
     const claude = join(machine.dir, ".claude");
     mkdirSync(claude, { recursive: true });
