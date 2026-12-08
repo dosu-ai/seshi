@@ -1,6 +1,5 @@
 import { lstatSync } from "node:fs";
-import type { InstallContext } from "./capture";
-import { commandLine, isSeshiStatusline, readTextFile, seshiHookPrograms } from "./files";
+import { commandLine, isSeshiStatusline, readTextFile } from "./files";
 
 /** Where an agent's status line setting lives (`settings.statusLine`), and where install keeps a
  * status line someone else set up, which seshi's runs first (`seshi statusline --chain <file>`);
@@ -37,21 +36,6 @@ export function lostNote(target: StatusLineTarget): string {
   return `the status line seshi kept for you in ${target.chain} is seshi's own, saved there by an earlier seshi run through another command, so ${target.label}'s status line from before is gone: set it again in ${target.label}, then run seshi capture install to show Session Capture after it`;
 }
 
-/** The command lines other than `context.command`'s that seshi's entries may start with: the
- * command an earlier install recorded, and those seshi's hooks among `hooks` run it by. */
-export function formerLines(
-  context: InstallContext,
-  hooks: readonly unknown[],
-  agent: string,
-): string[] {
-  const own = commandLine(context.command);
-  const lines = [
-    ...(context.recorded ? [commandLine(context.recorded)] : []),
-    ...seshiHookPrograms(hooks, agent),
-  ];
-  return [...new Set(lines)].filter((line) => line !== own);
-}
-
 /** Whether `line` is seshi's status line: it starts with one of `lines`, or it chains the file
  * seshi keeps someone's status line in. */
 function seshis(line: unknown, lines: readonly string[], target: StatusLineTarget): boolean {
@@ -69,7 +53,7 @@ function keptLine(target: StatusLineTarget, lines: readonly string[]) {
 /** Point `settings.statusLine` at seshi's, keeping one someone else set up to run first. Writes
  * nothing: returns what to write to `target.chain` when someone else's status line is to be kept
  * there, and its notes. `also`: other command lines seshi's own line may start with
- * (`formerLines`). */
+ * (including earlier installs). */
 export function attachStatusLine(
   settings: Record<string, unknown>,
   command: readonly string[],

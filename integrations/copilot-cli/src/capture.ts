@@ -17,7 +17,6 @@ import {
   detachStatusLine,
   expandTilde,
   type FileChange,
-  formerLines,
   type HookCapture,
   type HookHandler,
   type InstallContext,
@@ -25,6 +24,7 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsoncConfigText,
@@ -189,24 +189,14 @@ export function hookFilePath(host: CaptureHost): string {
   return join(copilotHome(host), "hooks", "seshi.json");
 }
 
-const isOurs = (entry: unknown, own: string) =>
+const isOurs = (entry: unknown, own: readonly string[]) =>
   isObject(entry) && isSeshiHook(entry.bash, AGENT, own);
 
-/** The command lines seshi's own entries may start with besides `context.command`'s, from the
- * state and from seshi's hooks in the hook file. */
-function also(context: InstallContext): string[] {
-  const path = hookFilePath(context);
-  const hooks = existsSync(path) ? readJsonConfig(path).hooks : undefined;
-  const commands = isObject(hooks)
-    ? Object.values(hooks).flatMap((entries) =>
-        Array.isArray(entries) ? entries.map((e) => (isObject(e) ? e.bash : undefined)) : [],
-      )
-    : [];
-  return formerLines(context, commands, AGENT);
-}
-
 /** `config`'s hooks less seshi's, by event, leaving out events with none left. */
-function othersHooks(config: Record<string, unknown>, own: string): Record<string, unknown> {
+function othersHooks(
+  config: Record<string, unknown>,
+  own: readonly string[],
+): Record<string, unknown> {
   const hooks = isObject(config.hooks) ? config.hooks : {};
   const others: Record<string, unknown> = {};
   for (const [event, entries] of Object.entries(hooks)) {
@@ -222,7 +212,7 @@ function hookFile(
   context: InstallContext,
 ): Record<string, unknown> {
   const own = commandLine(context.command);
-  const hooks = othersHooks(config, own);
+  const hooks = othersHooks(config, installedCommandLines(context, skillsDir(context)));
   for (const event of COPILOT_CLI_EVENTS) {
     const command = `${own} hook ${AGENT} ${event}`;
     const ours = { type: "command", bash: command, powershell: `& ${command}`, timeoutSec: 30 };
@@ -236,7 +226,7 @@ function hookFile(
 function ourEvents(config: Record<string, unknown>, context: InstallContext): string[] {
   const hooks = config.hooks;
   if (!isObject(hooks)) return [];
-  const own = commandLine(context.command);
+  const own = installedCommandLines(context, skillsDir(context));
   return COPILOT_CLI_EVENTS.filter((event) => {
     const entries = hooks[event];
     return Array.isArray(entries) && entries.some((entry) => isOurs(entry, own));
@@ -273,18 +263,23 @@ function statusLineSettings(context: InstallContext) {
     path,
     settings,
     target,
-    ...attachStatusLine(settings, context.command, target, also(context)),
+    ...attachStatusLine(
+      settings,
+      context.command,
+      target,
+      installedCommandLines(context, skillsDir(context)),
+    ),
   };
 }
 
 /** The changes uninstall makes, worked out without making them. */
 function planUninstall(context: InstallContext): FileChange[] {
   const changes: FileChange[] = [];
-  const former = also(context);
+  const former = installedCommandLines(context, skillsDir(context));
   const hooks = hookFilePath(context);
   const config = existsSync(hooks) ? readJsonConfig(hooks) : {};
   if (ourEvents(config, context).length > 0) {
-    const others = othersHooks(config, commandLine(context.command));
+    const others = othersHooks(config, former);
     const extra = Object.keys(config).some((key) => key !== "version" && key !== "hooks");
     // Removed when nothing but seshi's was in it.
     changes.push(
@@ -378,7 +373,7 @@ export const copilotCliInstaller: Installer = {
               statusTarget(context),
               AGENT,
               context.command,
-              also(context),
+              installedCommandLines(context, skillsDir(context)),
             )
           : []),
         ...skill.notes,

@@ -17,7 +17,6 @@ import {
   detachStatusLine,
   expandTilde,
   type FileChange,
-  formerLines,
   type HookCapture,
   type HookHandler,
   type InstallContext,
@@ -25,6 +24,7 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsonText,
@@ -270,24 +270,14 @@ function skillsDir(host: CaptureHost): string {
 
 const GROUP = "seshi";
 
-const isOurs = (entry: unknown, own: string) =>
+const isOurs = (entry: unknown, own: readonly string[]) =>
   isObject(entry) && isSeshiHook(entry.command, AGENT, own);
 
-/** The command lines seshi's own entries may start with besides `context.command`'s, from the
- * state and from seshi's hooks in its group. */
-function also(context: InstallContext): string[] {
-  const path = hooksPath(context);
-  const group = existsSync(path) ? readJsonConfig(path)[GROUP] : undefined;
-  const commands = isObject(group)
-    ? Object.values(group).flatMap((entries) =>
-        Array.isArray(entries) ? entries.map((e) => (isObject(e) ? e.command : undefined)) : [],
-      )
-    : [];
-  return formerLines(context, commands, AGENT);
-}
-
 /** The `seshi` group's handlers that are not seshi's, by event, leaving out events with none. */
-function othersIn(config: Record<string, unknown>, own: string): Record<string, unknown> {
+function othersIn(
+  config: Record<string, unknown>,
+  own: readonly string[],
+): Record<string, unknown> {
   const group = isObject(config[GROUP]) ? config[GROUP] : {};
   const others: Record<string, unknown> = {};
   for (const [event, entries] of Object.entries(group)) {
@@ -303,7 +293,7 @@ function ourGroup(
   context: InstallContext,
 ): Record<string, unknown> {
   const own = commandLine(context.command);
-  const group = othersIn(config, own);
+  const group = othersIn(config, installedCommandLines(context, skillsDir(context)));
   for (const event of ANTIGRAVITY_EVENTS) {
     const ours = { type: "command", command: `${own} hook ${AGENT} ${event}`, timeout: 30 };
     const others = group[event];
@@ -316,7 +306,7 @@ function ourGroup(
 function ourEvents(config: Record<string, unknown>, context: InstallContext): string[] {
   const group = config[GROUP];
   if (!isObject(group)) return [];
-  const own = commandLine(context.command);
+  const own = installedCommandLines(context, skillsDir(context));
   return ANTIGRAVITY_EVENTS.filter((event) => {
     const entries = group[event];
     return (
@@ -350,20 +340,25 @@ function statusLineSettings(context: InstallContext) {
     path,
     settings,
     target,
-    ...attachStatusLine(settings, context.command, target, also(context)),
+    ...attachStatusLine(
+      settings,
+      context.command,
+      target,
+      installedCommandLines(context, skillsDir(context)),
+    ),
   };
 }
 
 /** The changes uninstall makes, worked out without making them. */
 function planUninstall(context: InstallContext): FileChange[] {
   const changes: FileChange[] = [];
-  const former = also(context);
+  const former = installedCommandLines(context, skillsDir(context));
   const hooks = hooksPath(context);
   if (existsSync(hooks)) {
     const config = readJsonConfig(hooks);
     if (ourEvents(config, context).length > 0) {
       // seshi's handlers only: the group stays while someone else's are in it.
-      const others = othersIn(config, commandLine(context.command));
+      const others = othersIn(config, former);
       if (Object.keys(others).length > 0) config[GROUP] = others;
       else delete config[GROUP];
       changes.push(
@@ -457,7 +452,7 @@ export const antigravityInstaller: Installer = {
               statusTarget(context),
               AGENT,
               context.command,
-              also(context),
+              installedCommandLines(context, skillsDir(context)),
             )
           : []),
         ...skill.notes,

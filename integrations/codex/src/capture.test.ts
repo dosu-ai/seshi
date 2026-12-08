@@ -201,10 +201,23 @@ describe("the installer (F9.6)", () => {
     expect(notify()).toEqual(["npx", "seshi", "hook", "codex", "notify", "--", "say", "hi"]);
     await codexInstaller.uninstall({ ...host, ...context });
     expect(notify()).toEqual(["say", "hi"]);
-    // Its form, whatever runs it.
-    expect(isSeshiNotify(["notseshi", "hook", "codex", "notify"])).toBe(true);
+    // Another notifier can use the same arguments.
+    expect(isSeshiNotify(["notseshi", "hook", "codex", "notify"])).toBe(false);
     expect(isSeshiNotify(["notseshi", "hook", "codex"])).toBe(false);
     expect(isSeshiNotify(["hook", "codex", "notify"])).toBe(false);
+  });
+
+  it("chains and restores another notifier with the same hook arguments", async () => {
+    mkdirSync(join(home, ".codex"));
+    const other = ["audit", "hook", "codex", "notify", "--", "audit-log"];
+    writeFileSync(config(), `notify = ${JSON.stringify(other)}\n`);
+    const wrapped = { ...host, command: ["runner", "--", "capture"] };
+    await codexInstaller.install(wrapped);
+    await codexInstaller.install(wrapped);
+    const notify = () => Bun.TOML.parse(readFileSync(config(), "utf8")).notify;
+    expect(notify()).toEqual([...wrapped.command, "hook", "codex", "notify", "--", ...other]);
+    await codexInstaller.uninstall(wrapped);
+    expect(notify()).toEqual(other);
   });
 
   it("creates the setting when there is none, and removes it all on uninstall", async () => {

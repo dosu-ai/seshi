@@ -130,38 +130,35 @@ function commandWord(word: string): string {
   return `"${body}"`;
 }
 
-/** Whether `command` is one of seshi's hooks for `agent`: `<program> hook <agent> <event>`, the form
- * install writes, whatever the program is called (a wrapper, a binary that moved), or one of a
- * `seshi` binary's. */
-export function isSeshiHook(command: unknown, agent: string, own?: string): boolean {
+/** A known install command or the Seshi binary, optionally invoked by a package runner. */
+export function isSeshiCommand(program: string, known: readonly string[]): boolean {
+  if (known.includes(program) || program === "npx seshi" || program === "bunx seshi") return true;
+  const quoted = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)')$/.exec(program);
+  const path = quoted?.[1] ?? quoted?.[2] ?? program;
+  if (!quoted && !/^[\w@%+=:,./\\-]+$/.test(path)) return false;
+  return /^(?:.*[/\\])?seshi(?:\.exe)?$/i.test(path);
+}
+
+/** Match a complete installed hook command. An unrelated executable can use the same arguments. */
+export function isSeshiHook(
+  command: unknown,
+  agent: string,
+  own: string | readonly string[] = [],
+): boolean {
   if (typeof command !== "string") return false;
-  if (own !== undefined && command.startsWith(`${own} hook ${agent} `)) return true;
-  const escaped = agent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (new RegExp(`\\S\\s+hook\\s+${escaped}\\s+[A-Za-z][\\w-]*\\s*$`).test(command)) return true;
-  return new RegExp(`(^|[\\\\/\\s"'])seshi(\\.exe)?["']?\\s+hook\\s+${escaped}(\\s|$)`).test(
-    command,
+  const match = /^(.+) hook ([\w-]+) [A-Za-z][\w-]*$/.exec(command);
+  return (
+    match?.[1] !== undefined &&
+    match[2] === agent &&
+    isSeshiCommand(match[1], typeof own === "string" ? [own] : own)
   );
 }
 
-/** The command lines seshi's hooks among `commands` run it by: each one's words before
- * `hook <agent>`. A status line starting with one of them is seshi's too. */
-export function seshiHookPrograms(commands: readonly unknown[], agent: string): string[] {
-  const out = new Set<string>();
-  for (const command of commands) {
-    if (typeof command !== "string" || !isSeshiHook(command, agent)) continue;
-    const at = command.lastIndexOf(` hook ${agent} `);
-    if (at > 0) out.add(command.slice(0, at).trim());
-  }
-  return [...out];
-}
-
-/** Whether `command` is seshi's status line: `<own> statusline …` for one of `own` (the command
- * lines it was run by), or a `seshi` binary's. Nothing else: a status line is no hook, and
- * others' share the form (`npx ccusage statusline`). */
-export function isSeshiStatusline(command: unknown, own?: string | readonly string[]): boolean {
+export function isSeshiStatusline(command: unknown, own: string | readonly string[] = []): boolean {
   if (typeof command !== "string") return false;
-  const lines = own === undefined ? [] : typeof own === "string" ? [own] : own;
-  if (lines.some((o) => command === `${o} statusline` || command.startsWith(`${o} statusline `)))
+  const programs = typeof own === "string" ? [own] : own;
+  if (programs.some((p) => command === `${p} statusline` || command.startsWith(`${p} statusline `)))
     return true;
-  return /(^|[\\/\s"'])seshi(\.exe)?["']?\s+statusline(\s|$)/.test(command);
+  const match = /^(.+?) statusline(?: |$)/.exec(command);
+  return match?.[1] !== undefined && isSeshiCommand(match[1], []);
 }

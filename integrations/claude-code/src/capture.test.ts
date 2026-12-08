@@ -405,6 +405,33 @@ describe("the installer (F9.6)", () => {
     expect(again.hooks.Stop[1].hooks[0].command).toBe("seshi hook claude-code Stop");
   });
 
+  it("preserves other programs using the same hook arguments and each session-start matcher", async () => {
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    const audit = { type: "command", command: "/opt/team/audit hook claude-code Stop" };
+    const statusLine = { command: "/opt/team/audit statusline" };
+    const groups = ["startup", "resume"].map((matcher) => ({
+      matcher,
+      hooks: [{ type: "command", command: "seshi hook claude-code SessionStart" }],
+    }));
+    writeFileSync(
+      settings(),
+      JSON.stringify({ hooks: { Stop: [{ hooks: [audit] }], SessionStart: groups }, statusLine }),
+    );
+    await claudeCodeInstaller.install(context());
+    await claudeCodeInstaller.install(context());
+    const after = JSON.parse(readFileSync(settings(), "utf8"));
+    expect(after.hooks.Stop[0].hooks).toEqual([audit]);
+    expect(after.hooks.SessionStart.map((g: { matcher: string }) => g.matcher)).toEqual([
+      "startup",
+      "resume",
+    ]);
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual({
+      hooks: { Stop: [{ hooks: [audit] }] },
+      statusLine,
+    });
+  });
+
   it("runs someone else's status line before its own, keeps their skill, and says so", async () => {
     mkdirSync(join(home, ".claude", "skills", "session-capture"), { recursive: true });
     const theirs = { type: "command", command: "~/.claude/my-line.py", padding: 1 };

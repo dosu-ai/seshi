@@ -8,7 +8,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { CAPTURE_COMMAND, type PlannedFile } from "./capture";
+import { CAPTURE_COMMAND, type InstallContext, type PlannedFile } from "./capture";
 import { commandLine, plannedText, readTextFile, writeChangedFile } from "./files";
 
 export const SKILL_MARKER =
@@ -82,6 +82,25 @@ command unless the user asks for it.
 /** The skill's file in an agent's skills folder (`~/.claude/skills`, `~/.agents/skills`, …). */
 export function skillFile(skillsDir: string): string {
   return join(skillsDir, CAPTURE_COMMAND, "SKILL.md");
+}
+
+/** Commands this agent's installer can identify. Before state recorded the command, the
+ * Seshi-owned skill already recorded it in its instructions. A missing skill is optional. */
+export function installedCommandLines(context: InstallContext, skillsDir: string): string[] {
+  const lines = [commandLine(context.command)];
+  if (context.recorded) lines.push(commandLine(context.recorded));
+  else {
+    try {
+      const skill = readTextFile(skillFile(skillsDir));
+      const previous = skill?.includes(SKILL_MARKER)
+        ? /^- Off: run `(.+) capture off --session --agent <agent>`/m.exec(skill)?.[1]
+        : undefined;
+      if (previous) lines.push(previous);
+    } catch {
+      // A linked or unreadable skill is optional. Only claim commands we can identify.
+    }
+  }
+  return [...new Set(lines)];
 }
 
 function oldSkillFile(skillsDir: string): string {
