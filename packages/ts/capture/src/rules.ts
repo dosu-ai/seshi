@@ -63,10 +63,9 @@ export interface RepoConfig {
   invalid?: string;
 }
 
-/** A worktree's folder in a main checkout of it (`checkout`), as a session there would have it:
- * its path there, and that path with the checkout's links resolved. A folder reached through a link
- * in the worktree has one for each of its names; `worktree`, the worktree's folder with links
- * resolved, tells which go together. */
+/** A worktree folder as a session in its main checkout would have it: its path there and that
+ * path with the checkout's links resolved. A folder reached through a link has one per name;
+ * `worktree` groups them. */
 export interface CheckoutFolder {
   checkout: string;
   worktree: string;
@@ -78,9 +77,8 @@ export interface Place {
   cwd?: string;
   /** `cwd` with symbolic links resolved, when it differs. */
   real?: string;
-  /** The same folder in the repo's main checkout, for a folder in a git worktree outside it (an
-   * app's own copy, such as the GitHub Copilot app's) or in a submodule of one, links resolved; and
-   * in each further checkout when that worktree is itself in another one's, nearest first. */
+  /** For a folder in a git worktree outside its main checkout (such as the GitHub Copilot app's),
+   * or in a submodule of one: the same folder in each main checkout, nearest first. */
   checkoutFolders?: CheckoutFolder[];
   repo?: {
     root: string;
@@ -233,9 +231,8 @@ export function toolCallsRedactedBy(
   return listedIn(rules.redactToolCalls ?? [], place, platform);
 }
 
-/** For a worktree outside its checkout, the same folder of each checkout, by worktree: what keeps
- * sessions out there keeps them out here too. Only that: a `.git` file can name any checkout, so
- * nothing turns capture on through it. */
+/** A worktree's folders in its main checkouts, grouped by worktree. Used only to keep sessions out:
+ * a `.git` file can name any checkout, so none turns capture on. */
 function inCheckouts(place: Place): Place[][] {
   const byWorktree = new Map<string, Place[]>();
   for (const { worktree, cwd, real } of place.checkoutFolders ?? []) {
@@ -272,9 +269,8 @@ export function folderMatch(
   return longestBase(place, rule, (f, b) => within(f, b, platform))?.length;
 }
 
-/** The folder rule for `place`: the longest one it is in. A worktree outside its checkout is
- * also off where a checkout's own folder rule turns capture off (`inCheckouts`): the longest one
- * its folder there is in, by any of its names there, as in the checkout itself. */
+/** The folder rule for `place`: the longest one it is in. A worktree is also off where its main
+ * checkout's longest rule turns capture off. */
 export function folderRule(
   rules: CaptureRules,
   place: Place,

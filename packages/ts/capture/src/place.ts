@@ -229,10 +229,9 @@ export function parseRepoConfig(text: string | undefined): RepoConfig {
   return config;
 }
 
-/** The main checkout of a worktree outside it, links resolved: the folder whose `.git` the
- * worktree's `commondir` names. None for a checkout, for a worktree inside its checkout (its own
- * folder already has the checkout's rules), also one reached through a link, or for a git folder
- * kept elsewhere (no `commondir`). */
+/** The main checkout of a worktree that lives outside it, links resolved. None for a checkout, a
+ * worktree inside its checkout (it already has the checkout's rules), or a git folder kept
+ * elsewhere (no `commondir`). */
 function checkoutOutside(repo: {
   root: string;
   gitDir: string;
@@ -244,15 +243,15 @@ function checkoutOutside(repo: {
   return within(root, checkout, process.platform) ? undefined : checkout;
 }
 
-/** `checkout`'s subfolder `path` (`/`-separated), joined as `platform` does: a checkout at a drive
- * or share root (`D:\\`) already ends in a separator. */
+/** `checkout`'s subfolder `path` (`/`-separated), joined for `platform`: a drive or share root
+ * (`D:\\`) already ends in a separator. */
 export function inFolder(checkout: string, path: string | undefined, platform: NodeJS.Platform) {
   if (!path) return checkout;
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
-/** `path` with the links of as much of it as exists resolved, and the rest as it is: a folder
- * only one branch has is still under where a link of the other leads. */
+/** `path` with its existing part's links resolved and the rest appended, so a folder only the
+ * worktree's branch has still lands under the checkout's link. */
 function realAsFarAsItGoes(path: string): string | undefined {
   const rest: string[] = [];
   for (let at = path; ; ) {
@@ -265,12 +264,9 @@ function realAsFarAsItGoes(path: string): string | undefined {
   }
 }
 
-/** The same folder in each main checkout of a git worktree it is in, outside it, nearest first:
- * through a repo nested in such a worktree (a submodule), and through a worktree nested in another
- * one, each one's checkout. A folder reached through a link has two names, the one it was reported
- * by and the resolved one (`real`): each is mapped where it is in the worktree, the walk starting
- * from `repo`, the resolved one's, and from the reported one's own when the link leaves its
- * worktree. Each is resolved again in the checkout, whose links can differ from the worktree's. */
+/** The same folder in each main checkout of a worktree it is in, nearest first, through submodules
+ * and nested worktrees. A folder reached through a link is mapped by both its names, also when
+ * the link leaves the worktree, and each is resolved again by the checkout's own links. */
 function inMainCheckouts(
   cwd: string,
   real: string | undefined,
