@@ -62,7 +62,7 @@ ROUTES: dict[str, Route] = {
     "changes": Route("GET", "/v1/changes", query=("owner", "after", "since", "limit")),
     "allChanges": Route("GET", "/v1/changes/all", query=("after", "since", "limit")),
     "sql": Route("POST", "/v1/sql"),
-    "sqlSchema": Route("GET", "/v1/sql/schema", query=("since", "until")),
+    "sqlSchema": Route("GET", "/v1/sql/schema", query=("since", "until", "as", "own_only")),
     "search": Route(
         "GET",
         "/v1/search",

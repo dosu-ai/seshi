@@ -33,7 +33,13 @@ export type {
   SqlWorkerResponse,
   SqlWorkerTimings,
 } from "./protocol";
-export { SQL_QUERIES_ENV, SQL_STORAGE_FAILURE } from "./protocol";
+export {
+  capRows,
+  SQL_QUERIES_ENV,
+  SQL_RECYCLE_ENV,
+  SQL_SHARED_ENV,
+  SQL_STORAGE_FAILURE,
+} from "./protocol";
 export {
   DEFAULT_SQL_SETTINGS,
   SQL_DEFAULT_WINDOW_MS,
@@ -43,6 +49,7 @@ export {
   SQL_MAX_WINDOW_MS,
   type SqlCaller,
   SqlFailed,
+  type SqlOnBehalf,
   SqlRequestError,
   SqlService,
   type SqlServiceOptions,

@@ -36,7 +36,7 @@ describe("a worker's query (runSqliteQuery)", () => {
       limits: { timeout_ms: 5_000, max_rows: 1_000, max_bytes: 10_000 },
     });
     if (!answer.ok) throw new Error(answer.error.message);
-    expect(answer.truncated).toBe(true);
+    expect(answer.truncated_by).toBe("bytes");
     expect(answer.rows).toHaveLength(3);
     expect(Buffer.byteLength(JSON.stringify(answer.rows), "utf8")).toBeLessThanOrEqual(10_000);
   });
@@ -79,7 +79,7 @@ describe("a DuckDB worker's loop (runSqlWorker)", () => {
                 ok: true,
                 columns: [],
                 rows: [[request.sql]],
-                truncated: false,
+                truncated_by: null,
                 elapsed_ms: 0,
               }),
             Number(request.sql),

@@ -142,7 +142,7 @@ describe("seshi sql, in-process on the server's host", () => {
       "--config",
       toml,
     ]);
-    expect(cut.out).toContain("truncated at 2 rows: add LIMIT or aggregate");
+    expect(cut.out).toContain("2 rows, cut at max_rows = 2: add LIMIT or aggregate");
   });
 
   it("refuses bad flags and a missing statement", async () => {
@@ -292,6 +292,8 @@ describe("the command's pieces", () => {
       ["x".repeat(100), 2],
     ],
     truncated: true,
+    truncated_by: "rows",
+    limits: { max_rows: 2, max_bytes: 1_048_576, timeout_ms: 15_000 },
     elapsed_ms: 7,
   };
 
@@ -300,7 +302,7 @@ describe("the command's pieces", () => {
     expect(lines[2]).toBe(`${"a\uFFFD[31m red line".padEnd(60)} │ NULL`);
     expect(lines[3]).toBe(`${"x".repeat(59)}… │ 2`);
     expect(lines[4]).toBe(
-      "truncated at 2 rows: add LIMIT or aggregate · 7 ms · as ops (admin) · sessions 2026-10-26 → 2026-11-25",
+      "2 rows, cut at max_rows = 2: add LIMIT or aggregate · 7 ms · as ops (admin) · sessions 2026-10-26 → 2026-11-25",
     );
   });
 

@@ -475,6 +475,8 @@ export function assembleSpanParts(
           ...(call.ended_at && (!merged.ended_at || call.ended_at > merged.ended_at)
             ? { ended_at: call.ended_at }
             : {}),
+          // The turn's content is cut if any of its calls' was.
+          ...(call.truncated ? { truncated: true as const } : {}),
         };
       }
       shares[shares.length - 1] = merged;

@@ -563,7 +563,9 @@ export class HttpSeshi implements Seshi {
    * dialect (`POST /v1/sql`; needs the `sql` scope). A statement the server refuses or cannot run
    * is a `ServerError` with status 400 (`sql_refused` with `at`, `sql_error`, `sql_timeout`,
    * `sql_memory`, `sql_runtime`); 429 (`sql_busy`) when its workers are busy; 501
-   * (`sql_unavailable`) when its index cannot answer `sql`; 503 while the index is built. */
+   * (`sql_unavailable`) when its index cannot answer `sql`; 503 while the index is built. A
+   * service token may send `as` (an owner) and `own_only`, for what that owner may read; any
+   * other credential is refused 403. */
   async sql(request: SqlRequest): Promise<SqlResult> {
     const { status, body } = await this.request("POST", "/v1/sql", {
       body: {
@@ -571,6 +573,8 @@ export class HttpSeshi implements Seshi {
         ...(request.since ? { since: request.since } : {}),
         ...(request.until ? { until: request.until } : {}),
         ...(request.max_rows !== undefined ? { max_rows: request.max_rows } : {}),
+        ...(request.as !== undefined ? { as: request.as } : {}),
+        ...(request.own_only ? { own_only: true } : {}),
       },
     });
     if (status !== 200) refuse(status, body);
@@ -578,10 +582,17 @@ export class HttpSeshi implements Seshi {
   }
 
   /** What a `sql` statement may read on this server: its dialect, the views' DDL and examples
-   * (`GET /v1/sql/schema`). */
-  async sqlSchema(window: { since?: string; until?: string } = {}): Promise<SqlSchema> {
+   * (`GET /v1/sql/schema`); with `as` (a service token's), what it may read as that owner. */
+  async sqlSchema(
+    request: Pick<SqlRequest, "since" | "until" | "as" | "own_only"> = {},
+  ): Promise<SqlSchema> {
     const { status, body } = await this.request("GET", "/v1/sql/schema", {
-      query: { since: window.since, until: window.until },
+      query: {
+        since: request.since ?? undefined,
+        until: request.until ?? undefined,
+        as: request.as,
+        own_only: request.own_only ? "true" : undefined,
+      },
     });
     if (status !== 200) refuse(status, body);
     return body as SqlSchema;

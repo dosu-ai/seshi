@@ -135,7 +135,12 @@ output included, where it can run.
 
 Batches are small (Claude Code exports every 5 s), and the prompt may arrive in one and the
 model requests and tool results in the next: a Claude Code batch without content is stored
-unless one of its records says its content was withheld (a `<REDACTED>` prompt or reply).
+unless one of its records says its content was withheld (a `<REDACTED>` reply). A redacted
+prompt alone does not refuse it, since replies or bodies may still come. If a Claude Code session has
+still carried no content when it goes quiet (the source's `quiet_period`), as with Claude
+Code's default settings, it is not published: its stored records are deleted, and the
+source's health counts one `rejected` for the session (where a refused batch counts one per
+batch). A session already published before is assembled as usual.
 
 ## Metadata only is refused
 
@@ -144,7 +149,9 @@ a destination in "Metadata only" mode sends, is answered with `partial_success` 
 span, with a message saying to switch the destination to Full content (or, for Claude Code, to
 set `OTEL_LOG_USER_PROMPTS=1`), and nothing is stored (F4.5). The Console may not show that message to anyone, so the source's health counts each
 such batch as `rejected`: `seshi sync status console-prod` and `seshi workers status` show it.
-Spans without content in a batch that has some (tool timing, model requests) are kept.
+Spans without content in a batch that has some (tool timing, model requests) are kept. A
+Claude Code session that has gone quiet with no content in any of its batches is not published
+(see [Set up Claude Code](#set-up-claude-code)).
 
 Organizations whose agreement with Anthropic restricts data handling (HIPAA, FERPA, K-12) get
 metadata only from destinations whatever their content mode; seshi cannot store their sessions
@@ -195,6 +202,7 @@ Sessions are filed under the format `otlp-genai`:
 | a tool span (`anthropic.tool_use bash`, `execute_tool …`) | its duration and failure on the matching result; its own call and result when no message holds them (a client-side tool) |
 | a model request (`chat`, `anthropic.model_request`) | an LLM call: model, provider, times, token usage, stop reason, request id, parameters, error |
 | `anthropic.session.outcome_evaluation` | an `observation` with the grader's explanation |
+| `anthropic.content.truncated` (a span over the destination's size limit) | `truncated: true` on its LLM call: the call's messages may be missing their end |
 | `anthropic.organization.id`, `anthropic.workspace.id`, `user.id` | claims (`account_ids`), recorded and never used for ownership |
 
 Images and documents appear as their type (`[image]`), as the Console sends them.

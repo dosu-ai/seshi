@@ -277,7 +277,7 @@ export const sqlSection = z
       .max(64)
       .default(2)
       .describe(
-        "Statements one caller (a member, an admin or a service token) may have running or waiting at once; past it, sql_busy (429). [search.sql.callers] raises or lowers it for named callers.",
+        "Statements one caller (a member, an admin, a service token, or each owner a service token asks as) may have running or waiting at once; past it, sql_busy (429). [search.sql.callers] raises or lowers it for named callers.",
       ),
     callers: z
       .record(z.string().min(1), z.int().min(1).max(64))

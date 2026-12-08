@@ -540,4 +540,66 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
     },
     120_000,
   );
+
+  it.skipIf(variant.skip)(
+    "answers a service as an owner: their own sessions and the org's, or with own_only theirs only",
+    async () => {
+      const admin = as(api, adminToken);
+      // Only bob may read this one: a service asking as alice may never show it. (Last: the
+      // tests before count the sessions.)
+      await as(api, orgKey, "bob").ingest({
+        format: "trajectory",
+        session_id: "plans",
+        transcript: log("plan the reorg"),
+        visibility: "owner",
+      });
+      await until(async () => {
+        const r = await sql(admin, "SELECT count(*) FROM sessions WHERE session_id = 'plans'");
+        return r?.rows[0]?.[0] === 1 ? r : undefined;
+      }, "the worker to index bob's owner-only session");
+
+      const adx = await api.auth.issue(
+        { kind: "service", service: "adx", scopes: ["sql"] },
+        await api.auth.authenticate(adminToken),
+      );
+      const service = as(api, adx.token);
+      const statement = "SELECT owner, session_id FROM sessions ORDER BY owner, session_id";
+      // On a bucket, `api` holds [search.sql.storage]; a folder has no credential to narrow.
+      const alice = await service.sql({ sql: statement, as: "alice" });
+      expect(alice.scope).toMatchObject({ as: "alice", role: "member", by: "svc:adx" });
+      expect(alice.rows).toEqual([
+        ["alice", "pay"],
+        ["bob", "docs"],
+      ]);
+      const text = await service.sql({
+        sql: "SELECT count(*) FILTER (WHERE text LIKE '%reorg%') FROM events",
+        as: "alice",
+      });
+      expect(text.rows).toEqual([[0]]);
+      const own = await service.sql({ sql: statement, as: "alice", own_only: true });
+      expect(own.scope).toMatchObject({ as: "alice", own_only: true });
+      expect(own.rows).toEqual([["alice", "pay"]]);
+      const bob = await service.sql({ sql: statement, as: "bob", own_only: true });
+      expect(bob.rows.map((r) => r[1])).toContain("plans");
+      const schema = await service.sqlSchema({ as: "alice", own_only: true });
+      expect(schema.scope).toMatchObject({ as: "alice", by: "svc:adx", own_only: true });
+
+      // Only a service may ask as someone.
+      await expect(admin.sql({ sql: statement, as: "alice" })).rejects.toMatchObject({
+        code: "forbidden",
+        message: "only a service token may send as",
+      });
+      if (variant.storage !== undefined) {
+        // A bucket whose sql workers hold the index's own credential, which can write: refused.
+        const writable = await instance(config());
+        const refused = as(writable, adx.token).sql({ sql: statement, as: "alice" });
+        await expect(refused).rejects.toMatchObject({
+          status: 501,
+          code: "sql_unavailable",
+          message: expect.stringContaining("[search.sql.storage]"),
+        });
+      }
+    },
+    120_000,
+  );
 });

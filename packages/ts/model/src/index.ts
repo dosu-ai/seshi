@@ -227,9 +227,11 @@ export type {
   SqlIndexInfo,
   SqlRequest,
   SqlResult,
+  SqlResultLimits,
   SqlSchema,
   SqlScope,
   SqlTimings,
+  SqlTruncatedBy,
 } from "./sql";
 export {
   codePoints,
