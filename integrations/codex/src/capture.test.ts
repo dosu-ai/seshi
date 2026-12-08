@@ -201,7 +201,9 @@ describe("the installer (F9.6)", () => {
     expect(notify()).toEqual(["npx", "seshi", "hook", "codex", "notify", "--", "say", "hi"]);
     await codexInstaller.uninstall({ ...host, ...context });
     expect(notify()).toEqual(["say", "hi"]);
-    expect(isSeshiNotify(["notseshi", "hook", "codex", "notify"])).toBe(false);
+    // Its form, whatever runs it.
+    expect(isSeshiNotify(["notseshi", "hook", "codex", "notify"])).toBe(true);
+    expect(isSeshiNotify(["notseshi", "hook", "codex"])).toBe(false);
     expect(isSeshiNotify(["hook", "codex", "notify"])).toBe(false);
   });
 

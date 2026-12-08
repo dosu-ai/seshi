@@ -9,6 +9,7 @@ import {
   endPause,
   forgetHandedTranscript,
   freeze,
+  installedCommand,
   isPaused,
   otherFolders,
   placeOf,
@@ -31,7 +32,7 @@ import {
 } from "@seshi/capture";
 import { parseDuration } from "@seshi/config";
 import type { CaptureAgent, InstallStatus, PlannedFile } from "@seshi/kit";
-import { expandTilde, handedTranscriptDir } from "@seshi/kit";
+import { commandLine, expandTilde, handedTranscriptDir } from "@seshi/kit";
 import { type Account, openAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
 import {
@@ -353,6 +354,8 @@ export interface CaptureAgentPlan {
   /** Every file install would write is someone else's: install leaves the agent out, and `notes`
    * say whose. */
   blocked?: boolean;
+  /** Another command an earlier install recorded: install moves seshi's entries from it. */
+  recorded?: string[];
 }
 
 /** The agents of a plan install would leave out: those it cannot read, and those blocked. */
@@ -393,6 +396,19 @@ export async function planCaptureInstall(
       `seshi does not capture ${unknown.map((n) => `'${n}'`).join(", ")} (one of ${all.map((a) => a.name).join(", ")})`,
     );
   }
+  let recorded: CaptureState["agents"] = {};
+  let stateError: string | undefined;
+  try {
+    recorded = readState(paths).agents;
+  } catch (err) {
+    if (!(err instanceof StateUnreadable)) throw err;
+    stateError = err.message;
+  }
+  // The command an earlier install recorded for an agent, when it was another.
+  const formerly = (agent: string) => {
+    const former = installedCommand({ agents: recorded }, agent);
+    return former && !sameWords(former, command) ? former : undefined;
+  };
   const agents: CaptureAgentPlan[] = [];
   const skipped: string[] = [];
   for (const agent of all) {
@@ -403,29 +419,35 @@ export async function planCaptureInstall(
       if (named.length === 0) skipped.push(agent.name);
       continue;
     }
-    const plan: CaptureAgentPlan = { agent: agent.name, detected, files: [], notes: [] };
+    const former = formerly(agent.name);
+    const plan: CaptureAgentPlan = {
+      agent: agent.name,
+      detected,
+      files: [],
+      notes: [],
+      ...(former ? { recorded: former } : {}),
+    };
     try {
       if (!installer.plan) throw new Error(`seshi cannot preview its install for ${agent.name}`);
-      const { files, notes } = await installer.plan({ ...host, command });
+      const { files, notes } = await installer.plan({
+        ...host,
+        command,
+        ...(former ? { recorded: former } : {}),
+      });
       plan.files = files;
-      plan.notes = notes;
+      plan.notes = [...(former ? [movedNote(former, command)] : []), ...notes];
       if (files.length === 0) plan.blocked = true;
     } catch (err) {
       plan.error = (err as Error).message;
     }
     agents.push(plan);
   }
-  let recorded: CaptureState["agents"] = {};
-  let stateError: string | undefined;
-  try {
-    recorded = readState(paths).agents;
-  } catch (err) {
-    if (!(err instanceof StateUnreadable)) throw err;
-    stateError = err.message;
-  }
   const stateExists = existsSync(paths.state);
   const left = notInstallable({ agents });
-  const adds = agents.some((a) => !left.includes(a) && !recorded[a.agent]);
+  const adds = agents.some(
+    (a) =>
+      !left.includes(a) && (!recorded[a.agent] || !sameWords(recorded[a.agent]?.command, command)),
+  );
   const stateAction =
     stateError !== undefined || !adds ? "unchanged" : stateExists ? "modify" : "create";
   return {
@@ -562,8 +584,14 @@ export async function applyInstallPlan(
     const agent = agents.find((a) => a.name === planned.agent);
     if (left.includes(planned) || !agent?.installer) continue;
     try {
-      const report = await agent.installer.install({ ...host, command });
-      results.push({ agent: agent.name, ...report });
+      const former = planned.recorded;
+      const report = await agent.installer.install({
+        ...host,
+        command,
+        ...(former ? { recorded: former } : {}),
+      });
+      const moved = former ? [movedNote(former, command)] : [];
+      results.push({ agent: agent.name, ...report, notes: [...moved, ...report.notes] });
     } catch (err) {
       failed.push({ agent: agent.name, error: (err as Error).message });
     }
@@ -571,9 +599,15 @@ export async function applyInstallPlan(
   if (results.length > 0) {
     const now = new Date().toISOString();
     await updateState(paths, (state) => {
-      const added = results.filter((r) => !state.agents[r.agent]);
-      for (const r of added) state.agents[r.agent] = { installed_at: now };
-      return added.length > 0;
+      // Each agent with the command install ran seshi by, which status and uninstall go by.
+      const changed = results.filter((r) => !sameWords(state.agents[r.agent]?.command, command));
+      for (const r of changed) {
+        state.agents[r.agent] = {
+          installed_at: state.agents[r.agent]?.installed_at ?? now,
+          command: [...command],
+        };
+      }
+      return changed.length > 0;
     });
   }
   return { results, failed };
@@ -645,12 +679,30 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
   const command = args.command ? splitWords(args.command) : hookCommand();
+  // Without --command, each agent's entries are known by the command its install recorded.
+  let recorded: CaptureState | undefined;
+  try {
+    recorded = readState(paths);
+  } catch (err) {
+    if (!(err instanceof StateUnreadable)) throw err;
+  }
+  // Without --command, each agent's entries are known by the command its install recorded; with
+  // one, by both.
+  const contextOf = (agent: string) => {
+    const former = recorded && installedCommand(recorded, agent);
+    const use = (!args.command && former) || command;
+    return {
+      ...host,
+      command: use,
+      ...(former && !sameWords(former, use) ? { recorded: former } : {}),
+    };
+  };
   const results: { agent: string; changed: string[]; notes: string[] }[] = [];
   const failed: { agent: string; error: string }[] = [];
   for (const agent of agents) {
     if (!agent.installer) continue;
     try {
-      const report = await agent.installer.uninstall({ ...host, command });
+      const report = await agent.installer.uninstall(contextOf(agent.name));
       if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });
     } catch (err) {
@@ -762,7 +814,9 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     [];
   for (const agent of agents) {
     const status = agent.installer
-      ? await agent.installer.status({ ...host, command: hookCommand() }).catch(() => undefined)
+      ? await agent.installer
+          .status({ ...host, command: installedCommand(state, agent.name) ?? hookCommand() })
+          .catch(() => undefined)
       : undefined;
     installs.push({
       agent: agent.name,
@@ -1238,4 +1292,14 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   ]);
   if (!args.all && marked.length === 0) return EXIT.conflict;
   return EXIT.ok;
+}
+
+/** Whether two commands are the same words; none recorded is never the same. */
+function sameWords(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  return a !== undefined && a.length === b.length && a.every((word, i) => word === b[i]);
+}
+
+/** What install says when it moves seshi's entries to another command. */
+function movedNote(former: readonly string[], command: readonly string[]): string {
+  return `seshi's entries move from ${commandLine(former)} to ${commandLine(command)}`;
 }

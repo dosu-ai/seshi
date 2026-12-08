@@ -26,6 +26,7 @@ import {
   commandLine,
   detachStatusLine,
   type FileChange,
+  formerLines,
   type HookCapture,
   type HookHandler,
   type InstallContext,
@@ -201,7 +202,21 @@ function statusLineConfig(context: InstallContext) {
   const path = cliConfigPath(context);
   const config = readJsonConfig(path);
   const target = statusTarget(context);
-  return { path, config, target, ...attachStatusLine(config, context.command, target) };
+  return {
+    path,
+    config,
+    target,
+    ...attachStatusLine(config, context.command, target, also(context)),
+  };
+}
+
+/** The command lines seshi's own entries may start with besides `context.command`'s, from the
+ * state and from seshi's hooks in `hooks.json`. */
+function also(context: InstallContext): string[] {
+  const path = hooksPath(context);
+  const table = existsSync(path) ? hooksTable(readJsonConfig(path), path) : {};
+  const commands = Object.values(table).flatMap((hooks) => list(hooks).map((h) => h.command));
+  return formerLines(context, commands, AGENT);
 }
 
 /** The change uninstall makes to the CLI's config, worked out without making it. */
@@ -209,7 +224,7 @@ function planStatusLine(context: InstallContext): FileChange[] {
   const path = cliConfigPath(context);
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
-  const status = detachStatusLine(config, statusTarget(context));
+  const status = detachStatusLine(config, statusTarget(context), context.command, also(context));
   if (!status.touched) return [];
   return [{ path, text: jsonText(config) }, ...status.remove.map((file) => ({ path: file }))];
 }
@@ -275,10 +290,12 @@ function hooksConfig(context: InstallContext): { path: string; config: Record<st
   for (const event of CURSOR_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
     const hooks = list(table[event]);
+    // seshi's hook moves to this command where it is; a second one, from an earlier install, goes.
     const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commandLine(context.command)));
-    if (ours.length > 0) for (const hook of ours) hook.command = command;
-    else hooks.push({ command });
-    table[event] = hooks;
+    const kept = hooks.filter((h) => h === ours[0] || !ours.includes(h));
+    if (ours[0]) ours[0].command = command;
+    else kept.push({ command });
+    table[event] = kept;
   }
   return { path, config: { version: config.version ?? 1, ...config, hooks: table } };
 }
@@ -358,7 +375,13 @@ export const cursorInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install cursor`]
           : []),
         ...(existsSync(cliConfigPath(context))
-          ? statusLineNotes(readJsonConfig(cliConfigPath(context)), statusTarget(context), AGENT)
+          ? statusLineNotes(
+              readJsonConfig(cliConfigPath(context)),
+              statusTarget(context),
+              AGENT,
+              context.command,
+              also(context),
+            )
           : []),
         ...skill.notes,
       ],
