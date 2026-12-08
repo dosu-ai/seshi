@@ -212,8 +212,8 @@ from `apps/seshi/Dockerfile` in this repository (`docker build -f apps/seshi/Doc
 root). The image is the compiled `seshi` binary (X2.2) on a slim Debian base, in its server
 build (`bun run build --server`, `apps/seshi/src/main-server.ts`), which also carries the
 LanceDB search backend (F10.6): a release's image holds the very Linux server binaries attached
-to its GitHub release (`seshi-server-linux-*`, `--build-arg BINARY=prebuilt`,
-[releasing.md](releasing.md)), while a build from a checkout compiles its own. The `-sql` image,
+to its GitHub release (`seshi-server-linux-*`, `--build-arg BINARY=prebuilt`),
+while a build from a checkout compiles its own. The `-sql` image,
 `ghcr.io/dosu-ai/seshi:<version>-sql`, is the same server with DuckDB too, for `sql` on a
 LanceDB index ([search.md](search.md#sql-on-a-lancedb-index)); it is about 400 MB larger, so
 the default image leaves it out (`--build-arg VARIANT=sql` builds it). Outside a container, install the same binary ([install.md](install.md)) and

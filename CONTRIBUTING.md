@@ -192,7 +192,7 @@ One change per pull request, described in terms of what a user or a reader of th
 A commit message says what changed and why; the diff already says how.
 
 Releases are cut by [semantic-release](https://github.com/semantic-release/semantic-release)
-from the commits that land on `main` (`release.config.js`, [docs/releasing.md](docs/releasing.md)),
+from the commits that land on `main` (`release.config.js`, [RELEASING.md](RELEASING.md)),
 so the subject line follows [Conventional Commits](https://www.conventionalcommits.org/):
 `fix(redact): …` releases a patch, `feat(capture): …` a minor, a `BREAKING CHANGE:` footer a
 major. A commit with another shape is not seen by the release pipeline at all; it ships with the

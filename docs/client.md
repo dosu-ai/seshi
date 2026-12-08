@@ -131,8 +131,7 @@ traces uses these to understand what it reads.
 The Python client lives in [`packages/py/client`](../packages/py/client): Python 3.10+, on
 [httpx](https://www.python-httpx.org/) and [pydantic](https://docs.pydantic.dev/) v2, with a sync
 client (`SeshiClient`) and an async one (`AsyncSeshiClient`) that have the same calls. It is
-published to PyPI as `seshi` at every release, at the binary's version
-([releasing.md](releasing.md#pypi)):
+published to PyPI as `seshi` at every release, at the binary's version:
 
 ```sh
 pip install seshi        # or: uv add seshi

@@ -24,7 +24,7 @@ export const LAUNCHER = "@dosu/seshi";
 
 /** The same launcher under the bare name, so `npm i -g seshi` works too. It runs the same
  * `@dosu/seshi-<os>-<cpu>` binaries. It is published last and may fail without failing the
- * release: CI's token may not reach a name outside `@dosu` (docs/releasing.md#names). */
+ * release: CI's token may not reach a name outside `@dosu` (RELEASING.md#before-the-first-release). */
 export const BARE_LAUNCHER = "seshi";
 
 export const LIBRARIES = [
