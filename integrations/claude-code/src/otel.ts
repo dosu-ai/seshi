@@ -121,7 +121,21 @@ function usageOf(view: SpanView): TokenUsage | undefined {
   set("cache_creation_input_tokens", a.count("cache_creation_tokens"));
   const hour = a.count("cache_creation_1h_tokens");
   if (hour) usage.cache_creation_1h_input_tokens = hour;
-  return Object.keys(usage).length > 0 ? usage : undefined;
+  return Object.keys(usage).length > 0 ? withCacheInInput(usage) : undefined;
+}
+
+/** Claude Code counts input as Anthropic's API does, without the cache reads and writes; the
+ * `otlp-genai` format counts them inside `input_tokens`, as the GenAI conventions do, and cost
+ * is worked out that way (`inputHoldsCache`). So they are added in. */
+function withCacheInInput(usage: TokenUsage): TokenUsage {
+  if (usage.input_tokens === undefined) return usage;
+  return {
+    ...usage,
+    input_tokens:
+      usage.input_tokens +
+      (usage.cache_read_input_tokens ?? 0) +
+      (usage.cache_creation_input_tokens ?? 0),
+  };
 }
 
 /** Shift a part's start back by its duration: an event is logged when the thing ends. */
@@ -151,12 +165,7 @@ function callOf(view: SpanView, part: SpanPart): LlmCall {
   const ms = a.number("duration_ms");
   if (ms !== undefined) call.duration_ms = ms;
   const usage = usageOf(view);
-  if (usage) {
-    call.usage = usage;
-    // Claude Code counts input as Anthropic's API does, without the cache reads and writes,
-    // where the `otlp-genai` format counts them inside it: the call says so.
-    call.input_holds_cache = false;
-  }
+  if (usage) call.usage = usage;
   const stop = a.string("stop_reason");
   if (stop) call.stop_reason = stop;
   const request = a.first("request_id", "gen_ai.response.id");
@@ -196,7 +205,7 @@ function responseBody(view: SpanView, timestamp: string) {
   const usage = messagesUsage(response.usage);
   return {
     records,
-    usage,
+    usage: usage ? withCacheInInput(usage) : undefined,
     stop: typeof response.stop_reason === "string" ? response.stop_reason : undefined,
     model: typeof response.model === "string" ? response.model : undefined,
   };
@@ -325,10 +334,7 @@ export const claudeCodeAttributes: SpanAttributeMapper = {
         if (body && body.records.length > 0) out.output = body.records;
         if (request) out.response_id = request;
         const call = callOf(view, out);
-        if (body?.usage) {
-          call.usage = body.usage;
-          call.input_holds_cache = false;
-        }
+        if (body?.usage) call.usage = body.usage;
         if (body?.stop) call.stop_reason = body.stop;
         if (body?.model && !call.model) call.model = body.model;
         out.llm_call = call;

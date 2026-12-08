@@ -644,8 +644,6 @@ class LlmCall(Response):
     ended_at: str | None = None
     duration_ms: float | None = None
     usage: TokenUsage | None = None
-    input_holds_cache: bool | None = None
-    """Whether ``usage.input_tokens`` counts the cache reads and writes, when the call says so."""
     stop_reason: str | None = None
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None

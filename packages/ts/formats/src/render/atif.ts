@@ -80,7 +80,7 @@ function metricsOf(call: LlmCall | undefined, format: string): AtifStep["metrics
   const input =
     usage.input_tokens === undefined
       ? undefined
-      : (call.input_holds_cache ?? inputHoldsCache(usage, format, call.model))
+      : inputHoldsCache(usage, format, call.model)
         ? usage.input_tokens
         : usage.input_tokens +
           (usage.cache_read_input_tokens ?? 0) +

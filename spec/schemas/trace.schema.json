@@ -201,10 +201,6 @@
         "ended_at": { "type": "string" },
         "duration_ms": { "type": "number", "minimum": 0 },
         "usage": { "$ref": "#/$defs/TokenUsage" },
-        "input_holds_cache": {
-          "description": "Whether `usage.input_tokens` counts the cache reads and writes (the OpenTelemetry GenAI conventions' way) or leaves them out (Anthropic's), when the call says so itself. Absent: as the trace's format counts them. Cost is worked out by it (`inputHoldsCache`).",
-          "type": "boolean"
-        },
         "stop_reason": { "description": "Why generation stopped, in the provider's words.", "type": "string" },
         "request_id": { "description": "The provider's request or response id.", "type": "string" },
         "parameters": {

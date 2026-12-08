@@ -206,12 +206,6 @@ Each request's usage is counted once: from the API's request span when there is 
 requests repeat it), from each model request of a Managed Agents turn otherwise. A compaction's
 own usage inside a Messages API request is not counted separately yet.
 
-Usage is kept as the producer reports it. The Console's spans follow the GenAI conventions,
-where `input_tokens` holds the cache reads and writes; Claude Code's events and spans count
-input as Anthropic's API does, without them, and each of their calls says so
-(`input_holds_cache: false`), so it is priced right and matches the same session captured by
-the hook.
-
 ## Troubleshooting
 
 | What you see | Why |

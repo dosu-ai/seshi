@@ -124,8 +124,6 @@ export interface LlmCall {
   ended_at?: string;
   duration_ms?: number;
   usage?: TokenUsage;
-  /** Whether `usage.input_tokens` counts the cache reads and writes (the OpenTelemetry GenAI conventions' way) or leaves them out (Anthropic's), when the call says so itself. Absent: as the trace's format counts them. Cost is worked out by it (`inputHoldsCache`). */
-  input_holds_cache?: boolean;
   /** Why generation stopped, in the provider's words. */
   stop_reason?: string;
   /** The provider's request or response id. */
@@ -334,7 +332,6 @@ export const JSON_SCHEMA = {
         ended_at: { type: "string" },
         duration_ms: { type: "number", minimum: 0 },
         usage: { $ref: "#/$defs/TokenUsage" },
-        input_holds_cache: { type: "boolean" },
         stop_reason: { type: "string" },
         request_id: { type: "string" },
         parameters: {
