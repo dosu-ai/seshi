@@ -1,6 +1,11 @@
 import { statSync, utimesSync } from "node:fs";
 import { type DuckDBConnection, DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
-import { type DuckdbRequest, SQL_QUERIES_ENV } from "@seshi/search";
+import {
+  type DuckdbRequest,
+  SQL_QUERIES_ENV,
+  SQL_RECYCLE_ENV,
+  SQL_SHARED_ENV,
+} from "@seshi/search";
 import { describe, expect, it } from "vitest";
 import {
   DuckdbEngine,
@@ -11,7 +16,7 @@ import {
   storageSecret,
   viewsNamed,
 } from "./engine";
-import { DUCKDB_EXTENSIONS_ENV } from "./env";
+import { DUCKDB_EXTENSIONS_ENV, SQL_STORAGE_ENV } from "./env";
 import { lanceExtensions } from "./testing";
 
 describe("jsonValue", () => {
@@ -252,6 +257,104 @@ describe("viewsNamed", () => {
     expect(names("SELECT 'events' AS word")).toEqual(["events"]);
     expect(viewsNamed(["CREATE OR REPLACE something"], "SELECT 1")).toHaveLength(1);
   });
+});
+
+describe("one database for a worker's statements (SESHI_SQL_SHARED)", () => {
+  /** `sql` run by `engine`, with `views` made for it. */
+  const run = (engine: DuckdbEngine, id: string, sql: string, views: string[] = []) =>
+    engine.run({
+      id,
+      engine: "duckdb",
+      sql,
+      setup: { tables: { sessions: "", events: "", llm_calls: "" }, views },
+      limits: {
+        max_rows: 10,
+        max_bytes: 65_536,
+        timeout_ms: 30_000,
+        threads: 1,
+        memory_bytes: 64 * 1024 ** 2,
+      },
+    });
+  /** The database the engine shares, if it has one open. */
+  const sharedOf = (engine: DuckdbEngine) =>
+    (
+      engine as unknown as {
+        shared?: { warm: { instance: DuckDBInstance; connection: DuckDBConnection } };
+      }
+    ).shared?.warm;
+
+  async function engineOf(env: Record<string, string> = {}): Promise<DuckdbEngine> {
+    const engine = new DuckdbEngine({
+      [DUCKDB_EXTENSIONS_ENV]: await lanceExtensions(),
+      [SQL_QUERIES_ENV]: "2",
+      [SQL_SHARED_ENV]: "1",
+      ...env,
+    });
+    await engine.warm();
+    return engine;
+  }
+
+  it("keeps the database, and gives each statement its own views", async () => {
+    const engine = await engineOf();
+    expect(
+      await run(engine, "a", "SELECT n FROM sessions", ["CREATE VIEW sessions AS SELECT 42 AS n"]),
+    ).toMatchObject({ ok: true, rows: [[42]] });
+    const first = sharedOf(engine)?.instance;
+    expect(first).toBeDefined();
+    // The next statement finds no view it was not given.
+    expect(await run(engine, "b", "SELECT n FROM sessions")).toMatchObject({ ok: false });
+    expect(
+      await run(engine, "c", "SELECT n FROM sessions", ["CREATE VIEW sessions AS SELECT 7 AS n"]),
+    ).toMatchObject({ ok: true, rows: [[7]] });
+    expect(sharedOf(engine)?.instance).toBe(first);
+    // Locked down once, with memory for both statements at once.
+    const shared = sharedOf(engine)?.connection as DuckDBConnection;
+    const settings = await shared.runAndReadAll(
+      "SELECT current_setting('lock_configuration'), current_setting('enable_external_access')",
+    );
+    expect(settings.getRows()[0]).toEqual([true, false]);
+  }, 60_000);
+
+  it("gives each statement the storage credential again, on the same database", async () => {
+    const engine = await engineOf({
+      [SQL_STORAGE_ENV]: JSON.stringify({ aws_region: "us-east-1" }),
+    });
+    expect(await run(engine, "a", "SELECT 1 AS one")).toMatchObject({ ok: true });
+    expect(await run(engine, "b", "SELECT 2 AS two")).toMatchObject({ ok: true, rows: [[2]] });
+  }, 60_000);
+
+  it("replaces the database past SESHI_SQL_RECYCLE_BYTES, and answers all the same", async () => {
+    const engine = await engineOf({ [SQL_RECYCLE_ENV]: "1" });
+    expect(await run(engine, "a", "SELECT 1 AS one")).toMatchObject({ ok: true });
+    expect(sharedOf(engine)).toBeUndefined();
+    expect(await run(engine, "b", "SELECT 2 AS two")).toMatchObject({ ok: true, rows: [[2]] });
+  }, 60_000);
+
+  it("replaces the database when a statement leaves anything in its catalog", async () => {
+    const engine = await engineOf();
+    expect(await run(engine, "a", "SELECT 1 AS one")).toMatchObject({ ok: true });
+    const first = sharedOf(engine);
+    // What the statement check refuses, done behind its back: a view outside any connection.
+    const behind = first?.connection as DuckDBConnection;
+    await behind.run("CREATE VIEW main.left_behind AS SELECT 1");
+    expect(await run(engine, "b", "SELECT 2 AS two")).toMatchObject({ ok: true });
+    expect(await run(engine, "c", "SELECT 3 AS three")).toMatchObject({ ok: true, rows: [[3]] });
+    expect(sharedOf(engine)?.instance).toBeDefined();
+    expect(sharedOf(engine)?.instance).not.toBe(first?.instance);
+  }, 60_000);
+
+  it("stops a statement the pool cancels, and keeps the database for the next", async () => {
+    const engine = await engineOf();
+    const forever = run(
+      engine,
+      "hog",
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1e12) SELECT count(*) FROM n",
+    );
+    await new Promise((r) => setTimeout(r, 500));
+    engine.cancel("hog");
+    expect(await forever).toMatchObject({ ok: false, error: { kind: "memory" } });
+    expect(await run(engine, "next", "SELECT 1 AS one")).toMatchObject({ ok: true });
+  }, 60_000);
 });
 
 describe("the lance extension's signature", () => {

@@ -376,10 +376,15 @@ API's does not.
 
 **A DuckDB query** (LanceDB). The worker:
 
-1. takes its pre-warmed database: an in-memory DuckDB opened with `extension_directory`,
+1. connects to its database, opened once while idle and kept for all its statements: an
+   in-memory DuckDB opened with `extension_directory`,
    `autoinstall_known_extensions = false`, `autoload_known_extensions = false`,
    `allow_community_extensions = false`, `allow_unsigned_extensions = false`, and
-   `temp_directory` empty (nothing spills), with `lance` already loaded, done while idle. DuckDB
+   `temp_directory` empty (nothing spills) and `allow_persistent_secrets = false`, with `lance`
+   already loaded. The `lance` extension caches what it reads of each table's metadata and
+   indexes on the database (its Lance session), so statements after the first do not read them
+   from the bucket again; the worker replaces the database, and the cache with it, once its
+   resident memory passes 3/4 of `worker_memory` after a statement. DuckDB
    checks the extension's signature as it loads it, which takes about 300 ms over its 300 MB,
    so a worker checks it once: its first database loads it with the check, and later ones load
    the same file, already loaded and checked in the process, with `allow_unsigned_extensions =
@@ -390,24 +395,26 @@ API's does not.
    upgrade in place; the extension folder is trusted as the server's own binary is, since
    whoever can write there can replace the server too. A statement cannot load anything itself: the statement check refuses
    `LOAD` and `INSTALL`, autoloading is off, and the configuration is locked in step 3;
-2. creates the views from `setup.views` that the statement names (a view's name appearing
+2. creates, as `TEMP` views of its own connection, the views from `setup.views` that the
+   statement names (a view's name appearing
    anywhere in its text as a word, in any case): a view opens its Lance tables as it is
    created, so a statement that never reads `events` does not pay for opening it. A view left
    out can only make a statement fail to bind, never read anything else;
-3. sets `allowed_directories = []`, `allowed_paths = []`, `enable_external_access = false`,
-   then `lock_configuration = true`;
+3. before the database's first statement only: sets `memory_limit` and `threads` to
+   `queries_per_worker` × the query's, `allowed_directories = []`, `allowed_paths = []`,
+   `enable_external_access = false`, then `lock_configuration = true`. A statement's storage
+   credential is a `CREATE OR REPLACE SECRET` in memory, which the lock allows;
 4. runs `json_serialize_sql` on the caller's text and the [statement check](#the-statement-check)
    on the tree;
 5. `prepare`s the text (which refuses more than one statement) and runs it streaming, with a
    timer that calls `interrupt()` at the timeout (the watchdog's deadline is 5 s later); it
    stops reading at `max_rows` or `max_bytes` and sets `truncated`;
-6. answers, closes the database, and opens and warms the next one.
+6. answers and closes its connection, its views with it.
 
 With `queries_per_worker` above 1, the worker reads requests as they come and answers each
-when it is done, in any order; the pool matches answers by `id`. It keeps that many databases
-warm, opening them side by side while idle, says `ready` once the first is warm, and a query
-that finds none warm waits for the one being opened. Each query takes its own database through
-steps 1 to 6, so one caller's views and lock-down never apply to another's query.
+when it is done, in any order; the pool matches answers by `id`. Each query takes its own connection
+through steps 1 to 6, so one caller's views never apply to another's query; the lock-down is
+the database's, the same for all.
 
 **A SQLite query.** The worker:
 

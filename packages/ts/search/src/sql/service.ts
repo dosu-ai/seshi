@@ -16,6 +16,8 @@ import { SqlPool, type SqlPoolStatus, scriptWorkerCommand } from "./pool";
 import {
   SQL_ENGINE_ENV,
   SQL_QUERIES_ENV,
+  SQL_RECYCLE_ENV,
+  SQL_SHARED_ENV,
   SQL_STORAGE_FAILURE,
   type SqlErrorKind,
   type SqlJob,
@@ -52,6 +54,12 @@ export interface SqlSettings {
   perCaller: number;
   /** Statements one DuckDB worker runs at once (1). A SQLite worker runs one. */
   queriesPerWorker: number;
+  /** A DuckDB worker keeps one database for all its statements, each on its own connection
+   * with its own views, so the `lance` extension's cache outlives a statement (true; false
+   * only for tests that compare the two). Memory and threads are then the worker's,
+   * `queriesPerWorker` × `memory` and × `threads`, and it replaces the database once it passes
+   * 3/4 of `workerMemory`. Not a server setting. */
+  shareDatabase?: boolean;
   /** `perCaller` for named callers, by `SqlCaller.key` (an owner id: `svc:dashboards`). */
   callers: Readonly<Record<string, number>>;
 }
@@ -77,6 +85,7 @@ export const DEFAULT_SQL_SETTINGS: SqlSettings = {
   threads: 2,
   perCaller: 2,
   queriesPerWorker: 1,
+  shareDatabase: true,
   callers: {},
 };
 
@@ -269,11 +278,12 @@ export class SqlService {
   private pool(engine: Target["engine"]): SqlPool {
     if (this.closed) throw new SqlUnavailable("sql is shut down");
     const queriesPerWorker = engine === "duckdb" ? this.settings.queriesPerWorker : 1;
+    const workerMemory =
+      this.settings.workerMemory ?? defaultWorkerMemory(queriesPerWorker, this.settings.memory);
     this.workers ??= new SqlPool({
       command: this.options.command ?? scriptWorkerCommand(),
       workers: this.settings.workers,
-      workerMemory:
-        this.settings.workerMemory ?? defaultWorkerMemory(queriesPerWorker, this.settings.memory),
+      workerMemory,
       perPrincipal: this.settings.perCaller,
       maxQueue: sqlMaxQueue(this.settings),
       queriesPerWorker,
@@ -290,6 +300,12 @@ export class SqlService {
             {
               [SQL_ENGINE_ENV]: "duckdb",
               [SQL_QUERIES_ENV]: String(queriesPerWorker),
+              ...(this.settings.shareDatabase !== false
+                ? {
+                    [SQL_SHARED_ENV]: "1",
+                    [SQL_RECYCLE_ENV]: String(Math.floor((workerMemory * 3) / 4)),
+                  }
+                : {}),
               TZ: "UTC",
             }
           : {}),
