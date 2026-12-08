@@ -199,20 +199,16 @@ export function locateRollout(sessionId: string, host: CaptureHost): string | un
 
 const HOOK_WORDS = ["hook", AGENT, "notify"];
 
-/** Whether a `notify` value is seshi's: `<command…> hook codex notify [-- <old program>…]`,
- * where the command is one or more words (`seshi`, `npx seshi`, a path) and one of them is a
- * `seshi` binary, or the command is `own` (the `--command` an install was given, a wrapper
- * named anything). */
-export function isSeshiNotify(notify: unknown, own?: readonly string[]): notify is string[] {
+/** Whether a `notify` value is seshi's: `<command…> hook codex notify [-- <old program>…]`, the
+ * form install writes, whatever the command is (`seshi`, `npx seshi`, a path, a wrapper named
+ * anything). `own` is kept for callers that name the command. */
+export function isSeshiNotify(notify: unknown, _own?: readonly string[]): notify is string[] {
   if (!Array.isArray(notify) || !notify.every((w) => typeof w === "string")) return false;
   const words = notify as string[];
   const end = words.indexOf("--");
   const head = end === -1 ? words : words.slice(0, end);
   const at = head.length - HOOK_WORDS.length;
-  if (at < 1 || !HOOK_WORDS.every((w, i) => head[at + i] === w)) return false;
-  const command = head.slice(0, at);
-  if (own && own.length === command.length && own.every((w, i) => command[i] === w)) return true;
-  return command.some((w) => basename(w.replace(/\\/g, "/")).replace(/\.exe$/i, "") === "seshi");
+  return at >= 1 && HOOK_WORDS.every((w, i) => head[at + i] === w);
 }
 
 export function unwrapNestedSeshiNotify(

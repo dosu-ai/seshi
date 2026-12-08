@@ -27,6 +27,7 @@ import {
   detachStatusLine,
   expandTilde,
   type FileChange,
+  formerLines,
   type HookEventRole,
   type HookHandler,
   type InstallContext,
@@ -336,6 +337,13 @@ function groupsOf(table: HooksTable, event: string): HookGroup[] {
   return Array.isArray(groups) ? groups : [];
 }
 
+/** Every hook command in `table`. */
+function hookCommands(table: HooksTable): unknown[] {
+  return Object.keys(table).flatMap((event) =>
+    groupsOf(table, event).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
+  );
+}
+
 function hasOurs(groups: HookGroup[], own: string): boolean {
   return groups.some((g) => (g.hooks ?? []).some((h) => isSeshiHook(h.command, AGENT, own)));
 }
@@ -356,6 +364,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   if (!existsSync(path)) return [];
   const settings = readJsonConfig(path);
   const table = hooksOf(settings);
+  const also = formerLines(context, hookCommands(table), AGENT);
   let touched = false;
   for (const event of Object.keys(table)) {
     const groups = groupsOf(table, event);
@@ -375,7 +384,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   }
   if (Object.keys(table).length === 0) delete settings.hooks;
   else settings.hooks = table;
-  const status = detachStatusLine(settings, statusTarget(context), context.command);
+  const status = detachStatusLine(settings, statusTarget(context), context.command, also);
   return [
     ...status.remove.map((file) => ({ path: file })),
     ...(touched || status.touched ? [{ path, text: jsonText(settings) }] : []),
@@ -388,24 +397,29 @@ function prepare(context: InstallContext) {
   const path = settingsPath(context);
   const settings = readJsonConfig(path);
   const table = hooksOf(settings);
+  const also = formerLines(context, hookCommands(table), AGENT);
   for (const event of CLAUDE_CODE_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-    const groups = groupsOf(table, event);
     let found = false;
-    for (const group of groups) {
-      for (const hook of group.hooks ?? []) {
-        if (isSeshiHook(hook.command, AGENT, commandLine(context.command))) {
-          hook.command = command;
-          found = true;
-        }
-      }
-    }
+    // seshi's hook moves to this command where it is, keeping its other settings (a timeout
+    // someone raised); a second one, left by an earlier install, goes.
+    const groups = groupsOf(table, event).flatMap((group) => {
+      if (group.hooks === undefined) return [group];
+      const hooks = group.hooks.filter((hook) => {
+        if (!isSeshiHook(hook.command, AGENT, commandLine(context.command))) return true;
+        if (found) return false;
+        hook.command = command;
+        found = true;
+        return true;
+      });
+      return hooks.length > 0 || group.hooks.length === 0 ? [{ ...group, hooks }] : [];
+    });
     if (!found) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
     table[event] = groups;
   }
   settings.hooks = table;
   const target = statusTarget(context);
-  return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
+  return { path, settings, target, ...attachStatusLine(settings, context.command, target, also) };
 }
 
 export const claudeCodeInstaller: Installer = {
@@ -461,7 +475,15 @@ export const claudeCodeInstaller: Installer = {
     if (present && missing.length > 0 && missing.length < CLAUDE_CODE_EVENTS.length) {
       notes.push(`hooks missing for ${missing.join(", ")}: run seshi capture install claude-code`);
     }
-    notes.push(...statusLineNotes(settings, statusTarget(context), AGENT, context.command));
+    notes.push(
+      ...statusLineNotes(
+        settings,
+        statusTarget(context),
+        AGENT,
+        context.command,
+        formerLines(context, hookCommands(table), AGENT),
+      ),
+    );
     const skill = skillStatus(skillsDir(context));
     return {
       installed: present && missing.length === 0,

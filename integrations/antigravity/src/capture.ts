@@ -17,6 +17,7 @@ import {
   detachStatusLine,
   expandTilde,
   type FileChange,
+  formerLines,
   type HookCapture,
   type HookHandler,
   type InstallContext,
@@ -272,6 +273,19 @@ const GROUP = "seshi";
 const isOurs = (entry: unknown, own: string) =>
   isObject(entry) && isSeshiHook(entry.command, AGENT, own);
 
+/** The command lines seshi's own entries may start with besides `context.command`'s, from the
+ * state and from seshi's hooks in its group. */
+function also(context: InstallContext): string[] {
+  const path = hooksPath(context);
+  const group = existsSync(path) ? readJsonConfig(path)[GROUP] : undefined;
+  const commands = isObject(group)
+    ? Object.values(group).flatMap((entries) =>
+        Array.isArray(entries) ? entries.map((e) => (isObject(e) ? e.command : undefined)) : [],
+      )
+    : [];
+  return formerLines(context, commands, AGENT);
+}
+
 /** The `seshi` group's handlers that are not seshi's, by event, leaving out events with none. */
 function othersIn(config: Record<string, unknown>, own: string): Record<string, unknown> {
   const group = isObject(config[GROUP]) ? config[GROUP] : {};
@@ -332,12 +346,18 @@ function statusLineSettings(context: InstallContext) {
   const path = settingsPath(context);
   const settings = readJsonConfig(path);
   const target = statusTarget(context);
-  return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
+  return {
+    path,
+    settings,
+    target,
+    ...attachStatusLine(settings, context.command, target, also(context)),
+  };
 }
 
 /** The changes uninstall makes, worked out without making them. */
 function planUninstall(context: InstallContext): FileChange[] {
   const changes: FileChange[] = [];
+  const former = also(context);
   const hooks = hooksPath(context);
   if (existsSync(hooks)) {
     const config = readJsonConfig(hooks);
@@ -354,7 +374,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   const settings = settingsPath(context);
   if (existsSync(settings)) {
     const config = readJsonConfig(settings);
-    const status = detachStatusLine(config, statusTarget(context), context.command);
+    const status = detachStatusLine(config, statusTarget(context), context.command, former);
     if (status.touched) changes.push({ path: settings, text: jsonText(config) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
@@ -432,7 +452,13 @@ export const antigravityInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
         ...(existsSync(settings)
-          ? statusLineNotes(readJsonConfig(settings), statusTarget(context), AGENT, context.command)
+          ? statusLineNotes(
+              readJsonConfig(settings),
+              statusTarget(context),
+              AGENT,
+              context.command,
+              also(context),
+            )
           : []),
         ...skill.notes,
       ],

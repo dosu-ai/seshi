@@ -154,6 +154,9 @@ export interface InstallStatus {
 
 export interface InstallContext extends CaptureHost {
   command: readonly string[];
+  /** The command an earlier install recorded, when it was another: entries starting with it are
+   * seshi's too, and install moves them to `command`. */
+  recorded?: readonly string[];
 }
 
 /** What `install` would do to one file, as `plan` reports it. */
