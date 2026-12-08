@@ -195,6 +195,7 @@ Sessions are filed under the format `otlp-genai`:
 | a tool span (`anthropic.tool_use bash`, `execute_tool …`) | its duration and failure on the matching result; its own call and result when no message holds them (a client-side tool) |
 | a model request (`chat`, `anthropic.model_request`) | an LLM call: model, provider, times, token usage, stop reason, request id, parameters, error |
 | `anthropic.session.outcome_evaluation` | an `observation` with the grader's explanation |
+| `anthropic.content.truncated` (a span over the destination's size limit) | `truncated: true` on its LLM call: the call's messages may be missing their end |
 | `anthropic.organization.id`, `anthropic.workspace.id`, `user.id` | claims (`account_ids`), recorded and never used for ownership |
 
 Images and documents appear as their type (`[image]`), as the Console sends them.

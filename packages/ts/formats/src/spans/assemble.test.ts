@@ -396,6 +396,19 @@ describe("assembleSpanParts", () => {
     ]);
   });
 
+  it("keeps a cut call's mark when a turn's calls stand as one", () => {
+    const { llm_calls } = assemble([
+      part("turn", 0, 10, { input: [user("q")], output: [said("a", 10)] }),
+      part("m1", 1, 2, { content: false, parent_span_id: "turn", llm_call: { id: "m1" } }),
+      part("m2", 3, 4, {
+        content: false,
+        parent_span_id: "turn",
+        llm_call: { id: "m2", truncated: true },
+      }),
+    ]);
+    expect(llm_calls.map((c) => [c.id, c.truncated])).toEqual([["m1", true]]);
+  });
+
   it("counts a request's usage once, and names a turn's records by its model requests", () => {
     const { records, llm_calls } = assemble([
       part("create", 0, 5, {

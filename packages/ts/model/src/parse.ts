@@ -93,6 +93,10 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
     }
     out.cost_usd = usd as number;
   }
+  if (call.truncated !== undefined && call.truncated !== null) {
+    if (call.truncated !== true) bad("truncated must be true");
+    out.truncated = true;
+  }
   if (call.usage !== undefined && call.usage !== null) {
     if (typeof call.usage !== "object" || Array.isArray(call.usage)) bad("usage must be an object");
     const usage = call.usage as Record<string, unknown>;

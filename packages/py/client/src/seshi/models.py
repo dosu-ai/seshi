@@ -648,6 +648,8 @@ class LlmCall(Response):
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None
     error: str | None = None
+    truncated: Literal[True] | None = None
+    """Set when the source cut what it sent of this call's content."""
     cost_usd: float | None = None
     """What the call cost in USD as its source reports it (an ATIF step's ``cost_usd``)."""
     input: list[list[int]] | None = None
