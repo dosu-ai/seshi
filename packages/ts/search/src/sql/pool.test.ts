@@ -166,6 +166,7 @@ describe("the sql workers (SqlPool)", () => {
       ok: true,
       columns: [{ name: "n", type: "INTEGER" }],
       rows: [[6]],
+      queue_ms: expect.any(Number),
     });
   });
 

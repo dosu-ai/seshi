@@ -152,7 +152,10 @@ describe("SqlService", () => {
       columns: [{ name: "n", type: "INTEGER" }],
       rows: [[5]],
       truncated: false,
+      // A SQLite worker times no phases: the server's part and the wait for a worker only.
+      timings: { server_ms: expect.any(Number), queue_ms: expect.any(Number) },
     });
+    expect(answer.timings?.setup_ms).toBeUndefined();
   });
 
   it("returns at most max_rows, and never more than the server's cap", async () => {

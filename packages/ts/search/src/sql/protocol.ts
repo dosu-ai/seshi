@@ -1,3 +1,5 @@
+import type { SqlTimings } from "@seshi/model";
+
 /** The `sql` worker's protocol (docs/seshi/session-tools.md, "The worker"): one JSON object a
  * line on the worker's stdin and stdout, one request and one response at a time. */
 
@@ -92,6 +94,12 @@ export interface SqlWorkerError {
   at?: number;
 }
 
+/** Where a DuckDB worker's time went, in ms (`SqlTimings` in `@seshi/model` says what each
+ * phase covers); a SQLite worker gives none. */
+export type SqlWorkerTimings = Required<
+  Pick<SqlTimings, "setup_ms" | "check_ms" | "prepare_ms" | "execute_ms">
+>;
+
 export type SqlWorkerResponse =
   | {
       id: string;
@@ -100,6 +108,7 @@ export type SqlWorkerResponse =
       rows: unknown[][];
       truncated: boolean;
       elapsed_ms: number;
+      timings?: SqlWorkerTimings;
     }
   | { id: string; ok: false; error: SqlWorkerError };
 

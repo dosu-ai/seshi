@@ -94,6 +94,12 @@ describe("storageSecret", () => {
       expect(res.error.kind).toBe("unavailable");
     } else {
       expect(res.rows).toEqual([[1]]);
+      // Each phase is timed, and together they are the whole of elapsed_ms (to rounding).
+      const t = res.timings;
+      expect(t).toBeDefined();
+      const sum =
+        (t?.setup_ms ?? 0) + (t?.check_ms ?? 0) + (t?.prepare_ms ?? 0) + (t?.execute_ms ?? 0);
+      expect(Math.abs(sum - res.elapsed_ms)).toBeLessThanOrEqual(3);
     }
   });
 });
