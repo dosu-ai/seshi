@@ -51,6 +51,6 @@ They are also published, with search and the HTTP API's reference, at
 | Page | For |
 |---|---|
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | The repository layout, the checks, the goldens, commits |
-| [seshi/design-decisions.html](seshi/design-decisions.html) | Every agreed decision; the IDs in these pages (X4.3, F9.7, B1.5) point into it |
+| [seshi/design-decisions.html](seshi/design-decisions.html) | Every agreed decision; the IDs in these pages (B1.5) point into it |
 | [seshi/build/](seshi/build/README.md) | How the decisions were built, branch by branch |
 | [../brand/](../brand/README.md) | The Threadling brand: glyph, lockups, poses, colour tokens |

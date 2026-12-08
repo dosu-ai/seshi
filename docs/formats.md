@@ -174,7 +174,7 @@ after it, not the records before it (the system prompt and tools are not in the 
 ## What seshi writes
 
 Every input is stored in one canonical format, `seshi/trace/1`
-([`spec/schemas/trace.schema.json`](../spec/schemas/trace.schema.json), X6.2): the
+([`spec/schemas/trace.schema.json`](../spec/schemas/trace.schema.json)): the
 trajectory-v1 records, their events and content hash, plus what a raw transcript used to keep:
 the model and token usage per LLM call, record ids, tool call ids and timings, which user
 records an agent or a plugin added (`synthetic`, `omitted`), where the agent compacted its

@@ -14,8 +14,7 @@ as ES modules for Node 20+ and Bun with TypeScript declarations:
 They are for programs that talk to a server: an uploader of your own, a reader that tails the
 change feed, a tool that searches. To capture sessions on a laptop, use the `seshi` binary
 ([capture.md](capture.md)); to write a bucket without a server, use the CLI's serverless mode
-([serverless.md](serverless.md)). There is no library that writes a bucket directly
-(X3.5): the server, or the in-process Instance serverless mode builds, is the only writer, so
+([serverless.md](serverless.md)). There is no library that writes a bucket directly: the server, or the in-process Instance serverless mode builds, is the only writer, so
 redaction always runs.
 
 ## `@dosu/seshi-client`
@@ -88,8 +87,7 @@ answer back.
 | `runtimeConfig({wait})`, `patchRuntimeConfig({set, unset}, {ifMatch, create})`, `putConfigFile(name, content, …)`, `deleteConfigFile(name, …)`, `putSource(id, source, …)`, `deleteSource(id, …)`, `reviewKeys()`, `putReviewKey(name, value, …)`, `deleteReviewKey(name, …)`, `resealSecrets()` | The runtime config in the bucket, on a server with `server.runtime_config = "store"` ([config.md](config.md#runtime-config-in-the-bucket-serverruntime_config--store)) (admins). Writes are checked before anything is written and made with `If-Match` (`ifMatch`, the ETag read) or `If-None-Match: *` (`create`); a source's secrets and review keys are sealed and never returned |
 
 `authConfig({server})` and `exchangeIdToken({server}, request)` are the two calls made before
-there is a token: which ways in the server takes, and an IdP ID token for a seshi session token
-(X5.7).
+there is a token: which ways in the server takes, and an IdP ID token for a seshi session token.
 
 ### Options
 
@@ -250,7 +248,7 @@ HTTP API ([`openapi.yaml`](../spec/openapi.yaml)), the JSON Schemas of the trace
 and the stored objects ([`schemas/`](../spec/schemas)), and the record sets and goldens every
 implementation must reproduce ([`testdata/`](../spec/testdata)). `seshi normalize` turns any
 transcript the binary reads into canonical, redacted records on stdout, for tools that want
-seshi's normalizer without linking it (X3.10).
+seshi's normalizer without linking it.
 
 A client of the API in another language lives in this repository beside the two above
 (`packages/<language>/client`), is released at the binary's version, and follows what they do:
