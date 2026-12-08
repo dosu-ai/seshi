@@ -263,6 +263,20 @@ export const sqlSection = z
       .describe(
         "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another.",
       ),
+    per_caller: z
+      .int()
+      .min(1)
+      .max(64)
+      .default(2)
+      .describe(
+        "Statements one caller (a member, an admin or a service token) may have running or waiting at once; past it, sql_busy (429). [search.sql.callers] raises or lowers it for named callers.",
+      ),
+    callers: z
+      .record(z.string().min(1), z.int().min(1).max(64))
+      .default({})
+      .describe(
+        'per_caller for named callers, by owner id: a service token is svc:<source-id>, e.g. "svc:dashboards" = 8. The queue holds max(8, twice the largest of these and per_caller) statements.',
+      ),
     max_rows: z
       .int()
       .min(1)

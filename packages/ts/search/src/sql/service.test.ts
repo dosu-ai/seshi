@@ -13,6 +13,7 @@ import {
   SqlService,
   SqlUnavailable,
   sqlCallerFor,
+  sqlMaxQueue,
   sqlViewerFor,
   sqlWindow,
 } from "./service";
@@ -106,6 +107,15 @@ describe("who sql answers as (sqlViewerFor, sqlCallerFor)", () => {
       role: "admin",
       key: "ops",
     });
+  });
+});
+
+describe("the queue (sqlMaxQueue)", () => {
+  it("holds 8, or twice the largest caller's allowance", () => {
+    expect(sqlMaxQueue({ perCaller: 2, callers: {} })).toBe(8);
+    expect(sqlMaxQueue({ perCaller: 4, callers: {} })).toBe(8);
+    expect(sqlMaxQueue({ perCaller: 2, callers: { "svc:dashboards": 8 } })).toBe(16);
+    expect(sqlMaxQueue({ perCaller: 6, callers: { "svc:a": 1 } })).toBe(12);
   });
 });
 

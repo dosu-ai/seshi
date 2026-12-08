@@ -176,6 +176,8 @@ export function sqlSettings(config: ServerConfig, workers: number): SqlSettings 
     workerMemory: sql.worker_memory,
     maxRows: sql.max_rows,
     threads: sql.threads,
+    perCaller: sql.per_caller,
+    callers: sql.callers,
   };
 }
 
