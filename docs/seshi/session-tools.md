@@ -332,8 +332,9 @@ Worker thread running a query did not stop when `terminate()` was called (the sp
 API's does not.
 
 - **The pool.** The API (or, on a laptop, `seshi sql` and `seshi mcp`) keeps
-  `[search.sql] workers` processes (default 2 on a server, 1 on a laptop), each running one
-  query at a time. SQLite's start with the first query; DuckDB's, which take seconds each to
+  `[search.sql] workers` processes (default 2 on a server, 1 on a laptop). A SQLite worker runs
+  one query at a time; a DuckDB worker up to `[search.sql] queries_per_worker` (1), each in its
+  own database. SQLite's start with the first query; DuckDB's, which take seconds each to
   load DuckDB and the `lance` extension, start in the background as the API starts, one at a
   time so two cold starts do not share the disk. A query waits for a worker that is starting; one
   that has not said ready within 20 s (DuckDB's: 60 s) is killed and replaced (a `ready` it writes
@@ -363,26 +364,58 @@ API's does not.
 - **The watchdog** in the parent kills a worker (SIGKILL) that has not answered by its
   deadline, or whose resident memory passes `[search.sql] worker_memory` (polled every 250 ms),
   answers that query with `timeout` or `memory`, and starts a new worker. A worker that exits
-  is restarted with backoff. `GET /v1/admin/jobs` reports the answering process's pool, which
+  is restarted with backoff. A DuckDB worker running several queries is different in two ways.
+  Past `worker_memory`, the pool first writes `{"cancel":"<id>"}` for its oldest query, which
+  is answered `memory` at once and keeps its place until the worker's own answer comes back.
+  The worker is killed only if it is still past the limit 2 s later, and then every query it
+  held is answered `memory`. A query past its hard deadline still kills the worker, and the
+  worker's other queries are answered `internal`. `worker_memory` defaults to
+  `max(2 GiB, queries_per_worker × memory + 512 MiB)`. `GET /v1/admin/jobs` reports the answering process's pool, which
   `seshi workers status --server` prints, and `seshi doctor --config` and `seshi search --status`
   ask a running server for with `--server <url>`.
 
 **A DuckDB query** (LanceDB). The worker:
 
-1. takes its pre-warmed database: an in-memory DuckDB opened with `extension_directory`,
+1. connects to its database, opened once while idle and kept for all its statements: an
+   in-memory DuckDB opened with `extension_directory`,
    `autoinstall_known_extensions = false`, `autoload_known_extensions = false`,
-   `allow_community_extensions = false`, `allow_unsigned_extensions = false`, `memory_limit`,
-   `threads`, and `temp_directory` set to its private folder, with `lance` already loaded
-   (about 110 ms in the spike, done while idle);
-2. creates the three views from `setup.views`;
-3. sets `allowed_directories = []`, `allowed_paths = []`, `enable_external_access = false`,
-   then `lock_configuration = true`;
+   `allow_community_extensions = false`, `allow_unsigned_extensions = false`, and
+   `temp_directory` empty (nothing spills) and `allow_persistent_secrets = false`, with `lance`
+   already loaded. The `lance` extension caches what it reads of each table's metadata and
+   indexes on the database (its Lance session), so statements after the first do not read them
+   from the bucket again; the worker replaces the database, and the cache with it, once its
+   resident memory, idle, has grown by a quarter of `worker_memory` since it opened, when a
+   statement is stopped for memory, and after 30 minutes. DuckDB
+   checks the extension's signature as it loads it, which takes about 300 ms over its 300 MB,
+   so a worker checks it once: its first database loads it with the check, and later ones load
+   the same file, already loaded and checked in the process, with `allow_unsigned_extensions =
+   true` while the file's device, inode, size, modification and change times are unchanged,
+   then set it back to `false` before anything else runs. The file is read again after the
+   load: a changed file means the database is discarded and the next one checks the signature
+   again, and a file changed while the first loaded it is not recorded. This catches an
+   upgrade in place; the extension folder is trusted as the server's own binary is, since
+   whoever can write there can replace the server too. A statement cannot load anything itself: the statement check refuses
+   `LOAD` and `INSTALL`, autoloading is off, and the configuration is locked in step 3;
+2. creates, as `TEMP` views of its own connection, the views from `setup.views` that the
+   statement names (a view's name appearing
+   anywhere in its text as a word, in any case): a view opens its Lance tables as it is
+   created, so a statement that never reads `events` does not pay for opening it. A view left
+   out can only make a statement fail to bind, never read anything else;
+3. before the database's first statement only: sets `memory_limit` and `threads` to
+   `queries_per_worker` × the query's, `allowed_directories = []`, `allowed_paths = []`,
+   `enable_external_access = false`, then `lock_configuration = true`. A statement's storage
+   credential is a `CREATE OR REPLACE SECRET` in memory, which the lock allows;
 4. runs `json_serialize_sql` on the caller's text and the [statement check](#the-statement-check)
    on the tree;
 5. `prepare`s the text (which refuses more than one statement) and runs it streaming, with a
    timer that calls `interrupt()` at the timeout (the watchdog's deadline is 5 s later); it
    stops reading at `max_rows` or `max_bytes` and sets `truncated`;
-6. answers, closes the database, and opens and warms the next one.
+6. answers and closes its connection, its views with it.
+
+With `queries_per_worker` above 1, the worker reads requests as they come and answers each
+when it is done, in any order; the pool matches answers by `id`. Each query takes its own connection
+through steps 1 to 6, so one caller's views never apply to another's query; the lock-down is
+the database's, the same for all.
 
 **A SQLite query.** The worker:
 
@@ -487,8 +520,8 @@ The checks live in `@seshi/search` (`sql/check-sqlite.ts`, with the parser) and 
 | Time | 15 s. DuckDB: `interrupt()`, and the worker is killed at 20 s. SQLite: the worker is killed at 15 s | `[search.sql] timeout` |
 | Memory | DuckDB: 1 GiB per database (`memory_limit`), no spilling. Both: the worker is killed above 2 GiB resident | `memory`, `worker_memory` |
 | Threads | DuckDB: 2 per worker. SQLite: 1 | `threads` |
-| Result | 1,000 rows and 1 MB of JSON, then `truncated` | `max_rows` (the caller can ask for fewer) |
-| Concurrency | 2 workers per instance; 8 queued, then 429; 2 queries in flight per principal | `workers` |
+| Result | 1,000 rows and 1 MB of JSON, then `truncated`, with `truncated_by` (`rows` or `bytes`) and the answer's `limits` | `max_rows` (the caller can ask for fewer) |
+| Concurrency | 2 workers per instance; 2 queries in flight per principal (`[search.sql.callers]` sets it per principal), and per owner a service asks `as`; 8 queued, or twice the largest allowance, then 429 | `workers`, `per_caller`, `callers` |
 | Window | `since` and `until`, default the last 30 days, at most 400 days | |
 
 SQLite's `hard_heap_limit` would bound memory inside the worker, but the spike found macOS's
@@ -610,6 +643,18 @@ phase 7 (29 November 2026):
 
 `members` stays off by default; turning it on by default is a separate decision.
 
+**A service asking as a member (`as`).** An application that signs its own users in (Dosu's
+ADX) runs their statements through one service token with `sql`, sending `as` (an owner) and,
+for that owner's sessions only, `own_only`. seshi builds that owner's viewer (`sqlCallerFor`),
+the same views a member session gets, or the `ownOnly` viewer, and reports `as`, `by` and
+`own_only` in `SqlScope`. Only a service token may send it (`403` otherwise), and only where
+members' `sql` would be safe: on LanceDB with `[search.sql.storage]` or a folder index, never on
+SQLite (T11), both `501`. A service token already reads every session, so `as` only narrows it;
+`members` stays off, since the service is the gate. The per-caller limit counts each owner the
+service asks as on their own, with the service's allowance, so one user's statements do not take
+another's places. The hostile suite runs its member cases a second time through a service asking
+as alice.
+
 ### The review (gate 3)
 
 On 29 November 2026 the views (`SQL_VIEWS`, `sqlViews`) and both statement checks (DuckDB's
@@ -705,7 +750,8 @@ POST /v1/sql
      "index": {"backend": "lance", "dialect": "duckdb", "generation": "g…", "updated_at": "…"},
      "columns": [{"name": "owner", "type": "VARCHAR"}, …],
      "rows": [["alice", "…"], …],
-     "truncated": false, "elapsed_ms": 231}
+     "truncated": false, "truncated_by": null,
+     "limits": {"max_rows": 200, "max_bytes": 1048576, "timeout_ms": 15000}, "elapsed_ms": 231}
 
 GET /v1/sql/schema?since=…&until=…    → {"dialect": "duckdb", "ddl": "CREATE VIEW sessions (…",
                                          "examples": ["…"], "scope": {…}}
@@ -715,11 +761,11 @@ GET /v1/sql/schema?since=…&until=…    → {"dialect": "duckdb", "ddl": "CREA
 |---|---|---|
 | 400 | `sql_refused` | The statement check refused it; `message` names what and `at` the character position. |
 | 400 | `sql_error` | The engine's parser or binder (unknown column, wrong types), with its message. |
-| 400 | `sql_timeout`, `sql_memory` | A limit stopped it. |
+| 400 | `sql_timeout`, `sql_memory` | A limit stopped it; the message names the setting and its value (`stopped after 15 s (search.sql.timeout)`). |
 | 400 | `sql_runtime` | It failed while running (a cast, a regex). Members get the error's kind only, never its message, since a message can quote a value; admins get the message. |
-| 403 | `forbidden` | No `sql` scope. |
-| 429 | `sql_busy` | The queue is full or the principal has two in flight. |
-| 501 | `sql_unavailable` | A LanceDB server without DuckDB (names the `-sql` image), or the extension is missing. |
+| 403 | `forbidden` | No `sql` scope, or `as` from anything but a service token. |
+| 429 | `sql_busy` | The queue is full or the principal (or the service's `as` owner) has its `per_caller` in flight (2, or its own number in `[search.sql.callers]`); the message names which, and its value. |
+| 501 | `sql_unavailable` | A LanceDB server without DuckDB (names the `-sql` image), or the extension is missing; `as` on SQLite, or on a bucket without `[search.sql.storage]`. |
 | 503 | `index_unavailable` | The index is not servable yet. |
 
 `seshi sql "<statement>"` (a table, or `--json`) calls the endpoint, or on a serverless
@@ -923,7 +969,8 @@ now 2026-11-25T12:00:00Z · as alice (member: own + org) · window 2026-10-26 �
   score`), then its matches as `#seq role tool: excerpt` lines, then `capped` when the total is
   a lower bound.
 - **`sql`:** a pipe table with the column names, `NULL` for nulls, each cell cut at 300
-  characters (`…[+n]`), then `n rows · 231 ms`, or `truncated at 200 rows: add LIMIT or
+  characters (`…[+n]`), then `n rows · 231 ms`, or with the limit that cut it, `200 rows, cut
+  at max_rows = 200: add LIMIT or aggregate` or `cut at 1 MB of rows: select fewer columns, or
   aggregate`. The same rows go in `structuredContent` (`columns`, `rows`) for clients that use
   it.
 - **Size:** each result's text stops at 30,000 characters, at a line boundary, saying so.

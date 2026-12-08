@@ -205,9 +205,13 @@ export {
 } from "./session-events";
 export type {
   AssembledSpans,
+  PlainValue,
   ReceivedSpan,
   SpanAdapter,
   SpanAttribute,
+  SpanAttributeMapper,
+  SpanAttributes,
+  SpanContent,
   SpanEvent,
   SpanLink,
   SpanPart,
@@ -215,6 +219,7 @@ export type {
   SpanStatus,
   SpanTool,
   SpanValue,
+  SpanView,
 } from "./spans";
 export type {
   SqlColumn,
@@ -222,8 +227,11 @@ export type {
   SqlIndexInfo,
   SqlRequest,
   SqlResult,
+  SqlResultLimits,
   SqlSchema,
   SqlScope,
+  SqlTimings,
+  SqlTruncatedBy,
 } from "./sql";
 export {
   codePoints,

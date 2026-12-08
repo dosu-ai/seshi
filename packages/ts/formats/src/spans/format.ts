@@ -7,13 +7,7 @@ import type {
   SpanResource,
 } from "@seshi/model";
 import { assembleSpanParts } from "./assemble";
-import {
-  genAiHasContent,
-  genAiPart,
-  genAiSessionKey,
-  type SpanAttributeMapper,
-  viewOf,
-} from "./genai";
+import { genAiPart, genAiSessionKey, type SpanAttributeMapper, spanContent, viewOf } from "./genai";
 import { readExportRequest } from "./request";
 
 export const OTLP_GENAI = "otlp-genai";
@@ -26,10 +20,7 @@ export interface SpanFormatOptions {
 export function genAiSpanAdapter(mappers: readonly SpanAttributeMapper[] = []): SpanAdapter {
   return {
     sessionKey: (span, resource) => genAiSessionKey(span, resource, mappers),
-    hasContent(span, resource) {
-      const view = viewOf(span, resource);
-      return genAiHasContent(view) || mappers.some((m) => m.hasContent?.(view) === true);
-    },
+    content: (span, resource) => spanContent(viewOf(span, resource), mappers),
     claims(span, resource) {
       const view = viewOf(span, resource);
       let merged: ReturnType<NonNullable<SpanAttributeMapper["claims"]>>;
