@@ -76,7 +76,7 @@ export function redactToolCallRecords(
     }
     let next: NormalizedRecord = record;
     if (typeof content === "string" && content !== "") {
-      const agents = record.role === "user" && "synthetic" in record && record.synthetic === true;
+      const agents = "synthetic" in record && record.synthetic === true;
       if ((options.subagent && TEXT_ROLES.has(record.role)) || agents) {
         next = withContent(record, TOOL_CALL_MARKER);
       } else if (record.role === "user" || record.role === "observation") {

@@ -25,7 +25,7 @@ export const DROID_FORMAT: FormatAdapter = {
   }),
   parent: (transcript) =>
     firstJsonlField(
-      transcript,
+      transcript.trimStart(),
       (row) => (row.type === "session_start" ? row.callingSessionId : undefined),
       1,
     ),

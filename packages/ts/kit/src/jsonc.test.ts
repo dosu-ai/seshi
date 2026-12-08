@@ -36,7 +36,7 @@ describe("JSON with comments", () => {
     const text = `{
   "hooks": {
     // audit every finished turn
-    "Stop": [{ "hooks": [{ "command": "audit" }] }],
+    "Stop": [/* local audit policy */ { "hooks": [{ "command": "audit" /* audited */ }] }],
     "Notification": [] // desktop alerts
   }
 }
@@ -57,11 +57,13 @@ describe("JSON with comments", () => {
         SessionEnd: [{ hooks: [{ command: "seshi" }] }],
       },
     });
-    // And back, the comments still there (an array that changed is written whole).
+    // And back, including comments inside the existing group and hook.
     const back = editJsonc(changed, parseJsonc(text) as Record<string, unknown>);
     expect(parseJsonc(back)).toEqual(parseJsonc(text));
     expect(back).toContain("// audit every finished turn");
     expect(back).toContain("// desktop alerts");
+    expect(back).toContain("/* local audit policy */");
+    expect(back).toContain("/* audited */");
   });
 
   it("removes a key with its own line, leaving the comments of the keys around it", () => {

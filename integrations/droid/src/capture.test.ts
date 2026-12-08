@@ -239,6 +239,7 @@ describe("Droid's files", () => {
     const chain = join(factory(), "seshi-statusline.json");
     expect(JSON.parse(readFileSync(chain, "utf8"))).toEqual({
       statusLine: theirs,
+      settingsFile: "settings.json",
       windowsShell: "cmd",
     });
     expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({
@@ -261,6 +262,26 @@ describe("Droid's files", () => {
       statusLine: theirs,
     });
     expect(existsSync(chain)).toBe(false);
+  });
+
+  it("retires a removed local status line without restoring it to user settings", async () => {
+    mkdirSync(factory());
+    const local = hooksPath(context);
+    const settings = settingsPath(context);
+    const chain = join(factory(), "seshi-statusline.json");
+    writeFileSync(local, JSON.stringify({ statusLine: { command: "local-only" } }));
+    await droidInstaller.install(context);
+    const changed = JSON.parse(readFileSync(local, "utf8"));
+    delete changed.statusLine;
+    writeFileSync(local, JSON.stringify(changed));
+    expect((await droidInstaller.plan?.(context))?.files).toContainEqual(
+      expect.objectContaining({ path: chain, action: "remove" }),
+    );
+    await droidInstaller.install(context);
+    expect(existsSync(chain)).toBe(false);
+    await droidInstaller.install(context);
+    await droidInstaller.uninstall(context);
+    expect(JSON.parse(readFileSync(settings, "utf8")).statusLine).toBeUndefined();
   });
 
   it("puts seshi's status line in the local settings when they set the one Droid shows", async () => {

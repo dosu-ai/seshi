@@ -180,7 +180,10 @@ class StalePlan extends Error {
 
 function rewrittenByBackfill(existing: SessionMetadata | null, planned: SessionMetadata): boolean {
   return (
-    existing?.head !== planned.head || existing?.redaction?.rule_set !== planned.redaction?.rule_set
+    existing?.head !== planned.head ||
+    existing?.repo !== planned.repo ||
+    existing?.parent_session_id !== planned.parent_session_id ||
+    existing?.redaction?.rule_set !== planned.redaction?.rule_set
   );
 }
 
@@ -453,39 +456,17 @@ export class Pipeline {
    * batch, an assembled session): the rules, with the tool-call pass first when the org's list
    * names the session (the source's own match, else its `repo`). A subagent's session there is
    * all its parent's tool call. */
-  private redactorFor(envelope: Envelope, options: SubmitOptions): Redactor {
+  private redactorFor(envelope: Envelope, options: SubmitOptions, storedRepo?: string): Redactor {
     const repo = envelope.repo;
     const entry =
       options.redactToolCalls ??
-      (repo === undefined ? undefined : this.toolCallsRedactedFor?.(repo));
+      (repo === undefined ? undefined : this.toolCallsRedactedFor?.(repo)) ??
+      (storedRepo && storedRepo !== repo ? this.toolCallsRedactedFor?.(storedRepo) : undefined);
     if (entry === undefined) return this.redactor;
     return withToolCallsRedacted(
       this.redactor,
       envelope.parent_session_id !== undefined ? { subagent: true } : {},
     );
-  }
-
-  /** A log upload that names no parent, with the one its session has, for a format whose logs
-   * name it (`FormatAdapter.parent`): read from the log's first line, or stored with an earlier
-   * chunk. So a subagent's session sent by a source that does not know its parent (an S3
-   * bucket, the API) is redacted and listed as its parent's. */
-  private async withParent(envelope: LogEnvelope, owner: string): Promise<LogEnvelope> {
-    if (envelope.parent_session_id !== undefined || !this.formats.namesParent(envelope.format)) {
-      return envelope;
-    }
-    const { payload } = envelope;
-    const parent =
-      (payload.offset === 0 ? this.formats.parentOf(envelope.format, payload.text) : undefined) ??
-      (payload.offset > 0
-        ? (
-            await readMetadata(
-              this.store,
-              owner,
-              archiveId(owner, envelope.format, envelope.session_key),
-            )
-          )?.parent_session_id
-        : undefined);
-    return parent ? { ...envelope, parent_session_id: parent } : envelope;
   }
 
   /** Refuse a session in a repository the org's exclude list names: nothing of it is stored. */
@@ -522,14 +503,16 @@ export class Pipeline {
       checkEnvelope(envelope);
       this.checkExcluded(envelope);
       const auth = await this.authorizer.authorize(envelope);
-      if (isLogEnvelope(envelope)) envelope = await this.withParent(envelope, auth.owner);
       const split = isLogEnvelope(envelope) ? this.split(envelope) : undefined;
       if (split) return await this.submitSplit(envelope as LogEnvelope, auth, split, options);
-      const redactor = this.redactorFor(envelope, options);
       if (!isLogEnvelope(envelope)) {
-        return await this.spans(envelope as SpanEnvelope, auth, redactor);
+        return await this.spans(
+          envelope as SpanEnvelope,
+          auth,
+          this.redactorFor(envelope, options),
+        );
       }
-      const { result, replay } = await this.log(envelope, auth, options.retractSecret, redactor);
+      const { result, replay } = await this.log(envelope, auth, options);
       this.health.count(envelope.source_id, replay ? "duplicate" : result.status);
       return result;
     } catch (err) {
@@ -652,7 +635,7 @@ export class Pipeline {
             ...(input.llm_calls ? { llm_calls: input.llm_calls } : {}),
             ...(input.redaction ? { arrived: input.redaction } : {}),
           }),
-        this.redactorFor(envelope, options),
+        options,
       );
       this.health.count(envelope.source_id, outcome.replay ? "duplicate" : outcome.result.status);
       return outcome.result;
@@ -752,8 +735,7 @@ export class Pipeline {
   private async log(
     envelope: LogEnvelope,
     auth: Authorization,
-    retractSecret: string | undefined,
-    redactor: Redactor,
+    options: SubmitOptions,
   ): Promise<Outcome> {
     const { payload } = envelope;
     if (!this.formats.has(envelope.format)) this.unsupported(envelope.format);
@@ -781,7 +763,7 @@ export class Pipeline {
         envelope,
         auth,
         (run) => this.chunk(run, payload.text, payload.offset),
-        redactor,
+        options,
       );
     }
     if (payload.text.trim() === "") throw new SessionRejected("empty", "transcript is empty");
@@ -790,6 +772,9 @@ export class Pipeline {
       payload.text,
       envelope.session_key,
     );
+    const parent =
+      envelope.parent_session_id ?? this.formats.parentOf(envelope.format, payload.text);
+    if (parent !== undefined) envelope = { ...envelope, parent_session_id: parent };
     return this.planned(
       envelope,
       auth,
@@ -797,11 +782,11 @@ export class Pipeline {
         this.whole(run, records, utf8Length(payload.text), {
           replace: envelope.replace === true,
           ...(envelope.rebuild === true ? { rebuild: true } : {}),
-          ...(retractSecret !== undefined ? { retract_secret: retractSecret } : {}),
+          ...(options.retractSecret !== undefined ? { retract_secret: options.retractSecret } : {}),
           ...(llm_calls ? { llm_calls } : {}),
           recordsBeforeCut: (bytes) => this.recordsBeforeCut(envelope, bytes),
         }),
-      redactor,
+      options,
     );
   }
 
@@ -827,7 +812,7 @@ export class Pipeline {
     envelope: Envelope,
     auth: Authorization,
     body: (run: Run) => Promise<StoreSessionResult>,
-    redactor: Redactor,
+    options: SubmitOptions,
   ): Promise<Outcome> {
     await this.layout();
     const owner = auth.owner;
@@ -845,9 +830,22 @@ export class Pipeline {
           "an org-key caller cannot write to a session whose owner was verified; that person's own token can",
         );
       }
+      // Use the same session snapshot for redaction and the guarded write, including retries.
+      const parent = envelope.parent_session_id ?? session?.parent_session_id;
+      const effective =
+        parent === undefined ? envelope : { ...envelope, parent_session_id: parent };
+      const redactor = this.redactorFor(effective, options, session?.repo);
       try {
         return {
-          result: await body({ redactor, reviewer, envelope, auth, owner, archive, session }),
+          result: await body({
+            redactor,
+            reviewer,
+            envelope: effective,
+            auth,
+            owner,
+            archive,
+            session,
+          }),
         };
       } catch (err) {
         if (!(err instanceof StalePlan)) throw err;
@@ -964,6 +962,8 @@ export class Pipeline {
     const guard = (existing: SessionMetadata | null) => {
       if (
         existing?.head !== expectedHead ||
+        existing?.repo !== session?.repo ||
+        existing?.parent_session_id !== session?.parent_session_id ||
         existing?.normalized?.prefix_sha256 !== expectedPrefix
       ) {
         throw new StalePlan();
@@ -1241,6 +1241,7 @@ export class Pipeline {
       guard,
       now: this.now,
       ...(createStubIfMissing ? { createStubIfMissing } : {}),
+      scope: { repo: run.envelope.repo, parent_session_id: run.envelope.parent_session_id },
     });
     return { status, ...shippedOf(normalized) };
   }

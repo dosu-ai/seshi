@@ -103,6 +103,9 @@ function applyLabels(
   return records.map((record, i) => {
     const id = ids[i];
     const label = id === undefined ? undefined : labels.get(id);
+    if (label?.assistantNotice && (record.role === "assistant" || record.role === "reasoning")) {
+      return { ...record, synthetic: true };
+    }
     if (!label || record.role !== "user" || id === undefined) return record;
     const out: Record<string, unknown> = { ...record };
     if (label.synthetic) out.synthetic = true;

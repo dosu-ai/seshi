@@ -118,6 +118,7 @@ export {
   type StatusLineTarget,
   savedStatusLine,
   statusLineNotes,
+  usesStatusLineChain,
 } from "./statusline";
 export {
   blankEncoded,

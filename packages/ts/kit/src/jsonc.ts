@@ -1,6 +1,6 @@
 /** JSON with comments, trailing commas and a leading byte-order mark, as Copilot CLI's
  * `settings.json` allows: read, and written by changing only the keys that differ (inside an
- * object that holds keys, its own keys, so comments among them stay; an array is written whole).
+ * container, its members are edited in place so comments among them stay).
  * The text is split into tokens, and only whole tokens are removed, so the rest of the file
  * (comments, layout) stays as it was. */
 
@@ -103,18 +103,19 @@ interface Member {
   comma?: Token;
 }
 
-/** The top-level object's members, and its braces. */
+/** Top-level members and delimiters of an object or array. */
 function members(text: string, all: Token[]): { open: Token; close: Token; list: Member[] } {
   const sig = all.filter(significant);
   const at = (n: number) => sig[n] as Token;
   const word = (n: number) => (n < sig.length ? text.slice(at(n).start, at(n).end) : "");
-  if (word(0) !== "{") throw new Error("not a JSON object");
+  const array = word(0) === "[";
+  if (!array && word(0) !== "{") throw new Error("not a JSON container");
   const list: Member[] = [];
   let n = 1;
-  while (n < sig.length && word(n) !== "}") {
-    const key = JSON.parse(word(n)) as string;
+  while (n < sig.length && word(n) !== (array ? "]" : "}")) {
+    const key = array ? String(list.length) : (JSON.parse(word(n)) as string);
     const keyStart = at(n).start;
-    n += 2; // the key and its colon
+    if (!array) n += 2; // the key and its colon
     const valueStart = at(n).start;
     let depth = 0;
     do {
@@ -189,6 +190,86 @@ function spaceBefore(text: string, at: number): number {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+type Edit = { start: number; end: number; text: string };
+function applyEdits(text: string, edits: Edit[]): string {
+  for (const edit of edits.sort((a, b) => b.start - a.start || b.end - a.end)) {
+    text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  }
+  return text;
+}
+
+function editValue(
+  text: string,
+  before: unknown,
+  next: unknown,
+  format: (v: unknown) => string,
+): string {
+  if (isObject(before) && isObject(next)) return editJsonc(text, next);
+  if (Array.isArray(before) && Array.isArray(next)) return editArray(text, before, next, format);
+  return format(next);
+}
+
+/** Retain unchanged elements, editing the changed span recursively. Remove only value and
+ * comma tokens so comments on neighbouring elements survive insertions and deletions. */
+function editArray(
+  text: string,
+  before: unknown[],
+  next: unknown[],
+  format: (v: unknown) => string,
+): string {
+  const { list, close } = members(text, tokens(text));
+  const old = before.map((v) => JSON.stringify(v));
+  const updated = next.map((v) => JSON.stringify(v));
+  let first = 0;
+  while (first < old.length && first < updated.length && old[first] === updated[first]) first++;
+  let end = old.length;
+  let nextEnd = updated.length;
+  while (end > first && nextEnd > first && old[end - 1] === updated[nextEnd - 1]) {
+    end--;
+    nextEnd--;
+  }
+  const edits: Edit[] = [];
+  for (let i = first; i < end; i++) {
+    const member = list[i] as Member;
+    if (i < nextEnd) {
+      if (old[i] !== updated[i])
+        edits.push({
+          start: member.valueStart,
+          end: member.valueEnd,
+          text: editValue(
+            text.slice(member.valueStart, member.valueEnd),
+            before[i],
+            next[i],
+            format,
+          ),
+        });
+    } else {
+      edits.push({ start: member.valueStart, end: member.valueEnd, text: "" });
+      if (member.comma) edits.push({ ...member.comma, text: "" });
+    }
+  }
+  if (nextEnd > end) {
+    const following = list[end];
+    const previous = list[end - 1];
+    const at = following?.valueStart ?? close.start;
+    let prefix = "";
+    if (previous && !previous.comma) {
+      if (previous.valueEnd === at) prefix = ", ";
+      else edits.push({ start: previous.valueEnd, end: previous.valueEnd, text: "," });
+    }
+    const suffix = following || previous?.comma ? "," : "";
+    edits.push({
+      start: at,
+      end: at,
+      text: prefix + next.slice(end, nextEnd).map(format).join(", ") + suffix,
+    });
+  } else if (nextEnd < end && end === old.length && !list.at(-1)?.comma) {
+    const comma = list[nextEnd - 1]?.comma;
+    if (comma) edits.push({ ...comma, text: "" });
+  }
+  return applyEdits(text, edits);
+}
+
 /** `text`, a JSONC object, holding `updated`: each top-level key that differs replaced, added or
  * removed, everything else as it was. An object that holds keys on both sides is edited the same
  * way inside, so comments among its keys stay. */
@@ -208,7 +289,7 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
   const firstLine = first ? aloneFrom(first.keyStart) : undefined;
   const indent = first && firstLine !== undefined ? text.slice(firstLine, first.keyStart) : "  ";
   const value = (v: unknown) => JSON.stringify(v, null, 2).split("\n").join(`${eol}${indent}`);
-  const edits: { start: number; end: number; text: string }[] = [];
+  const edits: Edit[] = [];
 
   // The file's own style at its end: a trailing comma after its last key, or none.
   const trailing = list[list.length - 1]?.comma !== undefined;
@@ -238,10 +319,7 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
     } else if (JSON.stringify(before[m.key]) !== JSON.stringify(updated[m.key])) {
       const old = before[m.key];
       const next = updated[m.key];
-      const inside =
-        isObject(old) && isObject(next) && Object.keys(old).length > 0
-          ? editJsonc(text.slice(m.valueStart, m.valueEnd), next)
-          : value(next);
+      const inside = editValue(text.slice(m.valueStart, m.valueEnd), old, next, value);
       edits.push({ start: m.valueStart, end: m.valueEnd, text: inside });
     }
   }
@@ -294,10 +372,7 @@ export function editJsonc(text: string, updated: Record<string, unknown>): strin
   }
 
   // From the end; at one place, a removal before what is added there.
-  let out = text;
-  for (const edit of edits.sort((a, b) => b.start - a.start || b.end - a.end)) {
-    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
-  }
+  let out = applyEdits(text, edits);
   // Every key gone and nothing but space left between the braces: `{}`, as it was before keys
   // were added to it.
   if (list.length > 0 && kept.length === 0 && added.length === 0) {

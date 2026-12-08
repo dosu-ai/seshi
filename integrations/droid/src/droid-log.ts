@@ -5,6 +5,7 @@
  * reads neither the time nor the model of a line, and takes Droid's own text for the person's,
  * so each line is rewritten as Claude Code's, whose parser reads all three. */
 
+import { createHash } from "node:crypto";
 import type { Injected, RecordLabels } from "@seshi/formats";
 
 type Json = Record<string, unknown>;
@@ -50,7 +51,7 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
   if (!line.includes('"session_start"') && !line.includes('"message"')) return line;
   let row: unknown;
   try {
-    row = JSON.parse(line);
+    row = JSON.parse(line.trimStart());
   } catch {
     return line;
   }
@@ -74,11 +75,13 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
   if (role !== "user" && role !== "assistant") return line;
   const content = message.content;
   if (Array.isArray(content) && content.length === 0) return " ".repeat(size);
-  const id = typeof row.id === "string" ? row.id : undefined;
-  const droids =
-    typeof message.visibility === "string" || message.systemNotice === true || handoff(content);
-  if (role === "user" && id && droids) {
-    labels.set(id, SYNTHETIC);
+  const notice = typeof message.visibility === "string" || message.systemNotice === true;
+  const synthetic = notice || (role === "user" && handoff(content));
+  let id = typeof row.id === "string" && row.id ? row.id : undefined;
+  if (synthetic) {
+    // Letta needs a source ID to attach a label. Make one stable across full and partial logs.
+    id ??= `notice-${createHash("sha256").update(line).digest("base64url").slice(0, 16)}`;
+    labels.set(id, role === "user" ? SYNTHETIC : { assistantNotice: true });
   }
   const model = role === "assistant" ? message.modelId : undefined;
   return fit({

@@ -9,6 +9,8 @@ export interface StatusLineTarget {
   label: string;
   /** The file holding the status line seshi's replaced. */
   chain: string;
+  /** Settings file this backup belongs to, for agents with multiple scopes. */
+  settingsFile?: string;
   /** Words after `statusline`, such as `--agent cursor`. */
   args: readonly string[];
   /** The shell the agent runs a status line in on Windows, when not Git Bash (Claude Code's):
@@ -16,9 +18,18 @@ export interface StatusLineTarget {
   windowsShell?: "cmd";
 }
 
-export function savedStatusLine(file: string): Record<string, unknown> | undefined {
+export function savedStatusLine(
+  file: string,
+  settingsFile?: string,
+): Record<string, unknown> | undefined {
   try {
-    const saved = (JSON.parse(readTextFile(file) ?? "") as { statusLine?: unknown }).statusLine;
+    const backup = JSON.parse(readTextFile(file) ?? "") as {
+      statusLine?: unknown;
+      settingsFile?: unknown;
+    };
+    if (settingsFile && backup.settingsFile !== undefined && backup.settingsFile !== settingsFile)
+      return undefined;
+    const saved = backup.statusLine;
     return typeof saved === "object" && saved !== null && !Array.isArray(saved)
       ? (saved as Record<string, unknown>)
       : undefined;
@@ -36,17 +47,25 @@ export function lostNote(target: StatusLineTarget): string {
   return `the status line seshi kept for you in ${target.chain} is seshi's own, saved there by an earlier seshi run through another command, so ${target.label}'s status line from before is gone: set it again in ${target.label}, then run seshi capture install to show Session Capture after it`;
 }
 
+/** Whether the command explicitly runs the backup at this target. */
+export function usesStatusLineChain(line: unknown, target: StatusLineTarget): boolean {
+  return (
+    typeof line === "string" &&
+    line.endsWith(` ${commandLine(["statusline", ...target.args, "--chain", target.chain])}`)
+  );
+}
+
 /** Whether `line` is seshi's status line: it starts with one of `lines`, or it chains the file
  * seshi keeps someone's status line in. */
 function seshis(line: unknown, lines: readonly string[], target: StatusLineTarget): boolean {
   if (isSeshiStatusline(line, lines)) return true;
-  return typeof line === "string" && line.endsWith(` --chain ${commandLine([target.chain])}`);
+  return usesStatusLineChain(line, target);
 }
 
 /** The status line kept in `target.chain`, unless it is seshi's own: an earlier seshi, run through
  * a wrapper, took its own line for someone's and kept it there, where it then ran itself. */
 function keptLine(target: StatusLineTarget, lines: readonly string[]) {
-  const saved = savedStatusLine(target.chain);
+  const saved = savedStatusLine(target.chain, target.settingsFile);
   return saved && !seshis(saved.command, lines, target) ? saved : undefined;
 }
 
@@ -75,9 +94,11 @@ export function attachStatusLine(
   }
   if (seshis(status.command, lines, target)) {
     // Its other settings (padding, `refreshInterval`) stay as they are.
-    const kept = keptLine(target, lines);
+    const chained = usesStatusLineChain(status.command, target);
+    const kept = chained ? keptLine(target, lines) : undefined;
     settings.statusLine = { ...status, command: ours(kept !== undefined) };
-    const lost = !kept && savedStatusLine(target.chain) !== undefined;
+    const lost =
+      chained && !kept && savedStatusLine(target.chain, target.settingsFile) !== undefined;
     return { notes: lost ? [lostNote(target)] : [] };
   }
   // Its other settings (Copilot's and Claude Code's `refreshInterval`) carry over to seshi's.
@@ -90,6 +111,7 @@ export function attachStatusLine(
   return {
     chain: {
       statusLine: status,
+      ...(target.settingsFile ? { settingsFile: target.settingsFile } : {}),
       ...(target.windowsShell ? { windowsShell: target.windowsShell } : {}),
     },
     notes: [chainedNote(target)],
@@ -115,7 +137,7 @@ export function detachStatusLine(
   if (kind === "other") {
     throw new Error(`${target.chain} is not a file; move it aside, then run again`);
   }
-  const saved = keptLine(target, lines);
+  const saved = usesStatusLineChain(status.command, target) ? keptLine(target, lines) : undefined;
   if (saved) settings.statusLine = saved;
   else delete settings.statusLine;
   return { touched: true, remove: kind === "file" ? [target.chain] : [] };
@@ -148,7 +170,7 @@ export function statusLineNotes(
       `${target.label}'s status line is someone else's: run seshi capture install ${installAgent} to show Session Capture after it`,
     ];
   }
-  const saved = savedStatusLine(target.chain);
-  if (!saved) return [];
+  const saved = savedStatusLine(target.chain, target.settingsFile);
+  if (!saved || !usesStatusLineChain(status?.command, target)) return [];
   return [keptLine(target, lines) ? chainedNote(target) : lostNote(target)];
 }

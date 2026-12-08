@@ -493,6 +493,7 @@ export async function recordProgress(input: {
   guard?: (existing: SessionMetadata | null) => void;
   now?: () => Date;
   createStubIfMissing?: StubInput;
+  scope?: Pick<SessionMetadata, "repo" | "parent_session_id">;
 }): Promise<void> {
   const { store, owner, normalized, createStubIfMissing } = input;
   const at = (input.now ?? (() => new Date()))().toISOString();
@@ -506,6 +507,9 @@ export async function recordProgress(input: {
       (createStubIfMissing ? newStub(owner, input.archive_id, createStubIfMissing, at) : null);
     if (!base) return null;
     const next: SessionMetadata = { ...base, normalized, updated_at: at };
+    if (!next.repo && input.scope?.repo) next.repo = input.scope.repo;
+    if (!next.parent_session_id && input.scope?.parent_session_id)
+      next.parent_session_id = input.scope.parent_session_id;
     if (base.head === undefined) next.dropped_prefix = droppedPrefixOf(normalized);
     if (input.withheld_calls !== undefined) {
       if (Object.keys(input.withheld_calls).length > 0) next.withheld_calls = input.withheld_calls;
