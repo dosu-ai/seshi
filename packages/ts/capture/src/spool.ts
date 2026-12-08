@@ -29,8 +29,7 @@ export type SpoolEntry =
       model?: string;
       /** The session's labels, resolved by a hook that saw it first (the state held none). */
       labels?: Record<string, string>;
-      /** Which repo and checkout each folder the hook judged the session by is in
-       * (`SessionState.places`). */
+      /** `placeKey` of each folder the hook judged it by (`SessionState.places`). */
       places?: Record<string, string>;
     }
   | {

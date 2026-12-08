@@ -101,7 +101,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
       ...(capture.folders ?? []).filter((f) => f !== cwd),
     ];
-    // Read now, and recorded for when a folder is gone (a worktree removed before the upload).
+    // What was recorded of its folders, for when one is gone.
     const kept = keptPlaces(state, run.agent.name, known, capture.parent_session_id);
     const { read, ...where } = placesFor(kept, cwd, others);
     const input: DecideInput = {
@@ -134,16 +134,14 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   }
   for (const capture of result.captures) {
     const { known, decision, input, place, places: read } = judge(capture);
-    // Where its folders are, recorded for a session kept out only where it is captured, or kept
-    // out by its repo: one whose folder paths alone keep it out needs none.
+    // Recorded for a captured session, or one its repo keeps out: a path rule needs no record.
     const places = decision.capture || keptOutByRepo(input, run.host.platform) ? read : undefined;
     if (!decision.capture) {
       if (capture.transcript !== undefined || capture.read)
         forgetHandedTranscript(run.host, run.agent, capture.session_id);
       outcome.skipped.push({ session_id: capture.session_id, decision });
       if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
-      // Recorded, with where its folders are, when an org or repo rule left it out, or a folder
-      // rule that went by its repo's checkout: it stays held once that folder is gone.
+      // Spooled when an org or repo rule, or a checkout's folder rule, left it out.
       const recorded =
         decision.level === "org" ||
         decision.level === "repo" ||

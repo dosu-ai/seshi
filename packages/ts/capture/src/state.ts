@@ -128,22 +128,17 @@ export interface SessionState {
    * (`403 excluded`, no `entry`). Nothing more of it is sent, whatever later happens to its folder
    * or the list, until `seshi capture resend --session` asks. What was sent before stays. */
   excluded?: { at: string; message: string; entry?: string; from?: "server" | "config" };
-  /** Which repo and checkout each of the session's folders was in when seshi first read it in one
-   * (`placeKey`), by folder. Once a folder reads otherwise (a worktree removed before the upload,
-   * a repo found around it instead, another checkout at its path), the rules seshi went by there
-   * can no longer be checked, and the session is held (`DecideInput.moved`). */
+  /** The repo and checkout each folder was first read in (`placeKey`), by folder. A folder that no
+   * longer matches holds the session (`DecideInput.moved`). */
   places?: Record<string, string>;
-  /** When a rule first kept the session out while its folders were in a repo: recorded (by a hook,
-   * the sweep or `seshi upload`) so that it is held by `places` once they are gone, and kept while
-   * its transcript can be found, in its agent's store too (`swept_at`). */
+  /** When a rule its repo decided first kept it out: recorded so it's held once the repo is gone. */
   left_out?: string;
-  /** When a `seshi upload` that skipped it by a rule first recorded it: the uploader leaves it
-   * alone until a later `seshi upload` picks it, or a hook or the sweep finds it on its own, so a
-   * rule turned on later does not send an old backfill by itself. */
+  /** When a `seshi upload` that skipped it recorded it. The uploader leaves it alone until a later
+   * `seshi upload`, a hook or the sweep finds it, so turning a rule off doesn't send an old
+   * backfill. */
   backfill_skipped?: string;
-  /** When the sweep last found it in its agent's store, for a session with records (`places`,
-   * `left_out`) and no copy of its transcript here: one not found for `KEPT_IN_STORE_MS` is
-   * forgotten. */
+  /** When the sweep last found it in its agent's store, for a session with records and no local
+   * copy: forgotten after `KEPT_IN_STORE_MS` without. */
   swept_at?: string;
   /** The last refusal. A permanent one waits until the transcript changes. */
   error?: { code: string; message: string; permanent: boolean; at: string; size?: number };
@@ -178,13 +173,12 @@ export interface CaptureState {
   problems?: { sign_in?: Problem; upload?: Problem };
 }
 
-/** How long a session with records and no copy of its transcript here stays kept once a sweep
- * that read its agent's store no longer finds it there (`SessionState.swept_at`). */
+/** How long a session with records and no local copy stays once a sweep that read its store stops
+ * finding it (`SessionState.swept_at`). */
 export const KEPT_IN_STORE_MS = 30 * 24 * 3600 * 1000;
 
-/** Which repo and checkout a folder is in, as `placeOf` reads it: its repo's root and git folder,
- * the main checkouts of a worktree around it, and where the folder's links lead. None for a folder
- * in neither, whose rules go by its path alone. */
+/** The repo and checkout a folder is in: repo root and git folder, main checkouts, and where its
+ * links lead. None outside both. */
 export function placeKey(place: {
   real?: string;
   repo?: { root: string; id?: string };
@@ -200,8 +194,7 @@ export function placeKey(place: {
   ]);
 }
 
-/** Record on `session` which repo and checkout each of `places`' folders is in (`placeKey`, by
- * folder), where it has none recorded: the first stays. Whether anything changed. */
+/** Record `places` on `session`, keeping the first per folder. Whether anything changed. */
 export function keepPlaces(
   session: SessionState,
   places: Record<string, string> | undefined,
@@ -212,7 +205,7 @@ export function keepPlaces(
   return true;
 }
 
-/** Those of `places` (`placeKey`, by folder) whose folder `session` has nothing recorded for. */
+/** Those of `places` whose folder `session` has nothing recorded for. */
 export function newPlaces(
   session: Pick<SessionState, "places">,
   places: Record<string, string> | undefined,
@@ -221,8 +214,7 @@ export function newPlaces(
   return fresh.length > 0 ? Object.fromEntries(fresh) : undefined;
 }
 
-/** What `session` and its parents recorded of the folders they were in (`places`), by folder:
- * each repo and checkout once. */
+/** What `session` and its parents recorded, by folder, each key once. */
 export function keptPlaces(
   state: CaptureState | undefined,
   agent: string,
@@ -359,9 +351,8 @@ export function markExcluded(
   session.excluded ??= { at, message: reason, entry: excluded.entry, from: excluded.from };
 }
 
-/** Record `skipped`, a session a `seshi upload` skipped by a rule (`backfill_skipped`). One a hook
- * or the sweep recorded meanwhile stays theirs, with what the backfill was told: kept out for
- * good, owner-only. */
+/** Record a session `seshi upload` skipped. If a hook or the sweep recorded it meanwhile, theirs
+ * stays, with the backfill's exclusion and owner-only merged in. */
 export function recordBackfillSkip(state: CaptureState, skipped: SessionState): void {
   const key = sessionKey(skipped.agent, skipped.session_id);
   const there = state.sessions[key];
@@ -373,8 +364,7 @@ export function recordBackfillSkip(state: CaptureState, skipped: SessionState): 
   if (skipped.visibility === "owner" && !there.stored && !there.sent) there.visibility = "owner";
 }
 
-/** The records of chats only in an agent's store that skipped backfills made (`backfill_skipped`,
- * no `path`), as `state` has them: when each was made, by key. */
+/** Backfill records of chats only in an agent's store, by key, with when each was made. */
 export function backfillSkips(state: CaptureState): Map<string, string> {
   const skips = new Map<string, string>();
   for (const [key, s] of Object.entries(state.sessions)) {
@@ -384,9 +374,8 @@ export function backfillSkips(state: CaptureState): Map<string, string> {
   return skips;
 }
 
-/** Forget each of `before` (`backfillSkips`, read before the stores were) whose agent's whole store
- * `inStore` lists (session ids, by agent) without it. One made or made again since is left: the
- * listing may predate it. */
+/** Forget each of `before` whose agent's store `inStore` lists without it. One made again since
+ * stays: the listing may predate it. */
 export function forgetBackfillsGone(
   state: CaptureState,
   before: ReadonlyMap<string, string>,

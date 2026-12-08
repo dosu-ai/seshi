@@ -94,8 +94,7 @@ export interface Place {
     /** The working folder relative to the root (`packages/api`, `/`-separated); none at the
      * root. */
     path?: string;
-    /** Which folder on this disk its shared git folder is: tells it from another repo made at the
-     * same path later (`placeKey`). Never sent. */
+    /** Identity on disk of its shared git folder (`placeKey`). Never sent. */
     id?: string;
   };
 }
@@ -152,9 +151,8 @@ export interface DecideInput {
   /** The CLI config could not be read: nothing is captured until it is fixed. */
   rulesError?: string;
   place: Place;
-  /** A folder of the session's that no longer reads as the repo and checkout seshi first read it
-   * in (a worktree removed before the upload, a repo found around it instead, another checkout at
-   * its path): the rules it went by there cannot be checked, so the session is held. */
+  /** A folder that no longer matches the repo and checkout recorded for it: its rules can't be
+   * checked, so the session is held. */
   moved?: string;
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */

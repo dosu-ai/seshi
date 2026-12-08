@@ -430,8 +430,7 @@ async function upload(
         });
     }
   }
-  // The sessions in each agent's store, for those whose whole store `--all` read: a skipped
-  // backfill's record of one no longer there is forgotten.
+  // Session ids in each store `--all` read whole, to forget backfill records of chats gone from it.
   const inStore = new Map<string, Set<string>>();
   const skippedBefore = options.all ? backfillSkips(readState(paths)) : new Map<string, string>();
   if (options.all || options.sinceMs !== undefined) {
@@ -468,15 +467,13 @@ async function upload(
   // What candidates' histories learned of parents the state knows (a parent link read from a log).
   const parents = new Map<string, SessionState>();
   const stopped: { session: SessionState; offset: number }[] = [];
-  // Where the folders of the sessions judged here are, recorded for when they are gone (a worktree
-  // removed); and the sessions a rule left out while their folders were in a repo, recorded as the
-  // sweep records them, so that a later run holds them once those folders are gone.
+  // Where judged sessions' folders are, and new sessions a rule skipped: recorded so a later run
+  // holds them once a folder's repo is gone.
   const recorded = new Map<string, Record<string, string>>();
   const leftOut: SessionState[] = [];
-  // Sessions an earlier backfill skipped that this run picks: a cancel leaves those it did not
-  // send to a later run again.
+  // Earlier backfill skips this run picks: a cancel puts back those it didn't send.
   const reopened = new Map<string, string>();
-  // Known sessions an org's exclude list kept out here, kept out for good as the uploader would.
+  // Known sessions the exclude list skipped: kept out for good, as the uploader would.
   const excluded = new Map<string, Parameters<typeof markExcluded>[1] & { reason: string }>();
   const seen = new Set<string>();
   let overLimit = 0;
@@ -549,9 +546,8 @@ async function upload(
       if (!dryRun && known && decision.excluded) {
         excluded.set(key, { ...decision.excluded, reason: decision.reason });
       }
-      // Seen here first, and kept out by its repo (`keptOutByRepo`) or by the exclude list:
-      // recorded so that a later run holds it once its repo is gone, with what this run was told
-      // (kept out for good, owner-only), and left to a later run to send (`backfill_skipped`).
+      // New, and kept out by its repo or the exclude list: recorded with this run's flags and left
+      // to a later run (`backfill_skipped`).
       const level = decision.level;
       const byPlace = level === "org" || level === "repo" || level === "folder";
       const byRepo = byPlace && places !== undefined && keptOutByRepo(input, host.platform);

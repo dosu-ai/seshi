@@ -136,8 +136,8 @@ export function withFound(
   };
 }
 
-/** What `decide` judges `history`'s session by, besides the rules; and every folder it is judged
- * by, its parents' too, as read now (`read`), to record where they are (`placeKeys`). */
+/** What `decide` judges `history`'s session by, besides the rules, and the folders read for it
+ * (`read`), to record. */
 export function historyFacts(
   agent: CaptureAgent,
   history: History,

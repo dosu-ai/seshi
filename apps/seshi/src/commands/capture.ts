@@ -1213,8 +1213,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       // Kept off before anything of it was sent: released by name, its first upload goes as any
       // other's (judged again, and kept off again if an entry still names it).
       if (session.excluded !== undefined && !session.sent) {
-        // One only in its agent's store (an OpenCode chat a backfill skipped) has no copy here
-        // yet: released all the same, for what next finds it there.
+        // A chat only in its agent's store (OpenCode) has no copy here yet: released all the same.
         const storeOnly = session.path === undefined;
         const reason = notResendable(st, { ...session, sent: true }, !storeOnly);
         if (reason) {
@@ -1222,7 +1221,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
           continue;
         }
         delete session.excluded;
-        // Asked for by name: a backfill that skipped it no longer holds it back either.
+        // Asked for by name: a backfill's skip no longer holds it either.
         delete session.backfill_skipped;
         marked.push(key);
         if (storeOnly) fromStore.push(session);

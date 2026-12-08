@@ -515,8 +515,8 @@ function onConflictReplaceOwn(retry: Retry): Handled {
   };
 }
 
-/** Whether `session` holds records (`places`, `left_out`) with no copy of its transcript here: none
- * written (a session only in its agent's store), or one a hook removed when a rule turned it off. */
+/** Whether `session` has records but no local copy: a chat only in its agent's store, or one whose
+ * copy a hook removed. */
 function recordsWithoutCopy(session: SessionState): boolean {
   const records = session.places !== undefined || session.left_out !== undefined;
   return records && !(session.path !== undefined && existsSync(session.path));
@@ -781,8 +781,7 @@ export class Uploader {
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
       if (history.unreadable) continue;
       session = await this.keepHistory(key, history, session);
-      // Which repo and checkout every folder it is judged by is in, its parents' too, recorded
-      // where nothing was: a later reading that differs holds it.
+      // Record where the folders it's judged by are, where nothing is recorded yet.
       const { read: judgedBy, ...facts } = historyFacts(agent, history, this.now());
       const place = facts.place;
       const fresh = newPlaces(session, placeKeys(judgedBy));
@@ -898,7 +897,7 @@ export class Uploader {
         keepPlaces(session, entry.places);
         // A hook saw it: no longer only a backfill's.
         delete session.backfill_skipped;
-        // A hook left it out while its folders were in a repo: kept, with where they were.
+        // A hook left it out by its repo: recorded.
         if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
@@ -950,14 +949,12 @@ export class Uploader {
     const now = this.now();
     const state = readState(this.paths);
     const additions: SessionState[] = [];
-    // Sessions a rule left out while their folders were in a repo: recorded, not counted as found,
-    // so that where their folders were still holds them once a worktree is gone.
+    // New sessions their repo kept out: recorded, not counted as found, to be held later.
     const leftOut: SessionState[] = [];
-    // Where known sessions' folders are that they have nothing recorded for (from before).
+    // Known sessions' folders with nothing recorded yet (from before).
     const knownRead = new Map<string, Record<string, string>>();
     const sweptAgain = new Set<string>();
-    // Agents with a store this sweep looked in, and those whose store it read: a session with
-    // records one no longer has can be forgotten.
+    // Stores this sweep looked in, and those it read: only a read store can say a chat is gone.
     const storesSwept = new Set<string>();
     const storesRead = new Set<string>();
     // Sessions only a skipped backfill had recorded, found by the sweep on its own.
@@ -992,10 +989,7 @@ export class Uploader {
         const known = state.sessions[key];
         if (known) {
           if (known.backfill_skipped !== undefined) foundOnItsOwn.add(key);
-          // A session found newer in the agent's store than seshi's copy: the copy catches up,
-          // for a session still captured.
-          // Which repo and checkout the folders it is judged by are in, its parents' too, where
-          // nothing was recorded (a session from before).
+          // Record its folders, its parents' too, where nothing is recorded yet (from before).
           const cwd = known.cwd ?? found.info.cwd;
           const folders = new Set([
             cwd,
@@ -1057,7 +1051,7 @@ export class Uploader {
           started,
         };
         const decision = decide(input, this.host.platform);
-        // Which repo and checkout every folder it was judged by is in, for when they are gone.
+        // Where the folders it was judged by are, for when they're gone.
         const places = placeKeys(read);
         const keep = (session: SessionState) => {
           keepPlaces(session, places);
@@ -1178,13 +1172,10 @@ export class Uploader {
         // An excluded session with no file of its own (one in an agent's database) stays recorded:
         // forgotten, a later sweep would find it as new and judge it again.
         if (!session.path && session.excluded?.entry !== undefined) continue;
-        // So does one only a skipped backfill recorded, with no file of its own: `seshi upload`
-        // forgets it once the agent's store no longer has it.
+        // So does a backfill record with no file: `seshi upload --all` forgets it.
         if (!session.path && session.backfill_skipped !== undefined) continue;
-        // So does one with records that hold it (`places`, `left_out`) and no copy here, none
-        // written or one a hook removed when a rule turned it off, while its agent's store still
-        // has it: a sweep finds it there each time (`swept_at`). It goes only once a sweep that
-        // read the store has not found it there for a while, not when the store could not be read.
+        // So does one with records and no local copy while its agent's store has it (`swept_at`):
+        // only a sweep that read the store can say it's gone.
         if (recordsWithoutCopy(session) && storesSwept.has(session.agent)) {
           const seen = Date.parse(session.swept_at ?? session.left_out ?? session.first_seen);
           if (!storesRead.has(session.agent) || now.getTime() - seen <= KEPT_IN_STORE_MS) continue;

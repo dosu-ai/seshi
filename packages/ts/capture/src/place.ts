@@ -289,8 +289,8 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
-/** Which folder on this disk a repo's shared git folder is (its device, inode and birth time):
- * another repo made at the same path has another. None when it cannot be read. */
+/** The identity on disk of a repo's shared git folder (device, inode, birth time), so another repo
+ * cloned at the same path doesn't match. */
 function gitFolderId(commonDir: string): string | undefined {
   try {
     const at = statSync(commonDir, { bigint: true });
@@ -364,8 +364,7 @@ export function placeOf(cwd: string | undefined): Place {
   return inRepo(place, findRepo(place.real ?? cwd));
 }
 
-/** `place` as it would read with its repo gone (a worktree removed before the upload): its folder,
- * by the name it was reported by, in the repo around that one, if any, else in none. */
+/** `place` as it would read with its repo gone: in the repo around it, if any, else in none. */
 export function placeWithoutRepo(place: Place): Place {
   if (place.cwd === undefined) return {};
   if (place.repo === undefined) return { cwd: place.cwd };
@@ -374,10 +373,8 @@ export function placeWithoutRepo(place: Place): Place {
   return inRepo({ cwd: place.cwd }, around, false);
 }
 
-/** Whether a session `input` keeps out is kept out by its repo: with its folders read as they
- * would be were their repos gone (`placeWithoutRepo`), it would be captured. Then where its folders
- * are is worth recording, so that it stays held once a repo is gone (`moved`); otherwise what
- * keeps it out holds without its repo. */
+/** Whether its repo is what keeps `input`'s session out: with its repos gone (`placeWithoutRepo`),
+ * it would be captured. Only then is a record worth keeping. */
 export function keptOutByRepo(
   input: DecideInput,
   platform: NodeJS.Platform = process.platform,
@@ -394,9 +391,7 @@ export function keptOutByRepo(
   return without.capture || without.frozen !== undefined;
 }
 
-/** `place`, a folder and its real path, with `repo`'s rules, remotes and branch, and the same
- * folder in each main checkout of a worktree it is in (`inMainCheckouts`, from the folder's
- * reported name too unless `fromReported` is false). */
+/** `place` with `repo`'s rules, remotes and branch, and its main-checkout folders. */
 function inRepo(
   place: Place & { cwd: string },
   repo: ReturnType<typeof findRepo>,
@@ -438,8 +433,7 @@ function inRepo(
   return place;
 }
 
-/** Which repo and checkout each of `places`' folders is in (`placeKey`), by folder, for those in
- * one: what a session records (`keepPlaces`). */
+/** `placeKey` of each folder in a repo or checkout, by folder: what a session records. */
 export function placeKeys(
   places: readonly (readonly [string | undefined, Place])[],
 ): Record<string, string> | undefined {
@@ -451,9 +445,9 @@ export function placeKeys(
   return Object.keys(keys).length > 0 ? keys : undefined;
 }
 
-/** Where a session is judged: `folder` read now (`place`), and each of `others` and the folders
- * `kept` records (`keptPlaces`), read now (`seen`); the first of them that no longer reads as the
- * repo and checkout recorded for it (`moved`). `read` is what was read, to record. */
+/** Where a session is judged: `folder` now (`place`), its other and recorded folders now (`seen`),
+ * and the first recorded folder that no longer matches its record (`moved`). `read` is what was
+ * read, to record. */
 export function placesFor(
   kept: Record<string, string[]> | undefined,
   folder: string | undefined,
