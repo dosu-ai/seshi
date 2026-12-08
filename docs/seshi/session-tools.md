@@ -488,7 +488,7 @@ The checks live in `@seshi/search` (`sql/check-sqlite.ts`, with the parser) and 
 | Memory | DuckDB: 1 GiB per database (`memory_limit`), no spilling. Both: the worker is killed above 2 GiB resident | `memory`, `worker_memory` |
 | Threads | DuckDB: 2 per worker. SQLite: 1 | `threads` |
 | Result | 1,000 rows and 1 MB of JSON, then `truncated` | `max_rows` (the caller can ask for fewer) |
-| Concurrency | 2 workers per instance; 8 queued, then 429; 2 queries in flight per principal | `workers` |
+| Concurrency | 2 workers per instance; 2 queries in flight per principal (`[search.sql.callers]` sets it per principal); 8 queued, or twice the largest allowance, then 429 | `workers`, `per_caller`, `callers` |
 | Window | `since` and `until`, default the last 30 days, at most 400 days | |
 
 SQLite's `hard_heap_limit` would bound memory inside the worker, but the spike found macOS's
@@ -718,7 +718,7 @@ GET /v1/sql/schema?since=…&until=…    → {"dialect": "duckdb", "ddl": "CREA
 | 400 | `sql_timeout`, `sql_memory` | A limit stopped it. |
 | 400 | `sql_runtime` | It failed while running (a cast, a regex). Members get the error's kind only, never its message, since a message can quote a value; admins get the message. |
 | 403 | `forbidden` | No `sql` scope. |
-| 429 | `sql_busy` | The queue is full or the principal has two in flight. |
+| 429 | `sql_busy` | The queue is full or the principal has its `per_caller` in flight (2, or its own number in `[search.sql.callers]`). |
 | 501 | `sql_unavailable` | A LanceDB server without DuckDB (names the `-sql` image), or the extension is missing. |
 | 503 | `index_unavailable` | The index is not servable yet. |
 

@@ -13,6 +13,7 @@ import {
   SqlService,
   SqlUnavailable,
   sqlCallerFor,
+  sqlMaxQueue,
   sqlViewerFor,
   sqlWindow,
 } from "./service";
@@ -109,6 +110,15 @@ describe("who sql answers as (sqlViewerFor, sqlCallerFor)", () => {
   });
 });
 
+describe("the queue (sqlMaxQueue)", () => {
+  it("holds 8, or twice the largest caller's allowance", () => {
+    expect(sqlMaxQueue({ perCaller: 2, callers: {} })).toBe(8);
+    expect(sqlMaxQueue({ perCaller: 4, callers: {} })).toBe(8);
+    expect(sqlMaxQueue({ perCaller: 2, callers: { "svc:dashboards": 8 } })).toBe(16);
+    expect(sqlMaxQueue({ perCaller: 6, callers: { "svc:a": 1 } })).toBe(12);
+  });
+});
+
 describe("SqlService", () => {
   const admin = {
     viewer: { everything: true, own: [], canRead: () => true },
@@ -116,6 +126,19 @@ describe("SqlService", () => {
     role: "admin",
     key: "ops",
   };
+
+  it("lets a caller named in callers have its own allowance, and others perCaller", async () => {
+    // A statement that runs a second or so, so the first ones are still in flight.
+    const slow =
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000) SELECT count(*) FROM n";
+    const sql = service({}, { workers: 1, perCaller: 1, callers: { dash: 3 } });
+    const dash = { ...admin, key: "dash" };
+    const held = [1, 2, 3].map(() => sql.query(dash, { sql: slow }));
+    await expect(sql.query(dash, { sql: slow })).rejects.toMatchObject({ code: "sql_busy" });
+    held.push(sql.query(admin, { sql: slow }));
+    await expect(sql.query(admin, { sql: slow })).rejects.toMatchObject({ code: "sql_busy" });
+    await Promise.all(held);
+  }, 30_000);
 
   it("answers with when, who, the window and the index", async () => {
     const answer = await service({ caught_up_at: "2026-11-25T11:59:00.000Z" }).query(admin, {

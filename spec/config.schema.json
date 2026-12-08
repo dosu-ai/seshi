@@ -2983,6 +2983,27 @@
                 }
               ]
             },
+            "per_caller": {
+              "default": 2,
+              "description": "Statements one caller (a member, an admin or a service token) may have running or waiting at once; past it, sql_busy (429). [search.sql.callers] raises or lowers it for named callers.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "callers": {
+              "default": {},
+              "description": "per_caller for named callers, by owner id: a service token is svc:<source-id>, e.g. \"svc:dashboards\" = 8. A person is counted under their current owner id, not an alias. The queue holds max(8, twice the largest of these and per_caller) statements.",
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              }
+            },
             "max_rows": {
               "default": 1000,
               "description": "Rows an answer holds at most (a caller can ask for fewer); then it is truncated.",

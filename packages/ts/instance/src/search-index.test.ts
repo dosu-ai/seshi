@@ -11,7 +11,7 @@ import {
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import { provideLance } from "@seshi/search";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildInstance, InstanceError } from "./instance";
+import { buildInstance, InstanceError, sqlSettings } from "./instance";
 import {
   LanceMissing,
   lanceLocation,
@@ -475,5 +475,23 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
     const api = await buildInstance(sqlite, { formats, env: {}, id: "t", roles: ["worker"] });
     expect(api.jobs.list().some((j) => j.name === SEARCH_JOB)).toBe(false);
     await api.close();
+  });
+});
+
+describe("[search.sql] callers (sqlSettings)", () => {
+  const config = (callers: Record<string, number>) =>
+    serverConfigSchema.parse({
+      store: { url: "s3://seshi/prod" },
+      search: { sql: { per_caller: 3, callers } },
+    });
+
+  it("takes owner ids, and refuses a key that could never match a caller", () => {
+    expect(sqlSettings(config({ "svc:dashboards": 8, "alice@example.com": 4 }), 2)).toMatchObject({
+      perCaller: 3,
+      callers: { "svc:dashboards": 8, "alice@example.com": 4 },
+    });
+    expect(() => sqlSettings(config({ "svc:Dashboards": 8 }), 2)).toThrow(
+      /search.sql.callers: 'svc:Dashboards' is not an owner id/,
+    );
   });
 });

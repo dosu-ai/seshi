@@ -211,7 +211,7 @@ named with a schema, and a CTE may read only the CTEs written before it, as Duck
 | Memory | 1 GiB inside the engine (SQLite's `hard_heap_limit`, held on Linux, where Bun carries its own SQLite, ignored by macOS's system SQLite; DuckDB's `memory_limit`, with nothing spilled to disk), and the worker is killed above 2 GiB resident | `search.sql.memory`, `search.sql.worker_memory` |
 | Threads | DuckDB: 2 per worker. SQLite: 1 | `search.sql.threads` |
 | Rows | 1,000 and 1 MB of them, then `truncated` (`--max-rows` asks for fewer) | `search.sql.max_rows` |
-| Concurrency | 2 workers, 8 statements waiting, 2 running per caller; then `429 sql_busy` | `search.sql.workers` |
+| Concurrency | 2 workers; 2 statements running or waiting per caller, and 8 waiting in all (more when a caller may have more than 4); then `429 sql_busy` | `search.sql.workers`, `search.sql.per_caller`, `search.sql.callers` |
 
 **Who may.** `sql` needs the `sql` scope. Admins have it; a service token can be given it
 (`seshi tokens create service --service reports --scope search --scope sql`); members signed in
@@ -434,7 +434,7 @@ reviewed before members got `sql` ([design](seshi/session-tools.md#the-review-ga
 | `400 sql_runtime` | It failed while running (malformed JSON, an integer overflow). A member gets no message from the engine, which could quote a row; nor for `sql_memory` |
 | `400 bad_field` | The body: an unknown field, a window that is not one or longer than 400 days |
 | `403 forbidden` | No `sql` scope (a member, unless the server sets `[search.sql] members = true`) |
-| `429 sql_busy` | Two of the caller's statements are running, or eight are waiting |
+| `429 sql_busy` | The caller has `search.sql.per_caller` statements (2, or its own number in `search.sql.callers`) running or waiting, or the queue is full |
 | `501 sql_unavailable` | A LanceDB index on a server without DuckDB (not the `seshi-server-sql` build or the `-sql` image, or its `lance` extension missing), or a SQLite index in memory |
 | `503 index_unavailable` | The index has not caught up with the change feed yet |
 
