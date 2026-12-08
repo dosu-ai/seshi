@@ -21,9 +21,10 @@ import {
   keepPlaces,
   keptPlaces,
   MAX_PAUSES,
-  newReadings,
+  newPlaces,
   newSecret,
   pauseWindows,
+  placeKey,
   readState,
   type SessionState,
   StateUnreadable,
@@ -321,74 +322,46 @@ describe("one uploader per machine", () => {
   });
 });
 
-describe("the folders a session keeps (places)", () => {
-  const place = (root: string) => ({
-    repo: { root, name: "app", remotes: ["github.com/acme/app"], config: {} },
-  });
-  it("keeps the latest reading of each repo a folder was in, beside other repos', on the session", () => {
+describe("where a session's folders were (places)", () => {
+  it("records which repo and checkout a folder is in once: the first stays", () => {
+    const at = (root: string, checkouts: string[] = []) =>
+      placeKey({ repo: { root }, checkoutFolders: checkouts.map((checkout) => ({ checkout })) });
+    expect(placeKey({})).toBeUndefined();
+    // A folder a worktree's link leads out to: in no repo, still by its checkout.
+    expect(placeKey({ checkoutFolders: [{ checkout: "/app" }] })).toBeDefined();
+    // The checkout, not the folder's names in it.
+    const names = [
+      { checkout: "/app", cwd: "/app/link" },
+      { checkout: "/app", cwd: "/app/actual", real: "/elsewhere" },
+    ];
+    expect(placeKey({ repo: { root: "/w" }, checkoutFolders: names })).toBe(at("/w", ["/app"]));
     const session: SessionState = { agent: "fake", session_id: "s", first_seen: "x" };
-    const changed = { repo: { ...place("/w").repo, config: { capture: false as const } } };
-    keepPlaces(session, { "/w": place("/w") }, "2026-12-01T00:00:00.000Z");
-    // The same repo read again replaces the reading; an older reading of it changes nothing.
-    expect(keepPlaces(session, { "/w": changed }, "2026-12-02T00:00:00.000Z")).toBe(true);
-    expect(keepPlaces(session, { "/w": place("/w") }, "2026-12-01T12:00:00.000Z")).toBe(false);
-    // Another repo at the same path (the worktree gone, a repo around it found) is kept beside it.
-    keepPlaces(session, { "/w": place("/home") }, "2026-12-03T00:00:00.000Z");
-    expect(session.places?.["/w"]).toEqual([
-      { ...place("/home"), at: "2026-12-03T00:00:00.000Z" },
-      { ...changed, at: "2026-12-02T00:00:00.000Z" },
-    ]);
-    // Every repo it was in stays, however many.
-    for (const [i, root] of ["/a", "/b", "/c"].entries()) {
-      keepPlaces(session, { "/w": place(root) }, `2026-12-0${4 + i}T00:00:00.000Z`);
-    }
-    expect(session.places?.["/w"]?.map((r) => r.repo?.root)).toEqual([
-      "/c",
-      "/b",
-      "/a",
-      "/home",
-      "/w",
-    ]);
-  });
-
-  it("finds what to keep: a reading of a repo not held there yet, or one that reads differently", () => {
-    const session: SessionState = { agent: "fake", session_id: "s", first_seen: "x" };
-    keepPlaces(session, { "/w": place("/w") }, "2026-12-01T00:00:00.000Z");
-    // The same as held: nothing to write.
-    expect(newReadings(session, { "/w": place("/w") })).toBeUndefined();
-    expect(newReadings(session, { "/w": place("/w"), "/v": place("/v") })).toEqual({
-      "/v": place("/v"),
+    expect(keepPlaces(session, { "/w": at("/w", ["/app"]) as string })).toBe(true);
+    // A later reading of the folder (the worktree gone, a repo around it) changes nothing.
+    expect(newPlaces(session, { "/w": at("/home") as string })).toBeUndefined();
+    expect(keepPlaces(session, { "/w": at("/home") as string })).toBe(false);
+    expect(newPlaces(session, { "/w": at("/home") as string, "/v": at("/v") as string })).toEqual({
+      "/v": at("/v"),
     });
-    // Its repo turned capture off since: the reading replaces the one that allowed it.
-    const off = { repo: { ...place("/w").repo, config: { capture: false as const } } };
-    expect(newReadings(session, { "/w": off })).toEqual({ "/w": off });
-    const moved = { repo: { ...place("/w").repo, remotes: ["github.com/acme/other"] } };
-    expect(newReadings(session, { "/w": moved })).toEqual({ "/w": moved });
+    expect(session.places).toEqual({ "/w": at("/w", ["/app"]) });
   });
 
-  it("reads a session's own over its parents', and nothing of another session's", () => {
+  it("reads a session's own and its parents', and nothing of another session's", () => {
     const state: CaptureState = { schema: "seshi/capture-state/1", agents: {}, sessions: {} };
-    const at = "2026-12-01T00:00:00.000Z";
-    const with_ = (
-      id: string,
-      places: Record<string, ReturnType<typeof place>>,
-      parent?: string,
-    ) => {
+    const with_ = (id: string, places: Record<string, string>, parent?: string) => {
       const session: SessionState = {
         agent: "fake",
         session_id: id,
-        first_seen: at,
+        first_seen: "x",
         ...(parent ? { parent_session_id: parent } : {}),
+        places,
       };
-      keepPlaces(session, places, at);
       state.sessions[sessionKey("fake", id)] = session;
       return session;
     };
-    with_("root", { "/a": place("/root-a"), "/b": place("/b") });
-    const child = with_("child", { "/a": place("/child-a") }, "root");
-    with_("other", { "/c": place("/c") });
-    const kept = keptPlaces(state, "fake", child);
-    expect(Object.keys(kept).sort()).toEqual(["/a", "/b"]);
-    expect(kept["/a"]?.map((r) => r.repo?.root)).toEqual(["/child-a", "/root-a"]);
+    with_("root", { "/a": "root-a", "/b": "b" });
+    const child = with_("child", { "/a": "child-a", "/b": "b" }, "root");
+    with_("other", { "/c": "c" });
+    expect(keptPlaces(state, "fake", child)).toEqual({ "/a": ["child-a", "root-a"], "/b": ["b"] });
   });
 });

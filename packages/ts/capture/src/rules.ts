@@ -149,11 +149,10 @@ export interface DecideInput {
   /** The CLI config could not be read: nothing is captured until it is fixed. */
   rulesError?: string;
   place: Place;
-  /** `place`'s folder as seshi read it before, where it reads differently now (its repo gone with a
-   * removed worktree, another repo found around it, another checkout at the same path): the
-   * session is held to the strictest of all, so what kept it out or redacted it there still does,
-   * and nothing there lets it in. */
-  was?: Place[];
+  /** A folder of the session's that no longer reads as the repo and checkout seshi first read it
+   * in (a worktree removed before the upload, a repo found around it instead, another checkout at
+   * its path): the rules it went by there cannot be checked, so the session is held. */
+  moved?: string;
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */
   toggledAt?: string;
@@ -417,6 +416,15 @@ const sharedRulesSeen: LevelRule = (input, platform) => {
     : undefined;
 };
 
+const folderMoved: LevelRule = (input) =>
+  input.moved === undefined
+    ? undefined
+    : {
+        capture: false,
+        level: "unknown",
+        reason: `${input.moved} is no longer in the repo seshi first saw it in, so its rules there cannot be checked`,
+      };
+
 const sessionOff: LevelRule = (input) =>
   input.toggle === "off"
     ? { capture: false, level: "session", reason: "turned off for this session" }
@@ -492,6 +500,7 @@ const PRECEDENCE: readonly LevelRule[] = [
   unknownFolder,
   sharedRulesHere,
   sharedRulesSeen,
+  folderMoved,
   sessionOff,
   frozenByPause,
   pausedNow,
@@ -501,29 +510,6 @@ const PRECEDENCE: readonly LevelRule[] = [
 ];
 
 export function decide(input: DecideInput, platform: NodeJS.Platform = process.platform): Decision {
-  let decision = decideAt(input, platform);
-  for (const was of input.was ?? []) {
-    decision = stricter(decision, decideAt({ ...input, place: was }, platform));
-  }
-  return decision;
-}
-
-/** The stricter of `now` and `then`, the decision by the folder as last read: off over on, and
- * redacted over not. */
-function stricter(now: Decision, then: Decision): Decision {
-  const sends = (d: Decision) => d.capture || d.frozen !== undefined;
-  const lastRead = (reason: string) => `${reason} (its folder as seshi last read it)`;
-  if (!sends(now)) return now;
-  if (!sends(then)) return { ...then, reason: lastRead(then.reason) };
-  if (now.redact_tool_calls !== undefined || then.redact_tool_calls === undefined) return now;
-  return {
-    ...now,
-    redact_tool_calls: lastRead(then.redact_tool_calls),
-    ...(then.redacted ? { redacted: then.redacted } : {}),
-  };
-}
-
-function decideAt(input: DecideInput, platform: NodeJS.Platform): Decision {
   let decision: Decision | undefined;
   for (const level of PRECEDENCE) {
     decision = level(input, platform);

@@ -25,7 +25,7 @@ import {
   type RepoConfig,
   within,
 } from "./rules";
-import { type KeptPlace, readingKey } from "./state";
+import { placeKey } from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -380,78 +380,40 @@ export function placeOf(cwd: string | undefined): Place {
   return place;
 }
 
-/** What of `place` is worth keeping for when its folder is gone, trimmed to what the rules go
- * by (`KeptPlace`). None for a folder in no repo and no worktree's checkout, whose rules go by
- * its path alone. */
-export function keepable(place: Place): Omit<KeptPlace, "at"> | undefined {
-  const repo = place.repo;
-  if (repo === undefined && place.checkoutFolders === undefined) return undefined;
-  const config = repo?.config;
-  return {
-    ...(place.real ? { real: place.real } : {}),
-    ...(place.checkoutFolders ? { checkoutFolders: place.checkoutFolders } : {}),
-    ...(repo && config
-      ? {
-          repo: {
-            root: repo.root,
-            name: repo.name,
-            remotes: repo.remotes,
-            config: {
-              ...(config.capture !== undefined ? { capture: config.capture } : {}),
-              ...(config.visibility !== undefined ? { visibility: config.visibility } : {}),
-              ...(config.invalid !== undefined ? { invalid: config.invalid } : {}),
-            },
-          },
-        }
-      : {}),
-  };
-}
-
-/** `folders` as `placeOf` reads them now, those worth keeping (`keepable`), by folder. */
-export function keepablePlaces(
+/** Which repo and checkout each of `places`' folders is in (`placeKey`), by folder, for those in
+ * one: what a session records (`keepPlaces`). */
+export function placeKeys(
   places: readonly (readonly [string | undefined, Place])[],
-): Record<string, Omit<KeptPlace, "at">> | undefined {
-  const kept: Record<string, Omit<KeptPlace, "at">> = {};
+): Record<string, string> | undefined {
+  const keys: Record<string, string> = {};
   for (const [folder, place] of places) {
-    const keep = folder ? keepable(place) : undefined;
-    if (folder && keep) kept[folder] = keep;
+    const key = placeKey(place);
+    if (folder !== undefined && key !== undefined) keys[folder] = key;
   }
-  return Object.keys(kept).length > 0 ? kept : undefined;
+  return Object.keys(keys).length > 0 ? keys : undefined;
 }
 
-/** `folder` as a session read it before (`kept`, from `keptPlaces`), where it reads differently
- * now as `fresh`: each reading of another repo or checkout (`readingKey`), as when its repo is gone
- * (a worktree removed before the upload), another repo is found around it, or another checkout
- * has the same path. */
-export function lastRead(
-  kept: Record<string, KeptPlace[]> | undefined,
-  folder: string | undefined,
-  fresh: Place,
-): Place[] {
-  if (folder === undefined) return [];
-  const now = readingKey(fresh);
-  return (kept?.[folder] ?? [])
-    .filter((r) => readingKey(r) !== now)
-    .map(({ at: _, ...read }) => ({ ...read, cwd: folder }));
-}
-
-/** Where a session is judged: `folder` read now (`place`), and as read before where that differs
- * (`was`); each of `others` read now, with its other readings too (`seen`). `read` is what was
- * read now, for keeping (`keepablePlaces`). */
+/** Where a session is judged: `folder` read now (`place`), and each of `others` and the folders
+ * `kept` records (`keptPlaces`), read now (`seen`); the first of them that no longer reads as the
+ * repo and checkout recorded for it (`moved`). `read` is what was read, to record. */
 export function placesFor(
-  kept: Record<string, KeptPlace[]> | undefined,
+  kept: Record<string, string[]> | undefined,
   folder: string | undefined,
   others: readonly string[] = [],
-): Pick<DecideInput, "place" | "was" | "seen"> & {
+): Pick<DecideInput, "place" | "seen" | "moved"> & {
   read: (readonly [string | undefined, Place])[];
 } {
-  const read = [folder, ...others].map((f) => [f, placeOf(f)] as const);
+  const named = [folder, ...others];
+  const recorded = Object.keys(kept ?? {}).filter((f) => !named.includes(f));
+  const read = [...named, ...recorded].map((f) => [f, placeOf(f)] as const);
   const [[, place] = [folder, {}], ...rest] = read;
-  const was = lastRead(kept, folder, place);
+  const moved = read.find(
+    ([f, now]) => f !== undefined && (kept?.[f] ?? []).some((key) => key !== placeKey(now)),
+  )?.[0];
   return {
     place,
-    ...(was.length > 0 ? { was } : {}),
-    seen: rest.flatMap(([f, fresh]) => [fresh, ...lastRead(kept, f, fresh)]),
+    seen: rest.map(([, now]) => now),
+    ...(moved !== undefined ? { moved } : {}),
     read,
   };
 }

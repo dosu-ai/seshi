@@ -38,7 +38,7 @@ import {
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, keepablePlaces, placeOf, placesFor } from "./place";
+import { headCommitAt, placeKeys, placeOf, placesFor } from "./place";
 import {
   type DecideInput,
   type Decision,
@@ -54,13 +54,12 @@ import { readSpool, removeSpool, type SpoolEntry } from "./spool";
 import {
   type CaptureState,
   freeze,
-  type KeptPlace,
   keepPlaces,
   keptPlaces,
   LEFT_OUT_KEPT_MS,
   labelsOpen,
   markExcluded,
-  newReadings,
+  newPlaces,
   newSecret,
   otherFolders,
   pauseWindows,
@@ -775,23 +774,12 @@ export class Uploader {
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
       if (history.unreadable) continue;
       session = await this.keepHistory(key, history, session);
-      // What is read now of every folder it is judged by, its parents' too, kept for when they are
-      // gone where it reads differently from what the session holds.
+      // Which repo and checkout every folder it is judged by is in, its parents' too, recorded
+      // where nothing was: a later reading that differs holds it.
       const { read: judgedBy, ...facts } = historyFacts(agent, history, this.now());
       const place = facts.place;
-      const fresh = newReadings(session, keepablePlaces(judgedBy));
-      // A reading before said its repo keeps its sessions to their owner: they stay so.
-      const ownerBefore =
-        session.visibility !== "owner" &&
-        (facts.was ?? []).some((p) => p.repo?.config.visibility === "owner");
-      if (fresh || ownerBefore) {
-        const at = this.now().toISOString();
-        const step = (s: SessionState) => {
-          keepPlaces(s, fresh, at);
-          if (ownerBefore) s.visibility = "owner";
-        };
-        session = (await this.save(key, step)) ?? session;
-      }
+      const fresh = newPlaces(session, placeKeys(judgedBy));
+      if (fresh) session = (await this.save(key, (s) => keepPlaces(s, fresh))) ?? session;
       const decision = this.judged(snapshot, facts);
       if (decision.excluded) {
         const excluded = decision.excluded;
@@ -900,8 +888,8 @@ export class Uploader {
           session_id: entry.session_id,
           first_seen: entry.at,
         };
-        keepPlaces(session, entry.places, entry.at);
-        // A hook left it out while its folders were in a repo: kept, with what it read there.
+        keepPlaces(session, entry.places);
+        // A hook left it out while its folders were in a repo: kept, with where they were.
         if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
@@ -954,10 +942,10 @@ export class Uploader {
     const state = readState(this.paths);
     const additions: SessionState[] = [];
     // Sessions a rule left out while their folders were in a repo: recorded, not counted as found,
-    // so that what was read of their folders still holds them once a worktree is gone.
+    // so that where their folders were still holds them once a worktree is gone.
     const leftOut: SessionState[] = [];
-    // What was read of known sessions' folders that they do not hold as it is (`newReadings`).
-    const knownRead = new Map<string, Record<string, Omit<KeptPlace, "at">>>();
+    // Where known sessions' folders are that they have nothing recorded for (from before).
+    const knownRead = new Map<string, Record<string, string>>();
     const sweptAgain = new Set<string>();
     // Agents whose store this sweep read: a left-out session one no longer has can be forgotten.
     const storesRead = new Set<string>();
@@ -987,22 +975,18 @@ export class Uploader {
         if (known) {
           // A session found newer in the agent's store than seshi's copy: the copy catches up,
           // for a session still captured.
-          // What is read of the folders it is judged by, its parents' too: where nothing was kept
-          // yet (a session from before), and, for one with no file of its own (which no upload
-          // reads), where they read differently now.
+          // Which repo and checkout the folders it is judged by are in, its parents' too, where
+          // nothing was recorded (a session from before).
           const cwd = known.cwd ?? found.info.cwd;
           const folders = new Set([
             cwd,
             ...(found.info.folders ?? []),
             ...otherFolders(state, agent.name, known, cwd),
           ]);
-          const reread = [...folders].filter(
-            (f): f is string => f !== undefined && (!known.path || !known.places?.[f]),
+          const unread = [...folders].filter(
+            (f): f is string => f !== undefined && known.places?.[f] === undefined,
           );
-          const places = newReadings(
-            known,
-            keepablePlaces(reread.map((f) => [f, placeOf(f)] as const)),
-          );
+          const places = placeKeys(unread.map((f) => [f, placeOf(f)] as const));
           if (places) knownRead.set(key, places);
           // Still in its agent's store: a left-out session with no file of its own stays kept.
           if (!known.path && known.left_out !== undefined) sweptAgain.add(key);
@@ -1056,10 +1040,10 @@ export class Uploader {
           },
           this.host.platform,
         );
-        // What was read of every folder it was judged by, kept for when they are gone.
-        const places = keepablePlaces(read);
+        // Which repo and checkout every folder it was judged by is in, for when they are gone.
+        const places = placeKeys(read);
         const keep = (session: SessionState) => {
-          keepPlaces(session, places, now.toISOString());
+          keepPlaces(session, places);
           return session;
         };
         // Kept on this machine for good: recorded so that a later change of its folder or of the
@@ -1132,7 +1116,7 @@ export class Uploader {
       }
       for (const [key, places] of knownRead) {
         const session = st.sessions[key];
-        if (session) keepPlaces(session, places, now.toISOString());
+        if (session) keepPlaces(session, places);
       }
       for (const key of sweptAgain) {
         const session = st.sessions[key];

@@ -323,7 +323,10 @@ So a session can be turned on in a folder that is off, but not in a repo the tea
 session whose folder is not known is not captured, since its repo's rule cannot be checked
 (Grok Build's transcripts do not say where they ran, so the sweep captures only Grok Build conversations
 a hook has seen). A chat in the Antigravity app with no project, its default, names no folder
-either, so none of it is captured. See [config.md](config.md#the-clis-config) for the settings.
+either, so none of it is captured. Nor is more of a session whose folder no longer reads as the
+repo seshi saw it in (a worktree removed before its upload, another checkout at its path): it is
+held until the folder is that repo again. See [config.md](config.md#the-clis-config) for the
+settings.
 
 ```sh
 seshi capture off --session         # this session (from inside the agent: the /session-capture skill)

@@ -14,12 +14,11 @@ import { writeRecent } from "./current";
 import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, keepablePlaces, placesFor } from "./place";
+import { headCommitAt, placeKeys, placesFor } from "./place";
 import { type Decision, decide, type Place, turnedOff } from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
-  type KeptPlace,
   keptPlaces,
   labelsOpen,
   otherFolders,
@@ -102,7 +101,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
       ...(capture.folders ?? []).filter((f) => f !== cwd),
     ];
-    // Read now, and kept for when a folder is gone (a worktree removed before the upload).
+    // Read now, and recorded for when a folder is gone (a worktree removed before the upload).
     const kept = keptPlaces(state, run.agent.name, known, capture.parent_session_id);
     const { read, ...where } = placesFor(kept, cwd, others);
     const decision = decide(
@@ -114,7 +113,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       },
       run.host.platform,
     );
-    return { known, decision, place: where.place, places: keepablePlaces(read) };
+    return { known, decision, place: where.place, places: placeKeys(read) };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.
@@ -142,8 +141,8 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         forgetHandedTranscript(run.host, run.agent, capture.session_id);
       outcome.skipped.push({ session_id: capture.session_id, decision });
       if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
-      // Recorded, with what was read of its folders: an org or repo rule, or a folder rule that
-      // went by its repo's checkout, still holds once that folder is gone.
+      // Recorded, with where its folders are, when an org or repo rule left it out, or a folder
+      // rule that went by its repo's checkout: it stays held once that folder is gone.
       const recorded =
         decision.level === "org" ||
         decision.level === "repo" ||
@@ -297,7 +296,7 @@ function respoolPausedSession(
   known: SessionState | undefined,
   decision: Decision,
   now: Date,
-  places: Record<string, Omit<KeptPlace, "at">> | undefined,
+  places: Record<string, string> | undefined,
 ): boolean {
   if (decision.frozen === undefined) return false;
   const pausedTranscriptMoved =

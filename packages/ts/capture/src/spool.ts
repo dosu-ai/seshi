@@ -3,7 +3,6 @@ import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { ensurePrivateDir } from "./files";
 import type { CapturePaths } from "./paths";
-import type { KeptPlace } from "./state";
 
 export const SPOOL_VERSION = 1;
 
@@ -30,8 +29,9 @@ export type SpoolEntry =
       model?: string;
       /** The session's labels, resolved by a hook that saw it first (the state held none). */
       labels?: Record<string, string>;
-      /** What the hook read of the folders it judged the session by (`CaptureState.places`). */
-      places?: Record<string, Omit<KeptPlace, "at">>;
+      /** Which repo and checkout each folder the hook judged the session by is in
+       * (`SessionState.places`). */
+      places?: Record<string, string>;
     }
   | {
       v: typeof SPOOL_VERSION;
@@ -47,7 +47,7 @@ export type SpoolEntry =
       /** The exclude-list entry that kept the session off, and the hook's reason: the session is
        * recorded as excluded for good (`SessionState.excluded`). */
       excluded?: { entry: string; from: "server" | "config"; reason: string };
-      places?: Record<string, Omit<KeptPlace, "at">>;
+      places?: Record<string, string>;
     }
   | {
       v: typeof SPOOL_VERSION;
@@ -60,7 +60,7 @@ export type SpoolEntry =
       transcript_path?: string;
       parent_session_id?: string;
       parent_stand_in?: true;
-      places?: Record<string, Omit<KeptPlace, "at">>;
+      places?: Record<string, string>;
     }
   | { v: typeof SPOOL_VERSION; kind: "retract"; at: string; agent: string; session_id: string }
   | { v: typeof SPOOL_VERSION; kind: "wake"; at: string };

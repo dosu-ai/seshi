@@ -441,34 +441,18 @@ describe("the org's exclude list (capture.exclude)", () => {
     expect(folderRule(nested, twice, "linux")?.path).toBe("/home/me/work");
   });
 
-  it("holds a session to the stricter of its folder now and as last read", () => {
+  it("holds a session whose folder no longer reads as the repo seshi first saw it in", () => {
     // A worktree of ~/payroll, removed since: now a folder in no repo.
-    const now: Place = { cwd: "/home/me/.copilot/repos/copilot-worktrees/payroll/b1" };
-    const was: Place = {
-      ...now,
-      checkoutFolders: [{ cwd: "/home/me/payroll" }],
-      repo: repo({ root: now.cwd, remotes: ["github.com/acme/payroll"] }),
-    };
-    // What kept it out there still does, and its redaction.
-    const out: CaptureRules = { ...DEFAULT_RULES, exclude: [folder("/home/me/payroll")] };
-    expect(decide({ rules: out, place: now, was: [was] }, "linux")).toMatchObject({
+    const wt = "/home/me/.copilot/repos/copilot-worktrees/payroll/b1";
+    const moved = decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, toggle: "on" });
+    expect(moved).toEqual({
       capture: false,
-      level: "org",
-      reason:
-        "the org excludes /home/me/payroll (capture.exclude) (its folder as seshi last read it)",
+      level: "unknown",
+      reason: `${wt} is no longer in the repo seshi first saw it in, so its rules there cannot be checked`,
     });
-    const redacted: CaptureRules = {
-      ...DEFAULT_RULES,
-      redactToolCalls: [folder("/home/me/payroll")],
-    };
-    expect(decide({ rules: redacted, place: now, was: [was] }, "linux")).toMatchObject({
-      capture: true,
-      redacted: { entry: "/home/me/payroll" },
-    });
-    // Nothing there lets it in: the org's remotes admitted the repo, not the folder it is now.
-    const allowed: CaptureRules = { ...DEFAULT_RULES, remotes: ["github.com/acme"] };
-    expect(decide({ rules: allowed, place: was }, "linux").capture).toBe(true);
-    expect(decide({ rules: allowed, place: now, was: [was] }, "linux").capture).toBe(false);
+    // An exclusion that matches as it is now still decides, for good.
+    const out: CaptureRules = { ...DEFAULT_RULES, exclude: [folder("/home/me/.copilot")] };
+    expect(decide({ rules: out, place: { cwd: wt }, moved: wt }).excluded).toBeDefined();
   });
 
   const exclude: CaptureRules = {

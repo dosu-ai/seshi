@@ -18,7 +18,7 @@ import { runHook, shellWord } from "./hook";
 import { type CapturePaths, capturePaths } from "./paths";
 import { captureRules, excludeRule } from "./rules-cache";
 import { readSpool, spoolCount } from "./spool";
-import { updateState } from "./state";
+import { placeKey, updateState } from "./state";
 import { statusLine } from "./status";
 
 let dir: string;
@@ -462,7 +462,7 @@ describe("runHook (F9.1)", () => {
     expect(moved.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
   });
 
-  it("records a session its worktree's checkout keeps out, with what it read of the worktree", async () => {
+  it("records a session its worktree's checkout keeps out, with the repo and checkout it is in", async () => {
     // A worktree elsewhere of ~/payroll, a folder its owner turned off.
     const main = join(dir, "payroll");
     const wt = join(dir, "wt");
@@ -480,7 +480,7 @@ describe("runHook (F9.1)", () => {
         kind: "seen",
         session_id: "a",
         cwd: wt,
-        places: { [wt]: expect.objectContaining({ checkoutFolders: [{ cwd: main }] }) },
+        places: { [wt]: placeKey({ repo: { root: wt }, checkoutFolders: [{ checkout: main }] }) },
       }),
     ]);
   });

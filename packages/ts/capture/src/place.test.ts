@@ -10,17 +10,15 @@ import {
   headCommit,
   headCommitAt,
   inFolder,
-  keepable,
-  lastRead,
   parseRepoConfig,
   pathInRepo,
+  placeKeys,
   placeOf,
   placesFor,
   repoName,
   repoRemote,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
-import type { KeptPlace } from "./state";
 
 let dir: string;
 beforeEach(() => {
@@ -387,37 +385,38 @@ describe("git files", () => {
     expect(decide({ rules, place })).toMatchObject({ capture: false, level: "folder" });
   });
 
-  it("gives a folder's last reading when it reads differently now: gone, or another repo around it", () => {
+  it("holds a folder that no longer reads as the repo seshi first saw it in, until it does again", () => {
     // The worktree sits in a home folder that is itself a repo (dotfiles).
     write("app/.git/HEAD", "ref: refs/heads/main\n");
     write("app/.git/worktrees/wt/commondir", "../..\n");
     write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
     write("home/.git/HEAD", "ref: refs/heads/main\n");
     const wt = join(dir, "home/.copilot/wt");
-    write("home/.copilot/wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
-    const fresh = placeOf(wt);
-    const kept = keepable(fresh);
-    expect(kept).toMatchObject({ checkoutFolders: [{ cwd: join(dir, "app") }] });
-    const state = { [wt]: [{ ...(kept as Omit<KeptPlace, "at">), at: "2026-12-01T00:00:00Z" }] };
-    // The same repo and checkout now: read as it is.
-    expect(lastRead(state, wt, fresh)).toEqual([]);
+    const link = `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`;
+    write("home/.copilot/wt/.git", link);
+    const kept = { [wt]: Object.values(placeKeys([[wt, placeOf(wt)]]) ?? {}) };
+    expect(kept[wt]).toHaveLength(1);
+    // The same repo and checkout now: judged as it is.
+    expect(placesFor(kept, wt)).not.toHaveProperty("moved");
+    // Its `.git` link gone, the folder left: the repo around it is found instead.
+    rmSync(join(wt, ".git"));
+    expect(placeOf(wt).repo?.root).toBe(join(dir, "home"));
+    const { read: _, ...where } = placesFor(kept, wt);
+    expect(where.moved).toBe(wt);
+    // As the uploader, status, the status line and doctor judge it: held.
+    expect(decide({ rules: DEFAULT_RULES, ...where })).toMatchObject({
+      capture: false,
+      level: "unknown",
+    });
+    // Gone altogether: held too. Back as the same worktree: its rules can be checked again.
     rmSync(wt, { recursive: true, force: true });
-    const now = placeOf(wt);
-    expect(now.repo?.root).toBe(join(dir, "home"));
-    expect(lastRead(state, wt, now)).toMatchObject([
-      { cwd: wt, checkoutFolders: [{ cwd: join(dir, "app") }] },
-    ]);
-    const { read: _, ...where } = placesFor(state, wt, [wt]);
-    const app = [{ cwd: join(dir, "app") }];
-    expect(where.was?.map((p) => p.checkoutFolders)).toEqual([app]);
-    expect(where.seen?.map((p) => p.checkoutFolders)).toEqual([undefined, app]);
-    // As the uploader, status, the status line and doctor judge it: the checkout's rule holds.
-    const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
-    expect(decide({ rules, ...where })).toMatchObject({ capture: false, level: "folder" });
+    expect(placesFor(kept, wt).moved).toBe(wt);
+    write("home/.copilot/wt/.git", link);
+    expect(placesFor(kept, wt)).not.toHaveProperty("moved");
   });
 
   it.skipIf(process.platform === "win32")(
-    "keeps a folder a worktree's link leads out to by its checkout's folder, though in no repo",
+    "records a folder a worktree's link leads out to by its checkout, though in no repo",
     () => {
       write("app/.git/HEAD", "ref: refs/heads/main\n");
       write("app/.git/worktrees/wt/commondir", "../..\n");
@@ -426,40 +425,42 @@ describe("git files", () => {
       mkdirSync(join(dir, "plain"));
       symlinkSync(join(dir, "plain"), join(dir, "wt/plain"));
       const folder = join(dir, "wt/plain");
-      const kept = keepable(placeOf(folder));
-      expect(kept).toEqual({
-        real: join(dir, "plain"),
-        checkoutFolders: [{ cwd: join(dir, "app/plain") }],
-      });
+      const keys = placeKeys([[folder, placeOf(folder)]]);
+      expect(Object.keys(keys ?? {})).toEqual([folder]);
       rmSync(join(dir, "wt"), { recursive: true, force: true });
-      const state = {
-        [folder]: [{ ...(kept as Omit<KeptPlace, "at">), at: "2026-12-01T00:00:00Z" }],
-      };
-      const { read: _, ...where } = placesFor(state, folder);
-      const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
-      expect(decide({ rules, ...where })).toMatchObject({ capture: false, level: "folder" });
+      expect(placesFor({ [folder]: Object.values(keys ?? {}) }, folder).moved).toBe(folder);
     },
   );
 
-  it("gives an earlier reading of another checkout at the same path, its root the same", () => {
-    // A worktree of app at wt, then wt reused for a worktree of web: the root's name is the same.
+  it("holds a folder another checkout took the path of, its root the same", () => {
+    // A worktree of app at wt, then wt reused for a worktree of web.
     for (const repo of ["app", "web"]) {
       write(`${repo}/.git/HEAD`, "ref: refs/heads/main\n");
       write(`${repo}/.git/worktrees/wt/commondir`, "../..\n");
       write(`${repo}/.git/worktrees/wt/HEAD`, "ref: refs/heads/wt\n");
     }
+    const wt = join(dir, "wt");
     write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
-    const before = keepable(placeOf(join(dir, "wt"))) as Omit<KeptPlace, "at">;
+    const kept = { [wt]: Object.values(placeKeys([[wt, placeOf(wt)]]) ?? {}) };
     write("wt/.git", `gitdir: ${join(dir, "web/.git/worktrees/wt")}\n`);
-    const now = placeOf(join(dir, "wt"));
-    expect(now.repo?.root).toBe(before.repo?.root);
-    const kept = { [join(dir, "wt")]: [{ ...before, at: "2026-12-01T00:00:00Z" }] };
-    expect(lastRead(kept, join(dir, "wt"), now).map((p) => p.checkoutFolders)).toEqual([
-      [{ cwd: join(dir, "app") }],
-    ]);
-    const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
-    const { read: _, ...where } = placesFor(kept, join(dir, "wt"));
-    expect(decide({ rules, ...where })).toMatchObject({ capture: false, level: "folder" });
+    expect(placeOf(wt).repo?.root).toBe(wt);
+    expect(placesFor(kept, wt).moved).toBe(wt);
+  });
+
+  it("judges by a folder recorded before though nothing names it now, as it is or held", () => {
+    // A parent's folder, recorded on its child; the parent's log, which named it, is gone.
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.seshi/config.toml", "capture = false\n");
+    const app = join(dir, "app");
+    const kept = { [app]: Object.values(placeKeys([[app, placeOf(app)]]) ?? {}) };
+    mkdirSync(join(dir, "here"));
+    const { read: _, ...where } = placesFor(kept, join(dir, "here"));
+    expect(decide({ rules: DEFAULT_RULES, ...where })).toMatchObject({
+      capture: false,
+      level: "repo",
+    });
+    rmSync(join(app, ".git"), { recursive: true, force: true });
+    expect(placesFor(kept, join(dir, "here")).moved).toBe(app);
   });
 
   it("joins a checkout and its subfolder as the platform does, at a drive or share root too", () => {

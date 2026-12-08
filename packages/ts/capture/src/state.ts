@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ShippedPrefix } from "@seshi/model";
 import { readText, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
-import type { CheckoutFolder, DecideInput, PauseWindow, RepoConfig } from "./rules";
+import type { DecideInput, PauseWindow } from "./rules";
 
 export const STATE_SCHEMA = "seshi/capture-state/1";
 
@@ -128,15 +128,14 @@ export interface SessionState {
    * (`403 excluded`, no `entry`). Nothing more of it is sent, whatever later happens to its folder
    * or the list, until `seshi capture resend --session` asks. What was sent before stays. */
   excluded?: { at: string; message: string; entry?: string; from?: "server" | "config" };
-  /** What seshi read of each of the session's folders that was in a repo or mapped to a checkout,
-   * by folder: the latest reading of each repo and checkout seen there (`readingKey`). Once a
-   * folder reads differently (a worktree removed before the upload, another repo found around it,
-   * or another checkout at the same path), the session is held to the stricter of the folder as
-   * read now and each other reading (`DecideInput.was`). */
-  places?: Record<string, KeptPlace[]>;
+  /** Which repo and checkout each of the session's folders was in when seshi first read it in one
+   * (`placeKey`), by folder. Once a folder reads otherwise (a worktree removed before the upload,
+   * a repo found around it instead, another checkout at its path), the rules seshi went by there
+   * can no longer be checked, and the session is held (`DecideInput.moved`). */
+  places?: Record<string, string>;
   /** When a rule first kept the session out while its folders were in a repo: recorded (by a hook
-   * or the sweep) so that it stays judged by `places` once they are gone, and kept while its
-   * transcript can be found, also one with no file of its own (`swept_at`). */
+   * or the sweep) so that it is held by `places` once they are gone, and kept while its transcript
+   * can be found, also one with no file of its own (`swept_at`). */
   left_out?: string;
   /** When the sweep last found it in its agent's store, for a left-out session with no file of
    * its own: one not found for `LEFT_OUT_KEPT_MS` is forgotten. */
@@ -174,102 +173,56 @@ export interface CaptureState {
   problems?: { sign_in?: Problem; upload?: Problem };
 }
 
-/** A folder as seshi read it while it was in a repo or a worktree's link led out of one, with what
- * the rules go by: its repo's root, name, remotes and the capture settings of its
- * `.seshi/config.toml`, the folder with links resolved, and the same folder in each main
- * checkout; `at` is when. */
-export interface KeptPlace {
-  at: string;
-  real?: string;
-  checkoutFolders?: CheckoutFolder[];
-  repo?: {
-    root: string;
-    name: string;
-    remotes: string[];
-    config: Pick<RepoConfig, "capture" | "visibility" | "invalid">;
-  };
-}
-
 /** How long a left-out session with no file of its own stays kept once a sweep that read its
  * agent's store no longer finds it there (`SessionState.swept_at`). */
 export const LEFT_OUT_KEPT_MS = 30 * 24 * 3600 * 1000;
 
-/** Which repo and checkout a reading of a folder is of: a later reading of the same replaces it
- * (a changed `.seshi/config.toml`), one of another is kept beside it. */
-export function readingKey(place: {
+/** Which repo and checkout a folder is in, as `placeOf` reads it: its repo's root and the main
+ * checkouts of a worktree around it. None for a folder in neither, whose rules go by its path
+ * alone. */
+export function placeKey(place: {
   repo?: { root: string };
-  checkoutFolders?: readonly CheckoutFolder[];
+  checkoutFolders?: readonly { checkout: string }[];
 }): string | undefined {
-  if (place.repo === undefined && place.checkoutFolders === undefined) return undefined;
-  return JSON.stringify([place.repo?.root ?? null, place.checkoutFolders ?? []]);
+  const checkouts = [...new Set((place.checkoutFolders ?? []).map((f) => f.checkout))];
+  if (place.repo === undefined && checkouts.length === 0) return undefined;
+  return JSON.stringify([place.repo?.root ?? null, checkouts]);
 }
 
-/** All of a reading a decision goes by: two that differ here judge a session differently. */
-function readingText(place: Omit<KeptPlace, "at">): string {
-  const repo = place.repo;
-  const config = repo?.config;
-  return JSON.stringify([
-    readingKey(place),
-    place.real ?? null,
-    repo ? [repo.name, repo.remotes, config?.capture, config?.visibility, config?.invalid] : null,
-  ]);
-}
-
-/** Keep on `session` what was read of `places`' folders at `at`: each reading over an older one
- * of the same repo and checkout, beside readings of others. Whether anything changed. */
+/** Record on `session` which repo and checkout each of `places`' folders is in (`placeKey`, by
+ * folder), where it has none recorded: the first stays. Whether anything changed. */
 export function keepPlaces(
   session: SessionState,
-  places: Record<string, Omit<KeptPlace, "at">> | undefined,
-  at: string,
+  places: Record<string, string> | undefined,
 ): boolean {
-  let changed = false;
-  for (const [folder, place] of Object.entries(places ?? {})) {
-    const readings = [...(session.places?.[folder] ?? [])];
-    const i = readings.findIndex((r) => readingKey(r) === readingKey(place));
-    const had = i >= 0 ? readings[i] : undefined;
-    if (had && had.at >= at) continue;
-    if (had) readings.splice(i, 1);
-    readings.push({ ...place, at });
-    readings.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-    session.places = { ...session.places, [folder]: readings };
-    changed = true;
-  }
-  return changed;
+  const fresh = newPlaces(session, places);
+  if (fresh === undefined) return false;
+  session.places = { ...session.places, ...fresh };
+  return true;
 }
 
-/** The readings of `read` (`keepablePlaces`, by folder) that `session` does not hold as they are:
- * of a repo and checkout it has no reading of there, or that reads differently now (its
- * `.seshi/config.toml` or remotes changed). What to keep (`keepPlaces`); none when nothing
- * changed. */
-export function newReadings(
+/** Those of `places` (`placeKey`, by folder) whose folder `session` has nothing recorded for. */
+export function newPlaces(
   session: Pick<SessionState, "places">,
-  read: Record<string, Omit<KeptPlace, "at">> | undefined,
-): Record<string, Omit<KeptPlace, "at">> | undefined {
-  const fresh = Object.entries(read ?? {}).filter(
-    ([folder, place]) =>
-      !(session.places?.[folder] ?? []).some(
-        ({ at: _, ...r }) => readingText(r) === readingText(place),
-      ),
-  );
+  places: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  const fresh = Object.entries(places ?? {}).filter(([f]) => session.places?.[f] === undefined);
   return fresh.length > 0 ? Object.fromEntries(fresh) : undefined;
 }
 
-/** What was kept of the folders `session` and its parents were in (`places`), by folder: every
- * reading, the session's own before its parents', each repo and checkout once. */
+/** What `session` and its parents recorded of the folders they were in (`places`), by folder:
+ * each repo and checkout once. */
 export function keptPlaces(
   state: CaptureState | undefined,
   agent: string,
   session: Pick<SessionState, "places" | "parent_session_id"> | undefined,
   parentId?: string,
-): Record<string, KeptPlace[]> {
-  const kept: Record<string, KeptPlace[]> = {};
-  const add = (places: Record<string, KeptPlace[]> | undefined) => {
-    for (const [folder, readings] of Object.entries(places ?? {})) {
+): Record<string, string[]> {
+  const kept: Record<string, string[]> = {};
+  const add = (places: Record<string, string> | undefined) => {
+    for (const [folder, key] of Object.entries(places ?? {})) {
       kept[folder] ??= [];
-      const list = kept[folder];
-      for (const r of readings) {
-        if (!list.some((k) => readingKey(k) === readingKey(r))) list.push(r);
-      }
+      if (!kept[folder].includes(key)) kept[folder].push(key);
     }
   };
   add(session?.places);
