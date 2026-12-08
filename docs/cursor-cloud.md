@@ -10,9 +10,13 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
 
 ## Set it up
 
-1. Create a Cursor API key (Cursor's dashboard, Integrations). A member's key reads that member's
-   agents; whether a service account's key reads the whole team's has not been checked. Team Admin
-   keys do not work with the Cloud Agents API.
+1. Create a Cursor API key (Cursor's dashboard, Integrations). The API lists only the agents of
+   the key's own account (`GET /v1/agents` lists the authenticated user's agents, per
+   [Cursor's API reference](https://cursor.com/docs/cloud-agent/api/endpoints)): a member's key
+   reads that member's agents, and a
+   [service account's](https://cursor.com/docs/account/enterprise/service-accounts) key only the
+   agents that service account started, not the team's. Team Admin keys do not work with the
+   Cloud Agents API.
 2. Add a source to `seshi.toml`. The key is a secret reference, so the file can be committed:
 
    ```toml
@@ -30,9 +34,11 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
    `api_url` replaces `https://api.cursor.com` (a test server); it must be `https`, or `http` to
    localhost only, since the key travels in a request header.
 
-   Give each agent one source. Sessions belong to the source that read them, so two sources whose
-   keys see the same agent (each member's key and a service account's key, say) store it twice,
-   once per source. Use either one source per member key or one service-account source, not both.
+   Since a key sees only its own account's agents, two sources never read the same agent. To
+   capture a team's agents, add one source per member's key; a service-account source captures
+   only the agents the service account started, such as ones an automation launched. This follows
+   Cursor's documentation and has not been checked against the live API. If two sources did see
+   one agent, each would store it under its own `svc:<id>` owner.
 3. Restart `seshi serve` (with the worker role). `seshi sync status cursor-cloud` says the source
    is polled; `seshi sync run cursor-cloud` polls it once.
 
