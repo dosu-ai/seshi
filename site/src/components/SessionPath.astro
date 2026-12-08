@@ -1,0 +1,106 @@
+---
+/**
+ * What happens to a session between the agent and the bucket: a real sequence, so it is
+ * numbered. A night-ink band in both themes, like the hero.
+ */
+import { withBase } from "./links.ts";
+
+const steps = [
+  {
+    title: "Captured",
+    text: "Hooks in the agent hand every turn to seshi as it happens. A background uploader sends what is new, and a sweep catches whatever the hooks missed.",
+  },
+  {
+    title: "Redacted",
+    text: "Secrets come out before anything is stored: on the laptop before upload, and again in the pipeline.",
+  },
+  {
+    title: "Stored",
+    text: "The session lands in your bucket (S3, R2, any store with conditional writes, or a folder) in an open, documented layout any tool can read.",
+  },
+  {
+    title: "Searched",
+    text: "People search it with seshi search and seshi sql, agents read it over MCP, and other tools use the HTTP API.",
+  },
+];
+---
+
+<section aria-labelledby="session-path" class="seshi-path">
+  <div class="seshi-path-inner">
+    <h2 id="session-path">From an agent's turn to your bucket</h2>
+    <ol>
+      {steps.map((step) => (
+        <li>
+          <h3>{step.title}</h3>
+          <p>{step.text}</p>
+        </li>
+      ))}
+    </ol>
+    <p class="seshi-path-note">
+      <a href={withBase("/architecture.svg")}>The architecture diagram</a> shows the whole
+      system on one page, and <a href={withBase("/capture/")}>Capture</a> covers turning it off
+      for a session, a folder or a repository.
+    </p>
+  </div>
+</section>
+
+<style>
+  .seshi-path {
+    width: 100vw;
+    margin: clamp(3rem, 6vw, 4.5rem) calc(50% - 50vw) 0;
+    color: #c5ccd8;
+    background: var(--seshi-night);
+    border-block: 1px solid var(--seshi-night-rule);
+  }
+  .seshi-path-inner {
+    max-width: 72rem;
+    padding: clamp(2.5rem, 6vw, 4.5rem) var(--seshi-gutter);
+    margin-inline: auto;
+  }
+  .seshi-path h2 {
+    padding: 0;
+    margin: 0;
+    color: var(--seshi-paper);
+    border: 0;
+  }
+  .seshi-path ol {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: 2rem;
+    padding: 0;
+    margin: 2rem 0 0;
+    list-style: none;
+    counter-reset: step;
+  }
+  .seshi-path li {
+    padding-top: 1rem;
+    margin: 0;
+    counter-increment: step;
+    border-top: 2px solid color-mix(in srgb, var(--seshi-mint) 45%, transparent);
+  }
+  .seshi-path h3 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 800;
+    line-height: 1.2;
+    color: var(--seshi-paper);
+  }
+  .seshi-path h3::before {
+    color: var(--seshi-mint);
+    content: counter(step) ". ";
+  }
+  .seshi-path li p {
+    margin: 0.625rem 0 0;
+    font-size: var(--sl-text-sm);
+    line-height: 1.65;
+  }
+  .seshi-path-note {
+    max-width: 44rem;
+    margin: 2.5rem 0 0;
+    color: #8b96ab;
+  }
+  .seshi-path-note a {
+    color: var(--seshi-paper);
+    text-decoration-color: var(--seshi-mint);
+  }
+</style>

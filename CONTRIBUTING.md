@@ -45,6 +45,7 @@ A Bun workspace, laid out as in the design decisions (X3,
 | `scripts/` | Repository scripts: the layer check, the generators below, the hook timing check, the release build, npm packages and smoke test (`scripts/release/`), the install scripts (`scripts/install/`), the brand outliner (`scripts/brand/`) |
 | `deploy/compose/` | The Docker kit: Compose files that run the published image, with its `.env.example` and README. `scripts/docker-kit-smoke.sh` boots it |
 | `docs/` | The user docs; [`docs/README.md`](docs/README.md) is the index. `docs/seshi/` holds the design decisions and the build notes |
+| `site/` | The documentation site, published to GitHub Pages: Astro and Starlight, built from `docs/`, `spec/openapi.yaml` and `brand/`. The home page is `site/src/home.mdx`; every other page comes from `docs/`. It has its own `package.json` and lockfile, outside the workspace. `cd site && bun install && bun run dev` serves it |
 | `brand/` | The brand files and colour tokens ([`brand/README.md`](brand/README.md)) |
 
 Packages are layered, and `bun run check` runs the layer check (`scripts/check-layers.ts`)
@@ -149,7 +150,9 @@ for each user-facing feature; keep it up to date when a feature's behaviour chan
   `seshi.example.toml` or `.env.example` where it is one most people set); a command or flag in
   `docs/cli.md` and the command's usage text; a route in `docs/server.md` and
   `spec/openapi.yaml`; the object layout in `spec/layout.md`. A change to any of those is
-  incomplete without the matching doc edit. New pages go in the index, `docs/README.md`.
+  incomplete without the matching doc edit. New pages go in the index, `docs/README.md`: its
+  tables are the site's sidebar, and the site's build (the `docs` workflow) fails on a page
+  they leave out, a page without a `# Title`, or a link to a page or heading that does not exist.
 - A route change is a `spec/openapi.yaml` change. `tests/api/openapi.test.ts` validates every
   response the server gives against the document and fails on a documented status it never
   observed, so a new status, field or route needs the document and a request in that test.
