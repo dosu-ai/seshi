@@ -137,6 +137,13 @@ export interface SpanAdapter {
   /** Whether the span carries prompt or response content: a batch where none does is from a
    * metadata-only destination (F4.5). */
   hasContent(span: ReceivedSpan, resource: SpanResource): boolean;
+  /** Whether the span comes from a producer that puts content on a few of its spans only
+   * (Claude Code: the prompt on one event, the response on another), so a batch without
+   * content is not a sign of a metadata-only sender. */
+  sparse?(span: ReceivedSpan, resource: SpanResource): boolean;
+  /** Whether the span says its content was withheld (a `<REDACTED>` prompt): a batch with
+   * such a span and no content is refused as metadata-only, sparse or not. */
+  withheld?(span: ReceivedSpan, resource: SpanResource): boolean;
   /** Identity the span asserts (X5.5): account ids, a user id. Recorded, never trusted. */
   claims?(span: ReceivedSpan, resource: SpanResource): Claims | undefined;
   /** One span → its part of the session, before redaction. Throws for a span it cannot

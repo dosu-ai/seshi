@@ -47,14 +47,26 @@ describe("search.sql", () => {
     expect(ok({}).search.sql).toEqual({
       timeout: 15_000,
       memory: 1024 ** 3,
-      worker_memory: 2 * 1024 ** 3,
+      queries_per_worker: 1,
       max_rows: 1000,
       threads: 2,
+      per_caller: 2,
+      callers: {},
       members: false,
     });
     expect(
       ok({ search: { sql: { workers: 4, timeout: "30s", memory: "256MiB" } } }).search.sql,
     ).toMatchObject({ workers: 4, timeout: 30_000, memory: 256 * 1024 ** 2 });
+  });
+
+  it("takes a per-caller allowance, and its own for named callers, from 1 to 64", () => {
+    expect(
+      ok({ search: { sql: { per_caller: 3, callers: { "svc:dashboards": 8 } } } }).search.sql,
+    ).toMatchObject({ per_caller: 3, callers: { "svc:dashboards": 8 } });
+    expect(parse({ search: { sql: { per_caller: 0 } } }).success).toBe(false);
+    expect(parse({ search: { sql: { per_caller: 65 } } }).success).toBe(false);
+    expect(parse({ search: { sql: { callers: { "svc:dashboards": 0 } } } }).success).toBe(false);
+    expect(parse({ search: { sql: { callers: { "": 4 } } } }).success).toBe(false);
   });
 
   it("refuses members = true on a SQLite index, which is not for production use with members", () => {

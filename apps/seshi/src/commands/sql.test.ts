@@ -231,7 +231,7 @@ describe("seshi sql, against a server", () => {
 
     await instance.search?.catchUp();
     expect((await seshi([COUNT, "--server", url])).code).toBe(EXIT.ok);
-    const pool = { workers: 2, busy: 0, queued: 0, restarts: 0 };
+    const pool = { workers: 2, busy: 0, queries: 0, queued: 0, restarts: 0 };
     expect((await jobs()).sql).toEqual(pool);
     expect((await cli(["workers", "status", "--server", url])).out).toContain(
       `sql workers (${instance.process}): 2 started, 0 busy, 0 queued, 0 restarted`,
