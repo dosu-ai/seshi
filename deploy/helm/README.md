@@ -32,5 +32,5 @@ SEARCH=lance deploy/helm/scripts/seshi-e2e.sh # with the shared LanceDB index in
 every config the chart renders. To move the chart to a new seshi release, change `appVersion`,
 bump `version`, and run both.
 
-The chart moved here from [dosu-ai/helm-charts](https://github.com/dosu-ai/helm-charts) at
-version 0.11.0; the published package and its address did not change.
+The chart moved here from `dosu-ai/helm-charts` at version 0.11.0; the published package and its
+address did not change.

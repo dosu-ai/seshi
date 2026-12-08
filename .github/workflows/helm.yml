@@ -132,7 +132,7 @@ jobs:
   # scripts. The GHCR package must grant this repository write access (package settings, "Manage
   # Actions access") once.
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [check, kind]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -173,4 +173,7 @@ jobs:
           else
             echo "::error::checking $registry/$name:$version: $(cat /tmp/show.err)"
             exit 1
+          fi
+          if ! HELM_REGISTRY_CONFIG=/tmp/anonymous.json helm show chart "$registry/$name" --version "$version" >/dev/null 2>&1; then
+            echo "::warning::$registry/$name is not public yet. Make it public: https://github.com/orgs/$OWNER/packages/container/charts%2F$name/settings"
           fi
