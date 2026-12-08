@@ -1851,6 +1851,31 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     },
   );
 
+  it("keeps the record of a chat the server refused once the hook removes its export", async () => {
+    const id = "ses_refused";
+    const key = `opencode:${id}`;
+    const doc = session(id, Date.now() - DAY);
+    writeOpencodeDb(database(), [doc]);
+    const stop = () =>
+      machine.seshi(["hook", "opencode", "Stop"], {
+        stdin: JSON.stringify({ session_id: id, cwd: project, export: doc }),
+      });
+    expect((await stop()).code).toBe(0);
+    expect((await daemon()).summary.uploaded).toBe(1);
+    // The server refuses it as excluded (no entry), and its record is older than a day.
+    const st = state();
+    st.sessions[key].excluded = { at: "2026-01-01T00:00:00Z", message: "excluded" };
+    st.sessions[key].first_seen = "2026-01-01T00:00:00Z";
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(st), { mode: 0o600 });
+    expect((await stop()).code).toBe(0);
+    expect(existsSync(copy(id))).toBe(false);
+    await daemon();
+    expect(state().sessions[key]).toMatchObject({ excluded: { message: "excluded" } });
+    expect(state().sessions[key].path).toBeUndefined();
+    // Forgotten, the next sweep would find the chat as new and send it again.
+    expect((await daemon()).summary.uploaded).toBe(0);
+  });
+
   it("forgets a skipped backfill's record of a chat the database no longer has", async () => {
     // The project's repo turns capture off.
     mkdirSync(join(project, ".git"));

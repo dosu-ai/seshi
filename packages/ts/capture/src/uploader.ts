@@ -1088,7 +1088,7 @@ export class Uploader {
           continue;
         }
         if (!decision.capture && decision.frozen === undefined) {
-          // Kept out by a rule while in a repo: recorded, to stay held once the repo is gone.
+          // Kept out while in a repo, whatever kept it out: recorded, to stay held once the repo is gone.
           if (places) {
             leftOut.push(
               keep({
@@ -1173,8 +1173,8 @@ export class Uploader {
             session.path = found;
             continue;
           }
-          // A hook removes seshi's export when the chat is excluded. Keep its refusal just
-          // as for a chat that was excluded before its first export.
+          // The hook removed seshi's export of an excluded chat: it's now one with no file of its
+          // own, recorded as below.
           if (
             session.excluded &&
             agent?.stored &&

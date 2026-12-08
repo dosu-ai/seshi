@@ -154,7 +154,8 @@ export interface DecideInput {
   /** A folder that no longer matches the repo and checkout recorded for it: its rules can't be
    * checked, so the session is held. */
   moved?: string;
-  /** Reason saved when the session was excluded. A named resend clears it. */
+  /** Why the exclude list or the server kept the session out (`SessionState.excluded`): it
+   * stays out until `seshi capture resend --session`. */
   priorExclusion?: string;
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */
@@ -425,7 +426,7 @@ const previouslyExcluded: LevelRule = (input) =>
     : {
         capture: false,
         level: "session",
-        reason: `previously excluded (${input.priorExclusion}). Use seshi capture resend --session <id> to check it again.`,
+        reason: `excluded earlier: ${input.priorExclusion}; seshi capture resend --session checks it again`,
       };
 
 const folderMoved: LevelRule = (input) =>

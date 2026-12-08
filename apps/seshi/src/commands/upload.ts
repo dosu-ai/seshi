@@ -545,7 +545,7 @@ async function upload(
       if (!dryRun && known && decision.excluded) {
         excluded.set(key, { ...decision.excluded, reason: decision.reason });
       }
-      // New, and kept out by a rule while in a repo, or by the exclude list: recorded with this
+      // New, and kept out while in a repo, or by the exclude list anywhere: recorded with this
       // run's flags and left to a later run (`backfill_skipped`).
       if (!dryRun && !known && decision.frozen === undefined && (places || decision.excluded)) {
         const at = now.toISOString();
