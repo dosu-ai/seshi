@@ -38,8 +38,7 @@ export function legacyHookPrograms(
   hooks: readonly (readonly [string, readonly unknown[]])[],
   corroborated: (program: string) => boolean,
   known: readonly string[],
-  strict: boolean,
-): string[] {
+): { programs: string[]; unresolved: string[] } {
   const events = new Map<string, Set<string>>();
   for (const [event, entries] of hooks) {
     const suffix = ` hook ${agent} ${event}`;
@@ -64,12 +63,7 @@ export function legacyHookPrograms(
         (!recognized || seen.size === hooks.length || corroborated(program)),
     )
     .map(([program]) => program);
-  if (strict && ambiguous.length) {
-    throw new Error(
-      `cannot identify the previous ${agent} capture command among ${ambiguous.join(", ")}; run seshi capture uninstall ${agent} --command <previous-program> before reinstalling`,
-    );
-  }
-  return recovered;
+  return { programs: recovered, unresolved: ambiguous };
 }
 
 /** Exact status-line commands Seshi installed, in either the active settings or its backup. */

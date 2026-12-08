@@ -177,7 +177,11 @@ export interface InstallPlan {
 
 export interface Installer {
   /** Identify wrappers left by releases that did not record their command. */
-  legacyPrograms?(context: InstallContext, strict: boolean): string[];
+  legacyPrograms?(context: InstallContext): {
+    programs: string[];
+    unresolved: string[];
+    nested?: string[];
+  };
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
   /** What `install` would write and remove, read without writing anything; throws as `install`

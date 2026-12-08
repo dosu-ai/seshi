@@ -431,7 +431,7 @@ function hasNotice(context: InstallContext): boolean {
 }
 
 export const codexInstaller: Installer = {
-  legacyPrograms(context, strict) {
+  legacyPrograms(context) {
     const known = installedCommandLines(context, skillsDir(context));
     const path = hooksPath(context);
     const table = hooksTable(readJsonConfig(path), path);
@@ -463,17 +463,13 @@ export const codexInstaller: Installer = {
       candidates.add(commandLine(words.slice(0, at)));
       words = words.slice(at + HOOK_WORDS.length + 1);
     }
-    const recovered = legacyHookPrograms(AGENT, hooks, (p) => candidates.has(p), known, strict);
-    if (strict) {
-      const unidentified = [...candidates].find(
-        (p) => !isSeshiCommand(p, [...known, ...recovered]),
-      );
-      if (unidentified)
-        throw new Error(
-          `cannot identify the previous Codex notifier ${unidentified}; run seshi capture uninstall codex --command <previous-program> before reinstalling`,
-        );
+    const legacy = legacyHookPrograms(AGENT, hooks, (p) => candidates.has(p), known);
+    const identified = [...known, ...legacy.programs];
+    for (const program of candidates) {
+      if (!isSeshiCommand(program, identified) && !legacy.unresolved.includes(program))
+        legacy.unresolved.push(program);
     }
-    return recovered;
+    return { ...legacy, nested: [...candidates].slice(1) };
   },
 
   detect: (host) => existsSync(codexDir(host)),

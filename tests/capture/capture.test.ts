@@ -1126,6 +1126,34 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     });
   });
 
+  it("keeps legacy tracking until the last confirmed notify-only wrapper is removed", async () => {
+    const dir = join(machine.dir, ".codex");
+    mkdirSync(dir, { recursive: true });
+    const config = join(dir, "config.toml");
+    expect((await machine.seshi(["capture", "install", "codex"])).code).toBe(0);
+    expect((await machine.seshi(["capture", "uninstall", "codex"])).code).toBe(0);
+    const old = state();
+    old.agents.codex = { installed_at: new Date().toISOString() };
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(old));
+    const hook = ["hook", "codex", "notify"];
+    writeFileSync(
+      config,
+      `notify = ${JSON.stringify(["outer", ...hook, "--", "inner", ...hook])}\n`,
+    );
+    const uninstall = (cmd: string) =>
+      machine.seshi(["capture", "uninstall", "codex", "--command", cmd]);
+    const inner = await uninstall("inner");
+    expect(inner.code).not.toBe(0);
+    expect(state().agents.codex).toBeDefined();
+    const outer = await uninstall("outer");
+    expect(outer.code).not.toBe(0);
+    expect(outer.out + outer.err).toContain("inner");
+    expect(state().agents.codex).toBeDefined();
+    expect((await uninstall("inner")).code).toBe(0);
+    expect(state().agents.codex).toBeUndefined();
+    expect(readFileSync(config, "utf8")).not.toContain("notify");
+  });
+
   it("knows an install through --command by the command it recorded, in status and uninstall", async () => {
     const claude = join(machine.dir, ".claude");
     mkdirSync(claude, { recursive: true });

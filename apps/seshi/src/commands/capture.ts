@@ -431,8 +431,10 @@ export async function planCaptureInstall(
     try {
       if (!installer.plan) throw new Error(`seshi cannot preview its install for ${agent.name}`);
       if (recorded[agent.name] && !installedCommand({ agents: recorded }, agent.name)) {
-        const legacy = installer.legacyPrograms?.({ ...host, command }, true);
-        if (legacy?.length) plan.legacyPrograms = legacy;
+        const legacy = installer.legacyPrograms?.({ ...host, command });
+        if (legacy?.unresolved.length)
+          throw new Error(legacyCommandNote(agent.name, legacy.unresolved));
+        if (legacy?.programs.length) plan.legacyPrograms = legacy.programs;
       }
       const { files, notes } = await installer.plan({
         legacyPrograms: plan.legacyPrograms,
@@ -680,6 +682,10 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
 export const TEAM_VISIBILITY_NOTE =
   'Your team can read new sessions unless your admin changed default_visibility. To keep one private: /session-capture unshare in the session, or visibility = "owner" in a repo\'s .seshi/config.toml.';
 
+function legacyCommandNote(agent: string, programs: string[]): string {
+  return `cannot identify which remaining ${agent} hooks belong to seshi: ${programs.join(", ")}. For a Seshi wrapper, run seshi capture uninstall ${agent} --command <previous-program>`;
+}
+
 async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
   const agents = await namedAgents(ctx, json, args.positionals);
   if (typeof agents === "number") return agents;
@@ -712,9 +718,31 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       const context = contextOf(agent.name);
       const legacy =
         recorded?.agents[agent.name] && !installedCommand(recorded, agent.name)
-          ? agent.installer.legacyPrograms?.(context, !args.command)
+          ? agent.installer.legacyPrograms?.(context)
           : undefined;
-      const report = await agent.installer.uninstall({ ...context, legacyPrograms: legacy });
+      if (legacy?.unresolved.length && !args.command)
+        throw new Error(legacyCommandNote(agent.name, legacy.unresolved));
+      const report = await agent.installer.uninstall({
+        ...context,
+        legacyPrograms: legacy?.programs,
+      });
+      if (legacy?.unresolved.length) {
+        const after = agent.installer.legacyPrograms?.(context);
+        if (after?.nested?.includes(commandLine(context.command))) {
+          throw new Error(
+            `the specified command is still chained under an unidentified ${agent.name} notifier; remove its reference from the notifier configuration or identify the outer Seshi wrapper first`,
+          );
+        }
+        const remaining = after?.unresolved ?? [];
+        if (remaining.length) {
+          const note = legacyCommandNote(agent.name, remaining);
+          if (report.changed.length)
+            throw new Error(
+              `${note}. If these belong to another tool, repeat this uninstall with the same --command to leave them configured.`,
+            );
+          report.notes.push(`left the other configured hooks in place: ${remaining.join(", ")}`);
+        }
+      }
       if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });
     } catch (err) {
@@ -833,7 +861,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       try {
         const legacyPrograms =
           state.agents[agent.name] && !command
-            ? installer.legacyPrograms?.(context, false)
+            ? installer.legacyPrograms?.(context)?.programs
             : undefined;
         status = await installer.status({ ...context, legacyPrograms });
       } catch {

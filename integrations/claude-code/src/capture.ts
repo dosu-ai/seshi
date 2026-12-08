@@ -416,7 +416,7 @@ function prepare(context: InstallContext) {
 }
 
 export const claudeCodeInstaller: Installer = {
-  legacyPrograms(context, strict) {
+  legacyPrograms(context) {
     const known = installedCommandLines(context, skillsDir(context));
     const settings = readJsonConfig(settingsPath(context));
     const table = hooksOf(settings);
@@ -428,7 +428,7 @@ export const claudeCodeInstaller: Installer = {
         ] as const,
     );
     const evidence = legacyStatusLine(settings, statusTarget(context));
-    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+    return legacyHookPrograms(AGENT, hooks, evidence, known);
   },
 
   // A Claude Code that was installed but never started has no ~/.claude yet: its binary on the

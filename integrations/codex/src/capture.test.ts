@@ -225,11 +225,11 @@ describe("the installer (F9.6)", () => {
     mkdirSync(join(home, ".codex"));
     const words = ["old-wrapper", "hook", "codex", "notify"];
     writeFileSync(config(), `notify = ${JSON.stringify(words)}\n`);
-    expect(() => codexInstaller.legacyPrograms?.({ ...host, ...context }, true)).toThrow(
-      "previous Codex notifier",
-    );
+    expect(codexInstaller.legacyPrograms?.({ ...host, ...context })?.unresolved).toEqual([
+      "old-wrapper",
+    ]);
     const explicit = { ...host, command: ["old-wrapper"] };
-    expect(codexInstaller.legacyPrograms?.(explicit, true)).toEqual([]);
+    expect(codexInstaller.legacyPrograms?.(explicit)?.unresolved).toEqual([]);
     await codexInstaller.uninstall(explicit);
     expect(readFileSync(config(), "utf8")).toBe("");
   });
