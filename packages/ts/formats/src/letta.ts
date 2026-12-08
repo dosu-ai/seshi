@@ -21,6 +21,9 @@ export type LettaSource = TranscriptTrajectorySource;
 
 export interface LettaAdapterOptions {
   source: LettaSource;
+  /** The library's parser for the transcript after `prepare`, when that is another agent's shape
+   * (Droid's log, rewritten as Claude Code's). The meta record still names `source`. */
+  parser?: LettaSource;
   chunkable?: boolean;
   revision?: number;
   detect?: FormatDetection;
@@ -113,6 +116,13 @@ function applyLabels(
   });
 }
 
+/** `records` with the meta record naming `source`. */
+function renamedSource(records: NormalizedRecord[], source: LettaSource): NormalizedRecord[] {
+  const meta = records[0];
+  if (meta?.role !== "meta") return records;
+  return [{ ...meta, source } as NormalizedRecord, ...records.slice(1)];
+}
+
 /** `records` with the meta record's `agent_version` set to `version`, when both are there. */
 export function withAgentVersion(
   records: NormalizedRecord[],
@@ -148,6 +158,7 @@ export function firstJsonlField(
 
 export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
   const { source, prepare, inject, finish, calls, toolSizes } = options;
+  const parser = options.parser ?? source;
   return {
     source,
     chunkable: options.chunkable ?? true,
@@ -160,16 +171,17 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
       const labels = injected?.labels;
       let records: NormalizedRecord[];
       if (chunk) {
-        const run = lettaChunk(source, prepared, chunk);
+        const run = lettaChunk(parser, prepared, chunk);
         records = labels?.size ? applyLabels(run.records, run.ids, labels) : run.records;
       } else if (labels?.size) {
         // The canonical run, which the chunk path uses too: the same records, each with the id
         // of the item it came from, so labels are matched by construction.
-        const run = canonical(source, prepared, {}, "seshi");
+        const run = canonical(parser, prepared, {}, "seshi");
         records = applyLabels(run.records, run.ids, labels);
       } else {
-        records = letta({ source, transcript: prepared }).records;
+        records = letta({ source: parser, transcript: prepared }).records;
       }
+      if (parser !== source) records = renamedSource(records, source);
       records = withToolSizes(records, toolSizes?.(transcript, chunk));
       const finished = withAgentVersion(
         finish ? finish(records, transcript) : records,
