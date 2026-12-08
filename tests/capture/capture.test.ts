@@ -1142,6 +1142,8 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     );
     const uninstall = (cmd: string) =>
       machine.seshi(["capture", "uninstall", "codex", "--command", cmd]);
+    expect((await uninstall("wrong-wrapper")).code).not.toBe(0);
+    expect(state().agents.codex).toBeDefined();
     const inner = await uninstall("inner");
     expect(inner.code).not.toBe(0);
     expect(state().agents.codex).toBeDefined();
@@ -1152,6 +1154,27 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect((await uninstall("inner")).code).toBe(0);
     expect(state().agents.codex).toBeUndefined();
     expect(readFileSync(config, "utf8")).not.toContain("notify");
+  });
+
+  it("preserves an explicitly identified foreign legacy notifier and clears tracking", async () => {
+    mkdirSync(join(machine.dir, ".codex"), { recursive: true });
+    expect((await machine.seshi(["capture", "install", "codex"])).code).toBe(0);
+    const legacy = state();
+    delete legacy.agents.codex.command;
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(legacy));
+    const config = join(machine.dir, ".codex", "config.toml");
+    const line = 'notify = ["audit", "hook","codex","notify"]\n';
+    writeFileSync(config, line);
+    const result = await machine.seshi([
+      "capture",
+      "uninstall",
+      "codex",
+      "--keep-command",
+      "audit",
+    ]);
+    expect(result.code, result.err).toBe(0);
+    expect(readFileSync(config, "utf8")).toBe(line);
+    expect(state().agents.codex).toBeUndefined();
   });
 
   it("knows an install through --command by the command it recorded, in status and uninstall", async () => {
