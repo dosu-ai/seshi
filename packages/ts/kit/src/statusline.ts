@@ -1,5 +1,11 @@
 import { lstatSync } from "node:fs";
-import { commandLine, isSeshiCommand, isSeshiStatusline, readTextFile } from "./files";
+import {
+  commandLine,
+  commandWords,
+  isSeshiCommand,
+  isSeshiStatusline,
+  readTextFile,
+} from "./files";
 
 /** Where an agent's status line setting lives (`settings.statusLine`), and where install keeps a
  * status line someone else set up, which seshi's runs first (`seshi statusline --chain <file>`);
@@ -87,12 +93,15 @@ export function lostNote(target: StatusLineTarget): string {
   return `the status line seshi kept for you in ${target.chain} is seshi's own, saved there by an earlier seshi run through another command, so ${target.label}'s status line from before is gone: set it again in ${target.label}, then run seshi capture install to show Session Capture after it`;
 }
 
-/** Whether the command explicitly runs the backup at this target. */
+/** Whether `line` runs seshi's status line with the file in `target.chain` first: its
+ * `--chain` names that file, however the path is quoted. */
 export function usesStatusLineChain(line: unknown, target: StatusLineTarget): boolean {
-  return (
-    typeof line === "string" &&
-    line.endsWith(` ${commandLine(["statusline", ...target.args, "--chain", target.chain])}`)
-  );
+  if (typeof line !== "string") return false;
+  const words = commandWords(line);
+  const run = words.indexOf("statusline");
+  const at = run === -1 ? -1 : words.indexOf("--chain", run + 1);
+  const file = at === -1 ? undefined : words[at + 1];
+  return file !== undefined && commandLine([file]) === commandLine([target.chain]);
 }
 
 /** Whether `line` is seshi's status line: it starts with one of `lines`, or it chains the file
