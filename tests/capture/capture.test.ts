@@ -1190,6 +1190,39 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect(state().agents.codex).toBeUndefined();
   });
 
+  it("says how to go on when install stops, and keeps a program only where it is listed", async () => {
+    mkdirSync(join(machine.dir, ".claude"), { recursive: true });
+    mkdirSync(join(machine.dir, ".codex"), { recursive: true });
+    expect((await machine.seshi(["capture", "install", "claude-code", "codex"])).code).toBe(0);
+    const legacy = state();
+    delete legacy.agents.codex.command;
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(legacy));
+    const config = join(machine.dir, ".codex", "config.toml");
+    const line = 'notify = ["audit", "hook", "codex", "notify"]\n';
+    writeFileSync(config, line);
+    const settings = join(machine.dir, ".claude", "settings.json");
+    const installed = readFileSync(settings, "utf8");
+    // Both answers are uninstall's, also when install stopped.
+    const stopped = await machine.seshi(["capture", "install", "codex"]);
+    expect(stopped.code).not.toBe(0);
+    expect(stopped.out + stopped.err).toContain(
+      "seshi capture uninstall codex --keep-command <program>; then seshi capture install codex again",
+    );
+    // A program no agent lists is refused before anything is removed.
+    const typo = await machine.seshi(["capture", "uninstall", "--keep-command", "audti"]);
+    expect(typo.code).toBe(2);
+    expect(readFileSync(settings, "utf8")).toBe(installed);
+    expect(Object.keys(state().agents).sort()).toEqual(["claude-code", "codex"]);
+    // With no agent named, it applies to Codex, which lists it; Claude Code is uninstalled as usual.
+    const all = await machine.seshi(["capture", "uninstall", "--keep-command", "audit"]);
+    expect(all.code, all.out + all.err).toBe(0);
+    expect(readFileSync(settings, "utf8")).not.toContain("hook claude-code");
+    expect(readFileSync(config, "utf8")).toBe(line);
+    expect(state().agents).toEqual({});
+    expect((await machine.seshi(["capture", "install", "codex"])).code).toBe(0);
+    expect(readFileSync(config, "utf8")).toContain('"--","audit","hook","codex","notify"');
+  });
+
   it("knows an install through --command by the command it recorded, in status and uninstall", async () => {
     const claude = join(machine.dir, ".claude");
     mkdirSync(claude, { recursive: true });

@@ -42,8 +42,9 @@ export function chainedNote(target: StatusLineTarget): string {
   return `${target.label} already had a status line: seshi's now shows after it (yours is kept in ${target.chain}, and seshi capture uninstall puts it back)`;
 }
 
-/** Recover pre-state wrappers only when the installed event set and an independent Seshi
- * setting agree. A partial or ambiguous install needs the old command to be identified. */
+/** For an install from before the state recorded its command: the programs among `hooks` that
+ * ran seshi, known when one has every event and another setting of seshi's names it
+ * (`corroborated`), and those in seshi's form that nothing places. */
 export function legacyHookPrograms(
   agent: string,
   hooks: readonly (readonly [string, readonly unknown[]])[],
@@ -77,7 +78,8 @@ export function legacyHookPrograms(
   return { programs: recovered, unresolved: ambiguous };
 }
 
-/** Exact status-line commands Seshi installed, in either the active settings or its backup. */
+/** Whether `settings`' status line, or the one kept in `target.chain`, is exactly the one seshi
+ * writes for a program. */
 export function legacyStatusLine(
   settings: Record<string, unknown>,
   target: StatusLineTarget,
