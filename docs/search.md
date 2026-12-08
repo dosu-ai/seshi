@@ -483,7 +483,9 @@ the service is the gate.
   check is the only wall.
 - Each owner the service asks as has their own `per_caller` allowance (the service's own in
   `[search.sql.callers]`, when it has one), so one busy user does not hold the others' places.
-  The workers and the queue are shared as before: size `search.sql.workers` to the users.
+  The workers and the queue are shared as before, and nothing caps the service's statements
+  across all its owners but the queue: a service asking as many owners at once can keep every
+  worker busy and fill the queue, so size `search.sql.workers` to its users.
 - An error is worded for a member, as below.
 
 A member's `runtime`, `memory` and `internal` errors carry seshi's words, not the engine's,

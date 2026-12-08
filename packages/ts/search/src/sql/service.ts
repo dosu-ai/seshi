@@ -500,14 +500,15 @@ export class SqlService {
       if (kind === "unavailable") throw new SqlUnavailable(shown);
       throw new SqlFailed(kind, shown, at);
     }
+    const truncated_by = response.truncated_by ?? null;
     return {
       now: now.toISOString(),
       scope: this.scope(caller, window),
       index,
       columns: response.columns,
       rows: response.rows,
-      truncated: response.truncated_by !== null,
-      truncated_by: response.truncated_by,
+      truncated: truncated_by !== null,
+      truncated_by,
       limits: { max_rows: maxRows, max_bytes: SQL_MAX_BYTES, timeout_ms: this.settings.timeout },
       elapsed_ms: response.elapsed_ms,
       timings: { server_ms, queue_ms: response.queue_ms, ...response.timings },

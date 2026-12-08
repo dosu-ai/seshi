@@ -194,7 +194,7 @@ export function expectOutcome(c: HostileCase, outcome: HostileOutcome): void {
       expect(failed, text).toBeUndefined();
       const { result } = outcome as { result: SqlResult };
       expect(result.truncated, text).toBe(c.expect === "truncated");
-      expect(result.truncated_by, text).toBe(
+      expect(result.truncated_by, text).toEqual(
         c.expect === "truncated" ? (c.truncated_by ?? expect.anything()) : null,
       );
       if (c.rows !== undefined) expect(result.rows.length, text).toBe(c.rows);

@@ -113,7 +113,7 @@ export interface SqlWorkerError {
   /** For `refused`: where, as a 0-based offset into the statement. */
   at?: number;
   /** The pool's watchdog wrote `message`, not the worker: it quotes no row, so every caller may
-   * read it. */
+   * read it. The pool drops it from a worker's own answer. */
   watchdog?: true;
 }
 

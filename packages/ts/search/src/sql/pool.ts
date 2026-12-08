@@ -381,6 +381,8 @@ export class SqlPool {
       return;
     }
     const response = message as SqlWorkerResponse;
+    // Only the watchdog's own errors say so: never a worker's, whose words may quote a row.
+    if (!response.ok) delete response.error.watchdog;
     const current = slot.jobs.get(response.id);
     if (current === undefined) return;
     clearTimeout(current.timer);
