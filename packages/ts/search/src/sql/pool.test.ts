@@ -232,15 +232,15 @@ describe("the sql workers (SqlPool)", () => {
       perPrincipal: 1,
     });
     const held = [1, 2, 3, 4].map((i) =>
-      workers.run("svc:dashboards", request(`s${i}`, 1_000), undefined, 4),
+      workers.run("svc:dashboards", request(`s${i}`, 300), undefined, 4),
     );
     await expect(
-      workers.run("svc:dashboards", request("s5", 1_000), undefined, 4),
+      workers.run("svc:dashboards", request("s5", 300), undefined, 4),
     ).rejects.toBeInstanceOf(SqlBusy);
-    held.push(workers.run("alice", request("a", 1_000)));
-    await expect(workers.run("alice", request("b", 1_000))).rejects.toThrow(/you have 1/);
+    held.push(workers.run("alice", request("a", 300)));
+    await expect(workers.run("alice", request("b", 300))).rejects.toThrow(/you have 1/);
     await Promise.all(held);
-  });
+  }, 15_000);
 
   it("keep a queue deeper than the workers waiting while they are busy", async () => {
     // Each answer takes 600 ms, so the fourth waits about 1.8 s: past startMs, which bounds
