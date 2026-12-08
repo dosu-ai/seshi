@@ -121,7 +121,7 @@ is in Claude Code and Droid (`SESHI_SESSION_ID`, set by their SessionStart hook)
 past day.
 
 Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
-the agent's PATH; `--command <program>` names it, and the state records it. Install, status, and uninstall recognize the configured command, the recorded command, and the command in the Seshi-owned skill. For older installs, the installer checks the hook set against the status line or Codex notifier. If it cannot identify a previous wrapper, run `seshi capture uninstall <agent> --command <previous-program>` before reinstalling. A Claude Code plugin with the same hooks and
+the agent's PATH; `--command <program>` names it, and the state records it. Install, status, and uninstall recognize the configured command, the recorded command, and the command in the Seshi-owned skill. For older installs, the installer checks the hook set against the status line or Codex notifier. If it cannot identify a previous wrapper, run `seshi capture uninstall <agent> --command <previous-program>` before reinstalling. When several unidentified commands remain, name each Seshi wrapper in turn. Use `--keep-command <program>` for each listed command you recognize as another tool’s. A Claude Code plugin with the same hooks and
 skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
 managed settings. To wire up every agent for every user of a fleet's machines, see
 [fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a

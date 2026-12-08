@@ -61,7 +61,7 @@ import type { CommandContext } from "./index";
 const USAGE = [
   "usage: seshi capture install [<agent>…] [--service] [--command <program>] [--dry-run]",
   "       seshi capture install claude-code --cloud [--server <url>] [--repo <folder>] [--dry-run]",
-  "       seshi capture uninstall [<agent>…] [--service] [--command <program>]",
+  "       seshi capture uninstall [<agent>…] [--service] [--command <program>] [--keep-command <program>…]",
   "       seshi capture uninstall claude-code --cloud [--repo <folder>]",
   "       seshi capture status [--session [<id>]] [--agent <agent>]",
   "       seshi capture pause [<duration>]",
@@ -78,6 +78,7 @@ interface Args {
   path?: string;
   service?: boolean;
   command?: string;
+  keepCommands?: string[];
   all?: boolean;
   "dry-run"?: boolean;
   /** Install in a repository, for its Claude Code cloud sessions (`capture-cloud.ts`). */
@@ -117,6 +118,13 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
         const v = value();
         if (!v) return "--command needs a program";
         args.command = v;
+        break;
+      }
+      case "--keep-command": {
+        const v = value();
+        if (!v) return "--keep-command needs a program";
+        args.keepCommands ??= [];
+        args.keepCommands.push(v);
         break;
       }
       case "--service":
@@ -258,6 +266,14 @@ export async function run(ctx: CommandContext): Promise<number> {
   }
   if ((parsed.server !== undefined || parsed.repo !== undefined) && !parsed.cloud) {
     return helpOrUsageError(ctx, json, "--server and --repo go only with --cloud", USAGE);
+  }
+  if (parsed.keepCommands && (sub !== "uninstall" || parsed.cloud)) {
+    return helpOrUsageError(
+      ctx,
+      json,
+      "--keep-command applies only to local capture uninstall",
+      USAGE,
+    );
   }
   if (parsed.cloud && sub !== "install" && sub !== "uninstall") {
     return helpOrUsageError(ctx, json, "--cloud goes only with install and uninstall", USAGE);
@@ -683,7 +699,7 @@ export const TEAM_VISIBILITY_NOTE =
   'Your team can read new sessions unless your admin changed default_visibility. To keep one private: /session-capture unshare in the session, or visibility = "owner" in a repo\'s .seshi/config.toml.';
 
 function legacyCommandNote(agent: string, programs: string[]): string {
-  return `cannot identify which remaining ${agent} hooks belong to seshi: ${programs.join(", ")}. For a Seshi wrapper, run seshi capture uninstall ${agent} --command <previous-program>`;
+  return `cannot identify which remaining ${agent} hooks belong to seshi: ${programs.join(", ")}. For a Seshi wrapper, run seshi capture uninstall ${agent} --command <previous-program>. To preserve a listed command that belongs to another tool, name it with --keep-command <program>.`;
 }
 
 async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
@@ -692,6 +708,10 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
   const command = args.command ? splitWords(args.command) : hookCommand();
+  const keep = new Set(args.keepCommands?.map((words) => commandLine(splitWords(words))));
+  if (args.command && keep.has(commandLine(command))) {
+    return helpOrUsageError(ctx, json, "--command and --keep-command name the same program", USAGE);
+  }
   // Without --command, each agent's entries are known by the command its install recorded.
   let recorded: CaptureState | undefined;
   try {
@@ -720,8 +740,16 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         recorded?.agents[agent.name] && !installedCommand(recorded, agent.name)
           ? agent.installer.legacyPrograms?.(context)
           : undefined;
-      if (legacy?.unresolved.length && !args.command)
-        throw new Error(legacyCommandNote(agent.name, legacy.unresolved));
+      for (const program of keep) {
+        if (!legacy?.unresolved.includes(program)) {
+          throw new Error(
+            `${program} is not an unidentified legacy command for ${agent.name}; its settings were left in place`,
+          );
+        }
+      }
+      const unresolved = legacy?.unresolved.filter((program) => !keep.has(program)) ?? [];
+      if (unresolved.length && !args.command)
+        throw new Error(legacyCommandNote(agent.name, unresolved));
       const report = await agent.installer.uninstall({
         ...context,
         legacyPrograms: legacy?.programs,
@@ -734,14 +762,10 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
           );
         }
         const remaining = after?.unresolved ?? [];
-        if (remaining.length) {
-          const note = legacyCommandNote(agent.name, remaining);
-          if (report.changed.length)
-            throw new Error(
-              `${note}. If these belong to another tool, repeat this uninstall with the same --command to leave them configured.`,
-            );
+        const unidentified = remaining.filter((p) => !keep.has(p));
+        if (unidentified.length) throw new Error(legacyCommandNote(agent.name, unidentified));
+        if (remaining.length)
           report.notes.push(`left the other configured hooks in place: ${remaining.join(", ")}`);
-        }
       }
       if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });
