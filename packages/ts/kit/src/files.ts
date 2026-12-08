@@ -132,7 +132,11 @@ function commandWord(word: string): string {
 
 /** A known install command or the Seshi binary, optionally invoked by a package runner. */
 export function isSeshiCommand(program: string, known: readonly string[]): boolean {
-  if (known.includes(program) || program === "npx seshi" || program === "bunx seshi") return true;
+  if (
+    known.includes(program) ||
+    /^(?:(?:npx|bunx) seshi|pnpm exec seshi|npm exec -- seshi)$/.test(program)
+  )
+    return true;
   const quoted = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)')$/.exec(program);
   const path = quoted?.[1] ?? quoted?.[2] ?? program;
   if (!quoted && !/^[\w@%+=:,./\\-]+$/.test(path)) return false;
