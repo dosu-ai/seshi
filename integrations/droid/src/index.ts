@@ -14,8 +14,7 @@ const isDroidLine = (row: Record<string, unknown>) =>
   (row.type === "session_start" && typeof row.id === "string" && typeof row.version === "number") ||
   (row.type === "message" && typeof row.seq === "number" && isObject(row.message));
 
-/** Droid's session log, read by Letta's Claude Code parser once its lines take that shape. A
- * subagent's names the session that started it on its first line (`callingSessionId`). */
+/** Droid's log, read by Letta's Claude Code parser; a subagent's first line names its parent. */
 export const DROID_FORMAT: FormatAdapter = {
   ...lettaAdapter({
     source: "droid",

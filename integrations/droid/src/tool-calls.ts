@@ -1,18 +1,7 @@
-/** Droid's pass for `capture.redact_tool_calls` (see `@seshi/kit`'s tool-calls). A line is a
- * `session_start`, a `message` (`{ type, id, parentId, timestamp, seq, message }`) or a record of
- * Droid's own (`agent_turn_outcome`, …).
- *
- * - In a message's content, a `tool_use` keeps its type, id and name and loses every string of
- *   its input; a `tool_result` keeps its type, `tool_use_id` and `is_error` and loses every
- *   string of its content. What the person and the model said is kept.
- * - A user message Droid wrote (`visibility`: its reminders, which quote the folder's state and
- *   a background task's report; a `systemNotice`, which can repeat a hook's error) is blanked
- *   like a tool's output; so is a hook's
- *   run (`hookResults`, `hookCommands`), and a message of any role but user and assistant.
- * - `session_start` keeps the session's ids, folder and title; any other record, role or block
- *   this pass does not know keeps only its type, ids and time.
- *
- * Loaded with the capture agent, so it imports only `@seshi/kit`. */
+/** Droid's pass for `capture.redact_tool_calls`. Tool inputs and results lose their strings;
+ * what the person and the model said stays. Droid's own text (`visibility`, `systemNotice`), a
+ * hook's run and any other role are blanked like a tool's output. Unknown records keep only their
+ * type, ids and time. Imports only `@seshi/kit` (loaded with the capture agent). */
 
 import {
   blankResult,

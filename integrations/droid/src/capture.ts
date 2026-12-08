@@ -1,8 +1,6 @@
-/** Factory Droid's capture: its hooks, its session logs, a status line, the `/session-capture`
- * skill and an installer. Droid keeps each session at `~/.factory/sessions/<folder>/<id>.jsonl`
- * (the folder it ran in, every character but letters and digits made `-`), a subagent's beside
- * its parent's. Its hooks take Claude Code's shape. Loaded by `seshi hook`, so it imports only
- * `@seshi/kit` and `node:` (X3.3). */
+/** Factory Droid's capture: hooks (Claude Code's shape), logs at
+ * `~/.factory/sessions/<folder>/<id>.jsonl`, a status line, the skill and an installer. Loaded by
+ * `seshi hook`, so it imports only `@seshi/kit` and `node:` (X3.3). */
 
 import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -57,9 +55,8 @@ function sessionsDir(host: CaptureHost): string {
   return join(factoryDir(host), "sessions");
 }
 
-/** The events seshi hooks, in the order install writes them. Since Droid 1.29 a subagent's
- * turns end with SubagentStop in its own session, which names its parent (`calling_session_id`);
- * before, SubagentStop ran in the parent. */
+/** The events seshi hooks, in install's order. Since Droid 1.29 SubagentStop runs in the
+ * subagent's own session; before, it ran in the parent's. */
 export const DROID_EVENTS: readonly string[] = [
   "SessionStart",
   "Stop",
@@ -81,8 +78,7 @@ const SHARED = claudeStyleHooks({
   envFile: (host) => host.env.CLAUDE_ENV_FILE,
 });
 
-/** The most of a log read for its first line, the `session_start`, whose title is the first
- * prompt. */
+/** The most read for a log's first line (`session_start`, which holds the first prompt). */
 const FIRST_LINE_BYTES = 1024 * 1024;
 
 function firstLine(path: string): unknown {
@@ -113,8 +109,7 @@ function callingSession(start: unknown): string | undefined {
   return typeof parent === "string" && parent !== "" ? parent : undefined;
 }
 
-/** `capture` with the session that started it, when it is a subagent's: from the payload
- * (SessionStart and SubagentStop name it), else from its log (SessionEnd does not). */
+/** `capture` with its parent session: from the payload, else from the log (SessionEnd has none). */
 function withParent(capture: HookCapture, payload: unknown, host: CaptureHost): HookCapture {
   if (capture.parent_session_id) return capture;
   const named = isObject(payload) ? payload.calling_session_id : undefined;
@@ -191,14 +186,13 @@ export function locateDroidLog(sessionId: string, host: CaptureHost): string | u
   return undefined;
 }
 
-/** Where seshi's hooks go: Droid's local user settings. Droid runs their hooks beside those of
- * `hooks.json` and `settings.json`, where an event's hooks in `hooks.json` hide the same event's
- * in `settings.json`; config sync never publishes the file. Its other settings are kept. */
+/** Where seshi's hooks go. Droid runs these beside `hooks.json`'s and `settings.json`'s (which
+ * shadow each other per event), and config sync never publishes the file. */
 export function hooksPath(host: CaptureHost): string {
   return join(factoryDir(host), "settings.local.json");
 }
 
-/** Droid's user settings, whose `statusLine` takes `{ command }`: seshi changes only that. */
+/** Droid's user settings: seshi changes only `statusLine`. */
 export function settingsPath(host: CaptureHost): string {
   return join(factoryDir(host), "settings.json");
 }
@@ -226,8 +220,7 @@ function hooksOf(settings: Record<string, unknown>): HooksTable {
 const isOurs = (entry: unknown, own: readonly string[]) =>
   isObject(entry) && isSeshiHook(entry.command, AGENT, own);
 
-/** `table`'s hooks less seshi's: a group or an event left with none once seshi's are out is
- * dropped, one that had none is kept. */
+/** `table` without seshi's hooks; a group or event emptied by that goes, one already empty stays. */
 function othersHooks(table: HooksTable, own: readonly string[]): HooksTable {
   const others: HooksTable = {};
   for (const [event, groups] of Object.entries(table)) {
@@ -250,9 +243,8 @@ function othersHooks(table: HooksTable, own: readonly string[]): HooksTable {
   return others;
 }
 
-/** The local settings with seshi's hooks in them. Each moves to this command where it is,
- * keeping what someone set on it (a timeout); a second one for an event, from an earlier
- * install, goes; an event with none gets a group after anyone else's. */
+/** The local settings with seshi's hooks: moved in place (keeping a timeout), one per matcher,
+ * or added after anyone else's. */
 function withOurHooks(
   settings: Record<string, unknown>,
   context: InstallContext,
@@ -312,10 +304,8 @@ function statusTarget(host: CaptureHost, path: string): StatusLineTarget {
   };
 }
 
-/** The local settings with seshi's hooks, and seshi's status line in whichever settings file
- * Droid shows it from: the local one when it sets one (it overrides `settings.json`), with any
- * seshi left in `settings.json` taken out; else `settings.json`. Read, never written; the chained
- * status line, if any, is for `target.chain`. */
+/** What install writes: seshi's hooks, and its status line in the file Droid shows it from (the
+ * local one when it sets one, taking seshi's out of `settings.json`). Reads only. */
 function prepare(context: InstallContext) {
   const former = installedCommandLines(context, skillsDir(context));
   const localPath = hooksPath(context);
@@ -378,8 +368,7 @@ export const droidInstaller: Installer = {
 
   async install(context: InstallContext): Promise<InstallReport> {
     const plan = prepare(context);
-    // The person's line is saved before seshi's takes its place, so a run cut short loses
-    // nothing: the file seshi's line leaves first, then the saved line, then the file it goes in.
+    // Save the person's line before replacing it, so a run cut short loses nothing.
     const writeUser = () => plan.writeUser && writeJsoncConfig(plan.userPath, plan.user);
     const lined = plan.inLocal ? writeUser() : false;
     const chained = plan.chain !== undefined && writeJsonConfig(plan.target.chain, plan.chain);

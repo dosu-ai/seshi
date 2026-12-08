@@ -10,9 +10,8 @@
  *   and the person's own commands returned in it, as a laptop's pass takes it out of the raw log:
  *   a background task's result (`<task-notification>`), a command's output (`<bash-stdout>`,
  *   Codex's `<user_shell_command>` result).
- * - Text the agent put in a user turn itself (a `synthetic` record: its reminders, which quote
- *   the folder's state, a background task's report, a compaction's summary, a plugin's context)
- *   goes, as each laptop's pass blanks it in the raw log.
+ * - Text the agent added itself (a `synthetic` record: reminders, a task's report, a compaction
+ *   summary, a notice) goes, as each laptop's pass blanks it.
  * - A subagent's session is its parent's tool call (its prompt the call's input, its replies the
  *   result): every text in it goes, as a laptop uploads none of it. */
 

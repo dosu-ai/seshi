@@ -1,8 +1,6 @@
 /** JSON with comments, trailing commas and a leading byte-order mark, as Copilot CLI's
- * `settings.json` allows: read, and written by changing only the keys that differ (inside an
- * container, its members are edited in place so comments among them stay).
- * The text is split into tokens, and only whole tokens are removed, so the rest of the file
- * (comments, layout) stays as it was. */
+ * `settings.json` allows: read, and written by changing only the tokens that differ, so
+ * comments and layout stay. */
 
 import type { PlannedFile } from "./capture";
 import { jsonText, plannedText, readTextFile, writeChangedFile } from "./files";
@@ -209,8 +207,7 @@ function editValue(
   return format(next);
 }
 
-/** Retain unchanged elements, editing the changed span recursively. Remove only value and
- * comma tokens so comments on neighbouring elements survive insertions and deletions. */
+/** Edit only the changed span of an array, keeping comments on the elements around it. */
 function editArray(
   text: string,
   before: unknown[],
@@ -270,9 +267,7 @@ function editArray(
   return applyEdits(text, edits);
 }
 
-/** `text`, a JSONC object, holding `updated`: each top-level key that differs replaced, added or
- * removed, everything else as it was. An object that holds keys on both sides is edited the same
- * way inside, so comments among its keys stay. */
+/** `text`, a JSONC object, edited to hold `updated`: only keys that differ change, recursively. */
 export function editJsonc(text: string, updated: Record<string, unknown>): string {
   const before = parseJsonc(text) as Record<string, unknown>;
   const all = tokens(text);

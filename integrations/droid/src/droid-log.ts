@@ -1,9 +1,5 @@
-/** Droid's session log (`~/.factory/sessions/<folder>/<id>.jsonl`) as Letta's parser reads it.
- *
- * A message line is `{ type: "message", id, parentId, timestamp, seq, message: { role, content,
- * … } }`, with Anthropic content blocks, as Claude Code's lines hold them. Letta's own Droid parser
- * reads neither the time nor the model of a line, and takes Droid's own text for the person's,
- * so each line is rewritten as Claude Code's, whose parser reads all three. */
+/** Droid's session log rewritten as Claude Code's, whose Letta parser reads each line's time,
+ * model and author (Letta's Droid parser reads none of them). Both hold Anthropic content blocks. */
 
 import { createHash } from "node:crypto";
 import type { Injected, RecordLabels } from "@seshi/formats";
@@ -15,8 +11,7 @@ const isObject = (value: unknown): value is Json =>
 
 const SYNTHETIC: RecordLabels = { synthetic: true };
 
-/** A Task subagent's assignment from its parent, its first user message, as Droid writes it:
- * under its heading, the task between its delimiters. A person quoting a delimiter is not one. */
+/** A subagent's task from its parent, as Droid writes it: heading, then both delimiters. */
 const handoff = (content: unknown) =>
   Array.isArray(content) &&
   content.some(
@@ -29,18 +24,9 @@ const handoff = (content: unknown) =>
       block.text.includes("---END TASK FROM PARENT AGENT---"),
   );
 
-/** The log as Claude Code's, with a `synthetic` label on what Droid added to the conversation.
- *
- * - `session_start` names the session and its folder.
- * - A user message with a `visibility` is Droid's, not the person's: the reminders it sends the
- *   model (`llm_only`: tools, skills, the folder's state, a background task's report) and the
- *   notices it shows the person (`user_only`), which are `systemNotice`s with or without one. So is a subagent's task from the agent that started
- *   it, which has none: Droid writes it under a heading of its own. A hook's run, which has no
- *   content, is blanked.
- * - An assistant message names its model (`modelId`).
- *
- * Other lines (`agent_turn_outcome`, …) are left; the parser skips them. Lines keep their byte
- * length, so a chunk normalizes as it does inside the whole log. */
+/** The log as Claude Code's, labelling Droid's own text `synthetic`: a message with a
+ * `visibility` or a `systemNotice`, and a subagent's task. A hook's run (no content) is blanked.
+ * Lines keep their byte length, so a chunk normalizes as it does in the whole log. */
 export function droidAsClaude(transcript: string): Injected {
   const labels = new Map<string, RecordLabels>();
   const lines = transcript.split("\n").map((line) => claudeLine(line, labels));
@@ -79,7 +65,7 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
   const synthetic = notice || (role === "user" && handoff(content));
   let id = typeof row.id === "string" && row.id ? row.id : undefined;
   if (synthetic) {
-    // Letta needs a source ID to attach a label. Make one stable across full and partial logs.
+    // A label needs an id: derive one that is the same in a chunk and in the whole log.
     id ??= `notice-${createHash("sha256").update(line).digest("base64url").slice(0, 16)}`;
     labels.set(id, role === "user" ? SYNTHETIC : { assistantNotice: true });
   }

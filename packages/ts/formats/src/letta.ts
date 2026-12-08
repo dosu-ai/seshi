@@ -21,8 +21,8 @@ export type LettaSource = TranscriptTrajectorySource;
 
 export interface LettaAdapterOptions {
   source: LettaSource;
-  /** The library's parser for the transcript after `prepare`, when that is another agent's shape
-   * (Droid's log, rewritten as Claude Code's). The meta record still names `source`. */
+  /** The parser to use when `prepare` rewrites the log as another agent's (Droid's as Claude
+   * Code's); the meta record still names `source`. */
   parser?: LettaSource;
   chunkable?: boolean;
   revision?: number;
