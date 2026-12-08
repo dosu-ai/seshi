@@ -225,21 +225,22 @@ describe("the sql workers (SqlPool)", () => {
     await Promise.all(held);
   });
 
-  it("give a named principal its own allowance, and the rest perPrincipal", async () => {
+  it("give a caller the allowance it is run with, and the rest perPrincipal", async () => {
     const workers = pool({
       command: fake("slow-named", "// never answers"),
       workers: 1,
       perPrincipal: 1,
-      principals: { "svc:dashboards": 4 },
     });
-    const held = [1, 2, 3, 4].map((i) => workers.run("svc:dashboards", request(`s${i}`, 1_000)));
-    await expect(workers.run("svc:dashboards", request("s5", 1_000))).rejects.toBeInstanceOf(
-      SqlBusy,
+    const held = [1, 2, 3, 4].map((i) =>
+      workers.run("svc:dashboards", request(`s${i}`, 300), undefined, 4),
     );
-    held.push(workers.run("alice", request("a", 1_000)));
-    await expect(workers.run("alice", request("b", 1_000))).rejects.toThrow(/you have 1/);
+    await expect(
+      workers.run("svc:dashboards", request("s5", 300), undefined, 4),
+    ).rejects.toBeInstanceOf(SqlBusy);
+    held.push(workers.run("alice", request("a", 300)));
+    await expect(workers.run("alice", request("b", 300))).rejects.toThrow(/you have 1/);
     await Promise.all(held);
-  });
+  }, 15_000);
 
   it("keep a queue deeper than the workers waiting while they are busy", async () => {
     // Each answer takes 600 ms, so the fourth waits about 1.8 s: past startMs, which bounds
@@ -397,6 +398,25 @@ describe("the sql workers (SqlPool)", () => {
       for (const answer of answers) {
         expect(answer).toMatchObject({ ok: false, error: { kind: "memory" } });
       }
+      await until(() => workers.status().restarts === 1);
+    });
+
+    it("kill a worker whose cancelled statement never stops, at that statement's deadline", async () => {
+      let rss = 10;
+      const workers = pool({
+        command: concurrent("cancel-stuck"),
+        queriesPerWorker: 2,
+        workerMemory: 100,
+        pollMs: 25,
+        rss: async () => rss,
+      });
+      // The fake ignores cancels: this one would run a minute.
+      const stuck = workers.run("ops", request("60000", 300));
+      await new Promise((r) => setTimeout(r, 50));
+      rss = 1_000;
+      expect(await stuck).toMatchObject({ ok: false, error: { kind: "memory" } });
+      rss = 10;
+      expect(workers.status()).toMatchObject({ busy: 1, queries: 1 });
       await until(() => workers.status().restarts === 1);
     });
   });

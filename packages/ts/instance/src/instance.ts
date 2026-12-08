@@ -47,17 +47,12 @@ import {
   type RuleSet,
 } from "@seshi/redact";
 import { ReviewSetupError, reviewerFromConfig } from "@seshi/review";
-import {
-  defaultWorkerMemory,
-  SearchService,
-  SqlService,
-  type SqlSettings,
-  sqlBackend,
-} from "@seshi/search";
+import { SearchService, SqlService, type SqlSettings, sqlBackend } from "@seshi/search";
 import { builtinConnectors, Sources } from "@seshi/sources";
 import {
   assertOwner,
   ensureLayout,
+  isOwner,
   LayoutError,
   openStore,
   probe,
@@ -175,11 +170,19 @@ export interface InstanceParts {
 /** `[search.sql]` as the sql service takes it. */
 export function sqlSettings(config: ServerConfig, workers: number): SqlSettings {
   const sql = config.search.sql;
+  // A key that is not an owner id would never match a caller: refused, as auth.owner_aliases is.
+  for (const key of Object.keys(sql.callers)) {
+    if (!isOwner(key)) {
+      throw new Error(
+        `search.sql.callers: '${key}' is not an owner id (a person's, or svc:<source-id> in lowercase)`,
+      );
+    }
+  }
   return {
     workers: sql.workers ?? workers,
     timeout: sql.timeout,
     memory: sql.memory,
-    workerMemory: sql.worker_memory ?? defaultWorkerMemory(sql.queries_per_worker, sql.memory),
+    ...(sql.worker_memory !== undefined ? { workerMemory: sql.worker_memory } : {}),
     queriesPerWorker: sql.queries_per_worker,
     maxRows: sql.max_rows,
     threads: sql.threads,

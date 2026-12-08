@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { sqlBackend } from "../backends";
-import type { SqlJob, SqlWorkerResponse } from "./protocol";
+import type { SqlJob, SqlWorkerError, SqlWorkerResponse } from "./protocol";
 import { protocolLine } from "./worker";
 
 /** The queue is full, or the caller already has its queries in flight (`429 sql_busy`). */
@@ -53,8 +53,6 @@ export interface SqlPoolOptions {
   maxQueue?: number;
   /** Queries one principal may have waiting or running at once (2). */
   perPrincipal?: number;
-  /** `perPrincipal` for named principals (`svc:dashboards`: 8). */
-  principals?: Readonly<Record<string, number>>;
   /** How often the watchdog reads a busy worker's memory, in ms (250). */
   pollMs?: number;
   /** Extra time past a query's `timeout_ms` before the watchdog kills it (0: SQLite has no
@@ -85,7 +83,7 @@ export interface SqlPoolStatus {
   workers: number;
   /** Workers running at least one statement. */
   busy: number;
-  /** Statements running, across the workers. */
+  /** Statements running across the workers, including any being stopped after a cancel. */
   queries?: number;
   queued: number;
   /** Workers killed by the watchdog, that exited, or that could not be started, since the pool
@@ -105,10 +103,16 @@ export function scriptWorkerCommand(): string[] {
 
 type Request = SqlJob;
 
+/** A worker's answer as the pool gives it: an answer also says how long it waited for a worker
+ * to take it, in ms (the pool's measure, not the worker's). */
+export type SqlPoolResponse =
+  | (Extract<SqlWorkerResponse, { ok: true }> & { queue_ms?: number })
+  | Extract<SqlWorkerResponse, { ok: false }>;
+
 interface Job {
   principal: string;
   request: Request;
-  resolve: (response: SqlWorkerResponse) => void;
+  resolve: (response: SqlPoolResponse) => void;
   /** When it was asked for (`performance.now()`). */
   asked: number;
   /** How long it waited for a worker, in ms, once one took it. */
@@ -126,11 +130,10 @@ interface Slot {
   /** Set when it was killed for not starting within `startMs`: from then on it takes no job,
    * and a `ready` it still manages to write is ignored. */
   hung?: boolean;
-  /** The statements it is running, by id, oldest first. */
-  jobs: Map<string, { job: Job; timer: ReturnType<typeof setTimeout> }>;
-  /** Statements answered `memory` and cancelled, whose own answers have not come back yet:
-   * still running in it, so they still take a place. */
-  draining: Set<string>;
+  /** The statements it is running, by id, oldest first. One `cancelled` was answered `memory`
+   * already and is still stopping: it keeps its place and its deadline, and one that has not
+   * stopped by then gets the worker killed. */
+  jobs: Map<string, { job: Job; timer: ReturnType<typeof setTimeout>; cancelled?: boolean }>;
   /** The watchdog's memory poll, while it runs a statement. */
   poll?: ReturnType<typeof setInterval>;
   /** Set while it gets back under `workerMemory` after a cancel: when it must have. */
@@ -144,11 +147,6 @@ interface Slot {
 /** A worker on its way out: killed by a watchdog, or exited. */
 function going(slot: Slot): boolean {
   return slot.killed === true || slot.exited === true || slot.hung === true;
-}
-
-/** Statements a worker holds: running, or cancelled and still stopping. */
-function held(slot: Slot): number {
-  return slot.jobs.size + slot.draining.size;
 }
 
 /** A worker that has started and is not going away: it will take a job once it is done. */
@@ -220,7 +218,6 @@ export class SqlPool {
       queriesPerWorker: 1,
       cancelGraceMs: 2_000,
       perPrincipal: 2,
-      principals: {},
       pollMs: 250,
       graceMs: 0,
       startMs: 20_000,
@@ -245,7 +242,10 @@ export class SqlPool {
 
   /** Places a worker has for another statement, now or once it has started. */
   private room(slot: Slot): number {
-    return going(slot) ? 0 : Math.max(0, this.capacity - held(slot));
+    // While it gets back under `workerMemory` after a cancel, it takes no more: a statement
+    // started then would be lost if it is killed at the end of the grace.
+    if (going(slot) || slot.cancelDeadline !== undefined) return 0;
+    return Math.max(0, this.capacity - slot.jobs.size);
   }
 
   /** Start workers until there are `workers`, with at most `startsAtOnce` starting at a time;
@@ -303,7 +303,7 @@ export class SqlPool {
       this.startFailed(why);
       return undefined;
     }
-    const slot: Slot = { proc, ready: false, jobs: new Map(), draining: new Set() };
+    const slot: Slot = { proc, ready: false, jobs: new Map() };
     slot.starting = setTimeout(() => {
       if (!starting(slot)) return;
       // Out from now, not when its process has gone: no job goes to it, and a late `ready`
@@ -375,25 +375,22 @@ export class SqlPool {
       return;
     }
     const response = message as SqlWorkerResponse;
-    if (slot.draining.delete(response.id)) {
-      // A cancelled statement has stopped: answered already, its place is free.
-      this.idle(slot);
-      this.pump();
-      return;
-    }
     const current = slot.jobs.get(response.id);
     if (current === undefined) return;
     clearTimeout(current.timer);
     slot.jobs.delete(response.id);
     this.idle(slot);
-    this.settle(current.job, response);
-    this.backoff = RESTART_MIN_MS;
+    // A cancelled statement was answered already: its stopping only frees its place.
+    if (!current.cancelled) {
+      this.settle(current.job, response);
+      this.backoff = RESTART_MIN_MS;
+    }
     this.pump();
   }
 
   /** Stop the memory poll of a worker that holds no statement. */
   private idle(slot: Slot): void {
-    if (held(slot) > 0) return;
+    if (slot.jobs.size > 0) return;
     if (slot.poll) clearInterval(slot.poll);
     slot.poll = undefined;
     slot.cancelDeadline = undefined;
@@ -401,9 +398,7 @@ export class SqlPool {
 
   private settle(job: Job, response: SqlWorkerResponse): void {
     this.release(job.principal);
-    job.resolve(
-      response.ok && job.queued !== undefined ? { ...response, queue_ms: job.queued } : response,
-    );
+    job.resolve(response.ok ? { ...response, queue_ms: job.queued } : response);
   }
 
   private release(principal: string): void {
@@ -416,20 +411,10 @@ export class SqlPool {
     slot.exited = true;
     clearTimeout(slot.starting);
     const index = this.slots.indexOf(slot);
-    for (const [id, current] of slot.jobs) {
-      clearTimeout(current.timer);
-      this.settle(current.job, {
-        id,
-        ok: false,
-        error: {
-          kind: "internal",
-          message: `the sql worker exited (${code ?? "killed"}) while running the query`,
-        },
-      });
-    }
-    slot.jobs.clear();
-    slot.draining.clear();
-    this.idle(slot);
+    this.abandon(slot, () => ({
+      kind: "internal",
+      message: `the sql worker exited (${code ?? "killed"}) while running the query`,
+    }));
     if (this.closed || index === -1) return;
     this.slots.splice(index, 1);
     if (!slot.ready) {
@@ -484,22 +469,35 @@ export class SqlPool {
   private kill(slot: Slot, kind: "timeout" | "memory", message: string, culprit?: string): void {
     if (slot.killed || slot.jobs.size === 0) return;
     slot.killed = true;
+    this.abandon(slot, (id) =>
+      culprit === undefined || id === culprit
+        ? { kind, message }
+        : {
+            kind: "internal",
+            message:
+              "another statement in the same sql worker ran past its deadline, and the worker was stopped: try again",
+          },
+    );
+    slot.proc.kill("SIGKILL");
+  }
+
+  /** Answer every statement `slot` holds with `errorOf` its id (but those answered already,
+   * on a cancel), and let it go. */
+  private abandon(slot: Slot, errorOf: (id: string) => SqlWorkerError): void {
     for (const [id, current] of slot.jobs) {
       clearTimeout(current.timer);
-      const error =
-        culprit === undefined || id === culprit
-          ? { kind, message }
-          : {
-              kind: "internal" as const,
-              message:
-                "another statement in the same sql worker ran past its deadline, and the worker was stopped: try again",
-            };
-      this.settle(current.job, { id, ok: false, error });
+      if (!current.cancelled) this.settle(current.job, { id, ok: false, error: errorOf(id) });
     }
     slot.jobs.clear();
-    slot.draining.clear();
     this.idle(slot);
-    slot.proc.kill("SIGKILL");
+  }
+
+  /** Write one protocol line to `slot`. Throws when its process is going away (EPIPE); a
+   * flush that fails later means the same, and its exit answers what it held. */
+  private send(slot: Slot, message: unknown): void {
+    slot.proc.stdin.write(`${protocolLine(message)}\n`);
+    const flushed = slot.proc.stdin.flush();
+    if (flushed instanceof Promise) flushed.catch(() => undefined);
   }
 
   /** The watchdog's memory poll of a worker that runs statements. Past `workerMemory`: a worker
@@ -513,9 +511,13 @@ export class SqlPool {
     const mib = Math.round(limit / 2 ** 20);
     slot.poll = setInterval(() => {
       void this.rss(slot.proc.pid).then((bytes) => {
-        if (bytes === undefined || slot.killed || held(slot) === 0) return;
+        if (bytes === undefined || slot.killed || slot.jobs.size === 0) return;
         if (bytes <= limit) {
-          slot.cancelDeadline = undefined;
+          if (slot.cancelDeadline !== undefined) {
+            // Back under the limit: it takes statements again.
+            slot.cancelDeadline = undefined;
+            this.pump();
+          }
           return;
         }
         if (this.capacity === 1) {
@@ -528,7 +530,7 @@ export class SqlPool {
           }
           return;
         }
-        const oldest = slot.jobs.entries().next().value;
+        const oldest = [...slot.jobs].find(([, j]) => !j.cancelled);
         if (oldest === undefined) {
           // Only cancelled statements left, still stopping: give them the grace.
           slot.cancelDeadline = Date.now() + this.options.cancelGraceMs;
@@ -539,13 +541,9 @@ export class SqlPool {
           `sql worker ${slot.proc.pid} passed ${mib} MiB with ${slot.jobs.size} statements; stopping the oldest`,
         );
         slot.cancelDeadline = Date.now() + this.options.cancelGraceMs;
-        clearTimeout(current.timer);
-        slot.jobs.delete(id);
-        slot.draining.add(id);
+        current.cancelled = true;
         try {
-          slot.proc.stdin.write(`${protocolLine({ cancel: id })}\n`);
-          const flushed = slot.proc.stdin.flush();
-          if (flushed instanceof Promise) flushed.catch(() => undefined);
+          this.send(slot, { cancel: id });
         } catch {
           // Going away: onExit answers the rest.
         }
@@ -561,13 +559,17 @@ export class SqlPool {
     }, this.options.pollMs);
   }
 
+  /** Give the queue's statements to ready workers, each to the one with the most room: spread
+   * across the workers before any runs several. */
   private pump(): void {
     if (this.closed) return;
-    for (const slot of this.slots) {
-      while (this.queue.length > 0 && slot.ready && this.room(slot) > 0) {
-        this.assign(slot, this.queue.shift() as Job);
+    while (this.queue.length > 0) {
+      let best: Slot | undefined;
+      for (const slot of this.slots) {
+        if (slot.ready && this.room(slot) > (best ? this.room(best) : 0)) best = slot;
       }
-      if (this.queue.length === 0) break;
+      if (best === undefined) return;
+      this.assign(best, this.queue.shift() as Job);
     }
   }
 
@@ -589,10 +591,7 @@ export class SqlPool {
     slot.jobs.set(id, { job, timer });
     this.watch(slot);
     try {
-      slot.proc.stdin.write(`${protocolLine({ id, ...job.request })}\n`);
-      const flushed = slot.proc.stdin.flush();
-      // A flush that fails later means the process is going: onExit answers the job.
-      if (flushed instanceof Promise) flushed.catch(() => undefined);
+      this.send(slot, { id, ...job.request });
     } catch (err) {
       // Its process is going away (EPIPE): put the job back for another worker, and make sure
       // this one goes, so onExit replaces it (and answers what else it held).
@@ -607,20 +606,24 @@ export class SqlPool {
     }
   }
 
-  /** Run one request on the next free worker. Throws `SqlBusy` when the caller has its
-   * allowance (`principals`, else `perPrincipal`) in flight already, or `maxQueue` are waiting, and `SqlCancelled`
+  /** Run one request on the next free worker. Throws `SqlBusy` when the caller has `allowed`
+   * (`perPrincipal` unless the caller says) in flight already, or `maxQueue` are waiting, and `SqlCancelled`
    * when `signal` aborts (the caller's request went away) before a worker took it: it leaves
    * the queue then. A query a worker has taken runs on, bounded by its timeout. */
-  run(principal: string, request: Request, signal?: AbortSignal): Promise<SqlWorkerResponse> {
+  run(
+    principal: string,
+    request: Request,
+    signal?: AbortSignal,
+    allowed = this.options.perPrincipal,
+  ): Promise<SqlPoolResponse> {
     if (this.closed) return Promise.reject(new Error("the sql workers are shut down"));
     if (signal?.aborted) return Promise.reject(new SqlCancelled());
     const mine = this.inFlight.get(principal) ?? 0;
-    const allowed = Object.hasOwn(this.options.principals, principal)
-      ? (this.options.principals[principal] as number)
-      : this.options.perPrincipal;
     if (mine >= allowed) {
       return Promise.reject(
-        new SqlBusy(`you have ${mine} sql queries running; wait for one to finish`),
+        new SqlBusy(
+          `you have ${mine} sql queries running or waiting, your most at once; wait for one to finish`,
+        ),
       );
     }
     // Waiting: queued beyond the places of the workers that are up or starting, or yet to

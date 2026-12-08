@@ -261,7 +261,7 @@ export const sqlSection = z
     worker_memory: bytes({ min: 64 * 1024 ** 2 })
       .optional()
       .describe(
-        "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another. A LanceDB worker running several statements (queries_per_worker) first stops its oldest. Default: 2GiB, or queries_per_worker × memory + 512MiB when that is more.",
+        "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another. A LanceDB worker running several statements (queries_per_worker) first stops its oldest. Default: 2GiB, or on a LanceDB index queries_per_worker × memory + 512MiB when that is more.",
       ),
     queries_per_worker: z
       .int()
@@ -283,7 +283,7 @@ export const sqlSection = z
       .record(z.string().min(1), z.int().min(1).max(64))
       .default({})
       .describe(
-        'per_caller for named callers, by owner id: a service token is svc:<source-id>, e.g. "svc:dashboards" = 8. The queue holds max(8, twice the largest of these and per_caller) statements.',
+        'per_caller for named callers, by owner id: a service token is svc:<source-id>, e.g. "svc:dashboards" = 8. A person is counted under their current owner id, not an alias. The queue holds max(8, twice the largest of these and per_caller) statements.',
       ),
     max_rows: z
       .int()

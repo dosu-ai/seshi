@@ -3166,7 +3166,7 @@ components:
         queries:
           type: integer
           minimum: 0
-          description: Statements running, across the workers; a DuckDB worker can run several.
+          description: Statements running across the workers, including any being stopped; a DuckDB worker can run several.
         queued: { type: integer, minimum: 0, description: Statements waiting for a worker. }
         restarts:
           type: integer
@@ -4038,7 +4038,10 @@ components:
         truncated:
           type: boolean
           description: It stopped at `max_rows` or 1 MB of rows; add LIMIT or aggregate.
-        elapsed_ms: { type: integer, minimum: 0 }
+        elapsed_ms:
+          type: integer
+          minimum: 0
+          description: The worker's own time, without `timings.server_ms` or `timings.queue_ms`.
         timings: { $ref: "#/components/schemas/SqlTimings" }
 
     SqlTimings:
@@ -4046,7 +4049,7 @@ components:
       description: |
         Where a statement's time went, in ms. `server_ms`: the server's work before a worker
         has it (finding the index's tables, minting the workers' credential, writing the views).
-        `queue_ms`: waiting for a worker. On a LanceDB index, the worker's phases: `setup_ms`
+        `queue_ms`: waiting until a worker takes it. On a LanceDB index, the worker's phases: `setup_ms`
         (the warm database, credential, limits, views and lock-down), `check_ms` (the statement
         check), `prepare_ms` (binding, which opens the Lance tables) and `execute_ms` (running
         it and reading its rows).

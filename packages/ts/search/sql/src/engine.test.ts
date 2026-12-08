@@ -223,6 +223,13 @@ describe("several statements at once (SESHI_SQL_QUERIES)", () => {
     engine.cancel("not-running");
     expect(await run(engine, "next", "SELECT 1 AS one")).toMatchObject({ ok: true });
   }, 60_000);
+
+  it("stops a statement cancelled before it had a database, before it runs", async () => {
+    const engine = await engineOf(1);
+    const early = run(engine, "early", FOREVER);
+    engine.cancel("early");
+    expect(await early).toMatchObject({ ok: false, error: { kind: "memory" } });
+  }, 60_000);
 });
 
 describe("viewsNamed", () => {

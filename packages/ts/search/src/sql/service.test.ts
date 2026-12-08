@@ -127,6 +127,19 @@ describe("SqlService", () => {
     key: "ops",
   };
 
+  it("lets a caller named in callers have its own allowance, and others perCaller", async () => {
+    // A statement that runs a second or so, so the first ones are still in flight.
+    const slow =
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000) SELECT count(*) FROM n";
+    const sql = service({}, { workers: 1, perCaller: 1, callers: { dash: 3 } });
+    const dash = { ...admin, key: "dash" };
+    const held = [1, 2, 3].map(() => sql.query(dash, { sql: slow }));
+    await expect(sql.query(dash, { sql: slow })).rejects.toMatchObject({ code: "sql_busy" });
+    held.push(sql.query(admin, { sql: slow }));
+    await expect(sql.query(admin, { sql: slow })).rejects.toMatchObject({ code: "sql_busy" });
+    await Promise.all(held);
+  }, 30_000);
+
   it("answers with when, who, the window and the index", async () => {
     const answer = await service({ caught_up_at: "2026-11-25T11:59:00.000Z" }).query(admin, {
       sql: "SELECT count(*) AS n FROM sessions",
