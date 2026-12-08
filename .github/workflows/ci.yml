@@ -280,7 +280,6 @@ jobs:
           docker run --rm --entrypoint sh seshi-sql-smoke -c '
             test "$(stat -c %u:%g:%a /opt/seshi/duckdb/lib/libduckdb.so)" = "0:0:644"
           '
-          # Exercise the release job's `BINARY=prebuilt` path on PRs too.
           mkdir -p dist/docker/linux-amd64
           cid=$(docker create seshi-smoke)
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true; rm -rf dist/docker' EXIT
@@ -289,7 +288,6 @@ jobs:
           docker run --rm seshi-prebuilt-smoke --version
           docker image ls seshi-smoke
           docker image ls seshi-sql-smoke
-      # Whether the steps above passed or not: remove the smoke containers.
       - name: Remove the smoke containers
         if: always()
         run: docker rm -f -v seshi-smoke seshi-lance seshi-sql || true
@@ -672,11 +670,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # No cross-release GHA cache here: `BINARY=prebuilt` skips compilation and only runs
-      # `apt-get` in the runtime stage, which both variants share through the local Buildx
-      # builder cache in this job. Omitting `cache-from: type=gha` guarantees every release
-      # picks up fresh Debian security updates instead of a stale cached `apt-get upgrade`
-      # layer, and avoids uploading ~1.9 GB of single-use release binaries to the 10 GB repo cache.
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:

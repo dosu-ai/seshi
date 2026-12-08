@@ -25,7 +25,6 @@ brand
 .env
 .env.*
 *.log
-# Tooling and non-TypeScript packages that the server binary never imports.
 packages/py
 integrations/cursor/extension
 **/Dockerfile*
