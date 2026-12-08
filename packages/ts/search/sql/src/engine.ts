@@ -10,6 +10,8 @@ import {
 } from "@duckdb/node-api";
 import {
   type DuckdbRequest,
+  SQL_DUCKDB_GRACE_MS,
+  SQL_QUERIES_ENV,
   SQL_STORAGE_FAILURE,
   type SqlColumnInfo,
   type SqlEngine,
@@ -30,6 +32,10 @@ class QueryFailed extends Error {
     super(message);
   }
 }
+
+/** A statement the pool cancelled: its worker passed `[search.sql] worker_memory`. */
+const cancelled = () =>
+  new QueryFailed("memory", "the sql worker ran short of memory, and this statement was stopped");
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -168,31 +174,113 @@ export function typeName(type: DuckDBType): string {
   return type.toString().replace(/\bTIMESTAMP WITH TIME ZONE\b/g, "TIMESTAMPTZ");
 }
 
+/** How many statements a worker runs at once: `SESHI_SQL_QUERIES` (1 to 16), else 1. */
+export function queriesOf(env: NodeJS.ProcessEnv): number {
+  const n = Number.parseInt(env[SQL_QUERIES_ENV] ?? "", 10);
+  return Number.isSafeInteger(n) && n >= 1 ? Math.min(n, 16) : 1;
+}
+
+/** A statement running: its connection, to interrupt it, and why it was, if it was. */
+interface Running {
+  connection: DuckDBConnection;
+  cancelled: boolean;
+}
+
 /** DuckDB for `sql` on a LanceDB index (docs/seshi/session-tools.md, "A DuckDB query"), run
  * inside `seshi sql-worker`. A database serves one query: the configuration lock does not stop
  * `CREATE OR REPLACE VIEW` or `DETACH` (the spike), so none is reused after a caller's
- * statement. */
+ * statement. A worker runs up to `SESHI_SQL_QUERIES` statements at once, each in its own
+ * database with its own `memory_limit`, `threads`, views and lock-down, and keeps that many
+ * warm, opening them side by side while it waits. */
 export class DuckdbEngine implements Omit<SqlEngine, "script"> {
-  private warmed: Warm | undefined;
-  private warming: Promise<void> | undefined;
+  /** Databases warm and waiting for a statement. */
+  private readonly ready: Warm[] = [];
+  /** Databases being opened. */
+  private readonly opening = new Set<Promise<void>>();
+  private readonly running = new Map<string, Running>();
+  /** Statements cancelled before they had a database: each stops as soon as it gets one. */
+  private readonly cancels = new Set<string>();
+  /** Statements waiting in `take` for a database. */
+  private waiting = 0;
   /** Why the last database could not be made ready (the extension missing): every query is
    * answered `unavailable` with it until one can. */
   private failure: string | undefined;
+  private readonly slots: number;
 
-  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {}
+  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {
+    this.slots = queriesOf(env);
+  }
+
+  /** Have a database warm: the first is waited for, and the rest, up to the worker's
+   * statements at once, open after it in the background. Nothing when one is warm already; a
+   * failure (the `lance` extension missing) is kept and answered to each query. */
+  async warm(): Promise<void> {
+    this.fill();
+    while (this.ready.length === 0 && this.opening.size > 0) await Promise.race(this.opening);
+  }
+
+  /** Open the next database, while there are fewer warm, opening and running than the
+   * worker's statements at once. One at a time, each starting the next as it is ready: the
+   * first loads DuckDB and `lance` into the process for the rest, and the pool's next worker
+   * starting does not share the disk with several loads at once. After a failure, none is
+   * opened until a statement asks: it tries once more. */
+  private fill(): void {
+    if (
+      this.failure === undefined &&
+      this.opening.size === 0 &&
+      this.ready.length + this.running.size < this.slots
+    ) {
+      this.open();
+    }
+  }
+
+  private open(): void {
+    const opening: Promise<void> = this.openWarm().finally(() => {
+      this.opening.delete(opening);
+      this.fill();
+    });
+    this.opening.add(opening);
+  }
+
+  /** A warm database for one statement: one waiting, else the next one opened. Statements
+   * that find none open their own side by side, so a burst does not wait on one open after
+   * another. Undefined when none can be opened. */
+  private async take(): Promise<Warm | undefined> {
+    let opened = false;
+    this.waiting++;
+    try {
+      for (;;) {
+        const warm = this.ready.shift();
+        if (warm !== undefined) return warm;
+        if (!opened && this.opening.size < this.waiting) {
+          opened = true;
+          this.open();
+        } else if (this.opening.size === 0) {
+          return undefined;
+        }
+        await Promise.race(this.opening);
+      }
+    } finally {
+      this.waiting--;
+    }
+  }
+
+  /** Interrupt statement `id`: the pool stopped it because the worker passed its memory
+   * limit. It answers `memory`. One still waiting for a database stops once it has one; one
+   * between DuckDB calls stops before its next. */
+  cancel(id: string): void {
+    const running = this.running.get(id);
+    if (running === undefined) {
+      this.cancels.add(id);
+      return;
+    }
+    running.cancelled = true;
+    running.connection.interrupt();
+  }
 
   /** Open an in-memory database with autoloading, community and unsigned extensions off, and
    * `lance` loaded from the extension folder; give it the storage credential and UTC. Settings
    * that bound a query (memory, threads) and the lock come per query, after the views. */
-  async warm(): Promise<void> {
-    if (this.warmed !== undefined) return;
-    if (this.warming !== undefined) return this.warming;
-    this.warming = this.openWarm().finally(() => {
-      this.warming = undefined;
-    });
-    return this.warming;
-  }
-
   private async openWarm(): Promise<void> {
     let instance: DuckDBInstance | undefined;
     try {
@@ -215,7 +303,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       }
       // Lance's times are UTC; TIMESTAMPTZ shows them so.
       await connection.run("SET TimeZone = 'UTC'");
-      this.warmed = { instance, connection };
+      this.ready.push({ instance, connection });
       this.failure = undefined;
     } catch (err) {
       instance?.closeSync();
@@ -226,10 +314,9 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
   async run(request: DuckdbRequest): Promise<SqlWorkerResponse> {
     const started = performance.now();
     const { id, limits } = request;
-    await this.warm();
-    const warmed = this.warmed;
-    this.warmed = undefined;
+    const warmed = await this.take();
     if (warmed === undefined) {
+      this.cancels.delete(id);
       return {
         id,
         ok: false,
@@ -237,9 +324,17 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       };
     }
     const { instance, connection } = warmed;
+    const running: Running = { connection, cancelled: this.cancels.delete(id) };
+    this.running.set(id, running);
+    // An interrupt stops only a DuckDB call in progress: a cancel that came between calls is
+    // honoured at the next of these.
+    const stopIfCancelled = () => {
+      if (running.cancelled) throw cancelled();
+    };
     let timer: ReturnType<typeof setTimeout> | undefined;
     let interrupted = false;
     try {
+      stopIfCancelled();
       const options = request.setup.storage_options ?? this.env[SQL_STORAGE_ENV];
       try {
         const secret = storageSecret(options);
@@ -264,6 +359,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       await connection.run("SET allowed_paths = []");
       await connection.run("SET enable_external_access = false");
       await connection.run("SET lock_configuration = true");
+      stopIfCancelled();
       const setupAt = performance.now();
 
       try {
@@ -272,6 +368,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         if (err instanceof SqlUnparsed) throw new QueryFailed("bind", err.message);
         throw err;
       }
+      stopIfCancelled();
       const checkAt = performance.now();
       // prepare() refuses more than one statement, whatever the check said.
       let prepared: Awaited<ReturnType<DuckDBConnection["prepare"]>>;
@@ -281,11 +378,22 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
         const message = messageOf(err);
         throw new QueryFailed(prepareKind(message), message);
       }
+      stopIfCancelled();
       const prepareAt = performance.now();
-      timer = setTimeout(() => {
-        interrupted = true;
-        connection.interrupt();
-      }, limits.timeout_ms);
+      // The statement has its whole timeout to run, unless setup was so slow that would take
+      // it past the pool's deadline (the timeout and SQL_DUCKDB_GRACE_MS, from when the pool
+      // gave it): then it is stopped a second before that, so the worker is not killed.
+      const setup = prepareAt - started;
+      timer = setTimeout(
+        () => {
+          interrupted = true;
+          connection.interrupt();
+        },
+        Math.max(
+          0,
+          Math.min(limits.timeout_ms, limits.timeout_ms + SQL_DUCKDB_GRACE_MS - 1_000 - setup),
+        ),
+      );
       const want = Math.floor(limits.max_rows) + 1;
       let reader: Awaited<ReturnType<typeof prepared.streamAndReadUntil>>;
       try {
@@ -352,14 +460,18 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
           },
         };
       }
-      if (err instanceof QueryFailed) {
-        return { id, ok: false, error: { kind: err.kind, message: err.message } };
+      const failed = running.cancelled ? cancelled() : err;
+      if (failed instanceof QueryFailed) {
+        return { id, ok: false, error: { kind: failed.kind, message: failed.message } };
       }
       return { id, ok: false, error: { kind: "internal", message: messageOf(err) } };
     } finally {
       clearTimeout(timer);
+      this.running.delete(id);
       connection.closeSync();
       instance.closeSync();
+      // Warm the next while the worker waits (or while its other statements run).
+      this.fill();
     }
   }
 }

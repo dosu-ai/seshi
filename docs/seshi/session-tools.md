@@ -332,8 +332,9 @@ Worker thread running a query did not stop when `terminate()` was called (the sp
 API's does not.
 
 - **The pool.** The API (or, on a laptop, `seshi sql` and `seshi mcp`) keeps
-  `[search.sql] workers` processes (default 2 on a server, 1 on a laptop), each running one
-  query at a time. SQLite's start with the first query; DuckDB's, which take seconds each to
+  `[search.sql] workers` processes (default 2 on a server, 1 on a laptop). A SQLite worker runs
+  one query at a time; a DuckDB worker up to `[search.sql] queries_per_worker` (1), each in its
+  own database. SQLite's start with the first query; DuckDB's, which take seconds each to
   load DuckDB and the `lance` extension, start in the background as the API starts, one at a
   time so two cold starts do not share the disk. A query waits for a worker that is starting; one
   that has not said ready within 20 s (DuckDB's: 60 s) is killed and replaced (a `ready` it writes
@@ -363,7 +364,13 @@ API's does not.
 - **The watchdog** in the parent kills a worker (SIGKILL) that has not answered by its
   deadline, or whose resident memory passes `[search.sql] worker_memory` (polled every 250 ms),
   answers that query with `timeout` or `memory`, and starts a new worker. A worker that exits
-  is restarted with backoff. `GET /v1/admin/jobs` reports the answering process's pool, which
+  is restarted with backoff. A DuckDB worker running several queries is different in two ways.
+  Past `worker_memory`, the pool first writes `{"cancel":"<id>"}` for its oldest query, which
+  is answered `memory` at once and keeps its place until the worker's own answer comes back.
+  The worker is killed only if it is still past the limit 2 s later, and then every query it
+  held is answered `memory`. A query past its hard deadline still kills the worker, and the
+  worker's other queries are answered `internal`. `worker_memory` defaults to
+  `max(2 GiB, queries_per_worker × memory + 512 MiB)`. `GET /v1/admin/jobs` reports the answering process's pool, which
   `seshi workers status --server` prints, and `seshi doctor --config` and `seshi search --status`
   ask a running server for with `--server <url>`.
 
@@ -383,6 +390,12 @@ API's does not.
    timer that calls `interrupt()` at the timeout (the watchdog's deadline is 5 s later); it
    stops reading at `max_rows` or `max_bytes` and sets `truncated`;
 6. answers, closes the database, and opens and warms the next one.
+
+With `queries_per_worker` above 1, the worker reads requests as they come and answers each
+when it is done, in any order; the pool matches answers by `id`. It keeps that many databases
+warm, opening them side by side while idle, says `ready` once the first is warm, and a query
+that finds none warm waits for the one being opened. Each query takes its own database through
+steps 1 to 6, so one caller's views and lock-down never apply to another's query.
 
 **A SQLite query.** The worker:
 

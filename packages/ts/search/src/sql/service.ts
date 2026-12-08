@@ -15,6 +15,7 @@ import { MAX_SQL_BYTES } from "./check-sqlite";
 import { SqlPool, type SqlPoolStatus, scriptWorkerCommand } from "./pool";
 import {
   SQL_ENGINE_ENV,
+  SQL_QUERIES_ENV,
   SQL_STORAGE_FAILURE,
   type SqlErrorKind,
   type SqlJob,
@@ -42,14 +43,23 @@ export interface SqlSettings {
   memory: number;
   /** DuckDB's threads per worker (2). */
   threads: number;
-  /** The watchdog kills a worker whose resident memory passes this (2 GiB). */
-  workerMemory: number;
+  /** The watchdog kills a worker whose resident memory passes this. Unset, it is
+   * `defaultWorkerMemory` of the statements one worker runs at once. */
+  workerMemory?: number;
   /** Rows per answer, at most `SQL_MAX_ROWS` (1,000). */
   maxRows: number;
   /** Statements one caller may have running or waiting at once (2). */
   perCaller: number;
+  /** Statements one DuckDB worker runs at once (1). A SQLite worker runs one. */
+  queriesPerWorker: number;
   /** `perCaller` for named callers, by `SqlCaller.key` (an owner id: `svc:dashboards`). */
   callers: Readonly<Record<string, number>>;
+}
+
+/** `[search.sql] worker_memory` when unset: 2 GiB, or room for `queries` statements of
+ * `memory` each and 512 MiB for DuckDB and its `lance` extension, when that is more. */
+export function defaultWorkerMemory(queries: number, memory: number): number {
+  return Math.max(2 * 1024 ** 3, queries * memory + 512 * 1024 ** 2);
 }
 
 /** The queue a pool keeps: at least 8, and room for two callers at the largest allowance. The
@@ -63,10 +73,10 @@ export const DEFAULT_SQL_SETTINGS: SqlSettings = {
   workers: 2,
   timeout: 15_000,
   memory: 1024 ** 3,
-  workerMemory: 2 * 1024 ** 3,
   maxRows: SQL_MAX_ROWS,
   threads: 2,
   perCaller: 2,
+  queriesPerWorker: 1,
   callers: {},
 };
 
@@ -258,12 +268,15 @@ export class SqlService {
 
   private pool(engine: Target["engine"]): SqlPool {
     if (this.closed) throw new SqlUnavailable("sql is shut down");
+    const queriesPerWorker = engine === "duckdb" ? this.settings.queriesPerWorker : 1;
     this.workers ??= new SqlPool({
       command: this.options.command ?? scriptWorkerCommand(),
       workers: this.settings.workers,
-      workerMemory: this.settings.workerMemory,
+      workerMemory:
+        this.settings.workerMemory ?? defaultWorkerMemory(queriesPerWorker, this.settings.memory),
       perPrincipal: this.settings.perCaller,
       maxQueue: sqlMaxQueue(this.settings),
+      queriesPerWorker,
       graceMs: engine === "duckdb" ? SQL_DUCKDB_GRACE_MS : 0,
       // A DuckDB worker reads a few hundred MB of library and extension as it starts: one at a
       // time, so the first is up as soon as it can be, and the next finds them in the cache.
@@ -274,7 +287,11 @@ export class SqlService {
           ? // DuckDB's bindings write TIMESTAMPTZ values in the process's time zone; Lance's
             // times are UTC, and so is every answer. A SQLite worker keeps the server's zone
             // ('localtime').
-            { [SQL_ENGINE_ENV]: "duckdb", TZ: "UTC" }
+            {
+              [SQL_ENGINE_ENV]: "duckdb",
+              [SQL_QUERIES_ENV]: String(queriesPerWorker),
+              TZ: "UTC",
+            }
           : {}),
       },
       ...(this.options.log ? { log: this.options.log } : {}),

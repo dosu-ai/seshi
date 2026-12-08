@@ -232,15 +232,15 @@ describe("the sql workers (SqlPool)", () => {
       perPrincipal: 1,
     });
     const held = [1, 2, 3, 4].map((i) =>
-      workers.run("svc:dashboards", request(`s${i}`, 1_000), undefined, 4),
+      workers.run("svc:dashboards", request(`s${i}`, 300), undefined, 4),
     );
     await expect(
-      workers.run("svc:dashboards", request("s5", 1_000), undefined, 4),
+      workers.run("svc:dashboards", request("s5", 300), undefined, 4),
     ).rejects.toBeInstanceOf(SqlBusy);
-    held.push(workers.run("alice", request("a", 1_000)));
-    await expect(workers.run("alice", request("b", 1_000))).rejects.toThrow(/you have 1/);
+    held.push(workers.run("alice", request("a", 300)));
+    await expect(workers.run("alice", request("b", 300))).rejects.toThrow(/you have 1/);
     await Promise.all(held);
-  });
+  }, 15_000);
 
   it("keep a queue deeper than the workers waiting while they are busy", async () => {
     // Each answer takes 600 ms, so the fourth waits about 1.8 s: past startMs, which bounds
@@ -262,6 +262,163 @@ describe("the sql workers (SqlPool)", () => {
       "c",
       "d",
     ]);
+  });
+
+  describe("with several statements per worker (queriesPerWorker)", () => {
+    /** A worker that answers each request after the ms its statement names, with the statement,
+     * appends each cancel line it gets to `log`, and exits on a statement of `exit`. */
+    /** Wait, up to 3 s, for `cond`. */
+    async function until(cond: () => boolean): Promise<void> {
+      const deadline = Date.now() + 3_000;
+      while (!cond()) {
+        if (Date.now() > deadline) throw new Error("timed out waiting");
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+
+    function concurrent(name: string, log = join(dir, `${name}.log`)): string[] {
+      return fake(
+        name,
+        `if (request.cancel !== undefined) {
+           require("node:fs").appendFileSync(${JSON.stringify(log)}, request.cancel + "\\n");
+           continue;
+         }
+         if (request.sql === "exit") process.exit(3);
+         const { id, sql } = request;
+         const ms = Number(sql);
+         if (Number.isFinite(ms)) setTimeout(() => answer({ id, ok: true, columns: [], rows: [[sql]], truncated: false, elapsed_ms: ms }), ms);`,
+      );
+    }
+
+    it("run several at once on one worker, and match answers that come back out of order", async () => {
+      const workers = pool({ command: concurrent("overlap"), queriesPerWorker: 3 });
+      const started = Date.now();
+      const all = Promise.all([
+        workers.run("ops", request("1200")),
+        workers.run("ops", request("900")),
+        workers.run("bob", request("600")),
+      ]);
+      await until(() => workers.status().queries === 3);
+      expect(workers.status()).toMatchObject({ workers: 1, busy: 1, queries: 3, queued: 0 });
+      const answers = await all;
+      expect(answers.map((a) => (a.ok ? a.rows[0]?.[0] : a.error.message))).toEqual([
+        "1200",
+        "900",
+        "600",
+      ]);
+      // Together, not one after the other (2.7 s and more).
+      expect(Date.now() - started).toBeLessThan(2_400);
+    });
+
+    it("queue a fourth until one of the three is done", async () => {
+      const workers = pool({ command: concurrent("fourth"), queriesPerWorker: 3 });
+      const held = ["1000", "1000", "1000"].map((ms) =>
+        workers.run(`p${ms}${Math.random()}`, request(ms)),
+      );
+      const fourth = workers.run("dana", request("50"));
+      await until(() => workers.status().queries === 3);
+      expect(workers.status()).toMatchObject({ queries: 3, queued: 1 });
+      expect(await fourth).toMatchObject({ ok: true, rows: [["50"]] });
+      await Promise.all(held);
+    });
+
+    it("answer a statement past its deadline timeout, and the worker's others internal, then replace it", async () => {
+      const workers = pool({ command: concurrent("deadline"), queriesPerWorker: 2 });
+      const [late, other] = await Promise.all([
+        workers.run("ops", request("never", 300)),
+        workers.run("bob", request("5000", 10_000)),
+      ]);
+      expect(late).toMatchObject({ ok: false, error: { kind: "timeout" } });
+      expect(other).toMatchObject({
+        ok: false,
+        error: { kind: "internal", message: expect.stringContaining("another statement") },
+      });
+      expect(await workers.run("ops", request("10"))).toMatchObject({ ok: true });
+      expect(workers.status().restarts).toBe(1);
+    });
+
+    it("let the worker's other statements finish when one runs out its time first", async () => {
+      const workers = pool({ command: concurrent("first-out"), queriesPerWorker: 2 });
+      const quick = workers.run("bob", request("100", 5_000));
+      const late = workers.run("ops", request("never", 400));
+      expect(await quick).toMatchObject({ ok: true, rows: [["100"]] });
+      expect(await late).toMatchObject({ ok: false, error: { kind: "timeout" } });
+    });
+
+    it("answer every statement a worker held when it exits, and replace it", async () => {
+      const workers = pool({ command: concurrent("exits"), queriesPerWorker: 3 });
+      const held = [workers.run("a", request("5000")), workers.run("b", request("5000"))];
+      await new Promise((r) => setTimeout(r, 100));
+      const killer = workers.run("c", request("exit"));
+      for (const answer of await Promise.all([...held, killer])) {
+        expect(answer).toMatchObject({ ok: false, error: { kind: "internal" } });
+      }
+      expect(await workers.run("ops", request("10"))).toMatchObject({ ok: true });
+    });
+
+    it("past workerMemory, stop the oldest statement first, and keep the worker once it is back under", async () => {
+      const log = join(dir, "cancel-ok.log");
+      writeFileSync(log, "");
+      let rss = 10;
+      const workers = pool({
+        command: concurrent("cancel-ok", log),
+        queriesPerWorker: 2,
+        workerMemory: 100,
+        pollMs: 25,
+        rss: async () => rss,
+      });
+      const oldest = workers.run("ops", request("5000", 10_000));
+      await new Promise((r) => setTimeout(r, 50));
+      const newer = workers.run("bob", request("400", 10_000));
+      await new Promise((r) => setTimeout(r, 100));
+      rss = 1_000;
+      expect(await oldest).toMatchObject({
+        ok: false,
+        error: { kind: "memory", message: expect.stringContaining("oldest") },
+      });
+      rss = 10;
+      expect(await newer).toMatchObject({ ok: true, rows: [["400"]] });
+      expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
+      expect(workers.status().restarts).toBe(0);
+    });
+
+    it("kill a worker still past workerMemory after the grace, and answer its statements memory", async () => {
+      const workers = pool({
+        command: concurrent("cancel-kill"),
+        queriesPerWorker: 2,
+        workerMemory: 100,
+        pollMs: 25,
+        cancelGraceMs: 200,
+        rss: async () => 1_000,
+      });
+      const answers = await Promise.all([
+        workers.run("ops", request("5000", 10_000)),
+        workers.run("bob", request("5000", 10_000)),
+      ]);
+      for (const answer of answers) {
+        expect(answer).toMatchObject({ ok: false, error: { kind: "memory" } });
+      }
+      await until(() => workers.status().restarts === 1);
+    });
+
+    it("kill a worker whose cancelled statement never stops, at that statement's deadline", async () => {
+      let rss = 10;
+      const workers = pool({
+        command: concurrent("cancel-stuck"),
+        queriesPerWorker: 2,
+        workerMemory: 100,
+        pollMs: 25,
+        rss: async () => rss,
+      });
+      // The fake ignores cancels: this one would run a minute.
+      const stuck = workers.run("ops", request("60000", 300));
+      await new Promise((r) => setTimeout(r, 50));
+      rss = 1_000;
+      expect(await stuck).toMatchObject({ ok: false, error: { kind: "memory" } });
+      rss = 10;
+      expect(workers.status()).toMatchObject({ busy: 1, queries: 1 });
+      await until(() => workers.status().restarts === 1);
+    });
   });
 
   it("answer internal when no worker comes up within startMs", async () => {

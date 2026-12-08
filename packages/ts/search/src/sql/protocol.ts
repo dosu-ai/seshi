@@ -23,6 +23,17 @@ export interface SqlLimits {
  * DuckDB before they say they are ready. Workers of a SQLite index never load it. */
 export const SQL_ENGINE_ENV = "SESHI_SQL_ENGINE";
 
+/** Set in a DuckDB pool's workers' environment: how many statements one worker runs at once
+ * (`[search.sql] queries_per_worker`, 1 when unset). A SQLite worker runs one. */
+export const SQL_QUERIES_ENV = "SESHI_SQL_QUERIES";
+
+/** A line the pool writes besides a request: stop statement `cancel` now (the worker passed its
+ * memory limit). Its answer, if one still comes, is ignored. Only a DuckDB worker that runs
+ * several statements at once gets it. */
+export interface SqlWorkerCancel {
+  cancel: string;
+}
+
 export interface SqliteRequest {
   id: string;
   engine: "sqlite";

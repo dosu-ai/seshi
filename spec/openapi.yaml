@@ -3162,7 +3162,11 @@ components:
       required: [workers, busy, queued, restarts]
       properties:
         workers: { type: integer, minimum: 0, description: Workers started. }
-        busy: { type: integer, minimum: 0, description: Workers answering a statement. }
+        busy: { type: integer, minimum: 0, description: Workers answering at least one statement. }
+        queries:
+          type: integer
+          minimum: 0
+          description: Statements running across the workers, including any being stopped; a DuckDB worker can run several.
         queued: { type: integer, minimum: 0, description: Statements waiting for a worker. }
         restarts:
           type: integer

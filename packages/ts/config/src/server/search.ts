@@ -259,9 +259,17 @@ export const sqlSection = z
       .default(2)
       .describe("Threads DuckDB runs a statement on, per worker (LanceDB only; SQLite uses one)."),
     worker_memory: bytes({ min: 64 * 1024 ** 2 })
-      .prefault("2GiB")
+      .optional()
       .describe(
-        "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another.",
+        "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another. A LanceDB worker running several statements (queries_per_worker) first stops its oldest. Default: 2GiB, or on a LanceDB index queries_per_worker × memory + 512MiB when that is more.",
+      ),
+    queries_per_worker: z
+      .int()
+      .min(1)
+      .max(16)
+      .default(1)
+      .describe(
+        "Statements one worker runs at once, on a LanceDB index (DuckDB): each in its own database with its own memory and threads. A SQLite worker runs one. A worker's worst case is this × memory, and a crash in it fails every statement it was running.",
       ),
     per_caller: z
       .int()

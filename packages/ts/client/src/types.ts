@@ -198,7 +198,11 @@ export interface JobsStatus {
 /** A server process's sql workers (`JobsStatus.sql`). */
 export interface SqlPoolStatus {
   workers: number;
+  /** Workers running at least one statement. */
   busy: number;
+  /** Statements running, across the workers; a worker on a LanceDB index can run several
+   * (`[search.sql] queries_per_worker`). Absent from older servers. */
+  queries?: number;
   queued: number;
   /** Workers killed by the watchdog or that exited, since the pool started. */
   restarts: number;
