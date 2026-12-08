@@ -63,8 +63,11 @@ outside this workflow.
    the job can be re-run. Prereleases go under the `next` tag.
 4. **`image`** downloads the two Linux server archives, checks them, and builds
    `ghcr.io/<repo>` for linux/amd64 and linux/arm64 from those binaries
-   (`--build-arg BINARY=prebuilt`), tagged `X.Y.Z`, `X.Y` and `latest`. From the two
-   `seshi-server-sql-linux-*` archives it builds the `-sql` image the same way
+   (`--build-arg BINARY=prebuilt`), tagged `X.Y.Z`, `X.Y` and `latest`, with OCI index
+   annotations, an SPDX SBOM, max-level BuildKit provenance, and a Sigstore-signed GitHub
+   Artifact Attestation (`actions/attest-build-provenance`, verifiable with
+   `gh attestation verify oci://ghcr.io/dosu-ai/seshi:X.Y.Z --owner dosu-ai`). From the two
+   `seshi-server-sql-linux-*` archives it builds and attests the `-sql` image the same way
    (`--build-arg VARIANT=sql`), tagged `X.Y.Z-sql`, `X.Y-sql` and `latest-sql`. Then
    **`verify-kit`** checks out the tag and runs `scripts/docker-kit-smoke.sh`: it pulls the
    default image without a login, as a user would, and boots the Docker kit in each variant
@@ -101,16 +104,20 @@ the install script's detection.
 
 ## The workflow's own security
 
-`ci.yml` gives every job a read-only `GITHUB_TOKEN`; `release`, `image` (`packages: write`)
-`npm` (`id-token: write`, for provenance) and `pypi` (`id-token: write`, for PyPI's trusted
+`ci.yml` gives every job a read-only `GITHUB_TOKEN`; `release`, `image` (`packages: write`,
+`id-token: write` and `attestations: write`, for signed build provenance), `npm`
+(`id-token: write`, for provenance) and `pypi` (`id-token: write`, for PyPI's trusted
 publishing, in the `pypi` environment) grant themselves more. No checkout keeps its
 credentials: semantic-release pushes the release commit and tag with the abbs-bot app token
 it is handed. Every action is pinned to a commit SHA with its release in a trailing comment
-(`uses: owner/action@<sha> # vX.Y.Z`), as are the S3 test service image (by digest) and
-awscli. Dependabot (`.github/dependabot.yml`) proposes action updates weekly; to bump one by
-hand, resolve the tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated
-tag's object is a tag: follow it through `git/tags/<sha>` to the commit) and update the
-comment with the SHA.
+(`uses: owner/action@<sha> # vX.Y.Z`), as are the Dockerfile's base images, the S3 test service
+image (by digest) and awscli. Dependabot (`.github/dependabot.yml`) proposes action and
+Docker base-image updates weekly. To bump an action by hand, resolve the tag with
+`gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated tag's object is a tag: follow
+it through `git/tags/<sha>` to the commit) and update the comment with the SHA. To bump a base
+image in `apps/seshi/Dockerfile` by hand, resolve the tag's multi-arch index digest from the
+registry with `docker buildx imagetools inspect <image>:<tag>` and replace its `@sha256:`
+pin; keep `oven/bun`'s tag in step with `.bun-version`.
 
 ## Trying it locally
 
