@@ -131,7 +131,7 @@ export interface SessionState {
   /** The repo and checkout each folder was first read in (`placeKey`), by folder. A folder that no
    * longer matches holds the session (`DecideInput.moved`). */
   places?: Record<string, string>;
-  /** When a rule its repo decided first kept it out: recorded so it's held once the repo is gone. */
+  /** When a skipped session was first recorded, so it can still be held once its repo is gone. */
   left_out?: string;
   /** When a `seshi upload` that skipped it recorded it. The uploader leaves it alone until a later
    * `seshi upload`, a hook or the sweep finds it, so turning a rule off doesn't send an old
@@ -384,6 +384,7 @@ export function forgetBackfillsGone(
   for (const [key, at] of before) {
     const session = state.sessions[key];
     if (!session || session.path !== undefined || session.backfill_skipped !== at) continue;
+    if (session.retract === "pending") continue;
     if (inStore.get(session.agent)?.has(session.session_id) === false) delete state.sessions[key];
   }
 }
@@ -398,7 +399,7 @@ export function sendLimit(session: Pick<SessionState, "frozen">, size: number): 
   return session.frozen ? Math.min(size, session.frozen.offset) : size;
 }
 
-/** What the decision function needs to know about a session from the state file: its toggle
+/** What the decision function needs to know about a session from the state file: its exclusion, its toggle
  * (its own or a parent's) and when it was set, the pause in force, every pause recorded, and
  * where a pause stopped it or would stop it. Every caller of `decide` builds its input from
  * here, so hooks, the sweep, the uploader and the status line judge a session alike (F9.3). */
@@ -410,6 +411,7 @@ export function stateFacts(
   parentId?: string,
 ): Pick<
   DecideInput,
+  | "priorExclusion"
   | "toggle"
   | "toggledAt"
   | "paused"
@@ -425,6 +427,7 @@ export function stateFacts(
   const pauses = pauseWindows(state);
   const frozen = session?.frozen ?? inheritedFreeze(state, agent, session, parentId);
   return {
+    ...(session?.excluded ? { priorExclusion: session.excluded.message } : {}),
     ...(holder?.toggle ? { toggle: holder.toggle } : {}),
     ...(holder?.toggled_at ? { toggledAt: holder.toggled_at } : {}),
     paused,

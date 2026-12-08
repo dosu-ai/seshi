@@ -711,13 +711,6 @@ function stateWord(state: SessionState, decision: { capture: boolean; frozen?: n
     : word;
 }
 
-/** What to say about a session kept off for good that no rule keeps off any more. */
-function excludedHint(state: SessionState | undefined, decision: { capture: boolean }): string {
-  return state?.excluded !== undefined && decision.capture
-    ? " (no entry names it now; seshi capture resend --session <id> sends it)"
-    : "";
-}
-
 async function status(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
   const { host, paths } = pathsOf(ctx);
   const now = new Date();
@@ -829,7 +822,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       `Session Capture: ${word(session ? session.decision.capture : here.capture)}`,
       ...(session
         ? [
-            `  session ${printable(session.agent)} ${printable(session.id)}: ${session.decision.reason} (${session.decision.level})${session.state ? `; ${stateWord(session.state, session.decision)}${excludedHint(session.state, session.decision)}` : ""}`,
+            `  session ${printable(session.agent)} ${printable(session.id)}: ${session.decision.reason} (${session.decision.level})${session.state ? `; ${stateWord(session.state, session.decision)}` : ""}`,
           ]
         : []),
       ...(session ? [] : [`  here (${printable(cwd)}): ${here.reason} (${here.level})`]),
@@ -1150,7 +1143,7 @@ function notResendable(
   copyNeeded = true,
 ): string | undefined {
   if (s.retract === "pending" || sessionToggle(state, s.agent, s) === "off") return "turned off";
-  if (!s.sent) return "never uploaded from here";
+  if (!s.sent && !s.excluded) return "never uploaded from here";
   if (copyNeeded && (!s.path || !existsSync(s.path))) return "its transcript is gone";
   return undefined;
 }
@@ -1172,6 +1165,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const now = new Date();
   const state = readState(paths);
   let keys: string[];
+  let inStore: string | undefined;
   if (args.all) {
     keys = Object.keys(state.sessions)
       .filter((k) => !args.agent || state.sessions[k]?.agent === args.agent)
@@ -1180,7 +1174,8 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
     const which = resolveSession(args, state, ctx.env, process.cwd(), now);
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const key = sessionKey(which.agent, which.id);
-    if (!state.sessions[key]) {
+    const session = state.sessions[key];
+    if (!session) {
       return fail(
         ctx,
         json,
@@ -1190,6 +1185,11 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       );
     }
     keys = [key];
+    if (session.excluded && (!session.path || !existsSync(session.path))) {
+      const agent = await captureAgent(which.agent);
+      const stored = await agent?.stored?.(hostOf(ctx), 0);
+      if (stored?.some((s) => s.info.session_id === which.id)) inStore = key;
+    }
   }
   const marked: string[] = [];
   const fromStore: SessionState[] = [];
@@ -1210,31 +1210,21 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         });
         continue;
       }
-      // Kept off before anything of it was sent: released by name, its first upload goes as any
-      // other's (judged again, and kept off again if an entry still names it).
-      if (session.excluded !== undefined && !session.sent) {
-        // A chat only in its agent's store (OpenCode) has no copy here yet: released all the same.
-        const storeOnly = session.path === undefined;
-        const reason = notResendable(st, { ...session, sent: true }, !storeOnly);
-        if (reason) {
-          skipped.push({ key, reason });
-          continue;
-        }
-        delete session.excluded;
-        marked.push(key);
-        // Asked for by name: a backfill's skip no longer holds it either. One with no copy here
-        // keeps it, and its record with it (owner-only included), until `seshi upload --all`
-        // sends it or finds it gone.
-        if (storeOnly) fromStore.push(session);
-        else delete session.backfill_skipped;
-        continue;
-      }
-      const reason = notResendable(st, session);
+      const storeOnly = key === inStore && (!session.path || !existsSync(session.path));
+      const reason = notResendable(st, session, !storeOnly);
       if (reason) {
         skipped.push({ key, reason });
         continue;
       }
-      session.rebuild = { at: now.toISOString(), key: rebuildKey() };
+      if (storeOnly) {
+        // Keep its settings until a backfill reads the chat or confirms it is gone.
+        delete session.path;
+        session.backfill_skipped ??= now.toISOString();
+        fromStore.push(session);
+      } else if (session.excluded) {
+        delete session.backfill_skipped;
+      }
+      if (session.sent) session.rebuild = { at: now.toISOString(), key: rebuildKey() };
       if (session.error?.permanent) delete session.error;
       delete session.excluded;
       marked.push(key);

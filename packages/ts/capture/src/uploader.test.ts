@@ -3549,6 +3549,27 @@ describe("a worktree removed before its session is uploaded", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  it("holds a redacted worktree seen while global capture was off", async () => {
+    const { main, wt } = worktree();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules = {
+      ...DEFAULT_RULES,
+      enabled: false,
+      redactToolCalls: [{ entry: main, path: main }],
+    };
+    const run = uploader({ rules: async () => ({ rules }) });
+    writeFileSync(transcript(), at(wt, "one"));
+    await run.pass({ sweep: true });
+    expect(session()?.places).toEqual({ [wt]: placeKey(placeOf(wt)) });
+
+    rmSync(wt, { recursive: true, force: true });
+    rules.enabled = true;
+    await run.pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
   it("holds a session in a submodule of a worktree once the whole worktree goes", async () => {
     const { main, wt } = worktree();
     // An initialized submodule in the worktree: its own git folder, no commondir.

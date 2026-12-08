@@ -141,12 +141,9 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         forgetHandedTranscript(run.host, run.agent, capture.session_id);
       outcome.skipped.push({ session_id: capture.session_id, decision });
       if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
-      // Spooled when an org or repo rule left it out, or a folder rule while it's in a repo.
-      const recorded =
-        decision.level === "org" ||
-        decision.level === "repo" ||
-        (decision.level === "folder" && places !== undefined);
-      if (recorded && capture.cwd) {
+      // Keep every repo we observed, even when capture is off globally. Org and repo refusals
+      // also keep the reported folder for later decisions.
+      if (places || (capture.cwd && (decision.level === "org" || decision.level === "repo"))) {
         appendSpool(
           run.paths,
           {
@@ -155,7 +152,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
             at: now.toISOString(),
             agent: run.agent.name,
             session_id: capture.session_id,
-            cwd: capture.cwd,
+            ...(capture.cwd ? { cwd: capture.cwd } : {}),
             ...(capture.folders?.length ? { folders: capture.folders } : {}),
             ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
             ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),

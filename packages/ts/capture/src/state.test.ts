@@ -372,18 +372,24 @@ describe("forgetting skipped backfills' records of chats gone from a store", () 
     state.sessions["fake:gone"] = record("gone", "t1");
     state.sessions["fake:there"] = record("there", "t1");
     state.sessions["fake:again"] = record("again", "t1");
+    const uploaded = { ...record("retracting", "t1"), sent: true, secret: "test-secret" };
+    state.sessions["fake:retracting"] = uploaded;
     state.sessions["other:gone"] = { ...record("gone", "t1"), agent: "other" };
     const before = backfillSkips(state);
     // Meanwhile another run records a chat it found, and one again.
     state.sessions["fake:new"] = record("new", "t2");
     state.sessions["fake:again"] = record("again", "t2");
+    // Capture was turned off after the listing began. Its secret must survive to retract the server copy.
+    state.sessions["fake:retracting"] = { ...uploaded, retract: "pending" };
     forgetBackfillsGone(state, before, new Map([["fake", new Set(["there"])]]));
     expect(Object.keys(state.sessions).sort()).toEqual([
       "fake:again",
       "fake:new",
+      "fake:retracting",
       "fake:there",
       "other:gone",
     ]);
+    expect(state.sessions["fake:retracting"]?.secret).toBe("test-secret");
   });
 });
 

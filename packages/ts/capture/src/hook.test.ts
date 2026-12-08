@@ -507,6 +507,22 @@ describe("runHook (F9.1)", () => {
       places: { [mine]: placeKey(placeOf(mine)) },
     });
   });
+
+  it("records the repo a hook sees while capture is globally off", async () => {
+    mkdirSync(join(dir, ".git"));
+    cliConfig("[capture]\nenabled = false\n");
+    const out = await runHook({
+      agent,
+      event: "Stop",
+      payload: { id: "a", cwd: dir },
+      host,
+      paths,
+    });
+    expect(out.skipped[0]?.decision.level).toBe("global");
+    expect(readSpool(paths).items.map((item) => item.entry)).toEqual([
+      expect.objectContaining({ kind: "seen", places: { [dir]: placeKey(placeOf(dir)) } }),
+    ]);
+  });
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
     await updateState(paths, (s) => {
       s.sessions["fake:main1"] = {

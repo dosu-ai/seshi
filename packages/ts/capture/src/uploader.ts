@@ -11,7 +11,13 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
-import { type CaptureAgent, type CaptureHost, keptAgentDir, type TranscriptInfo } from "@seshi/kit";
+import {
+  type CaptureAgent,
+  type CaptureHost,
+  handedTranscriptPath,
+  keptAgentDir,
+  type TranscriptInfo,
+} from "@seshi/kit";
 import {
   type Claims,
   Forbidden,
@@ -1083,8 +1089,7 @@ export class Uploader {
         }
         if (!decision.capture && decision.frozen === undefined) {
           // Kept out by a rule while in a repo: recorded, to stay held once the repo is gone.
-          const level = decision.level;
-          if (places && (level === "org" || level === "repo" || level === "folder")) {
+          if (places) {
             leftOut.push(
               keep({
                 agent: agent.name,
@@ -1162,15 +1167,25 @@ export class Uploader {
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;
         if (shouldRelocate(session)) {
-          const found = this.agents.get(session.agent)?.locate?.(session.session_id, this.host);
+          const agent = this.agents.get(session.agent);
+          const found = agent?.locate?.(session.session_id, this.host);
           if (found) {
             session.path = found;
             continue;
           }
+          // A hook removes seshi's export when the chat is excluded. Keep its refusal just
+          // as for a chat that was excluded before its first export.
+          if (
+            session.excluded &&
+            agent?.stored &&
+            session.path === handedTranscriptPath(this.host, agent, session.session_id)
+          ) {
+            delete session.path;
+          }
         }
         // An excluded session with no file of its own (one in an agent's database) stays recorded:
         // forgotten, a later sweep would find it as new and judge it again.
-        if (!session.path && session.excluded?.entry !== undefined) continue;
+        if (!session.path && session.excluded) continue;
         // So does a backfill record with no file: `seshi upload --all` forgets it.
         if (!session.path && session.backfill_skipped !== undefined) continue;
         // So does one with records and no local copy while its agent's store has it (`swept_at`):

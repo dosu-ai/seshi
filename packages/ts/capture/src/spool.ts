@@ -38,7 +38,7 @@ export type SpoolEntry =
       at: string;
       agent: string;
       session_id: string;
-      cwd: string;
+      cwd?: string;
       folders?: string[];
       transcript_path?: string;
       parent_session_id?: string;

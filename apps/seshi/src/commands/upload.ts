@@ -547,10 +547,7 @@ async function upload(
       }
       // New, and kept out by a rule while in a repo, or by the exclude list: recorded with this
       // run's flags and left to a later run (`backfill_skipped`).
-      const level = decision.level;
-      const inRepo =
-        places !== undefined && (level === "org" || level === "repo" || level === "folder");
-      if (!dryRun && !known && decision.frozen === undefined && (inRepo || decision.excluded)) {
+      if (!dryRun && !known && decision.frozen === undefined && (places || decision.excluded)) {
         const at = now.toISOString();
         const session: SessionState = {
           agent: agent.name,
