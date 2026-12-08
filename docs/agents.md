@@ -17,7 +17,7 @@ design is [seshi/session-tools.md](seshi/session-tools.md).
 
 ## Setting it up
 
-Sign in first (`seshi login`, [cli.md](cli.md#signing-in-f82)), or set up serverless mode
+Sign in first (`seshi login`, [cli.md](cli.md#signing-in)), or set up serverless mode
 (`seshi init --serverless`). Then add the server to the agent. In Claude Code:
 
 ```bash
