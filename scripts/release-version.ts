@@ -43,6 +43,8 @@ export const PLUGIN_SCRIPT = "integrations/claude-code/plugin/hooks/capture.sh";
 /** The OpenTofu files that pin a release: module sources and default image tags. */
 export const TOFU_DIR = "deploy/tofu";
 
+export const HELM_CHART_FILE = "deploy/helm/seshi/Chart.yaml";
+
 const TOFU_REF = /(\/\/deploy\/tofu\/[a-z0-9/_-]+\?ref=v)[0-9A-Za-z.-]+/g;
 const TOFU_DEFAULT = /"[^"\n]*"(\s*# seshi-release)/g;
 
@@ -51,6 +53,48 @@ export function syncTofuPins(source: string, version: string): { text: string; p
   const pins = (source.match(TOFU_REF) ?? []).length + (source.match(TOFU_DEFAULT) ?? []).length;
   const text = source.replace(TOFU_REF, `$1${version}`).replace(TOFU_DEFAULT, `"${version}"$1`);
   return { text, pins };
+}
+
+function parseSemverTriple(version: string, label: string): [number, number, number] {
+  const base = version.split("-")[0] ?? "";
+  if (!/^\d+\.\d+\.\d+$/.test(base)) {
+    throw new Error(`${label}: expected X.Y.Z, got ${JSON.stringify(version)}`);
+  }
+  const [major, minor, patch] = base.split(".").map(Number);
+  return [major, minor, patch];
+}
+
+export function syncChartVersion(source: string, version: string): string {
+  if (!SEMVER.test(version)) throw new Error(`not a version: ${JSON.stringify(version)}`);
+  const parsed = Bun.YAML.parse(source) as { version?: unknown; appVersion?: unknown } | null;
+  const currentChart = String(parsed?.version ?? "");
+  const currentApp = String(parsed?.appVersion ?? "");
+  const [chartMajor, chartMinor, chartPatch] = parseSemverTriple(
+    currentChart,
+    `${HELM_CHART_FILE} version`,
+  );
+  const [oldMajor, oldMinor] = parseSemverTriple(currentApp, `${HELM_CHART_FILE} appVersion`);
+  const [newMajor, newMinor] = parseSemverTriple(version, "target version");
+
+  if (Bun.semver.order(version, currentApp) <= 0) return source;
+
+  const isMinor = newMajor !== oldMajor || newMinor !== oldMinor;
+  const nextChart = isMinor
+    ? `${chartMajor}.${chartMinor + 1}.0`
+    : `${chartMajor}.${chartMinor}.${chartPatch + 1}`;
+
+  const updated = source
+    .replace(/^version: .*$/m, `version: ${nextChart}`)
+    .replace(/^appVersion: .*$/m, `appVersion: "${version}"`);
+
+  const verified = Bun.YAML.parse(updated) as { version?: unknown; appVersion?: unknown } | null;
+  if (
+    String(verified?.version ?? "") !== nextChart ||
+    String(verified?.appVersion ?? "") !== version
+  ) {
+    throw new Error(`${HELM_CHART_FILE}: could not update version and appVersion`);
+  }
+  return updated;
 }
 
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
@@ -107,6 +151,11 @@ export async function setVersion(root: string, version: string): Promise<void> {
   console.log(`${TOFU_DIR}: ${pins} pins at ${version}`);
   await Bun.write(join(root, PLUGIN_SCRIPT), pluginScript(version));
   console.log(`${PLUGIN_SCRIPT}: ${version}`);
+  const chartPath = join(root, HELM_CHART_FILE);
+  const chart = await Bun.file(chartPath).text();
+  const chartSynced = syncChartVersion(chart, version);
+  if (chartSynced !== chart) await Bun.write(chartPath, chartSynced);
+  console.log(`${HELM_CHART_FILE}: ${version}`);
 }
 
 if (import.meta.main) {

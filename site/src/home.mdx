@@ -1,0 +1,24 @@
+---
+title: Documentation
+description: seshi is an open source toolkit that captures your team's coding-agent sessions, redacts them, and keeps them in your own storage, where people and agents can search them.
+template: splash
+# Hero links carry the base path (site.config.ts), which the links validator checks.
+editUrl: false
+hero:
+  title: Every session has a thread.
+  tagline: seshi captures your team's coding-agent sessions, takes the secrets out, and keeps them in your own bucket, where people and agents can search them.
+  actions:
+    - text: Install seshi
+      link: /seshi/install/
+      variant: primary
+    - text: Set it up with your coding agent
+      link: /seshi/agent-setup/
+      variant: minimal
+---
+
+import SessionPath from "../../components/SessionPath.astro";
+import WhereToStart from "../../components/WhereToStart.astro";
+
+<WhereToStart />
+
+<SessionPath />

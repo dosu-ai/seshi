@@ -773,7 +773,7 @@ jobs:
   # The Python client, `seshi` on PyPI, built from the release commit (whose
   # packages/py/client/src/seshi/_version.py the release wrote) and published with trusted
   # publishing: PyPI trusts this workflow's OIDC token in the `pypi` environment, which only
-  # main may deploy to, so no token is stored (docs/releasing.md#pypi). A file already on PyPI
+  # main may deploy to, so no token is stored (RELEASING.md#pypi). A file already on PyPI
   # is skipped (--check-url), so the job can be re-run. Run by hand with `pypi_version`
   # (`gh workflow run ci.yml --ref main -f pypi_version=X.Y.Z`), it publishes that release.
   pypi:
@@ -806,7 +806,7 @@ jobs:
       - run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/ dist/py/*
 
   # The Cursor extension, from the release's own .vsix (checked against SHA256SUMS), to Open
-  # VSX, where Cursor installs extensions from. Needs the OVSX_PAT secret (docs/releasing.md);
+  # VSX, where Cursor installs extensions from. Needs the OVSX_PAT secret (RELEASING.md);
   # without it, or for a version already there, it publishes nothing.
   openvsx:
     needs: release
@@ -938,3 +938,13 @@ jobs:
       - run: sh scripts/docker-kit-smoke.sh
         env:
           EXPECT_VERSION: ${{ needs.release.outputs.version }}
+
+  helm:
+    needs: [release, image]
+    if: needs.release.outputs.released == 'true'
+    uses: ./.github/workflows/helm.yml
+    with:
+      ref: v${{ needs.release.outputs.version }}
+    permissions:
+      contents: read
+      packages: write

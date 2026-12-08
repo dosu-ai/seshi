@@ -3,8 +3,8 @@
 seshi redacts every session before anything is written, and there is no switch to turn it off.
 The server runs the rules on the normalized records of every upload, poll and span; the capture
 uploader runs the same rules on the laptop before a byte leaves it
-([capture.md](capture.md#redacting-before-upload-f24)), and the server redacts everything again
-regardless. The raw transcript is never stored (X6.3), so the redacted trace is the only copy.
+([capture.md](capture.md#redacting-before-upload)), and the server redacts everything again
+regardless. The raw transcript is never stored, so the redacted trace is the only copy.
 
 Rules come in rule packs: a built-in pack that ships in the binary, and packs of your own. This
 page covers what the rules do, how to write a pack, how to try one, and how to apply new rules to
@@ -13,7 +13,7 @@ personal data), add [model review](model-review.md).
 
 ## Rule packs
 
-Redaction rules are rule packs (F2.1): the built-in pack, which ships in the binary
+Redaction rules are rule packs: the built-in pack, which ships in the binary
 ([`packages/ts/redact/packs/builtin.toml`](../packages/ts/redact/packs/builtin.toml)), and
 your own, listed in `redaction.packs`. Every session's normalized records go through them
 before anything is written, in this order. They run on the records, where tool calls, file
@@ -54,7 +54,7 @@ still catch what the prompts and replies say. The markers are:
 Passes 2 and 3 skip the structural fields (ids, roles, timestamps, tool names, the source and
 the branch). They also run, as `text`, over what an LLM call says in free text (its `error` and
 string `parameters`), for sources that record calls (OTLP). The session's `metadata.json` records the rule set's hash and how often each rule
-fired, by rule id (`redaction`, F2.3), never what matched.
+fired, by rule id (`redaction`), never what matched.
 
 A pack is a TOML file:
 
@@ -91,7 +91,7 @@ tests.match = ["acme-cli token --org x"]
   where: `text` (what the user, the assistant and the system said), `tool_input` (a tool call's
   arguments) or `tool_output` (what a tool returned). With a named group `secret`, only that
   group is replaced, so `internal-key` above keeps `internal-key: `.
-- **Your patterns run under RE2** (F2.2): matching takes time linear in the text, so no
+- **Your patterns run under RE2**: matching takes time linear in the text, so no
   pattern can hang the server on a crafted session. RE2 has no backreferences and no
   lookahead or lookbehind; a pattern using them, one that matches empty text, or one too large
   is refused when the server starts. Named groups are `(?P<name>…)` or `(?<name>…)`,
@@ -119,14 +119,14 @@ Dosu's CLI keeps for an org's rules, so an org's list can be pasted as it is; th
 now run under RE2 too, so one that used lookaround has to be rewritten.
 
 Rules apply to sessions stored after the server reloads (`SIGHUP`, `POST /v1/admin/reload`) or
-restarts with them (F1.5, [config.md](config.md#reloading)); a pack that does not compile is
+restarts with them ([config.md](config.md#reloading)); a pack that does not compile is
 refused and the running rules stay. Try them first with
 `seshi redact test`, and apply them to what is already stored with `seshi redact backfill`
 ([below](#trying-and-applying-rules)).
 
-A client can redact before upload with the same rules (F2.4): `GET /v1/redaction/rules` serves
+A client can redact before upload with the same rules: `GET /v1/redaction/rules` serves
 your packs to any signed-in caller, with an ETag. `seshi`'s capture uploader does this for every
-piece it sends ([capture.md](capture.md#redacting-before-upload-f24)). The server redacts
+piece it sends ([capture.md](capture.md#redacting-before-upload)). The server redacts
 everything again regardless.
 
 ## Trying and applying rules
@@ -142,7 +142,7 @@ stderr then). `--json` gives one document: `rule_set`, `builtin`, `packs`, every
 pack, engine and whether it is on, `tests`, and with a file `input`, `matches` and `output`.
 Exit 1 when a test string fails, 3 for a pack it cannot use, 4 for a missing file.
 
-`seshi redact backfill` applies the server's current rule set to stored sessions (F2.5): the
+`seshi redact backfill` applies the server's current rule set to stored sessions: the
 ones written `--since` a duration (`30d`) or time, or `--all`, optionally only `--owner <id>`
 (repeatable), stopping after `--limit N` rewritten. A session an earlier rule set redacted is
 redacted again; one the new rules change gets one new trace with the whole session, its old
@@ -165,7 +165,7 @@ the sweep deleted (`sweep` in `--json`).
 
 A backfill or a replace that stops partway (a crash, a failed delete) can leave trace objects
 the session's metadata no longer names, holding what the new rules or the replacing write took
-out. No reader is served them, and a sweep deletes them (F2.5): any trace object that no
+out. No reader is served them, and a sweep deletes them: any trace object that no
 metadata names (not the head, nor any continuation of a chunked session) and that is over an
 hour old by the store's listing (S3's `LastModified`, a file's mtime). The age guard keeps it
 off the object of a publish still in flight, which is written before the pointer names it.

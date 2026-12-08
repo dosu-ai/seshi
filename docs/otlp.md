@@ -51,7 +51,7 @@ report per request.
 The Console sends to port 443 over HTTPS with a hostname, so seshi needs TLS in front of it,
 usually a load balancer. The endpoint is outside seshi's own `/v1` on purpose: the `/v1` in
 `/otlp/v1/traces` is OTLP's version, and a later seshi `/v2` will not move a URL pasted into a
-destination (F4.1).
+destination.
 
 Any other OTLP/HTTP exporter is set up the same way: endpoint `https://<seshi>/otlp` (or the
 full `https://<seshi>/otlp/v1/traces` where the exporter wants the traces URL), header
@@ -60,7 +60,7 @@ full `https://<seshi>/otlp/v1/traces` where the exporter wants the traces URL), 
 ### Batch size
 
 A request body may be up to 64 MiB as sent (`limits.max_otlp_bytes`) and, when gzipped, up to
-256 MiB once inflated (`limits.max_otlp_inflated_bytes`) (F4.1). A larger request is answered
+256 MiB once inflated (`limits.max_otlp_inflated_bytes`). A larger request is answered
 `413` with a message naming the key it is over, and none of its spans are stored; inflating
 stops at the cap, so a small body that would inflate to far more costs no more than the cap.
 While the server takes in as many requests as `limits.max_concurrent_ingest` and
@@ -147,7 +147,7 @@ batch). A session already published before is assembled as usual.
 seshi stores conversations. A batch in which no span carries prompt or response content, what
 a destination in "Metadata only" mode sends, is answered with `partial_success` rejecting every
 span, with a message saying to switch the destination to Full content (or, for Claude Code, to
-set `OTEL_LOG_USER_PROMPTS=1`), and nothing is stored (F4.5). The Console may not show that message to anyone, so the source's health counts each
+set `OTEL_LOG_USER_PROMPTS=1`), and nothing is stored. The Console may not show that message to anyone, so the source's health counts each
 such batch as `rejected`: `seshi sync status console-prod` and `seshi workers status` show it.
 Spans without content in a batch that has some (tool timing, model requests) are kept. A
 Claude Code session that has gone quiet with no content in any of its batches is not published
@@ -159,11 +159,11 @@ this way.
 
 ## What happens to spans
 
-1. **Grouped into sessions** (F4.3) by `anthropic.session.id`, else Claude Code's
+1. **Grouped into sessions** by `anthropic.session.id`, else Claude Code's
    `session.id`, else `gen_ai.conversation.id`, else the trace id. A log record is read as a
    span with no duration, named by its event, so Claude Code's events take the same road. A Managed Agents session that spans several traces and threads is one
    seshi session; a Messages API request without a conversation id is one session per trace.
-2. **Normalized and redacted on arrival** (X6.3). Each span becomes its part of the session
+2. **Normalized and redacted on arrival**. Each span becomes its part of the session
    (the messages it carried as records, the tool call it ran, the model request it stands for)
    and the redaction rules run on it. Only that is kept, under the session's `spans/` in the
    bucket, never the span as received, and never readable through the API. A span sent twice
@@ -175,7 +175,7 @@ this way.
    rules change, including those of sessions not published yet or refused by the filter or
    model review; a message the new rules change is stored again redacted and the old one
    deleted. Deleting a session deletes its span records and messages.
-3. **Assembled and published** (F4.4) by the worker's `assembler` job (or, with no worker,
+3. **Assembled and published** by the worker's `assembler` job (or, with no worker,
    `seshi sync assemble` from cron) once the session has had
    no new spans for the source's `quiet_period` (10 minutes by default), or about 15 seconds
    after a span that ends it (an archived or deleted Managed Agents session; the root span of a

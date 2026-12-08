@@ -1,0 +1,141 @@
+---
+/**
+ * The home page's opening: a night-ink band in both themes with the thread drawn across it, the
+ * page's title, and its actions. Replaces Starlight's Hero, which only the home page uses (the
+ * `hero` in site/src/home.mdx).
+ */
+import Glyph from "./Glyph.astro";
+
+/** Starlight's id for the page title, which its skip link and "Overview" targets use. */
+const PAGE_TITLE_ID = "_top";
+
+const { data } = Astro.locals.starlightRoute.entry;
+const { title = data.title, tagline, actions = [] } = data.hero ?? {};
+---
+
+<section class="seshi-hero">
+  <div class="seshi-hero-inner">
+    <div class="seshi-hero-copy">
+      <h1 id={PAGE_TITLE_ID} set:html={title} />
+      {tagline && <p class="seshi-hero-tagline" set:html={tagline} />}
+      {actions.length > 0 && (
+        <div class="seshi-hero-actions">
+          {actions.map(({ text, link, variant }, index) => (
+            <a
+              class:list={[
+                "seshi-hero-action",
+                index === 0 && variant === "primary" ? "is-primary" : "is-plain",
+              ]}
+              href={link}
+            >
+              {text}
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
+    <Glyph class="seshi-hero-thread" size={320} />
+  </div>
+</section>
+
+<style>
+  .seshi-hero {
+    position: relative;
+    /* Full width under the header, whatever column it sits in. */
+    width: 100vw;
+    margin-inline: calc(50% - 50vw);
+    margin-top: 0;
+    overflow: hidden;
+    color: var(--seshi-paper);
+    background: var(--seshi-night);
+    border-bottom: 1px solid var(--seshi-night-rule);
+  }
+  .seshi-hero-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2rem;
+    align-items: center;
+    max-width: 72rem;
+    padding: clamp(3rem, 8vw, 5.5rem) var(--seshi-gutter);
+    margin-inline: auto;
+  }
+  @media (min-width: 50rem) {
+    .seshi-hero-inner {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+  }
+  .seshi-hero h1 {
+    max-width: 15ch;
+    margin: 0;
+    font-size: clamp(2.5rem, 6.5vw, 4.5rem);
+    font-weight: 800;
+    line-height: 1.02;
+    color: var(--seshi-paper);
+    letter-spacing: -0.03em;
+  }
+  .seshi-hero-tagline {
+    max-width: 38rem;
+    margin: 1.5rem 0 0;
+    font-size: clamp(1.0625rem, 1.6vw, 1.25rem);
+    line-height: 1.6;
+    color: #c5ccd8;
+  }
+  .seshi-hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.5rem;
+    align-items: center;
+    margin-top: 2rem;
+  }
+  .seshi-hero-action {
+    font-weight: 700;
+    text-decoration: none;
+  }
+  .seshi-hero-action.is-primary {
+    padding: 0.75rem 1.25rem;
+    color: var(--seshi-night);
+    background: var(--seshi-mint);
+    border-radius: 999px;
+  }
+  .seshi-hero-action.is-primary:hover {
+    background: #c4efe7;
+  }
+  .seshi-hero-action.is-plain {
+    color: var(--seshi-paper);
+    text-decoration: underline;
+    text-decoration-color: var(--seshi-mint);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.3em;
+  }
+  .seshi-hero-action.is-plain:hover {
+    color: var(--seshi-mint);
+  }
+  /* The thread, drawn once from its tail to its head. */
+  .seshi-hero :global(.seshi-hero-thread) {
+    justify-self: center;
+    width: clamp(9rem, 26vw, 20rem);
+    height: auto;
+    color: var(--seshi-mint);
+  }
+  .seshi-hero :global(.seshi-hero-thread path) {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: seshi-draw 1.6s cubic-bezier(0.65, 0, 0.35, 1) 0.2s forwards;
+  }
+  @keyframes seshi-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .seshi-hero :global(.seshi-hero-thread path) {
+      stroke-dashoffset: 0;
+      animation: none;
+    }
+  }
+  @media (max-width: 49.999rem) {
+    .seshi-hero :global(.seshi-hero-thread) {
+      display: none;
+    }
+  }
+</style>
