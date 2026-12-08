@@ -1,5 +1,5 @@
-import type { NormalizedRecord } from "@seshi/model";
-import type { Attributes, Plain } from "./attributes";
+import type { NormalizedRecord, SpanAttributes } from "@seshi/model";
+import type { Plain } from "./attributes";
 
 type Json = { [key: string]: unknown };
 
@@ -270,7 +270,7 @@ function inIndexOrder<T>(index: SparseIndex<T>): T[] {
   return [...index.entries()].sort((a, b) => a[0] - b[0]).map(([, value]) => value);
 }
 
-export function flattenedMessages(attrs: Attributes, prefix: string): Json[] {
+export function flattenedMessages(attrs: SpanAttributes, prefix: string): Json[] {
   const byIndex: SparseIndex<Json> = new Map();
   const callsOf = new Map<Json, SparseIndex<Json>>();
   const lead = `${prefix}.`;

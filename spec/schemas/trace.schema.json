@@ -209,6 +209,10 @@
           "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
         },
         "error": { "description": "The error the call ended with, if it failed.", "type": "string" },
+        "truncated": {
+          "description": "Set when the source cut what it sent of this call's content (a Claude Console span over its size limit, `anthropic.content.truncated`): the call's input or output records may be missing their end.",
+          "const": true
+        },
         "cost_usd": {
           "description": "What the call cost in USD as its source reports it (an ATIF step's `cost_usd`). Without it, the cost is worked out from the call's model and tokens.",
           "type": "number",

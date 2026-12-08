@@ -27,6 +27,8 @@ function toolNameOf(spanName: string): string | undefined {
 function refineCall(call: LlmCall, view: SpanView): LlmCall {
   const attrs = view.attributes;
   const out: LlmCall = { ...call };
+  // Spans over the destination's size limit come with their content cut, and say so.
+  if (attrs.boolean("anthropic.content.truncated") === true) out.truncated = true;
   const stop = attrs.first("anthropic.message.stop_reason");
   if (stop) out.stop_reason = stop;
   if (!out.request_id) {
@@ -63,9 +65,11 @@ export const anthropicAttributes: SpanAttributeMapper = {
 
   sessionKey: (view) => view.attributes.string("anthropic.session.id"),
 
-  hasContent: (view) =>
+  content: (view) =>
     view.attributes.has("anthropic.tool_result.content") ||
-    view.attributes.has("anthropic.session.outcome_evaluation.explanation"),
+    view.attributes.has("anthropic.session.outcome_evaluation.explanation")
+      ? "present"
+      : undefined,
 
   claims(view): Claims | undefined {
     const ids: Record<string, string> = {};
