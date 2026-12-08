@@ -115,11 +115,53 @@ describe("seshi's cloud hooks in a repository", () => {
   });
 });
 
-describe("the script", () => {
-  const home = () => join(repo, "home");
-  const cloudDir = (server: string) =>
-    cloudScript(server, "1.0.0").match(/seshi-cloud-[^"/]+/)?.[0];
+const home = () => join(repo, "home");
+const cloudDir = (server: string) => cloudScript(server, "1.0.0").match(/seshi-cloud-[^"/]+/)?.[0];
 
+/** Runs a script with a fake `seshi` and `npm` on PATH, which log how they were called (and
+ * seshi the input it was given), as Claude Code runs a hook in the repository. */
+function runScript(script: string, event: string, env: Record<string, string>, withSeshi = true) {
+  const bin = join(repo, "bin");
+  mkdirSync(bin, { recursive: true });
+  const log = join(repo, "calls.log");
+  rmSync(log, { force: true });
+  const fake = (name: string) => {
+    const file = join(bin, name);
+    const exits =
+      name === "seshi"
+        ? 'case "$1" in login) exit "$FAIL_LOGIN";; hook) exit "$HOOK_EXIT";; esac\n'
+        : "";
+    const lines = [
+      "#!/bin/sh",
+      '[ -n "$SESHI_SERVER" ] && SENT_TO=" (to $SESHI_SERVER)"',
+      `echo "$XDG_CONFIG_HOME $XDG_STATE_HOME" > '${log}.dirs'`,
+      `echo "${name} $*$SENT_TO" >> '${log}'`,
+      `cat > '${log}.input'`,
+    ].join("\n");
+    writeFileSync(file, `${lines}\n${exits}`);
+    chmodSync(file, 0o755);
+  };
+  if (withSeshi) fake("seshi");
+  fake("npm");
+  const result = spawnSync("sh", [script, event], {
+    input: '{"session_id":"s1"}',
+    env: {
+      PATH: `${bin}:/usr/bin:/bin`,
+      HOME: home(),
+      CLAUDE_PROJECT_DIR: repo,
+      FAIL_LOGIN: "0",
+      HOOK_EXIT: "0",
+      ...env,
+    },
+    encoding: "utf8",
+  });
+  const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  const dirs = existsSync(`${log}.dirs`) ? readFileSync(`${log}.dirs`, "utf8").trim() : "";
+  rmSync(`${log}.dirs`, { force: true });
+  return { code: result.status, calls, dirs };
+}
+
+describe("the script", () => {
   it("gives every server URL a directory of its own", () => {
     const dirs = [
       "https://seshi.example.com/a/b",
@@ -133,36 +175,8 @@ describe("the script", () => {
   /** Runs the script with a fake `seshi` and `npm` on PATH, which log how they were called. */
   function run(event: string, env: Record<string, string>, withSeshi = true, server = SERVER) {
     install(server);
-    const bin = join(repo, "bin");
-    mkdirSync(bin, { recursive: true });
-    const log = join(repo, "calls.log");
-    rmSync(log, { force: true });
-    const fake = (name: string) => {
-      const file = join(bin, name);
-      const failLogin = name === "seshi" ? 'case "$1" in login) exit "$FAIL_LOGIN";; esac\n' : "";
-      const lines = [
-        "#!/bin/sh",
-        '[ -n "$SESHI_SERVER" ] && SENT_TO=" (to $SESHI_SERVER)"',
-        `echo "$XDG_CONFIG_HOME $XDG_STATE_HOME" > '${log}.dirs'`,
-        `echo "${name} $*$SENT_TO" >> '${log}'`,
-        "cat > /dev/null",
-      ].join("\n");
-      writeFileSync(file, `${lines}\n${failLogin}`);
-      chmodSync(file, 0o755);
-    };
-    if (withSeshi) fake("seshi");
-    fake("npm");
-    const result = spawnSync("sh", [join(repo, CLOUD_SCRIPT), event], {
-      input: '{"session_id":"s1"}',
-      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home(), FAIL_LOGIN: "0", ...env },
-      encoding: "utf8",
-    });
-    const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
-    const dirs = existsSync(`${log}.dirs`) ? readFileSync(`${log}.dirs`, "utf8").trim() : "";
-    rmSync(`${log}.dirs`, { force: true });
-    return { code: result.status, calls, dirs };
+    return runScript(join(repo, CLOUD_SCRIPT), event, env, withSeshi);
   }
-
   it("does nothing outside a cloud session", () => {
     expect(run("Stop", {})).toEqual({ code: 0, calls: [], dirs: "" });
     expect(run("SessionStart", { CLAUDE_CODE_REMOTE: "false" })).toEqual({
@@ -225,5 +239,66 @@ describe("the script", () => {
   it("installs its own seshi release on a VM without one", () => {
     const { calls } = run("SessionStart", { CLAUDE_CODE_REMOTE: "true" }, false);
     expect(calls[0]).toBe(`npm install -g @dosu/seshi@1.2.3 (to ${SERVER})`);
+  });
+});
+
+describe("the plugin's script", () => {
+  const script = join(import.meta.dirname, "../plugin/hooks/capture.sh");
+  const cloud = { CLAUDE_CODE_REMOTE: "true", SESHI_SERVER: SERVER };
+  const to = ` (to ${SERVER})`;
+
+  it("is the plugin's hook outside a cloud session, input and exit code as they were", () => {
+    expect(runScript(script, "Stop", { SESHI_SERVER: SERVER, HOOK_EXIT: "3" })).toEqual({
+      code: 3,
+      calls: [`seshi hook claude-code Stop${to}`],
+      // The person's own seshi: its config and state, not a cloud folder.
+      dirs: "",
+    });
+    expect(readFileSync(join(repo, "calls.log.input"), "utf8")).toBe('{"session_id":"s1"}');
+  });
+
+  it("leaves a cloud session to a repository's own cloud hooks", () => {
+    install();
+    expect(runScript(script, "SessionStart", cloud)).toEqual({ code: 0, calls: [], dirs: "" });
+  });
+
+  it("does nothing in a cloud session when the org names no server", () => {
+    expect(runScript(script, "SessionStart", { CLAUDE_CODE_REMOTE: "true" })).toEqual({
+      code: 0,
+      calls: [],
+      dirs: "",
+    });
+  });
+
+  it("signs in through the proxy and hands each event to seshi, in the per-repo route's folders", () => {
+    expect(runScript(script, "SessionStart", cloud)).toEqual({
+      code: 0,
+      dirs: `${home()}/.config/${cloudDir(SERVER)} ${home()}/.local/state/${cloudDir(SERVER)}`,
+      calls: [
+        `seshi login --server ${SERVER} --proxy-auth${to}`,
+        `seshi hook claude-code SessionStart${to}`,
+      ],
+    });
+    expect(runScript(script, "Stop", cloud).calls).toEqual([`seshi hook claude-code Stop${to}`]);
+    const other = "https://seshi.other.com:8443/team";
+    expect(runScript(script, "Stop", { ...cloud, SESHI_SERVER: other }).calls).toEqual([]);
+  });
+
+  it("captures nothing when the sign-in fails", () => {
+    expect(runScript(script, "SessionStart", { ...cloud, FAIL_LOGIN: "1" })).toMatchObject({
+      code: 0,
+      calls: [`seshi login --server ${SERVER} --proxy-auth${to}`],
+    });
+    expect(runScript(script, "Stop", cloud).calls).toEqual([]);
+  });
+
+  it("installs the latest seshi on a VM without one, or the release the org pins", () => {
+    expect(runScript(script, "SessionStart", cloud, false).calls[0]).toBe(
+      `npm install -g @dosu/seshi@latest${to}`,
+    );
+    const pinned = { ...cloud, DOSU_SESHI_VERSION: "0.57.0" };
+    expect(runScript(script, "SessionStart", pinned, false).calls[0]).toBe(
+      `npm install -g @dosu/seshi@0.57.0${to}`,
+    );
   });
 });

@@ -11,7 +11,11 @@
  * - seshi's hooks in `.claude/settings.json`, each running that script.
  *
  * No secret is committed: the token reaches the server as the cloud environment's network
- * secret, which the environment's proxy adds to each request to the server's host. */
+ * secret, which the environment's proxy adds to each request to the server's host.
+ *
+ * seshi's Claude Code plugin does the same for an org that enables it in server-managed settings
+ * instead: its hooks run `pluginScript()` (`plugin/hooks/capture.sh`), which shares the script's
+ * body and reads the server from the settings' `env`. */
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -51,7 +55,6 @@ export function cloudScript(server: string, version: string): string {
   // The host to read, and a hash of the whole URL so that no two servers share a directory.
   const key = createHash("sha256").update(server).digest("hex").slice(0, 16);
   const host = new URL(server).hostname.replace(/[^A-Za-z0-9.-]/g, "_");
-  const dir = `seshi-cloud-${host}-${key}`;
   return `#!/bin/sh
 # Written by \`seshi capture install ${AGENT} --cloud\`: captures this repository's Claude Code
 # cloud sessions to ${server}. It does nothing outside a cloud session.
@@ -61,12 +64,48 @@ export function cloudScript(server: string, version: string): string {
 server='${server}'
 version='${version}'
 event="$1"
-# Every seshi command here uploads to this server, with a CLI config, capture state, spool and
+${cloudCapture(`${host}-${key}`)}`;
+}
+
+/** The script seshi's Claude Code plugin runs on each event, `plugin/hooks/capture.sh`, which
+ * `capture.test.ts` keeps equal to this. Outside a cloud session it is the plugin's hook as on a
+ * laptop. In one, it captures as `cloudScript` does, to the server the org sets as `SESHI_SERVER`
+ * in its managed settings' `env` (a name seshi's CLI reads as its server, and the server ignores),
+ * installing the seshi release named by `DOSU_SESHI_VERSION` (not a `SESHI_` name: seshi's CLI
+ * refuses a `SESHI_*` variable that is not one of its settings). */
+export function pluginScript(): string {
+  return `#!/bin/sh
+# seshi's Claude Code plugin runs this on each of Claude Code's events. It is pluginScript() in
+# integrations/claude-code/src/cloud.ts: change it there.
+event="$1"
+# Outside a cloud session, the plugin's hook as it always was.
+[ "$CLAUDE_CODE_REMOTE" = "true" ] || exec seshi hook ${AGENT} "$event"
+# A repository with seshi's own cloud hooks (seshi capture install ${AGENT} --cloud) captures
+# through them: both would upload each session twice.
+[ -f "$CLAUDE_PROJECT_DIR/${CLOUD_SCRIPT}" ] && exit 0
+# The server and the seshi release come from the org's managed settings (env). The token does
+# not: it is the cloud environment's network secret for the server's host.
+server="$SESHI_SERVER"
+[ -n "$server" ] || exit 0
+version="\${DOSU_SESHI_VERSION:-latest}"
+# The folder cloudScript() names for this server: its host, and a hash of the whole URL.
+host=\${server#*://}
+host=\${host%%[/?#]*}
+host=$(printf '%s' "\${host%:[0-9]*}" | tr -c 'A-Za-z0-9.-' _)
+key=$(printf '%s' "$server" | { sha256sum || shasum -a 256; } 2>/dev/null | cut -c1-16)
+[ \${#key} -eq 16 ] || { echo "seshi: found neither sha256sum nor shasum" >&2; exit 0; }
+${cloudCapture("$host-$key")}`;
+}
+
+/** What both scripts do in a cloud session once `server`, `version` and `event` are set: sign in
+ * on SessionStart, then hand each event to seshi, in the folders `seshi-cloud-<name>`. */
+function cloudCapture(name: string): string {
+  return `# Every seshi command here uploads to this server, with a CLI config, capture state, spool and
 # uploader of its own, kept apart from those of any other server: nothing another seshi on the
 # VM set up reads or sends these sessions.
 SESHI_SERVER="$server"
-XDG_CONFIG_HOME="$HOME/.config/${dir}"
-XDG_STATE_HOME="$HOME/.local/state/${dir}"
+XDG_CONFIG_HOME="$HOME/.config/seshi-cloud-${name}"
+XDG_STATE_HOME="$HOME/.local/state/seshi-cloud-${name}"
 export SESHI_SERVER XDG_CONFIG_HOME XDG_STATE_HOME
 # Set once a sign-in to this server succeeded on this VM; no event is captured before then. A
 # later SessionStart (resume, clear, compact) whose sign-in fails keeps it, so one failed retry

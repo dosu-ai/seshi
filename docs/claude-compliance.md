@@ -8,8 +8,8 @@ repositories.
 
 This is the only way seshi captures a thread in Claude's projects: a thread loads no
 repository hooks, and its VM's files are gone once it is reclaimed. Claude Code cloud sessions
-started at claude.ai/code are not in the API; capture those with committed hooks
-([capture.md](capture.md#claude-code-cloud-sessions)).
+started at claude.ai/code are not in the API; capture those with seshi's Claude Code plugin in
+server-managed settings or with committed hooks ([capture.md](capture.md#claude-code-cloud-sessions)).
 
 ## Set it up
 

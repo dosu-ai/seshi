@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "seshi hook claude-code SessionStart",
-            "timeout": 30
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" SessionStart",
+            "timeout": 180
           }
         ]
       }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "seshi hook claude-code Stop",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" Stop",
             "timeout": 30
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "seshi hook claude-code SubagentStop",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" SubagentStop",
             "timeout": 30
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "seshi hook claude-code PreCompact",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" PreCompact",
             "timeout": 30
           }
         ]
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "seshi hook claude-code SessionEnd",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" SessionEnd",
             "timeout": 30
           }
         ]

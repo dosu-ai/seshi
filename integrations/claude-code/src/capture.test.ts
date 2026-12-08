@@ -24,6 +24,7 @@ import {
   locateClaudeTranscript,
   sessionCaptureSkill,
 } from "./capture";
+import { pluginScript } from "./cloud";
 
 const HOOKS = join(import.meta.dirname, "../testdata/hooks");
 const payload = (name: string) => JSON.parse(readFileSync(join(HOOKS, `${name}.json`), "utf8"));
@@ -484,8 +485,19 @@ describe("the installer (F9.6)", () => {
     const hooks = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
     expect(Object.keys(hooks)).toEqual([...CLAUDE_CODE_EVENTS]);
     for (const event of CLAUDE_CODE_EVENTS) {
-      expect(hooks[event][0].hooks[0].command).toBe(`seshi hook claude-code ${event}`);
+      expect(hooks[event][0].hooks[0]).toEqual({
+        type: "command",
+        command: `sh "\${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh" ${event}`,
+        // SessionStart may install seshi in a cloud session.
+        timeout: event === "SessionStart" ? 180 : 30,
+      });
     }
+    // Outside a cloud session the script runs `seshi hook claude-code <event>`, as the
+    // installer's hooks do; cloud.test.ts runs it.
+    expect(
+      readFileSync(join(plugin, "hooks", "capture.sh"), "utf8"),
+      "write plugin/hooks/capture.sh from pluginScript() again (see plugin/README.md)",
+    ).toBe(pluginScript());
     expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
       sessionCaptureSkill(["seshi"]),
     );
