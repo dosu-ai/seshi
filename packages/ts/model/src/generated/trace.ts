@@ -124,6 +124,8 @@ export interface LlmCall {
   ended_at?: string;
   duration_ms?: number;
   usage?: TokenUsage;
+  /** Whether `usage.input_tokens` counts the cache reads and writes (the OpenTelemetry GenAI conventions' way) or leaves them out (Anthropic's), when the call says so itself. Absent: as the trace's format counts them. Cost is worked out by it (`inputHoldsCache`). */
+  input_holds_cache?: boolean;
   /** Why generation stopped, in the provider's words. */
   stop_reason?: string;
   /** The provider's request or response id. */
@@ -134,6 +136,8 @@ export interface LlmCall {
   };
   /** The error the call ended with, if it failed. */
   error?: string;
+  /** Set when the source cut what it sent of this call's content (a Claude Console span over its size limit, `anthropic.content.truncated`): the call's input or output records may be missing their end. */
+  truncated?: true;
   /** What the call cost in USD as its source reports it (an ATIF step's `cost_usd`). Without it, the cost is worked out from the call's model and tokens. */
   cost_usd?: number;
   /** The records the model was sent, in the order it was sent them, as half-open `[start, end)` runs of record indexes: positions in the session's whole list of records, the meta record being 0 (the numbering `continuation.from_record` counts in), so a continuation's calls can name records an earlier trace holds. A record the call was sent again (a chat request repeats the conversation so far) is named, not copied. Absent when the source does not say what each call was sent. */
@@ -330,6 +334,7 @@ export const JSON_SCHEMA = {
         ended_at: { type: "string" },
         duration_ms: { type: "number", minimum: 0 },
         usage: { $ref: "#/$defs/TokenUsage" },
+        input_holds_cache: { type: "boolean" },
         stop_reason: { type: "string" },
         request_id: { type: "string" },
         parameters: {
@@ -337,6 +342,7 @@ export const JSON_SCHEMA = {
           additionalProperties: { type: ["string", "number", "boolean", "null"] },
         },
         error: { type: "string" },
+        truncated: { const: true },
         cost_usd: { type: "number", minimum: 0 },
         input: { type: "array", items: { $ref: "#/$defs/RecordRun" } },
       },

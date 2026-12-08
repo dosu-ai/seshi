@@ -255,7 +255,8 @@ function epoch(value: string | undefined): number | undefined {
 /** What `call` cost in USD: the cost its source reported (`cost_usd`) when there is one, else
  * worked out at the prices in effect when it started and the speed it ran at; `undefined` when
  * its model is not in the table, it records no tokens, or it ran at a speed with no known price
- * (`speedMultiplier`). `format` is the trace's: it says how its usage counts cached tokens. */
+ * (`speedMultiplier`). How its usage counts cached tokens is the call's own
+ * `input_holds_cache` when it says, else the trace's `format`'s way (`inputHoldsCache`). */
 export function callCost(call: LlmCall, format?: string): number | undefined {
   if (typeof call.cost_usd === "number" && Number.isFinite(call.cost_usd) && call.cost_usd >= 0) {
     return call.cost_usd;
@@ -271,7 +272,7 @@ export function callCost(call: LlmCall, format?: string): number | undefined {
     call.usage,
     prices,
     epoch(call.started_at) ?? epoch(call.ended_at),
-    inputHoldsCache(call.usage, format, call.model),
+    call.input_holds_cache ?? inputHoldsCache(call.usage, format, call.model),
   );
   return usd === undefined ? undefined : usd * speed;
 }

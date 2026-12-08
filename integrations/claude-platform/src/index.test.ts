@@ -171,6 +171,30 @@ describe("anthropicAttributes", () => {
     });
   });
 
+  it("marks a request whose content the destination cut as truncated", () => {
+    const request = (id: string, truncated: boolean) =>
+      span(
+        "anthropic.messages.create",
+        [
+          s("gen_ai.operation.name", "chat"),
+          s("gen_ai.request.model", "claude-x"),
+          s("gen_ai.response.id", id),
+          s(
+            "gen_ai.output.messages",
+            JSON.stringify([{ role: "assistant", parts: [{ type: "text", content: id }] }]),
+          ),
+          { key: "gen_ai.usage.input_tokens", value: { intValue: 10 } },
+          { key: "anthropic.content.truncated", value: { boolValue: truncated } },
+        ],
+        { spanId: id.padStart(16, "0") },
+      );
+    const parts = [request("a1", true), request("b2", false)].map((sp) =>
+      adapter.normalize(sp, []),
+    );
+    const { llm_calls } = adapter.assemble(parts, { source: OTLP_GENAI });
+    expect(llm_calls.map((c) => c.truncated)).toEqual([true, undefined]);
+  });
+
   it("writes an outcome evaluation's explanation as an observation", () => {
     const part = adapter.normalize(
       span("anthropic.session.outcome_evaluation", [

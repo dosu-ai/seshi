@@ -195,6 +195,7 @@ Sessions are filed under the format `otlp-genai`:
 | a tool span (`anthropic.tool_use bash`, `execute_tool …`) | its duration and failure on the matching result; its own call and result when no message holds them (a client-side tool) |
 | a model request (`chat`, `anthropic.model_request`) | an LLM call: model, provider, times, token usage, stop reason, request id, parameters, error |
 | `anthropic.session.outcome_evaluation` | an `observation` with the grader's explanation |
+| `anthropic.content.truncated` (a span over the destination's size limit) | `truncated: true` on its LLM call: the call's messages may be missing their end |
 | `anthropic.organization.id`, `anthropic.workspace.id`, `user.id` | claims (`account_ids`), recorded and never used for ownership |
 
 Images and documents appear as their type (`[image]`), as the Console sends them.
@@ -204,6 +205,12 @@ Images and documents appear as their type (`[image]`), as the Console sends them
 Each request's usage is counted once: from the API's request span when there is one (its model
 requests repeat it), from each model request of a Managed Agents turn otherwise. A compaction's
 own usage inside a Messages API request is not counted separately yet.
+
+Usage is kept as the producer reports it. The Console's spans follow the GenAI conventions,
+where `input_tokens` holds the cache reads and writes; Claude Code's events and spans count
+input as Anthropic's API does, without them, and each of their calls says so
+(`input_holds_cache: false`), so it is priced right and matches the same session captured by
+the hook.
 
 ## Troubleshooting
 

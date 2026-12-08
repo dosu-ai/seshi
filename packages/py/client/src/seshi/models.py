@@ -644,10 +644,14 @@ class LlmCall(Response):
     ended_at: str | None = None
     duration_ms: float | None = None
     usage: TokenUsage | None = None
+    input_holds_cache: bool | None = None
+    """Whether ``usage.input_tokens`` counts the cache reads and writes, when the call says so."""
     stop_reason: str | None = None
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None
     error: str | None = None
+    truncated: Literal[True] | None = None
+    """Set when the source cut what it sent of this call's content."""
     cost_usd: float | None = None
     """What the call cost in USD as its source reports it (an ATIF step's ``cost_usd``)."""
     input: list[list[int]] | None = None

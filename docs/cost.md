@@ -43,8 +43,10 @@ WHERE c.started_at > now() - INTERVAL 30 DAY GROUP BY ALL ORDER BY usd DESC NULL
   not on the model. Claude Code transcripts hold Anthropic's own usage, which counts cache reads
   and writes apart from `input_tokens`. Codex (OpenAI's usage), OTLP sources and the Claude
   Console (the OpenTelemetry GenAI conventions) and Datadog count them inside it, and seshi takes
-  them out before pricing the rest as uncached input. Input smaller than its cache tokens cannot
-  hold them, whatever the source. Reasoning tokens are part of `output_tokens`, as providers bill
+  them out before pricing the rest as uncached input. A call that says how its input counts
+  them (`input_holds_cache`, as Claude Code's OpenTelemetry calls do) is priced that way,
+  whatever its source. Input smaller than its cache tokens cannot hold them, whatever the
+  source. Reasoning tokens are part of `output_tokens`, as providers bill
   them. A prompt over a long-context threshold is priced at that tier's rates.
 - **Fast mode**: a Claude call made with `speed: "fast"` costs a multiple of the model's standard
   rates, cache rates included. Claude Code transcripts say which speed served each call

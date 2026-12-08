@@ -60,10 +60,10 @@ describe("Claude Code's events", () => {
       ],
     });
     expect(records[4]).toMatchObject({ tool_call_id: "toolu_01Bash", duration_ms: 4400 });
-    // Input as the GenAI conventions count it, cache reads and writes inside: 1200 + 9000 + 400.
+    // Input as Claude Code reports it, the cache reads and writes apart, as the hook records it.
     expect(llm_calls.map((c) => [c.request_id, c.usage?.input_tokens, c.cost_usd])).toEqual([
-      ["req_011A", 10600, 0.0123],
-      ["req_011B", 10600, 0.0101],
+      ["req_011A", 1200, 0.0123],
+      ["req_011B", 400, 0.0101],
     ]);
     expect(llm_calls[0]).toMatchObject({
       model: "claude-sonnet-5",

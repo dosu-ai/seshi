@@ -27,6 +27,8 @@ function toolNameOf(spanName: string): string | undefined {
 function refineCall(call: LlmCall, view: SpanView): LlmCall {
   const attrs = view.attributes;
   const out: LlmCall = { ...call };
+  // Spans over the destination's size limit come with their content cut, and say so.
+  if (attrs.boolean("anthropic.content.truncated") === true) out.truncated = true;
   const stop = attrs.first("anthropic.message.stop_reason");
   if (stop) out.stop_reason = stop;
   if (!out.request_id) {
