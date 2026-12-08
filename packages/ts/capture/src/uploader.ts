@@ -38,12 +38,11 @@ import {
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeKeys, placeOf, placesFor } from "./place";
+import { headCommitAt, keptOutByRepo, placeKeys, placeOf, placesFor } from "./place";
 import {
   type DecideInput,
   type Decision,
   decide,
-  keptOutByRepo,
   type Place,
   type RepoConfig,
   turnedOff,

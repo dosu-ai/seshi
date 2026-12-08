@@ -14,9 +14,11 @@ import { appendLog, LOG_MAX_BYTES, LockTimeout, withLock, writePrivateFile } fro
 import { type CapturePaths, captureDir, capturePaths } from "./paths";
 import { appendSpool, readSpool, removeSpool, spoolCount } from "./spool";
 import {
+  backfillSkips,
   type CaptureState,
   emptyState,
   endPause,
+  forgetBackfillsGone,
   isPaused,
   keepPlaces,
   keptPlaces,
@@ -355,6 +357,33 @@ describe("a session a backfill skipped (recordBackfillSkip)", () => {
     state.sessions["fake:s"] = { agent: "fake", session_id: "s", first_seen: "y", sent: true };
     recordBackfillSkip(state, skipped);
     expect(state.sessions["fake:s"]?.visibility).toBeUndefined();
+  });
+});
+
+describe("forgetting skipped backfills' records of chats gone from a store", () => {
+  it("forgets only those recorded before the store was read, unchanged since", () => {
+    const record = (id: string, at: string): SessionState => ({
+      agent: "fake",
+      session_id: id,
+      first_seen: at,
+      backfill_skipped: at,
+    });
+    const state = emptyState();
+    state.sessions["fake:gone"] = record("gone", "t1");
+    state.sessions["fake:there"] = record("there", "t1");
+    state.sessions["fake:again"] = record("again", "t1");
+    state.sessions["other:gone"] = { ...record("gone", "t1"), agent: "other" };
+    const before = backfillSkips(state);
+    // Meanwhile another run records a chat it found, and one again.
+    state.sessions["fake:new"] = record("new", "t2");
+    state.sessions["fake:again"] = record("again", "t2");
+    forgetBackfillsGone(state, before, new Map([["fake", new Set(["there"])]]));
+    expect(Object.keys(state.sessions).sort()).toEqual([
+      "fake:again",
+      "fake:new",
+      "fake:there",
+      "other:gone",
+    ]);
   });
 });
 

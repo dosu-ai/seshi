@@ -1144,10 +1144,14 @@ function unfreeze(s: SessionState): boolean {
   return true;
 }
 
-function notResendable(state: CaptureState, s: SessionState): string | undefined {
+function notResendable(
+  state: CaptureState,
+  s: SessionState,
+  copyNeeded = true,
+): string | undefined {
   if (s.retract === "pending" || sessionToggle(state, s.agent, s) === "off") return "turned off";
   if (!s.sent) return "never uploaded from here";
-  if (!s.path || !existsSync(s.path)) return "its transcript is gone";
+  if (copyNeeded && (!s.path || !existsSync(s.path))) return "its transcript is gone";
   return undefined;
 }
 
@@ -1188,6 +1192,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
     keys = [key];
   }
   const marked: string[] = [];
+  const fromStore: SessionState[] = [];
   const skipped: { key: string; reason: string }[] = [];
   await updateState(paths, (st) => {
     for (const key of keys) {
@@ -1208,7 +1213,10 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       // Kept off before anything of it was sent: released by name, its first upload goes as any
       // other's (judged again, and kept off again if an entry still names it).
       if (session.excluded !== undefined && !session.sent) {
-        const reason = notResendable(st, { ...session, sent: true });
+        // One only in its agent's store (an OpenCode chat a backfill skipped) has no copy here
+        // yet: released all the same, for what next finds it there.
+        const storeOnly = session.path === undefined;
+        const reason = notResendable(st, { ...session, sent: true }, !storeOnly);
         if (reason) {
           skipped.push({ key, reason });
           continue;
@@ -1217,6 +1225,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         // Asked for by name: a backfill that skipped it no longer holds it back either.
         delete session.backfill_skipped;
         marked.push(key);
+        if (storeOnly) fromStore.push(session);
         continue;
       }
       const reason = notResendable(st, session);
@@ -1240,6 +1249,11 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
     marked.length > 0
       ? `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`
       : "Nothing to resend.",
+    // The sweep reads only what changed in an agent's store since it was installed.
+    ...fromStore.map(
+      (s) =>
+        `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; it goes when the sweep next finds it changed, or with seshi upload --all --agent ${s.agent}`,
+    ),
     ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${s.reason}`),
   ]);
   if (!args.all && marked.length === 0) return EXIT.conflict;

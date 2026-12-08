@@ -3564,6 +3564,36 @@ describe("a worktree removed before its session is uploaded", () => {
     expect(readState(paths).sessions).toEqual({});
   });
 
+  it("holds a session its repo kept out once it is gone and a repo the org captures is found around it", async () => {
+    // The home folder is a repo the org captures; work, a repo in it that turns capture off.
+    const remote = (name: string) => `[remote "origin"]\n\turl = git@github.com:acme/${name}.git\n`;
+    mkdirSync(join(dir, ".git"));
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(dir, ".git", "config"), remote("home"));
+    const work = join(dir, "work");
+    mkdirSync(join(work, ".git"), { recursive: true });
+    writeFileSync(join(work, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(work, ".git", "config"), remote("work"));
+    mkdirSync(join(work, ".seshi"));
+    writeFileSync(join(work, ".seshi", "config.toml"), "capture = false\n");
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, remotes: ["github.com/acme"] } };
+    writeFileSync(transcript(), at(work, "one"));
+    await uploader({ rules: async () => rules }).pass();
+    expect(session()).toMatchObject({
+      left_out: clock.toISOString(),
+      places: { [work]: expect.any(String) },
+    });
+    // The repo goes: its folder now reads as the home repo, which the org captures. Still held.
+    rmSync(work, { recursive: true, force: true });
+    appendFileSync(transcript(), at(work, "two"));
+    later();
+    await uploader({ rules: async () => rules }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
   it("holds a session another checkout took the path of", async () => {
     const { wt } = worktree();
     writeFileSync(transcript(), at(wt, "one"));

@@ -35,6 +35,7 @@ export {
   findRepo,
   gitRemotes,
   headBranch,
+  keptOutByRepo,
   parseRepoConfig,
   placeKeys,
   placeOf,
@@ -48,7 +49,6 @@ export {
   type Decision,
   decide,
   folderRule,
-  keptOutByRepo,
   type Level,
   normalizeRemote,
   type PathRule,
@@ -80,9 +80,11 @@ export {
   spoolCount,
 } from "./spool";
 export {
+  backfillSkips,
   type CaptureState,
   emptyState,
   endPause,
+  forgetBackfillsGone,
   freeze,
   isPaused,
   keepPlaces,

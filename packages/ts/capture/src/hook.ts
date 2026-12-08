@@ -14,15 +14,8 @@ import { writeRecent } from "./current";
 import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeKeys, placesFor } from "./place";
-import {
-  type DecideInput,
-  type Decision,
-  decide,
-  keptOutByRepo,
-  type Place,
-  turnedOff,
-} from "./rules";
+import { headCommitAt, keptOutByRepo, placeKeys, placesFor } from "./place";
+import { type DecideInput, type Decision, decide, type Place, turnedOff } from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {

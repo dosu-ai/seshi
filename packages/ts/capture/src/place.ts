@@ -20,6 +20,7 @@ import {
 import {
   type CheckoutFolder,
   type DecideInput,
+  decide,
   normalizeRemote,
   type Place,
   type RepoConfig,
@@ -320,10 +321,12 @@ function inMainCheckouts(
   cwd: string,
   real: string | undefined,
   repo: ReturnType<typeof findRepo>,
+  fromReported = true,
 ): CheckoutFolder[] {
   const found = new Map<string, CheckoutFolder>();
   const platform = process.platform;
-  for (const start of real === undefined ? [repo] : [repo, findRepo(cwd)]) {
+  const starts = real === undefined || !fromReported ? [repo] : [repo, findRepo(cwd)];
+  for (const start of starts) {
     for (let at = start; at !== undefined; ) {
       const checkout = checkoutOutside(at);
       const root = at.root;
@@ -353,13 +356,54 @@ function inMainCheckouts(
  * the rules refuse (unknown). */
 export function placeOf(cwd: string | undefined): Place {
   if (cwd === undefined || cwd === "") return {};
-  const place: Place = { cwd };
+  const place: Place & { cwd: string } = { cwd };
   try {
     const real = realpathSync(cwd);
     if (real !== cwd) place.real = real;
   } catch {}
-  const repo = findRepo(place.real ?? cwd);
-  const mirrors = inMainCheckouts(cwd, place.real, repo);
+  return inRepo(place, findRepo(place.real ?? cwd));
+}
+
+/** `place` as it would read with its repo gone (a worktree removed before the upload): its folder,
+ * by the name it was reported by, in the repo around that one, if any, else in none. */
+export function placeWithoutRepo(place: Place): Place {
+  if (place.cwd === undefined) return {};
+  if (place.repo === undefined) return { cwd: place.cwd };
+  const parent = dirname(place.repo.root);
+  const around = parent === place.repo.root ? undefined : findRepo(parent);
+  return inRepo({ cwd: place.cwd }, around, false);
+}
+
+/** Whether a session `input` keeps out is kept out by its repo: with its folders read as they
+ * would be were their repos gone (`placeWithoutRepo`), it would be captured. Then where its folders
+ * are is worth recording, so that it stays held once a repo is gone (`moved`); otherwise what
+ * keeps it out holds without its repo. */
+export function keptOutByRepo(
+  input: DecideInput,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const { moved: _, ...rest } = input;
+  const without = decide(
+    {
+      ...rest,
+      place: placeWithoutRepo(input.place),
+      seen: (input.seen ?? []).map(placeWithoutRepo),
+    },
+    platform,
+  );
+  return without.capture || without.frozen !== undefined;
+}
+
+/** `place`, a folder and its real path, with `repo`'s rules, remotes and branch, and the same
+ * folder in each main checkout of a worktree it is in (`inMainCheckouts`, from the folder's
+ * reported name too unless `fromReported` is false). */
+function inRepo(
+  place: Place & { cwd: string },
+  repo: ReturnType<typeof findRepo>,
+  fromReported = true,
+): Place {
+  const cwd = place.cwd;
+  const mirrors = inMainCheckouts(cwd, place.real, repo, fromReported);
   if (mirrors.length > 0) place.checkoutFolders = mirrors;
   if (repo) {
     const id = gitFolderId(repo.commonDir);

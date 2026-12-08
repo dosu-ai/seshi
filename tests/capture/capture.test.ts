@@ -1205,6 +1205,29 @@ describe("seshi upload (F8.1)", () => {
     expect(await stored()).toBeNull();
   });
 
+  it("keeps out for good a session the exclude list skipped where only the org's repos are captured", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(project, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme/app.git\n',
+    );
+    const config = (exclude: string) =>
+      machine.cliConfig(
+        `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nremotes = ["github.com/acme"]\n${exclude}`,
+      );
+    config('exclude = ["acme/app"]\n');
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await machine.seshi(["upload", file, "--json"]);
+    expect(state().sessions[`claude-code:${SESSION}`].excluded).toMatchObject({
+      entry: "acme/app",
+    });
+    config("");
+    await machine.seshi(["upload", file, "--json"]);
+    await daemon();
+    expect(await stored()).toBeNull();
+  });
+
   it("sends a session a backfill kept out by its repo once asked for by name", async () => {
     mkdirSync(join(project, ".git"));
     writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
@@ -1677,6 +1700,40 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     addOpencodeTurn(database(), "ses_both", turn(Date.now() + 1000));
     expect(await upload()).toEqual([expect.objectContaining({ result: "uploaded" })]);
     expect(JSON.parse(readFileSync(copy("ses_both"), "utf8")).messages).toHaveLength(4);
+  });
+
+  it("releases a chat only in the database when asked for by name, for the next backfill", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(project, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme/app.git\n',
+    );
+    const config = (more: string) =>
+      machine.cliConfig(`server = "${server.url}"\nuser = "${OWNER}"\n${more}`);
+    config('[capture]\nexclude = ["acme/app"]\n');
+    writeOpencodeDb(database(), [session("ses_x", Date.now() - DAY)]);
+    const all = async () => {
+      const run = await machine.seshi(["upload", "--all", "--agent", "opencode", "--json"]);
+      expect(run.code, run.err).toBe(0);
+      return JSON.parse(run.out).sessions as { result: string }[];
+    };
+    expect(await all()).toEqual([expect.objectContaining({ result: "skipped" })]);
+    expect(state().sessions["opencode:ses_x"]).toMatchObject({ excluded: expect.any(Object) });
+    expect(state().sessions["opencode:ses_x"].path).toBeUndefined();
+    config("");
+    const resend = await machine.seshi([
+      "capture",
+      "resend",
+      "--session",
+      "ses_x",
+      "--agent",
+      "opencode",
+    ]);
+    expect(resend.code, resend.err).toBe(0);
+    expect(resend.out).toContain("store only");
+    expect(await all()).toEqual([expect.objectContaining({ result: "uploaded" })]);
+    expect((await storedOpencode("ses_x"))?.status).toBe("stored");
   });
 
   it("forgets a skipped backfill's record of a chat the database no longer has", async () => {

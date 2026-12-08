@@ -5,8 +5,10 @@ import {
   acquireUploaderLock,
   appendLog,
   appendSpool,
+  backfillSkips,
   captureRules,
   decide,
+  forgetBackfillsGone,
   freeze,
   historyFacts,
   identifySafely,
@@ -431,6 +433,7 @@ async function upload(
   // The sessions in each agent's store, for those whose whole store `--all` read: a skipped
   // backfill's record of one no longer there is forgotten.
   const inStore = new Map<string, Set<string>>();
+  const skippedBefore = options.all ? backfillSkips(readState(paths)) : new Map<string, string>();
   if (options.all || options.sinceMs !== undefined) {
     // `--all`: from the epoch, so every transcript the agents still keep, however old.
     const floor = options.all ? 0 : now.getTime() - (options.sinceMs as number);
@@ -546,13 +549,13 @@ async function upload(
       if (!dryRun && known && decision.excluded) {
         excluded.set(key, { ...decision.excluded, reason: decision.reason });
       }
-      // Seen here first, left out while its folders were in a repo: recorded so that a later run
-      // holds it once they are gone, with what this run was told (kept out for good, owner-only),
-      // and left to a later run to send (`backfill_skipped`).
+      // Seen here first, and kept out by its repo (`keptOutByRepo`) or by the exclude list:
+      // recorded so that a later run holds it once its repo is gone, with what this run was told
+      // (kept out for good, owner-only), and left to a later run to send (`backfill_skipped`).
       const level = decision.level;
       const byPlace = level === "org" || level === "repo" || level === "folder";
       const byRepo = byPlace && places !== undefined && keptOutByRepo(input, host.platform);
-      if (!dryRun && !known && decision.frozen === undefined && byRepo) {
+      if (!dryRun && !known && decision.frozen === undefined && (byRepo || decision.excluded)) {
         const at = now.toISOString();
         const session: SessionState = {
           agent: agent.name,
@@ -681,12 +684,7 @@ async function upload(
       const session = st.sessions[key];
       if (session) markExcluded(session, entry, reason, now.toISOString());
     }
-    for (const [key, session] of Object.entries(st.sessions)) {
-      const listed = inStore.get(session.agent);
-      if (listed && !session.path && session.backfill_skipped !== undefined) {
-        if (!listed.has(session.session_id)) delete st.sessions[key];
-      }
-    }
+    forgetBackfillsGone(st, skippedBefore, inStore);
   });
 
   // Cancelled: the sessions this run added that no uploader has started on leave the state, so

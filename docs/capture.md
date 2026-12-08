@@ -766,11 +766,11 @@ sent: what was sent stays, and the sessions it added but did not send are forgot
 background uploader does not send them later. `--private` stores the sessions it adds owner-only
 (`seshi share` shows one to the team later); `--dry-run` reads the transcripts here, sends
 nothing and changes no state. A session a rule skips by its repo (the repo turns capture off,
-an exclusion by repository, its checkout's folder rule) is remembered as skipped: turning that
-rule off later does not send it by itself. A later `seshi upload` does, owner-only if the first
-run said `--private`, as does a hook or the sweep that finds it on its own; one the exclude list
-skipped stays out until `seshi capture resend --session` asks for it. A session a rule on its
-folder's path skips is judged again by each run.
+its checkout's folder rule) is remembered as skipped: turning that rule off later does not send
+it by itself. A later `seshi upload` does, owner-only if the first run said `--private`, as does a
+hook or the sweep that finds it on its own. One the exclude list skips stays out until `seshi
+capture resend --session` asks for it. A session another rule on its folder's path skips is
+judged again by each run.
 
 `seshi local capture --yes` ends with this as an opt-in: on a terminal it shows the dry run for
 the last 30 days and asks before sending (at most 200 sessions, owner-only), then shows

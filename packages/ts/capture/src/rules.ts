@@ -512,22 +512,6 @@ const PRECEDENCE: readonly LevelRule[] = [
   folderLevel,
 ];
 
-/** Whether a session `input` keeps out is kept out by its repo: judged with none of its folders in
- * a repo, it would be captured. Then where its folders are is worth recording, so that it stays
- * held once the repo is gone (`moved`); otherwise their paths alone keep it out. */
-export function keptOutByRepo(
-  input: DecideInput,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  const bare = (place: Place): Place => (place.cwd === undefined ? {} : { cwd: place.cwd });
-  const { moved: _, ...rest } = input;
-  const without = decide(
-    { ...rest, place: bare(input.place), seen: (input.seen ?? []).map(bare) },
-    platform,
-  );
-  return without.capture || without.frozen !== undefined;
-}
-
 export function decide(input: DecideInput, platform: NodeJS.Platform = process.platform): Decision {
   let decision: Decision | undefined;
   for (const level of PRECEDENCE) {

@@ -373,6 +373,32 @@ export function recordBackfillSkip(state: CaptureState, skipped: SessionState): 
   if (skipped.visibility === "owner" && !there.stored && !there.sent) there.visibility = "owner";
 }
 
+/** The records of chats only in an agent's store that skipped backfills made (`backfill_skipped`,
+ * no `path`), as `state` has them: when each was made, by key. */
+export function backfillSkips(state: CaptureState): Map<string, string> {
+  const skips = new Map<string, string>();
+  for (const [key, s] of Object.entries(state.sessions)) {
+    if (s.path === undefined && s.backfill_skipped !== undefined)
+      skips.set(key, s.backfill_skipped);
+  }
+  return skips;
+}
+
+/** Forget each of `before` (`backfillSkips`, read before the stores were) whose agent's whole store
+ * `inStore` lists (session ids, by agent) without it. One made or made again since is left: the
+ * listing may predate it. */
+export function forgetBackfillsGone(
+  state: CaptureState,
+  before: ReadonlyMap<string, string>,
+  inStore: ReadonlyMap<string, ReadonlySet<string>>,
+): void {
+  for (const [key, at] of before) {
+    const session = state.sessions[key];
+    if (!session || session.path !== undefined || session.backfill_skipped !== at) continue;
+    if (inStore.get(session.agent)?.has(session.session_id) === false) delete state.sessions[key];
+  }
+}
+
 /** Stop a session where it is (a pause, F9.5); one already stopped keeps its offset. */
 export function freeze(session: SessionState, at: string, offset: number): void {
   session.frozen ??= { at, offset };
