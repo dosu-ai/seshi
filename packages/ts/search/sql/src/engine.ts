@@ -145,6 +145,10 @@ interface Shared {
   openedAt: number;
   /** The worker's resident memory then: `SESHI_SQL_RECYCLE_BYTES` counts from it. */
   rssAtOpen: number;
+  /** The storage credential it was last given, and the write of the next: one at a time, as
+   * DuckDB refuses two writes of one secret at once (a catalog write-write conflict). */
+  secret?: string;
+  giving: Promise<void>;
   /** Its lock-down, done once, by its first statement. */
   locking?: Promise<void>;
   /** `catalogOf` it once locked down: what every statement must leave it with. */
@@ -447,6 +451,7 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
           this.shared = {
             warm,
             users: 0,
+            giving: Promise.resolve(),
             openedAt: Date.now(),
             rssAtOpen: process.memoryUsage.rss(),
           };
@@ -509,6 +514,8 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       // statement's own time: the answer is on its way while this runs.
       if (shared.catalog !== undefined && shared.checking === undefined) {
         const expected = shared.catalog;
+        // A user while it runs: the database is not closed under its connection.
+        shared.users++;
         shared.checking = catalogOf(shared.warm.instance)
           .then((catalog) => {
             if (catalog !== expected) this.retire(shared, "a statement changed its catalog");
@@ -516,10 +523,25 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
           .catch((err) => this.retire(shared, `its catalog could not be read: ${messageOf(err)}`))
           .finally(() => {
             shared.checking = undefined;
+            shared.users--;
+            this.closeIfDone(shared);
           });
       }
     }
     this.closeIfDone(shared);
+  }
+
+  /** Give `shared` the storage credential `secret` (`CREATE OR REPLACE SECRET`), after any
+   * write already under way, and only if it is not the one it has. */
+  private giveSecret(shared: Shared, connection: DuckDBConnection, secret: string): Promise<void> {
+    const given = shared.giving.then(async () => {
+      if (shared.secret === secret) return;
+      shared.secret = undefined;
+      await connection.run(secret);
+      shared.secret = secret;
+    });
+    shared.giving = given.catch(() => {});
+    return given;
   }
 
   /** Stop giving statements `shared`: the next opens another database. It closes once the
@@ -663,7 +685,13 @@ export class DuckdbEngine implements Omit<SqlEngine, "script"> {
       const options = request.setup.storage_options ?? this.env[SQL_STORAGE_ENV];
       try {
         const secret = storageSecret(options);
-        if (secret !== undefined) await connection.run(secret);
+        if (secret === undefined) {
+          // Nothing to give.
+        } else if (shared) {
+          await this.giveSecret(shared, connection, secret);
+        } else {
+          await connection.run(secret);
+        }
       } catch (err) {
         // The statement carries the credential: say why with every option's value masked.
         throw new QueryFailed(

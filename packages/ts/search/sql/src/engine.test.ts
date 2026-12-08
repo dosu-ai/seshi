@@ -333,6 +333,26 @@ describe("one database for a worker's statements (SESHI_SQL_SHARED)", () => {
     expect(zone.getRows()[0]).toEqual(["UTC"]);
   }, 60_000);
 
+  it("gives statements at once their own credentials, one write at a time", async () => {
+    const engine = await engineOf();
+    const answers = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        engine.run({
+          id: `s${i}`,
+          engine: "duckdb",
+          sql: `SELECT ${i} AS n`,
+          setup: {
+            tables: { sessions: "", events: "", llm_calls: "" },
+            views: [],
+            storage_options: { aws_region: `us-east-${i}` },
+          },
+          limits: { max_rows: 10, max_bytes: 65_536, timeout_ms: 30_000 },
+        }),
+      ),
+    );
+    expect(answers.map((a) => a.ok)).toEqual(Array(8).fill(true));
+  }, 60_000);
+
   it("gives each statement the storage credential again, on the same database", async () => {
     const engine = await engineOf({
       [SQL_STORAGE_ENV]: JSON.stringify({ aws_region: "us-east-1" }),
