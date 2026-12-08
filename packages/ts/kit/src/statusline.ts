@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { commandLine, isSeshiStatusline, readTextFile } from "./files";
+import { commandLine, isSeshiCommand, isSeshiStatusline, readTextFile } from "./files";
 
 /** Where an agent's status line setting lives (`settings.statusLine`), and where install keeps a
  * status line someone else set up, which seshi's runs first (`seshi statusline --chain <file>`);
@@ -40,6 +40,57 @@ export function savedStatusLine(
 
 export function chainedNote(target: StatusLineTarget): string {
   return `${target.label} already had a status line: seshi's now shows after it (yours is kept in ${target.chain}, and seshi capture uninstall puts it back)`;
+}
+
+/** Recover pre-state wrappers only when the installed event set and an independent Seshi
+ * setting agree. A partial or ambiguous install needs the old command to be identified. */
+export function legacyHookPrograms(
+  agent: string,
+  hooks: readonly (readonly [string, readonly unknown[]])[],
+  corroborated: (program: string) => boolean,
+  known: readonly string[],
+  strict: boolean,
+): string[] {
+  const events = new Map<string, Set<string>>();
+  for (const [event, entries] of hooks) {
+    const suffix = ` hook ${agent} ${event}`;
+    for (const entry of entries) {
+      if (typeof entry !== "string" || !entry.endsWith(suffix)) continue;
+      const program = entry.slice(0, -suffix.length);
+      if (!program) continue;
+      const seen = events.get(program) ?? new Set<string>();
+      seen.add(event);
+      events.set(program, seen);
+    }
+  }
+  const recovered: string[] = [];
+  const ambiguous: string[] = [];
+  const recognized = [...events.keys()].some((p) => isSeshiCommand(p, known));
+  for (const [program, seen] of events) {
+    if (isSeshiCommand(program, known)) continue;
+    if (seen.size === hooks.length && corroborated(program)) recovered.push(program);
+    else if (!recognized || seen.size === hooks.length) ambiguous.push(program);
+  }
+  if (strict && ambiguous.length) {
+    throw new Error(
+      `cannot identify the previous ${agent} capture command among ${ambiguous.join(", ")}; run seshi capture uninstall ${agent} --command <previous-program> before reinstalling`,
+    );
+  }
+  return recovered;
+}
+
+/** Exact status-line commands Seshi installed, in either the active settings or its backup. */
+export function legacyStatusLine(
+  settings: Record<string, unknown>,
+  target: StatusLineTarget,
+): (program: string) => boolean {
+  const current = (settings.statusLine as { command?: unknown } | undefined)?.command;
+  const saved = savedStatusLine(target.chain)?.command;
+  return (program) => {
+    const plain = `${program} ${commandLine(["statusline", ...target.args])}`;
+    const chained = `${plain} --chain ${commandLine([target.chain])}`;
+    return [current, saved].some((line) => line === plain || line === chained);
+  };
 }
 
 /** What to say when the status line kept in `target.chain` is seshi's own. */

@@ -28,6 +28,8 @@ import {
   installSkill,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   onPath,
   payloadObject,
   plannedJson,
@@ -377,6 +379,20 @@ function planUninstall(context: InstallContext): FileChange[] {
 }
 
 export const antigravityInstaller: Installer = {
+  legacyPrograms(context, strict) {
+    const known = installedCommandLines(context, skillsDir(context));
+    const group = readJsonConfig(hooksPath(context))[GROUP];
+    const hooks = ANTIGRAVITY_EVENTS.map((event) => {
+      const entries = isObject(group) ? group[event] : undefined;
+      return [
+        event,
+        Array.isArray(entries) ? entries.map((e) => (isObject(e) ? e.command : undefined)) : [],
+      ] as const;
+    });
+    const evidence = legacyStatusLine(readJsonConfig(settingsPath(context)), statusTarget(context));
+    return legacyHookPrograms(AGENT, hooks, evidence, known, strict);
+  },
+
   detect: (host) =>
     SURFACES.some((surface) => existsSync(join(geminiDir(host), surface))) || onPath(host, "agy"),
 

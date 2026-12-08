@@ -356,6 +356,7 @@ export interface CaptureAgentPlan {
   blocked?: boolean;
   /** Another command an earlier install recorded: install moves seshi's entries from it. */
   recorded?: string[];
+  legacyPrograms?: string[];
 }
 
 /** The agents of a plan install would leave out: those it cannot read, and those blocked. */
@@ -429,7 +430,12 @@ export async function planCaptureInstall(
     };
     try {
       if (!installer.plan) throw new Error(`seshi cannot preview its install for ${agent.name}`);
+      if (recorded[agent.name] && !installedCommand({ agents: recorded }, agent.name)) {
+        const legacy = installer.legacyPrograms?.({ ...host, command }, true);
+        if (legacy?.length) plan.legacyPrograms = legacy;
+      }
       const { files, notes } = await installer.plan({
+        legacyPrograms: plan.legacyPrograms,
         ...host,
         command,
         ...(former ? { recorded: former } : {}),
@@ -586,6 +592,7 @@ export async function applyInstallPlan(
     try {
       const former = planned.recorded;
       const report = await agent.installer.install({
+        legacyPrograms: planned.legacyPrograms,
         ...host,
         command,
         ...(former ? { recorded: former } : {}),
@@ -702,7 +709,12 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   for (const agent of agents) {
     if (!agent.installer) continue;
     try {
-      const report = await agent.installer.uninstall(contextOf(agent.name));
+      const context = contextOf(agent.name);
+      const legacy =
+        recorded?.agents[agent.name] && !installedCommand(recorded, agent.name)
+          ? agent.installer.legacyPrograms?.(context, !args.command)
+          : undefined;
+      const report = await agent.installer.uninstall({ ...context, legacyPrograms: legacy });
       if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });
     } catch (err) {
@@ -813,11 +825,21 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const installs: { agent: string; installed: boolean; since?: string; status?: InstallStatus }[] =
     [];
   for (const agent of agents) {
-    const status = agent.installer
-      ? await agent.installer
-          .status({ ...host, command: installedCommand(state, agent.name) ?? hookCommand() })
-          .catch(() => undefined)
-      : undefined;
+    const installer = agent.installer;
+    const command = installedCommand(state, agent.name);
+    const context = { ...host, command: command ?? hookCommand() };
+    let status: InstallStatus | undefined;
+    if (installer) {
+      try {
+        const legacyPrograms =
+          state.agents[agent.name] && !command
+            ? installer.legacyPrograms?.(context, false)
+            : undefined;
+        status = await installer.status({ ...context, legacyPrograms });
+      } catch {
+        // An unreadable agent config leaves the status of the other agents available.
+      }
+    }
     installs.push({
       agent: agent.name,
       installed: status?.installed ?? false,

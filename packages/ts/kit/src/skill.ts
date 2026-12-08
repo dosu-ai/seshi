@@ -87,7 +87,7 @@ export function skillFile(skillsDir: string): string {
 /** Commands this agent's installer can identify. Before state recorded the command, the
  * Seshi-owned skill already recorded it in its instructions. A missing skill is optional. */
 export function installedCommandLines(context: InstallContext, skillsDir: string): string[] {
-  const lines = [commandLine(context.command)];
+  const lines = [commandLine(context.command), ...(context.legacyPrograms ?? [])];
   if (context.recorded) lines.push(commandLine(context.recorded));
   else {
     try {
