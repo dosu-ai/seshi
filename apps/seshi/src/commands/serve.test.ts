@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type ServerConfig, serverConfigSchema } from "@seshi/config";
@@ -52,46 +53,81 @@ async function boot(
   return { code: exited, out };
 }
 
-/** An upload to `port` that sends half its body now and the rest on `finish()`: a request in
- * flight for as long as the test wants. */
-function slowUpload(port: string): { response: Promise<Response>; finish(): void } {
+/** An upload to `port` that sends its headers now and its body on `finish()`: a request in flight
+ * for as long as the test wants. `inFlight` settles once the server has taken it (its `100
+ * Continue`, or an earlier answer), so a signal sent after it finds the request in flight. */
+function slowUpload(port: string): {
+  inFlight: Promise<void>;
+  response: Promise<number | "closed">;
+  finish(): void;
+} {
   const line = (r: Record<string, unknown>) => `${JSON.stringify(r)}\n`;
-  const body = new TextEncoder().encode(
-    JSON.stringify({
-      format: "trajectory",
-      session_id: "slow",
-      transcript:
-        line({ role: "meta", source: "trajectory" }) +
-        line({
-          role: "user",
-          content: `a long upload ${"context ".repeat(260)}`,
-          timestamp: "2026-11-01T10:00:00Z",
-        }) +
-        line({ role: "assistant", content: "stored at last", timestamp: "2026-11-01T10:00:01Z" }),
-    }),
+  const body = JSON.stringify({
+    format: "trajectory",
+    session_id: "slow",
+    transcript:
+      line({ role: "meta", source: "trajectory" }) +
+      line({
+        role: "user",
+        content: `a long upload ${"context ".repeat(260)}`,
+        timestamp: "2026-11-01T10:00:00Z",
+      }) +
+      line({ role: "assistant", content: "stored at last", timestamp: "2026-11-01T10:00:01Z" }),
+  });
+  const socket = connect(Number(port), "127.0.0.1");
+  let received = "";
+  let taken = () => {};
+  const inFlight = new Promise<void>((resolve) => {
+    taken = resolve;
+  });
+  const response = new Promise<number | "closed">((resolve) => {
+    socket.on("data", (chunk) => {
+      received += chunk.toString();
+      if (received.includes(" 100 Continue")) taken();
+      const status = /HTTP\/1\.1 (?!100 )(\d{3})/.exec(received)?.[1];
+      if (status !== undefined) {
+        taken();
+        resolve(Number(status));
+        socket.end();
+      }
+    });
+    const closed = () => {
+      taken();
+      resolve("closed");
+    };
+    socket.on("close", closed);
+    socket.on("error", closed);
+  });
+  socket.write(
+    [
+      "POST /v1/sessions HTTP/1.1",
+      `Host: 127.0.0.1:${port}`,
+      "Authorization: Bearer sdb_test-token-0123456789abcdef",
+      "Content-Type: application/json",
+      `Content-Length: ${Buffer.byteLength(body)}`,
+      "Expect: 100-continue",
+      "",
+      "",
+    ].join("\r\n"),
   );
-  let finish = () => {};
-  const rest = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      controller.enqueue(body.slice(0, 20));
-      await rest;
-      controller.enqueue(body.slice(20));
-      controller.close();
-    },
-  });
-  const response = fetch(`http://127.0.0.1:${port}/v1/sessions`, {
-    method: "POST",
-    body: stream,
-    duplex: "half",
-    headers: {
-      authorization: "Bearer sdb_test-token-0123456789abcdef",
-      "content-type": "application/json",
-    },
-  } as RequestInit);
-  return { response, finish };
+  return { inFlight, response, finish: () => void socket.write(body) };
+}
+
+/** Wait until nothing listens on `port` any more: the server has begun to shut down. */
+async function refusing(port: string): Promise<void> {
+  for (let i = 0; i < 250; i++) {
+    const accepting = await new Promise<boolean>((resolve) => {
+      const probe = connect(Number(port), "127.0.0.1");
+      probe.once("connect", () => {
+        probe.destroy();
+        resolve(true);
+      });
+      probe.once("error", () => resolve(false));
+    });
+    if (!accepting) return;
+    await Bun.sleep(20);
+  }
+  throw new Error(`port ${port} still accepts connections`);
 }
 
 /** Start the server and wait until it says where it listens. */
@@ -203,48 +239,38 @@ describe("seshi serve", () => {
   it("lets a request in flight finish within server.shutdown_grace on SIGTERM, then exits 0", async () => {
     const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "10s" });
     const upload = slowUpload(server.port);
-    await Bun.sleep(200);
+    await upload.inFlight;
     server.proc.kill("SIGTERM");
-    await Bun.sleep(200);
+    await refusing(server.port);
     upload.finish();
-    expect((await upload.response).status).toBe(201);
+    expect(await upload.response).toBe(201);
     expect(await server.proc.exited).toBe(0);
   });
 
   it("closes a request that overruns server.shutdown_grace and exits 0 just after it", async () => {
     const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "300ms" });
     const upload = slowUpload(server.port);
-    const outcome = upload.response.then(
-      (r) => r.status,
-      () => "closed",
-    );
-    await Bun.sleep(200);
+    await upload.inFlight;
     const signalled = Date.now();
     server.proc.kill("SIGTERM");
     expect(await server.proc.exited).toBe(0);
     const took = Date.now() - signalled;
     expect(took).toBeGreaterThanOrEqual(300);
     expect(took).toBeLessThan(3000);
-    expect(await outcome).toBe("closed");
-    upload.finish();
+    expect(await upload.response).toBe("closed");
   });
 
   it("exits at once on a second SIGTERM", async () => {
     const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "1m" });
     const upload = slowUpload(server.port);
-    const outcome = upload.response.then(
-      (r) => r.status,
-      () => "closed",
-    );
-    await Bun.sleep(200);
+    await upload.inFlight;
     server.proc.kill("SIGTERM");
-    await Bun.sleep(200);
+    await refusing(server.port);
     const again = Date.now();
     server.proc.kill("SIGTERM");
     expect(await server.proc.exited).toBe(1);
     expect(Date.now() - again).toBeLessThan(2000);
-    expect(await outcome).toBe("closed");
-    upload.finish();
+    expect(await upload.response).toBe("closed");
   });
 
   it("runs the worker's jobs in the same process by default (X7.1, X7.2)", async () => {
