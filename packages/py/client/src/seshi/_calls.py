@@ -444,11 +444,20 @@ def search(request: m.SearchRequest) -> Call[m.SearchResults]:
 
 
 def sql(request: m.SqlRequest) -> Call[m.SqlResult]:
-    return Call("sql", _model(m.SqlResult), body=request.model_dump(exclude_none=True))
+    body = request.model_dump(by_alias=True, exclude_none=True)
+    return Call("sql", _model(m.SqlResult), body=body)
 
 
-def sql_schema(since: str | None, until: str | None) -> Call[m.SqlSchema]:
-    return Call("sqlSchema", _model(m.SqlSchema), query={"since": since, "until": until})
+def sql_schema(
+    since: str | None, until: str | None, as_: str | None = None, own_only: bool = False
+) -> Call[m.SqlSchema]:
+    query: dict[str, QueryValue] = {
+        "since": since,
+        "until": until,
+        "as": as_,
+        "own_only": own_only or None,
+    }
+    return Call("sqlSchema", _model(m.SqlSchema), query=query)
 
 
 def search_sessions(request: m.SessionListRequest) -> Call[m.SessionList]:

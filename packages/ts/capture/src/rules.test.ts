@@ -406,6 +406,53 @@ describe("the org's exclude list (capture.exclude)", () => {
     };
     expect(folderRule(nested, wt("/home/me/work/app"), "linux")).toBeUndefined();
     expect(folderRule(nested, wt("/home/me/work/api"), "linux")?.path).toBe("/home/me/work");
+    // The person's own opt-in for the worktree, or a folder in it, stands against the checkout's
+    // opt-out; a wider one doesn't.
+    const b1 = "/home/me/.copilot/repos/copilot-worktrees/payroll/b1";
+    const optedIn = (path: string): CaptureRules => ({
+      ...DEFAULT_RULES,
+      paths: [
+        { path: "/home/me/payroll", capture: false },
+        { path, capture: true },
+      ],
+    });
+    expect(folderRule(optedIn(b1), wt("/home/me/payroll", "api"), "linux")?.path).toBe(b1);
+    expect(folderRule(optedIn(`${b1}/api`), wt("/home/me/payroll", "api"), "linux")?.path).toBe(
+      `${b1}/api`,
+    );
+    expect(folderRule(optedIn("/home/me"), wt("/home/me/payroll", "api"), "linux")?.path).toBe(
+      "/home/me/payroll",
+    );
+    // Depth decides between the worktree's rule and its checkout's: a folder the checkout turns
+    // off below the one the worktree turns on stays off, as it does in the checkout.
+    const deeper: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [
+        { path: "/home/me/payroll", capture: true },
+        { path: "/home/me/payroll/secrets", capture: false },
+        { path: b1, capture: true },
+      ],
+    };
+    expect(folderRule(deeper, wt("/home/me/payroll", "secrets/x"), "linux")?.path).toBe(
+      "/home/me/payroll/secrets",
+    );
+    expect(folderRule(deeper, wt("/home/me/payroll", "api"), "linux")?.path).toBe(b1);
+    const sameDepth: CaptureRules = {
+      ...deeper,
+      paths: [...deeper.paths, { path: `${b1}/secrets`, capture: true }],
+    };
+    expect(folderRule(sameDepth, wt("/home/me/payroll", "secrets"), "linux")?.path).toBe(
+      `${b1}/secrets`,
+    );
+    // A checkout rule above the checkout is shallower than any rule in the worktree.
+    const above: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [
+        { path: "/home/me", capture: false },
+        { path: b1, capture: true },
+      ],
+    };
+    expect(folderRule(above, wt("/home/me/payroll", "api"), "linux")?.path).toBe(b1);
     // A folder reached through a link in the worktree: the longest rule by either of its names
     // in the checkout, as there.
     const linkedRoot = "/home/me/.copilot/repos/copilot-worktrees/work/b1";

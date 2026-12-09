@@ -24,9 +24,12 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   onPath,
   payloadObject,
   plannedJson,
@@ -270,11 +273,14 @@ function skillsDir(host: CaptureHost): string {
 
 const GROUP = "seshi";
 
-const isOurs = (entry: unknown, own: string) =>
+const isOurs = (entry: unknown, own: readonly string[]) =>
   isObject(entry) && isSeshiHook(entry.command, AGENT, own);
 
 /** The `seshi` group's handlers that are not seshi's, by event, leaving out events with none. */
-function othersIn(config: Record<string, unknown>, own: string): Record<string, unknown> {
+function othersIn(
+  config: Record<string, unknown>,
+  own: readonly string[],
+): Record<string, unknown> {
   const group = isObject(config[GROUP]) ? config[GROUP] : {};
   const others: Record<string, unknown> = {};
   for (const [event, entries] of Object.entries(group)) {
@@ -290,7 +296,7 @@ function ourGroup(
   context: InstallContext,
 ): Record<string, unknown> {
   const own = commandLine(context.command);
-  const group = othersIn(config, own);
+  const group = othersIn(config, installedCommandLines(context, skillsDir(context)));
   for (const event of ANTIGRAVITY_EVENTS) {
     const ours = { type: "command", command: `${own} hook ${AGENT} ${event}`, timeout: 30 };
     const others = group[event];
@@ -303,7 +309,7 @@ function ourGroup(
 function ourEvents(config: Record<string, unknown>, context: InstallContext): string[] {
   const group = config[GROUP];
   if (!isObject(group)) return [];
-  const own = commandLine(context.command);
+  const own = installedCommandLines(context, skillsDir(context));
   return ANTIGRAVITY_EVENTS.filter((event) => {
     const entries = group[event];
     return (
@@ -333,18 +339,29 @@ function statusLineSettings(context: InstallContext) {
   const path = settingsPath(context);
   const settings = readJsonConfig(path);
   const target = statusTarget(context);
-  return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
+  return {
+    path,
+    settings,
+    target,
+    ...attachStatusLine(
+      settings,
+      context.command,
+      target,
+      installedCommandLines(context, skillsDir(context)),
+    ),
+  };
 }
 
 /** The changes uninstall makes, worked out without making them. */
 function planUninstall(context: InstallContext): FileChange[] {
   const changes: FileChange[] = [];
+  const former = installedCommandLines(context, skillsDir(context));
   const hooks = hooksPath(context);
   if (existsSync(hooks)) {
     const config = readJsonConfig(hooks);
     if (ourEvents(config, context).length > 0) {
       // seshi's handlers only: the group stays while someone else's are in it.
-      const others = othersIn(config, commandLine(context.command));
+      const others = othersIn(config, former);
       if (Object.keys(others).length > 0) config[GROUP] = others;
       else delete config[GROUP];
       changes.push(
@@ -355,7 +372,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   const settings = settingsPath(context);
   if (existsSync(settings)) {
     const config = readJsonConfig(settings);
-    const status = detachStatusLine(config, statusTarget(context));
+    const status = detachStatusLine(config, statusTarget(context), context.command, former);
     if (status.touched) changes.push({ path: settings, text: jsonText(config) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
@@ -363,6 +380,22 @@ function planUninstall(context: InstallContext): FileChange[] {
 }
 
 export const antigravityInstaller: Installer = {
+  legacyPrograms(context) {
+    const group = readJsonConfig(hooksPath(context))[GROUP];
+    return legacyHookPrograms(
+      AGENT,
+      ANTIGRAVITY_EVENTS,
+      (event) => {
+        const entries = isObject(group) ? group[event] : undefined;
+        return Array.isArray(entries)
+          ? entries.map((e) => (isObject(e) ? e.command : undefined))
+          : [];
+      },
+      legacyStatusLine(readJsonConfig(settingsPath(context)), statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
+    );
+  },
+
   detect: (host) =>
     SURFACES.some((surface) => existsSync(join(geminiDir(host), surface))) || onPath(host, "agy"),
 
@@ -433,7 +466,13 @@ export const antigravityInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
         ...(existsSync(settings)
-          ? statusLineNotes(readJsonConfig(settings), statusTarget(context), AGENT)
+          ? statusLineNotes(
+              readJsonConfig(settings),
+              statusTarget(context),
+              AGENT,
+              context.command,
+              installedCommandLines(context, skillsDir(context)),
+            )
           : []),
         ...skill.notes,
       ],

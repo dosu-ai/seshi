@@ -85,6 +85,7 @@ export {
   endPause,
   forgetBackfillsGone,
   freeze,
+  installedCommand,
   isPaused,
   keepPlaces,
   keptPlaces,

@@ -12,6 +12,7 @@
  * and Claude Code sets them for every command it runs afterwards in that session: that is how
  * `seshi capture off --session` (the `/session-capture` skill) knows which session it is in. */
 
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
@@ -33,9 +34,12 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   onPath,
   plannedJson,
   planSkill,
@@ -51,6 +55,63 @@ import {
 import { redactClaudeToolCalls } from "./tool-calls";
 
 export const AGENT = "claude-code";
+
+/** The script `seshi capture install claude-code --cloud` commits to a repository. */
+export const CLOUD_SCRIPT = ".claude/seshi-cloud.sh";
+
+/** The folder, under `~/.config` and `~/.local/state`, that a repository's committed cloud hooks
+ * keep seshi's config and state in for `server`: its host to read, and a hash of the whole URL
+ * so that no two servers share one. */
+export function cloudFolder(server: string): string {
+  const key = createHash("sha256").update(server).digest("hex").slice(0, 16);
+  const host = new URL(server).hostname.replace(/[^A-Za-z0-9.-]/g, "_");
+  return `seshi-cloud-${host}-${key}`;
+}
+
+/** Set by a repository's committed cloud hooks on their own `seshi hook` calls, and on nothing
+ * else: the one call in a cloud session that is theirs. */
+export const CLOUD_HOOKS_ENV = "SESHI_CLOUD_HOOKS";
+
+/** The server a repository's committed cloud hooks name, and the folder they keep state in. */
+function repositoryCloudHooks(project: string): { server: string; folder: string } | undefined {
+  try {
+    const script = readFileSync(join(project, CLOUD_SCRIPT), "utf8");
+    const server = /^server='([^']+)'$/m.exec(script)?.[1];
+    return server ? { server, folder: cloudFolder(server) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** In a Claude Code cloud session, a repository's committed cloud hooks capture it once they
+ * have signed in on this VM (their `signed-in` file): every other seshi leaves the session to
+ * them, so it is uploaded once. Until then (hooks that managed settings keep from running, a
+ * sign-in that failed), it is not theirs. Their own calls say so with `CLOUD_HOOKS_ENV`: a
+ * `seshi` that runs their install (the session's PATH, through `CLAUDE_ENV_FILE`) is not them. */
+function leftToRepository(host: CaptureHost): string | undefined {
+  const project = host.env.CLAUDE_PROJECT_DIR;
+  if (host.env.CLAUDE_CODE_REMOTE !== "true" || !project) return undefined;
+  if (host.env[CLOUD_HOOKS_ENV] === "1") return undefined;
+  const hooks = repositoryCloudHooks(project);
+  if (!hooks || !existsSync(join(host.home, ".local", "state", hooks.folder, "signed-in")))
+    return undefined;
+  return `left to the repository's own cloud hooks (${CLOUD_SCRIPT}), which capture it to ${hooks.server}`;
+}
+
+/** A Claude Code cloud session with several repositories starts in the folder above their
+ * clones, which is no repository: the clones in it, so that seshi judges the session by each of
+ * them and an exclusion that names any one keeps the whole session off. */
+function clonesUnder(cwd: string, host: CaptureHost): string[] | undefined {
+  if (host.env.CLAUDE_CODE_REMOTE !== "true" || existsSync(join(cwd, ".git"))) return undefined;
+  try {
+    return readdirSync(cwd)
+      .map((name) => join(cwd, name))
+      .filter((folder) => existsSync(join(folder, ".git")))
+      .sort();
+  } catch {
+    return undefined;
+  }
+}
 
 export function claudeDir(host: CaptureHost): string {
   const configured = host.env.CLAUDE_CONFIG_DIR;
@@ -130,11 +191,14 @@ const HOOKS: ClaudeStyleHooks = {
       session_id: subagentSessionId(agentId),
       transcript_path: agentPath,
       ...(parent.cwd ? { cwd: parent.cwd } : {}),
+      ...(parent.folders ? { folders: parent.folders } : {}),
       parent_session_id: parent.session_id,
       final: true,
     };
   },
   otherAgent,
+  leftTo: leftToRepository,
+  folders: clonesUnder,
 };
 
 /** The events install hooks Claude Code for, in order: checked against `EVENTS`, so a renamed
@@ -275,7 +339,7 @@ function groupsOf(table: HooksTable, event: string): HookGroup[] {
   return Array.isArray(groups) ? groups : [];
 }
 
-function hasOurs(groups: HookGroup[], own: string): boolean {
+function hasOurs(groups: HookGroup[], own: readonly string[]): boolean {
   return groups.some((g) => (g.hooks ?? []).some((h) => isSeshiHook(h.command, AGENT, own)));
 }
 
@@ -295,14 +359,13 @@ function planUninstall(context: InstallContext): FileChange[] {
   if (!existsSync(path)) return [];
   const settings = readJsonConfig(path);
   const table = hooksOf(settings);
+  const also = installedCommandLines(context, skillsDir(context));
   let touched = false;
   for (const event of Object.keys(table)) {
     const groups = groupsOf(table, event);
     const kept: HookGroup[] = [];
     for (const group of groups) {
-      const hooks = (group.hooks ?? []).filter(
-        (h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)),
-      );
+      const hooks = (group.hooks ?? []).filter((h) => !isSeshiHook(h.command, AGENT, also));
       if (hooks.length !== (group.hooks ?? []).length) touched = true;
       if (hooks.length > 0 || group.hooks === undefined) kept.push({ ...group, hooks });
     }
@@ -314,7 +377,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   }
   if (Object.keys(table).length === 0) delete settings.hooks;
   else settings.hooks = table;
-  const status = detachStatusLine(settings, statusTarget(context));
+  const status = detachStatusLine(settings, statusTarget(context), context.command, also);
   return [
     ...status.remove.map((file) => ({ path: file })),
     ...(touched || status.touched ? [{ path, text: jsonText(settings) }] : []),
@@ -327,27 +390,43 @@ function prepare(context: InstallContext) {
   const path = settingsPath(context);
   const settings = readJsonConfig(path);
   const table = hooksOf(settings);
+  const also = installedCommandLines(context, skillsDir(context));
   for (const event of CLAUDE_CODE_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-    const groups = groupsOf(table, event);
-    let found = false;
-    for (const group of groups) {
-      for (const hook of group.hooks ?? []) {
-        if (isSeshiHook(hook.command, AGENT, commandLine(context.command))) {
-          hook.command = command;
-          found = true;
-        }
-      }
-    }
-    if (!found) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
+    const matchers = new Set<string | undefined>();
+    // Move seshi's hook in place, keeping its settings; drop a duplicate under the same matcher.
+    const groups = groupsOf(table, event).flatMap((group) => {
+      if (group.hooks === undefined) return [group];
+      const hooks = group.hooks.filter((hook) => {
+        if (!isSeshiHook(hook.command, AGENT, also)) return true;
+        if (matchers.has(group.matcher)) return false;
+        hook.command = command;
+        matchers.add(group.matcher);
+        return true;
+      });
+      return hooks.length > 0 || group.hooks.length === 0 ? [{ ...group, hooks }] : [];
+    });
+    if (matchers.size === 0) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
     table[event] = groups;
   }
   settings.hooks = table;
   const target = statusTarget(context);
-  return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
+  return { path, settings, target, ...attachStatusLine(settings, context.command, target, also) };
 }
 
 export const claudeCodeInstaller: Installer = {
+  legacyPrograms(context) {
+    const settings = readJsonConfig(settingsPath(context));
+    const table = hooksOf(settings);
+    return legacyHookPrograms(
+      AGENT,
+      CLAUDE_CODE_EVENTS,
+      (event) => groupsOf(table, event).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
+      legacyStatusLine(settings, statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
+    );
+  },
+
   // A Claude Code that was installed but never started has no ~/.claude yet: its binary on the
   // PATH counts too, and install creates the settings file.
   detect: (host) => existsSync(claudeDir(host)) || onPath(host, "claude"),
@@ -393,14 +472,15 @@ export const claudeCodeInstaller: Installer = {
     const present = existsSync(path);
     const settings = present ? readJsonConfig(path) : {};
     const table = present ? hooksOf(settings) : {};
-    const missing = CLAUDE_CODE_EVENTS.filter(
-      (e) => !hasOurs(groupsOf(table, e), commandLine(context.command)),
-    );
+    const commands = installedCommandLines(context, skillsDir(context));
+    const missing = CLAUDE_CODE_EVENTS.filter((e) => !hasOurs(groupsOf(table, e), commands));
     const notes: string[] = [];
     if (present && missing.length > 0 && missing.length < CLAUDE_CODE_EVENTS.length) {
       notes.push(`hooks missing for ${missing.join(", ")}: run seshi capture install claude-code`);
     }
-    notes.push(...statusLineNotes(settings, statusTarget(context), AGENT));
+    notes.push(
+      ...statusLineNotes(settings, statusTarget(context), AGENT, context.command, commands),
+    );
     const skill = skillStatus(skillsDir(context));
     return {
       installed: present && missing.length === 0,

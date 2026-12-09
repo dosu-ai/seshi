@@ -282,7 +282,7 @@ function duckdbViews(viewer: Viewer, window: SqlWindow, tables: SqlTables): stri
         : [view.name === "events" ? visible(viewer, alias, "false") : undefined, admitted(alias)]
             .filter((c): c is string => c !== undefined)
             .join("\n  AND ");
-    return `CREATE VIEW ${view.name} AS SELECT\n${columns}\nFROM ${from}\nWHERE ${where}`;
+    return `CREATE TEMP VIEW ${view.name} AS SELECT\n${columns}\nFROM ${from}\nWHERE ${where}`;
   });
 }
 

@@ -6,9 +6,14 @@ polls the API's remote sessions with a Compliance Access Key, and appends each s
 messages to its seshi session. Nothing runs in the sessions' VMs and nothing is committed to
 repositories.
 
-This is the only way seshi captures a thread in Claude's projects: a thread loads no
-repository hooks, and its VM's files are gone once it is reclaimed. Claude Code cloud sessions
-started at claude.ai/code are not in the API; capture those with committed hooks
+Cowork and Claude Tag sessions get no server-managed settings, so seshi's plugin does not reach
+them; this sync does. A thread in Claude's projects can be captured either way: this sync reads
+it, and so does seshi's Claude Code plugin from inside the thread's VM when the project's cloud
+environment is set up for it ([capture.md](capture.md#threads-in-claudes-projects)). The sync
+filters by product, not by project. Leave `claude_projects` out of `product_surfaces` only when
+every project with threads runs them in an environment set up for the plugin. Otherwise keep it,
+and threads from those projects are stored twice. Claude Code cloud sessions started at
+claude.ai/code are not in the API; capture those with the plugin or with committed hooks
 ([capture.md](capture.md#claude-code-cloud-sessions)).
 
 ## Set it up
@@ -36,7 +41,7 @@ started at claude.ai/code are not in the API; capture those with committed hooks
 3. Reload or restart `seshi serve` (with the worker role). `seshi sync status claude` says the
    source is polled; `seshi sync run claude` polls it once.
 
-Sessions belong to the source's service account, `svc:claude` (X5.4). The person the API names
+Sessions belong to the source's service account, `svc:claude`. The person the API names
 (the session's owner, or for a Claude Tag session the person who started it) is recorded as
 claims, `email` and `account_ids.anthropic`, never as the owner. Each session is labelled with
 where it ran: `claude.surface` (`claude_projects`, `cowork_remote`, `claude_tag`, …),

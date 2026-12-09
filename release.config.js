@@ -56,6 +56,8 @@ export default {
           "packages/py/client/src/seshi/_version.py",
           "deploy/compose/compose.yaml",
           "deploy/tofu/**/*.tf",
+          "deploy/helm/seshi/Chart.yaml",
+          "integrations/claude-code/plugin/hooks/capture.sh",
           "bun.lock",
           "CHANGELOG.md",
         ],

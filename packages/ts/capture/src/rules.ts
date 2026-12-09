@@ -239,15 +239,16 @@ export function toolCallsRedactedBy(
   return listedIn(rules.redactToolCalls ?? [], place, platform);
 }
 
-/** A worktree's folders in its main checkouts, grouped by worktree. Used only to keep sessions out:
- * a `.git` file can name any checkout, so none turns capture on. */
-function inCheckouts(place: Place): Place[][] {
-  const byWorktree = new Map<string, Place[]>();
-  for (const { worktree, cwd, real } of place.checkoutFolders ?? []) {
-    byWorktree.set(worktree, [
-      ...(byWorktree.get(worktree) ?? []),
-      { cwd, ...(real ? { real } : {}) },
-    ]);
+/** A worktree's folders in its main checkouts, grouped by worktree. They keep sessions out and give
+ * folder labels, but never turn capture on: a `.git` file can name any checkout. */
+export function inCheckouts(
+  place: Place,
+): { worktree: string; checkout: string; folders: Place[] }[] {
+  const byWorktree = new Map<string, { worktree: string; checkout: string; folders: Place[] }>();
+  for (const { worktree, checkout, cwd, real } of place.checkoutFolders ?? []) {
+    const group = byWorktree.get(worktree) ?? { worktree, checkout, folders: [] };
+    group.folders.push({ cwd, ...(real ? { real } : {}) });
+    byWorktree.set(worktree, group);
   }
   return [...byWorktree.values()];
 }
@@ -258,7 +259,7 @@ function listedIn(
   platform: NodeJS.Platform,
 ): ExcludeRule | undefined {
   const remotes = place.repo?.remotes ?? [];
-  const mirrors = inCheckouts(place).flat();
+  const mirrors = inCheckouts(place).flatMap((c) => c.folders);
   return entries.find((rule) => {
     const repo = rule.repo;
     if (repo !== undefined) return remotes.some((r) => repoExcluded(r, repo));
@@ -278,7 +279,8 @@ export function folderMatch(
 }
 
 /** The folder rule for `place`: the longest one it is in. A worktree is also off where its main
- * checkout's longest rule turns capture off. */
+ * checkout's longest rule turns capture off, unless a rule in the worktree turns it on as deep
+ * below the worktree as that one is below the checkout, or deeper. */
 export function folderRule(
   rules: CaptureRules,
   place: Place,
@@ -286,11 +288,30 @@ export function folderRule(
 ): PathRule | undefined {
   const own = longestRule(rules, [place], platform);
   if (own?.capture === false) return own;
-  for (const folders of inCheckouts(place)) {
-    const checkout = longestRule(rules, folders, platform);
-    if (checkout?.capture === false) return checkout;
+  for (const { worktree, checkout, folders } of inCheckouts(place)) {
+    const there = longestRule(rules, folders, platform);
+    if (there?.capture !== false) continue;
+    const depth = own ? ruleDepth(own, worktree, platform) : -1;
+    if (depth < 0 || depth < ruleDepth(there, checkout, platform)) return there;
   }
   return own;
+}
+
+/** How many folders below `root` `rule`'s folder (its path or real path) is, 0 at `root`; -1
+ * when it is not in `root`. */
+export function ruleDepth(
+  rule: { path?: string; real?: string },
+  root: string,
+  platform: NodeJS.Platform,
+): number {
+  const segments = (path: string) => path.split(/[\\/]+/).filter(Boolean).length;
+  let depth = -1;
+  for (const base of [rule.path, rule.real]) {
+    if (base !== undefined && within(base, root, platform)) {
+      depth = Math.max(depth, segments(base) - segments(root));
+    }
+  }
+  return depth;
 }
 
 /** The longest folder rule any of `places` is in. */

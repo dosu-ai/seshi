@@ -70,6 +70,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "SqlRequest": m.SqlRequest,
     "SqlPoolStatus": m.SqlPoolStatus,
     "SqlResult": m.SqlResult,
+    "SqlTimings": m.SqlTimings,
     "SqlSchema": m.SqlSchema,
     "SqlScope": m.SqlScope,
     "SqlIndexInfo": m.SqlIndexInfo,
@@ -115,7 +116,10 @@ NOT_MODELLED: dict[str, str] = {
     "OtlpStatus": "otlpTraces is not a client call",
 }
 
-OPTIONAL_HERE: dict[tuple[str, str], str] = {}
+OPTIONAL_HERE: dict[tuple[str, str], str] = {
+    ("SqlResult", "truncated_by"): "a server from before `truncated_by` does not send it",
+    ("SqlResult", "limits"): "a server from before `truncated_by` does not send it",
+}
 """Properties the spec requires that a model takes as optional, and why."""
 
 # The records of a trace, in spec/schemas/trace.schema.json.
@@ -273,6 +277,17 @@ def _item_schema(schema: Any, base: str) -> tuple[Any, str]:
 SCALARS: dict[str, type] = {"string": str, "integer": int, "number": float, "boolean": bool}
 
 
+def _takes_none(annotation: Any) -> bool:
+    """Whether a field's type, through Annotated, takes None."""
+    while get_origin(annotation) is typing.Annotated:
+        annotation = get_args(annotation)[0]
+    if annotation is type(None):
+        return True
+    if get_origin(annotation) in (Union, types.UnionType):
+        return any(_takes_none(a) for a in get_args(annotation))
+    return False
+
+
 def _strip(annotation: Any) -> Any:
     """A field's type through Optional and Annotated (`Open`)."""
     while True:
@@ -318,6 +333,12 @@ def _scalar(schema: Any, base: str, annotation: Any, where: str) -> list[str]:
         return []
     problems: list[str] = []
     allowed = set(schema["enum"]) if "enum" in schema else None
+    # A nullable enum lists null: the model must take None too, and then has the rest as its
+    # Literal.
+    if allowed is not None and None in allowed:
+        allowed.discard(None)
+        if not _takes_none(annotation):
+            problems.append(f"{where}: the spec allows null; the model does not")
     if "const" in schema:
         allowed = {schema["const"]}
     known = _literals(annotation)

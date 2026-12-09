@@ -26,7 +26,8 @@ const USAGE_KEYS = [
   "cache_creation_input_tokens",
 ] as const;
 
-function usageOf(value: unknown): TokenUsage | undefined {
+/** A Messages API `usage` object → its token counts. */
+export function usageOf(value: unknown): TokenUsage | undefined {
   if (!isObject(value)) return undefined;
   const usage: TokenUsage = {};
   for (const key of USAGE_KEYS) {

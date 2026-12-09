@@ -39,8 +39,9 @@ outside this workflow.
    signature (`scripts/release/macho-sign.ts`, no `codesign` needed) before archiving them.
 2. **`release`** runs semantic-release. It picks the version from the commits, writes it into
    `packages/ts/model/package.json`, `bun.lock`, the Python client's
-   `packages/py/client/src/seshi/_version.py` and the image tag the Docker kit pins in
-   `deploy/compose/compose.yaml` (`scripts/release-version.ts`),
+   `packages/py/client/src/seshi/_version.py`, the image tag the Docker kit pins in
+   `deploy/compose/compose.yaml` and the release the Claude Code plugin installs in a cloud
+   session (`integrations/claude-code/plugin/hooks/capture.sh`) (`scripts/release-version.ts`),
    cross-compiles every target with `scripts/release/build.ts` into `dist/release/`, commits the
    version, pushes the tag, and publishes the GitHub release with these assets:
 
@@ -56,14 +57,18 @@ outside this workflow.
 3. **`npm`** downloads that release's archives, checks them against `SHA256SUMS`, builds the npm
    packages from them (`scripts/release/npm.ts`) and publishes them with provenance
    (`scripts/release/publish-npm.ts`), in this order: `@dosu/seshi-<target>` for each target,
-   `@dosu/seshi-model`, `@dosu/seshi-client`, then the `@dosu/seshi` launcher, so
-   `npm i @dosu/seshi` never resolves a
-   platform package that is not there yet. A version already on the registry is skipped, so
-   the job can be re-run. Prereleases go under the `next` tag.
+   `@dosu/seshi-model`, `@dosu/seshi-client`, then the `@dosu/seshi` launcher. Before the
+   launcher it waits until every npm install can see the platform packages (see
+   [npm and its CDN](#npm-and-its-cdn)), so `npm i @dosu/seshi` never resolves a platform
+   package that is not there yet. A version the registry already lists is skipped, so the job
+   can be re-run. Prereleases go under the `next` tag.
 4. **`image`** downloads the two Linux server archives, checks them, and builds
    `ghcr.io/<repo>` for linux/amd64 and linux/arm64 from those binaries
-   (`--build-arg BINARY=prebuilt`), tagged `X.Y.Z`, `X.Y` and `latest`. From the two
-   `seshi-server-sql-linux-*` archives it builds the `-sql` image the same way
+   (`--build-arg BINARY=prebuilt`), tagged `X.Y.Z`, `X.Y` and `latest`, with OCI index
+   annotations, an SPDX SBOM, max-level BuildKit provenance, and a Sigstore-signed GitHub
+   Artifact Attestation (`actions/attest-build-provenance`, verifiable with
+   `gh attestation verify oci://ghcr.io/dosu-ai/seshi:X.Y.Z --owner dosu-ai`). From the two
+   `seshi-server-sql-linux-*` archives it builds and attests the `-sql` image the same way
    (`--build-arg VARIANT=sql`), tagged `X.Y.Z-sql`, `X.Y-sql` and `latest-sql`. Then
    **`verify-kit`** checks out the tag and runs `scripts/docker-kit-smoke.sh`: it pulls the
    default image without a login, as a user would, and boots the Docker kit in each variant
@@ -75,11 +80,29 @@ outside this workflow.
    `seshi` ([below](#pypi)).
 6. **`verify`** installs the published release on all six platforms with `install.sh` or
    `install.ps1` from GitHub, smoke tests it, then `npm i -g @dosu/seshi@X.Y.Z` and
-   `npx @dosu/seshi@X.Y.Z --version`. Before installing it waits, for up to 15 minutes, until
-   the registry serves X.Y.Z of the launcher and every platform package to `npm install`
-   (`scripts/release/wait-npm.ts`): npm can take minutes to serve a new package's first
-   versions after `npm publish` returns, and npm skips an optional dependency it cannot find,
-   which would install a launcher with no binary.
+   `npx @dosu/seshi@X.Y.Z --version`, once each. Before installing it waits until every npm
+   install can see X.Y.Z of the launcher and every platform package
+   (`scripts/release/wait-npm.ts`, [npm and its CDN](#npm-and-its-cdn)), so an install
+   without the binary is a broken release, not a slow registry.
+7. **`helm`** calls `.github/workflows/helm.yml` at tag `vX.Y.Z` after `image` finishes:
+   `scripts/release-version.ts` bumped `deploy/helm/seshi/Chart.yaml`'s `appVersion` to `X.Y.Z`
+   (and its chart `version`), and the workflow runs `check` and the `kind` e2e matrix against the
+   published image before pushing the new chart version to `oci://ghcr.io/dosu-ai/charts/seshi`.
+
+## npm and its CDN
+
+`npm publish` returns before the registry lists the new version. The registry's CDN keeps each
+package document for its `max-age` (300 seconds) and does not purge it on publish, so a copy
+fetched before the version was listed, by anyone, can be served for up to 300 seconds after.
+npm skips an optional dependency it cannot find, so a launcher installed from such a copy has
+no binary, and `--prefer-online` does not help: it only revalidates npm's own cache.
+
+`scripts/release/wait-npm.ts` therefore reads the registry origin, which the CDN does not cache
+(`https://registry.npmjs.org/<name>?write=true`), until it lists the version of every package,
+then waits out the `max-age` the origin's `Cache-Control` gives, plus 30 seconds. After that no
+CDN node can hold a copy from before. Reading the CDN instead would cache the old document on
+the nodes it reaches, and one node listing the version says nothing about the others. The wait
+adds about five and a half minutes to `npm` (before the launcher) and to `verify`.
 
 ## Targets
 
@@ -96,16 +119,20 @@ the install script's detection.
 
 ## The workflow's own security
 
-`ci.yml` gives every job a read-only `GITHUB_TOKEN`; `release`, `image` (`packages: write`)
-`npm` (`id-token: write`, for provenance) and `pypi` (`id-token: write`, for PyPI's trusted
+`ci.yml` gives every job a read-only `GITHUB_TOKEN`; `release`, `image` (`packages: write`,
+`id-token: write` and `attestations: write`, for signed build provenance), `npm`
+(`id-token: write`, for provenance) and `pypi` (`id-token: write`, for PyPI's trusted
 publishing, in the `pypi` environment) grant themselves more. No checkout keeps its
 credentials: semantic-release pushes the release commit and tag with the abbs-bot app token
 it is handed. Every action is pinned to a commit SHA with its release in a trailing comment
-(`uses: owner/action@<sha> # vX.Y.Z`), as are the S3 test service image (by digest) and
-awscli. Dependabot (`.github/dependabot.yml`) proposes action updates weekly; to bump one by
-hand, resolve the tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated
-tag's object is a tag: follow it through `git/tags/<sha>` to the commit) and update the
-comment with the SHA.
+(`uses: owner/action@<sha> # vX.Y.Z`), as are the Dockerfile's base images, the S3 test service
+image (by digest) and awscli. Dependabot (`.github/dependabot.yml`) proposes action and
+Docker base-image updates weekly. To bump an action by hand, resolve the tag with
+`gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (an annotated tag's object is a tag: follow
+it through `git/tags/<sha>` to the commit) and update the comment with the SHA. To bump a base
+image in `apps/seshi/Dockerfile` by hand, resolve the tag's multi-arch index digest from the
+registry with `docker buildx imagetools inspect <image>:<tag>` and replace its `@sha256:`
+pin; keep `oven/bun`'s tag in step with `.bun-version`.
 
 ## Trying it locally
 

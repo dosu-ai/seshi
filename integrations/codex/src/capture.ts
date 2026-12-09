@@ -26,9 +26,12 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
+  isSeshiCommand,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
   payloadObject,
   plannedJson,
   plannedText,
@@ -199,32 +202,57 @@ export function locateRollout(sessionId: string, host: CaptureHost): string | un
 
 const HOOK_WORDS = ["hook", AGENT, "notify"];
 
-/** Whether a `notify` value is seshi's: `<command…> hook codex notify [-- <old program>…]`,
- * where the command is one or more words (`seshi`, `npx seshi`, a path) and one of them is a
- * `seshi` binary, or the command is `own` (the `--command` an install was given, a wrapper
- * named anything). */
-export function isSeshiNotify(notify: unknown, own?: readonly string[]): notify is string[] {
-  if (!Array.isArray(notify) || !notify.every((w) => typeof w === "string")) return false;
-  const words = notify as string[];
-  const end = words.indexOf("--");
-  const head = end === -1 ? words : words.slice(0, end);
-  const at = head.length - HOOK_WORDS.length;
-  if (at < 1 || !HOOK_WORDS.every((w, i) => head[at + i] === w)) return false;
-  const command = head.slice(0, at);
-  if (own && own.length === command.length && own.every((w, i) => command[i] === w)) return true;
-  return command.some((w) => basename(w.replace(/\\/g, "/")).replace(/\.exe$/i, "") === "seshi");
+/** Where seshi's hook words end, before a chained notifier (a wrapper's words may hold `--`). */
+function notifyEnd(words: readonly string[], commands: readonly string[]): number {
+  for (let i = 1; i <= words.length - HOOK_WORDS.length; i++) {
+    const end = i + HOOK_WORDS.length;
+    if (
+      (end === words.length || words[end] === "--") &&
+      HOOK_WORDS.every((word, j) => words[i + j] === word) &&
+      isSeshiCommand(commandLine(words.slice(0, i)), commands)
+    )
+      return end;
+  }
+  return -1;
+}
+
+export function isSeshiNotify(
+  notify: unknown,
+  own: readonly string[] = [],
+  commands: readonly string[] = [],
+): notify is string[] {
+  return (
+    Array.isArray(notify) &&
+    notify.every((w) => typeof w === "string") &&
+    notifyEnd(notify, [commandLine(own), ...commands]) >= 0
+  );
 }
 
 export function unwrapNestedSeshiNotify(
   notify: readonly string[],
-  own?: readonly string[],
+  own: readonly string[] = [],
+  commands: readonly string[] = [],
 ): string[] {
+  const known = [commandLine(own), ...commands];
   let chain = [...notify];
-  for (;;) {
-    const at = chain.indexOf("--");
-    chain = at === -1 ? [] : chain.slice(at + 1);
-    if (!isSeshiNotify(chain, own)) return chain;
+  let end = notifyEnd(chain, known);
+  if (end < 0) return chain;
+  // A custom notifier can chain an independent default notifier. Only unwrap nested defaults
+  // when the outer notifier or one of the known install commands is itself a default.
+  const unwrapDefault = [...known, commandLine(chain.slice(0, end - HOOK_WORDS.length))].some(
+    (program) => isSeshiCommand(program, []),
+  );
+  while (end >= 0) {
+    chain = chain.slice(end + 1);
+    end = notifyEnd(chain, known);
+    if (
+      end >= 0 &&
+      !unwrapDefault &&
+      isSeshiCommand(commandLine(chain.slice(0, end - HOOK_WORDS.length)), [])
+    )
+      break;
   }
+  return chain;
 }
 
 /** Where a top-level `key = …` assignment is in TOML text (start and end offsets, the end after
@@ -324,8 +352,7 @@ function hooksTable(
 
 const groupsOf = (value: unknown): CodexHookGroup[] => (Array.isArray(value) ? value : []);
 
-function ourHook(command: readonly string[]) {
-  const own = commandLine(command);
+function ourHook(own: readonly string[]) {
   return (h: { command?: unknown }) => isSeshiHook(h.command, AGENT, own);
 }
 
@@ -342,12 +369,23 @@ function noticeConfig(context: InstallContext): { path: string; config: Record<s
   const path = hooksPath(context);
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
+  const commands = installedCommandLines(context, skillsDir(context));
   for (const { event, matcher, timeout } of LIFECYCLE) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-    const groups = groupsOf(table[event]);
-    const ours = groups.flatMap((g) => (g.hooks ?? []).filter(ourHook(context.command)));
-    if (ours.length > 0) for (const hook of ours) Object.assign(hook, { command, timeout });
-    else
+    const matchers = new Set<string | undefined>();
+    // Rewrite seshi's hook in place; drop a duplicate under the same matcher.
+    const groups = groupsOf(table[event]).flatMap((group) => {
+      if (!Array.isArray(group.hooks)) return [group];
+      const hooks = group.hooks.filter((hook) => {
+        if (!ourHook(commands)(hook)) return true;
+        if (matchers.has(group.matcher)) return false;
+        Object.assign(hook, { command, timeout });
+        matchers.add(group.matcher);
+        return true;
+      });
+      return hooks.length > 0 || group.hooks.length === 0 ? [{ ...group, hooks }] : [];
+    });
+    if (matchers.size === 0)
       groups.push({
         ...(matcher ? { matcher } : {}),
         hooks: [{ type: "command", command, timeout }],
@@ -362,14 +400,15 @@ function noticeConfig(context: InstallContext): { path: string; config: Record<s
 function notifyConfig(context: InstallContext): { path: string; text: string; notes: string[] } {
   const path = configPath(context);
   const { text, notify } = readNotify(path);
+  const commands = installedCommandLines(context, skillsDir(context));
   const notes: string[] = [];
   let chain: string[] = [];
-  if (isSeshiNotify(notify, context.command)) {
-    chain = unwrapNestedSeshiNotify(notify, context.command);
+  if (isSeshiNotify(notify, context.command, commands)) {
+    chain = unwrapNestedSeshiNotify(notify, context.command, commands);
   } else if (Array.isArray(notify) && notify.every((w) => typeof w === "string")) {
     chain = notify as string[];
     if (chain.length > 0) {
-      notes.push(`Codex's notify program (${chain.join(" ")}) still runs, after seshi's hook`);
+      notes.push("Codex's existing notify program still runs after seshi's hook");
     }
   } else if (notify !== undefined) {
     throw new Error(`${path}: notify is not a list of words; fix it, then run again`);
@@ -384,12 +423,13 @@ function planNotice(context: InstallContext): FileChange[] {
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
+  const commands = installedCommandLines(context, skillsDir(context));
   let touched = false;
   for (const { event } of LIFECYCLE) {
     const kept: CodexHookGroup[] = [];
     let ours = false;
     for (const group of groupsOf(table[event])) {
-      const hooks = (group.hooks ?? []).filter((h) => !ourHook(context.command)(h));
+      const hooks = (group.hooks ?? []).filter((h) => !ourHook(commands)(h));
       if (hooks.length !== (group.hooks ?? []).length) ours = true;
       if (hooks.length > 0 || group.hooks === undefined) kept.push({ ...group, hooks });
     }
@@ -408,12 +448,66 @@ function hasNotice(context: InstallContext): boolean {
   const path = hooksPath(context);
   if (!existsSync(path)) return false;
   const table = hooksTable(readJsonConfig(path), path);
+  const commands = installedCommandLines(context, skillsDir(context));
   return LIFECYCLE.every(({ event }) =>
-    groupsOf(table[event]).some((g) => (g.hooks ?? []).some(ourHook(context.command))),
+    groupsOf(table[event]).some((g) => (g.hooks ?? []).some(ourHook(commands))),
   );
 }
 
 export const codexInstaller: Installer = {
+  legacyPrograms(context) {
+    const known = installedCommandLines(context, skillsDir(context));
+    const path = hooksPath(context);
+    const table = hooksTable(readJsonConfig(path), path);
+    const { notify } = readNotify(configPath(context));
+    const candidates: string[] = [];
+    let words: string[] =
+      Array.isArray(notify) && notify.every((w) => typeof w === "string") ? notify : [];
+    const knownDefault = known.some((program) => isSeshiCommand(program, []));
+    while (words.length) {
+      // Walk nested wrappers; a notify-only install predates the hooks and the skill.
+      const recognized = notifyEnd(words, known);
+      const at =
+        recognized >= 0
+          ? recognized - HOOK_WORDS.length
+          : words.findIndex(
+              (_, i) =>
+                i > 0 &&
+                HOOK_WORDS.every((w, j) => words[i + j] === w) &&
+                (i + HOOK_WORDS.length === words.length || words[i + HOOK_WORDS.length] === "--"),
+            );
+      if (at < 0) break;
+      const program = commandLine(words.slice(0, at));
+      candidates.push(program);
+      // A restored default notifier owns its downstream chain, including hook-shaped callbacks.
+      if (!knownDefault && isSeshiCommand(program, [])) break;
+      words = words.slice(at + HOOK_WORDS.length + 1);
+    }
+    const legacy = legacyHookPrograms(
+      AGENT,
+      LIFECYCLE.map(({ event }) => event),
+      (event) => groupsOf(table[event]).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
+      (p) => candidates.includes(p),
+      known,
+    );
+    const identified = [...known, ...legacy.programs];
+    const outer = candidates[0];
+    // Naming a previously unknown outer wrapper identifies that wrapper only.
+    const before = context.recorded ? [commandLine(context.recorded)] : known;
+    const unknownNotifier = outer !== undefined && !isSeshiCommand(outer, before);
+    for (const program of candidates) {
+      if (
+        unknownNotifier &&
+        !isSeshiCommand(program, known) &&
+        !legacy.possibleReplacements.includes(program)
+      )
+        legacy.possibleReplacements.push(program);
+      if (!isSeshiCommand(program, identified) && !legacy.unresolved.includes(program))
+        legacy.unresolved.push(program);
+    }
+    return { ...legacy, nested: candidates.slice(1) };
+  },
+
   detect: (host) => existsSync(codexDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
@@ -453,11 +547,16 @@ export const codexInstaller: Installer = {
     // adds a note) fails it with notify and the hooks in place.
     const changes: FileChange[] = [];
     const notes: string[] = [];
+    const commands = installedCommandLines(context, skillsDir(context));
     const current = existsSync(path) ? readNotify(path) : undefined;
-    if (current && isSeshiNotify(current.notify, context.command)) {
-      const chain = unwrapNestedSeshiNotify(current.notify, context.command);
+    if (current && isSeshiNotify(current.notify, context.command, commands)) {
+      const chain = unwrapNestedSeshiNotify(current.notify, context.command, commands);
       changes.push({ path, text: withNotify(current.text, chain.length > 0 ? chain : null) });
-      if (chain.length > 0) notes.push(`Codex's notify is ${chain.join(" ")} again`);
+      if (chain.length > 0) notes.push("Codex's original notify program is restored");
+      if (isSeshiNotify(chain))
+        notes.push(
+          "The restored notifier still runs seshi capture. To remove it, run seshi capture uninstall codex --command seshi.",
+        );
     }
     changes.push(...planNotice(context));
     const skill = removeSkill(skillsDir(context));
@@ -471,7 +570,8 @@ export const codexInstaller: Installer = {
   async status(context: InstallContext): Promise<InstallStatus> {
     const path = configPath(context);
     const present = existsSync(path);
-    const ours = present && isSeshiNotify(readNotify(path).notify, context.command);
+    const commands = installedCommandLines(context, skillsDir(context));
+    const ours = present && isSeshiNotify(readNotify(path).notify, context.command, commands);
     const skill = skillStatus(skillsDir(context));
     const notice = hasNotice(context);
     return {

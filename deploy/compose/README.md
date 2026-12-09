@@ -72,7 +72,7 @@ vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}
 test -n "$vol" && docker compose stop seshi &&
   (umask 077 && out="$vol-$(date +%F).tgz" && tmp=$(mktemp "$out.XXXXXX") &&
     if docker run --rm -v "$vol:/data:ro" \
-      debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+      debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
       tar -C /data -czf - . > "$tmp"; then mv "$tmp" "$out"; else rm -f "$tmp"; false; fi) ||
   echo "backup failed" >&2
 docker compose start seshi
@@ -87,7 +87,7 @@ docker compose create
 vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' \
   "$(docker compose ps -aq seshi)")
 docker run --rm -i -v "$vol:/data" \
-  debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+  debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
   tar -C /data -xzpf - < "$vol-YYYY-MM-DD.tgz"
 docker compose up -d --wait
 ```
