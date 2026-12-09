@@ -292,10 +292,11 @@ any other, once the project runs its threads in a cloud environment set up as
 [below](#in-each-cloud-environment). Choose that environment in the project's own settings on
 claude.ai: a thread runs in the environment its project names, not the one you last used at
 claude.ai/code. Repository hooks don't load in a thread, so the plugin is the only way to capture
-one from inside it. A Claude Enterprise organization can read threads through the
-[Compliance API sync](claude-compliance.md) instead; with both, set the sync's `product_surfaces`
-to `["cowork_remote", "claude_tag"]` (left empty, it reads every product), or each thread is
-stored twice.
+one from inside it. A Claude Enterprise organization can also read threads through the
+[Compliance API sync](claude-compliance.md). The sync filters by product, not by project. Leave
+`claude_projects` out of its `product_surfaces` only when every project with threads runs them in
+an environment set up for the plugin. Otherwise keep it, and threads from the set-up projects are
+stored twice. Left empty, `product_surfaces` reads every product.
 
 A thread in a project with no repository runs in `/home/user`, which is no repository, so its
 upload names none.
@@ -379,14 +380,16 @@ the check):
   environment (a thread runs in the one its project names).
 - **No `CLOUD_SESHI_SERVER`**: the managed settings lack it, or don't apply to this member (with
   group configurations, each group's needs it).
-- **No `cloud-setup.log`**: the plugin's setup never ran, or hasn't finished yet, since the first
-  turn doesn't wait for it. Send the prompt again after a minute, then check the two lines above.
+- **No `cloud-setup.log`**: the setup is still running, or it never ran. The first turn doesn't
+  wait for it, so send the prompt again after a minute. If the log is still missing, the plugin's
+  SessionStart never ran in this session, and more messages won't run it. Check the two lines
+  above, then start a new session.
 - **`could not sign in`** in the log: the server's host is not an allowed domain, or its network
   secret is missing.
 
 Send one more message so a turn ends. Then, from your own machine, signed in as an admin:
-`seshi sessions ls --owner <the token's owner>` (`alice@acme.com`, or `svc:claude-cloud`) lists
-`claude-code/<the session's id>` (the key under `recent sessions:` in the check's output).
+`seshi sessions ls --all --owner <the token's owner>` (`alice@acme.com`, or `svc:claude-cloud`)
+lists `claude-code/<the session's id>` (the key under `recent sessions:` in the check's output).
 
 ## Cursor Cloud agents
 
