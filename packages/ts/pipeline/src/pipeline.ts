@@ -42,6 +42,7 @@ import {
   redactionRules,
   redactLlmCalls,
   ruleRedactor,
+  TOOL_CALL_MARKER,
   withToolCallsRedacted,
 } from "@seshi/redact";
 import {
@@ -292,6 +293,33 @@ function linksOf(
 ): PullRequestLink[] | undefined {
   const links = mergePullRequests(recorded, pullRequestsInRecords(raw));
   return links.length > 0 ? links : undefined;
+}
+
+/** The links a trace records, as redaction and review left what showed them. A tool's link is
+ * kept only while the result this trace stores still prints its URL, or when the org's
+ * `redact_tool_calls` blanked that result whole (kept on purpose: a link names no more than the
+ * session's `repo`); a result withheld, redacted by a rule or by review, or stored by an earlier
+ * trace gives none. The agent's own link is kept when the rules leave its URL as it is. */
+function storedLinks(
+  links: readonly PullRequestLink[] | undefined,
+  write: readonly NormalizedRecord[],
+  redactor: Redactor,
+): PullRequestLink[] {
+  if (!links || links.length === 0) return [];
+  const results = new Map<string, string>();
+  for (const record of write) {
+    if (record.role !== "tool") continue;
+    const content = (record as { content?: unknown }).content;
+    results.set(record.tool_call_id, typeof content === "string" ? content : "");
+  }
+  return links.filter((link) => {
+    if (link.source === "agent") {
+      return !redactor.redactText || redactor.redactText(link.url).text === link.url;
+    }
+    const content = link.tool_call_id === undefined ? undefined : results.get(link.tool_call_id);
+    if (content === undefined) return false;
+    return content === TOOL_CALL_MARKER || content.includes(link.url);
+  });
 }
 
 function callsFor(
@@ -1184,6 +1212,7 @@ export class Pipeline {
       write = [...plan.write.slice(0, lead), ...decision.records];
     }
     const calls = redactLlmCalls(run.redactor, callsFor(write, plan.llm_calls));
+    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
     const summary = withCounts(plan.summary, calls.counts);
 
     const result = await ingest({
@@ -1200,9 +1229,7 @@ export class Pipeline {
         parent_session_id: envelope.parent_session_id,
         ...(plan.continuation ? { continuation: plan.continuation } : {}),
         normalizer: this.formats.normalizerFor(envelope.format),
-        ...(plan.pull_requests && plan.pull_requests.length > 0
-          ? { pull_requests: [...plan.pull_requests] }
-          : {}),
+        ...(pull_requests.length > 0 ? { pull_requests } : {}),
       },
       ...(plan.sessionNormalizer ? { session_normalizer: plan.sessionNormalizer } : {}),
       normalized: plan.normalized,

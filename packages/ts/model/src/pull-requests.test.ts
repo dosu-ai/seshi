@@ -113,6 +113,21 @@ describe("pullRequestsInRecords", () => {
     ).toEqual([]);
   });
 
+  it("looks for a create command only where a shell takes its command", () => {
+    expect(relations([call("c1", "Grep", { pattern: "gh pr create" }), result("c1", url)])).toEqual(
+      ["referenced"],
+    );
+    expect(
+      relations([
+        call("c1", "shell", { command: ["bash", "-lc", "gh pr create -f"] }),
+        result("c1", url),
+      ]),
+    ).toEqual(["created"]);
+    expect(
+      relations([call("c1", "exec_command", { cmd: "gh pr create -f" }), result("c1", url)]),
+    ).toEqual(["created"]);
+  });
+
   it("names the call that showed it and when", () => {
     expect(
       pullRequestsInRecords([call("c1", "Bash", { command: "gh pr create" }), result("c1", url)]),
@@ -154,6 +169,15 @@ describe("mergePullRequests", () => {
       }),
       link({ number: 7 }),
     ]);
+  });
+
+  it("compares times as instants, not as text", () => {
+    const merged = mergePullRequests([
+      link({ at: "2026-12-08T19:00:00.100Z" }),
+      link({ at: "2026-12-08T19:00:00Z" }),
+      link({ at: "2026-12-08T20:00:00+02:00" }),
+    ]);
+    expect(merged[0]?.at).toBe("2026-12-08T20:00:00+02:00");
   });
 
   it(`keeps at most ${MAX_PULL_REQUESTS}, created ones first`, () => {

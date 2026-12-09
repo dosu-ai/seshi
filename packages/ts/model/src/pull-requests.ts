@@ -68,15 +68,16 @@ export interface PullRequestRef {
 /** Every pull request URL in `text`, each once, in the order they first appear. */
 export function pullRequestUrls(text: string): PullRequestRef[] {
   const found: { at: number; ref: PullRequestRef }[] = [];
-  const taken: [number, number][] = [];
+  // Every shape starts at `http(s)://` and holds no `//` after it, so two matches overlap only
+  // when they start at the same place: a URL another shape took first is skipped by its start.
+  const taken = new Set<number>();
   const seen = new Set<string>();
   for (const shape of SHAPES) {
     shape.pattern.lastIndex = 0;
     for (let m = shape.pattern.exec(text); m !== null; m = shape.pattern.exec(text)) {
       const start = m.index;
-      const end = start + m[0].length;
-      if (taken.some(([s, e]) => start < e && end > s)) continue;
-      taken.push([start, end]);
+      if (taken.has(start)) continue;
+      taken.add(start);
       const number = Number(m[m.length - 1]);
       if (!Number.isSafeInteger(number) || number < 1 || number > MAX_NUMBER) continue;
       const repo = normalizeRemote(`https://${shape.repo(m)}`);
@@ -115,23 +116,30 @@ function createsPullRequest(call: Call): boolean {
   return CREATE_COMMAND.test(commandText(call.args));
 }
 
-/** A call's arguments as text to look for a command in: a JSON object's string values (a
- * shell's `command`, Codex's argv), or the text as it is. */
+/** The argument keys a shell tool takes its command under: Claude Code's, Cursor's and Gemini
+ * CLI's `command`, Codex's `cmd` and argv `command`. A call with none of them (a search whose
+ * pattern is `gh pr create`) runs no command. */
+const COMMAND_KEYS = ["command", "cmd", "commands", "script"];
+
+/** The command a call runs, as text: its command key's string, or its argv joined; empty for a
+ * call that runs none. Arguments that are not a JSON object are taken as the command itself. */
 function commandText(args: string): string {
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(args) as unknown;
-    const strings: string[] = [];
-    const walk = (value: unknown) => {
-      if (typeof value === "string") strings.push(value);
-      else if (Array.isArray(value))
-        strings.push(value.filter((v) => typeof v === "string").join(" "));
-      else if (typeof value === "object" && value !== null) Object.values(value).forEach(walk);
-    };
-    walk(parsed);
-    return strings.join("\n");
+    parsed = JSON.parse(args);
   } catch {
     return args;
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "";
+  const parts: string[] = [];
+  for (const key of COMMAND_KEYS) {
+    const value = (parsed as Record<string, unknown>)[key];
+    if (typeof value === "string") parts.push(value);
+    else if (Array.isArray(value)) {
+      parts.push(value.filter((v): v is string => typeof v === "string").join(" "));
+    }
+  }
+  return parts.join("\n");
 }
 
 /** The pull requests tool results in `records` print: `created` when the call that printed it
@@ -198,6 +206,17 @@ function stronger(a: PullRequestLink, b: PullRequestLink): boolean {
   return SOURCE_RANK[a.source] > SOURCE_RANK[b.source];
 }
 
+/** The earlier of two times, compared as instants; one that does not parse loses to one that
+ * does. */
+function earliest(a: string | undefined, b: string | undefined): string | undefined {
+  if (a === undefined || b === undefined) return a ?? b;
+  const x = Date.parse(a);
+  const y = Date.parse(b);
+  if (Number.isNaN(x)) return Number.isNaN(y) ? a : b;
+  if (Number.isNaN(y)) return a;
+  return y < x ? b : a;
+}
+
 /** One link per repository and number, in the order they first appear: the strongest one, with
  * the earliest time and a tool call id where only another link had one. At most
  * `MAX_PULL_REQUESTS`, created ones kept first. */
@@ -214,7 +233,7 @@ export function mergePullRequests(
         continue;
       }
       const best = stronger(link, had) ? { ...link } : { ...had };
-      const at = [had.at, link.at].filter((t): t is string => t !== undefined).sort()[0];
+      const at = earliest(had.at, link.at);
       if (at !== undefined) best.at = at;
       else delete best.at;
       const callId = best.tool_call_id ?? had.tool_call_id ?? link.tool_call_id;

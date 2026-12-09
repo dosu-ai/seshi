@@ -1485,6 +1485,28 @@ describe("pull requests on the trace", () => {
     expect((await linksOf(chunk))?.map((l) => [l.number, l.relation])).toEqual([[412, "created"]]);
   });
 
+  it("records no PR whose result was withheld, redacted by a rule or by review", async () => {
+    const env =
+      call("t1", { file_path: ".env" }) +
+      result("t1", "PR=https://github.com/acme/app/pull/1") +
+      reply("read");
+    const ruled =
+      shell("t2", "gh pr view") + result("t2", "https://github.com/acme/secret-app/pull/2");
+    const p = pipeline({
+      redaction: redactionRules({ patterns: ["secret-app"] }),
+      reviewer: reviewer((input) => ({
+        action: "redact",
+        records: input.records.map((rec) =>
+          rec.role === "tool" && (rec as { tool_call_id: string }).tool_call_id === "c1"
+            ? ({ ...rec, content: "[redacted:customer-data]" } as NormalizedRecord)
+            : rec,
+        ),
+      })),
+    });
+    const answer = await submit(p, upload(HEAD + env + ruled + opened));
+    expect(await linksOf(answer)).toBeUndefined();
+  });
+
   it("keeps a listed repo's PRs although its tool results are redacted", async () => {
     const listed = repoExcludes(["acme/app"]);
     const p = pipeline({ toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]) });
