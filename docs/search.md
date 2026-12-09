@@ -1,6 +1,6 @@
 # Search
 
-`seshi search` and `GET /v1/search` find sessions by what was said and done in them (F10), and
+`seshi search` and `GET /v1/search` find sessions by what was said and done in them, and
 `seshi sql` answers questions across them ([below](#sql)). The first half of this page is for
 people searching; the second is for whoever runs the server.
 
@@ -514,7 +514,7 @@ available.
 
 ## How the index works
 
-`GET /v1/search` and `seshi search` find sessions by what was said and done in them (F10):
+`GET /v1/search` and `seshi search` find sessions by what was said and done in them:
 every event of every role by default (`search.events`), each cut to its role's cap
 (`search.max_chars`, [below](#how-much-of-each-record-is-indexed)). Results are sessions, best
 match first (bm25), each with its best matching records: the trace and event each is in, its
@@ -549,12 +549,11 @@ default, against 2.1 times at 4 KiB and 1.8 times at 2 KiB. A quarter of tool re
 
 Every instance that serves the API keeps its own index, an SQLite file on local disk
 (`search.path`, by default in the user cache folder; FTS5 through Bun's built-in SQLite, so
-there is no service to run), and its own cursors in each owner's change feed (F10.3). The
+there is no service to run), and its own cursors in each owner's change feed. The
 `search-index` job reads the feeds: a published entry indexes the session's new traces (only
 the new ones for a continuation), a replacing one (`replace: true`, including `seshi redact
 backfill`'s `reason: "redacted"`) drops everything indexed for the session and reads it again
-from the trace it names, a tombstone removes the session, a visibility change updates it
-(F10.2). It indexes each session as its metadata says it is now, so entries read twice, out
+from the trace it names, a tombstone removes the session, a visibility change updates it. It indexes each session as its metadata says it is now, so entries read twice, out
 of order or lost leave nothing behind. Writers append an entry before they move the session's
 pointer, so an entry whose change the metadata does not show yet is read again on the next
 run, until it is the lag window (5 minutes) old. OTLP and poller sessions (`otlp-genai`,
@@ -628,22 +627,22 @@ pointing the instance at another deployment's bucket, rebuilds it too. The
 index holds session text (redacted, but the org's): the file is created readable by its owner
 only.
 
-Who finds what follows the read rules (F10.4): a member finds their own sessions and those
+Who finds what follows the read rules: a member finds their own sessions and those
 visible to the org; admins and services find everything. The server builds that filter from
 the credential, the index applies it, and each result is checked against the session's live
 metadata before it is returned, so a session made private or deleted after it was indexed is
 never shown. Anyone else's sessions need the `search` scope: the org key, member session
 tokens, static tokens, admins and service readers have it. Device tokens and writing services
-do not, so they search only their own owner's sessions (X5.10): the server sets the owner
+do not, so they search only their own owner's sessions: the server sets the owner
 filter to theirs, and refuses (`403`) an `owner` naming anyone else.
 
 ## A shared index (LanceDB)
 
 With `search.backend = "lance"`, a server keeps **one index for every instance**, in object
-storage, instead of an SQLite file on each (F10.6). The worker (X7.2) runs the `search-index`
+storage, instead of an SQLite file on each. The worker runs the `search-index`
 job and is the only writer; every API instance only reads, and looks for the worker's newest
 commit every `search.lance.read_consistency` (5 s). Nothing else changes for people searching: the
-same queries, filters, read rules (F10.4) and `GET /v1/changes/all`, which every instance can
+same queries, filters, read rules and `GET /v1/changes/all`, which every instance can
 serve because the feed's copy is in the shared index too. It is for teams that run more than one
 API instance, or do not want each one to read every feed and hold a full copy.
 
@@ -680,7 +679,7 @@ scrub = "24h"
   unstripped library on npm, at the pinned version, names them
   ([how](seshi/lancedb-search.md#the-binary-the-server-build)).
 - **Who writes.** Only an instance with the worker role indexes; give exactly one instance that
-  role (X7.2). API-only instances open the index read-only and never write it, not even its
+  role. API-only instances open the index read-only and never write it, not even its
   bookkeeping. A deployment without a worker runs `seshi sync search` from cron instead, which
   refuses while a worker is running. A second worker by mistake is
   harmless (writes are idempotent), only wasteful.
@@ -797,11 +796,11 @@ scrub = "24h"
     index decides this even when another index's count could not be read.
     `seshi search --rebuild` makes a new index.
 - **Serverless laptops** ignore `search.backend` and `[search.lance]` in the shared config:
-  each keeps its own SQLite index, limited to its scope (F11.9).
+  each keeps its own SQLite index, limited to its scope.
 - **The first build** answers `503 index_building` until the worker has read every feed once,
   after a request has waited up to `search.ready_wait`, as with SQLite. Later rebuilds do not: `seshi search --rebuild` (with the server's config)
   asks the worker to build a new generation **beside** the live one, which keeps answering
-  until the new one has caught up and takes its place (F10.11). It only records the request,
+  until the new one has caught up and takes its place. It only records the request,
   and returns at once: the worker starts the rebuild after its next pass, so it stays the one
   writer. `--wait` follows the request and the build until the switch, and gives up, pointing
   to `seshi workers status`, when nothing has moved for 15 minutes and no worker is running. Changing `search.events` to index more roles,
@@ -812,7 +811,7 @@ scrub = "24h"
   `503 index_building` until the new one has caught up, as on a first build.
 - **Deleted text.** A retracted, deleted or redacted session leaves search results at the next
   commit. Its text leaves the index's files when the worker next scrubs: at most once every
-  `search.lance.scrub` (a day), plus 15 minutes for readers still on the old files (F10.12).
+  `search.lance.scrub` (a day), plus 15 minutes for readers still on the old files.
   That is weaker than SQLite, which removes it from its file at once. `seshi search --scrub`
   asks the worker to scrub on its next pass. A scrub that fails, or stops part-way (the worker
   killed out of memory, say), drops the copy it was making and is tried again an hour later,
