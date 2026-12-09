@@ -37,9 +37,11 @@ export function chainedNote(target: StatusLineTarget): string {
   return `${target.label} already had a status line: seshi's now shows after it (yours is kept in ${target.chain}, and seshi capture uninstall puts it back)`;
 }
 
-/** For installs from before the command was recorded: wrappers with every event that another
- * seshi setting names (`corroborated`), and programs in seshi's form nothing places. For a
- * recorded install, an unknown hook may replace ours when its event has no known hook. */
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Wrappers with every event that another seshi setting names (`corroborated`); for installs from
+ * before the command was recorded, also programs in seshi's form nothing places. For a recorded
+ * install, an unknown hook may replace ours when its event has no known hook. */
 export function legacyHookPrograms(
   agent: string,
   hooks: readonly (readonly [string, readonly unknown[]])[],
@@ -48,10 +50,11 @@ export function legacyHookPrograms(
 ): { programs: string[]; unresolved: string[]; possibleReplacements: string[] } {
   const events = new Map<string, Set<string>>();
   for (const [event, entries] of hooks) {
-    const suffix = ` hook ${agent} ${event}`;
+    const form = new RegExp(
+      `^(.+?)[ \\t]+hook[ \\t]+${escaped(agent)}[ \\t]+${escaped(event)}[ \\t]*$`,
+    );
     for (const entry of entries) {
-      if (typeof entry !== "string" || !entry.endsWith(suffix)) continue;
-      const program = entry.slice(0, -suffix.length);
+      const program = typeof entry === "string" ? form.exec(entry)?.[1] : undefined;
       if (!program) continue;
       const seen = events.get(program) ?? new Set<string>();
       seen.add(event);

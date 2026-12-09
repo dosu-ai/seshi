@@ -2,7 +2,7 @@
 
 seshi can read Cursor Cloud agents' sessions out of Cursor's Cloud Agents API. A seshi worker
 polls the API with a Cursor API key, replays each run's event stream once the run has ended, and
-appends it to the agent's session (F7). Nothing is committed to repositories and nothing runs on
+appends it to the agent's session. Nothing is committed to repositories and nothing runs on
 Cursor's VMs.
 
 This is the only way seshi captures Cursor Cloud agents. Hooks cannot: a cloud agent's VM writes
@@ -10,9 +10,13 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
 
 ## Set it up
 
-1. Create a Cursor API key (Cursor's dashboard, Integrations). A member's key reads that member's
-   agents; whether a service account's key reads the whole team's has not been checked. Team Admin
-   keys do not work with the Cloud Agents API.
+1. Create a Cursor API key (Cursor's dashboard, Integrations). The API lists only the agents of
+   the key's own account (`GET /v1/agents` lists the authenticated user's agents, per
+   [Cursor's API reference](https://cursor.com/docs/cloud-agent/api/endpoints)): a member's key
+   reads that member's agents, and a
+   [service account's](https://cursor.com/docs/account/enterprise/service-accounts) key only the
+   agents that service account started, not the team's. Team Admin keys do not work with the
+   Cloud Agents API.
 2. Add a source to `seshi.toml`. The key is a secret reference, so the file can be committed:
 
    ```toml
@@ -30,13 +34,15 @@ no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-ag
    `api_url` replaces `https://api.cursor.com` (a test server); it must be `https`, or `http` to
    localhost only, since the key travels in a request header.
 
-   Give each agent one source. Sessions belong to the source that read them, so two sources whose
-   keys see the same agent (each member's key and a service account's key, say) store it twice,
-   once per source. Use either one source per member key or one service-account source, not both.
+   Since a key sees only its own account's agents, two sources never read the same agent. To
+   capture a team's agents, add one source per member's key; a service-account source captures
+   only the agents the service account started, such as ones an automation launched. This follows
+   Cursor's documentation and has not been checked against the live API. If two sources did see
+   one agent, each would store it under its own `svc:<id>` owner.
 3. Restart `seshi serve` (with the worker role). `seshi sync status cursor-cloud` says the source
    is polled; `seshi sync run cursor-cloud` polls it once.
 
-Sessions belong to the source's service account, `svc:<id>` (X5.4). With a member's key, they
+Sessions belong to the source's service account, `svc:<id>`. With a member's key, they
 also carry that member's email, name and Cursor user id as claims; a service account's key
 names no one.
 
@@ -73,7 +79,7 @@ The checkpoint (`sources/<id>/checkpoint.json`) keeps, per agent, the `updatedAt
 the session's log length and the last run handled. It is saved after each agent. An agent nothing
 was stored of leaves it after 90 days untouched.
 
-A run the session filter keeps nothing of (too short, X4.10) is carried: it is read again and
+A run the session filter keeps nothing of (too short) is carried: it is read again and
 sent ahead of the agent's next run, while Cursor still has it (`lookback`), so a session that
 grows past the filter starts at its first run. A poll that cannot read a carried run whole leaves
 the next run for a later poll rather than store it without the carried one; a carried run Cursor

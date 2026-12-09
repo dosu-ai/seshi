@@ -17,6 +17,7 @@ import {
   type Normalizer,
   OffsetMismatch,
   PrefixHash,
+  type PullRequestLink,
   prefixSha256,
   type ReceivedSpan,
   type RedactionSummary,
@@ -73,6 +74,7 @@ import {
   type WriteContext,
 } from "./ingest";
 import { DEFAULT_LIMITS, type Limits } from "./limits";
+import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 import {
   type AssembledSession,
@@ -360,6 +362,8 @@ interface WholeOptions {
   rebuild?: boolean;
   retract_secret?: string;
   llm_calls?: readonly LlmCall[];
+  /** The pull requests the upload showed, read before redaction. */
+  pull_requests?: readonly PullRequestLink[];
   arrived?: RedactionSummary;
   recordsBeforeCut?: (bytes: number) => LogCut | undefined;
 }
@@ -397,6 +401,8 @@ interface Plan {
   withheld: WithheldCallIds;
   summary: RedactionSummary;
   llm_calls?: readonly LlmCall[];
+  /** The pull requests the upload showed, read before redaction: recorded on the trace. */
+  pull_requests?: readonly PullRequestLink[];
   project?: string;
   branch?: string;
   guard: (existing: SessionMetadata | null) => void;
@@ -761,7 +767,7 @@ export class Pipeline {
       );
     }
     if (payload.text.trim() === "") throw new SessionRejected("empty", "transcript is empty");
-    const { records, llm_calls } = this.normalize(
+    const { records, llm_calls, pull_requests } = this.normalize(
       envelope.format,
       payload.text,
       envelope.session_key,
@@ -775,6 +781,7 @@ export class Pipeline {
           ...(envelope.rebuild === true ? { rebuild: true } : {}),
           ...(retractSecret !== undefined ? { retract_secret: retractSecret } : {}),
           ...(llm_calls ? { llm_calls } : {}),
+          ...(pull_requests ? { pull_requests } : {}),
           recordsBeforeCut: (bytes) => this.recordsBeforeCut(envelope, bytes),
         }),
       redactor,
@@ -839,16 +846,14 @@ export class Pipeline {
     text: string,
     sessionId: string,
     offset = 0,
-  ): { records: NormalizedRecord[]; llm_calls?: LlmCall[] } {
+  ): { records: NormalizedRecord[]; llm_calls?: LlmCall[]; pull_requests?: PullRequestLink[] } {
     try {
       const outcome = this.formats.normalize({
         source: format,
         transcript: text,
         ...(offset > 0 ? { chunk: { offset, session_id: sessionId } } : {}),
       });
-      return outcome.empty || !outcome.llm_calls
-        ? { records: outcome.records }
-        : { records: outcome.records, llm_calls: outcome.llm_calls };
+      return outcome.empty ? { records: outcome.records } : outcome;
     } catch (err) {
       if (err instanceof NormalizeError) {
         throw new SessionRejected(`normalize_${err.code}`, err.message);
@@ -869,12 +874,11 @@ export class Pipeline {
       if (at !== offset) throw new OffsetMismatch(offset, at);
       if (rewrittenByBackfill(existing, session)) throw new StalePlan();
     };
-    const { records: raw, llm_calls } = this.normalize(
-      envelope.format,
-      text,
-      envelope.session_key,
-      offset,
-    );
+    const {
+      records: raw,
+      llm_calls,
+      pull_requests,
+    } = this.normalize(envelope.format, text, envelope.session_key, offset);
     const redacted = run.redactor.redact(raw, session.withheld_calls ?? {});
     const bytes = offset + utf8Length(text);
     if (redacted.records.length === 0) {
@@ -899,6 +903,7 @@ export class Pipeline {
       withheld: redacted.withheld,
       summary: redacted.summary,
       ...(llm_calls ? { llm_calls } : {}),
+      ...(pull_requests ? { pull_requests } : {}),
       project: envelope.project ?? session.project,
       branch: envelope.branch ?? session.branch,
       guard,
@@ -949,6 +954,7 @@ export class Pipeline {
     const branch = recordedBranch((meta as { git_branch?: unknown } | undefined)?.git_branch);
     const common = {
       llm_calls: options.llm_calls,
+      pull_requests: options.pull_requests,
       project: envelope.project,
       branch: branch ?? envelope.branch,
       guard,
@@ -1040,6 +1046,7 @@ export class Pipeline {
     options: WholeOptions,
     common: {
       llm_calls: readonly LlmCall[] | undefined;
+      pull_requests: readonly PullRequestLink[] | undefined;
       project: string | undefined;
       guard: (existing: SessionMetadata | null) => void;
     },
@@ -1159,6 +1166,7 @@ export class Pipeline {
       write = [...plan.write.slice(0, lead), ...decision.records];
     }
     const calls = redactLlmCalls(run.redactor, callsFor(write, plan.llm_calls));
+    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
     const summary = withCounts(plan.summary, calls.counts);
 
     const result = await ingest({
@@ -1175,6 +1183,7 @@ export class Pipeline {
         parent_session_id: envelope.parent_session_id,
         ...(plan.continuation ? { continuation: plan.continuation } : {}),
         normalizer: this.formats.normalizerFor(envelope.format),
+        ...(pull_requests.length > 0 ? { pull_requests } : {}),
       },
       ...(plan.sessionNormalizer ? { session_normalizer: plan.sessionNormalizer } : {}),
       normalized: plan.normalized,

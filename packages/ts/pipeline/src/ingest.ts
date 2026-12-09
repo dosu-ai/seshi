@@ -13,6 +13,7 @@ import {
   type Normalizer,
   type OwnerBasis,
   type Provenance,
+  type PullRequestLink,
   parseTrace,
   type RedactionSummary,
   type SessionMetadata,
@@ -166,6 +167,8 @@ export interface IngestMetadata {
   /** What normalized these records; recorded on the trace, and on the session unless
    * `session_normalizer` says otherwise. */
   normalizer?: Normalizer;
+  /** The pull requests the upload showed: recorded on the trace. */
+  pull_requests?: PullRequestLink[];
 }
 
 export interface IngestInput extends WriteContext {
@@ -276,6 +279,9 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
   if (metadata.client) traceMetadata.client = metadata.client;
   if (metadata.labels && Object.keys(metadata.labels).length > 0) {
     traceMetadata.labels = metadata.labels;
+  }
+  if (metadata.pull_requests && metadata.pull_requests.length > 0) {
+    traceMetadata.pull_requests = metadata.pull_requests;
   }
 
   const writer = input.writer ?? localWriter(owner);

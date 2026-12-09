@@ -136,11 +136,14 @@ usage = false
       command: "[redacted:tool-call]",
       timeout: 30,
     });
+    // Reading a sensitive file is judged before the command is blanked: its result is withheld,
+    // as it would be in any other repository.
     expect(listed.records).toContainEqual(
       expect.objectContaining({
         role: "tool",
         tool_call_id: "call-1",
-        content: "[redacted:tool-call]",
+        content: "[redacted:sensitive-file]",
+        withheld: "sensitive-file",
       }),
     );
     // The conversation stays.

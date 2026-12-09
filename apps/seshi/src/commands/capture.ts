@@ -33,7 +33,13 @@ import {
 import { readTraced } from "@seshi/capture/fast";
 import { parseDuration } from "@seshi/config";
 import type { CaptureAgent, InstallContext, InstallStatus, PlannedFile } from "@seshi/kit";
-import { commandLine, expandTilde, handedTranscriptDir } from "@seshi/kit";
+import {
+  commandLine,
+  commandWords,
+  expandTilde,
+  handedTranscriptDir,
+  normalCommandLine,
+} from "@seshi/kit";
 import { type Account, openAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
 import {
@@ -161,7 +167,7 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
 }
 
 export function splitWords(text: string): string[] {
-  return [...text.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => (m[1] ?? m[2]) as string);
+  return commandWords(text);
 }
 
 function accountOrNone(ctx: CommandContext): Account | undefined {
@@ -401,6 +407,18 @@ export interface CaptureAgentPlan {
   legacyPrograms?: string[];
 }
 
+/** Only these fields describe the plan. Recorded launcher arguments are private to the installer. */
+export function capturePlanSummary({
+  agent,
+  detected,
+  files,
+  notes,
+  error,
+  blocked,
+}: CaptureAgentPlan) {
+  return { agent, detected, files, notes, error, blocked };
+}
+
 /** The agents of a plan install would leave out: those it cannot read, and those blocked. */
 function notInstallable(plan: Pick<CaptureInstallPlan, "agents">): CaptureAgentPlan[] {
   return plan.agents.filter((a) => a.error !== undefined || a.blocked);
@@ -568,14 +586,16 @@ async function installPreview(
     json,
     {
       dry_run: true,
-      agents: plan.agents,
+      agents: plan.agents.map(capturePlanSummary),
       skipped: plan.skipped,
       state: {
         path: plan.stateFile,
         action: plan.stateAction,
         ...(plan.stateError !== undefined ? { error: plan.stateError } : {}),
       },
-      command: plan.command,
+      command: plan.command.map((word, i) =>
+        i === 0 && SIMPLE_PROGRAM_NAME.test(commandLine([word])) ? word : "<redacted>",
+      ),
       ...(entry !== undefined ? { service: { planned: true, entry, note: SERVICE_PREVIEW } } : {}),
     },
     () =>
@@ -730,13 +750,18 @@ function configuredHookPrograms(
   if (!agents?.[agent.name]) return undefined;
   const found = agent.installer?.legacyPrograms?.(context);
   if (!found || !installedCommand({ agents }, agent.name)) return found;
-  return { ...found, programs: [], unresolved: found.possibleReplacements ?? [] };
+  // A program another seshi setting names stays seshi's; any other needs the person's answer.
+  const unresolved = (found.possibleReplacements ?? []).filter((p) => !found.programs.includes(p));
+  return { ...found, unresolved };
 }
+
+const SIMPLE_PROGRAM_NAME = /^(?:[\w./\\:-]+|"[\w ./\\:-]+"|'[\w ./\\:-]+')$/;
 
 /** The program name is enough to locate the entry. Its arguments can contain credentials. */
 function hookProgramLabel(program: string): string {
+  if (SIMPLE_PROGRAM_NAME.test(program)) return program;
   const name = /^[\w./\\:-]+(?= |$)/.exec(program)?.[0];
-  return name === program ? name : `${name ?? "command"} (see settings for the full command)`;
+  return `${name ?? "command"} (see settings for the full command)`;
 }
 
 /** Why install or uninstall stopped on programs it can't place, and uninstall's two answers. */
@@ -750,7 +775,7 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
   const command = args.command ? splitWords(args.command) : hookCommand();
-  const keep = new Set(args.keepCommands?.map((words) => commandLine(splitWords(words))));
+  const keep = new Set(args.keepCommands?.map(normalCommandLine));
   if (args.command && keep.has(commandLine(command))) {
     return helpOrUsageError(ctx, json, "--command and --keep-command name the same program", USAGE);
   }
@@ -758,7 +783,8 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   try {
     recorded = readState(paths);
   } catch (err) {
-    if (!(err instanceof StateUnreadable)) throw err;
+    const code = (err as NodeJS.ErrnoException).code;
+    if (!(err instanceof StateUnreadable) && code !== "EACCES" && code !== "EPERM") throw err;
   }
   // Each agent's entries are found by its recorded command, and by --command when given.
   const contextOf = (agent: string) => {
@@ -781,7 +807,8 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         return [];
       }
     });
-    const unlisted = [...keep].filter((program) => !listed.includes(program));
+    const listedLines = new Set(listed.map(normalCommandLine));
+    const unlisted = [...keep].filter((program) => !listedLines.has(program));
     if (unlisted.length > 0) {
       return fail(
         ctx,
@@ -793,19 +820,22 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
     }
   }
   const results: { agent: string; changed: string[]; notes: string[] }[] = [];
-  const failed: { agent: string; error: string }[] = [];
+  const failed: { agent: string; error: string; removed?: string[] }[] = [];
   for (const agent of agents) {
     if (!agent.installer) continue;
+    let removed: string[] = [];
     try {
       const context = contextOf(agent.name);
       const legacy = programsFor(agent);
-      const unresolved = legacy?.unresolved.filter((program) => !keep.has(program)) ?? [];
+      const kept = (program: string) => keep.has(normalCommandLine(program));
+      const unresolved = legacy?.unresolved.filter((program) => !kept(program)) ?? [];
       if (unresolved.length && !args.command)
         throw new Error(legacyCommandNote(agent.name, unresolved));
       const report = await agent.installer.uninstall({
         ...context,
         legacyPrograms: legacy?.programs,
       });
+      removed = report.changed;
       if (legacy && (legacy.unresolved.length || legacy.nested?.length)) {
         const after = programsFor(agent);
         if (after?.nested?.some((program) => !after.unresolved.includes(program))) {
@@ -818,7 +848,7 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         const current = recorded && installedCommand(recorded, agent.name);
         const remaining =
           after?.unresolved.filter((p) => !current || legacy.unresolved.includes(p)) ?? [];
-        const unidentified = remaining.filter((p) => !keep.has(p));
+        const unidentified = remaining.filter((p) => !kept(p));
         if (unidentified.length) throw new Error(legacyCommandNote(agent.name, unidentified));
         if (remaining.length)
           report.notes.push(
@@ -828,14 +858,22 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });
     } catch (err) {
-      failed.push({ agent: agent.name, error: (err as Error).message });
+      // What was already removed is said too; the agent stays recorded until it is resolved.
+      failed.push({
+        agent: agent.name,
+        error: (err as Error).message,
+        ...(removed.length > 0 ? { removed } : {}),
+      });
     }
   }
-  await updateState(paths, (state) => {
-    for (const agent of agents) {
-      if (!failed.some((f) => f.agent === agent.name)) delete state.agents[agent.name];
-    }
-  });
+  // The agent files can be cleaned up even when a damaged state file must be left alone.
+  if (recorded) {
+    await updateState(paths, (state) => {
+      for (const agent of agents) {
+        if (!failed.some((f) => f.agent === agent.name)) delete state.agents[agent.name];
+      }
+    });
+  }
   // seshi's own copies of sessions an agent handed it whole (OpenCode's) go with the agent.
   for (const agent of agents) {
     if (failed.some((f) => f.agent === agent.name)) continue;
@@ -865,7 +903,11 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
             : `${style.status("removed", "success")} ${r.agent} (nothing of seshi's was there)`,
         ...r.notes.map((n) => `  ${style.warn("note")}: ${n}`),
       ]),
-      ...failed.map((f) => `${style.status("not removed", "error")} ${f.agent}: ${f.error}`),
+      ...failed.map((f) =>
+        f.removed
+          ? `${style.status("partly removed", "error")} ${f.agent}: ${f.removed.join(", ")}; ${f.error}`
+          : `${style.status("not removed", "error")} ${f.agent}: ${f.error}`,
+      ),
       ...(service
         ? [`${service.changed ? "service removed" : "no service entry"}: ${service.entry}`]
         : []),
@@ -1434,5 +1476,5 @@ function sameWords(a: readonly string[] | undefined, b: readonly string[]): bool
 
 /** What install says when it moves seshi's entries to another command. */
 function movedNote(former: readonly string[], command: readonly string[]): string {
-  return `seshi's entries move from ${commandLine(former)} to ${commandLine(command)}`;
+  return `seshi's entries move from ${hookProgramLabel(commandLine(former))} to ${hookProgramLabel(commandLine(command))}`;
 }

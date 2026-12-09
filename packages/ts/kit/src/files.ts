@@ -123,11 +123,49 @@ export function commandLine(words: readonly string[]): string {
   return words.map(commandWord).join(" ");
 }
 
-/** Split a command line into words, honouring `"…"` (with `\"`) and `'…'`. */
+const COMMAND_WORD = /(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+|["'])+/g;
+
+/** Split a command line into words, honouring `"…"` (with `\"`) and `'…'`; quoted and unquoted
+ * parts that touch make one word, as in a shell. */
 export function commandWords(line: string): string[] {
-  return [...line.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(
-    (m) => m[1]?.replace(/\\(["\\])/g, "$1") ?? m[2] ?? (m[3] as string),
+  return [...line.matchAll(COMMAND_WORD)].map((word) =>
+    [...word[0].matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|([^"']+|["'])/g)]
+      .map((m) => {
+        const quoted = m[1];
+        if (quoted === undefined) return m[2] ?? (m[3] as string);
+        // A conventional UNC path starts with two literal backslashes inside the quotes.
+        const start = /^\\\\[^\\]/.test(quoted) ? 2 : 0;
+        return quoted.slice(0, start) + quoted.slice(start).replace(/\\(["\\])/g, "$1");
+      })
+      .join(""),
   );
+}
+
+/** Backslashes in whole drive and UNC paths are handled by commandWords and commandLine. */
+function hasNonPathEscape(word: string): boolean {
+  if (!word.includes("\\")) return false;
+  const token = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"]+))$/.exec(word);
+  const path = token?.[1] ?? token?.[2] ?? token?.[3];
+  return !path || !/^(?:[A-Za-z]:\\|\\\\[^\\])/.test(path);
+}
+
+/** Return literal arguments only when quotes and separators can be normalized safely. */
+function literalCommandWords(line: string): string[] | undefined {
+  if (/[\r\n$`!%]/.test(line)) return undefined;
+  if (line.includes("\\") && line.match(COMMAND_WORD)?.some(hasNonPathEscape)) return undefined;
+  // Quoted wildcard and operator characters are literal; unquoted ones are shell syntax.
+  const bare = line.replace(/"[^"]*"|'[^']*'/g, "x");
+  if (/[^\w@+=:,./\\ \t-]/.test(bare)) return undefined;
+  const words = commandWords(line);
+  // Quoting the name in a leading assignment changes how the shell treats it.
+  if (/^[A-Za-z_]\w*=/.test(words[0] ?? "") || words.some((word) => /['"]/.test(word)))
+    return undefined;
+  return words;
+}
+
+export function normalCommandLine(line: string): string {
+  const words = literalCommandWords(line);
+  return words ? commandLine(words) : line;
 }
 
 function commandWord(word: string): string {
@@ -137,17 +175,19 @@ function commandWord(word: string): string {
   return `"${body}"`;
 }
 
-/** Whether `program` runs seshi: one of `known`, a `seshi` binary, or `seshi` through a package runner. */
+/** Direct seshi executables and their standard package runners. */
+function standardSeshiCommand(program: string): boolean {
+  const words = literalCommandWords(program);
+  if (!words) return false;
+  if (words.length === 1) return /^(?:.*[/\\])?seshi(?:\.exe)?$/i.test(words[0] ?? "");
+  return /^(?:npx(?: (?:-y|--yes))?|bunx|pnpm exec|npm exec --) seshi$/.test(commandLine(words));
+}
+
+/** Whether the program is a known launcher or runs a standard seshi command. */
 export function isSeshiCommand(program: string, known: readonly string[]): boolean {
-  if (
-    known.includes(program) ||
-    /^(?:npx(?: (?:-y|--yes))?|bunx|pnpm exec|npm exec --) seshi$/.test(program)
-  )
-    return true;
-  const quoted = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)')$/.exec(program);
-  const path = quoted?.[1] ?? quoted?.[2] ?? program;
-  if (!quoted && !/^[\w@%+=:,./\\-]+$/.test(path)) return false;
-  return /^(?:.*[/\\])?seshi(?:\.exe)?$/i.test(path);
+  const normal = normalCommandLine(program);
+  if (known.some((k) => k === program || normalCommandLine(k) === normal)) return true;
+  return standardSeshiCommand(program);
 }
 
 /** Whether `command` is `<program> hook <agent> <event>` with a program that runs seshi. */
@@ -157,7 +197,7 @@ export function isSeshiHook(
   own: string | readonly string[] = [],
 ): boolean {
   if (typeof command !== "string") return false;
-  const match = /^(.+) hook ([\w-]+) [A-Za-z][\w-]*$/.exec(command);
+  const match = /^(.+?)[ \t]+hook[ \t]+([\w-]+)[ \t]+[A-Za-z][\w-]*[ \t]*$/.exec(command);
   return (
     match?.[1] !== undefined &&
     match[2] === agent &&
@@ -170,6 +210,6 @@ export function isSeshiStatusline(command: unknown, own: string | readonly strin
   const programs = typeof own === "string" ? [own] : own;
   if (programs.some((p) => command === `${p} statusline` || command.startsWith(`${p} statusline `)))
     return true;
-  const match = /^(.+?) statusline(?: |$)/.exec(command);
-  return match?.[1] !== undefined && isSeshiCommand(match[1], []);
+  const match = /^(.+?)[ \t]+statusline(?:[ \t]|$)/.exec(command);
+  return match?.[1] !== undefined && isSeshiCommand(match[1], programs);
 }

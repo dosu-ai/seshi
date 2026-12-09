@@ -3772,6 +3772,21 @@ components:
             parent_session_id: { type: string }
             continuation: { $ref: "#/components/schemas/Continuation" }
             labels: { $ref: "#/components/schemas/Labels" }
+            pull_requests:
+              type: array
+              description: The pull requests (merge requests) the upload that wrote this trace showed, read before redaction (spec/layout.md).
+              items:
+                type: object
+                required: [repo, number, url, relation, source]
+                properties:
+                  repo: { type: string, description: "The repository, normalized as a session's `repo` is." }
+                  number: { type: integer, minimum: 1 }
+                  url: { type: string }
+                  relation: { type: string, enum: [created, referenced] }
+                  source: { type: string, enum: [agent, tool_output] }
+                  tool_call_id: { type: string, description: The tool call whose result showed it. }
+                  at: { type: string, description: When the session showed it (RFC 3339). }
+                additionalProperties: false
             normalizer:
               type: object
               required: [name, version]
