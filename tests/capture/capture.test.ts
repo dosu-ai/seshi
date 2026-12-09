@@ -1230,6 +1230,22 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect(state().agents.codex).toBeUndefined();
   });
 
+  it("preserves a hand-edited Devin hook until its launcher is identified", async () => {
+    const run = (action: string, ...flags: string[]) =>
+      machine.seshi(["capture", action, "devin", ...flags]);
+    expect((await run("install")).code).toBe(0);
+    const path = join(machine.dir, "config", "devin", "config.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    const launcher = "env FOO=1 seshi";
+    config.hooks.Stop[0].hooks[0].command = `${launcher} hook devin Stop`;
+    const edited = JSON.stringify(config);
+    writeFileSync(path, edited);
+    expect((await run("install")).code).not.toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(edited);
+    expect((await run("uninstall", "--command", launcher)).code).toBe(0);
+    expect(JSON.parse(readFileSync(path, "utf8")).hooks).toBeUndefined();
+  });
+
   it.each([false, true])(
     "places the inner Codex notifier when the outer is identified (keep: %s)",
     async (keep) => {

@@ -25,6 +25,7 @@ import {
   installSkill,
   isSeshiHook,
   jsoncConfigText,
+  legacyHookPrograms,
   onPath,
   payloadObject,
   plannedJsonc,
@@ -224,20 +225,18 @@ function withOurHooks(
   return { ...config, hooks };
 }
 
+function eventHooks(table: HooksTable, event: string): unknown[] {
+  const groups = table[event];
+  return Array.isArray(groups)
+    ? groups.flatMap((group) => (isObject(group) && Array.isArray(group.hooks) ? group.hooks : []))
+    : [];
+}
+
 /** The events whose hooks in `config` are seshi's. */
 function ourEvents(config: Record<string, unknown>, own: readonly string[]): string[] {
   const hooks = config.hooks;
   if (!isObject(hooks)) return [];
-  return DEVIN_EVENTS.filter((event) => {
-    const groups = hooks[event];
-    return (
-      Array.isArray(groups) &&
-      groups.some(
-        (group) =>
-          isObject(group) && Array.isArray(group.hooks) && group.hooks.some((h) => isOurs(h, own)),
-      )
-    );
-  });
+  return DEVIN_EVENTS.filter((event) => eventHooks(hooks, event).some((hook) => isOurs(hook, own)));
 }
 
 function prepare(context: InstallContext) {
@@ -262,6 +261,24 @@ function planUninstall(context: InstallContext): FileChange[] {
 }
 
 export const devinInstaller: Installer = {
+  legacyPrograms(context) {
+    const table = hooksOf(readJsoncConfig(configPath(context)));
+    const hooks = DEVIN_EVENTS.map(
+      (event) =>
+        [
+          event,
+          eventHooks(table, event).map((hook) => (isObject(hook) ? hook.command : undefined)),
+        ] as const,
+    );
+    // Devin has recorded the install command since its first release.
+    return legacyHookPrograms(
+      AGENT,
+      hooks,
+      () => false,
+      installedCommandLines(context, skillsDir(context)),
+    );
+  },
+
   detect: (host) =>
     existsSync(devinConfigDir(host)) || existsSync(devinDataDir(host)) || onPath(host, "devin"),
 
