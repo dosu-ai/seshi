@@ -281,6 +281,32 @@ describe("git files", () => {
     expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
   });
 
+  it("reads core.worktree and core.bare from config.worktree when worktreeConfig is on", () => {
+    // As git's docs say to after `extensions.worktreeConfig`: the core settings move out of config.
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/config", "[extensions]\n\tworktreeConfig = true\n");
+    write("app/.git/modules/lib/config.worktree", "[core]\n\tworktree = ../../../vendor/lib\n");
+    write("app/.git/modules/lib/worktrees/lw/commondir", "../..\n");
+    write("app/.git/modules/lib/worktrees/lw/HEAD", "ref: refs/heads/lw\n");
+    write("lw/.git", `gitdir: ${join(dir, "app/.git/modules/lib/worktrees/lw")}\n`);
+    mkdirSync(join(dir, "app/vendor/lib"), { recursive: true });
+    expect(placeOf(join(dir, "lw")).checkoutFolders?.map((f) => f.checkout)).toEqual([
+      join(dir, "app/vendor/lib"),
+    ]);
+    // Without the extension git ignores config.worktree, and so does seshi.
+    write("app/.git/modules/lib/config", "[core]\n\tbare = false\n");
+    expect(placeOf(join(dir, "lw"))).not.toHaveProperty("checkoutFolders");
+    // A bare repo named .git, bare by its config.worktree: no checkout.
+    write("archive/.git/HEAD", "ref: refs/heads/main\n");
+    write("archive/.git/config", "[extensions]\n\tworktreeConfig = true\n");
+    write("archive/.git/config.worktree", "[core]\n\tbare = true\n");
+    write("archive/.git/worktrees/bw/commondir", "../..\n");
+    write("archive/.git/worktrees/bw/HEAD", "ref: refs/heads/bw\n");
+    write("bw/.git", `gitdir: ${join(dir, "archive/.git/worktrees/bw")}\n`);
+    expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+  });
+
   it.skipIf(process.platform === "win32")(
     "finds the checkout's folder by both names of a folder reached through a link in the worktree",
     () => {

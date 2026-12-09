@@ -232,9 +232,8 @@ function checkoutOutside(repo: {
   commonDir: string;
 }): string | undefined {
   if (repo.commonDir === repo.gitDir) return undefined;
-  const config = repoFile(join(repo.commonDir, "config"), "git's config", GIT_CONFIG_MAX_BYTES);
-  const core = coreSettings(config.text ?? "");
-  if (/^(true|yes|on|1)$/i.test(core.get("bare") ?? "")) return undefined;
+  const core = coreSettings(repo.commonDir);
+  if (isTrue(core.get("bare"))) return undefined;
   const worktree = core.get("worktree");
   const main =
     worktree !== undefined
@@ -248,12 +247,24 @@ function checkoutOutside(repo: {
   return within(root, checkout, process.platform) ? undefined : checkout;
 }
 
-/** The `[core]` settings of a git config file, each the last one written. */
-function coreSettings(configText: string): Map<string, string> {
-  const core = gitConfig(configText).filter(
-    (e) => e.section === "core" && e.subsection === undefined,
+/** The `[core]` settings of a git folder's config, each the last one written. With
+ * `extensions.worktreeConfig` on, its `config.worktree` counts too: git's docs move `core.worktree`
+ * and `core.bare` there. */
+function coreSettings(gitDir: string): Map<string, string> {
+  const read = (name: string) =>
+    gitConfig(repoFile(join(gitDir, name), "git's config", GIT_CONFIG_MAX_BYTES).text ?? "");
+  const shared = read("config");
+  const extension = shared.findLast(
+    (e) => e.section === "extensions" && e.subsection === undefined && e.key === "worktreeconfig",
   );
+  const entries = isTrue(extension?.value) ? [...shared, ...read("config.worktree")] : shared;
+  const core = entries.filter((e) => e.section === "core" && e.subsection === undefined);
   return new Map(core.map((e) => [e.key, e.value]));
+}
+
+/** A git boolean that is true. */
+function isTrue(value: string | undefined): boolean {
+  return /^(true|yes|on|1)$/i.test(value ?? "");
 }
 
 /** `checkout`'s subfolder `path` (`/`-separated), joined for `platform`: a drive or share root
