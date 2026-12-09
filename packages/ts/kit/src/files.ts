@@ -123,10 +123,12 @@ export function commandLine(words: readonly string[]): string {
   return words.map(commandWord).join(" ");
 }
 
+const COMMAND_WORD = /(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+|["'])+/g;
+
 /** Split a command line into words, honouring `"…"` (with `\"`) and `'…'`; quoted and unquoted
  * parts that touch make one word, as in a shell. */
 export function commandWords(line: string): string[] {
-  return [...line.matchAll(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+|["'])+/g)].map((word) =>
+  return [...line.matchAll(COMMAND_WORD)].map((word) =>
     [...word[0].matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|([^"']+|["'])/g)]
       .map((m) => {
         const quoted = m[1];
@@ -139,14 +141,16 @@ export function commandWords(line: string): string[] {
   );
 }
 
-/** Return literal arguments only when quotes and separators can be normalized without changing
- * execution. A native Windows executable is also accepted in the spelling used by --command. */
+/** Match the absolute drive and UNC paths that commandWord writes with forward slashes. */
+function nativePathSlashes(word: string): string {
+  const token = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"]+))$/.exec(word);
+  const path = token?.[1] ?? token?.[2] ?? token?.[3];
+  return path && /^(?:[A-Za-z]:\\|\\\\[^\\])/.test(path) ? word.replaceAll("\\", "/") : word;
+}
+
+/** Return literal arguments only when quotes and separators can be normalized safely. */
 function literalCommandWords(line: string): string[] | undefined {
-  const executable = /^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"]+))(?=[ \t]|$)/.exec(line);
-  const path = executable?.[1] ?? executable?.[2] ?? executable?.[3];
-  if (executable && path && /^(?:[A-Za-z]:\\|\\\\[^\\])/.test(path)) {
-    line = executable[0].replaceAll("\\", "/") + line.slice(executable[0].length);
-  }
+  if (line.includes("\\")) line = line.replace(COMMAND_WORD, nativePathSlashes);
   if (/[\r\n$`!%\\]/.test(line)) return undefined;
   // Quoted wildcard and operator characters are literal; unquoted ones are shell syntax.
   const bare = line.replace(/"[^"]*"|'[^']*'/g, "x");

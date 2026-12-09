@@ -1044,10 +1044,18 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
         String.raw`"\\fileserver\Tool Share\wrapper.exe"`,
       ],
       ['"/opt/R&D tools/team-wrapper"', "'/opt/R&D tools/team-wrapper'"],
+      [String.raw`node "C:\Team Tools\wrapper.js"`, String.raw`node "C:\Team Tools\wrapper.js"`],
+      [
+        String.raw`node "\\server\Tool Share\wrap.js"`,
+        String.raw`node "\\server\Tool Share\wrap.js"`,
+      ],
     ])("resolves the literal wrapper %s after its spelling changes", async (installed, edited) => {
       expect((await install("--command", installed)).code).toBe(0);
       const settings = read();
       settings.hooks.Stop[0].hooks[0].command = `${edited} hook claude-code Stop`;
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect((await install("--command", installed)).code).toBe(0);
+      expect(read().hooks.Stop).toHaveLength(1);
       writeFileSync(settingsFile(), JSON.stringify(settings));
       expect(
         (await machine.seshi(["capture", "uninstall", "claude-code", "--command", edited])).code,
