@@ -139,6 +139,10 @@ const PLUS = charCode("+");
 const SLASH = charCode("/");
 const COLON = charCode(":");
 const AT_SIGN = charCode("@");
+const BACKSLASH = charCode("\\");
+const LOWER_N = charCode("n");
+const LOWER_R = charCode("r");
+const LOWER_T = charCode("t");
 
 const isLetter = (code: number) =>
   (code >= LOWER_A && code <= LOWER_Z) || (code >= UPPER_A && code <= UPPER_Z);
@@ -209,13 +213,6 @@ function replaceSubmatch(
   return out;
 }
 
-/** What follows the value, kept whether or not a quote opened it: an unquoted value's closing
- * quote belongs to an outer string (`-H "X-Api-Key: <key>"`), and dropping it corrupts the text
- * around the redaction. */
-function closingQuote(close: string | undefined): string {
-  return close ?? "";
-}
-
 const isTokenChar = (code: number) => isAlnum(code) || code === UNDERSCORE || code === HYPHEN;
 /** What `\b` counts as a word character (no `u` flag): `[A-Za-z0-9_]`. */
 const isRegexWord = (code: number) => isAlnum(code) || code === UNDERSCORE;
@@ -240,6 +237,19 @@ function skKeyEnd(s: string, at: number): { runEnd: number; keyEnd: number } {
   return { runEnd: i, keyEnd };
 }
 
+/** Where the provider token `m` found at `at` ends, or -1 if it is only a bare `sk-` with no key
+ * after it. `run` caches the last `sk-` run scanned, so a long run is walked once. */
+function providerEnd(
+  s: string,
+  m: RegExpExecArray,
+  run: { runEnd: number; keyEnd: number },
+): { end: number; run: { runEnd: number; keyEnd: number } } {
+  const at = m.index;
+  if (m[1] !== undefined) return { end: at + m[0].length, run };
+  const next = at >= run.runEnd ? skKeyEnd(s, at) : run;
+  return { end: next.keyEnd > at + 3 ? next.keyEnd : -1, run: next };
+}
+
 function replaceProvider(s: string, counts: RedactionCounts, off: Off): string {
   let out = "";
   let last = 0;
@@ -247,16 +257,14 @@ function replaceProvider(s: string, counts: RedactionCounts, off: Off): string {
   const re = new RegExp(providerRE.source, "g");
   for (let m = re.exec(s); m; m = re.exec(s)) {
     const at = m.index;
-    let end = at + m[0].length;
-    if (m[1] === undefined) {
-      if (at >= run.runEnd) run = skKeyEnd(s, at);
-      if (run.keyEnd <= at + 3) {
-        re.lastIndex = at + 1;
-        continue;
-      }
-      end = run.keyEnd;
-      re.lastIndex = end;
+    const found = providerEnd(s, m, run);
+    run = found.run;
+    const end = found.end;
+    if (end < 0) {
+      re.lastIndex = at + 1;
+      continue;
     }
+    if (m[1] === undefined) re.lastIndex = end;
     const kind = providerKind(s.slice(at, end));
     if (off?.has(kind)) continue;
     add(counts, kind, 1);
@@ -373,7 +381,7 @@ export function redactSecrets(text: string, off?: ReadonlySet<string>): Redactio
       awsSecretRE,
       "aws-secret",
       counts,
-      (m) => `${m[1]}${m[2]}${m[3]}[redacted:aws-secret]${closingQuote(m[5])}`,
+      (m) => `${m[1]}${m[2]}${m[3]}[redacted:aws-secret]${m[5]}`,
     );
   }
   if (on("seshi-token") && s.includes("seshi_")) {
@@ -423,8 +431,9 @@ export function redactSecrets(text: string, off?: ReadonlySet<string>): Redactio
     );
   }
   if (on("credential") && kvAssignmentNearby(lower)) {
-    const kvRepl = (m: string[]) =>
-      `${m[1]}${m[2]}${m[3]}[redacted:credential]${closingQuote(m[5])}`;
+    // m[5], what follows the value, is kept even when no quote opened it: an unquoted value's
+    // closing quote belongs to an outer string (`-H "X-Api-Key: <key>"`).
+    const kvRepl = (m: string[]) => `${m[1]}${m[2]}${m[3]}[redacted:credential]${m[5]}`;
     s = replaceSubmatch(s, genericKVRE, "credential", counts, kvRepl);
     s = replaceSubmatch(s, authTokenKVRE, "credential", counts, kvRepl);
     s = replaceSubmatch(s, envKeyRE, "credential", counts, kvRepl);
@@ -475,11 +484,13 @@ const prefixedSkip = new Set([
 
 const isLowerAlnum = (code: number) =>
   (code >= LOWER_A && code <= LOWER_Z) || (code >= DIGIT_0 && code <= DIGIT_9);
-/** `+` and `/` continue a base64 blob: a run touching one is part of a larger string. */
-const isBase64Edge = (code: number) => code === PLUS || code === SLASH;
+/** A run touching a base64 character is part of a larger blob: `+` on either side, or `/` after
+ * it. A `/` before the run is a URL path's (`…/hooks/acme_<random>`), so that key is caught. */
+const continuesBase64 = (s: string, start: number, end: number) =>
+  s.charCodeAt(start - 1) === PLUS || s.charCodeAt(end) === PLUS || s.charCodeAt(end) === SLASH;
 
-function lowerAlnumSegment(s: string, from: number, to: number, max: number): boolean {
-  if (to - from < 1 || to - from > max) return false;
+function lowerAlnumSegment(s: string, from: number, to: number, min: number, max: number): boolean {
+  if (to - from < min || to - from > max) return false;
   for (let i = from; i < to; i++) if (!isLowerAlnum(s.charCodeAt(i))) return false;
   return true;
 }
@@ -510,24 +521,35 @@ function randomTail(tail: string): boolean {
  * `prefix[_-]tail` or `prefix[_-]middle[_-]tail`: a lowercase prefix starting with a letter, an
  * optional lowercase middle, and an alphanumeric tail. */
 function prefixedTail(s: string, start: number, end: number): number {
-  const seps: number[] = [];
+  let first = -1;
+  let second = -1;
   for (let i = start; i < end; i++) {
     const c = s.charCodeAt(i);
-    if (c === UNDERSCORE || c === HYPHEN) {
-      seps.push(i);
-      if (seps.length > 2) return -1;
-    }
+    if (c !== UNDERSCORE && c !== HYPHEN) continue;
+    if (first < 0) first = i;
+    else if (second < 0) second = i;
+    else return -1;
   }
-  if (seps.length === 0) return -1;
-  const first = s.charCodeAt(start);
-  if (first < LOWER_A || first > LOWER_Z) return -1;
-  if (!lowerAlnumSegment(s, start, seps[0], prefixedMaxPrefix)) return -1;
-  if (prefixedSkip.has(s.slice(start, seps[0]))) return -1;
-  if (seps.length === 2 && !lowerAlnumSegment(s, seps[0] + 1, seps[1], prefixedMaxMiddle)) {
-    return -1;
-  }
-  const tail = seps[seps.length - 1] + 1;
-  return end - tail >= prefixedMinTail ? tail : -1;
+  if (first < 0) return -1;
+  const tail = (second < 0 ? first : second) + 1;
+  if (end - tail < prefixedMinTail) return -1;
+  const c0 = s.charCodeAt(start);
+  if (c0 < LOWER_A || c0 > LOWER_Z) return -1;
+  if (!lowerAlnumSegment(s, start, first, 2, prefixedMaxPrefix)) return -1;
+  if (second >= 0 && !lowerAlnumSegment(s, first + 1, second, 1, prefixedMaxMiddle)) return -1;
+  return prefixedSkip.has(s.slice(start, first)) ? -1 : tail;
+}
+
+const isEscapeLetter = (code: number) => code === LOWER_N || code === LOWER_R || code === LOWER_T;
+
+const providerAtRE = new RegExp(providerRE.source, "y");
+
+/** Whether a token the provider pattern names starts at `at`: a provider prefix alone
+ * (`sk_`, `pul-`, …) followed by some other shape is not one, and is this rule's to catch. */
+function providerShapeAt(s: string, at: number): boolean {
+  providerAtRE.lastIndex = at;
+  const m = providerAtRE.exec(s);
+  return m !== null && providerEnd(s, m, { runEnd: -1, keyEnd: -1 }).end >= 0;
 }
 
 function redactPrefixedTokens(s: string, counts: RedactionCounts): string {
@@ -539,17 +561,21 @@ function redactPrefixedTokens(s: string, counts: RedactionCounts): string {
       i++;
       continue;
     }
-    const start = i;
+    let start = i;
     while (i < s.length && isTokenChar(s.charCodeAt(i))) i++;
     const end = i;
+    // An escaped line break or tab (`\n`, `\r`, `\t`, as JSON strings carry them) glued to the
+    // key: its letter is not part of the key, and redacting it would leave a bare backslash.
+    if (start > 0 && s.charCodeAt(start - 1) === BACKSLASH && isEscapeLetter(s.charCodeAt(start))) {
+      start++;
+    }
     if (end - start < prefixedMinTail + 3) continue;
-    if (start > 0 && isBase64Edge(s.charCodeAt(start - 1))) continue;
-    if (end < s.length && isBase64Edge(s.charCodeAt(end))) continue;
-    // A shape the provider pass names is its own rule's to redact, or to keep when that is off.
-    if (providerHints.some((h) => s.startsWith(h, start))) continue;
+    if (continuesBase64(s, start, end)) continue;
     const tail = prefixedTail(s, start, end);
     if (tail < 0 || !randomTail(s.slice(tail, end))) continue;
-    out += `${s.slice(last, start)}${REDACTION_MARKER}prefixed-token]`;
+    // A shape the provider pass names is its own rule's to redact, or to keep when that is off.
+    if (providerShapeAt(s, start)) continue;
+    out += `${s.slice(last, start)}[redacted:prefixed-token]`;
     last = end;
     add(counts, "prefixed-token", 1);
   }

@@ -34,7 +34,7 @@ Reference for operators: [docs/redaction.md](../../redaction.md).
   - `loadPacks(files)` returns `{pack, source}` in config order, the legacy pack where the
     first JSON file was listed.
 - **The built-in pack**, `packages/ts/redact/packs/builtin.toml`, version `seshi/rules/4`.
-  - The 25 secret rules from `secrets.ts` are listed by id (`private-key`, `credential`,
+  - The 26 secret rules from `secrets.ts` are listed by id (`private-key`, `credential`,
     `github-token`, …, `entropy`) as `implementation = "builtin"`: reviewed JavaScript, kept
     in code, as F2.2 allows. Each has a description and test strings.
   - The sensitive-file globs (rule `sensitive-file`) and secret commands (rule

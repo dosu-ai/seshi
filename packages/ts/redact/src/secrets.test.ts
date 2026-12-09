@@ -422,6 +422,12 @@ describe("redactSecrets", () => {
       expect(redactSecrets(`token is ${k} ok`).text).toBe("token is [redacted:prefixed-token] ok");
     });
 
+    it("redacts a key in a URL path", () => {
+      expect(redactSecrets(`POST https://hooks.example.com/${key}`).text).toBe(
+        "POST https://hooks.example.com/[redacted:prefixed-token]",
+      );
+    });
+
     it("redacts the key after an assignment or inside a URL", () => {
       expect(redactSecrets(`curl https://api.example.com/v1?k=${key}&q=1`).text).toBe(
         "curl https://api.example.com/v1?k=[redacted:prefixed-token]&q=1",
@@ -444,6 +450,8 @@ describe("redactSecrets", () => {
       "data:image/png;base64,iVBORw0KGgo/aaa_Xq7Rm2Pb9TzLw4Vn8Kd3Hs6F+",
       "Xq7_Rm2Pb9TzLw4Vn8Kd3Hs6FAAA",
       "a_b_c_Xq7Rm2Pb9TzLw4Vn8Kd3Hs6F",
+      "q_Xq7Rm2Pb9TzLw4Vn8Kd3Hs6F",
+      "a_b_Xq7Rm2Pb9TzLw4Vn8Kd3Hs6F",
     ])("leaves %s alone", (input) => {
       expect(redactSecrets(input).counts["prefixed-token"]).toBeUndefined();
     });
@@ -451,6 +459,18 @@ describe("redactSecrets", () => {
     it("leaves a provider's shape to its own rule, even when that rule is off", () => {
       const input = `push with ${"ghp"}_abcdefghijklmnopqrstuvwx0123456789 ok`;
       expect(redactSecrets(input, new Set(["github-token"])).text).toBe(input);
+    });
+
+    it("keeps an escaped line break glued to the key, so the JSON stays valid", () => {
+      const escaped = redactSecrets(JSON.stringify({ text: `key:\n${key}\tok` })).text;
+      expect(JSON.parse(escaped)).toEqual({ text: "key:\n[redacted:prefixed-token]\tok" });
+    });
+
+    it("redacts a provider prefix followed by a shape its provider rule does not name", () => {
+      expect(redactSecrets(`key ${"sk"}_${tail} ok`).text).toBe("key [redacted:prefixed-token] ok");
+      expect(redactSecrets(`key ${"pul"}-${tail} ok`).text).toBe(
+        "key [redacted:prefixed-token] ok",
+      );
     });
 
     it("can be turned off by its id", () => {
