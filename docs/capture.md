@@ -141,6 +141,25 @@ capture folder, CLI config and agent folders as the hooks), and `install` names 
 setting it sees, which the service will not (put those in the CLI config), and on Windows a
 moved agent folder, which a Task Scheduler task cannot carry.
 
+## The GitHub Copilot app
+
+The GitHub Copilot app keeps its chats where Copilot CLI does (`~/.copilot/session-state`) and
+runs the same hook file, so `seshi capture install copilot-cli` captures both. In the app version
+we tested (1.6.1 on macOS):
+
+- There is no capture indicator: the app has no status line, and nothing seshi writes shows in a
+  chat. Type `/session-capture status` in the chat to check.
+- Archiving or deleting a chat sent `SessionEnd`; quitting the app did not. Each reply's `Stop`
+  uploads the chat so far, and the sweep catches the rest.
+- The app works in git worktrees of its own, `~/.copilot/repos/copilot-worktrees/<repo>/<branch>`
+  (there even when `COPILOT_HOME` moves the rest), and runs a chat with no repository in
+  `~/.copilot/chats/`. A folder in `capture.exclude` also keeps out the same folder of its repo's
+  worktrees ([config.md](config.md#the-clis-config)).
+- Deleting a chat in the app does not delete seshi's copy. While the chat is open,
+  `/session-capture off` retracts what it uploaded ([below](#retraction)); once it is gone,
+  `seshi sessions rm copilot-cli <id>` deletes it, with the id `seshi sessions ls` shows.
+- Work the app hands to GitHub's cloud agent runs on GitHub and is not captured.
+
 ## Claude Code cloud sessions
 
 Claude Code's cloud sessions (claude.ai/code, `claude --cloud`, cloud routines) run in a VM that
@@ -535,7 +554,8 @@ A session the rules capture is uploaded whole, unless it ran in a place the org 
 So a session can be turned on in a folder that is off, but not in a repo the team excluded. A
 session whose folder is not known is not captured, since its repo's rule cannot be checked
 (Grok Build's transcripts do not say where they ran, so the sweep captures only Grok Build conversations
-a hook has seen). See [config.md](config.md#the-clis-config) for the settings.
+a hook has seen). A chat in the Antigravity app with no project, its default, names no folder
+either, so none of it is captured. See [config.md](config.md#the-clis-config) for the settings.
 
 ```sh
 seshi capture off --session         # this session (from inside the agent: the /session-capture skill)
