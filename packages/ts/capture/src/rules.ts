@@ -231,9 +231,9 @@ export function toolCallsRedactedBy(
   return listedIn(rules.redactToolCalls ?? [], place, platform);
 }
 
-/** A worktree's folders in its main checkouts, grouped by worktree. Used only to keep sessions out:
- * a `.git` file can name any checkout, so none turns capture on. */
-function inCheckouts(place: Place): { worktree: string; folders: Place[] }[] {
+/** A worktree's folders in its main checkouts, grouped by worktree. They keep sessions out and give
+ * folder labels, but never turn capture on: a `.git` file can name any checkout. */
+export function inCheckouts(place: Place): { worktree: string; folders: Place[] }[] {
   const byWorktree = new Map<string, Place[]>();
   for (const { worktree, cwd, real } of place.checkoutFolders ?? []) {
     byWorktree.set(worktree, [
@@ -278,14 +278,23 @@ export function folderRule(
 ): PathRule | undefined {
   const own = longestRule(rules, [place], platform);
   if (own?.capture === false) return own;
-  const ownIn = (worktree: string) =>
-    [own?.path, own?.real].some((base) => base !== undefined && within(base, worktree, platform));
   for (const { worktree, folders } of inCheckouts(place)) {
-    if (ownIn(worktree)) continue;
+    if (own && ruleIn(own, worktree, platform)) continue;
     const checkout = longestRule(rules, folders, platform);
     if (checkout?.capture === false) return checkout;
   }
   return own;
+}
+
+/** Whether `rule`'s folder is `worktree` or in it: one set for the worktree itself. */
+export function ruleIn(
+  rule: { path?: string; real?: string },
+  worktree: string,
+  platform: NodeJS.Platform,
+): boolean {
+  return [rule.path, rule.real].some(
+    (base) => base !== undefined && within(base, worktree, platform),
+  );
 }
 
 /** The longest folder rule any of `places` is in. */

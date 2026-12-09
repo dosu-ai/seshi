@@ -226,13 +226,12 @@ export function parseRepoConfig(text: string | undefined): RepoConfig {
  * `.git` is in, or a submodule's, which its git folder names in `core.worktree`. None for a
  * checkout, a worktree inside its checkout (it already has the checkout's rules), a bare repo, or
  * a git folder kept elsewhere. */
-function checkoutOutside(repo: {
-  root: string;
-  gitDir: string;
-  commonDir: string;
-}): string | undefined {
+function checkoutOutside(
+  repo: { root: string; gitDir: string; commonDir: string },
+  configs: GitConfigs,
+): string | undefined {
   if (repo.commonDir === repo.gitDir) return undefined;
-  const core = coreSettings(repo.commonDir);
+  const core = coreSettings(repo.commonDir, gitConfigOf(configs, repo.commonDir).text ?? "");
   if (isTrue(core.get("bare"))) return undefined;
   const worktree = core.get("worktree");
   const main =
@@ -247,17 +246,30 @@ function checkoutOutside(repo: {
   return within(root, checkout, process.platform) ? undefined : checkout;
 }
 
-/** The `[core]` settings of a git folder's config, each the last one written. With
- * `extensions.worktreeConfig` on, its `config.worktree` counts too: git's docs move `core.worktree`
- * and `core.bare` there. */
-function coreSettings(gitDir: string): Map<string, string> {
-  const read = (name: string) =>
-    gitConfig(repoFile(join(gitDir, name), "git's config", GIT_CONFIG_MAX_BYTES).text ?? "");
-  const shared = read("config");
+/** Each git folder's config as `placeOf` has read it, so it reads each once. */
+type GitConfigs = Map<string, { text?: string; invalid?: string }>;
+
+function gitConfigOf(configs: GitConfigs, gitDir: string): { text?: string; invalid?: string } {
+  let config = configs.get(gitDir);
+  if (config === undefined) {
+    config = repoFile(join(gitDir, "config"), "git's config", GIT_CONFIG_MAX_BYTES);
+    configs.set(gitDir, config);
+  }
+  return config;
+}
+
+/** The `[core]` settings of a git folder's config (`configText`), each the last one written. With
+ * `extensions.worktreeConfig` on, its `config.worktree` counts too: git's docs move
+ * `core.worktree` and `core.bare` there. */
+function coreSettings(gitDir: string, configText: string): Map<string, string> {
+  const shared = gitConfig(configText);
   const extension = shared.findLast(
     (e) => e.section === "extensions" && e.subsection === undefined && e.key === "worktreeconfig",
   );
-  const entries = isTrue(extension?.value) ? [...shared, ...read("config.worktree")] : shared;
+  const own = isTrue(extension?.value)
+    ? repoFile(join(gitDir, "config.worktree"), "git's config.worktree", GIT_CONFIG_MAX_BYTES).text
+    : undefined;
+  const entries = [...shared, ...gitConfig(own ?? "")];
   const core = entries.filter((e) => e.section === "core" && e.subsection === undefined);
   return new Map(core.map((e) => [e.key, e.value]));
 }
@@ -295,12 +307,13 @@ function inMainCheckouts(
   cwd: string,
   real: string | undefined,
   repo: ReturnType<typeof findRepo>,
+  configs: GitConfigs,
 ): CheckoutFolder[] {
   const found = new Map<string, CheckoutFolder>();
   const platform = process.platform;
   for (const start of real === undefined ? [repo] : [repo, findRepo(cwd)]) {
     for (let at = start; at !== undefined; ) {
-      const checkout = checkoutOutside(at);
+      const checkout = checkoutOutside(at, configs);
       const root = at.root;
       const worktree = tryRealpath(root) ?? root;
       for (const folder of checkout === undefined ? [] : [cwd, real]) {
@@ -334,7 +347,8 @@ export function placeOf(cwd: string | undefined): Place {
     if (real !== cwd) place.real = real;
   } catch {}
   const repo = findRepo(place.real ?? cwd);
-  const mirrors = inMainCheckouts(cwd, place.real, repo);
+  const configs: GitConfigs = new Map();
+  const mirrors = inMainCheckouts(cwd, place.real, repo, configs);
   if (mirrors.length > 0) place.checkoutFolders = mirrors;
   if (repo) {
     if (repo.invalid !== undefined) {
@@ -348,7 +362,7 @@ export function placeOf(cwd: string | undefined): Place {
     }
     const head = repoFile(join(repo.gitDir, "HEAD"), "git's HEAD");
     const config = repoFile(join(repo.root, REPO_CONFIG), REPO_CONFIG);
-    const git = repoFile(join(repo.commonDir, "config"), "git's config", GIT_CONFIG_MAX_BYTES);
+    const git = gitConfigOf(configs, repo.commonDir);
     const invalid = config.invalid ?? head.invalid ?? git.invalid;
     const branch = headBranch(head.text);
     const remote = repoRemote(git.text ?? "");
