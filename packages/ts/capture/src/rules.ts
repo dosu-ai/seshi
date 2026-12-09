@@ -233,15 +233,16 @@ export function toolCallsRedactedBy(
 
 /** A worktree's folders in its main checkouts, grouped by worktree. They keep sessions out and give
  * folder labels, but never turn capture on: a `.git` file can name any checkout. */
-export function inCheckouts(place: Place): { worktree: string; folders: Place[] }[] {
-  const byWorktree = new Map<string, Place[]>();
-  for (const { worktree, cwd, real } of place.checkoutFolders ?? []) {
-    byWorktree.set(worktree, [
-      ...(byWorktree.get(worktree) ?? []),
-      { cwd, ...(real ? { real } : {}) },
-    ]);
+export function inCheckouts(
+  place: Place,
+): { worktree: string; checkout: string; folders: Place[] }[] {
+  const byWorktree = new Map<string, { worktree: string; checkout: string; folders: Place[] }>();
+  for (const { worktree, checkout, cwd, real } of place.checkoutFolders ?? []) {
+    const group = byWorktree.get(worktree) ?? { worktree, checkout, folders: [] };
+    group.folders.push({ cwd, ...(real ? { real } : {}) });
+    byWorktree.set(worktree, group);
   }
-  return [...byWorktree].map(([worktree, folders]) => ({ worktree, folders }));
+  return [...byWorktree.values()];
 }
 
 function listedIn(
@@ -270,7 +271,8 @@ export function folderMatch(
 }
 
 /** The folder rule for `place`: the longest one it is in. A worktree is also off where its main
- * checkout's longest rule turns capture off, unless a rule in the worktree turns it on. */
+ * checkout's longest rule turns capture off, unless a rule in the worktree turns it on as deep
+ * below the worktree as that one is below the checkout, or deeper. */
 export function folderRule(
   rules: CaptureRules,
   place: Place,
@@ -278,23 +280,30 @@ export function folderRule(
 ): PathRule | undefined {
   const own = longestRule(rules, [place], platform);
   if (own?.capture === false) return own;
-  for (const { worktree, folders } of inCheckouts(place)) {
-    if (own && ruleIn(own, worktree, platform)) continue;
-    const checkout = longestRule(rules, folders, platform);
-    if (checkout?.capture === false) return checkout;
+  for (const { worktree, checkout, folders } of inCheckouts(place)) {
+    const there = longestRule(rules, folders, platform);
+    if (there?.capture !== false) continue;
+    const depth = own ? ruleDepth(own, worktree, platform) : -1;
+    if (depth < 0 || depth < ruleDepth(there, checkout, platform)) return there;
   }
   return own;
 }
 
-/** Whether `rule`'s folder is `worktree` or in it: one set for the worktree itself. */
-export function ruleIn(
+/** How many folders below `root` `rule`'s folder (its path or real path) is, 0 at `root`; -1
+ * when it is not in `root`. */
+export function ruleDepth(
   rule: { path?: string; real?: string },
-  worktree: string,
+  root: string,
   platform: NodeJS.Platform,
-): boolean {
-  return [rule.path, rule.real].some(
-    (base) => base !== undefined && within(base, worktree, platform),
-  );
+): number {
+  const segments = (path: string) => path.split(/[\\/]+/).filter(Boolean).length;
+  let depth = -1;
+  for (const base of [rule.path, rule.real]) {
+    if (base !== undefined && within(base, root, platform)) {
+      depth = Math.max(depth, segments(base) - segments(root));
+    }
+  }
+  return depth;
 }
 
 /** The longest folder rule any of `places` is in. */

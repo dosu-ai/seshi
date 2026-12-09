@@ -767,8 +767,9 @@ path = "~/code/monorepo/packages/billing"
 global level, on by default once capture is installed; `seshi capture off|on` sets it.
 `[[capture.paths]]` are personal folder rules (`seshi capture off|on --path <folder>` adds or
 changes one); the longest matching folder decides. A worktree outside its checkout is also off
-where the checkout's own rule turns capture off, unless a rule in the worktree turns it on; the
-checkout's rules that turn capture on don't follow it. `capture.remotes` is the org rule, meant to
+where the checkout's own rule turns capture off, unless a rule in the worktree turns capture on
+at least as deep below the worktree as that rule is below the checkout; the checkout's rules
+that turn capture on don't follow it. `capture.remotes` is the org rule, meant to
 be delivered with a managed CLI config: when it is set, only sessions in a git repo with a
 remote matching one of its patterns are captured (`github.com/acme` matches every repo under
 it; `*` stands for one path segment, `**` for any number, none included). `capture.exclude` is
@@ -849,7 +850,8 @@ session runs in; nothing else (no files, no commands). Per key, highest first:
 1. the `[[labels.paths]]` entries the session's folder is in, the longest folder first
    (matched as `[[capture.paths]]` is: `~` is the home folder, whole folder names only, and
    symbolic links resolved). A git worktree outside its checkout also has the entries its
-   checkout's same folder is in, after those for the worktree itself;
+   checkout's same folder is in, the deepest below the worktree or the checkout first, the
+   worktree's own first on a tie;
 2. `[labels]`;
 3. `[labels]` in the repo's committed `.seshi/config.toml`, plain strings only.
 
