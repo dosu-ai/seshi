@@ -660,10 +660,6 @@ describe("the status line (F9.4, B1.6)", () => {
   it.skipIf(process.platform === "win32")(
     "runs the status line it was chained to first, with the same payload",
     async () => {
-      const script = join(machine.dir, "theirs.sh");
-      writeFileSync(script, '#!/bin/sh\nprintf "dosu: %s" "$(cat | grep -o \'"cwd"\')"\n', {
-        mode: 0o755,
-      });
       const chain = join(machine.dir, "chain.json");
       const chained = (command: string) => {
         writeFileSync(chain, JSON.stringify({ statusLine: { type: "command", command } }));
@@ -672,7 +668,10 @@ describe("the status line (F9.4, B1.6)", () => {
           env: { NO_COLOR: "1" },
         });
       };
-      expect((await chained(commandLine([script]))).out).toBe('dosu: "cwd" · Session Capture ◉');
+      // Theirs reads the same payload. An inline command, not a new script file: macOS checks a
+      // new executable the first time it runs, which under load can outlast the 1.5 s budget.
+      const theirs = `IFS= read -r payload; case $payload in *'"cwd"'*) printf 'dosu: "cwd"' ;; esac`;
+      expect((await chained(theirs)).out).toBe('dosu: "cwd" · Session Capture ◉');
       // Theirs prints nothing, fails, or is gone: seshi's alone.
       expect((await chained("true")).out).toBe("Session Capture ◉");
       expect((await chained("exit 3")).out).toBe("Session Capture ◉");
