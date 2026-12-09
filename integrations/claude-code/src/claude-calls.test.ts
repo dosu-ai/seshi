@@ -148,39 +148,27 @@ describe("claudeCodeCalls times", () => {
       message: { id: `msg_${requestId}`, model: "claude-opus-5-5", usage: { output_tokens: 1 } },
     });
 
-  const user = (timestamp: string) =>
-    JSON.stringify({ type: "user", timestamp, message: { role: "user", content: "go on" } });
-
-  it("starts a call at the line it answers and ends it at its own last line", () => {
+  it("ends a call at its last line, and leaves its start unsaid", () => {
     const transcript = [
-      user("2026-12-03T00:00:00.000Z"),
+      JSON.stringify({ type: "user", timestamp: "2026-12-03T00:00:00.000Z", message: {} }),
       at("req_1", "2026-12-03T00:00:05.000Z"),
-      at("req_1", "2026-12-03T00:00:09.000Z"),
-      user("2026-12-03T00:00:20.000Z"),
+      at("req_1", "2026-12-03T00:00:09+00:00"),
       at("req_2", "2026-12-03T00:01:00.000Z"),
     ].join("\n");
     const { calls } = claudeCodeCalls(transcript);
     expect(calls.map((c) => [c.id, c.started_at, c.ended_at])).toEqual([
-      ["req_1", "2026-12-03T00:00:00.000Z", "2026-12-03T00:00:09.000Z"],
-      ["req_2", "2026-12-03T00:00:20.000Z", "2026-12-03T00:01:00.000Z"],
+      ["req_1", undefined, "2026-12-03T00:00:09.000Z"],
+      ["req_2", undefined, "2026-12-03T00:01:00.000Z"],
     ]);
   });
 
-  it("starts a call at its own first line when nothing comes before it", () => {
-    const { calls } = claudeCodeCalls(at("req_1", "2026-12-03T00:00:05.000Z"));
-    expect([calls[0]?.started_at, calls[0]?.ended_at]).toEqual([
-      "2026-12-03T00:00:05.000Z",
-      "2026-12-03T00:00:05.000Z",
-    ]);
+  it("refuses a time that is a number, names no zone or does not parse", () => {
+    for (const time of [1764720000, "2026-12-03T00:00:05", "soon", undefined]) {
+      expect(claudeCodeCalls(at("req_1", time)).calls[0]?.ended_at).toBeUndefined();
+    }
   });
 
-  it("leaves a call untimed when its lines carry no readable time", () => {
-    const { calls } = claudeCodeCalls([at("req_1", undefined), at("req_1", "soon")].join("\n"));
-    expect(calls[0]?.started_at).toBeUndefined();
-    expect(calls[0]?.ended_at).toBeUndefined();
-  });
-
-  it("keeps the times on the calls the normalized transcript carries", () => {
+  it("keeps the time on the calls the normalized transcript carries", () => {
     const user = JSON.stringify({
       type: "user",
       uuid: "u1",
@@ -204,8 +192,6 @@ describe("claudeCodeCalls times", () => {
     });
     const out = CLAUDE_CODE_FORMAT.normalize([user, reply].join("\n"));
     const calls = Array.isArray(out) ? [] : (out.llm_calls ?? []);
-    expect(calls.map((c) => [c.id, c.started_at, c.ended_at])).toEqual([
-      ["req_1", "2026-12-03T00:00:00.000Z", "2026-12-03T00:00:04.000Z"],
-    ]);
+    expect(calls.map((c) => [c.id, c.ended_at])).toEqual([["req_1", "2026-12-03T00:00:04.000Z"]]);
   });
 });

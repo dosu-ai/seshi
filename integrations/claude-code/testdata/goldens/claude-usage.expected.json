@@ -58,7 +58,6 @@
     {
       "id": "req_011CUsage0001",
       "model": "claude-opus-9",
-      "started_at": "2026-09-02T00:00:00.000Z",
       "ended_at": "2026-09-02T00:00:02.000Z",
       "stop_reason": "tool_use",
       "request_id": "req_011CUsage0001",
@@ -72,7 +71,6 @@
     {
       "id": "req_011CUsage0002",
       "model": "claude-haiku-9",
-      "started_at": "2026-09-02T00:00:03.000Z",
       "ended_at": "2026-09-02T00:00:04.000Z",
       "stop_reason": "end_turn",
       "request_id": "req_011CUsage0002",
