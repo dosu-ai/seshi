@@ -47,7 +47,12 @@ export function legacyHookPrograms(
   hooks: readonly (readonly [string, readonly unknown[]])[],
   corroborated: (program: string) => boolean,
   known: readonly string[],
-): { programs: string[]; unresolved: string[]; possibleReplacements: string[] } {
+): {
+  programs: string[];
+  unresolved: string[];
+  possibleReplacements: string[];
+  recognized: boolean;
+} {
   const events = new Map<string, Set<string>>();
   for (const [event, entries] of hooks) {
     const form = new RegExp(
@@ -81,7 +86,7 @@ export function legacyHookPrograms(
         (!recognized || seen.size === hooks.length || corroborated(program)),
     )
     .map(([program]) => program);
-  return { programs: recovered, unresolved: ambiguous, possibleReplacements };
+  return { programs: recovered, unresolved: ambiguous, possibleReplacements, recognized };
 }
 
 /** Whether the status line, or the saved one, is exactly what seshi writes for a program. */

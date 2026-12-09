@@ -54,6 +54,7 @@ import {
   type CaptureInstallPlan,
   capturePlanSummary,
   planCaptureInstall,
+  publicPlan,
   run as runCaptureCmd,
 } from "./capture";
 import { pathsOf } from "./capture-host";
@@ -1236,7 +1237,7 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
       {
         dry_run: true,
         existing_destination: { mode: "server", url: existingServer, config: account.cliFile },
-        plan,
+        plan: publicPlan(plan),
       },
       () => [
         `This machine already sends sessions to ${printable(existingServer)} (${showPath(account.cliFile)}).`,

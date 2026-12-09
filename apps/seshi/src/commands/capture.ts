@@ -393,6 +393,22 @@ export function capturePlanSummary({
   return { agent, detected, files, notes, error, blocked };
 }
 
+/** The command as a preview shows it: the program, its arguments redacted. */
+function publicCommand(command: readonly string[]): string[] {
+  return command.map((word, i) =>
+    i === 0 && SIMPLE_PROGRAM_NAME.test(commandLine([word])) ? word : "<redacted>",
+  );
+}
+
+/** A plan as a preview prints it, without launcher arguments. */
+export function publicPlan(plan: CaptureInstallPlan) {
+  return {
+    ...plan,
+    agents: plan.agents.map(capturePlanSummary),
+    command: publicCommand(plan.command),
+  };
+}
+
 /** The agents of a plan install would leave out: those it cannot read, and those blocked. */
 function notInstallable(plan: Pick<CaptureInstallPlan, "agents">): CaptureAgentPlan[] {
   return plan.agents.filter((a) => a.error !== undefined || a.blocked);
@@ -567,9 +583,7 @@ async function installPreview(
         action: plan.stateAction,
         ...(plan.stateError !== undefined ? { error: plan.stateError } : {}),
       },
-      command: plan.command.map((word, i) =>
-        i === 0 && SIMPLE_PROGRAM_NAME.test(commandLine([word])) ? word : "<redacted>",
-      ),
+      command: publicCommand(plan.command),
       ...(entry !== undefined ? { service: { planned: true, entry, note: SERVICE_PREVIEW } } : {}),
     },
     () =>
@@ -721,12 +735,20 @@ function configuredHookPrograms(
   context: InstallContext,
   agents: CaptureState["agents"] | undefined,
 ) {
-  if (!agents?.[agent.name]) return undefined;
   const found = agent.installer?.legacyPrograms?.(context);
-  if (!found || !installedCommand({ agents }, agent.name)) return found;
-  // A program another seshi setting names stays seshi's; any other needs the person's answer.
+  if (!found || olderInstall(agents, agent.name)) return found;
+  // With no record, only hooks beside a recognized install are in question: after an uninstall
+  // that kept another program, the next install leaves it alone.
+  if (!agents?.[agent.name] && !found.recognized) return undefined;
+  // Recorded, or with no record to read: a program another seshi setting names stays seshi's;
+  // any other in place of a capture hook needs the person's answer.
   const unresolved = (found.possibleReplacements ?? []).filter((p) => !found.programs.includes(p));
   return { ...found, unresolved };
+}
+
+/** An install from before the state recorded its command. */
+function olderInstall(agents: CaptureState["agents"] | undefined, name: string): boolean {
+  return agents?.[name] !== undefined && !installedCommand({ agents }, name);
 }
 
 const SIMPLE_PROGRAM_NAME = /^(?:[\w./\\:-]+|"[\w ./\\:-]+"|'[\w ./\\:-]+')$/;
