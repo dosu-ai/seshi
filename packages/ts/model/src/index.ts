@@ -81,6 +81,13 @@ export {
 export { upgradeMetadata, upgradeTrace } from "./legacy";
 export { type ParseOptions, parseTrace } from "./parse";
 export { canonicalJson, PrefixHash, prefixSha256, ResumableSha256 } from "./prefix-hash";
+export {
+  MAX_PULL_REQUESTS,
+  mergePullRequests,
+  type PullRequestLink,
+  pullRequestOfUrl,
+  pullRequestsInRecords,
+} from "./pull-requests";
 export type {
   OtlpAnyValue,
   OtlpKeyValue,

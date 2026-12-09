@@ -1,4 +1,4 @@
-# Serverless mode (F11)
+# Serverless mode
 
 A team can run seshi with no server. Each laptop's CLI runs the whole pipeline (normalize,
 redact, filter, model review) and writes its owner's sessions straight to one shared bucket,

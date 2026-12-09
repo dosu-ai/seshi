@@ -235,8 +235,22 @@ export function unwrapNestedSeshiNotify(
 ): string[] {
   const known = [commandLine(own), ...commands];
   let chain = [...notify];
-  for (let end = notifyEnd(chain, known); end >= 0; end = notifyEnd(chain, known)) {
+  let end = notifyEnd(chain, known);
+  if (end < 0) return chain;
+  // A custom notifier can chain an independent default notifier. Only unwrap nested defaults
+  // when the outer notifier or one of the known install commands is itself a default.
+  const unwrapDefault = [...known, commandLine(chain.slice(0, end - HOOK_WORDS.length))].some(
+    (program) => isSeshiCommand(program, []),
+  );
+  while (end >= 0) {
     chain = chain.slice(end + 1);
+    end = notifyEnd(chain, known);
+    if (
+      end >= 0 &&
+      !unwrapDefault &&
+      isSeshiCommand(commandLine(chain.slice(0, end - HOOK_WORDS.length)), [])
+    )
+      break;
   }
   return chain;
 }
@@ -358,10 +372,20 @@ function noticeConfig(context: InstallContext): { path: string; config: Record<s
   const commands = installedCommandLines(context, skillsDir(context));
   for (const { event, matcher, timeout } of LIFECYCLE) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-    const groups = groupsOf(table[event]);
-    const ours = groups.flatMap((g) => (g.hooks ?? []).filter(ourHook(commands)));
-    if (ours.length > 0) for (const hook of ours) Object.assign(hook, { command, timeout });
-    else
+    const matchers = new Set<string | undefined>();
+    // Rewrite seshi's hook in place; drop a duplicate under the same matcher.
+    const groups = groupsOf(table[event]).flatMap((group) => {
+      if (!Array.isArray(group.hooks)) return [group];
+      const hooks = group.hooks.filter((hook) => {
+        if (!ourHook(commands)(hook)) return true;
+        if (matchers.has(group.matcher)) return false;
+        Object.assign(hook, { command, timeout });
+        matchers.add(group.matcher);
+        return true;
+      });
+      return hooks.length > 0 || group.hooks.length === 0 ? [{ ...group, hooks }] : [];
+    });
+    if (matchers.size === 0)
       groups.push({
         ...(matcher ? { matcher } : {}),
         hooks: [{ type: "command", command, timeout }],
@@ -446,6 +470,7 @@ export const codexInstaller: Installer = {
     const candidates: string[] = [];
     let words: string[] =
       Array.isArray(notify) && notify.every((w) => typeof w === "string") ? notify : [];
+    const knownDefault = known.some((program) => isSeshiCommand(program, []));
     while (words.length) {
       // Walk nested wrappers; a notify-only install predates the hooks and the skill.
       const recognized = notifyEnd(words, known);
@@ -459,7 +484,10 @@ export const codexInstaller: Installer = {
                 (i + HOOK_WORDS.length === words.length || words[i + HOOK_WORDS.length] === "--"),
             );
       if (at < 0) break;
-      candidates.push(commandLine(words.slice(0, at)));
+      const program = commandLine(words.slice(0, at));
+      candidates.push(program);
+      // A restored default notifier owns its downstream chain, including hook-shaped callbacks.
+      if (!knownDefault && isSeshiCommand(program, [])) break;
       words = words.slice(at + HOOK_WORDS.length + 1);
     }
     const legacy = legacyHookPrograms(AGENT, hooks, (p) => candidates.includes(p), known);
@@ -526,6 +554,10 @@ export const codexInstaller: Installer = {
       const chain = unwrapNestedSeshiNotify(current.notify, context.command, commands);
       changes.push({ path, text: withNotify(current.text, chain.length > 0 ? chain : null) });
       if (chain.length > 0) notes.push("Codex's original notify program is restored");
+      if (isSeshiNotify(chain))
+        notes.push(
+          "The restored notifier still runs seshi capture. To remove it, run seshi capture uninstall codex --command seshi.",
+        );
     }
     changes.push(...planNotice(context));
     const skill = removeSkill(skillsDir(context));

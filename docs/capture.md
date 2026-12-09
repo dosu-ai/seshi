@@ -1,4 +1,4 @@
-# Capturing sessions (F9)
+# Capturing sessions
 
 seshi captures coding-agent sessions as they happen. Hooks in each agent hand every turn to
 seshi; a background uploader sends what is new to the team's server (or, in serverless mode,
@@ -18,7 +18,7 @@ agent turn ──▶ seshi hook ──▶ spool ──▶ seshi daemon (uploader
 
 ## Installing
 
-Sign in to your team's server first (`seshi login`, [cli.md](cli.md#signing-in-f82)), or set
+Sign in to your team's server first (`seshi login`, [cli.md](cli.md#signing-in)), or set
 this machine up to write a bucket directly (`seshi init --serverless`,
 [serverless.md](serverless.md)), then:
 
@@ -33,7 +33,7 @@ An agent is found by its settings folder (`~/.claude`, `~/.codex`, …). Claude 
 by `claude` on the PATH, so one installed but never started gets its hooks too; `install`
 creates its settings file.
 
-| Agent | What `install` writes | Events (F9.2) |
+| Agent | What `install` writes | Events |
 |---|---|---|
 | Claude Code | hooks, the status line and the `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (`CLAUDE_CONFIG_DIR` moves them) | SessionStart, Stop, SubagentStop, PreCompact, SessionEnd |
 | Codex | `notify` in `~/.codex/config.toml` (`CODEX_HOME` moves it); a `notify` program already there keeps running, after seshi's. SessionStart and UserPromptSubmit hooks in `~/.codex/hooks.json` for the notice and `$session-capture`, and the `$session-capture` skill in `~/.agents/skills/session-capture/` | notify, plus the sweep of `~/.codex/sessions`; SessionStart and UserPromptSubmit only for the notice and `$session-capture` |
@@ -120,8 +120,17 @@ is in Claude Code and Droid (`SESHI_SESSION_ID`, set by their SessionStart hook)
 (`CODEX_THREAD_ID`) and in Copilot CLI (`COPILOT_AGENT_SESSION_ID`); in Grok Build it is the one Grok Build session seen in the current folder in the
 past day.
 
-Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
-the agent's PATH; `--command <program>` names it, and the state records it. seshi knows its entries by that command, the recorded one, or the one in the skill it wrote, and by a `seshi` binary. Reinstall updates `npx -y seshi` hooks in place. If an installed event has only an unfamiliar hook in seshi's form, such as `env FOO=1 seshi hook claude-code Stop`, reinstall asks whose it is before adding a second hook. For an install from before the state recorded the command, a program in seshi's form (`<program> hook <agent> <event>`) counts when the status line or Codex's notifier names it too. When seshi cannot tell whose one is, install and uninstall stop and list it: `seshi capture uninstall <agent> --command <program>` takes out one that runs seshi, `--keep-command <program>` keeps another tool's. A Claude Code plugin with the same hooks and
+Hooks run the compiled seshi binary by its absolute path, or `seshi` from the agent's PATH.
+Use `--command <program>` to install through a wrapper. On reinstall, seshi recognizes the
+command you give it, the one it recorded, the one in its skill, and standard launchers such as
+`npx -y seshi`. It also recognizes a wrapper used for every capture event when the status line
+or Codex notifier names it too.
+
+If an unfamiliar command has replaced a capture hook, seshi asks whose it is. Run
+`seshi capture uninstall <agent> --command <program>` for a wrapper that runs seshi, or
+`seshi capture uninstall <agent> --keep-command <program>` for another tool. Then reinstall.
+
+A Claude Code plugin with the same hooks and
 skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
 managed settings. To wire up every agent for every user of a fleet's machines, see
 [fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
@@ -327,7 +336,7 @@ session's first turn.
 seshi does not capture Cursor Cloud agents through hooks. A cloud agent's VM writes no transcript
 file for a hook to upload, and committed hooks would need a seshi install and secrets in every
 repository. Cloud agents are read from Cursor's Cloud Agents API instead, by a
-[Cursor Cloud source](cursor-cloud.md) (F7): a poller lists each agent's runs and stores their
+[Cursor Cloud source](cursor-cloud.md): a poller lists each agent's runs and stores their
 event streams, with nothing in the repository and nothing on the VM.
 
 An earlier seshi could commit hooks for cloud agents (`seshi capture install cursor --project`).
@@ -416,7 +425,7 @@ CLI or cloud session's results.
 ## What is captured
 
 One decision function judges every session, the same for hooks, the sweep, the status line and
-`seshi upload` (F9.3):
+`seshi upload`:
 
 1. **Shared rules can only turn capture off, and always win.** The org's exclude list, which
    the server holds and the uploader downloads ([below](#the-orgs-exclude-list-on-a-laptop)),
@@ -494,7 +503,7 @@ With no session named, `share` finds it as `capture off --session` does, and act
 machine uploaded it (`<id>~<n>` after a `capture off` and `on`), with its subagents' sessions.
 It needs no sign-in beyond the one the uploader uses: the device token a laptop uploads with may
 share and unshare its owner's own sessions, and still reads no session or trace: a share
-answers with only that session's metadata (X5.10). A session not
+answers with only that session's metadata. A session not
 uploaded yet (before its first turn ends) or turned off has nothing on the server to share, and
 `share` says so, for a session named on the command line too. `--session` takes the id alone
 or as `sessions ls` prints it (`claude-code/<id>`). It is `seshi sessions visibility <format> <id> org|owner` underneath; an admin
@@ -562,7 +571,10 @@ agent, [cursor-cloud.md](cursor-cloud.md#the-orgs-tool-call-redaction-list)) and
 any upload whose `repo` an entry names (a laptop running an older seshi, or one whose copy of
 the list is old). It redacts the normalized records the same way: a tool call's arguments and
 its result, what a background task or a command the person ran returned in the conversation,
-and every text of a subagent's session (usually leaving too little to keep). What is only in a
+and every text of a subagent's session (usually leaving too little to keep). A call the rules
+withhold (reading a sensitive file, running a secret command) is judged on its arguments before
+they are blanked, and its result stored as `[redacted:sensitive-file]` or
+`[redacted:secret-output]`, as in any other repository. What is only in a
 raw log's structure, a compaction's summary, cannot be told apart in the records and comes
 through from an older laptop as it was.
 
@@ -695,7 +707,7 @@ instead).
 ## The uploader
 
 Hooks only append a small file per event to the spool and exit, always with 0 and no output, in
-a few milliseconds (X3.3); Grok Build's tool-result hooks write the result beside the session instead,
+a few milliseconds; Grok Build's tool-result hooks write the result beside the session instead,
 and start no uploader ([above](#tool-results-in-grok-build)). The uploader (`seshi daemon`) is started by a hook when it is not
 running and stops after five idle minutes; one runs per machine. While uploads or retractions
 wait to retry (the server is down, the network is out), it is not idle: it keeps running and
@@ -828,7 +840,7 @@ session is written holds every upload (`bucket refused`), since it is about the 
 session; with a server, a `403` for one session is not a hold: that session waits until its
 transcript changes.
 
-### Redacting before upload (F2.4)
+### Redacting before upload
 
 Nothing a rule knows leaves the machine. Before each piece is sent, the uploader replaces its
 tool calls' detail when the org lists the session's place in `capture.redact_tool_calls` (see
@@ -850,7 +862,7 @@ upload of a session this machine stored may get `409 conflict`, and is sent agai
 the rule packs its settings name (the bucket's shared settings and this machine's own), so
 nothing is fetched.
 
-## Retraction (F9.7)
+## Retraction
 
 Turning a session off stops its uploads and removes what was uploaded. Each session has a random
 secret that only its hash ever leaves this machine with; turning the session off sends the
@@ -1009,7 +1021,7 @@ the server stored them.
 
 ## Not yet
 
-- Cursor Cloud agents, through Cursor's API (F7).
+- Cursor Cloud agents, through Cursor's API.
 - Grok Build subagents (`agent-transcripts/<id>/subagents/`), and their tool results.
 - Tool results for Grok Build sessions stored before seshi kept them, from Grok Build's database
   ([above](#tool-results-in-grok-build)): shell and MCP results only, IDE sessions only.

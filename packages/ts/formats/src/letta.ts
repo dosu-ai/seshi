@@ -10,6 +10,7 @@ import type {
   FormatDetection,
   NormalizedRecord,
   NormalizedTranscript,
+  PullRequestLink,
 } from "@seshi/model";
 import { attachCalls, type SourceCalls } from "./calls";
 import type { Injected, RecordLabels } from "./injected";
@@ -44,6 +45,9 @@ export interface LettaAdapterOptions {
    * `size` (its length before the library's cut) either way; this adds `bytes` and the hook's
    * cut. */
   toolSizes?: (transcript: string, chunk?: Chunk) => SourceToolSizes | undefined;
+  /** The pull requests the transcript (or chunk) records the agent opening, from rows the
+   * library does not read (Claude Code's `pr-link`). */
+  pullRequests?: (transcript: string) => PullRequestLink[];
 }
 
 interface Canonical {
@@ -190,7 +194,10 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
         finish ? finish(records, transcript) : records,
         chunk ? undefined : options.agentVersion?.(transcript),
       );
-      return calls ? attachCalls(finished, calls(transcript, chunk)) : finished;
+      const out = calls ? attachCalls(finished, calls(transcript, chunk)) : finished;
+      const pull_requests = options.pullRequests?.(transcript);
+      if (!pull_requests || pull_requests.length === 0) return out;
+      return Array.isArray(out) ? { records: out, pull_requests } : { ...out, pull_requests };
     },
   };
 }

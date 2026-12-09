@@ -16,6 +16,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -965,6 +966,127 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       },
     );
 
+    it.each(["--command", "--keep-command"])(
+      "places a hand-quoted launcher with %s",
+      async (flag) => {
+        expect((await install()).code).toBe(0);
+        const settings = read();
+        const launcher = "'/opt/tools/audit'";
+        settings.hooks.Stop[0].hooks[0].command = `${launcher} hook claude-code Stop`;
+        writeFileSync(settingsFile(), JSON.stringify(settings));
+        const stopped = await install();
+        expect(stopped.code).not.toBe(0);
+        expect(stopped.out + stopped.err).toContain(launcher);
+        const run = await machine.seshi(["capture", "uninstall", "claude-code", flag, launcher]);
+        expect(run.code).toBe(0);
+        const stop = (read().hooks?.Stop ?? []) as { hooks: { command: string }[] }[];
+        expect(stop.flatMap((g) => g.hooks.map((h) => h.command))).toEqual(
+          flag === "--command" ? [] : [`${launcher} hook claude-code Stop`],
+        );
+        expect((await install()).code).toBe(0);
+      },
+    );
+
+    it("keeps a neighboring shell wildcard distinct from a recorded literal argument", async () => {
+      const literal = 'wrap "*"';
+      const wildcard = { hooks: [{ type: "command", command: "wrap * hook claude-code Stop" }] };
+      expect((await install("--command", literal)).code).toBe(0);
+      const settings = read();
+      settings.hooks.Stop.push(wildcard);
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect((await install("--command", literal)).code).toBe(0);
+      expect(read().hooks.Stop).toEqual(settings.hooks.Stop);
+      expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+      expect(read().hooks).toEqual({ Stop: [wildcard] });
+    });
+
+    it("keeps current and recorded launcher arguments out of migration output", async () => {
+      expect((await install("--command", "env TOKEN=fixture-value wrapper")).code).toBe(0);
+      for (const flags of [["--dry-run", "--json"], ["--dry-run"], ["--json"]]) {
+        const run = await install("--command", "env TOKEN=new-value wrapper", ...flags);
+        expect(run.code).toBe(0);
+        expect(run.out + run.err).not.toContain("fixture-value");
+        expect(run.out + run.err).not.toContain("new-value");
+      }
+    });
+
+    it("omits bare environment assignments from ownership diagnostics", async () => {
+      expect((await install()).code).toBe(0);
+      const settings = read();
+      settings.hooks.Stop[0].hooks[0].command = "TOKEN=fixture-value hook claude-code Stop";
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      for (const flags of [[], ["--json"]]) {
+        const result = await install(...flags);
+        expect(result.code).not.toBe(0);
+        expect(result.out + result.err).toContain("see settings for the full command");
+        expect(result.out + result.err).not.toContain("fixture-value");
+      }
+      expect(read()).toEqual(settings);
+    });
+
+    it("reinstalls and removes a hook with trailing spaces or tabs", async () => {
+      expect((await install()).code).toBe(0);
+      const original = read();
+      const edited = read();
+      edited.hooks.Stop[0].hooks[0].command += " \t ";
+      writeFileSync(settingsFile(), JSON.stringify(edited));
+      expect((await install()).code).toBe(0);
+      expect(read()).toEqual(original);
+      writeFileSync(settingsFile(), JSON.stringify(edited));
+      expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+      expect(read()).toEqual({});
+    });
+
+    it.each([
+      [String.raw`C:\Tools\team-wrapper.exe`, String.raw`C:\Tools\team-wrapper.exe`],
+      [
+        String.raw`"\\fileserver\Tool Share\wrapper.exe"`,
+        String.raw`"\\fileserver\Tool Share\wrapper.exe"`,
+      ],
+      ['"/opt/R&D tools/team-wrapper"', "'/opt/R&D tools/team-wrapper'"],
+      [String.raw`node "C:\Team Tools\wrapper.js"`, String.raw`node "C:\Team Tools\wrapper.js"`],
+      [
+        String.raw`node "\\server\Tool Share\wrap.js"`,
+        String.raw`node "\\server\Tool Share\wrap.js"`,
+      ],
+      [String.raw`node "C:\Team Tools\\"`, String.raw`node "C:\Team Tools\\"`],
+      [String.raw`node "\\server\Team Tools\\"`, String.raw`node "\\server\Team Tools\\"`],
+    ])("resolves the literal wrapper %s after its spelling changes", async (installed, edited) => {
+      expect((await install("--command", installed)).code).toBe(0);
+      const settings = read();
+      settings.hooks.Stop[0].hooks[0].command = `${edited} hook claude-code Stop`;
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect((await install("--command", installed)).code).toBe(0);
+      expect(read().hooks.Stop).toHaveLength(1);
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect(
+        (await machine.seshi(["capture", "uninstall", "claude-code", "--command", edited])).code,
+      ).toBe(0);
+      expect(read()).toEqual({});
+    });
+
+    it("records a quoted UNC wrapper as a network path", async () => {
+      const unc = String.raw`\\fileserver\Tool Share\wrapper.exe`;
+      expect((await install("--command", `"${unc}"`)).code).toBe(0);
+      expect(state().agents["claude-code"].command).toEqual([unc]);
+      expect(new Set(programs())).toEqual(new Set(['"//fileserver/Tool Share/wrapper.exe"']));
+    });
+
+    it("takes back a hand-edited launcher that the status line also names", async () => {
+      expect((await install()).code).toBe(0);
+      const settings = read();
+      const launcher = "env FOO=1 seshi";
+      for (const [event, groups] of Object.entries(settings.hooks)) {
+        (groups as { hooks: { command: string }[] }[])[0].hooks[0].command =
+          `${launcher} hook claude-code ${event}`;
+      }
+      settings.statusLine.command = `${launcher} statusline`;
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect((await install()).code).toBe(0);
+      expect(programs()).toEqual(Object.keys(settings.hooks).map(() => "seshi"));
+      expect(read().statusLine.command).toBe("seshi statusline");
+    });
+
     it.each(["seshi", "/opt/tools/company-wrapper"])(
       "asks before adding a hook beside a hand-edited %s launcher",
       async (program) => {
@@ -1217,7 +1339,11 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       expect((await run(action)).code).not.toBe(0);
       expect(readFileSync(config, "utf8")).toBe(nested);
     }
-    expect((await run("uninstall", "--keep-command", outer.join(" "))).code).not.toBe(0);
+    const kept = await run("uninstall", "--keep-command", outer.join(" "));
+    expect(kept.code).not.toBe(0);
+    // Its lifecycle hooks went: said so, and the agent stays recorded.
+    expect(kept.out + kept.err).toContain("partly removed");
+    expect(kept.out + kept.err).toContain("hooks.json");
     expect(state().agents.codex).toBeDefined();
     expect((await run("uninstall", "--command", outer.join(" "))).code).toBe(0);
     expect(readFileSync(config, "utf8")).not.toContain("notify");
@@ -1238,6 +1364,84 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect(readFileSync(path, "utf8")).toBe(edited);
     expect((await run("uninstall", "--command", launcher)).code).toBe(0);
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("restores a default notifier chained by a custom Codex launcher", async () => {
+    const dir = join(machine.dir, ".codex");
+    mkdirSync(dir, { recursive: true });
+    const run = (action: string, ...flags: string[]) =>
+      machine.seshi(["capture", action, "codex", ...flags]);
+    expect((await run("install", "--command", "team-wrapper")).code).toBe(0);
+    const config = join(dir, "config.toml");
+    const hook = ["hook", "codex", "notify"];
+    const inner = ["seshi", ...hook, "--", "audit", ...hook];
+    const nested = ["team-wrapper", ...hook, "--", ...inner];
+    writeFileSync(config, `notify = ${JSON.stringify(nested)}\n`);
+    expect((await run("install", "--command", "team-wrapper")).code).toBe(0);
+    expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({ notify: nested });
+    const result = await run("uninstall");
+    expect(result.code, result.out + result.err).toBe(0);
+    expect(result.out).toContain("still runs seshi capture");
+    expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({ notify: inner });
+    expect(state().agents.codex).toBeUndefined();
+    expect((await run("uninstall", "--command", "seshi")).code).toBe(0);
+    expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({
+      notify: ["audit", ...hook],
+    });
+  });
+
+  it.each(["missing record", "missing file", "damaged file"])(
+    "removes standard hooks and plugins with a %s",
+    async (condition) => {
+      const agents = ["claude-code", "opencode", "pi"];
+      const run = (action: string) => machine.seshi(["capture", action, ...agents, "--json"]);
+      const installed = await run("install");
+      expect(installed.code, installed.err).toBe(0);
+      const file = join(stateDir(), "state.json");
+      if (condition === "missing file") unlinkSync(file);
+      else if (condition === "damaged file") writeFileSync(file, "{damaged");
+      else writeFileSync(file, JSON.stringify({ ...state(), agents: {} }));
+      const removed = await run("uninstall");
+      expect(removed.code, removed.out + removed.err).toBe(0);
+      const reports = JSON.parse(removed.out).uninstalled;
+      expect(reports.map((report: { agent: string }) => report.agent).sort()).toEqual(agents);
+      for (const report of reports) expect(report.changed.length).toBeGreaterThan(0);
+      const settings = JSON.parse(
+        readFileSync(join(machine.dir, ".claude", "settings.json"), "utf8"),
+      );
+      expect(settings.hooks).toBeUndefined();
+      for (const report of reports.filter((r: { agent: string }) => r.agent !== "claude-code")) {
+        for (const path of report.changed) expect(existsSync(path)).toBe(false);
+      }
+      if (condition === "damaged file") expect(readFileSync(file, "utf8")).toBe("{damaged");
+    },
+  );
+
+  it("keeps one Codex lifecycle hook per matcher when moving to another command", async () => {
+    const dir = join(machine.dir, ".codex");
+    mkdirSync(dir, { recursive: true });
+    const install = (...flags: string[]) =>
+      machine.seshi(["capture", "install", "codex", ...flags]);
+    expect((await install("--command", "/opt/wrap-a")).code).toBe(0);
+    const path = join(dir, "hooks.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    // An older seshi left its default hooks beside the wrapper's.
+    config.hooks.SessionStart.push({
+      matcher: "startup|resume",
+      hooks: [{ type: "command", command: "seshi hook codex SessionStart", timeout: 5 }],
+    });
+    config.hooks.UserPromptSubmit.push({
+      hooks: [{ type: "command", command: "seshi hook codex UserPromptSubmit", timeout: 20 }],
+    });
+    writeFileSync(path, JSON.stringify(config));
+    expect((await install("--command", "/opt/wrap-b")).code).toBe(0);
+    const hooks = JSON.parse(readFileSync(path, "utf8")).hooks;
+    for (const event of ["SessionStart", "UserPromptSubmit"]) {
+      const groups = hooks[event] as { hooks: { command: string }[] }[];
+      expect(groups.flatMap((g) => g.hooks.map((h) => h.command))).toEqual([
+        `/opt/wrap-b hook codex ${event}`,
+      ]);
+    }
   });
 
   it.each([false, true])(

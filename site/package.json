@@ -1,0 +1,29 @@
+{
+  "name": "seshi-site",
+  "private": true,
+  "description": "The seshi documentation site: Astro and Starlight, built from docs/ and spec/openapi.yaml and published to GitHub Pages.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "sync": "node scripts/sync-docs.ts",
+    "dev": "node scripts/sync-docs.ts && astro dev",
+    "build": "node scripts/sync-docs.ts && astro build",
+    "preview": "astro preview",
+    "test": "node --test scripts/*.test.ts"
+  },
+  "dependencies": {
+    "@astrojs/markdown-satteri": "0.4.10",
+    "@astrojs/starlight": "0.43.2",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource-variable/manrope": "5.3.2",
+    "astro": "7.4.14",
+    "sharp": "0.35.6",
+    "starlight-links-validator": "0.27.1",
+    "starlight-llms-txt": "0.12.0",
+    "starlight-openapi": "0.27.2",
+    "yaml": "2.9.1"
+  }
+}

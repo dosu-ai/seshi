@@ -1,3 +1,4 @@
+import type { PullRequestLink } from "./generated/trace";
 import type { LlmCall } from "./schemas/trace";
 import type { NormalizedRecord } from "./schemas/trajectory";
 import type { SpanAdapter } from "./spans";
@@ -35,10 +36,14 @@ export interface FormatDetection {
   record?: (row: JsonObject) => boolean;
 }
 
-/** A transcript's records with the LLM calls their `llm_call` fields name. */
+/** A transcript's records with the LLM calls their `llm_call` fields name, and the pull requests
+ * the agent recorded. */
 export interface NormalizedTranscript {
   records: NormalizedRecord[];
   llm_calls?: LlmCall[];
+  /** The pull requests the transcript says the agent opened, from what the agent recorded about
+   * them rather than from the records (Claude Code's `pr-link` rows). */
+  pull_requests?: PullRequestLink[];
 }
 
 /** A document that holds other sessions as well as its own (an ATIF document's embedded

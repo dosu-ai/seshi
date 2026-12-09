@@ -215,7 +215,7 @@ bun run seshi -- --help     # the binary, from source
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the repository layout and what a change needs, and
-[docs/releasing.md](docs/releasing.md) how releases are cut. The decisions behind the design are
+[RELEASING.md](RELEASING.md) how releases are cut. The decisions behind the design are
 in [docs/seshi/design-decisions.html](docs/seshi/design-decisions.html).
 
 ## License

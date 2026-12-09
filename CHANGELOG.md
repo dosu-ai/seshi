@@ -1,3 +1,22 @@
+## [0.59.1](https://github.com/dosu-ai/seshi/compare/v0.59.0...v0.59.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **pipeline:** coalesce StoreHealthCounters writes to stay within object-store rate limits ([#221](https://github.com/dosu-ai/seshi/issues/221)) ([6c95910](https://github.com/dosu-ai/seshi/commit/6c95910b7595bc941d2b7a089e5ff47d1cd4d8a3))
+
+# [0.59.0](https://github.com/dosu-ai/seshi/compare/v0.58.0...v0.59.0) (2026-12-08)
+
+
+### Bug Fixes
+
+* **explore:** draw the dropdown caret and lay the session list out at any width ([#209](https://github.com/dosu-ai/seshi/issues/209)) ([ba19e4e](https://github.com/dosu-ai/seshi/commit/ba19e4e62bc8a974ddd2febeb0742ab8668c9e51))
+
+
+### Features
+
+* **docs:** publish the docs as a Starlight site on GitHub Pages ([#212](https://github.com/dosu-ai/seshi/issues/212)) ([a3abbd6](https://github.com/dosu-ai/seshi/commit/a3abbd6cf89edd2bdb99f2c737f44cbcc26856c2))
+
 # [0.58.0](https://github.com/dosu-ai/seshi/compare/v0.57.0...v0.58.0) (2026-12-08)
 
 

@@ -659,6 +659,21 @@ class LlmCall(Response):
     session's whole list of records (the meta record is 0), in the order it was sent them."""
 
 
+class PullRequestLink(Response):
+    """A pull request (merge request) a trace's upload showed."""
+
+    repo: str
+    """The repository, normalized as a session's ``repo`` is (``github.com/acme/app``)."""
+    number: int
+    url: str
+    relation: Literal["created", "referenced"]
+    """``created``: the session opened it. ``referenced``: it appeared in a tool result."""
+    source: Literal["agent", "tool_output"]
+    """``agent``: a record the agent wrote about it. ``tool_output``: a tool result printed it."""
+    tool_call_id: str | None = None
+    at: str | None = None
+
+
 class TraceMetadata(Response):
     cwd: str | None = None
     git_branch: str | None = None
@@ -672,6 +687,8 @@ class TraceMetadata(Response):
     normalizer: Normalizer | None = None
     labels: dict[str, str] | None = None
     """The labels the write that stored this trace carried."""
+    pull_requests: list[PullRequestLink] | None = None
+    """The pull requests the upload that wrote this trace showed, read before redaction."""
 
 
 class Trace(Response):
