@@ -34,9 +34,12 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   onPath,
   plannedJson,
   planSkill,
@@ -336,7 +339,7 @@ function groupsOf(table: HooksTable, event: string): HookGroup[] {
   return Array.isArray(groups) ? groups : [];
 }
 
-function hasOurs(groups: HookGroup[], own: string): boolean {
+function hasOurs(groups: HookGroup[], own: readonly string[]): boolean {
   return groups.some((g) => (g.hooks ?? []).some((h) => isSeshiHook(h.command, AGENT, own)));
 }
 
@@ -356,14 +359,13 @@ function planUninstall(context: InstallContext): FileChange[] {
   if (!existsSync(path)) return [];
   const settings = readJsonConfig(path);
   const table = hooksOf(settings);
+  const also = installedCommandLines(context, skillsDir(context));
   let touched = false;
   for (const event of Object.keys(table)) {
     const groups = groupsOf(table, event);
     const kept: HookGroup[] = [];
     for (const group of groups) {
-      const hooks = (group.hooks ?? []).filter(
-        (h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)),
-      );
+      const hooks = (group.hooks ?? []).filter((h) => !isSeshiHook(h.command, AGENT, also));
       if (hooks.length !== (group.hooks ?? []).length) touched = true;
       if (hooks.length > 0 || group.hooks === undefined) kept.push({ ...group, hooks });
     }
@@ -375,7 +377,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   }
   if (Object.keys(table).length === 0) delete settings.hooks;
   else settings.hooks = table;
-  const status = detachStatusLine(settings, statusTarget(context));
+  const status = detachStatusLine(settings, statusTarget(context), context.command, also);
   return [
     ...status.remove.map((file) => ({ path: file })),
     ...(touched || status.touched ? [{ path, text: jsonText(settings) }] : []),
@@ -388,27 +390,43 @@ function prepare(context: InstallContext) {
   const path = settingsPath(context);
   const settings = readJsonConfig(path);
   const table = hooksOf(settings);
+  const also = installedCommandLines(context, skillsDir(context));
   for (const event of CLAUDE_CODE_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-    const groups = groupsOf(table, event);
-    let found = false;
-    for (const group of groups) {
-      for (const hook of group.hooks ?? []) {
-        if (isSeshiHook(hook.command, AGENT, commandLine(context.command))) {
-          hook.command = command;
-          found = true;
-        }
-      }
-    }
-    if (!found) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
+    const matchers = new Set<string | undefined>();
+    // Move seshi's hook in place, keeping its settings; drop a duplicate under the same matcher.
+    const groups = groupsOf(table, event).flatMap((group) => {
+      if (group.hooks === undefined) return [group];
+      const hooks = group.hooks.filter((hook) => {
+        if (!isSeshiHook(hook.command, AGENT, also)) return true;
+        if (matchers.has(group.matcher)) return false;
+        hook.command = command;
+        matchers.add(group.matcher);
+        return true;
+      });
+      return hooks.length > 0 || group.hooks.length === 0 ? [{ ...group, hooks }] : [];
+    });
+    if (matchers.size === 0) groups.push({ hooks: [{ type: "command", command, timeout: 30 }] });
     table[event] = groups;
   }
   settings.hooks = table;
   const target = statusTarget(context);
-  return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
+  return { path, settings, target, ...attachStatusLine(settings, context.command, target, also) };
 }
 
 export const claudeCodeInstaller: Installer = {
+  legacyPrograms(context) {
+    const settings = readJsonConfig(settingsPath(context));
+    const table = hooksOf(settings);
+    return legacyHookPrograms(
+      AGENT,
+      CLAUDE_CODE_EVENTS,
+      (event) => groupsOf(table, event).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
+      legacyStatusLine(settings, statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
+    );
+  },
+
   // A Claude Code that was installed but never started has no ~/.claude yet: its binary on the
   // PATH counts too, and install creates the settings file.
   detect: (host) => existsSync(claudeDir(host)) || onPath(host, "claude"),
@@ -454,14 +472,15 @@ export const claudeCodeInstaller: Installer = {
     const present = existsSync(path);
     const settings = present ? readJsonConfig(path) : {};
     const table = present ? hooksOf(settings) : {};
-    const missing = CLAUDE_CODE_EVENTS.filter(
-      (e) => !hasOurs(groupsOf(table, e), commandLine(context.command)),
-    );
+    const commands = installedCommandLines(context, skillsDir(context));
+    const missing = CLAUDE_CODE_EVENTS.filter((e) => !hasOurs(groupsOf(table, e), commands));
     const notes: string[] = [];
     if (present && missing.length > 0 && missing.length < CLAUDE_CODE_EVENTS.length) {
       notes.push(`hooks missing for ${missing.join(", ")}: run seshi capture install claude-code`);
     }
-    notes.push(...statusLineNotes(settings, statusTarget(context), AGENT));
+    notes.push(
+      ...statusLineNotes(settings, statusTarget(context), AGENT, context.command, commands),
+    );
     const skill = skillStatus(skillsDir(context));
     return {
       installed: present && missing.length === 0,

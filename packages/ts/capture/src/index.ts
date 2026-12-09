@@ -81,6 +81,7 @@ export {
   emptyState,
   endPause,
   freeze,
+  installedCommand,
   isPaused,
   labelsOpen,
   MAX_PAUSES,
