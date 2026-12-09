@@ -369,9 +369,9 @@ A session that is captured shows:
 - `Session Capture: capturing`, with `uploads go to:` your server.
 
 Two lines in that output look wrong and aren't. `claude-code not installed` means seshi found no
-hooks in `~/.claude/settings.json`, and in a cloud session the hooks come from the plugin instead.
-`uploader: not running · 0 queued` is true until the first turn ends, since the hook that ends a
-turn starts the uploader.
+hooks in `~/.claude/settings.json`, and in a cloud session the hooks come from the plugin or the
+repository instead. `uploader: not running · 0 queued` is true until the first turn ends, since
+the hook that ends a turn starts the uploader.
 
 When something is missing (with the plugin; with committed hooks, `seshi capture status` alone is
 the check):
@@ -382,15 +382,15 @@ the check):
   group configurations, each group's needs it).
 - **No `cloud-setup.log`**: the setup is still running, or it never ran. The first turn doesn't
   wait for it, and it can take up to three minutes (the hook's timeout), most of it installing
-  seshi. Send the prompt again after that. If the log is still missing, the plugin's SessionStart
-  never ran in this session, and more messages won't run it. Check the two lines above, then
+  seshi. Send the prompt again after that. If the log is still missing, the setup didn't run or
+  timed out, and more messages won't run SessionStart again. Check the two lines above, then
   start a new session.
 - **`could not sign in`** in the log: the server's host is not an allowed domain, or its network
   secret is missing.
 
-Send one more message so a turn ends, and have it run `seshi capture status` again. The session's
-id is now a key under `recent sessions:`. The first check may not list it, since SessionStart
-records nothing. Then, from your own machine, signed in as an admin:
+Send one more message so a turn ends, and have it run `seshi capture status` again. The session is
+now under `recent sessions:` as `claude-code:<id>`. The first check may not list it, since
+SessionStart records nothing. Then, from your own machine, signed in as an admin:
 `seshi sessions ls --all --owner <the token's owner>` (`alice@acme.com`, or `svc:claude-cloud`)
 lists `claude-code/<that id>`.
 
