@@ -46,11 +46,13 @@
   "llm_calls": [
     {
       "id": "a1",
-      "model": "claude-x"
+      "model": "claude-x",
+      "ended_at": "2026-09-01T00:00:05.000Z"
     },
     {
       "id": "a2",
-      "model": "claude-x"
+      "model": "claude-x",
+      "ended_at": "2026-09-01T00:00:06.000Z"
     }
   ]
 }
