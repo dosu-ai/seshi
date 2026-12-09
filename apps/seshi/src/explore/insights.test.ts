@@ -69,15 +69,39 @@ describe("InsightsApi", () => {
 
   it("gives each panel as a seshi sql command the shell cannot expand", async () => {
     const repo = "github.com/x/$(touch pwned)`id`\\'q";
-    const view = await new InsightsApi(source, { includePrivate: true }).insights({
-      days: 7,
-      repo,
-    });
+    const view = await new InsightsApi(source, {
+      includePrivate: true,
+      server: "https://seshi.example",
+    }).insights({ days: 7, repo });
     const command = view.panels.totals?.command ?? "";
-    expect(command.startsWith("seshi sql --since 7d --include-private '")).toBe(true);
+    const flags = "seshi sql --since 7d --server 'https://seshi.example' --include-private ";
+    expect(command.startsWith(flags)).toBe(true);
     // The shell reads the quoted word back as the statement, unexpanded.
-    const run = Bun.spawnSync(["sh", "-c", `printf %s ${command.slice(command.indexOf("'"))}`]);
+    const run = Bun.spawnSync(["sh", "-c", `printf %s ${command.slice(flags.length)}`]);
     expect(run.stdout.toString()).toBe(view.panels.totals?.sql);
+  });
+
+  it("keeps at most two statements in flight, across overlapping loads", async () => {
+    let inFlight = 0;
+    let most = 0;
+    const counted: InsightsSource = {
+      ...source,
+      sql: async (request) => {
+        most = Math.max(most, ++inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        try {
+          return await source.sql(request);
+        } finally {
+          inFlight--;
+        }
+      },
+    };
+    const api = new InsightsApi(counted);
+    const views = await Promise.all([api.insights({ days: 7 }), api.insights({ days: 30 })]);
+    expect(most).toBe(2);
+    for (const view of views) {
+      expect(Object.values(view.panels).every((p) => p.error === undefined)).toBe(true);
+    }
   });
 
   it("keeps a panel's failure to that panel", async () => {

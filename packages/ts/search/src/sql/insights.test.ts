@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildFixture, FIXTURE_NOW } from "./fixture";
+import { SqliteIndex } from "../sqlite";
+import { buildFixture, callsOf, FIXTURE_NOW, FIXTURE_SESSIONS, fixtureSession } from "./fixture";
 import { HOSTILE_ADMIN } from "./hostile";
 import { INSIGHT_PANELS, insightSql } from "./insights";
 import { expectInsight } from "./insights-conformance";
@@ -71,10 +72,55 @@ describe("insightSql", () => {
 
   it("asks each dialect for its own window", () => {
     expect(insightSql("sqlite", "models", { days: 30 })).toContain(
-      "c.started_at >= datetime('now', '-30 days')",
+      "coalesce(c.started_at, s.started_at, s.updated_at) >= datetime('now', '-30 days')",
     );
     expect(insightSql("duckdb", "models", { days: 30 })).toContain(
-      "c.started_at >= now() - INTERVAL 30 DAY",
+      "coalesce(c.started_at, s.started_at, s.updated_at) >= now() - INTERVAL 30 DAY",
     );
+  });
+});
+
+describe("a call that records no start time", () => {
+  it("counts in its session's window and on its session's day", async () => {
+    // Claude Code's transcripts time the lines, not the calls: their calls have no started_at.
+    const path = join(dir, "untimed.sqlite");
+    const index = new SqliteIndex({ path, deployment: "fixture", events: ["user"] });
+    const s = FIXTURE_SESSIONS[0] as (typeof FIXTURE_SESSIONS)[number];
+    index.apply({
+      session: fixtureSession(s, 1),
+      events: [],
+      llm_calls: callsOf(s, 1).map(({ started_at: _at, ended_at: _end, ...call }) => call),
+      replace: true,
+    });
+    await index.passDone(await index.generation(), new Date(FIXTURE_NOW).toISOString());
+    await index.close();
+    const untimed = new SqlService({
+      search: {
+        status: async () => ({
+          backend: "sqlite",
+          location: path,
+          ready: true,
+          sessions: 0,
+          events: 0,
+        }),
+      },
+      now: () => new Date(FIXTURE_NOW),
+      settings: { workers: 1 },
+    });
+    try {
+      const ask = (panel: "totals" | "daily") =>
+        untimed.query(HOSTILE_ADMIN, {
+          sql: insightSql("sqlite", panel, { days: 30 }),
+          since: "30d",
+        });
+      expect((await ask("totals")).rows).toEqual([[2, null, 220, 2, 1]]);
+      const day = new Date(s.started).toISOString().slice(0, 10);
+      expect((await ask("daily")).rows).toEqual([
+        [day, "claude-haiku-5-5", null, 1],
+        [day, "claude-opus-5-5", null, 1],
+      ]);
+    } finally {
+      await untimed.close();
+    }
   });
 });

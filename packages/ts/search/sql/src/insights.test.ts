@@ -27,7 +27,7 @@ beforeAll(async () => {
   connection = await instance.connect();
   await connection.run("SET TimeZone = 'UTC'");
   await connection.run(
-    "CREATE TABLE sessions (owner VARCHAR, archive_id VARCHAR, agent VARCHAR, session_id VARCHAR, repo VARCHAR, started_at TIMESTAMPTZ)",
+    "CREATE TABLE sessions (owner VARCHAR, archive_id VARCHAR, agent VARCHAR, session_id VARCHAR, repo VARCHAR, started_at TIMESTAMPTZ, updated_at TIMESTAMPTZ)",
   );
   await connection.run(
     "CREATE TABLE llm_calls (owner VARCHAR, archive_id VARCHAR, model VARCHAR, started_at TIMESTAMPTZ, input_tokens BIGINT, output_tokens BIGINT, total_tokens BIGINT, cost_usd DOUBLE)",
@@ -37,7 +37,7 @@ beforeAll(async () => {
     if (s.removed || s.started <= FIXTURE_NOW - 30 * DAY) continue;
     const n = i + 1;
     await connection.run(
-      `INSERT INTO sessions VALUES (${[s.owner, s.archive, "claude-code", `s${n}`, s.repo].map(literal).join(", ")}, ${time(s.started)})`,
+      `INSERT INTO sessions VALUES (${[s.owner, s.archive, "claude-code", `s${n}`, s.repo].map(literal).join(", ")}, ${time(s.started)}, ${time(s.started + 3_600_000)})`,
     );
     for (const c of callsOf(s, n)) {
       await connection.run(
@@ -81,5 +81,37 @@ describe("insightSql on DuckDB", () => {
       await expectPanel(panel, { days: 30, agent: "claude-code", repo: "github.com/acme/app" });
     }
     await expectPanel("totals", { days: 30, agent: "codex" });
+  });
+});
+
+describe("a call that records no start time", () => {
+  it("counts in its session's window and on its session's day", async () => {
+    const db = await (await DuckDBInstance.create(":memory:")).connect();
+    await db.run("SET TimeZone = 'UTC'");
+    await db.run(
+      "CREATE TABLE sessions (owner VARCHAR, archive_id VARCHAR, agent VARCHAR, session_id VARCHAR, repo VARCHAR, started_at TIMESTAMPTZ, updated_at TIMESTAMPTZ)",
+    );
+    await db.run(
+      "CREATE TABLE llm_calls (owner VARCHAR, archive_id VARCHAR, model VARCHAR, started_at TIMESTAMPTZ, input_tokens BIGINT, output_tokens BIGINT, total_tokens BIGINT, cost_usd DOUBLE)",
+    );
+    const started = FIXTURE_NOW - 2 * DAY;
+    await db.run(
+      `INSERT INTO sessions VALUES ('alice', 'a', 'claude-code', 's1', 'github.com/acme/app', ${time(started)}, ${time(started)})`,
+    );
+    await db.run(
+      "INSERT INTO llm_calls VALUES ('alice', 'a', 'claude-opus-5-5', NULL, 10, 1, 11, 0.5)",
+    );
+    const read = async (sql: string) => {
+      const reader = await db.runAndReadAll(sql);
+      const types = reader.columnTypes();
+      return reader
+        .getRowsJson()
+        .map((row) => row.map((v, i) => jsonValue(v, types[i] as DuckDBType)));
+    };
+    expect(await read(insightSql("duckdb", "totals", { days: 30 }))).toEqual([[1, 0.5, 11, 0, 1]]);
+    expect(await read(insightSql("duckdb", "daily", { days: 30 }))).toEqual([
+      [new Date(started).toISOString().slice(0, 10), "claude-opus-5-5", 0.5, 1],
+    ]);
+    db.closeSync();
   });
 });

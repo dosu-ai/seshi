@@ -104,6 +104,7 @@ export async function startExplore(
     const insights = new InsightsApi(backend, {
       ...(backendError ? { sourceError: backendError.message } : {}),
       ...(args.includePrivate ? { includePrivate: true } : {}),
+      ...(args.server ? { server: args.server } : {}),
     });
     const server = startExploreServer({
       api,

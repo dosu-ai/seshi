@@ -44,12 +44,16 @@ function sessionWhere(filter: InsightFilter): string[] {
   ];
 }
 
+/** When a call started: its own time, else its session's. Some sources record none for a call
+ * (Claude Code's transcripts time the lines, not the calls), and those calls still count. */
+const CALLED_AT = "coalesce(c.started_at, s.started_at, s.updated_at)";
+
 /** Calls in the window, of the sessions asked for. */
 function callsFrom(dialect: SqlDialect, filter: InsightFilter): string {
   const since =
     dialect === "sqlite"
-      ? `c.started_at >= datetime('now', '-${filter.days} days')`
-      : `c.started_at >= now() - INTERVAL ${filter.days} DAY`;
+      ? `${CALLED_AT} >= datetime('now', '-${filter.days} days')`
+      : `${CALLED_AT} >= now() - INTERVAL ${filter.days} DAY`;
   return [
     "FROM llm_calls c JOIN sessions s USING (owner, archive_id)",
     `WHERE ${[since, ...sessionWhere(filter)].join(" AND ")}`,
@@ -70,7 +74,7 @@ export function insightSql(
   checkInsightFilter(filter);
   const from = callsFrom(dialect, filter);
   const day =
-    dialect === "sqlite" ? "substr(c.started_at, 1, 10)" : "strftime(c.started_at, '%Y-%m-%d')";
+    dialect === "sqlite" ? `substr(${CALLED_AT}, 1, 10)` : `strftime(${CALLED_AT}, '%Y-%m-%d')`;
   switch (panel) {
     case "totals":
       return [

@@ -1071,19 +1071,22 @@ instead of this machine's state file. So it covers every session you can read, n
 machine's, and its lists won't match the Sessions tab. For the last 7, 30 or 90 days of model
 calls, filtered by agent and repository, it shows:
 
-- totals: estimated spend (and how many calls have no price), sessions, model calls and tokens;
+- totals: spend (and how many calls have no price), sessions, model calls and tokens;
 - spend per day, stacked by model (the four most expensive models, then the rest);
-- each model's spend, calls and tokens;
+- each model's spend, calls and tokens, for the 20 models with the most spend;
 - the ten most expensive sessions, each linking to its page when this machine captured it;
 - spend and sessions per repository.
+
+A call whose source records no start time (Claude Code's transcripts time lines, not calls)
+counts at its session's start.
 
 Each panel is one read-only `SELECT` run through [`seshi sql`](search.md#sql)'s path, with
 the same rules on what you can read. It runs over a serverless laptop's own index, or on a
 server through `POST /v1/sql`, which needs the `sql` scope. Its **SQL** button shows the
-statement and copies it as a `seshi sql` command. Costs are list-price estimates
-([cost.md](cost.md)). With the search index off or no `sql` scope, the tab says why.
+statement and copies it as a `seshi sql` command. A cost is what the source reported for the
+call, else an estimate at list prices, so sums can mix both ([cost.md](cost.md)). With the search index off or no `sql` scope, the tab says why.
 
-It is read-only: no uploads, no state writes, no spool entries, and only GETs to the server. It
+It is read-only: no uploads, no state writes, no spool entries, and only reads from the server: GETs, plus the Insights tab's read-only `POST /v1/sql`. It
 listens on 127.0.0.1 only; every request needs the token in the address it prints (the page takes
 it out of the address bar, so reloading needs the printed address again), requests naming another
 host are refused, and the page loads nothing from the network. The transcript is never shown raw,

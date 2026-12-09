@@ -125,15 +125,20 @@ function totals(view: InsightsView): HTMLElement {
   const unpriced = num(t.unpriced);
   return h(
     "section",
-    { class: "tiles", "aria-label": "Totals" },
-    tile(
-      "Spend",
-      usd(t.usd ?? (num(t.calls) > 0 ? null : 0)),
-      unpriced > 0 ? `${count(unpriced)} calls unpriced` : "every call priced",
+    { class: "totals", "aria-label": "Totals" },
+    h("div", { class: "card-head" }, h("h2", null, "Totals"), sqlOf(panel)),
+    h(
+      "div",
+      { class: "tiles" },
+      tile(
+        "Spend",
+        usd(t.usd ?? (num(t.calls) > 0 ? null : 0)),
+        unpriced > 0 ? `${count(unpriced)} calls unpriced` : "every call priced",
+      ),
+      tile("Sessions", count(t.sessions), "with model calls"),
+      tile("Model calls", count(t.calls), `in the last ${view.days} days`),
+      tile("Tokens", compact(t.tokens), "input, output and cache"),
     ),
-    tile("Sessions", count(t.sessions), "with model calls"),
-    tile("Model calls", count(t.calls), `in the last ${view.days} days`),
-    tile("Tokens", compact(t.tokens), "input, output and cache"),
   );
 }
 
@@ -301,6 +306,10 @@ function models(view: InsightsView): HTMLElement {
             );
           }),
         ),
+    // The models statement keeps the 20 with the most spend (`insightSql`'s LIMIT 20).
+    rows.length >= 20
+      ? h("p", { class: "small muted" }, "Showing the 20 models with the most spend.")
+      : null,
   );
 }
 
@@ -495,7 +504,7 @@ export function renderInsights(root: HTMLElement, isCurrent: () => boolean): voi
       `Model calls started in the last ${view.days} days, from the search index of ${view.where}`,
       view.as ? `, answered as ${view.as} (${view.role})` : "",
       view.index_updated_at ? `; the index caught up ${when(view.index_updated_at)}` : "",
-      ". Costs are estimates at list prices.",
+      ". Costs are what the source reported, else estimates at list prices.",
     );
     if (view.error) {
       replace(status, h("span", { role: "alert" }, `Nothing to show: ${view.error}`));
