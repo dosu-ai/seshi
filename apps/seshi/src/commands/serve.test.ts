@@ -140,7 +140,7 @@ describe("redaction packs", () => {
     const server = await listening({ SESHI_REDACTION__PACKS: `${a},${b}` });
     try {
       expect(server.out).toMatch(
-        /redaction: packs legacy \(from .*a\.json, .*b\.json\) on top of the built-in rules seshi\/rules\/3; rule set [0-9a-f]{12}/,
+        /redaction: packs legacy \(from .*a\.json, .*b\.json\) on top of the built-in rules seshi\/rules\/4; rule set [0-9a-f]{12}/,
       );
     } finally {
       await server.stop();
