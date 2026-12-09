@@ -39,7 +39,7 @@ import {
   type Store,
   updateMetadata,
 } from "@seshi/store";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type UploadEnvelopeOptions, uploadEnvelope } from "./envelope";
 import { getTrace, setVisibility, tombstone } from "./ingest";
 import { Pipeline, type PipelineOptions } from "./pipeline";
@@ -1675,6 +1675,75 @@ describe("failures (X4.8)", () => {
     expect(await readHealth(store, "upload")).toEqual([
       { day: "2026-09-01", counts: { stored: 1, filtered: 1 } },
     ]);
+  });
+
+  it("coalesces bursts of health counts within minWriteIntervalMs into one shard write", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const putSpy = vi.spyOn(store, "put");
+    const health = new StoreHealthCounters(store, {
+      instance: "burst",
+      now: () => new Date(ts),
+      minWriteIntervalMs: 30,
+      onError: (err) => {
+        throw err;
+      },
+    });
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        health.count("upload", "stored");
+      }
+      await vi.advanceTimersByTimeAsync(29);
+      expect(putSpy).toHaveBeenCalledTimes(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(putSpy).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+      await health.flush();
+      expect(putSpy).toHaveBeenCalledTimes(1);
+      expect(await readHealth(store, "upload")).toEqual([
+        { day: "2026-09-01", counts: { stored: 10 } },
+      ]);
+    } finally {
+      await health.flush();
+      putSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects invalid minWriteIntervalMs values", () => {
+    for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+      expect(
+        () =>
+          new StoreHealthCounters(store, {
+            instance: "invalid",
+            minWriteIntervalMs: invalid,
+          }),
+      ).toThrow(RangeError);
+    }
+  });
+
+  it("flushes coalesced health counts immediately without waiting for the interval", async () => {
+    const putSpy = vi.spyOn(store, "put");
+    try {
+      const health = new StoreHealthCounters(store, {
+        instance: "flush-now",
+        now: () => new Date(ts),
+        minWriteIntervalMs: 60_000,
+        onError: (err) => {
+          throw err;
+        },
+      });
+      health.count("upload", "stored");
+      health.count("upload", "duplicate");
+      expect(putSpy).toHaveBeenCalledTimes(0);
+      await health.flush();
+      expect(putSpy).toHaveBeenCalledTimes(1);
+      expect(await readHealth(store, "upload")).toEqual([
+        { day: "2026-09-01", counts: { stored: 1, duplicate: 1 } },
+      ]);
+    } finally {
+      putSpy.mockRestore();
+    }
   });
 });
 
