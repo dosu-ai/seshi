@@ -788,7 +788,9 @@ which the uploader downloads; this one can only add to it. Each entry is
   resolved too (up to its first wildcard). A git worktree outside its checkout, such as the
   ones the GitHub Copilot app makes under `~/.copilot/repos`, is in the folders its checkout is
   in, and so is a submodule in one: `~/work/payroll` also keeps out its worktrees elsewhere, at
-  the same subfolder.
+  the same subfolder. Not for a repo whose git folder is kept apart
+  (`git init --separate-git-dir`): git records no checkout for it, so its worktrees match by
+  their own folders only.
 
 In both, `*` matches within one path segment and `**` across any number of them, none included
 (`~/work/**/secrets` is `~/work/secrets` too). Blank entries and `#` comments are skipped. From
@@ -846,7 +848,8 @@ session runs in; nothing else (no files, no commands). Per key, highest first:
 
 1. the `[[labels.paths]]` entries the session's folder is in, the longest folder first
    (matched as `[[capture.paths]]` is: `~` is the home folder, whole folder names only, and
-   symbolic links resolved);
+   symbolic links resolved). A git worktree outside its checkout also has the entries its
+   checkout's same folder is in, after those for the worktree itself;
 2. `[labels]`;
 3. `[labels]` in the repo's committed `.seshi/config.toml`, plain strings only.
 

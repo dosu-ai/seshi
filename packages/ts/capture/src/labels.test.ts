@@ -59,6 +59,30 @@ describe("resolving a session's labels", () => {
     });
   });
 
+  it("gives a worktree outside its checkout the checkout's folder labels, after its own", () => {
+    const write = (path: string, text: string) => {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    };
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/worktrees/wt/commondir", "../..\n");
+    write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+    write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+    const api = folder("wt/api");
+    const r = rules({}, [
+      { path: "~", team: "me", project: "home" },
+      { path: "~/app", team: "payroll", project: "app" },
+    ]);
+    // The checkout's folder is longer than the worktree's own `~` entry, as in the checkout.
+    expect(resolve(r, api).labels).toEqual({ team: "payroll", project: "app" });
+    // An entry for the worktree itself comes first.
+    const own = rules({}, [
+      { path: "~/app", team: "payroll", project: "app" },
+      { path: "~/wt", project: "wt" },
+    ]);
+    expect(resolve(own, api).labels).toEqual({ team: "payroll", project: "wt" });
+  });
+
   it("lets an unset env reference in a folder entry fall through", () => {
     const here = folder("w");
     const r = rules({ "dosu.project": "fixed" }, [{ path: here, "dosu.project": { env: "P" } }]);

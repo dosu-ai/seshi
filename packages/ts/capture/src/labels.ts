@@ -2,7 +2,7 @@ import type { CaptureHost } from "@seshi/kit";
 import { expandTilde } from "@seshi/kit";
 import { keepableLabels, type Labels } from "@seshi/model/labels";
 import { tryRealpath } from "./files";
-import { folderMatch, type Place } from "./rules";
+import { folderMatch, inCheckouts, type Place, ruleIn } from "./rules";
 
 /** A label's value as configured: fixed, or read from the environment at resolution. */
 export type LabelSource = string | { env: string };
@@ -50,7 +50,8 @@ export interface ResolvedLabels {
 }
 
 /** The labels of a session in `place`, resolved now with `env` (the agent's, in a hook). Per
- * key, highest first: the `[[labels.paths]]` entries `place` is in, longest folder first; then
+ * key, highest first: the `[[labels.paths]]` entries `place` is in, longest folder first (in a
+ * worktree outside its checkout, those for the worktree itself, then the checkout's too); then
  * `[labels]`; then the repo's `.seshi/config.toml`. An `env` reference whose variable is unset or
  * empty counts as absent, so the next one down gives the key. Labels out of the limits (a fixed
  * empty value too) are dropped and said, never an error; past the cap, the lowest precedence
@@ -63,12 +64,16 @@ export function resolveLabels(
 ): ResolvedLabels {
   const layers: Record<string, LabelSource>[] = [];
   if (rules) {
+    const checkouts = inCheckouts(place);
+    const places = [place, ...checkouts.flatMap((c) => c.folders)];
     const matched = rules.paths
-      .map((entry) => ({ entry, length: folderMatch(place, entry, platform) }))
-      .filter(
-        (m): m is { entry: LabelRules["paths"][number]; length: number } => m.length !== undefined,
-      )
-      .sort((a, b) => b.length - a.length);
+      .flatMap((entry) => {
+        const lengths = places.flatMap((p) => folderMatch(p, entry, platform) ?? []);
+        if (lengths.length === 0) return [];
+        const own = checkouts.some(({ worktree }) => ruleIn(entry, worktree, platform));
+        return [{ entry, own, length: Math.max(...lengths) }];
+      })
+      .sort((a, b) => Number(b.own) - Number(a.own) || b.length - a.length);
     for (const { entry } of matched) layers.push(entry.labels);
     layers.push(rules.labels);
   }
