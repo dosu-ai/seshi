@@ -793,15 +793,22 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       );
     }
   }
-  // A repeated uninstall has no claim on another profile that still uses these agent settings.
-  const selected = agents.filter((agent) => args.command || recorded?.agents[agent.name]);
   const results: { agent: string; changed: string[]; notes: string[] }[] = [];
   const failed: { agent: string; error: string; removed?: string[] }[] = [];
-  for (const agent of selected) {
+  for (const agent of agents) {
     if (!agent.installer) continue;
     let removed: string[] = [];
     try {
       const context = contextOf(agent.name);
+      if (!args.command && context.recorded === undefined) {
+        // An interrupted install and another profile can both leave callbacks without a state entry.
+        const configured = agent.installer.legacyPrograms?.(context)?.hasHookEntries;
+        if (configured || (await agent.installer.status(context)).installed)
+          throw new Error(
+            `${agent.name} still has capture settings but this profile has no installation record. Check its settings; to remove this profile's hooks, run seshi capture uninstall ${agent.name} --command <program>`,
+          );
+        continue;
+      }
       const legacy = programsFor(agent);
       const kept = (program: string) => keep.has(normalCommandLine(program));
       const unresolved = legacy?.unresolved.filter((program) => !kept(program)) ?? [];
@@ -843,7 +850,7 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
     }
   }
   await updateState(paths, (state) => {
-    for (const agent of selected) {
+    for (const agent of agents) {
       if (!failed.some((f) => f.agent === agent.name)) delete state.agents[agent.name];
     }
   });

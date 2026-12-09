@@ -56,6 +56,7 @@ export function legacyHookPrograms(
   possibleReplacements: string[];
   replacedProgram?: string;
   defaultHooks?: "separate" | "duplicates";
+  hasHookEntries: boolean;
 } {
   const events = new Map<string, Set<string>>();
   for (const [event, entries] of hooks) {
@@ -94,10 +95,11 @@ export function legacyHookPrograms(
   const replacedProgram = ownEvents.size === 0 && recovered.length === 1 ? recovered[0] : undefined;
   const standard = [...events].filter(([p]) => isSeshiCommand(p, []));
   const skill = skillsDir && installedSkillProgram(skillsDir);
-  const named = (p: string) =>
-    corroborated(p) || (skill && normalCommandLine(p) === normalCommandLine(skill));
+  const named = (p: string) => corroborated(p) || (skill && isSeshiCommand(skill, [p]));
   let defaultHooks: "separate" | "duplicates" | undefined;
-  if (standard.some(([p, seen]) => seen.size === hooks.length && named(p))) {
+  const defaultEvents = new Set(standard.flatMap(([, seen]) => [...seen]));
+  const defaultNamed = standard.some(([p]) => named(p));
+  if (defaultEvents.size > 0 && defaultEvents.size === hooks.length && defaultNamed) {
     defaultHooks = "separate";
   } else if (
     standard.length &&
@@ -108,7 +110,7 @@ export function legacyHookPrograms(
         seen.size === hooks.length &&
         named(p),
     ) &&
-    !standard.some(([p]) => named(p))
+    !defaultNamed
   ) {
     // An older plain reinstall could append default hooks beside a complete, corroborated wrapper.
     defaultHooks = "duplicates";
@@ -119,6 +121,7 @@ export function legacyHookPrograms(
     possibleReplacements,
     replacedProgram,
     defaultHooks,
+    hasHookEntries: events.size > 0,
   };
 }
 
@@ -129,11 +132,16 @@ export function legacyStatusLine(
 ): (program: string) => boolean {
   const current = (settings.statusLine as { command?: unknown } | undefined)?.command;
   const saved = savedStatusLine(target.chain)?.command;
-  return (program) => {
-    const plain = `${program} ${commandLine(["statusline", ...target.args])}`;
-    const chained = `${plain} --chain ${commandLine([target.chain])}`;
-    return [current, saved].some((line) => line === plain || line === chained);
-  };
+  const plain = commandLine(["statusline", ...target.args]);
+  const chained = `${plain} --chain ${commandLine([target.chain])}`;
+  return (program) =>
+    [current, saved].some((line) => {
+      if (typeof line !== "string") return false;
+      const match = /^(.+?)[ \t]+(statusline(?:[ \t]+.*)?)$/.exec(line);
+      if (!match?.[1] || !match[2] || !isSeshiCommand(match[1], [program])) return false;
+      const args = normalCommandLine(match[2]);
+      return args === plain || args === chained;
+    });
 }
 
 function sharedChainNote(target: StatusLineTarget): string {

@@ -494,7 +494,11 @@ export const codexInstaller: Installer = {
       if (!isSeshiCommand(program, identified) && !legacy.unresolved.includes(program))
         legacy.unresolved.push(program);
     }
-    return { ...legacy, nested: candidates.slice(1) };
+    return {
+      ...legacy,
+      nested: candidates.slice(1),
+      hasHookEntries: legacy.hasHookEntries || candidates.length > 0,
+    };
   },
 
   detect: (host) => existsSync(codexDir(host)),

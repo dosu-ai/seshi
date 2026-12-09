@@ -1021,7 +1021,9 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
         expect(readFileSync(skillPath, "utf8")).toBe(skill);
         if (chained) expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
         const remove = () => machine.seshi(["capture", "uninstall", "claude-code"]);
-        expect((await remove()).code).toBe(0);
+        const untracked = await remove();
+        expect(untracked.code).not.toBe(0);
+        expect(untracked.out + untracked.err).toContain("--command <program>");
         expect(read()).toEqual(foreign);
         expect(readFileSync(skillPath, "utf8")).toBe(skill);
         expect((await install()).code).toBe(0);
@@ -1039,7 +1041,12 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       const settings = read();
       for (const event of Object.keys(settings.hooks)) {
         settings.hooks[event].push({
-          hooks: [{ type: "command", command: `seshi hook claude-code ${event}` }],
+          hooks: [
+            {
+              type: "command",
+              command: `${event === "Stop" ? "'seshi'" : "seshi"} hook claude-code ${event}`,
+            },
+          ],
         });
       }
       const sharedSkill = join(claude(), "skills", "session-capture", "SKILL.md");
@@ -1057,8 +1064,15 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       expect(read()).toEqual(settings);
       const remove = () => machine.seshi(["capture", "uninstall", "claude-code"]);
       for (let pass = 0; pass < 2; pass++) {
-        expect((await remove()).code).toBe(0);
-        expect(programs()).toEqual(Object.keys(settings.hooks).map(() => "seshi"));
+        const result = await remove();
+        if (pass === 0) expect(result.code).toBe(0);
+        else {
+          expect(result.code).not.toBe(0);
+          expect(result.out + result.err).toContain("--command <program>");
+        }
+        expect(programs()).toEqual(
+          Object.keys(settings.hooks).map((event) => (event === "Stop" ? "'seshi'" : "seshi")),
+        );
         expect(read().statusLine).toEqual(settings.statusLine);
         expect(readFileSync(sharedSkill, "utf8")).toBe(skill);
         expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
@@ -1090,6 +1104,22 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
         expect(run.code).toBe(0);
         expect(run.out + run.err).not.toContain("fixture-value");
       }
+    });
+
+    it("reports active untracked hooks and removes them only with explicit ownership", async () => {
+      expect((await install()).code).toBe(0);
+      const saved = state();
+      delete saved.agents["claude-code"];
+      writeFileSync(join(stateDir(), "state.json"), JSON.stringify(saved));
+      const settings = read();
+      const remove = (...flags: string[]) =>
+        machine.seshi(["capture", "uninstall", "claude-code", ...flags, "--json"]);
+      const result = await remove();
+      expect(result.code).not.toBe(0);
+      expect(result.out).toContain("--command <program>");
+      expect(read()).toEqual(settings);
+      expect((await remove("--command", "seshi")).code).toBe(0);
+      expect(read()).toEqual({});
     });
 
     it("omits bare environment assignments from ownership diagnostics", async () => {

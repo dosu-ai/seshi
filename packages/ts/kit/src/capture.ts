@@ -185,6 +185,7 @@ export interface Installer {
     /** A single corroborated launcher that replaces all known hooks of a recorded install. */
     replacedProgram?: string;
     defaultHooks?: "separate" | "duplicates";
+    hasHookEntries?: boolean;
   };
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
