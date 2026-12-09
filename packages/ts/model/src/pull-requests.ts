@@ -122,13 +122,14 @@ function createsPullRequest(call: Call): boolean {
 const COMMAND_KEYS = ["command", "cmd", "commands", "script"];
 
 /** The command a call runs, as text: its command key's string, or its argv joined; empty for a
- * call that runs none. Arguments that are not a JSON object are taken as the command itself. */
+ * call that runs none, or whose arguments are not a JSON object (a freeform tool's input, such as
+ * a patch, is not a command). */
 function commandText(args: string): string {
   let parsed: unknown;
   try {
     parsed = JSON.parse(args);
   } catch {
-    return args;
+    return "";
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "";
   const parts: string[] = [];

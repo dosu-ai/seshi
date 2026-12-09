@@ -126,6 +126,14 @@ describe("pullRequestsInRecords", () => {
     expect(
       relations([call("c1", "exec_command", { cmd: "gh pr create -f" }), result("c1", url)]),
     ).toEqual(["created"]);
+    // A freeform tool's input (a patch) is not a command.
+    const patch = {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1", name: "apply_patch", args: "+ run gh pr create -f" }],
+      timestamp: ts,
+    } as NormalizedRecord;
+    expect(relations([patch, result("c1", url)])).toEqual(["referenced"]);
   });
 
   it("names the call that showed it and when", () => {
