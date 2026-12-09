@@ -67,10 +67,13 @@ export {
 export {
   applyFileChanges,
   commandLine,
+  commandWords,
   type FileChange,
+  isSeshiCommand,
   isSeshiHook,
   isSeshiStatusline,
   jsonText,
+  normalCommandLine,
   plannedJson,
   plannedRemoval,
   plannedText,
@@ -100,6 +103,7 @@ export {
 export { normalizeRemote, repoLabel } from "./remote";
 export {
   captureSkill,
+  installedCommandLines,
   installSkill,
   isOurSkill,
   planSkill,
@@ -112,9 +116,13 @@ export {
   attachStatusLine,
   chainedNote,
   detachStatusLine,
+  legacyHookPrograms,
+  legacyStatusLine,
+  lostNote,
   type StatusLineTarget,
   savedStatusLine,
   statusLineNotes,
+  usesStatusLineChain,
 } from "./statusline";
 export {
   blankEncoded,

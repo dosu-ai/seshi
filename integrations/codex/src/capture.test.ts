@@ -142,7 +142,7 @@ describe("the installer (F9.6)", () => {
       'model = "o3"\nnotify = ["notify-send", "Codex"]\n\n[profiles.x]\nmodel = "o4"\n',
     );
     const report = await codexInstaller.install({ ...host, ...context });
-    expect(report.notes[0]).toContain("notify-send Codex");
+    expect(report.notes[0]).toContain("still runs after seshi");
     const parsed = Bun.TOML.parse(readFileSync(config(), "utf8")) as Record<string, unknown>;
     expect(parsed.notify).toEqual([
       "seshi",
@@ -201,8 +201,37 @@ describe("the installer (F9.6)", () => {
     expect(notify()).toEqual(["npx", "seshi", "hook", "codex", "notify", "--", "say", "hi"]);
     await codexInstaller.uninstall({ ...host, ...context });
     expect(notify()).toEqual(["say", "hi"]);
+    // Another notifier can use the same arguments.
     expect(isSeshiNotify(["notseshi", "hook", "codex", "notify"])).toBe(false);
+    expect(isSeshiNotify(["notseshi", "hook", "codex"])).toBe(false);
     expect(isSeshiNotify(["hook", "codex", "notify"])).toBe(false);
+  });
+
+  it("chains and restores another notifier with the same hook arguments", async () => {
+    mkdirSync(join(home, ".codex"));
+    const other = ["audit", "hook", "codex", "notify", "--", "audit-log"];
+    writeFileSync(config(), `notify = ${JSON.stringify(other)}\n`);
+    const wrapped = { ...host, command: ["runner", "--", "capture"] };
+    await codexInstaller.install(wrapped);
+    await codexInstaller.install(wrapped);
+    const notify = () =>
+      (Bun.TOML.parse(readFileSync(config(), "utf8")) as { notify?: string[] }).notify;
+    expect(notify()).toEqual([...wrapped.command, "hook", "codex", "notify", "--", ...other]);
+    await codexInstaller.uninstall(wrapped);
+    expect(notify()).toEqual(other);
+  });
+
+  it("flags an unrecorded notify-only wrapper before clearing an old install", async () => {
+    mkdirSync(join(home, ".codex"));
+    const words = ["old-wrapper", "hook", "codex", "notify"];
+    writeFileSync(config(), `notify = ${JSON.stringify(words)}\n`);
+    expect(codexInstaller.legacyPrograms?.({ ...host, ...context })?.unresolved).toEqual([
+      "old-wrapper",
+    ]);
+    const explicit = { ...host, command: ["old-wrapper"] };
+    expect(codexInstaller.legacyPrograms?.(explicit)?.unresolved).toEqual([]);
+    await codexInstaller.uninstall(explicit);
+    expect(readFileSync(config(), "utf8")).toBe("");
   });
 
   it("creates the setting when there is none, and removes it all on uninstall", async () => {
@@ -398,7 +427,7 @@ describe("the installer (F9.6)", () => {
       [skill(), "create"],
       [old, "remove"],
     ]);
-    expect(plan?.notes).toEqual(["Codex's notify program (say hi) still runs, after seshi's hook"]);
+    expect(plan?.notes).toEqual(["Codex's existing notify program still runs after seshi's hook"]);
 
     await codexInstaller.install({ ...host, ...context });
     expect(readFileSync(join(home, ".agents", "skills", "seshi", "notes.md"), "utf8")).toBe(
