@@ -24,6 +24,7 @@ import {
   installSkill,
   isSeshiHook,
   jsoncConfigText,
+  legacyHookPrograms,
   onPath,
   plannedJson,
   plannedJsonc,
@@ -275,22 +276,18 @@ function withOurHooks(
   return { ...settings, hooks };
 }
 
+function eventHooks(table: HooksTable, event: string): unknown[] {
+  const groups = table[event];
+  return Array.isArray(groups)
+    ? groups.flatMap((group) => (isObject(group) && Array.isArray(group.hooks) ? group.hooks : []))
+    : [];
+}
+
 /** The events whose hooks in `settings` are seshi's. */
 function ourEvents(settings: Record<string, unknown>, own: readonly string[]): string[] {
   const hooks = settings.hooks;
   if (!isObject(hooks)) return [];
-  return DROID_EVENTS.filter((event) => {
-    const groups = hooks[event];
-    return (
-      Array.isArray(groups) &&
-      groups.some(
-        (group) =>
-          isObject(group) &&
-          Array.isArray(group.hooks) &&
-          group.hooks.some((hook) => isOurs(hook, own)),
-      )
-    );
-  });
+  return DROID_EVENTS.filter((event) => eventHooks(hooks, event).some((hook) => isOurs(hook, own)));
 }
 
 function statusTarget(host: CaptureHost, path: string): StatusLineTarget {
@@ -364,6 +361,24 @@ function planUninstall(context: InstallContext): FileChange[] {
 }
 
 export const droidInstaller: Installer = {
+  legacyPrograms(context) {
+    const table = hooksOf(readJsoncConfig(hooksPath(context)));
+    const hooks = DROID_EVENTS.map(
+      (event) =>
+        [
+          event,
+          eventHooks(table, event).map((hook) => (isObject(hook) ? hook.command : undefined)),
+        ] as const,
+    );
+    // Droid has recorded the install command since its first release.
+    return legacyHookPrograms(
+      AGENT,
+      hooks,
+      () => false,
+      installedCommandLines(context, skillsDir(context)),
+    );
+  },
+
   detect: (host) => existsSync(factoryDir(host)) || onPath(host, "droid"),
 
   async install(context: InstallContext): Promise<InstallReport> {
