@@ -381,9 +381,10 @@ the check):
 - **No `CLOUD_SESHI_SERVER`**: the managed settings lack it, or don't apply to this member (with
   group configurations, each group's needs it).
 - **No `cloud-setup.log`**: the setup is still running, or it never ran. The first turn doesn't
-  wait for it, so send the prompt again after a minute. If the log is still missing, the plugin's
-  SessionStart never ran in this session, and more messages won't run it. Check the two lines
-  above, then start a new session.
+  wait for it, and it can take up to three minutes (the hook's timeout), most of it installing
+  seshi. Send the prompt again after that. If the log is still missing, the plugin's SessionStart
+  never ran in this session, and more messages won't run it. Check the two lines above, then
+  start a new session.
 - **`could not sign in`** in the log: the server's host is not an allowed domain, or its network
   secret is missing.
 
