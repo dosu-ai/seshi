@@ -6,10 +6,12 @@ polls the API's remote sessions with a Compliance Access Key, and appends each s
 messages to its seshi session. Nothing runs in the sessions' VMs and nothing is committed to
 repositories.
 
-This is the only way seshi captures a thread in Claude's projects: a thread loads no
-repository hooks, and its VM's files are gone once it is reclaimed. Claude Code cloud sessions
-started at claude.ai/code are not in the API; capture those with seshi's Claude Code plugin in
-server-managed settings or with committed hooks ([capture.md](capture.md#claude-code-cloud-sessions)).
+A thread in Claude's projects loads no repository hooks, but seshi's Claude Code plugin in
+server-managed settings captures it from inside its VM when the project's cloud environment is
+set up for the plugin ([capture.md](capture.md#threads-in-claudes-projects)); without Claude
+Enterprise, that is the only way. For Cowork and Claude Tag sessions, this sync is the only
+way. Claude Code cloud sessions started at claude.ai/code are not in the API; capture those with
+the plugin or with committed hooks ([capture.md](capture.md#claude-code-cloud-sessions)).
 
 ## Set it up
 
