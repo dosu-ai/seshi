@@ -422,10 +422,17 @@ describe("redactSecrets", () => {
       expect(redactSecrets(`token is ${k} ok`).text).toBe("token is [redacted:prefixed-token] ok");
     });
 
-    it("redacts a key in a URL path", () => {
-      expect(redactSecrets(`POST https://hooks.example.com/${key}`).text).toBe(
+    it.each([
+      [
+        `POST https://hooks.example.com/${key}`,
         "POST https://hooks.example.com/[redacted:prefixed-token]",
-      );
+      ],
+      [
+        `POST https://hooks.example.com/${key}/events`,
+        "POST https://hooks.example.com/[redacted:prefixed-token]/events",
+      ],
+    ])("redacts a key in a URL path: %s", (input, expected) => {
+      expect(redactSecrets(input).text).toBe(expected);
     });
 
     it("redacts the key after an assignment or inside a URL", () => {
@@ -457,8 +464,16 @@ describe("redactSecrets", () => {
     });
 
     it("leaves a provider's shape to its own rule, even when that rule is off", () => {
-      const input = `push with ${"ghp"}_abcdefghijklmnopqrstuvwx0123456789 ok`;
-      expect(redactSecrets(input, new Set(["github-token"])).text).toBe(input);
+      const token = `${"ghp"}_abcdefghijklmnopqrstuvwx0123456789`;
+      const off = new Set(["github-token", "entropy"]);
+      for (const input of [`push with ${token} ok`, JSON.stringify({ text: `\n${token} ok` })]) {
+        expect(redactSecrets(input, off).text).toBe(input);
+      }
+    });
+
+    it.each(["\b", "\f", "\u0001"])("keeps a %j escape glued to the key whole", (esc) => {
+      const escaped = redactSecrets(JSON.stringify({ text: `${esc}${key} ok` })).text;
+      expect(JSON.parse(escaped)).toEqual({ text: `${esc}[redacted:prefixed-token] ok` });
     });
 
     it("keeps an escaped line break glued to the key, so the JSON stays valid", () => {

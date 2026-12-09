@@ -140,9 +140,7 @@ const SLASH = charCode("/");
 const COLON = charCode(":");
 const AT_SIGN = charCode("@");
 const BACKSLASH = charCode("\\");
-const LOWER_N = charCode("n");
-const LOWER_R = charCode("r");
-const LOWER_T = charCode("t");
+const LOWER_U = charCode("u");
 
 const isLetter = (code: number) =>
   (code >= LOWER_A && code <= LOWER_Z) || (code >= UPPER_A && code <= UPPER_Z);
@@ -484,10 +482,11 @@ const prefixedSkip = new Set([
 
 const isLowerAlnum = (code: number) =>
   (code >= LOWER_A && code <= LOWER_Z) || (code >= DIGIT_0 && code <= DIGIT_9);
-/** A run touching a base64 character is part of a larger blob: `+` on either side, or `/` after
- * it. A `/` before the run is a URL path's (`…/hooks/acme_<random>`), so that key is caught. */
+/** A run touching `+` is a piece of a base64 blob. A `/` is not evidence: a run holding `_` or
+ * `-` is never standard base64, and `/` is what separates a URL's path segments
+ * (`…/hooks/acme_<random>/events`). */
 const continuesBase64 = (s: string, start: number, end: number) =>
-  s.charCodeAt(start - 1) === PLUS || s.charCodeAt(end) === PLUS || s.charCodeAt(end) === SLASH;
+  s.charCodeAt(start - 1) === PLUS || s.charCodeAt(end) === PLUS;
 
 function lowerAlnumSegment(s: string, from: number, to: number, min: number, max: number): boolean {
   if (to - from < min || to - from > max) return false;
@@ -540,16 +539,27 @@ function prefixedTail(s: string, start: number, end: number): number {
   return prefixedSkip.has(s.slice(start, first)) ? -1 : tail;
 }
 
-const isEscapeLetter = (code: number) => code === LOWER_N || code === LOWER_R || code === LOWER_T;
+/** How many characters of a JSON escape (`\n`, `\b`, `\u00e9`, …) open the run at `start`, after
+ * its backslash: they are not part of a key, and redacting them would leave a bare `\`. */
+function escapeLength(s: string, start: number): number {
+  if (s.charCodeAt(start - 1) !== BACKSLASH) return 0;
+  const c = s[start];
+  if (c === "b" || c === "f" || c === "n" || c === "r" || c === "t") return 1;
+  if (s.charCodeAt(start) === LOWER_U && /^[0-9a-fA-F]{4}$/.test(s.slice(start + 1, start + 5))) {
+    return 5;
+  }
+  return 0;
+}
 
 const providerAtRE = new RegExp(providerRE.source, "y");
 
-/** Whether a token the provider pattern names starts at `at`: a provider prefix alone
- * (`sk_`, `pul-`, …) followed by some other shape is not one, and is this rule's to catch. */
-function providerShapeAt(s: string, at: number): boolean {
-  providerAtRE.lastIndex = at;
-  const m = providerAtRE.exec(s);
-  return m !== null && providerEnd(s, m, { runEnd: -1, keyEnd: -1 }).end >= 0;
+/** Whether `token` is one the provider pattern names: a provider prefix alone (`sk_`, `pul-`, …)
+ * followed by some other shape is not one, and is this rule's to catch. Matched on the token
+ * alone, so an escape glued before it (`\nghp_…`) does not hide its start from `\b`. */
+function providerShape(token: string): boolean {
+  providerAtRE.lastIndex = 0;
+  const m = providerAtRE.exec(token);
+  return m !== null && providerEnd(token, m, { runEnd: -1, keyEnd: -1 }).end >= 0;
 }
 
 function redactPrefixedTokens(s: string, counts: RedactionCounts): string {
@@ -564,17 +574,14 @@ function redactPrefixedTokens(s: string, counts: RedactionCounts): string {
     let start = i;
     while (i < s.length && isTokenChar(s.charCodeAt(i))) i++;
     const end = i;
-    // An escaped line break or tab (`\n`, `\r`, `\t`, as JSON strings carry them) glued to the
-    // key: its letter is not part of the key, and redacting it would leave a bare backslash.
-    if (start > 0 && s.charCodeAt(start - 1) === BACKSLASH && isEscapeLetter(s.charCodeAt(start))) {
-      start++;
-    }
+    // A JSON escape glued to the key, as serialized strings carry them.
+    if (start > 0) start += escapeLength(s, start);
     if (end - start < prefixedMinTail + 3) continue;
     if (continuesBase64(s, start, end)) continue;
     const tail = prefixedTail(s, start, end);
     if (tail < 0 || !randomTail(s.slice(tail, end))) continue;
     // A shape the provider pass names is its own rule's to redact, or to keep when that is off.
-    if (providerShapeAt(s, start)) continue;
+    if (providerShape(s.slice(start, end))) continue;
     out += `${s.slice(last, start)}[redacted:prefixed-token]`;
     last = end;
     add(counts, "prefixed-token", 1);
