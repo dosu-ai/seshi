@@ -3,11 +3,15 @@ import { describe, expect, it } from "vitest";
 import { claudeCodeCalls } from "./claude-calls";
 import { CLAUDE_CODE_FORMAT } from "./index";
 
-const line = (requestId: string, usage: Record<string, unknown>) =>
+const line = (
+  requestId: string,
+  usage: Record<string, unknown>,
+  timestamp: unknown = "2026-12-03T00:00:00.000Z",
+) =>
   JSON.stringify({
     type: "assistant",
     requestId,
-    timestamp: "2026-12-03T00:00:00.000Z",
+    timestamp,
     message: { id: `msg_${requestId}`, model: "claude-opus-5-5", stop_reason: "end_turn", usage },
   });
 
@@ -136,5 +140,57 @@ describe("claudeCodeCalls cache writes", () => {
     const marked = records.filter((r) => (r as { compaction?: true }).compaction === true);
     expect(marked).toHaveLength(1);
     expect((marked[0] as { content: string }).content).toBe("the summary");
+  });
+});
+
+describe("claudeCodeCalls times", () => {
+  const timed = (requestId: string, timestamp: unknown) =>
+    line(requestId, { output_tokens: 1 }, timestamp);
+
+  it("ends a call at its last line, and leaves its start unsaid", () => {
+    const transcript = [
+      JSON.stringify({ type: "user", timestamp: "2026-12-03T00:00:00.000Z", message: {} }),
+      timed("req_1", "2026-12-03T00:00:05.000Z"),
+      timed("req_1", "2026-12-03T00:00:09+00:00"),
+      timed("req_2", "2026-12-03T00:01:00.000Z"),
+    ].join("\n");
+    const { calls } = claudeCodeCalls(transcript);
+    expect(calls.map((c) => [c.id, c.started_at, c.ended_at])).toEqual([
+      ["req_1", undefined, "2026-12-03T00:00:09.000Z"],
+      ["req_2", undefined, "2026-12-03T00:01:00.000Z"],
+    ]);
+  });
+
+  it("refuses a time that is a number, names no zone or does not parse", () => {
+    for (const time of [1764720000, "2026-12-03T00:00:05", "soon", null]) {
+      expect(claudeCodeCalls(timed("req_1", time)).calls[0]?.ended_at).toBeUndefined();
+    }
+  });
+
+  it("keeps the time on the calls the normalized transcript carries", () => {
+    const user = JSON.stringify({
+      type: "user",
+      uuid: "u1",
+      sessionId: "s1",
+      timestamp: "2026-12-03T00:00:00.000Z",
+      message: { role: "user", content: "hi" },
+    });
+    const reply = JSON.stringify({
+      type: "assistant",
+      uuid: "a1",
+      sessionId: "s1",
+      requestId: "req_1",
+      timestamp: "2026-12-03T00:00:04.000Z",
+      message: {
+        id: "msg_1",
+        role: "assistant",
+        model: "claude-opus-5-5",
+        content: [{ type: "text", text: "hello" }],
+        usage: { input_tokens: 3, output_tokens: 1 },
+      },
+    });
+    const out = CLAUDE_CODE_FORMAT.normalize([user, reply].join("\n"));
+    const calls = Array.isArray(out) ? [] : (out.llm_calls ?? []);
+    expect(calls.map((c) => [c.id, c.ended_at])).toEqual([["req_1", "2026-12-03T00:00:04.000Z"]]);
   });
 });
