@@ -68,7 +68,7 @@
     "r4": "secret-output"
   },
   "summary": {
-    "rule_set": "762bef04e1aaec79de2b9f4f0e6762f889f1abbe64e0fa0b8a1e3d1cb1d7eb05",
+    "rule_set": "8a91f1f72a19f23f69d3a012f343ec617ca71d1f80cc359a4cc153ce4a651f83",
     "counts": {
       "custom-pattern": 2,
       "ticket-email": 1,
