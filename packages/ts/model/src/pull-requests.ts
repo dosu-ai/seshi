@@ -71,12 +71,18 @@ const MAYBE = /\/(?:pull|merge_requests|pull-requests)\/\d/;
 
 /** Every pull request URL in `text`, each once, in the order they first appear. */
 export function pullRequestUrls(text: string): PullRequestRef[] {
+  return scan(text).map((f) => f.ref);
+}
+
+/** Each pull request in `text` once, as first written, with where it first and last appears
+ * (however each time it is spelled). */
+function scan(text: string): { at: number; last: number; ref: PullRequestRef }[] {
   if (!MAYBE.test(text)) return [];
-  const found: { at: number; ref: PullRequestRef }[] = [];
+  const found: { at: number; last: number; ref: PullRequestRef }[] = [];
+  const byKey = new Map<string, { at: number; last: number; ref: PullRequestRef }>();
   // Every shape starts at `http(s)://` and holds no `//` after it, so two matches overlap only
   // when they start at the same place: a URL another shape took first is skipped by its start.
   const taken = new Set<number>();
-  const seen = new Set<string>();
   for (const shape of SHAPES) {
     shape.pattern.lastIndex = 0;
     for (let m = shape.pattern.exec(text); m !== null; m = shape.pattern.exec(text)) {
@@ -87,12 +93,21 @@ export function pullRequestUrls(text: string): PullRequestRef[] {
       if (!Number.isSafeInteger(number) || number < 1 || number > MAX_NUMBER) continue;
       const repo = normalizeRemote(`https://${shape.repo(m)}`);
       const key = `${repo}#${number}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      found.push({ at: start, ref: { repo, number, url: m[0] } });
+      const had = byKey.get(key);
+      if (had) {
+        if (start < had.at) {
+          had.at = start;
+          had.ref = { repo, number, url: m[0] };
+        }
+        had.last = Math.max(had.last, start);
+        continue;
+      }
+      const entry = { at: start, last: start, ref: { repo, number, url: m[0] } };
+      byKey.set(key, entry);
+      found.push(entry);
     }
   }
-  return found.sort((a, b) => a.at - b.at).map((f) => f.ref);
+  return found.sort((a, b) => a.at - b.at);
 }
 
 /** The pull request a URL names, or undefined when it names none. */
@@ -159,30 +174,26 @@ function commandText(args: string): string {
 /** The pull request a create call's result names as the one it opened: the `html_url` or
  * `web_url` of a create tool's JSON answer (whose other fields, such as the body, may mention
  * other PRs), else the last URL it prints (`gh pr create` prints the new PR's URL last). */
-function madeBy(content: string, refs: readonly PullRequestRef[]): PullRequestRef | undefined {
+function madeBy(
+  content: string,
+  found: readonly { last: number; ref: PullRequestRef }[],
+): PullRequestRef | undefined {
+  const same = (a: PullRequestRef, b: PullRequestRef) => a.repo === b.repo && a.number === b.number;
   try {
     const parsed = JSON.parse(content) as unknown;
     if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
       for (const key of ["html_url", "web_url"]) {
         const value = (parsed as Record<string, unknown>)[key];
         const ref = typeof value === "string" ? pullRequestOfUrl(value) : undefined;
-        if (ref) return refs.find((r) => r.repo === ref.repo && r.number === ref.number) ?? ref;
+        if (ref) return found.find((f) => same(f.ref, ref))?.ref ?? ref;
       }
     }
   } catch {
     // Not JSON: a command's output.
   }
-  // The one printed last, by where it last appears (a PR printed again after another counts there).
-  let last: PullRequestRef | undefined;
-  let lastAt = -1;
-  for (const ref of refs) {
-    const at = content.lastIndexOf(ref.url);
-    if (at > lastAt) {
-      last = ref;
-      lastAt = at;
-    }
-  }
-  return last;
+  let made: { last: number; ref: PullRequestRef } | undefined;
+  for (const f of found) if (!made || f.last > made.last) made = f;
+  return made?.ref;
 }
 
 /** The pull requests tool results in `records` print, one link per result and PR (merge them
@@ -216,13 +227,15 @@ export function pullRequestsInRecords(records: readonly NormalizedRecord[]): Pul
       ok?: unknown;
     };
     if (typeof content !== "string" || typeof id !== "string") continue;
-    const refs = pullRequestUrls(content);
-    if (refs.length === 0) continue;
+    const found = scan(content);
+    if (found.length === 0) continue;
     const call = calls.get(id);
     const failed = ok === false || ALREADY_EXISTS.test(content);
     const made =
-      call !== undefined && createsPullRequest(call) && !failed ? madeBy(content, refs) : undefined;
-    for (const ref of refs) {
+      call !== undefined && createsPullRequest(call) && !failed
+        ? madeBy(content, found)
+        : undefined;
+    for (const { ref } of found) {
       const created = made !== undefined && made.repo === ref.repo && made.number === ref.number;
       links.push({
         ...ref,

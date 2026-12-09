@@ -181,6 +181,19 @@ describe("pullRequestsInRecords", () => {
       [9, "created"],
       [3, "referenced"],
     ]);
+    const made = (output: string) =>
+      pullRequestsInRecords([call("c1", "Bash", { command: "gh pr create" }), result("c1", output)])
+        .filter((l) => l.relation === "created")
+        .map((l) => l.number);
+    // Spelled differently the last time, and a number that starts with another.
+    expect(
+      made(
+        "https://github.com/acme/app/pull/9 https://github.com/acme/app/pull/3 https://github.com/ACME/app/pull/9",
+      ),
+    ).toEqual([9]);
+    expect(made("https://github.com/acme/app/pull/9\nhttps://github.com/acme/app/pull/90")).toEqual(
+      [90],
+    );
   });
 
   it("names the call that showed it and when", () => {
