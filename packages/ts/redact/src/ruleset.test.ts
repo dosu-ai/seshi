@@ -347,7 +347,7 @@ describe("the rules document (F2.4)", () => {
     expect(doc).toEqual({
       schema: REDACTION_RULES_SCHEMA,
       rule_set: set.hash,
-      builtin: "seshi/rules/3",
+      builtin: "seshi/rules/4",
       packs,
     });
   });

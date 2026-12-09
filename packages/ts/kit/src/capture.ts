@@ -154,6 +154,10 @@ export interface InstallStatus {
 
 export interface InstallContext extends CaptureHost {
   command: readonly string[];
+  /** The command an earlier install recorded, if different: its entries move to `command`. */
+  recorded?: readonly string[];
+  /** Wrappers an install from before the recorded command used (`legacyPrograms`). */
+  legacyPrograms?: readonly string[];
 }
 
 /** What `install` would do to one file, as `plan` reports it. */
@@ -171,6 +175,16 @@ export interface InstallPlan {
 }
 
 export interface Installer {
+  /** Identify older wrappers and possible hand edits in an existing install. */
+  legacyPrograms?(context: InstallContext): {
+    programs: string[];
+    unresolved: string[];
+    nested?: string[];
+    /** Unknown programs in hook position for an event with no recognized capture hook. */
+    possibleReplacements?: string[];
+    /** Whether some hook in seshi's form is seshi's, by its program or another seshi setting. */
+    recognized?: boolean;
+  };
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
   /** What `install` would write and remove, read without writing anything; throws as `install`

@@ -225,6 +225,7 @@ export {
 } from "./s3-fetch";
 export { encodeKeyPath, type SigningCredentials, sha256Hex, signRequest } from "./sigv4";
 export {
+  deleteSpanParts,
   deleteSpans,
   listSpanKeys,
   listSpanMessages,

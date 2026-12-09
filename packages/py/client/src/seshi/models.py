@@ -648,11 +648,28 @@ class LlmCall(Response):
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None
     error: str | None = None
+    truncated: Literal[True] | None = None
+    """Set when the source cut what it sent of this call's content."""
     cost_usd: float | None = None
     """What the call cost in USD as its source reports it (an ATIF step's ``cost_usd``)."""
     input: list[list[int]] | None = None
     """The records the model was sent, as ``[start, end)`` runs of record indexes in the
     session's whole list of records (the meta record is 0), in the order it was sent them."""
+
+
+class PullRequestLink(Response):
+    """A pull request (merge request) a trace's upload showed."""
+
+    repo: str
+    """The repository, normalized as a session's ``repo`` is (``github.com/acme/app``)."""
+    number: int
+    url: str
+    relation: Literal["created", "referenced"]
+    """``created``: the session opened it. ``referenced``: it appeared in a tool result."""
+    source: Literal["agent", "tool_output"]
+    """``agent``: a record the agent wrote about it. ``tool_output``: a tool result printed it."""
+    tool_call_id: str | None = None
+    at: str | None = None
 
 
 class TraceMetadata(Response):
@@ -668,6 +685,8 @@ class TraceMetadata(Response):
     normalizer: Normalizer | None = None
     labels: dict[str, str] | None = None
     """The labels the write that stored this trace carried."""
+    pull_requests: list[PullRequestLink] | None = None
+    """The pull requests the upload that wrote this trace showed, read before redaction."""
 
 
 class Trace(Response):
@@ -1147,13 +1166,22 @@ class SqlRequest(Request):
     """The window's end; now by default. At most 400 days after `since`."""
     max_rows: int | None = None
     """Rows to return at most; the server's `search.sql.max_rows` (1,000) caps it."""
+    as_: str | None = Field(default=None, alias="as")
+    """Answer as this owner, with what they may read (a service token only)."""
+    own_only: bool | None = None
+    """With `as_`: that owner's own sessions only, not the org's."""
 
 
 class SqlScope(Response):
     as_: str = Field(alias="as")
     """The owner the statement was answered as."""
     role: str
-    """`admin`, `service` or `member`; `local` on a serverless laptop's own index."""
+    """`admin`, `service` or `member`; `local` on a serverless laptop's own index. A service
+    that sent `as` is answered as a `member`."""
+    by: str | None = None
+    """The service that sent `as`, when it did."""
+    own_only: bool | None = None
+    """Only `as`'s own sessions, not the org's."""
     since: str
     until: str
 
@@ -1171,6 +1199,29 @@ class SqlColumn(Response):
     type: str
 
 
+class SqlTimings(Response):
+    """Where a statement's time went, in ms: the server's work before a worker has it, the wait
+    for a worker, and on a LanceDB index the worker's setup, check, prepare and execute."""
+
+    server_ms: int
+    queue_ms: int | None = None
+    setup_ms: int | None = None
+    check_ms: int | None = None
+    prepare_ms: int | None = None
+    execute_ms: int | None = None
+
+
+SqlTruncatedBy = Literal["rows", "bytes"]
+
+
+class SqlResultLimits(Response):
+    max_rows: int
+    """Rows at most: the request's `max_rows`, at most the server's."""
+    max_bytes: int
+    """Bytes of JSON the rows may take."""
+    timeout_ms: int
+
+
 class SqlResult(Response):
     now: str
     scope: SqlScope
@@ -1180,7 +1231,12 @@ class SqlResult(Response):
     """One list per row, in the order of `columns`; a blob as hex."""
     truncated: bool
     """It stopped at `max_rows` or 1 MB of rows: add LIMIT or aggregate."""
+    truncated_by: Open[SqlTruncatedBy] | None = None
+    """The limit that cut it: `rows` (`limits.max_rows`) or `bytes` (`limits.max_bytes`)."""
+    limits: SqlResultLimits | None = None
+    """The limits it ran under (None from a server that does not send them)."""
     elapsed_ms: int
+    timings: SqlTimings | None = None
 
 
 class SqlLimits(Response):
@@ -1493,6 +1549,11 @@ class SqlPoolStatus(Response):
     queued: int
     restarts: int
     """Workers killed by the watchdog or that exited, since the pool started."""
+    queries: int | None = None
+    """Statements running across the workers, including any being stopped.
+
+    A DuckDB worker can run several.
+    """
 
 
 class JobsStatus(Response):

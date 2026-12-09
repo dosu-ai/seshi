@@ -1,4 +1,10 @@
-import type { Envelope, FormatAdapter, SourceLocation, StoreSessionResult } from "@seshi/model";
+import type {
+  Envelope,
+  FormatAdapter,
+  SourceLocation,
+  SpanAttributeMapper,
+  StoreSessionResult,
+} from "@seshi/model";
 
 import type { CaptureAgent } from "./capture";
 
@@ -61,10 +67,13 @@ export {
 export {
   applyFileChanges,
   commandLine,
+  commandWords,
   type FileChange,
+  isSeshiCommand,
   isSeshiHook,
   isSeshiStatusline,
   jsonText,
+  normalCommandLine,
   plannedJson,
   plannedRemoval,
   plannedText,
@@ -94,6 +103,7 @@ export {
 export { normalizeRemote, repoLabel } from "./remote";
 export {
   captureSkill,
+  installedCommandLines,
   installSkill,
   isOurSkill,
   planSkill,
@@ -106,9 +116,13 @@ export {
   attachStatusLine,
   chainedNote,
   detachStatusLine,
+  legacyHookPrograms,
+  legacyStatusLine,
+  lostNote,
   type StatusLineTarget,
   savedStatusLine,
   statusLineNotes,
+  usesStatusLineChain,
 } from "./statusline";
 export {
   blankEncoded,
@@ -203,6 +217,9 @@ export interface Connector<C = Readonly<Record<string, unknown>>> {
 export interface Integration {
   readonly name: string;
   readonly formats?: readonly FormatAdapter[];
+  /** What the integration's producer adds to the OTLP GenAI format, for spans and events it
+   * sends to the OTLP receiver (F4). */
+  readonly spanMappers?: readonly SpanAttributeMapper[];
   readonly connectors?: readonly Connector[];
   readonly capture?: CaptureAgent;
 }
@@ -221,6 +238,20 @@ export function defineIntegration<T extends Integration>(integration: T): T {
     seen.add(format.source);
   }
   return integration;
+}
+
+/** The integrations' span mappers, in their order. */
+export function spanMappersOf(integrations: readonly Integration[]): SpanAttributeMapper[] {
+  const names = new Set<string>();
+  const mappers: SpanAttributeMapper[] = [];
+  for (const integration of integrations) {
+    for (const mapper of integration.spanMappers ?? []) {
+      if (names.has(mapper.name)) throw new Error(`span mapper '${mapper.name}' is listed twice`);
+      names.add(mapper.name);
+      mappers.push(mapper);
+    }
+  }
+  return mappers;
 }
 
 export function formatsOf(integrations: readonly Integration[]): FormatAdapter[] {

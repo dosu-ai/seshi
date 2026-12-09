@@ -1,7 +1,7 @@
 # Syncing an S3 bucket
 
 Eval harnesses, ATIF exports and hook uploaders in cloud sandboxes often drop transcripts into
-a bucket. An `s3` source polls one (F6); the poller is built into every binary, so the worker
+a bucket. An `s3` source polls one; the poller is built into every binary, so the worker
 polls it as soon as it is configured:
 
 ```toml
@@ -21,7 +21,7 @@ A new or changed source applies without a restart: save the file (or a drop-in i
 ([config.md](config.md#reloading)). Other sources keep polling and every checkpoint is kept.
 
 Each run lists the prefix and compares every key's ETag and size with the manifest in the
-source's checkpoint, so an unchanged object is never read again (F6.2).
+source's checkpoint, so an unchanged object is never read again.
 
 - **A new object** is read whole. Its format is the source's `format`, else the object's
   `x-amz-meta-seshi-format`, else `{format}` in `path`, else what detection finds in its start
@@ -29,17 +29,17 @@ source's checkpoint, so an unchanged object is never read again (F6.2).
   else `{session}` in `path`, else its key under the prefix.
 - **An append-only log that grew** (Claude Code, Codex and other JSONL formats) continues from
   where its session ends: only the tail is read, with a `Range` request, and submitted as a
-  chunk (X4.4). The poller first checks that the up to 4 KiB before that point are unchanged.
+  chunk. The poller first checks that the up to 4 KiB before that point are unchanged.
   Only complete lines are sent; a line still being written waits for the next run.
 - **A rewritten object**, a shrunk one, a whole document (ATIF, OpenCode) or a gzip object is
   read whole and sent with `replace`: the pipeline extends the session when the object starts
   with what it holds, and otherwise replaces it, since the poller is the session's original
-  writer (F6.3, X4.6).
+  writer.
 - **Ownership.** Every session belongs to the source's service account `svc:<id>` and is
-  marked `owner_basis: service` (X5.4); the source's `visibility` applies. What the key or the
+  marked `owner_basis: service`; the source's `visibility` applies. What the key or the
   object's metadata say about a person (`{email}`, `{username}`, `{name}`, `{git_email}`,
   `{git_name}`, or `x-amz-meta-seshi-email` and the like, `-` for `_`) is recorded as claims in
-  the session's metadata (X5.5), never as its owner. `{project}` and `{branch}` (or
+  the session's metadata, never as its owner. `{project}` and `{branch}` (or
   `x-amz-meta-seshi-project`, `-branch`) fill the session's project and branch.
 - **Labels.** An object's `x-amz-meta-seshi-labels`, a JSON object of strings
   (`{"team":"platform"}`), are the session's [labels](server.md#labels): what the writer knows
@@ -47,10 +47,10 @@ source's checkpoint, so an unchanged object is never read again (F6.2).
   to the limits an upload's labels do, and the source's own win for the same key.
 - **Provenance.** The session's metadata records where it came from: `s3://bucket/key` and
   the ETag read. Each envelope's idempotency key is that location and ETag (plus the offset
-  for a chunk, X4.7), so a run repeated after a crash is answered from the session. A whole
+  for a chunk), so a run repeated after a crash is answered from the session. A whole
   object's key also carries the manifest's epoch, which `seshi reprocess` moves on, so an
   object read again on purpose is normalized again rather than answered from the session.
-- **Deletions are ignored** (F6.4). Deleting a source object never changes the session it
+- **Deletions are ignored**. Deleting a source object never changes the session it
   produced; its key leaves the manifest at the next complete listing. To remove a session,
   delete it in seshi: the poller will not store it again, even when the object changes.
 - **What is not stored** is recorded under `sources/<id>/failed/` with the object's location
@@ -63,7 +63,7 @@ source's checkpoint, so an unchanged object is never read again (F6.2).
   such as an archived object), `duplicate_session` (two keys mapping to one session),
   `bad_labels` (`x-amz-meta-seshi-labels` is not a JSON object of labels within their limits),
   or the pipeline's own codes. A failure to list, throttling, a 5xx, or a network error fails the
-  run instead, and the worker retries it with backoff without moving the checkpoint (X4.8).
+  run instead, and the worker retries it with backoff without moving the checkpoint.
   A session the filter removed is only counted, and sent whole again once its object grows.
   `seshi sync failed evals` lists them.
 - **Large buckets.** A run reads at most 200 changed objects, then hands over to the next run

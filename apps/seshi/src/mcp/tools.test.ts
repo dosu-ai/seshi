@@ -463,6 +463,8 @@ const ANSWER: SqlResult = {
     ["bob", null],
   ],
   truncated: false,
+  truncated_by: null,
+  limits: { max_rows: 200, max_bytes: 1_048_576, timeout_ms: 15_000 },
   elapsed_ms: 231,
 };
 
@@ -535,12 +537,28 @@ describe("seshi mcp's sql tool", () => {
       columns: ANSWER.columns,
       rows: ANSWER.rows,
       truncated: false,
+      truncated_by: null,
     });
     expect(requests).toEqual([
       { sql: "SELECT 1", max_rows: 200, since: "2026-11-18T12:00:00.000Z" },
     ]);
     await tools.call("sql", { sql: "SELECT 1", max_rows: 5 });
     expect(requests[1]).toEqual({ sql: "SELECT 1", max_rows: 5 });
+  });
+
+  it("says which of the server's limits cut the rows, and what to do about it", async () => {
+    const limits = { max_rows: 2, max_bytes: 1024 * 1024, timeout_ms: 15_000 };
+    for (const [truncated_by, note] of [
+      ["rows", "2 rows, cut at max_rows = 2: add LIMIT or aggregate · 231 ms"],
+      ["bytes", "2 rows, cut at 1 MB of rows: select fewer columns, or aggregate · 231 ms"],
+    ] as const) {
+      const { tools } = sqlHost({
+        sql: async () => ({ ...ANSWER, truncated: true, truncated_by, limits }),
+      });
+      const result = await tools.call("sql", { sql: "SELECT 1" });
+      expect(textOf(result).split("\n").at(-1)).toBe(note);
+      expect(result.structuredContent).toMatchObject({ truncated: true, truncated_by });
+    }
   });
 
   it("gives structured content only the rows that fit in the text", async () => {
@@ -550,8 +568,12 @@ describe("seshi mcp's sql tool", () => {
     const out = textOf(result);
     expect(out.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
     expect(out).toMatch(/… cut at 30,000 characters/);
-    const structured = result.structuredContent as { rows: unknown[][]; truncated: boolean };
-    expect(structured.truncated).toBe(true);
+    const structured = result.structuredContent as {
+      rows: unknown[][];
+      truncated: boolean;
+      truncated_by: string;
+    };
+    expect(structured).toMatchObject({ truncated: true, truncated_by: "characters" });
     expect(structured.rows.length).toBeGreaterThan(100);
     expect(structured.rows.length).toBeLessThan(1000);
     expect(out).toContain(`| ${structured.rows.length - 1} | `);

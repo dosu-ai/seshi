@@ -291,6 +291,8 @@ describe("the document itself", () => {
         "GET /v1/owners/{owner}/sessions/{archive_id}/export",
         "GET /v1/owners/{owner}/sessions/{archive_id}/reviews",
         "POST /otlp/v1/traces",
+        "POST /otlp/v1/logs",
+        "POST /otlp/v1/metrics",
         "GET /v1/search",
         "POST /v1/sql",
         "GET /v1/sql/schema",
@@ -1495,6 +1497,66 @@ type = "otlp"
     expect((await send(console, "{not json")).status).toBe(400);
     expect((await send(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
 
+    // Claude Code's events, as log records: the same answers.
+    // A redacted reply is how Claude Code says no content is exported.
+    const log = (
+      text: string,
+      event = text === "<REDACTED>" ? "assistant_response" : "user_prompt",
+    ) =>
+      JSON.stringify({
+        resourceLogs: [
+          {
+            scopeLogs: [
+              {
+                logRecords: [
+                  {
+                    timeUnixNano: "1790000000000000000",
+                    body: { stringValue: `claude_code.${event}` },
+                    attributes: [
+                      { key: "session.id", value: { stringValue: "s-1" } },
+                      {
+                        key: event === "user_prompt" ? "prompt" : "response",
+                        value: { stringValue: text },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    const logs = (token: string | null | undefined, raw: string, contentType?: string) =>
+      call("POST", "/otlp/v1/logs", {
+        app: otlp,
+        token,
+        raw,
+        ...(contentType ? { contentType } : {}),
+      });
+    const prompt = log("Run the auth tests.");
+    expect((await logs(console, prompt)).body).toEqual({});
+    expect((await logs(console, log("<REDACTED>"))).body).toMatchObject({
+      partialSuccess: { rejectedLogRecords: "1" },
+    });
+    expect((await logs(null, prompt)).status).toBe(401);
+    expect((await logs(idle, prompt)).status).toBe(403);
+    expect((await logs(console, prompt, "text/plain")).status).toBe(415);
+    expect((await logs(console, "[1]")).status).toBe(400);
+    expect((await logs(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
+
+    // Metrics: acknowledged unread, behind the same credential.
+    const metrics = (token: string | null | undefined, contentType?: string) =>
+      call("POST", "/otlp/v1/metrics", {
+        app: otlp,
+        token,
+        raw: '{"resourceMetrics":[]}',
+        ...(contentType ? { contentType } : {}),
+      });
+    expect((await metrics(console)).body).toEqual({});
+    expect((await metrics(null)).status).toBe(401);
+    expect((await metrics(idle)).status).toBe(403);
+    expect((await metrics(console, "text/plain")).status).toBe(415);
+
     // Past [limits] max_concurrent_ingest, uploads and OTLP requests are refused with 429.
     const gated = createApp({
       store,
@@ -1504,6 +1566,9 @@ type = "otlp"
     const burst = await Promise.all([
       ...[1, 2, 3, 4].map(() =>
         call("POST", "/otlp/v1/traces", { app: gated, token: console, raw: content }),
+      ),
+      ...[1, 2, 3, 4].map(() =>
+        call("POST", "/otlp/v1/logs", { app: gated, token: console, raw: prompt }),
       ),
       ...[1, 2, 3, 4].map((n) =>
         call("POST", "/v1/sessions", {
@@ -1537,6 +1602,9 @@ type = "otlp"
     expect(
       (await call("POST", "/otlp/v1/traces", { app: down, token: issued.token, raw: content }))
         .status,
+    ).toBe(503);
+    expect(
+      (await call("POST", "/otlp/v1/logs", { app: down, token: issued.token, raw: prompt })).status,
     ).toBe(503);
   });
 });
@@ -1713,6 +1781,29 @@ describe("sql (docs/seshi/session-tools.md)", () => {
     );
     expect((await call("GET", "/v1/sql/schema", { ...as, token: TOKEN })).status).toBe(403);
 
+    // `as` is a service's: an admin sending it is refused, own_only needs it, and a service's
+    // answers 501 on SQLite, where the statement check is the only wall (T11).
+    expect(
+      await call("POST", "/v1/sql", { ...as, body: { ...statement, as: "alice" } }),
+    ).toMatchObject({ status: 403, body: { error: { code: "forbidden" } } });
+    expect((await call("GET", "/v1/sql/schema?as=alice", as)).status).toBe(403);
+    expect(
+      await call("POST", "/v1/sql", { ...as, body: { ...statement, own_only: true } }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_field" } } });
+    expect((await call("GET", "/v1/sql/schema?own_only=true", as)).status).toBe(400);
+    const adx = await auth.issue(
+      { kind: "service", service: "adx", scopes: ["sql"] },
+      await auth.authenticate(admin?.token as string),
+    );
+    const service = { ...as, token: adx.token };
+    expect(
+      await call("POST", "/v1/sql", { ...service, body: { ...statement, as: "alice" } }),
+    ).toMatchObject({ status: 501, body: { error: { code: "sql_unavailable" } } });
+    expect(
+      await call("POST", "/v1/sql", { ...service, body: { ...statement, as: "not an owner" } }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_field" } } });
+    expect((await call("GET", "/v1/sql/schema?as=alice&own_only=true", service)).status).toBe(501);
+
     // Two statements in flight per principal; the third waits for neither.
     const forever = {
       sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n",
@@ -1725,8 +1816,20 @@ describe("sql (docs/seshi/session-tools.md)", () => {
     const busy = await call("POST", "/v1/sql", { ...as, body: forever });
     expect(busy.status).toBe(429);
     expect(busy.headers.get("retry-after")).toBe("1");
+    expect(busy.body).toMatchObject({
+      error: { code: "sql_busy", message: expect.stringContaining("search.sql.per_caller = 2") },
+    });
     for (const timedOut of await Promise.all(running)) {
-      expect(timedOut).toMatchObject({ status: 400, body: { error: { code: "sql_timeout" } } });
+      expect(timedOut).toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: "sql_timeout",
+            message:
+              "the query was stopped after 1 s (search.sql.timeout): narrow it, or add LIMIT",
+          },
+        },
+      });
     }
     await instance.close();
 

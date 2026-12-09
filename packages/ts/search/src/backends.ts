@@ -78,8 +78,11 @@ export interface SqlEngine {
    * one is warm already. A failure
    * (the `lance` extension missing) is kept and answered to each query. */
   warm(): Promise<void>;
-  /** Run one request in the database `warm()` made, then close it. */
+  /** Run one request in a database `warm()` made, then close it. Several may run at once, up
+   * to the worker's `SESHI_SQL_QUERIES`, each in its own database. */
   run(request: DuckdbRequest): Promise<SqlWorkerResponse>;
+  /** Interrupt request `id` if it is running: its answer is `memory`. */
+  cancel?(id: string): void;
   /** A script that starts a worker with this engine under Bun, for a process run from source
    * (`bun run`, tests): a compiled binary runs `seshi sql-worker` instead. */
   script: string;

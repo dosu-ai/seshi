@@ -5,7 +5,15 @@ The same hooks and `/session-capture` skill `seshi capture install claude-code` 
 plugin marketplace or managed settings instead of each person running the installer.
 
 - `hooks/hooks.json`: `seshi hook claude-code <event>` on SessionStart, Stop, SubagentStop,
-  PreCompact and SessionEnd. `seshi` must be on the PATH Claude Code runs hooks with.
+  PreCompact and SessionEnd, as the installer writes them. `seshi` must be on the PATH Claude
+  Code runs hooks with. SessionStart also runs `hooks/capture.sh`, the cloud setup, which does
+  nothing outside a Claude Code cloud session; see [below](#cloud-sessions).
+- `hooks/capture.sh`: `pluginScript()` in `../src/cloud.ts`, with the seshi release it installs
+  by default. `src/capture.test.ts` fails when the file is not `pluginScript` of the repository's
+  version: edit `cloud.ts`, then run `bun -e 'import { pluginScript } from
+  "./integrations/claude-code/src/cloud"; import { VERSION } from "@seshi/model"; await
+  Bun.write("integrations/claude-code/plugin/hooks/capture.sh", pluginScript(VERSION))'` from the
+  repository's root. Each release writes its version into it (`scripts/release-version.ts`).
 - `skills/session-capture/SKILL.md`: `/session-capture off|on|status|share|unshare` for the current session.
 - `skills/setup/SKILL.md`: `/seshi:setup`, which walks the person through setting seshi up
   (a sandbox, one laptop, a team's server or serverless bucket, or joining a team). Its body is
@@ -19,6 +27,34 @@ plugin marketplace or managed settings instead of each person running the instal
 A hook that runs registers Claude Code as installed in seshi's capture state, so the sweep
 covers it from then on. `integrations/claude-code/src/capture.test.ts` checks these files match
 what the installer writes.
+
+## Cloud sessions
+
+Enabled for an organization in Claude's server-managed settings, with the team's server as
+`CLOUD_SESHI_SERVER` in their `env`, the plugin captures every Claude Code cloud session
+(claude.ai/code, `claude --cloud`, routines), sessions with several repositories included, and
+threads in Claude's projects whose cloud environment is set up for it. Each cloud environment also
+sets the two `CLAUDE_CODE_SYNC_PLUGIN_*` variables in
+[`docs/capture.md`](../../../docs/capture.md#in-each-cloud-environment). In a cloud session
+(`CLAUDE_CODE_REMOTE=true`) with that server set, its SessionStart's cloud setup:
+
+- installs `@dosu/seshi` at the release the plugin came with, or `CLOUD_SESHI_VERSION`
+  (`X.Y.Z` only), unless the seshi on the PATH is that release (where npm is blocked, it uses the
+  seshi the VM has);
+- signs the VM's own seshi in with `seshi login --server <server> --proxy-auth`: the token is
+  the cloud environment's network secret for the server's host, never in the settings;
+- runs `seshi hook claude-code SessionStart` when the VM had no seshi for the plugin's own
+  SessionStart hook, and logs what it did to
+  `~/.local/state/seshi/cloud-setup.log`;
+- never fails the session: a problem is said on stderr and in that log, and it exits 0.
+
+The plugin's own hooks then capture the session as on a laptop, and `/session-capture` acts on
+the same seshi. When the repository's committed cloud hooks (`.claude/seshi-cloud.sh`) have
+signed in on the VM, seshi leaves the session to them, so it is uploaded once.
+
+The managed-settings JSON and each cloud environment's allowed domain and network secret are in
+[`docs/capture.md`](../../../docs/capture.md#claude-code-cloud-sessions). Claude Tag sessions get
+no server-managed settings; capture them with the per-repository hooks.
 
 ## Installing
 

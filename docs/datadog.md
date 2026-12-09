@@ -4,7 +4,7 @@ seshi can read coding-agent sessions out of Datadog LLM Observability. [Datadog
 Trajectory](https://github.com/datadog-labs/trajectory) publishes each session it captures
 there, one trace per turn, and LLM Observability has no push export, so a seshi worker polls
 its Export API (`POST /api/v2/llm-obs/v1/spans/events/search`) and rebuilds each session from
-its turns (F5). Nothing is installed on laptops (F5.4).
+its turns. Nothing is installed on laptops.
 
 The Export API is marked preview by Datadog. seshi is pinned to the answer shape it was tested
 against and fails a run loudly (`the Datadog Export API answer changed shape: …`) rather than
@@ -45,7 +45,7 @@ read a changed answer as nothing.
 
 ## How it reads
 
-Each run reads one time window, oldest spans first, a page at a time (F5.1, F5.2):
+Each run reads one time window, oldest spans first, a page at a time:
 
 - from the checkpoint minus `overlap` (spans Datadog indexes late) to now minus `lag`;
 - the first run reaches back `backfill`;
@@ -59,12 +59,11 @@ Datadog's 429 answers are honoured: the run waits as long as `Retry-After` (or
 `X-RateLimit-Reset`) asks, up to five minutes, and then fails so the job's backoff takes over.
 5xx answers, network failures and a request with no answer within two minutes are retried; a
 refused key (401, 403) fails the run with the reason. A redirect is never followed (the keys
-would go along to the other host): it fails the run, naming the status. A failed run leaves the checkpoint where it was, so the next one reads the same spans
-(X4.8).
+would go along to the other host): it fails the run, naming the status. A failed run leaves the checkpoint where it was, so the next one reads the same spans.
 
 ## Sessions
 
-1. **Grouped** by the session each span names (F5.3): `trajectory.session_id` (on every span of
+1. **Grouped** by the session each span names: `trajectory.session_id` (on every span of
    a Trajectory turn), else `trajectory.trace_correlation.session_id` (compaction and correlation
    spans), else a `session_id` tag (LLM Observability's own sessions, for apps that are not
    Trajectory). Spans that name no session, and Trajectory's automated oversight traces, are
@@ -79,7 +78,7 @@ would go along to the other host): it fails the run, naming the status. A failed
    packs) runs over each span's text, tool calls and LLM call error, and each span record keeps
    its rule counts. Nothing unredacted is stored.
 3. **Assembled and published** by the worker's `assembler` job once the session has had no new
-   spans for the source's `quiet_period`. It belongs to `svc:<source-id>` (X5.4) with
+   spans for the source's `quiet_period`. It belongs to `svc:<source-id>` with
    `owner_basis: service`, and takes the source's `visibility`. The session's
    `metadata.redaction` counts each match once, and model review runs before the write: a
    `[[review.policies]]` entry whose `sources` names the datadog source applies, and a session
@@ -112,14 +111,14 @@ spans.
 
 What a session holds depends on the destination's Trajectory capture level. At `minimal`,
 Trajectory sends ids, times and token counts but no text: such sessions are near empty, the
-session filter drops them (X4.10), and the source's health counts them as `filtered`. If
+session filter drops them, and the source's health counts them as `filtered`. If
 `seshi sync status <id>` shows mostly `filtered`, raise Trajectory's level to `standard` or
 `full` for this destination.
 
 ## Reprocessing
 
 `seshi reprocess --source datadog-prod --since 2026-11-01` makes the next run read everything
-from that time again (X4.9); without `--since` the source starts over with its backfill. This
+from that time again; without `--since` the source starts over with its backfill. This
 works while Datadog still holds the spans (its LLM Observability retention). A `--since` later
 than what the source has read so far leaves the checkpoint where it is (spans after it are
 still unread, so they are read anyway); one in the future is refused.
@@ -136,4 +135,4 @@ still unread, so they are read anyway); one in the future is refused.
 | No session, `filtered` in health | Minimal capture, or the session filter judged the session too short (`[filter]`, or the source's `filter`) |
 | `unreadable_spans` in `seshi sync failed` | Some items of a page were not readable spans and were skipped; the rest was stored. Datadog's answer may be drifting from the documented shape |
 | `… without a session tag, skipped` in the log | Spans of an app that sets no session; filter them out with `ml_app` or `tags` |
-| A session also exists as `datadog-trajectory` | The same session uploaded from the daemon's file too. Both are kept (X4.5); `native_session_id` matches |
+| A session also exists as `datadog-trajectory` | The same session uploaded from the daemon's file too. Both are kept; `native_session_id` matches |

@@ -7,12 +7,14 @@ import type { SearchStatus } from "../service";
 import { SearchUnavailable } from "../service";
 import { buildFixture, DAY, FIXTURE_NOW } from "./fixture";
 import {
+  SQL_MAX_BYTES,
   SQL_MAX_ROWS,
   SqlFailed,
   SqlRequestError,
   SqlService,
   SqlUnavailable,
   sqlCallerFor,
+  sqlMaxQueue,
   sqlViewerFor,
   sqlWindow,
 } from "./service";
@@ -109,6 +111,15 @@ describe("who sql answers as (sqlViewerFor, sqlCallerFor)", () => {
   });
 });
 
+describe("the queue (sqlMaxQueue)", () => {
+  it("holds 8, or twice the largest caller's allowance", () => {
+    expect(sqlMaxQueue({ perCaller: 2, callers: {} })).toBe(8);
+    expect(sqlMaxQueue({ perCaller: 4, callers: {} })).toBe(8);
+    expect(sqlMaxQueue({ perCaller: 2, callers: { "svc:dashboards": 8 } })).toBe(16);
+    expect(sqlMaxQueue({ perCaller: 6, callers: { "svc:a": 1 } })).toBe(12);
+  });
+});
+
 describe("SqlService", () => {
   const admin = {
     viewer: { everything: true, own: [], canRead: () => true },
@@ -116,6 +127,19 @@ describe("SqlService", () => {
     role: "admin",
     key: "ops",
   };
+
+  it("lets a caller named in callers have its own allowance, and others perCaller", async () => {
+    // A statement that runs a second or so, so the first ones are still in flight.
+    const slow =
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000) SELECT count(*) FROM n";
+    const sql = service({}, { workers: 1, perCaller: 1, callers: { dash: 3 } });
+    const dash = { ...admin, key: "dash" };
+    const held = [1, 2, 3].map(() => sql.query(dash, { sql: slow }));
+    await expect(sql.query(dash, { sql: slow })).rejects.toMatchObject({ code: "sql_busy" });
+    held.push(sql.query(admin, { sql: slow }));
+    await expect(sql.query(admin, { sql: slow })).rejects.toMatchObject({ code: "sql_busy" });
+    await Promise.all(held);
+  }, 30_000);
 
   it("answers with when, who, the window and the index", async () => {
     const answer = await service({ caught_up_at: "2026-11-25T11:59:00.000Z" }).query(admin, {
@@ -129,7 +153,11 @@ describe("SqlService", () => {
       columns: [{ name: "n", type: "INTEGER" }],
       rows: [[5]],
       truncated: false,
+      truncated_by: null,
+      // A SQLite worker times no phases: the server's part and the wait for a worker only.
+      timings: { server_ms: expect.any(Number), queue_ms: expect.any(Number) },
     });
+    expect(answer.timings?.setup_ms).toBeUndefined();
   });
 
   it("returns at most max_rows, and never more than the server's cap", async () => {
@@ -137,7 +165,11 @@ describe("SqlService", () => {
       "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n";
     const few = await service().query(admin, { sql, max_rows: 10 });
     expect(few.rows.length).toBe(10);
-    expect(few.truncated).toBe(true);
+    expect(few).toMatchObject({
+      truncated: true,
+      truncated_by: "rows",
+      limits: { max_rows: 10, max_bytes: SQL_MAX_BYTES },
+    });
     const capped = service({}, { maxRows: 20 });
     expect((await capped.query(admin, { sql, max_rows: 500 })).rows.length).toBe(20);
     expect(service({}, { maxRows: 5_000 }).settings.maxRows).toBe(SQL_MAX_ROWS);

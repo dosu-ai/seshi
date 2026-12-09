@@ -80,6 +80,7 @@ import {
   SqlBusy,
   SqlCancelled,
   SqlFailed,
+  type SqlOnBehalf,
   SqlRequestError,
   type SqlService,
   SqlUnavailable,
@@ -104,7 +105,7 @@ import {
 } from "@seshi/store";
 import { IngestBusy, IngestGate, type IngestTicket, ingestRetryAfter } from "./admission";
 import { inflateCapped, readCapped } from "./otlp/body";
-import { otlpTraces } from "./otlp/receiver";
+import { otlpReceiver, type ReceiverDeps } from "./otlp/receiver";
 import { eventsRequestOf, searchRequestOf, sessionListRequestOf } from "./search";
 
 export type { StorageView };
@@ -112,7 +113,30 @@ export type { StorageView };
 const SEARCH_RETRY_AFTER_S = 5;
 /** `POST /v1/sql`'s body: a 16 KiB statement, escaped, and the other fields. */
 const SQL_BODY_BYTES = 128 * 1024;
-const SQL_FIELDS = new Set(["sql", "since", "until", "max_rows"]);
+const SQL_SCHEMA_PARAMS = new Set(["since", "until", "as", "own_only"]);
+const SQL_FIELDS = new Set(["sql", "since", "until", "max_rows", "as", "own_only"]);
+
+/** `as` and `own_only`, from a body or the schema's query string: only a service with `sql` may
+ * ask as someone (403 otherwise), and `own_only` means nothing without `as`. */
+function sqlOnBehalf(
+  principal: Principal,
+  as: unknown,
+  ownOnly: boolean,
+  code: string,
+): SqlOnBehalf | undefined {
+  if (as === undefined || as === null) {
+    if (ownOnly) throw new HttpError(400, code, "own_only needs as");
+    return undefined;
+  }
+  // Who may ask before what they asked: anyone else is refused whatever `as` holds.
+  if (principal.role !== "service") {
+    throw new Forbidden("only a service token may send as");
+  }
+  if (typeof as !== "string" || !isOwner(as)) {
+    throw new HttpError(400, code, "as is not an owner id");
+  }
+  return { as, ownOnly };
+}
 
 type Handler = (ctx: Context) => Promise<Response> | Response;
 
@@ -1139,9 +1163,10 @@ export function createApp(instance: Instance) {
       if (!SQL_FIELDS.has(key)) throw new HttpError(400, "bad_field", `unknown field ${key}`);
     }
     const sql = str(body, "sql", true) as string;
+    const onBehalf = sqlOnBehalf(principal, body.as, bool(body, "own_only"), "bad_field");
     return fromSql((service) =>
       service.query(
-        sqlCallerFor(principal, aliases),
+        sqlCallerFor(principal, aliases, onBehalf),
         {
           sql,
           since: str(body, "since") ?? null,
@@ -1157,13 +1182,23 @@ export function createApp(instance: Instance) {
   route("GET", "/v1/sql/schema", async ({ request, url }) => {
     const principal = await caller(request, "sql");
     for (const name of url.searchParams.keys()) {
-      if (name !== "since" && name !== "until") {
+      if (!SQL_SCHEMA_PARAMS.has(name)) {
         throw new HttpError(400, "bad_query", `unknown parameter ${name}`);
       }
     }
+    const ownOnly = url.searchParams.get("own_only");
+    if (ownOnly !== null && ownOnly !== "true" && ownOnly !== "false") {
+      throw new HttpError(400, "bad_query", "own_only must be true or false");
+    }
+    const onBehalf = sqlOnBehalf(
+      principal,
+      url.searchParams.get("as") ?? undefined,
+      ownOnly === "true",
+      "bad_query",
+    );
     return fromSql(
       (service) =>
-        service.schema(sqlCallerFor(principal, aliases), {
+        service.schema(sqlCallerFor(principal, aliases, onBehalf), {
           since: url.searchParams.get("since"),
           until: url.searchParams.get("until"),
         }),
@@ -1322,7 +1357,7 @@ export function createApp(instance: Instance) {
     return json(document, 200, { etag, "cache-control": "private, no-cache" });
   });
 
-  const traces = otlpTraces(instance, {
+  const otlpDeps: ReceiverDeps = {
     bearer,
     admit: (request) => ingest.enter(declaredBytes(request)),
     retryAfterS: ingestRetryAfter,
@@ -1332,8 +1367,11 @@ export function createApp(instance: Instance) {
         instance.limits.max_otlp_inflated_bytes ??
         (DEFAULT_LIMITS.max_otlp_inflated_bytes as number),
     },
-  });
-  route("POST", "/otlp/v1/traces", ({ request }) => traces(request));
+  };
+  for (const signal of ["traces", "logs", "metrics"] as const) {
+    const receive = otlpReceiver(instance, otlpDeps, signal);
+    route("POST", `/otlp/v1/${signal}`, ({ request }) => receive(request));
+  }
 
   async function knownSource(id: string, withRecords: boolean): Promise<boolean> {
     if (id === UPLOAD_SOURCE || instance.source(id) !== undefined) return true;

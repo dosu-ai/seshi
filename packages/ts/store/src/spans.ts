@@ -307,6 +307,19 @@ export async function putSpans(
   });
 }
 
+/** Delete these parts' span records of a session, and no others (one stored since they were
+ * listed stays); the messages they name are left. */
+export async function deleteSpanParts(
+  store: Store,
+  owner: string,
+  archive: string,
+  parts: readonly Pick<SpanPart, "trace_id" | "span_id">[],
+): Promise<void> {
+  await pool(parts, 16, (part) =>
+    store.delete(keys.span(owner, archive, part.trace_id, part.span_id)),
+  );
+}
+
 /** Delete every span record of a session and the messages they name (it was deleted or
  * redacted); how many span records went. */
 export async function deleteSpans(store: Store, owner: string, archive: string): Promise<number> {

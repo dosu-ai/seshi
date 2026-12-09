@@ -601,6 +601,8 @@ export class Tools {
         columns: result.columns,
         rows: result.rows.slice(0, rows),
         truncated: result.truncated || rows < result.rows.length,
+        // This tool's own cap on its answer's characters, when it dropped rows; else the server's.
+        truncated_by: rows < result.rows.length ? "characters" : (result.truncated_by ?? null),
       },
     };
   }

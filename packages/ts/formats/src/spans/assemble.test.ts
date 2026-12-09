@@ -396,6 +396,19 @@ describe("assembleSpanParts", () => {
     ]);
   });
 
+  it("keeps a cut call's mark when a turn's calls stand as one", () => {
+    const { llm_calls } = assemble([
+      part("turn", 0, 10, { input: [user("q")], output: [said("a", 10)] }),
+      part("m1", 1, 2, { content: false, parent_span_id: "turn", llm_call: { id: "m1" } }),
+      part("m2", 3, 4, {
+        content: false,
+        parent_span_id: "turn",
+        llm_call: { id: "m2", truncated: true },
+      }),
+    ]);
+    expect(llm_calls.map((c) => [c.id, c.truncated])).toEqual([["m1", true]]);
+  });
+
   it("counts a request's usage once, and names a turn's records by its model requests", () => {
     const { records, llm_calls } = assemble([
       part("create", 0, 5, {
@@ -513,5 +526,45 @@ describe("assembleSpanParts", () => {
     expect(records).toEqual([
       { role: "meta", source: "otlp-genai", model: "m1", cwd: "/repo", agent_version: "1.2" },
     ]);
+  });
+
+  it("writes a tool's result after the reply that named the call, even when the tool ended first", () => {
+    const reply = part("r", 4, 6, {
+      output: [
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "k", name: "bash", args: "{}" }],
+          timestamp: at(6),
+        },
+      ],
+    });
+    const tool = part("x", 1, 5, {
+      content: true,
+      tool: { name: "bash", call_id: "k", result: "ok" },
+    });
+    const { records } = assemble([tool, reply]);
+    expect(roles(records)).toEqual(["meta:", "assistant:k", "tool:ok"]);
+    const late = part("y", 1, 9, {
+      content: true,
+      tool: { name: "bash", call_id: "k", result: "ok" },
+    });
+    expect(roles(assemble([late, reply]).records)).toEqual(["meta:", "assistant:k", "tool:ok"]);
+  });
+
+  it("does not merge tool reports that reuse a call id at different times", () => {
+    const first = part("a", 1, 2, { tool: { name: "bash", call_id: "call_0", result: "one" } });
+    const later = part("b", 5, 6, { tool: { name: "bash", call_id: "call_0", result: "three" } });
+    const tools = assemble([first, later]).records.filter((r) => r.role === "tool");
+    expect(tools[0]).toMatchObject({ content: "one" });
+  });
+
+  it("merges two reports of one tool call into the span others hang under", () => {
+    const event = part("e", 1, 3, { tool: { name: "bash", call_id: "k", result: "ok" } });
+    const span = part("s", 2, 3, { tool: { name: "bash", call_id: "k", args: '{"c":1}' } });
+    const child = part("c", 2, 3, { parent_span_id: "s", content: false });
+    const { records } = assemble([event, span, child]);
+    expect(roles(records)).toEqual(["meta:", "assistant:k", "tool:ok"]);
+    expect(records[1]).toMatchObject({ tool_calls: [{ id: "k", args: '{"c":1}' }] });
   });
 });
