@@ -17,6 +17,7 @@ import {
   type CaptureAgent,
   capturesOf,
   commandLine,
+  commandWords,
   expandTilde,
   hookHandler,
   isSeshiHook,
@@ -83,6 +84,14 @@ describe("hook commands", () => {
     expect(commandLine(["C:\\Users\\dev\\AppData\\Local\\Programs\\seshi\\seshi.exe"])).toBe(
       "C:/Users/dev/AppData/Local/Programs/seshi/seshi.exe",
     );
+  });
+
+  it("splits a command line into words, as a shell does", () => {
+    expect(commandWords('"/Applications/Se shi/seshi" --x')).toEqual([
+      "/Applications/Se shi/seshi",
+      "--x",
+    ]);
+    expect(commandWords("env 'A B'=1 \"/h\"/x.json")).toEqual(["env", "A B=1", "/h/x.json"]);
   });
 
   it.skipIf(!existsSync("/bin/sh"))(
@@ -164,8 +173,8 @@ describe("hook commands", () => {
   });
 
   it("finds a program in seshi's hook form however it is spaced", () => {
-    const hooks = [["Stop", ["my-wrap  hook  claude-code  Stop \t"]]] as const;
-    expect(legacyHookPrograms("claude-code", hooks, () => true, [])).toMatchObject({
+    const hooks = () => ["my-wrap  hook  claude-code  Stop \t"];
+    expect(legacyHookPrograms("claude-code", ["Stop"], hooks, () => true, [])).toMatchObject({
       programs: ["my-wrap"],
     });
   });

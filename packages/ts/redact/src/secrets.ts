@@ -27,6 +27,7 @@ export const BUILTIN_SECRET_KINDS: readonly string[] = [
   "pulumi-token",
   "supabase-token",
   "provider-token",
+  "prefixed-token",
   "entropy",
 ];
 
@@ -138,6 +139,8 @@ const PLUS = charCode("+");
 const SLASH = charCode("/");
 const COLON = charCode(":");
 const AT_SIGN = charCode("@");
+const BACKSLASH = charCode("\\");
+const LOWER_U = charCode("u");
 
 const isLetter = (code: number) =>
   (code >= LOWER_A && code <= LOWER_Z) || (code >= UPPER_A && code <= UPPER_Z);
@@ -208,10 +211,6 @@ function replaceSubmatch(
   return out;
 }
 
-function closingQuote(open: string, close: string): string {
-  return open === "" ? "" : close;
-}
-
 const isTokenChar = (code: number) => isAlnum(code) || code === UNDERSCORE || code === HYPHEN;
 /** What `\b` counts as a word character (no `u` flag): `[A-Za-z0-9_]`. */
 const isRegexWord = (code: number) => isAlnum(code) || code === UNDERSCORE;
@@ -236,6 +235,19 @@ function skKeyEnd(s: string, at: number): { runEnd: number; keyEnd: number } {
   return { runEnd: i, keyEnd };
 }
 
+/** Where the provider token `m` found at `at` ends, or -1 if it is only a bare `sk-` with no key
+ * after it. `run` caches the last `sk-` run scanned, so a long run is walked once. */
+function providerEnd(
+  s: string,
+  m: RegExpExecArray,
+  run: { runEnd: number; keyEnd: number },
+): { end: number; run: { runEnd: number; keyEnd: number } } {
+  const at = m.index;
+  if (m[1] !== undefined) return { end: at + m[0].length, run };
+  const next = at >= run.runEnd ? skKeyEnd(s, at) : run;
+  return { end: next.keyEnd > at + 3 ? next.keyEnd : -1, run: next };
+}
+
 function replaceProvider(s: string, counts: RedactionCounts, off: Off): string {
   let out = "";
   let last = 0;
@@ -243,16 +255,14 @@ function replaceProvider(s: string, counts: RedactionCounts, off: Off): string {
   const re = new RegExp(providerRE.source, "g");
   for (let m = re.exec(s); m; m = re.exec(s)) {
     const at = m.index;
-    let end = at + m[0].length;
-    if (m[1] === undefined) {
-      if (at >= run.runEnd) run = skKeyEnd(s, at);
-      if (run.keyEnd <= at + 3) {
-        re.lastIndex = at + 1;
-        continue;
-      }
-      end = run.keyEnd;
-      re.lastIndex = end;
+    const found = providerEnd(s, m, run);
+    run = found.run;
+    const end = found.end;
+    if (end < 0) {
+      re.lastIndex = at + 1;
+      continue;
     }
+    if (m[1] === undefined) re.lastIndex = end;
     const kind = providerKind(s.slice(at, end));
     if (off?.has(kind)) continue;
     add(counts, kind, 1);
@@ -369,7 +379,7 @@ export function redactSecrets(text: string, off?: ReadonlySet<string>): Redactio
       awsSecretRE,
       "aws-secret",
       counts,
-      (m) => `${m[1]}${m[2]}${m[3]}[redacted:aws-secret]${closingQuote(m[3], m[5])}`,
+      (m) => `${m[1]}${m[2]}${m[3]}[redacted:aws-secret]${m[5]}`,
     );
   }
   if (on("seshi-token") && s.includes("seshi_")) {
@@ -419,8 +429,9 @@ export function redactSecrets(text: string, off?: ReadonlySet<string>): Redactio
     );
   }
   if (on("credential") && kvAssignmentNearby(lower)) {
-    const kvRepl = (m: string[]) =>
-      `${m[1]}${m[2]}${m[3]}[redacted:credential]${closingQuote(m[3], m[5])}`;
+    // m[5], what follows the value, is kept even when no quote opened it: an unquoted value's
+    // closing quote belongs to an outer string (`-H "X-Api-Key: <key>"`).
+    const kvRepl = (m: string[]) => `${m[1]}${m[2]}${m[3]}[redacted:credential]${m[5]}`;
     s = replaceSubmatch(s, genericKVRE, "credential", counts, kvRepl);
     s = replaceSubmatch(s, authTokenKVRE, "credential", counts, kvRepl);
     s = replaceSubmatch(s, envKeyRE, "credential", counts, kvRepl);
@@ -429,11 +440,153 @@ export function redactSecrets(text: string, off?: ReadonlySet<string>): Redactio
   if (containsAny(s, providerHints)) {
     s = replaceProvider(s, counts, off);
   }
+  if (on("prefixed-token")) s = redactPrefixedTokens(s, counts);
   if (on("entropy")) s = redactEntropy(s, counts);
 
   let count = 0;
   for (const n of Object.values(counts)) count += n;
   return { text: s, count, counts };
+}
+
+// --- Prefixed tokens: `vendor_<random>` keys from providers no rule names. ---
+//
+// Most API keys today are a short lowercase vendor prefix, sometimes a second segment, and a long
+// random tail (`keen_…`, `acme_live_…`, `tok-…`). The provider pattern above names the common
+// vendors; this catches the rest wherever they appear, mid-sentence included, by the shape of the
+// tail: random-looking, not a word, CamelCase identifier, hash or timestamp.
+
+const prefixedMinTail = 20;
+const prefixedMaxPrefix = 12;
+const prefixedMaxMiddle = 10;
+// Prefixes of ids that look like keys but are not secrets, and that transcripts carry constantly:
+// tool-call, message, request and completion ids, and lockfile integrity hashes.
+const prefixedSkip = new Set([
+  "toolu",
+  "srvtoolu",
+  "msg",
+  "req",
+  "chatcmpl",
+  "call",
+  "resp",
+  "run",
+  "evt",
+  "file",
+  "asst",
+  "thread",
+  "batch",
+  "sha1",
+  "sha256",
+  "sha384",
+  "sha512",
+]);
+
+const isLowerAlnum = (code: number) =>
+  (code >= LOWER_A && code <= LOWER_Z) || (code >= DIGIT_0 && code <= DIGIT_9);
+/** A run touching `+` is a piece of a base64 blob. A `/` is not evidence: a run holding `_` or
+ * `-` is never standard base64, and `/` is what separates a URL's path segments
+ * (`…/hooks/acme_<random>/events`). */
+const continuesBase64 = (s: string, start: number, end: number) =>
+  s.charCodeAt(start - 1) === PLUS || s.charCodeAt(end) === PLUS;
+
+function lowerAlnumSegment(s: string, from: number, to: number, min: number, max: number): boolean {
+  if (to - from < min || to - from > max) return false;
+  for (let i = from; i < to; i++) if (!isLowerAlnum(s.charCodeAt(i))) return false;
+  return true;
+}
+
+/** A tail that reads as random: mixed case in random proportions, or one case with digits mixed
+ * in; not hex; and with the entropy a random string of its length has. */
+function randomTail(tail: string): boolean {
+  if (isHexish(tail)) return false;
+  let upper = 0;
+  let lower = 0;
+  let digits = 0;
+  for (let i = 0; i < tail.length; i++) {
+    const c = tail.charCodeAt(i);
+    if (c >= UPPER_A && c <= UPPER_Z) upper++;
+    else if (c >= LOWER_A && c <= LOWER_Z) lower++;
+    else digits++;
+  }
+  const letters = upper + lower;
+  // CamelCase identifiers capitalise one letter in five or fewer; random base62 about half.
+  const mixedCase = upper > 0 && lower > 0 && upper / letters >= 0.2 && upper / letters <= 0.8;
+  const oneCaseWithDigits =
+    (upper === 0 || lower === 0) && letters > 0 && digits / tail.length >= 0.1;
+  if (!mixedCase && !oneCaseWithDigits) return false;
+  return shannonBits(tail) >= Math.min(4, 0.8 * Math.log2(tail.length));
+}
+
+/** Where a prefixed token in the run `[start, end)` begins its tail, or -1. The run's shape is
+ * `prefix[_-]tail` or `prefix[_-]middle[_-]tail`: a lowercase prefix starting with a letter, an
+ * optional lowercase middle, and an alphanumeric tail. */
+function prefixedTail(s: string, start: number, end: number): number {
+  let first = -1;
+  let second = -1;
+  for (let i = start; i < end; i++) {
+    const c = s.charCodeAt(i);
+    if (c !== UNDERSCORE && c !== HYPHEN) continue;
+    if (first < 0) first = i;
+    else if (second < 0) second = i;
+    else return -1;
+  }
+  if (first < 0) return -1;
+  const tail = (second < 0 ? first : second) + 1;
+  if (end - tail < prefixedMinTail) return -1;
+  const c0 = s.charCodeAt(start);
+  if (c0 < LOWER_A || c0 > LOWER_Z) return -1;
+  if (!lowerAlnumSegment(s, start, first, 2, prefixedMaxPrefix)) return -1;
+  if (second >= 0 && !lowerAlnumSegment(s, first + 1, second, 1, prefixedMaxMiddle)) return -1;
+  return prefixedSkip.has(s.slice(start, first)) ? -1 : tail;
+}
+
+/** How many characters of a JSON escape (`\n`, `\b`, `\u00e9`, …) open the run at `start`, after
+ * its backslash: they are not part of a key, and redacting them would leave a bare `\`. */
+function escapeLength(s: string, start: number): number {
+  if (s.charCodeAt(start - 1) !== BACKSLASH) return 0;
+  const c = s[start];
+  if (c === "b" || c === "f" || c === "n" || c === "r" || c === "t") return 1;
+  if (s.charCodeAt(start) === LOWER_U && /^[0-9a-fA-F]{4}$/.test(s.slice(start + 1, start + 5))) {
+    return 5;
+  }
+  return 0;
+}
+
+const providerAtRE = new RegExp(providerRE.source, "y");
+
+/** Whether `token` is one the provider pattern names: a provider prefix alone (`sk_`, `pul-`, …)
+ * followed by some other shape is not one, and is this rule's to catch. Matched on the token
+ * alone, so an escape glued before it (`\nghp_…`) does not hide its start from `\b`. */
+function providerShape(token: string): boolean {
+  providerAtRE.lastIndex = 0;
+  const m = providerAtRE.exec(token);
+  return m !== null && providerEnd(token, m, { runEnd: -1, keyEnd: -1 }).end >= 0;
+}
+
+function redactPrefixedTokens(s: string, counts: RedactionCounts): string {
+  if (s.length < prefixedMinTail + 3) return s;
+  let out = "";
+  let last = 0;
+  for (let i = 0; i < s.length; ) {
+    if (!isTokenChar(s.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    let start = i;
+    while (i < s.length && isTokenChar(s.charCodeAt(i))) i++;
+    const end = i;
+    // A JSON escape glued to the key, as serialized strings carry them.
+    if (start > 0) start += escapeLength(s, start);
+    if (end - start < prefixedMinTail + 3) continue;
+    if (continuesBase64(s, start, end)) continue;
+    const tail = prefixedTail(s, start, end);
+    if (tail < 0 || !randomTail(s.slice(tail, end))) continue;
+    // A shape the provider pass names is its own rule's to redact, or to keep when that is off.
+    if (providerShape(s.slice(start, end))) continue;
+    out += `${s.slice(last, start)}[redacted:prefixed-token]`;
+    last = end;
+    add(counts, "prefixed-token", 1);
+  }
+  return last === 0 ? s : out + s.slice(last);
 }
 
 const entropyMinBits = 4.5;

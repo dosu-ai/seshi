@@ -302,20 +302,17 @@ function planUninstall(context: InstallContext): FileChange[] {
 
 export const copilotCliInstaller: Installer = {
   legacyPrograms(context) {
-    const known = installedCommandLines(context, skillsDir(context));
     const table = readJsonConfig(hookFilePath(context)).hooks;
-    const hooks = COPILOT_CLI_EVENTS.map((event) => {
-      const entries = isObject(table) ? table[event] : undefined;
-      return [
-        event,
-        Array.isArray(entries) ? entries.map((e) => (isObject(e) ? e.bash : undefined)) : [],
-      ] as const;
-    });
-    const evidence = legacyStatusLine(
-      readJsoncConfig(settingsPath(context)),
-      statusTarget(context),
+    return legacyHookPrograms(
+      AGENT,
+      COPILOT_CLI_EVENTS,
+      (event) => {
+        const entries = isObject(table) ? table[event] : undefined;
+        return Array.isArray(entries) ? entries.map((e) => (isObject(e) ? e.bash : undefined)) : [];
+      },
+      legacyStatusLine(readJsoncConfig(settingsPath(context)), statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
     );
-    return legacyHookPrograms(AGENT, hooks, evidence, known);
   },
 
   detect: (host) => existsSync(copilotHome(host)) || onPath(host, "copilot"),

@@ -3989,7 +3989,7 @@ components:
           description: The server's rule-set hash, as `metadata.redaction.rule_set` records it.
         builtin:
           type: string
-          description: The server's built-in pack version (`seshi/rules/3`).
+          description: The server's built-in pack version (`seshi/rules/4`).
         packs:
           type: array
           items: { $ref: "#/components/schemas/RulePack" }

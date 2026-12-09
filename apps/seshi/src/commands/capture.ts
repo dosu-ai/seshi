@@ -165,10 +165,6 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
   return args;
 }
 
-export function splitWords(text: string): string[] {
-  return commandWords(text);
-}
-
 function accountOrNone(ctx: CommandContext): Account | undefined {
   try {
     return openAccount(ctx);
@@ -381,16 +377,21 @@ export interface CaptureAgentPlan {
   legacyPrograms?: string[];
 }
 
-/** Only these fields describe the plan. Recorded launcher arguments are private to the installer. */
-export function capturePlanSummary({
-  agent,
-  detected,
-  files,
-  notes,
-  error,
-  blocked,
-}: CaptureAgentPlan) {
-  return { agent, detected, files, notes, error, blocked };
+/** A plan as a preview prints it. A launcher's arguments can hold credentials, so only its
+ * program shows, and the agents' recorded commands not at all. */
+export function publicPlan(plan: CaptureInstallPlan) {
+  return {
+    ...plan,
+    agents: plan.agents.map(({ agent, detected, files, notes, error, blocked }) => ({
+      agent,
+      detected,
+      files,
+      notes,
+      error,
+      blocked,
+    })),
+    command: plan.command.map((word, i) => (i === 0 && !word.includes("=") ? word : "<redacted>")),
+  };
 }
 
 /** The agents of a plan install would leave out: those it cannot read, and those blocked. */
@@ -534,6 +535,7 @@ async function installPreview(
   if (plan.agents.length === 0) return noAgent(ctx, json, agents);
   warnNpxCache(ctx, command);
   const failed = notInstallable(plan);
+  const shown = publicPlan(plan);
   const { host } = pathsOf(ctx);
   const entry = args.service ? serviceEntry(host) : undefined;
   const style = await styleFor(ctx, { json });
@@ -560,16 +562,14 @@ async function installPreview(
     json,
     {
       dry_run: true,
-      agents: plan.agents.map(capturePlanSummary),
+      agents: shown.agents,
       skipped: plan.skipped,
       state: {
         path: plan.stateFile,
         action: plan.stateAction,
         ...(plan.stateError !== undefined ? { error: plan.stateError } : {}),
       },
-      command: plan.command.map((word, i) =>
-        i === 0 && SIMPLE_PROGRAM_NAME.test(commandLine([word])) ? word : "<redacted>",
-      ),
+      command: shown.command,
       ...(entry !== undefined ? { service: { planned: true, entry, note: SERVICE_PREVIEW } } : {}),
     },
     () =>
@@ -659,7 +659,7 @@ export async function applyInstallPlan(
 async function install(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
   const agents = await namedAgents(ctx, json, args.positionals);
   if (typeof agents === "number") return agents;
-  const command = args.command ? splitWords(args.command) : hookCommand();
+  const command = args.command ? commandWords(args.command) : hookCommand();
   if (args["dry-run"]) return installPreview(ctx, json, args, agents, command);
   // Every agent's config and the state are read before anything is written, as a dry run reads
   // them: an agent that cannot be read, or is blocked, is reported and left as it is, and the
@@ -721,20 +721,34 @@ function configuredHookPrograms(
   context: InstallContext,
   agents: CaptureState["agents"] | undefined,
 ) {
-  if (!agents?.[agent.name]) return undefined;
   const found = agent.installer?.legacyPrograms?.(context);
-  if (!found || !installedCommand({ agents }, agent.name)) return found;
-  // A program another seshi setting names stays seshi's; any other needs the person's answer.
+  const kind = installKind(agents, agent.name);
+  if (!found || kind === "older") return found;
+  // With no record, only hooks beside a recognized install are in question: after an uninstall
+  // that kept another program, the next install leaves it alone.
+  if (kind === "none" && !found.recognized) return undefined;
+  // A program another seshi setting names stays seshi's; any other in place of a capture hook
+  // needs the person's answer.
   const unresolved = (found.possibleReplacements ?? []).filter((p) => !found.programs.includes(p));
   return { ...found, unresolved };
 }
 
-const SIMPLE_PROGRAM_NAME = /^(?:[\w./\\:-]+|"[\w ./\\:-]+"|'[\w ./\\:-]+')$/;
+/** What the state says of an agent's install: none, one from before the state recorded its
+ * command ("older"), or one with its command recorded. */
+function installKind(
+  agents: CaptureState["agents"] | undefined,
+  name: string,
+): "none" | "older" | "recorded" {
+  if (agents?.[name] === undefined) return "none";
+  return installedCommand({ agents }, name) ? "recorded" : "older";
+}
 
-/** The program name is enough to locate the entry. Its arguments can contain credentials. */
+/** A hook's program as a note names it: as written when it is one word, else its first word.
+ * Arguments, and a leading `NAME=value`, can hold credentials. */
 function hookProgramLabel(program: string): string {
-  if (SIMPLE_PROGRAM_NAME.test(program)) return program;
-  const name = /^[\w./\\:-]+(?= |$)/.exec(program)?.[0];
+  const [first, ...rest] = commandWords(program);
+  const name = first !== undefined && !first.includes("=") ? first : undefined;
+  if (name !== undefined && rest.length === 0) return program;
   return `${name ?? "command"} (see settings for the full command)`;
 }
 
@@ -748,9 +762,9 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   if (typeof agents === "number") return agents;
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
-  const command = args.command ? splitWords(args.command) : hookCommand();
+  const command = args.command ? commandWords(args.command) : hookCommand();
   const keep = new Set(args.keepCommands?.map(normalCommandLine));
-  if (args.command && keep.has(commandLine(command))) {
+  if (args.command && keep.has(normalCommandLine(args.command))) {
     return helpOrUsageError(ctx, json, "--command and --keep-command name the same program", USAGE);
   }
   let recorded: CaptureState | undefined;
@@ -819,9 +833,9 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         }
         // Removing our hooks can expose a foreign neighbor in another event. It was already
         // alongside a recognized hook, so it needs no ownership decision.
-        const current = recorded && installedCommand(recorded, agent.name);
+        const recordedInstall = installKind(recorded?.agents, agent.name) === "recorded";
         const remaining =
-          after?.unresolved.filter((p) => !current || legacy.unresolved.includes(p)) ?? [];
+          after?.unresolved.filter((p) => !recordedInstall || legacy.unresolved.includes(p)) ?? [];
         const unidentified = remaining.filter((p) => !kept(p));
         if (unidentified.length) throw new Error(legacyCommandNote(agent.name, unidentified));
         if (remaining.length)

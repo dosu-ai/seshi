@@ -416,18 +416,15 @@ function prepare(context: InstallContext) {
 
 export const claudeCodeInstaller: Installer = {
   legacyPrograms(context) {
-    const known = installedCommandLines(context, skillsDir(context));
     const settings = readJsonConfig(settingsPath(context));
     const table = hooksOf(settings);
-    const hooks = CLAUDE_CODE_EVENTS.map(
-      (event) =>
-        [
-          event,
-          groupsOf(table, event).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
-        ] as const,
+    return legacyHookPrograms(
+      AGENT,
+      CLAUDE_CODE_EVENTS,
+      (event) => groupsOf(table, event).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
+      legacyStatusLine(settings, statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
     );
-    const evidence = legacyStatusLine(settings, statusTarget(context));
-    return legacyHookPrograms(AGENT, hooks, evidence, known);
   },
 
   // A Claude Code that was installed but never started has no ~/.claude yet: its binary on the
