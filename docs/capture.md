@@ -293,8 +293,9 @@ any other, once the project runs its threads in a cloud environment set up as
 [below](#in-each-cloud-environment). Choose that environment in the project's own settings on
 claude.ai: a thread runs in the environment its project names, not the one you last used at
 claude.ai/code. Repository hooks don't load in a thread, so the plugin is the only way to capture
-one from inside it (a Claude Enterprise organization can also read threads through the
-[Compliance API sync](claude-compliance.md)).
+one from inside it. A Claude Enterprise organization can read threads through the
+[Compliance API sync](claude-compliance.md) instead; with both, leave `claude_projects` out of
+the sync's `product_surfaces`, or each thread is stored twice.
 
 A thread in a project with no repository runs in `/home/user`, which is no repository, so its
 upload names none.
