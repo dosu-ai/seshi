@@ -4,10 +4,8 @@ import {
   commandWords,
   isSeshiCommand,
   isSeshiStatusline,
-  normalCommandLine,
   readTextFile,
 } from "./files";
-import { installedSkillProgram } from "./skill";
 
 /** Where an agent's status line setting lives (`settings.statusLine`), and where install keeps a
  * status line someone else set up, which seshi's runs first (`seshi statusline --chain <file>`);
@@ -49,15 +47,7 @@ export function legacyHookPrograms(
   hooks: readonly (readonly [string, readonly unknown[]])[],
   corroborated: (program: string) => boolean,
   known: readonly string[],
-  skillsDir?: string,
-): {
-  programs: string[];
-  unresolved: string[];
-  possibleReplacements: string[];
-  replacedProgram?: string;
-  defaultHooks?: "separate" | "duplicates";
-  hasHookEntries: boolean;
-} {
+): { programs: string[]; unresolved: string[]; possibleReplacements: string[] } {
   const events = new Map<string, Set<string>>();
   for (const [event, entries] of hooks) {
     const form = new RegExp(
@@ -91,38 +81,7 @@ export function legacyHookPrograms(
         (!recognized || seen.size === hooks.length || corroborated(program)),
     )
     .map(([program]) => program);
-  // A corroborated launcher alongside known hooks can belong to a separate profile.
-  const replacedProgram = ownEvents.size === 0 && recovered.length === 1 ? recovered[0] : undefined;
-  const standard = [...events].filter(([p]) => isSeshiCommand(p, []));
-  const skill = skillsDir && installedSkillProgram(skillsDir);
-  const named = (p: string) => corroborated(p) || (skill && isSeshiCommand(skill, [p]));
-  let defaultHooks: "separate" | "duplicates" | undefined;
-  const defaultEvents = new Set(standard.flatMap(([, seen]) => [...seen]));
-  const defaultNamed = standard.some(([p]) => named(p));
-  if (defaultEvents.size > 0 && defaultEvents.size === hooks.length && defaultNamed) {
-    defaultHooks = "separate";
-  } else if (
-    standard.length &&
-    [...events].some(
-      ([p, seen]) =>
-        !isSeshiCommand(p, []) &&
-        isSeshiCommand(p, known) &&
-        seen.size === hooks.length &&
-        named(p),
-    ) &&
-    !defaultNamed
-  ) {
-    // An older plain reinstall could append default hooks beside a complete, corroborated wrapper.
-    defaultHooks = "duplicates";
-  }
-  return {
-    programs: recovered,
-    unresolved: ambiguous,
-    possibleReplacements,
-    replacedProgram,
-    defaultHooks,
-    hasHookEntries: events.size > 0,
-  };
+  return { programs: recovered, unresolved: ambiguous, possibleReplacements };
 }
 
 /** Whether the status line, or the saved one, is exactly what seshi writes for a program. */
@@ -132,20 +91,11 @@ export function legacyStatusLine(
 ): (program: string) => boolean {
   const current = (settings.statusLine as { command?: unknown } | undefined)?.command;
   const saved = savedStatusLine(target.chain)?.command;
-  const plain = commandLine(["statusline", ...target.args]);
-  const chained = `${plain} --chain ${commandLine([target.chain])}`;
-  return (program) =>
-    [current, saved].some((line) => {
-      if (typeof line !== "string") return false;
-      const match = /^(.+?)[ \t]+(statusline(?:[ \t]+.*)?)$/.exec(line);
-      if (!match?.[1] || !match[2] || !isSeshiCommand(match[1], [program])) return false;
-      const args = normalCommandLine(match[2]);
-      return args === plain || args === chained;
-    });
-}
-
-function sharedChainNote(target: StatusLineTarget): string {
-  return `${target.label}'s other status line uses ${target.chain}; its command and backup are kept in place`;
+  return (program) => {
+    const plain = `${program} ${commandLine(["statusline", ...target.args])}`;
+    const chained = `${plain} --chain ${commandLine([target.chain])}`;
+    return [current, saved].some((line) => line === plain || line === chained);
+  };
 }
 
 /** What to say when the status line kept in `target.chain` is seshi's own. */
@@ -163,15 +113,16 @@ export function usesStatusLineChain(line: unknown, target: StatusLineTarget): bo
   return file !== undefined && commandLine([file]) === commandLine([target.chain]);
 }
 
+/** Whether `line` is seshi's: it starts with one of `lines`, or chains seshi's saved file. */
+function seshis(line: unknown, lines: readonly string[], target: StatusLineTarget): boolean {
+  if (isSeshiStatusline(line, lines)) return true;
+  return usesStatusLineChain(line, target);
+}
+
 /** The saved line, unless it is seshi's own (an older seshi run through a wrapper saved itself). */
 function keptLine(target: StatusLineTarget, lines: readonly string[]) {
   const saved = savedStatusLine(target.chain);
-  // A backup that chains itself cannot be restored, even through an unknown launcher.
-  return saved &&
-    !isSeshiStatusline(saved.command, lines) &&
-    !usesStatusLineChain(saved.command, target)
-    ? saved
-    : undefined;
+  return saved && !seshis(saved.command, lines, target) ? saved : undefined;
 }
 
 /** Point `settings.statusLine` at seshi's, chaining someone else's. Writes nothing: returns what
@@ -195,16 +146,13 @@ export function attachStatusLine(
     settings.statusLine = { type: "command", command: ours(false), padding: 0 };
     return { notes: [] };
   }
-  if (isSeshiStatusline(status.command, lines)) {
+  if (seshis(status.command, lines, target)) {
     // Its other settings (padding, `refreshInterval`) stay as they are.
     const chained = usesStatusLineChain(status.command, target);
     const kept = chained ? keptLine(target, lines) : undefined;
     settings.statusLine = { ...status, command: ours(kept !== undefined) };
     const lost = chained && !kept && savedStatusLine(target.chain) !== undefined;
     return { notes: lost ? [lostNote(target)] : [] };
-  }
-  if (usesStatusLineChain(status.command, target)) {
-    return { notes: [sharedChainNote(target)] };
   }
   // Its other settings (Copilot's and Claude Code's `refreshInterval`) carry over to seshi's.
   settings.statusLine = {
@@ -233,7 +181,7 @@ export function detachStatusLine(
 ): { touched: boolean; remove: string[] } {
   const status = settings.statusLine as { command?: unknown } | undefined;
   const lines = [commandLine(command), ...also];
-  if (!status || !isSeshiStatusline(status.command, lines)) {
+  if (!status || !seshis(status.command, lines, target)) {
     return { touched: false, remove: [] };
   }
   const kind = fileKind(target.chain);
@@ -268,8 +216,7 @@ export function statusLineNotes(
 ): string[] {
   const status = settings.statusLine as { command?: unknown } | undefined;
   const lines = [commandLine(command), ...also];
-  if (status && !isSeshiStatusline(status.command, lines)) {
-    if (usesStatusLineChain(status.command, target)) return [sharedChainNote(target)];
+  if (status && !seshis(status.command, lines, target)) {
     return [
       `${target.label}'s status line is someone else's: run seshi capture install ${installAgent} to show Session Capture after it`,
     ];

@@ -170,7 +170,7 @@ function commandWord(word: string): string {
   return `"${body}"`;
 }
 
-/** A direct seshi executable and its standard package runners use the same default profile. */
+/** Direct seshi executables and their standard package runners. */
 function standardSeshiCommand(program: string): boolean {
   const words = literalCommandWords(program);
   if (!words) return false;
@@ -178,13 +178,11 @@ function standardSeshiCommand(program: string): boolean {
   return /^(?:npx(?: (?:-y|--yes))?|bunx|pnpm exec|npm exec --) seshi$/.test(commandLine(words));
 }
 
-/** Match a known launcher. Standard launchers are interchangeable within the default profile. */
+/** Whether the program is a known launcher or runs a standard seshi command. */
 export function isSeshiCommand(program: string, known: readonly string[]): boolean {
   const normal = normalCommandLine(program);
   if (known.some((k) => k === program || normalCommandLine(k) === normal)) return true;
-  return (
-    standardSeshiCommand(program) && (!known.some(Boolean) || known.some(standardSeshiCommand))
-  );
+  return standardSeshiCommand(program);
 }
 
 /** Whether `command` is `<program> hook <agent> <event>` with a program that runs seshi. */

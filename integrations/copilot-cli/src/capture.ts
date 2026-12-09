@@ -315,7 +315,7 @@ export const copilotCliInstaller: Installer = {
       readJsoncConfig(settingsPath(context)),
       statusTarget(context),
     );
-    return legacyHookPrograms(AGENT, hooks, evidence, known, skillsDir(context));
+    return legacyHookPrograms(AGENT, hooks, evidence, known);
   },
 
   detect: (host) => existsSync(copilotHome(host)) || onPath(host, "copilot"),
@@ -327,7 +327,7 @@ export const copilotCliInstaller: Installer = {
     const chained =
       status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
     const lined = writeJsoncConfig(status.path, status.settings);
-    const skill = installSkill(skillsDir(context), context.command, context);
+    const skill = installSkill(skillsDir(context), context.command);
     return {
       changed: [
         ...(hooked ? [hooks] : []),
@@ -341,7 +341,7 @@ export const copilotCliInstaller: Installer = {
 
   async plan(context: InstallContext): Promise<InstallPlan> {
     const status = statusLineSettings(context);
-    const skill = planSkill(skillsDir(context), context.command, context);
+    const skill = planSkill(skillsDir(context), context.command);
     return {
       files: [
         plannedJson(
@@ -367,7 +367,7 @@ export const copilotCliInstaller: Installer = {
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const changes = planUninstall(context);
-    const skill = removeSkill(skillsDir(context), context);
+    const skill = removeSkill(skillsDir(context));
     applyFileChanges(changes);
     return { changed: [...changes.map((c) => c.path), ...skill.changed], notes: skill.notes };
   },
@@ -378,7 +378,7 @@ export const copilotCliInstaller: Installer = {
     const ours = present ? ourEvents(readJsonConfig(path), context) : [];
     const missing = COPILOT_CLI_EVENTS.filter((event) => !ours.includes(event));
     const settings = settingsPath(context);
-    const skill = skillStatus(skillsDir(context), context);
+    const skill = skillStatus(skillsDir(context));
     return {
       installed: present && missing.length === 0,
       files: [{ path, present, ours: ours.length > 0 }, skill.file],

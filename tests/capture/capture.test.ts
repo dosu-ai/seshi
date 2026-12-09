@@ -16,10 +16,11 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HttpSeshi } from "@seshi/client";
 import {
@@ -29,7 +30,7 @@ import {
   writeOpencodeDb,
   writeOpencodeDbV2,
 } from "@seshi/integration-opencode/testing";
-import { captureSkill, commandLine } from "@seshi/kit";
+import { commandLine } from "@seshi/kit";
 import { VERSION } from "@seshi/model";
 import { getSession } from "@seshi/pipeline";
 import { compileRuleSet, validatePack } from "@seshi/redact";
@@ -986,104 +987,6 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       },
     );
 
-    it.each([false, true])(
-      "preserves a complete second profile through reinstall and uninstall (shared backup: %s)",
-      async (chained) => {
-        expect((await install()).code).toBe(0);
-        const settings = read();
-        const profile = "env XDG_STATE_HOME=/other seshi";
-        const skillPath = join(claude(), "skills", "session-capture", "SKILL.md");
-        const skill = captureSkill(["env", "XDG_STATE_HOME=/other", "seshi"]);
-        writeFileSync(skillPath, skill);
-        const otherLine = {
-          type: "command",
-          command: `${profile} statusline${chained ? ` --chain ${commandLine([chainFile()])}` : ""}`,
-        };
-        if (chained) writeFileSync(chainFile(), JSON.stringify({ statusLine: mine }));
-        const foreign = { hooks: {}, statusLine: otherLine };
-        for (const event of Object.keys(settings.hooks)) {
-          const group = {
-            hooks: [{ type: "command", command: `${profile} hook claude-code ${event}` }],
-          };
-          Object.assign(foreign.hooks, { [event]: [group] });
-          settings.hooks[event].push(group);
-        }
-        settings.statusLine = foreign.statusLine;
-        writeFileSync(settingsFile(), JSON.stringify(settings));
-        expect((await install()).code).toBe(0);
-        expect(read().hooks).toEqual(settings.hooks);
-        expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(
-          chained ? mine : otherLine,
-        );
-        expect(readFileSync(skillPath, "utf8")).toBe(skill);
-        expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
-        expect(read()).toEqual(foreign);
-        expect(readFileSync(skillPath, "utf8")).toBe(skill);
-        if (chained) expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
-        const remove = () => machine.seshi(["capture", "uninstall", "claude-code"]);
-        const untracked = await remove();
-        expect(untracked.code).not.toBe(0);
-        expect(untracked.out + untracked.err).toContain("--command <program>");
-        expect(read()).toEqual(foreign);
-        expect(readFileSync(skillPath, "utf8")).toBe(skill);
-        expect((await install()).code).toBe(0);
-        expect(read().hooks.Stop).toHaveLength(2);
-        expect((await remove()).code).toBe(0);
-        expect(read()).toEqual(foreign);
-        expect(readFileSync(skillPath, "utf8")).toBe(skill);
-        if (chained) expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
-      },
-    );
-
-    it("preserves the default profile when uninstalling the isolated one", async () => {
-      const isolated = "env XDG_STATE_HOME=/isolated seshi";
-      expect((await install("--command", isolated)).code).toBe(0);
-      const settings = read();
-      for (const event of Object.keys(settings.hooks)) {
-        settings.hooks[event].push({
-          hooks: [
-            {
-              type: "command",
-              command: `${event === "Stop" ? "'seshi'" : "seshi"} hook claude-code ${event}`,
-            },
-          ],
-        });
-      }
-      const sharedSkill = join(claude(), "skills", "session-capture", "SKILL.md");
-      const skill = captureSkill(["seshi"]);
-      writeFileSync(sharedSkill, skill);
-      settings.statusLine = {
-        type: "command",
-        command: `seshi statusline --chain ${commandLine([chainFile()])}`,
-      };
-      writeFileSync(chainFile(), JSON.stringify({ statusLine: mine }));
-      writeFileSync(settingsFile(), JSON.stringify(settings));
-      expect((await install()).code).not.toBe(0);
-      expect(read()).toEqual(settings);
-      expect((await install("--command", isolated)).code).toBe(0);
-      expect(read()).toEqual(settings);
-      const remove = () => machine.seshi(["capture", "uninstall", "claude-code"]);
-      for (let pass = 0; pass < 2; pass++) {
-        const result = await remove();
-        if (pass === 0) expect(result.code).toBe(0);
-        else {
-          expect(result.code).not.toBe(0);
-          expect(result.out + result.err).toContain("--command <program>");
-        }
-        expect(programs()).toEqual(
-          Object.keys(settings.hooks).map((event) => (event === "Stop" ? "'seshi'" : "seshi")),
-        );
-        expect(read().statusLine).toEqual(settings.statusLine);
-        expect(readFileSync(sharedSkill, "utf8")).toBe(skill);
-        expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
-      }
-      expect((await install("--command", isolated)).code).toBe(0);
-      expect(read().hooks.Stop).toHaveLength(2);
-      expect((await remove()).code).toBe(0);
-      expect(read().hooks.Stop).toHaveLength(1);
-      expect(readFileSync(sharedSkill, "utf8")).toBe(skill);
-    });
-
     it("keeps a neighboring shell wildcard distinct from a recorded literal argument", async () => {
       const literal = 'wrap "*"';
       const wildcard = { hooks: [{ type: "command", command: "wrap * hook claude-code Stop" }] };
@@ -1097,29 +1000,14 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       expect(read().hooks).toEqual({ Stop: [wildcard] });
     });
 
-    it("keeps a previously recorded launcher's arguments out of migration output", async () => {
+    it("keeps current and recorded launcher arguments out of migration output", async () => {
       expect((await install("--command", "env TOKEN=fixture-value wrapper")).code).toBe(0);
       for (const flags of [["--dry-run", "--json"], ["--dry-run"], ["--json"]]) {
-        const run = await install(...flags);
+        const run = await install("--command", "env TOKEN=new-value wrapper", ...flags);
         expect(run.code).toBe(0);
         expect(run.out + run.err).not.toContain("fixture-value");
+        expect(run.out + run.err).not.toContain("new-value");
       }
-    });
-
-    it("reports active untracked hooks and removes them only with explicit ownership", async () => {
-      expect((await install()).code).toBe(0);
-      const saved = state();
-      delete saved.agents["claude-code"];
-      writeFileSync(join(stateDir(), "state.json"), JSON.stringify(saved));
-      const settings = read();
-      const remove = (...flags: string[]) =>
-        machine.seshi(["capture", "uninstall", "claude-code", ...flags, "--json"]);
-      const result = await remove();
-      expect(result.code).not.toBe(0);
-      expect(result.out).toContain("--command <program>");
-      expect(read()).toEqual(settings);
-      expect((await remove("--command", "seshi")).code).toBe(0);
-      expect(read()).toEqual({});
     });
 
     it("omits bare environment assignments from ownership diagnostics", async () => {
@@ -1452,54 +1340,56 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect(state().agents.codex).toBeUndefined();
   });
 
-  it("preserves a default Codex peer identified by its nested notifier", async () => {
+  it("restores a default notifier chained by a custom Codex launcher", async () => {
     const dir = join(machine.dir, ".codex");
     mkdirSync(dir, { recursive: true });
     const run = (action: string, ...flags: string[]) =>
       machine.seshi(["capture", action, "codex", ...flags]);
-    const scoped = "env PROFILE=custom seshi";
-    expect((await run("install", "--command", scoped)).code).toBe(0);
-    const path = join(dir, "hooks.json");
-    const settings = JSON.parse(readFileSync(path, "utf8"));
-    for (const event of Object.keys(settings.hooks)) {
-      const source = event === "SessionStart" ? "'seshi'" : "npx seshi";
-      settings.hooks[event].push({
-        hooks: [{ type: "command", command: `${source} hook codex ${event}` }],
-      });
-    }
-    writeFileSync(path, JSON.stringify(settings));
+    expect((await run("install", "--command", "team-wrapper")).code).toBe(0);
     const config = join(dir, "config.toml");
-    const inner = ["seshi", "hook", "codex", "notify"];
-    writeFileSync(
-      config,
-      `notify = ${JSON.stringify(["env", "PROFILE=custom", "seshi", "hook", "codex", "notify", "--", ...inner])}\n`,
-    );
-    expect((await run("uninstall")).code).toBe(0);
-    const hooks = JSON.parse(readFileSync(path, "utf8")).hooks;
-    for (const event of Object.keys(settings.hooks))
-      expect(hooks[event]).toEqual(settings.hooks[event].slice(1));
+    const hook = ["hook", "codex", "notify"];
+    const inner = ["seshi", ...hook, "--", "audit", ...hook];
+    const nested = ["team-wrapper", ...hook, "--", ...inner];
+    writeFileSync(config, `notify = ${JSON.stringify(nested)}\n`);
+    expect((await run("install", "--command", "team-wrapper")).code).toBe(0);
+    expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({ notify: nested });
+    const result = await run("uninstall");
+    expect(result.code, result.out + result.err).toBe(0);
+    expect(result.out).toContain("still runs seshi capture");
     expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({ notify: inner });
+    expect(state().agents.codex).toBeUndefined();
+    expect((await run("uninstall", "--command", "seshi")).code).toBe(0);
+    expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({
+      notify: ["audit", ...hook],
+    });
   });
 
-  it("reports an untracked OpenCode capture plugin even if its companion files are missing", async () => {
-    const run = (action: string, ...flags: string[]) =>
-      machine.seshi(["capture", action, "opencode", ...flags, "--json"]);
-    const installed = await run("install");
-    expect(installed.code).toBe(0);
-    const plugin: string = JSON.parse(installed.out).installed[0].changed.find((path: string) =>
-      path.endsWith(join("plugins", "seshi.js")),
-    );
-    const contents = readFileSync(plugin, "utf8");
-    expect((await run("uninstall")).code).toBe(0);
-    mkdirSync(dirname(plugin), { recursive: true });
-    writeFileSync(plugin, contents);
-    const partial = await run("uninstall");
-    expect(partial.code).not.toBe(0);
-    expect(partial.out).toContain("--command <program>");
-    expect(readFileSync(plugin, "utf8")).toBe(contents);
-    expect((await run("uninstall", "--command", "seshi")).code).toBe(0);
-    expect(existsSync(plugin)).toBe(false);
-  });
+  it.each(["missing record", "missing file", "damaged file"])(
+    "removes standard hooks and plugins with a %s",
+    async (condition) => {
+      const agents = ["claude-code", "opencode", "pi"];
+      const run = (action: string) => machine.seshi(["capture", action, ...agents, "--json"]);
+      const installed = await run("install");
+      expect(installed.code, installed.err).toBe(0);
+      const file = join(stateDir(), "state.json");
+      if (condition === "missing file") unlinkSync(file);
+      else if (condition === "damaged file") writeFileSync(file, "{damaged");
+      else writeFileSync(file, JSON.stringify({ ...state(), agents: {} }));
+      const removed = await run("uninstall");
+      expect(removed.code, removed.out + removed.err).toBe(0);
+      const reports = JSON.parse(removed.out).uninstalled;
+      expect(reports.map((report: { agent: string }) => report.agent).sort()).toEqual(agents);
+      for (const report of reports) expect(report.changed.length).toBeGreaterThan(0);
+      const settings = JSON.parse(
+        readFileSync(join(machine.dir, ".claude", "settings.json"), "utf8"),
+      );
+      expect(settings.hooks).toBeUndefined();
+      for (const report of reports.filter((r: { agent: string }) => r.agent !== "claude-code")) {
+        for (const path of report.changed) expect(existsSync(path)).toBe(false);
+      }
+      if (condition === "damaged file") expect(readFileSync(file, "utf8")).toBe("{damaged");
+    },
+  );
 
   it("keeps one Codex lifecycle hook per matcher when moving to another command", async () => {
     const dir = join(machine.dir, ".codex");

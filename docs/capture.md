@@ -119,8 +119,17 @@ is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook), in Codex
 (`CODEX_THREAD_ID`) and in Copilot CLI (`COPILOT_AGENT_SESSION_ID`); in Grok Build it is the one Grok Build session seen in the current folder in the
 past day.
 
-Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
-the agent's PATH; `--command <program>` names it, and the state records it. seshi knows its entries by that command, the recorded one, or the one in the skill it wrote, and by a `seshi` binary. Reinstall updates `npx -y seshi` hooks in place. If an installed event has only an unfamiliar hook in seshi's form, such as `env FOO=1 seshi hook claude-code Stop`, reinstall asks whose it is before adding a second hook. A program in seshi's form (`<program> hook <agent> <event>`) on every event counts when the status line or Codex's notifier names it too. For a recorded install, automatic recovery requires a single such launcher and no remaining recognized hook. Separate profiles keep their own hooks, skill, and status-line backup. When the default profile already occupies the agent settings, reinstall a custom profile with its recorded `--command`. When seshi cannot tell whose one is, install and uninstall stop and list it: `seshi capture uninstall <agent> --command <program>` takes out one that runs seshi, `--keep-command <program>` keeps another tool's. A Claude Code plugin with the same hooks and
+Hooks run the compiled seshi binary by its absolute path, or `seshi` from the agent’s PATH.
+Use `--command <program>` to install through a wrapper. On reinstall, seshi recognizes the
+command you give it, the one it recorded, the one in its skill, and standard launchers such as
+`npx -y seshi`. It also recognizes a wrapper used for every capture event when the status line
+or Codex notifier names it too.
+
+If an unfamiliar command has replaced a capture hook, seshi asks whose it is. Run
+`seshi capture uninstall <agent> --command <program>` for a wrapper that runs seshi, or
+`seshi capture uninstall <agent> --keep-command <program>` for another tool. Then reinstall.
+
+A Claude Code plugin with the same hooks and
 skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
 managed settings. To wire up every agent for every user of a fleet's machines, see
 [fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a

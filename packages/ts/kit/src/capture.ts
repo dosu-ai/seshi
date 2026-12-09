@@ -154,8 +154,8 @@ export interface InstallStatus {
 
 export interface InstallContext extends CaptureHost {
   command: readonly string[];
-  /** The recorded launcher. Null denotes a tracked legacy install that did not record one. */
-  recorded?: readonly string[] | null;
+  /** The command an earlier install recorded, if different: its entries move to `command`. */
+  recorded?: readonly string[];
   /** Wrappers an install from before the recorded command used (`legacyPrograms`). */
   legacyPrograms?: readonly string[];
 }
@@ -182,10 +182,6 @@ export interface Installer {
     nested?: string[];
     /** Unknown programs in hook position for an event with no recognized capture hook. */
     possibleReplacements?: string[];
-    /** A single corroborated launcher that replaces all known hooks of a recorded install. */
-    replacedProgram?: string;
-    defaultHooks?: "separate" | "duplicates";
-    hasHookEntries?: boolean;
   };
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
