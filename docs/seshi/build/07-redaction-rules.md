@@ -313,7 +313,7 @@ Reference for operators: [docs/redaction.md](../../redaction.md).
    `user:[redacted:url-credentials]@host` used to count `url-credentials` again on every
    re-redaction. The text was always unchanged; only counts change, so the built-in version
    was not bumped for this.
-10. **The rule-set hash changed for every deployment.** The version is now `seshi/rules/3` and
+10. **The rule-set hash changed for every deployment.** The version became `seshi/rules/3` and
     the hash covers packs. So the first `seshi redact backfill --all` looks at every session.
     Most come out `unchanged`, a metadata write only.
 
