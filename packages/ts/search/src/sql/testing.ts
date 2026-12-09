@@ -6,3 +6,4 @@ export * from "./conformance";
 export * from "./fixture";
 export * from "./fuzz";
 export * from "./hostile";
+export * from "./insights-conformance";

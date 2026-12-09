@@ -9,6 +9,13 @@ export {
 } from "./check-sqlite";
 export { SQLITE_FUNCTIONS, SQLITE_TABLE_FUNCTIONS } from "./functions";
 export {
+  checkInsightFilter,
+  INSIGHT_PANELS,
+  type InsightFilter,
+  type InsightPanel,
+  insightSql,
+} from "./insights";
+export {
   residentBytes,
   SqlBusy,
   SqlCancelled,
