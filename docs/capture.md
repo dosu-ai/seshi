@@ -1057,6 +1057,23 @@ and a refresh; the checks run in the background, a session at a time. Opening a 
   pauses, retractions and rebuilds, by time;
 - **Raw**: the evidence as JSON.
 
+The **Insights** tab (`#/insights`) adds up the sessions you can read from the search index
+instead of this machine's state file. So it covers every session you can read, not only this
+machine's, and its lists won't match the Sessions tab. For the last 7, 30 or 90 days of model
+calls, filtered by agent and repository, it shows:
+
+- totals: estimated spend (and how many calls have no price), sessions, model calls and tokens;
+- spend per day, stacked by model (the four most expensive models, then the rest);
+- each model's spend, calls and tokens;
+- the ten most expensive sessions, each linking to its page when this machine captured it;
+- spend and sessions per repository.
+
+Each panel is one read-only `SELECT` run through [`seshi sql`](search.md#sql)'s path, with
+the same rules on what you can read. It runs over a serverless laptop's own index, or on a
+server through `POST /v1/sql`, which needs the `sql` scope. Its **SQL** button shows the
+statement and copies it as a `seshi sql` command. Costs are list-price estimates
+([cost.md](cost.md)). With the search index off or no `sql` scope, the tab says why.
+
 It is read-only: no uploads, no state writes, no spool entries, and only GETs to the server. It
 listens on 127.0.0.1 only; every request needs the token in the address it prints (the page takes
 it out of the address bar, so reloading needs the printed address again), requests naming another

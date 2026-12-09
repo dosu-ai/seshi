@@ -1,6 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { checkInsightFilter, INSIGHT_DAYS, type InsightFilter } from "@seshi/search";
 import type { ExploreApi } from "./api";
 import type { Assets } from "./assets";
+import type { InsightsApi } from "./insights";
 import type { RowFilter } from "./types";
 
 export const TOKEN_HEADER = "x-seshi-token";
@@ -59,7 +61,8 @@ const text = (status: number, message: string, extra = {}) =>
 const json = (status: number, value: unknown) =>
   respond(JSON.stringify(value), status, "application/json; charset=utf-8");
 
-export type ExploreHandler = Pick<ExploreApi, "list" | "detail" | "records">;
+export type ExploreHandler = Pick<ExploreApi, "list" | "detail" | "records"> &
+  Partial<Pick<InsightsApi, "insights">>;
 
 export interface ExploreServerOptions {
   api: ExploreHandler;
@@ -145,6 +148,7 @@ export function exploreHandler(
 
 async function route(api: ExploreHandler, path: string, query: URLSearchParams) {
   const parts = path.slice("/api/".length).split("/");
+  if (parts[0] === "insights" && parts.length === 1) return insights(api, query);
   if (parts[0] !== "sessions") return json(404, { error: "not_found" });
   if (parts.length === 1) return json(200, api.list({ refresh: query.get("refresh") === "1" }));
   let agent: string;
@@ -175,6 +179,28 @@ async function route(api: ExploreHandler, path: string, query: URLSearchParams) 
     return view ? json(200, view) : json(404, notSeen(agent, id));
   }
   return json(404, { error: "not_found" });
+}
+
+async function insights(api: ExploreHandler, query: URLSearchParams) {
+  if (!api.insights) return json(404, { error: "not_found" });
+  const days = Number(query.get("days") ?? "30");
+  if (!(INSIGHT_DAYS as readonly number[]).includes(days)) {
+    return json(400, {
+      error: "bad_request",
+      message: `days is one of ${INSIGHT_DAYS.join(", ")}`,
+    });
+  }
+  const filter: InsightFilter = { days };
+  for (const name of ["agent", "repo"] as const) {
+    const value = query.get(name);
+    if (value) filter[name] = value;
+  }
+  try {
+    checkInsightFilter(filter);
+  } catch (err) {
+    return json(400, { error: "bad_request", message: (err as Error).message });
+  }
+  return json(200, await api.insights(filter));
 }
 
 const notSeen = (agent: string, id: string) => ({

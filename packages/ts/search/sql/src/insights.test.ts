@@ -1,0 +1,84 @@
+/** The Insights statements in DuckDB's dialect: each passes the statement check and gives the
+ * fixture's answer over tables shaped as the `sql` views, in memory (no Lance extension needed). */
+
+import { type DuckDBConnection, DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
+import { INSIGHT_PANELS, type InsightFilter, insightSql } from "@seshi/search";
+import { callsOf, FIXTURE_NOW, FIXTURE_SESSIONS, insightAnswer } from "@seshi/search/sql-testing";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { checkDuckdb } from "./check-duckdb";
+import { jsonValue } from "./engine";
+
+const DAY = 86_400_000;
+let instance: DuckDBInstance;
+let connection: DuckDBConnection;
+
+const literal = (v: string | number | null | undefined) =>
+  v === null || v === undefined ? "NULL" : typeof v === "number" ? String(v) : `'${v}'`;
+const time = (ms: number) => `epoch_ms(${ms})::TIMESTAMPTZ`;
+
+beforeAll(async () => {
+  instance = await DuckDBInstance.create(":memory:");
+  connection = await instance.connect();
+  await connection.run("SET TimeZone = 'UTC'");
+  await connection.run(
+    "CREATE TABLE sessions (owner VARCHAR, archive_id VARCHAR, agent VARCHAR, session_id VARCHAR, repo VARCHAR, started_at TIMESTAMPTZ)",
+  );
+  await connection.run(
+    "CREATE TABLE llm_calls (owner VARCHAR, archive_id VARCHAR, model VARCHAR, started_at TIMESTAMPTZ, input_tokens BIGINT, output_tokens BIGINT, total_tokens BIGINT, cost_usd DOUBLE)",
+  );
+  // What the views show an admin over 30 days: sessions not removed, overlapping the window.
+  for (const [i, s] of FIXTURE_SESSIONS.entries()) {
+    if (s.removed || s.started <= FIXTURE_NOW - 30 * DAY) continue;
+    const n = i + 1;
+    await connection.run(
+      `INSERT INTO sessions VALUES (${[s.owner, s.archive, "claude-code", `s${n}`, s.repo].map(literal).join(", ")}, ${time(s.started)})`,
+    );
+    for (const c of callsOf(s, n)) {
+      await connection.run(
+        `INSERT INTO llm_calls VALUES (${[s.owner, s.archive, c.model].map(literal).join(", ")}, ${time(c.started_at as number)}, ${[c.input_tokens, c.output_tokens, c.total_tokens].map(literal).join(", ")}, NULL)`,
+      );
+    }
+  }
+});
+
+afterAll(() => {
+  connection?.closeSync();
+  instance?.closeSync();
+});
+
+async function rows(sql: string): Promise<{ names: string[]; rows: unknown[][] }> {
+  await checkDuckdb(connection, sql);
+  const reader = await connection.runAndReadAll(sql);
+  const types = reader.columnTypes();
+  return {
+    names: reader.columnNames(),
+    rows: reader
+      .getRowsJson()
+      .map((row) => row.map((v, i) => jsonValue(v, types[i] as DuckDBType))),
+  };
+}
+
+async function expectPanel(panel: (typeof INSIGHT_PANELS)[number], filter: InsightFilter) {
+  const got = await rows(insightSql("duckdb", panel, filter));
+  let answer = got.rows;
+  if (panel === "sessions") {
+    expect(got.names[4]).toBe("started_at");
+    answer = answer.map((row) => [...row.slice(0, 4), ...row.slice(5)]);
+  }
+  expect(answer).toEqual(insightAnswer(panel, filter));
+}
+
+describe("insightSql on DuckDB", () => {
+  for (const panel of INSIGHT_PANELS) {
+    it(`passes the check and answers ${panel} over 30 days`, async () => {
+      await expectPanel(panel, { days: 30 });
+    });
+  }
+
+  it("keeps only the agent and repository asked for", async () => {
+    for (const panel of INSIGHT_PANELS) {
+      await expectPanel(panel, { days: 30, agent: "claude-code", repo: "github.com/acme/app" });
+    }
+    await expectPanel("totals", { days: 30, agent: "codex" });
+  });
+});
