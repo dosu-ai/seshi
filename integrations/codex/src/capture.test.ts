@@ -427,7 +427,7 @@ describe("the installer (F9.6)", () => {
       [skill(), "create"],
       [old, "remove"],
     ]);
-    expect(plan?.notes).toEqual(["Codex's notify program (say hi) still runs, after seshi's hook"]);
+    expect(plan?.notes).toEqual(["Codex's existing notify program still runs after seshi's hook"]);
 
     await codexInstaller.install({ ...host, ...context });
     expect(readFileSync(join(home, ".agents", "skills", "seshi", "notes.md"), "utf8")).toBe(

@@ -1240,6 +1240,48 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it.each([false, true])(
+    "places the inner Codex notifier when the outer is identified (keep: %s)",
+    async (keep) => {
+      const dir = join(machine.dir, ".codex");
+      mkdirSync(dir, { recursive: true });
+      const run = (action: string, ...flags: string[]) =>
+        machine.seshi(["capture", action, "codex", ...flags, "--json"]);
+      expect((await run("install")).code).toBe(0);
+      const config = join(dir, "config.toml");
+      const words = ["hook", "codex", "notify"];
+      const outer = ["env", "OUTER=1", "seshi"];
+      const inner = ["env", "TOKEN=test-value", "seshi"];
+      writeFileSync(
+        config,
+        `notify = ${JSON.stringify([...outer, ...words, "--", ...inner, ...words])}\n`,
+      );
+      const result = await run(
+        "uninstall",
+        "--command",
+        outer.join(" "),
+        ...(keep ? ["--keep-command", inner.join(" ")] : []),
+      );
+      expect(result.out).not.toContain("test-value");
+      if (!keep) {
+        expect(result.code).not.toBe(0);
+        expect(state().agents.codex).toBeDefined();
+        expect((await run("uninstall", "--keep-command", inner.join(" "))).code).toBe(0);
+      } else {
+        expect(result.code).toBe(0);
+      }
+      expect(state().agents.codex).toBeUndefined();
+      for (const action of ["install", "uninstall"]) {
+        const resolved = await run(action);
+        expect(resolved.code).toBe(0);
+        expect(resolved.out + resolved.err).not.toContain("test-value");
+      }
+      expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({
+        notify: [...inner, ...words],
+      });
+    },
+  );
+
   it("keeps legacy tracking until the last confirmed notify-only wrapper is removed", async () => {
     const dir = join(machine.dir, ".codex");
     mkdirSync(dir, { recursive: true });

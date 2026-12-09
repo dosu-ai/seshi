@@ -384,7 +384,7 @@ function notifyConfig(context: InstallContext): { path: string; text: string; no
   } else if (Array.isArray(notify) && notify.every((w) => typeof w === "string")) {
     chain = notify as string[];
     if (chain.length > 0) {
-      notes.push(`Codex's notify program (${chain.join(" ")}) still runs, after seshi's hook`);
+      notes.push("Codex's existing notify program still runs after seshi's hook");
     }
   } else if (notify !== undefined) {
     throw new Error(`${path}: notify is not a list of words; fix it, then run again`);
@@ -465,7 +465,9 @@ export const codexInstaller: Installer = {
     const legacy = legacyHookPrograms(AGENT, hooks, (p) => candidates.includes(p), known);
     const identified = [...known, ...legacy.programs];
     const outer = candidates[0];
-    const unknownNotifier = outer !== undefined && !isSeshiCommand(outer, known);
+    // Naming a previously unknown outer wrapper identifies that wrapper only.
+    const before = context.recorded ? [commandLine(context.recorded)] : known;
+    const unknownNotifier = outer !== undefined && !isSeshiCommand(outer, before);
     for (const program of candidates) {
       if (
         unknownNotifier &&
@@ -523,7 +525,7 @@ export const codexInstaller: Installer = {
     if (current && isSeshiNotify(current.notify, context.command, commands)) {
       const chain = unwrapNestedSeshiNotify(current.notify, context.command, commands);
       changes.push({ path, text: withNotify(current.text, chain.length > 0 ? chain : null) });
-      if (chain.length > 0) notes.push(`Codex's notify is ${chain.join(" ")} again`);
+      if (chain.length > 0) notes.push("Codex's original notify program is restored");
     }
     changes.push(...planNotice(context));
     const skill = removeSkill(skillsDir(context));
