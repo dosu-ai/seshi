@@ -80,47 +80,91 @@ describe("insightSql", () => {
   });
 });
 
+/** A service over an index of `s` alone, with `calls` in place of its own. */
+async function indexOf(
+  name: string,
+  session: ReturnType<typeof fixtureSession>,
+  calls: ReturnType<typeof callsOf>,
+): Promise<SqlService> {
+  const path = join(dir, `${name}.sqlite`);
+  const index = new SqliteIndex({ path, deployment: "fixture", events: ["user"] });
+  index.apply({ session, events: [], llm_calls: calls, replace: true });
+  await index.passDone(await index.generation(), new Date(FIXTURE_NOW).toISOString());
+  await index.close();
+  return new SqlService({
+    search: {
+      status: async () => ({
+        backend: "sqlite",
+        location: path,
+        ready: true,
+        sessions: 0,
+        events: 0,
+      }),
+    },
+    now: () => new Date(FIXTURE_NOW),
+    settings: { workers: 1 },
+  });
+}
+
+const askOf = (service: SqlService) => async (panel: "totals" | "daily") =>
+  (
+    await service.query(HOSTILE_ADMIN, {
+      sql: insightSql("sqlite", panel, { days: 30 }),
+      since: "30d",
+    })
+  ).rows;
+
+const DAY_MS = 86_400_000;
+
 describe("a call that records no time", () => {
   it("counts in its session's window and on its session's day", async () => {
     // Calls captured from a Claude Code transcript before it timed them have no time at all.
-    const path = join(dir, "untimed.sqlite");
-    const index = new SqliteIndex({ path, deployment: "fixture", events: ["user"] });
     const s = FIXTURE_SESSIONS[0] as (typeof FIXTURE_SESSIONS)[number];
-    index.apply({
-      session: fixtureSession(s, 1),
-      events: [],
-      llm_calls: callsOf(s, 1).map(({ started_at: _at, ended_at: _end, ...call }) => call),
-      replace: true,
-    });
-    await index.passDone(await index.generation(), new Date(FIXTURE_NOW).toISOString());
-    await index.close();
-    const untimed = new SqlService({
-      search: {
-        status: async () => ({
-          backend: "sqlite",
-          location: path,
-          ready: true,
-          sessions: 0,
-          events: 0,
-        }),
-      },
-      now: () => new Date(FIXTURE_NOW),
-      settings: { workers: 1 },
-    });
+    const untimed = await indexOf(
+      "untimed",
+      fixtureSession(s, 1),
+      callsOf(s, 1).map(({ started_at: _at, ended_at: _end, ...call }) => call),
+    );
     try {
-      const ask = (panel: "totals" | "daily") =>
-        untimed.query(HOSTILE_ADMIN, {
-          sql: insightSql("sqlite", panel, { days: 30 }),
-          since: "30d",
-        });
-      expect((await ask("totals")).rows).toEqual([[2, null, 220, 2, 1]]);
+      const ask = askOf(untimed);
+      expect(await ask("totals")).toEqual([[2, null, 220, 2, 1]]);
       const day = new Date(s.started).toISOString().slice(0, 10);
-      expect((await ask("daily")).rows).toEqual([
+      expect(await ask("daily")).toEqual([
         [day, "claude-haiku-5-5", null, 1],
         [day, "claude-opus-5-5", null, 1],
       ]);
     } finally {
       await untimed.close();
+    }
+  });
+});
+
+describe("a call that records only when it ended", () => {
+  it("counts on its own day, in a session that started before the window", async () => {
+    // A Claude Code session opened 31 days ago that made a call 2 days ago.
+    const s = FIXTURE_SESSIONS[0] as (typeof FIXTURE_SESSIONS)[number];
+    const started = FIXTURE_NOW - 31 * DAY_MS;
+    const ended = FIXTURE_NOW - 2 * DAY_MS;
+    const session = {
+      ...fixtureSession(s, 1),
+      started_at: started,
+      ended_at: ended,
+      updated_at: new Date(ended).toISOString(),
+    };
+    const calls = callsOf(s, 1).map(({ started_at: _at, ...call }, i) => ({
+      ...call,
+      ended_at: i === 0 ? started + 60_000 : ended,
+    }));
+    const service = await indexOf("boundary", session, calls);
+    try {
+      const ask = askOf(service);
+      // Only the recent call counts: the old one ended before the window.
+      expect(await ask("totals")).toEqual([[1, null, 110, 1, 1]]);
+      expect(await ask("daily")).toEqual([
+        [new Date(ended).toISOString().slice(0, 10), "claude-haiku-5-5", null, 1],
+      ]);
+    } finally {
+      await service.close();
     }
   });
 });
