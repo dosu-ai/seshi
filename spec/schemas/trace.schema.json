@@ -306,9 +306,42 @@
         "labels": {
           "description": "The labels the write that stored this trace carried.",
           "$ref": "common.schema.json#/$defs/Labels"
+        },
+        "pull_requests": {
+          "description": "The pull requests (merge requests) the upload that wrote this trace showed, found before redaction: what the agent recorded itself, and the URLs its tool results print. One entry per repository and number.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/PullRequestLink" }
         }
       },
       "additionalProperties": true
+    },
+    "PullRequestLink": {
+      "description": "A pull request (merge request) a session showed.",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "description": "The repository, normalized as a session's `repo` is (`github.com/acme/app`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "number": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string", "minLength": 1 },
+        "relation": {
+          "description": "`created`: the session opened it (the agent says so, or a create command or tool printed it). `referenced`: it appeared in a tool result.",
+          "enum": ["created", "referenced"]
+        },
+        "source": {
+          "description": "How it was found: `agent`, a record the agent wrote about it (Claude Code's `pr-link`); `tool_output`, a tool call and its result.",
+          "enum": ["agent", "tool_output"]
+        },
+        "tool_call_id": {
+          "description": "The tool call whose result showed it, when one did: joins the `events` view's `tool_call_id`.",
+          "type": "string"
+        },
+        "at": { "description": "When the session showed it, when known (RFC 3339).", "type": "string" }
+      },
+      "required": ["repo", "number", "url", "relation", "source"],
+      "additionalProperties": false
     }
   }
 }

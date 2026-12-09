@@ -1434,6 +1434,150 @@ describe("the org's exclude list at ingest", () => {
   });
 });
 
+describe("pull requests on the trace", () => {
+  const shell = (id: string, command: string) =>
+    line({
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id, name: "Bash", args: JSON.stringify({ command }) }],
+      timestamp: ts,
+    });
+  const URL_412 = "https://github.com/Acme/App/pull/412";
+  const opened =
+    shell("c1", "gh pr create --fill") + result("c1", `${URL_412}\n`) + reply("opened");
+  const linksOf = async (answer: StoreSessionResult) =>
+    (await getTrace(store, "alice", ARCHIVE, (answer as { content_hash: string }).content_hash))
+      ?.metadata.pull_requests;
+
+  it("records the PRs an upload's tool results show, created or referenced", async () => {
+    const viewed =
+      shell("c2", "gh pr view 7") +
+      result("c2", "title: fix\nurl: https://github.com/acme/app/pull/7") +
+      reply("ok");
+    const answer = await submit(pipeline(), upload(HEAD + opened + viewed));
+    expect(await linksOf(answer)).toEqual([
+      {
+        repo: "github.com/acme/app",
+        number: 412,
+        url: URL_412,
+        relation: "created",
+        source: "tool_output",
+        tool_call_id: "c1",
+        at: ts,
+      },
+      {
+        repo: "github.com/acme/app",
+        number: 7,
+        url: "https://github.com/acme/app/pull/7",
+        relation: "referenced",
+        source: "tool_output",
+        tool_call_id: "c2",
+        at: ts,
+      },
+    ]);
+  });
+
+  it("records a chunk's PRs on the chunk's trace, and none on a trace that shows none", async () => {
+    const p = pipeline();
+    const first = await submit(p, upload(HEAD));
+    expect(await linksOf(first)).toBeUndefined();
+    const chunk = await submit(p, upload(opened, bytes(HEAD)));
+    expect((await linksOf(chunk))?.map((l) => [l.number, l.relation])).toEqual([[412, "created"]]);
+  });
+
+  it("records no PR whose result was withheld, redacted by a rule or by review", async () => {
+    const env =
+      call("t1", { file_path: ".env" }) +
+      result("t1", "PR=https://github.com/acme/app/pull/1") +
+      reply("read");
+    const ruled =
+      shell("t2", "gh pr view") + result("t2", "https://github.com/acme/secret-app/pull/2");
+    const p = pipeline({
+      redaction: redactionRules({ patterns: ["secret-app"] }),
+      reviewer: reviewer((input) => ({
+        action: "redact",
+        records: input.records.map((rec) =>
+          rec.role === "tool" && (rec as { tool_call_id: string }).tool_call_id === "c1"
+            ? ({ ...rec, content: "[redacted:customer-data]" } as NormalizedRecord)
+            : rec,
+        ),
+      })),
+    });
+    const answer = await submit(p, upload(HEAD + env + ruled + opened));
+    expect(await linksOf(answer)).toBeUndefined();
+  });
+
+  it("keeps a listed repo's PRs although its tool results are redacted", async () => {
+    const listed = repoExcludes(["acme/app"]);
+    const p = pipeline({ toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]) });
+    const answer = await submit(p, { ...upload(HEAD + opened), repo: "github.com/acme/app" });
+    expect(
+      JSON.stringify(
+        await getTrace(
+          store,
+          "alice",
+          ARCHIVE,
+          (answer as { content_hash: string }).content_hash,
+        ).then((t) => t?.records),
+      ),
+    ).not.toContain(URL_412);
+    expect((await linksOf(answer))?.map((l) => l.number)).toEqual([412]);
+  });
+
+  it("drops a listed repo's PR whose URL a rule redacts, though its result was blanked", async () => {
+    const listed = repoExcludes(["acme/app"]);
+    const p = pipeline({
+      redaction: redactionRules({ patterns: ["secret-app"] }),
+      toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]),
+    });
+    const ruled =
+      shell("t2", "gh pr view") + result("t2", "https://github.com/acme/secret-app/pull/2");
+    const answer = await submit(p, {
+      ...upload(HEAD + ruled + opened),
+      repo: "github.com/acme/app",
+    });
+    expect((await linksOf(answer))?.map((l) => l.number)).toEqual([412]);
+  });
+
+  it("withholds a listed repo's sensitive file, and records no PR it printed", async () => {
+    const listed = repoExcludes(["acme/app"]);
+    const p = pipeline({ toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]) });
+    const env =
+      call("t1", { file_path: ".env" }) +
+      result("t1", "PR=https://github.com/acme/secret/pull/1") +
+      reply("read");
+    const answer = await submit(p, { ...upload(HEAD + env + opened), repo: "github.com/acme/app" });
+    const trace = await getTrace(
+      store,
+      "alice",
+      ARCHIVE,
+      (answer as { content_hash: string }).content_hash,
+    );
+    expect(
+      trace?.records.find((r) => (r as { tool_call_id?: string }).tool_call_id === "t1"),
+    ).toMatchObject({ content: "[redacted:sensitive-file]", withheld: "sensitive-file" });
+    expect(trace?.metadata.pull_requests?.map((l) => l.number)).toEqual([412]);
+  });
+
+  it("keeps a PR another result still shows when the first one is redacted", async () => {
+    const viewed = shell("c2", "gh pr view 412") + result("c2", URL_412) + reply("ok");
+    const p = pipeline({
+      reviewer: reviewer((input) => ({
+        action: "redact",
+        records: input.records.map((rec) =>
+          rec.role === "tool" && (rec as { tool_call_id: string }).tool_call_id === "c1"
+            ? ({ ...rec, content: "[redacted:customer-data]" } as NormalizedRecord)
+            : rec,
+        ),
+      })),
+    });
+    const answer = await submit(p, upload(HEAD + opened + viewed));
+    expect((await linksOf(answer))?.map((l) => [l.number, l.relation, l.tool_call_id])).toEqual([
+      [412, "referenced", "c2"],
+    ]);
+  });
+});
+
 describe("the org's tool-call redaction list at ingest", () => {
   const listed = repoExcludes(["acme/research", "acme/payroll"]);
   const toolCallsRedactedFor = (repo: string) => excludingEntry(listed, [repo]);

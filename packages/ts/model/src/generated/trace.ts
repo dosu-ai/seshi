@@ -199,7 +199,25 @@ export interface TraceMetadata {
   normalizer?: Normalizer;
   /** The labels the write that stored this trace carried. */
   labels?: Labels;
+  /** The pull requests (merge requests) the upload that wrote this trace showed, found before redaction: what the agent recorded itself, and the URLs its tool results print. One entry per repository and number. */
+  pull_requests?: PullRequestLink[];
   [key: string]: unknown;
+}
+
+/** A pull request (merge request) a session showed. */
+export interface PullRequestLink {
+  /** The repository, normalized as a session's `repo` is (`github.com/acme/app`). */
+  repo: string;
+  number: number;
+  url: string;
+  /** `created`: the session opened it (the agent says so, or a create command or tool printed it). `referenced`: it appeared in a tool result. */
+  relation: "created" | "referenced";
+  /** How it was found: `agent`, a record the agent wrote about it (Claude Code's `pr-link`); `tool_output`, a tool call and its result. */
+  source: "agent" | "tool_output";
+  /** The tool call whose result showed it, when one did: joins the `events` view's `tool_call_id`. */
+  tool_call_id?: string;
+  /** When the session showed it, when known (RFC 3339). */
+  at?: string;
 }
 
 /** trace.schema.json as data, without its annotations: what `schemaProblems` checks against. */
@@ -392,8 +410,23 @@ export const JSON_SCHEMA = {
         continuation: { $ref: "common.schema.json#/$defs/Continuation" },
         normalizer: { $ref: "common.schema.json#/$defs/Normalizer" },
         labels: { $ref: "common.schema.json#/$defs/Labels" },
+        pull_requests: { type: "array", items: { $ref: "#/$defs/PullRequestLink" } },
       },
       additionalProperties: true,
+    },
+    PullRequestLink: {
+      type: "object",
+      properties: {
+        repo: { type: "string", minLength: 1 },
+        number: { type: "integer", minimum: 1 },
+        url: { type: "string", minLength: 1 },
+        relation: { enum: ["created", "referenced"] },
+        source: { enum: ["agent", "tool_output"] },
+        tool_call_id: { type: "string" },
+        at: { type: "string" },
+      },
+      required: ["repo", "number", "url", "relation", "source"],
+      additionalProperties: false,
     },
   },
 };
