@@ -5,7 +5,7 @@ Branch `seshi-15-distribution`, on `seshi-13-cli`. A release now ships the one `
 `SHA256SUMS`, npm (`seshi` with per-platform `@seshi/cli-*` packages, plus the `@seshi/model`
 and `@seshi/client` libraries), and install scripts for macOS/Linux (`install.sh`) and Windows
 (`install.ps1`). The release image is built from the release's own Linux binaries. User docs:
-[docs/install.md](../../install.md), [docs/releasing.md](../../releasing.md).
+[docs/install.md](../../install.md); how releases are cut: [RELEASING.md](../../../RELEASING.md).
 
 ## What was built
 

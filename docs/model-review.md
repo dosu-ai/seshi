@@ -1,6 +1,6 @@
 # Model review
 
-Regular expressions catch secrets with a known shape. Model review (F3) is an optional second
+Regular expressions catch secrets with a known shape. Model review is an optional second
 stage for what they miss: passwords and connection strings in prose, personal data, customer
 data, and envelopes that should not be stored at all. It is off until you write a review policy
 with a provider key (`[[review.policies]]`, [config.md](config.md#review)):

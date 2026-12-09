@@ -1,6 +1,6 @@
 # Configuration
 
-`seshi serve` reads one config, built from four layers (F1.1). A higher layer wins:
+`seshi serve` reads one config, built from four layers. A higher layer wins:
 
 1. **Flags**: `--listen`, `--roles`, and `--set path=value` for any setting.
 2. **Environment**: `SESHI_*` variables. Only `bun start` from a checkout also reads `.env`
@@ -21,7 +21,7 @@
 The schema is strict: an unknown key, in the file or as a `SESHI_*` name, stops the server
 from starting, and every problem is reported at once with where its value came from. Sources,
 rule packs and the other live settings apply without a restart when the server reloads
-([below](#reloading)); the rest apply on restart (F1.5). The config is the operator's: nothing
+([below](#reloading)); the rest apply on restart. The config is the operator's: nothing
 in it can be set over the API (a reload only reads the files again), and a server never reads
 it from the bucket. (In serverless mode, laptops read shared settings
 in this same format from the bucket's `config/`; see [serverless.md](serverless.md#shared-settings).)
@@ -49,7 +49,7 @@ not present. Both take `--config` and `--set`, and `--cli` for the CLI's own con
 
 ## Reloading
 
-A running `seshi serve` reads its config again, without a restart, on any of (F1.5):
+A running `seshi serve` reads its config again, without a restart, on any of:
 
 - `SIGHUP` (`kill -HUP <pid>`, `docker kill --signal HUP <container>`);
 - `POST /v1/admin/reload` (`sources:admin`), which answers with the result;
@@ -124,7 +124,7 @@ settings that change at runtime live in the bucket as well, where every instance
 | Sources | files, or `runtime/sources/<id>.json`, one object each | `PUT` and `DELETE /v1/admin/sources/<id>` |
 | Review keys | `{ env = … }` and `{ file = … }` in files; or `runtime/review-keys/<name>.json`, one object each, which a policy in `config/seshi.toml` names with `{ stored = "<name>" }` | a deploy; or `PUT` and `DELETE /v1/admin/review/keys/<name>` |
 
-`config/` is the prefix serverless laptops read their shared settings from (F11.6), in the same
+`config/` is the prefix serverless laptops read their shared settings from, in the same
 format; sources and their sealed secrets are kept apart, under `runtime/`, which laptops never
 read.
 
@@ -195,7 +195,7 @@ bucket's runtime config is the one copy every instance sees.
 
 ## Environment names
 
-`SESHI_` plus the TOML path in upper case, with `__` between levels (F1.2):
+`SESHI_` plus the TOML path in upper case, with `__` between levels:
 
 | TOML | Env |
 |---|---|
@@ -223,7 +223,7 @@ bucket's runtime config is the one copy every instance sees.
 
 ## Secrets
 
-Any secret field takes a literal, `{ env = "NAME" }`, or `{ file = "/path" }` (F1.3), so the
+Any secret field takes a literal, `{ env = "NAME" }`, or `{ file = "/path" }`, so the
 file can be committed:
 
 ```toml
@@ -251,8 +251,8 @@ milliseconds. Sizes are `<n><unit>` with `B`, `KB`, `MB`, `GB`, `KiB`, `MiB` or 
 | Key | Default | |
 |---|---|---|
 | `listen` | `":7200"` | `host:port`, `:port` (every interface) or `port`; `[::1]:7200` for IPv6. Flag `--listen` |
-| `public_url` | | The URL clients reach the server at, behind any proxy. Accepted but unused: sign-in goes from the CLI to the IdP directly (X5.7), so nothing reads it, and `config check` warns when it is set |
-| `roles` | `["api", "worker"]` | What this instance runs (X7.1). Flag `--roles`. `api` serves the HTTP API; `worker` runs the background jobs (pollers, retention, the heartbeat). Run exactly one worker (X7.2); an instance without `api` answers `/healthz` and `/readyz` only |
+| `public_url` | | The URL clients reach the server at, behind any proxy. Accepted but unused: sign-in goes from the CLI to the IdP directly, so nothing reads it, and `config check` warns when it is set |
+| `roles` | `["api", "worker"]` | What this instance runs. Flag `--roles`. `api` serves the HTTP API; `worker` runs the background jobs (pollers, retention, the heartbeat). Run exactly one worker; an instance without `api` answers `/healthz` and `/readyz` only |
 | `instance_id` | the host name | This instance's stable name: its source health shard and the heartbeat's `host` (letters, digits, `_`, `-`, up to 64) |
 | `runtime_config` | `"file"` | Where the settings that change at runtime live: `file` (the files are the whole config) or `store` (the bucket too: [Runtime config in the bucket](#runtime-config-in-the-bucket-serverruntime_config--store)) |
 | `config_poll` | `"10s"` | With `runtime_config = "store"`: how often each instance reads the bucket's runtime config |
@@ -269,8 +269,8 @@ milliseconds. Sizes are `<n><unit>` with `B`, `KB`, `MB`, `GB`, `KiB`, `MiB` or 
 | `endpoint` | | S3-compatible services (MinIO, Backblaze, Wasabi). Falls back to `S3_ENDPOINT`. For `az://`, the blob endpoint when it is not `https://<account>.blob.core.windows.net`: a sovereign cloud, a private endpoint, or Azurite (`http://127.0.0.1:10000/devstoreaccount1`). For `gs://`, the JSON API root when it is not `https://storage.googleapis.com` (a private endpoint); falls back to `STORAGE_EMULATOR_HOST` |
 | `account_id` | | Cloudflare account for `r2://`. Falls back to `R2_ACCOUNT_ID` |
 | `account_name` | | Azure storage account for `az://`. Falls back to `AZURE_STORAGE_ACCOUNT`, then `AZURE_STORAGE_CONNECTION_STRING`'s `AccountName` |
-| `deployment_id` | generated | This deployment's id, recorded in the layout marker `seshi.json` the first time a server uses the bucket. A server whose `deployment_id` differs from the marker's refuses to start (X1.4). Without it, the first server generates one and later servers accept whatever the marker says |
-| `org` | | The organization the deployment serves (X1.1). Recorded in the marker the first time a config names it; a server naming another org refuses to start (X1.4) |
+| `deployment_id` | generated | This deployment's id, recorded in the layout marker `seshi.json` the first time a server uses the bucket. A server whose `deployment_id` differs from the marker's refuses to start. Without it, the first server generates one and later servers accept whatever the marker says |
+| `org` | | The organization the deployment serves. Recorded in the marker the first time a config names it; a server naming another org refuses to start |
 
 #### Amazon S3 (`s3://`)
 
@@ -375,34 +375,34 @@ url = "gs://acme-seshi/prod"
 seshi gives an object's generation as its ETag. A generation is not an MD5 of the body, so, as
 on Azure, seshi checks each trace it writes by reading it back.
 
-Traces are always stored in seshi's one canonical format (`seshi/trace/1`, X6.2) and rendered as Letta, OTLP or ATIF on read (`GET …/trace?render=`).
+Traces are always stored in seshi's one canonical format (`seshi/trace/1`) and rendered as Letta, OTLP or ATIF on read (`GET …/trace?render=`).
 
 ### `[auth]`
 
 | Key | Default | |
 |---|---|---|
-| `tokens` | `{}` | Static tokens: `owner = token` (secrets, 16+ characters; `.env.example`'s `replace-with-…` placeholders are refused), each everything for that owner. For one person and development (X5.12). `owners/<owner>/` is where their sessions go |
-| `org_key.enabled` | `true` | Accept the trusted org key (X5.12): members write as the username they state in `X-Seshi-User`, lowercased, and read org-wide; it cannot delete. `seshi admin init` makes the key; `false` turns trust off once everyone signs in through the IdP or has joined with an invite (`seshi invite`) |
-| `oidc.issuer` | | The IdP (X5.2). Its keys are read from its discovery document. Setting `oidc` needs a key in `session_keys` |
-| `oidc.client_id` | | The CLI's client id, registered as a public client (X5.7) |
+| `tokens` | `{}` | Static tokens: `owner = token` (secrets, 16+ characters; `.env.example`'s `replace-with-…` placeholders are refused), each everything for that owner. For one person and development. `owners/<owner>/` is where their sessions go |
+| `org_key.enabled` | `true` | Accept the trusted org key: members write as the username they state in `X-Seshi-User`, lowercased, and read org-wide; it cannot delete. `seshi admin init` makes the key; `false` turns trust off once everyone signs in through the IdP or has joined with an invite (`seshi invite`) |
+| `oidc.issuer` | | The IdP. Its keys are read from its discovery document. Setting `oidc` needs a key in `session_keys` |
+| `oidc.client_id` | | The CLI's client id, registered as a public client |
 | `oidc.client_secret` | | For an IdP that wants a secret from an installed app too (Google's "Desktop app" or "TVs and Limited Input devices" client). The server gives it to the CLI in `GET /v1/auth/config`, so never put a confidential secret here |
 | `oidc.hosted_domains` | `[]` | Google Workspace domains whose accounts may sign in, checked against the ID token's `hd` claim; a personal Google account has none and is refused. Required with Google's issuer (`https://accounts.google.com`): without it any Google account could sign in |
-| `oidc.audience` | `client_id` | The ID token audience required, specific to this deployment (X1.4) |
-| `oidc.owner_claim` | `"sub"` | The claim owner IDs come from (X5.8): `sub`, `oid` on Entra, or `email` (lowercased) to match org-key usernames; an ID token whose email the IdP marks unverified is then refused |
-| `oidc.admin_group` | | Members of this IdP group are admins (X5.3) |
+| `oidc.audience` | `client_id` | The ID token audience required, specific to this deployment |
+| `oidc.owner_claim` | `"sub"` | The claim owner IDs come from: `sub`, `oid` on Entra, or `email` (lowercased) to match org-key usernames; an ID token whose email the IdP marks unverified is then refused |
+| `oidc.admin_group` | | Members of this IdP group are admins |
 | `oidc.groups_claim` | `"groups"` | The ID token claim listing the person's groups |
 | `github.client_id` | | Sign-in with GitHub, for a team without an IdP: the client id of a GitHub OAuth app with **Enable Device Flow** on. Set `oidc` or `github`, not both; `github` needs a key in `session_keys` |
 | `github.client_secret` | | That app's client secret (a secret, kept on the server). With it, the server checks that a token was issued to this app, so a token the person gave another app cannot sign in. Recommended |
 | `github.orgs` | | Required: the organizations whose active members may sign in. A pending invitation does not count, and someone who leaves is refused at their next hourly renewal |
-| `github.admin_team` | | `org/team-slug`: its members are admins (X5.3) |
+| `github.admin_team` | | `org/team-slug`: its members are admins |
 | `github.owner` | `"login"` | Owner IDs from the GitHub login, lowercased (as org-key usernames are), or `"id"`, the numeric user id, which survives a rename (or keep `login` and add `owner_aliases` after one) |
 | `github.url` | `"https://github.com"` | A GitHub Enterprise Server's address instead; its API is `<url>/api/v3` |
-| `admins` | `[]` | Emails of admins (X5.3), for IdPs whose ID tokens carry no groups (Google). An email the IdP marks unverified does not count; with GitHub, the person's public email, which GitHub only lets be a verified one |
-| `owner_aliases` | `{}` | `old = "new"` owner IDs (X5.8), applied when reading: sessions stored under the old ID are read and listed as the new one's |
-| `session_keys` | `{}` | Keys that sign session tokens, by id (secrets, 32+ characters each). Session tokens last an hour; an old key stays to verify until its tokens expire (X5.9) |
+| `admins` | `[]` | Emails of admins, for IdPs whose ID tokens carry no groups (Google). An email the IdP marks unverified does not count; with GitHub, the person's public email, which GitHub only lets be a verified one |
+| `owner_aliases` | `{}` | `old = "new"` owner IDs, applied when reading: sessions stored under the old ID are read and listed as the new one's |
+| `session_keys` | `{}` | Keys that sign session tokens, by id (secrets, 32+ characters each). Session tokens last an hour; an old key stays to verify until its tokens expire |
 | `session_key_id` | | The key in `session_keys` that signs; required with more than one |
 
-There is no shared HS256 secret any more (X5.2): seshi signs its own session tokens, and every
+There is no shared HS256 secret any more: seshi signs its own session tokens, and every
 other token is a seshi token stored hashed in the bucket (`tokens/<id>.json`). Without static
 tokens, run `seshi admin init` once where this config is: it prints the first admin token and
 the org key, each shown once. `seshi serve` warns when no token can call it yet.
@@ -419,7 +419,7 @@ can.
 
 ### `default_visibility`
 
-`"org"` (default) or `"owner"` (X5.10): the visibility of a new session when neither the
+`"org"` (default) or `"owner"`: the visibility of a new session when neither the
 upload (`visibility`) nor the token's default sets one; a source's own `visibility` comes
 before it. Members read their own sessions and every `org` session; admins and service
 readers read everything. Anyone holding the org key can state any username, so `owner` keeps
@@ -428,7 +428,7 @@ the key. `config check` warns in both cases, until `auth.org_key.enabled = false
 
 ### `[filter]`
 
-The session filter (X4.10), once called worthiness. It judges a session's first trace only:
+The session filter, once called worthiness. It judges a session's first trace only:
 once a session has a trace, every chunk and every whole-upload tail that continues it is
 stored. A filtered session is not stored at all (the upload answers `filtered`); it is only
 counted in the source's health counters, so a source that sends too little shows up there.
@@ -451,7 +451,7 @@ and a reply, so `require_user = false` and `require_reply = false` have no effec
 | `max_records` | `50000` | Records in one trace |
 | `max_records_bytes` | `"32MiB"` | JSON bytes of one trace's records |
 | `max_upload_bytes` | `"256MiB"` | Bytes of one upload's transcript as sent (before any gzip of the request); nothing of it is stored. A request body, decoded, is refused (`413`) past twice this plus 1 MiB |
-| `max_otlp_bytes` | `"64MiB"` | Bytes of one `POST /otlp/v1/traces` body as sent, gzipped or not (F4.1). A larger `Content-Length` is refused before the body is read; a chunked body is refused at the first chunk past it |
+| `max_otlp_bytes` | `"64MiB"` | Bytes of one `POST /otlp/v1/traces` body as sent, gzipped or not. A larger `Content-Length` is refused before the body is read; a chunked body is refused at the first chunk past it |
 | `max_otlp_inflated_bytes` | `"256MiB"` | Bytes of a gzipped OTLP body once inflated. Inflating stops at the cap, so a small body that would inflate to far more is refused at this size |
 | `max_concurrent_ingest` | `8` | Uploads (`POST /v1/sessions`) and OTLP requests one instance takes in at once. Past it a request is answered `429 ingest_busy` with `Retry-After`, before its body is read, and seshi's uploader tries again then. `0` for no bound |
 | `max_ingest_bytes` | `"512MiB"` | Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, `429 ingest_busy`, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. `0` for no bound |
@@ -471,16 +471,15 @@ minutes rather than give up.
 ### `[records]`
 
 `dropped_retention` and `failed_retention`, both `"30d"`: how long drop and failure records
-are kept (X6.4). `health_retention`, `"90d"`: how many days of source health counters are kept
-(X4.8). The worker's `retention` job prunes all three every six hours.
+are kept. `health_retention`, `"90d"`: how many days of source health counters are kept. The worker's `retention` job prunes all three every six hours.
 
 ### `[redaction]`
 
 `packs`, default `[]`: rule pack files, in order, on top of the built-in pack, which always
-runs (F2.1). A `.toml` file is a rule pack (`id`, `rules`, `sensitive_files`,
+runs. A `.toml` file is a rule pack (`id`, `rules`, `sensitive_files`,
 `secret_commands`, `disable`); a `.json` file is a plain rule file (`patterns`,
 `sensitive_files`, `secret_commands`), and every JSON file loads together as the pack `legacy`.
-See [redaction.md](redaction.md). Your patterns run under RE2 (F2.2). The server
+See [redaction.md](redaction.md). Your patterns run under RE2. The server
 refuses to start on a pack it cannot use, a pattern RE2 cannot run, a rule id used twice, a
 `disable` of something that is not a built-in rule, or a rule that fails its own test strings,
 naming the file; `seshi config check` reports the same problems, and a reload with such a pack
@@ -490,7 +489,7 @@ sessions.
 
 ### `[review]`
 
-`[[review.policies]]`: model review (F3), none by default, so review is off and nothing is sent
+`[[review.policies]]`: model review, none by default, so review is off and nothing is sent
 anywhere. A policy has two steps: the decision model labels each envelope `allow`, `redact` or
 `drop`, and for `redact` the redactor LLM finds the text to remove (see
 [model-review.md](model-review.md)). The smallest policy is an id and a key; everything else
@@ -510,9 +509,9 @@ The first policy whose scope names an envelope reviews it.
 | `sources` | `[]` (all) | Source ids it applies to (`upload` for hooks and uploads) |
 | `agents` | `[]` (all) | Agents (formats) it applies to |
 | `repos` | `[]` (all) | Globs over the session's project; a session without one matches only a policy with no `repos` |
-| `on_failure` | `"drop"` | After the last retry: `drop` the envelope (a drop record, `review_failed`), or `skip` (store it with regex redaction only, recorded as `skipped`) (F3.4) |
+| `on_failure` | `"drop"` | After the last retry: `drop` the envelope (a drop record, `review_failed`), or `skip` (store it with regex redaction only, recorded as `skipped`) |
 | `retries` | `3` | Retries of a failed call, or of an answer that does not fit, with backoff (up to 10) |
-| `max_input_chars` | `100000`; `40000` for `typesafe` unless `long_context = true` | Record text per model call; a longer envelope is split by turn (F3.7) |
+| `max_input_chars` | `100000`; `40000` for `typesafe` unless `long_context = true` | Record text per model call; a longer envelope is split by turn |
 | `drop_when` | `[]` (seshi's four default cases) | What must never be stored, one plain-language case each; seshi writes them, with the redactor's `categories`, into the decision prompt ([model-review.md](model-review.md)). Not with a decision `prompt` or `prompt_file` |
 | `decision`, `redactor` | | The two steps (below) |
 
@@ -558,11 +557,11 @@ A server never starts without its policies' keys, so it ignores this.
 
 ### `[[sources]]`
 
-What the server ingests from on its own (F4–F7). Each has an `id` (lower-case letters and
+What the server ingests from on its own. Each has an `id` (lower-case letters and
 digits, words joined by single `-`; not `upload`, which uploads use), a `type`, `enabled` (`true`), `visibility`, `filter`
 overrides, and `labels`: a table of strings put on every session the source stores
 (`labels = { "dosu.member" = "alice" }`; keys and values as [labels](#labels) are, at most 32),
-winning over labels the data itself carries. Each writes as its service account `svc:<id>` (X5.4). The worker polls a source on
+winning over labels the data itself carries. Each writes as its service account `svc:<id>`. The worker polls a source on
 its `interval` once a connector for its type is in the binary (`seshi sync status` says which
 are polled). The binary polls `datadog` sources ([docs/datadog.md](datadog.md)) through the
 datadog-trajectory integration, `cursor-cloud` sources through the cursor integration
@@ -575,14 +574,14 @@ a Datadog span it cannot parse, a Cursor Cloud run whose events expired) is reco
 
 | Type | Fields |
 |---|---|
-| `otlp` | `quiet_period` (`"10m"`): a session is published once its spans have been quiet this long (F4.4). The destination posts to `POST /otlp/v1/traces` with a service token for this source ([docs/otlp.md](otlp.md)) |
+| `otlp` | `quiet_period` (`"10m"`): a session is published once its spans have been quiet this long. The destination posts to `POST /otlp/v1/traces` (and Claude Code to `/otlp/v1/logs`) with a service token for this source ([docs/otlp.md](otlp.md)) |
 | `datadog` | `site` (`"datadoghq.com"`), `api_url` (instead of `https://api.<site>`: a proxy; `https`, or `http` to localhost only), `api_key`, `app_key` (secrets), `ml_app`, `tags` (each `key:value`; a span must carry all), `interval` (`"5m"`), `overlap` (`"10m"`), `lag` (`"2m"`), `backfill` (`"7d"`), `page_size` (`500`, at most 5000), `quiet_period` (`"10m"`): polls Datadog LLM Observability ([docs/datadog.md](datadog.md)) |
 | `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`20`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
 | `claude-compliance` | `api_key` (secret: a Compliance Access Key), `api_url` (instead of `https://api.anthropic.com`: a test server), `interval` (`"5m"`), `lookback` (`"30d"`, sessions created this long ago or less are read when they change), `product_surfaces` (`[]`: all), `organization_ids` (`[]`: all), `user_ids` (`[]`: all, at most 10), `max_sessions` (`50`, at most 1000): polls Anthropic's Compliance API for Claude's cloud sessions ([docs/claude-compliance.md](claude-compliance.md)) |
 | `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `account_name`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path` |
 
 Ids are unique, and an `s3` source may not read seshi's own bucket and prefix, or its own
-folder (F6.4). Sources can also come from drop-ins in `seshi.d/`, and are added, changed and
+folder. Sources can also come from drop-ins in `seshi.d/`, and are added, changed and
 removed by a [reload](#reloading) without a restart; a reload never resets a checkpoint.
 
 An `s3` source is polled by the built-in S3 poller ([s3-sync.md](s3-sync.md)).
@@ -597,16 +596,15 @@ name folders: `prefix = "runs"` lists `runs/`, and a partial name such as `"runs
 not a key prefix; use `include` for that). `path` is a
 template such as `"{username}/{session}.jsonl"`: `{session}` names the session (else the key
 is), `{format}` its format, `{project}` and `{branch}` its work, and `{email}`, `{name}`,
-`{username}`, `{git_email}`, `{git_name}` identity claims recorded in metadata, never the owner
-(X5.4); `*` matches within a segment, `**` across segments, and a key that does not match is
+`{username}`, `{git_email}`, `{git_name}` identity claims recorded in metadata, never the owner; `*` matches within a segment, `**` across segments, and a key that does not match is
 skipped. An object's `x-amz-meta-seshi-<field>` metadata (`-` for `_`) wins over its key.
 
 ### `[search]`, `[worker]`, `[capture]`
 
 | Key | Default | |
 |---|---|---|
-| `search.enabled` | `true` | Serve `GET /v1/search` and `seshi search` from a local index built from the change feed (F10). Off: the route answers 404 `search_disabled` and no indexer runs |
-| `search.backend` | `"sqlite"` | `"sqlite"`: each API instance keeps its own index, SQLite FTS5 through Bun's built-in SQLite (F10.3). `"lance"`: one index in object storage, written by the worker and read by every API instance (F10.6, [search.md](search.md#a-shared-index-lancedb)); it needs the server build of seshi (the container image, or the `seshi-server-linux-*` release archives). A server setting: serverless laptops ignore it and use SQLite |
+| `search.enabled` | `true` | Serve `GET /v1/search` and `seshi search` from a local index built from the change feed. Off: the route answers 404 `search_disabled` and no indexer runs |
+| `search.backend` | `"sqlite"` | `"sqlite"`: each API instance keeps its own index, SQLite FTS5 through Bun's built-in SQLite. `"lance"`: one index in object storage, written by the worker and read by every API instance ([search.md](search.md#a-shared-index-lancedb)); it needs the server build of seshi (the container image, or the `seshi-server-linux-*` release archives). A server setting: serverless laptops ignore it and use SQLite |
 | `search.path` | user cache folder | The SQLite index file on local disk (not read with `backend = "lance"`): `seshi/search/<deployment>.sqlite` under `$XDG_CACHE_HOME` (else `~/.cache`) on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%\seshi\cache` on Windows; in the image, `/data/.cache/…`. `":memory:"` keeps it in memory (rebuilt on every start). It is derived data: deleting it only costs a rebuild |
 | `search.interval` | `"15s"` | How long the indexer waits after catching up before it reads the change feed again. It schedules the indexer and promises no time to search: a pass behind a large upload takes longer |
 | `search.ready_wait` | `"30s"` | How long a search, a session listing or `GET /v1/changes/all` sent before the index has caught up (a new instance building its SQLite file, a first LanceDB build) waits for it before answering `503 index_building`; at most 16 requests wait at once, and the rest are refused at once. `0` refuses at once. At most `1m`, inside the server's 120-second idle timeout ([search.md](search.md#how-the-index-works)) |
@@ -619,7 +617,7 @@ skipped. An object's `x-amz-meta-seshi-<field>` metadata (`-` for `_`) wins over
 | `search.lance.optimize_rows` | `10000` | Optimize the `events` table alone, without waiting for `optimize` or `optimize_commits`, once its full-text index has this many unindexed rows. The worker checks at the end of a pass and after each page that more of the pass follows. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. It removes no old versions and does not move the next `optimize` |
 | `search.lance.batch_bytes` | `"32MiB"` | About how many bytes of rows one commit of the worker's holds (event text, counted three times for the prefixes indexed with it, and an estimate for the other columns). It ends a commit part way through a feed page once it holds them, so the worker's memory follows this setting rather than how long the backlog's sessions are: a commit is about this much and a quarter more, or, past that, one session when a single session is larger, and up to eight when long sessions follow short ones. Smaller commits cost more compactions (`optimize_rows`). `0` for no bound: each page (up to 500 feed entries) is one commit |
 | `search.lance.scan_rows` | `optimize_rows - 1` | A search scans the `events` rows the worker has committed and not yet indexed only while there are at most this many. Unset, that is every tail too small to start a compaction (`optimize_rows`), so a search finds those sessions at once. From `optimize_rows` on, a compaction is running or due: the search reads the full-text index alone, stays fast, says `partial: true`, and finds those sessions once the compaction finishes ([search.md](search.md#a-shared-index-lancedb)). Under heavy ingest, with `optimize_rows` or more rows committed for each compaction, most searches during a compaction are partial. `0` never scans by the count. A value that is set is compared with the tail itself, whatever `optimize_rows` is. At or above `optimize_rows`, a search scans a tail of up to this many while a compaction indexes it, and is slower for as long as the compaction runs; a bigger tail is still read from the index alone (with both at 10,000, a 13,000-row page is). Below `optimize_rows - 1`, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, and searches miss those sessions until the hourly `optimize`. The default was `20000` before it followed `optimize_rows`, and setting `20000` restores that cutoff and the missing-index bound. Unset, `optimize_rows = 10000` scans up to 9,999 rows where that default scanned 20,000, and `optimize_rows = 50000` scans up to 49,999 where it stopped at 20,000. Every page is decided alone, so a `cursor` can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says. With a full-text index missing, a search scans the whole table up to this many rows (20,000 when unset) and answers `503` past it. Unset, a search also scans up to 20,000 rows outside a prefix index LanceDB skipped while the whole-word index is caught up |
-| `search.lance.scrub` | `"24h"` | How often, at most, the worker rewrites the tables so deleted, retracted and redacted text leaves the bucket (F10.12): until then it is hidden from search but still in the index's files. `seshi search --scrub` asks for one on the worker's next pass |
+| `search.lance.scrub` | `"24h"` | How often, at most, the worker rewrites the tables so deleted, retracted and redacted text leaves the bucket: until then it is hidden from search but still in the index's files. `seshi search --scrub` asks for one on the worker's next pass |
 | `search.lance.max_scored_rows` | `10000` | Records a relevance search scores at most. Past it, `total` is a lower bound: the response says `capped: true` and `seshi search` "at least N" |
 | `search.lance.max_recent_rows` | `100000` | Records a `sort = recent` search reads at most; past it, it searches the last day, week or month |
 | `search.lance.prefix` | `true` | Fill `text_prefix` and build its full-text index for `word*` queries. `false` leaves the column empty and unindexed, which cuts compaction time, scrub memory and bucket storage; `word*` then answers `400 bad_query`, and a negated prefix (`-word*`) still works. Changing it rebuilds the index beside the live one. Change it only once every server runs a release that has it ([search.md](search.md#a-shared-index-lancedb)) |
@@ -629,15 +627,18 @@ skipped. An object's `x-amz-meta-seshi-<field>` metadata (`-` for `_`) wins over
 | `search.sql.timeout` | `"15s"` | How long a statement may run. On SQLite the worker running it is killed at this time and a new one started (SQLite has no interrupt); on DuckDB the statement is interrupted, and the worker killed 5 s later if it has not stopped: `sql_timeout` |
 | `search.sql.memory` | `"1GiB"` | Memory a statement may use inside the engine. SQLite: `hard_heap_limit`, held where Bun carries its own SQLite (Linux, the image), ignored by macOS's system SQLite. DuckDB: `memory_limit`, with nothing spilled to disk. Past it: `sql_memory` |
 | `search.sql.threads` | `2` | Threads DuckDB runs a statement on, per worker (`backend = "lance"`; SQLite uses one) |
-| `search.sql.worker_memory` | `"2GiB"` | A worker whose resident memory passes this is killed and replaced, and its statement answered `sql_memory`: the limit that holds everywhere |
+| `search.sql.worker_memory` | `"2GiB"`, or on a LanceDB index `queries_per_worker × memory + 512MiB` when that is more | A worker whose resident memory passes this is killed and replaced, and its statement answered `sql_memory`: the limit that holds everywhere. A LanceDB worker running several statements first stops its oldest (answered `sql_memory`), and is killed only if it is still past this 2 s later |
+| `search.sql.queries_per_worker` | `1` | Statements one worker runs at once on a LanceDB index (1 to 16), each in its own DuckDB database with its own `memory` and `threads`; a SQLite worker runs one. Statements running at once are `workers × queries_per_worker`, and their worst-case memory that times `memory`, which must fit the machine. A crash in a worker fails every statement it was running ([search.md](search.md#several-statements-per-worker)) |
+| `search.sql.per_caller` | `2` | Statements one caller (a member, an admin, a service token, or each owner a service token asks `as`) may have running or waiting at once; past it, `429 sql_busy`. Raise it for a caller that sends several statements at once, such as a dashboard: by name in `search.sql.callers` rather than here, so one caller cannot take every worker from the rest |
+| `search.sql.callers` | none | `per_caller` for named callers, by owner id (a service token is `svc:<source-id>`, in lowercase; a person is counted under their current owner id, not an alias): `[search.sql.callers]` with `"svc:dashboards" = 8`. A key that is not an owner id is refused. The queue, shared by every caller, holds `max(8, 2 × the largest of these and per_caller)` statements. Statements still run `workers` at a time |
 | `search.sql.max_rows` | `1000` | Rows an answer holds at most (1 to 1000; a caller can ask for fewer); then it says `truncated`. An answer's rows are also cut at 1 MB. `seshi mcp`'s `sql` tool asks for 200 unless the agent asks for more, and its description gives the agent this limit, the timeout and the statement size ([agents.md](agents.md#sql)) |
 | `search.sql.extensions` | `duckdb/` beside the binary | The folder holding DuckDB's extensions (`<folder>/<duckdb version>/<platform>/lance.duckdb_extension`), an absolute path, for `sql` on a LanceDB index in the `seshi-server-sql` build ([search.md](search.md#sql-on-a-lancedb-index)). Without the `lance` extension there, `sql` answers `501 sql_unavailable` |
 | `search.sql.storage` | none | A read-only credential for the LanceDB index that only the `sql` workers hold: keyless delegation (`impersonate_service_account` for `gs://` via IAM Credentials API, or `role = { arn = "..." }` for `s3://` via AWS STS), or static keys (the same fields as `[store] credentials`: `service_account_key` for `gs://`, `access_key_id` and `secret_access_key` for `s3://` and `r2://`, `sas_token` or `account_key` for `az://`), allowed to read and list the index's prefix and nothing else ([search.md](search.md#sql-on-a-lancedb-index)). DuckDB's `lance` extension does not honour DuckDB's own lock-down, so this is the wall behind the statement check. Without it the workers use the index's own credential, which can write, and the server warns; `search.sql.members` needs it. Only with `backend = "lance"` |
 | `search.sql.members` | `false` | Give members' sign-in sessions the `sql` scope, over their own sessions and the org's ([search.md](search.md#members-sql-on-lancedb)). Only with `backend = "lance"`, the index in a bucket (not a folder) and `search.sql.storage` set: the config is refused otherwise, and an api instance of the `-sql` build refuses to start unless that credential is refused a write where the index lives. **SQLite `sql` is not for production use with members** (its only wall is the statement check), and a SQLite server refuses to start with it. The org key's members never get `sql`; admins and service tokens given `--scope sql` have it either way, and `seshi mcp` lists its `sql` tool to whoever has the scope. Read on each request, not signed into the session token. Serverless laptops ignore it in the shared config |
-| `worker.heartbeat_interval` | `"1m"` | How often the worker writes `worker/heartbeat.json` (X7.5); status calls a heartbeat older than three intervals stopped |
-| `worker.assembly_interval` | `"30s"` | How often the span assembler looks for sessions whose spans have gone quiet (F4.4, X7.4) |
+| `worker.heartbeat_interval` | `"1m"` | How often the worker writes `worker/heartbeat.json`; status calls a heartbeat older than three intervals stopped |
+| `worker.assembly_interval` | `"30s"` | How often the span assembler looks for sessions whose spans have gone quiet |
 | `worker.more_delay` | `"1s"` | How long a job waits before its next run when its last one stopped with more to do: a source's backfill, the search indexer catching up, the span assembler. It paces a long backfill so the worker gets a pause between runs; `0` runs again at once, as before. Never past the job's own interval |
-| `capture.allow_retract` | `true` | Let the machine that uploaded a session retract it with its per-session secret (F9.7). With `false`, a retraction is refused (`403 retract_disabled`) and only an admin or the owner's fresh sign-in can delete |
+| `capture.allow_retract` | `true` | Let the machine that uploaded a session retract it with its per-session secret. With `false`, a retraction is refused (`403 retract_disabled`) and only an admin or the owner's fresh sign-in can delete |
 | `capture.exclude` | `[]` | The org's exclude list: repositories and folders whose sessions are never stored, from any source ([below](#the-orgs-exclude-list-capture-exclude)) |
 | `capture.redact_tool_calls` | `[]` | The org's tool-call redaction list: repositories and folders whose sessions are stored with every tool call's input and output replaced by `[redacted:tool-call]` ([below](#the-orgs-tool-call-redaction-list-capture-redact_tool_calls)) |
 
@@ -744,12 +745,12 @@ theme = "auto"                           # SESHI_THEME: auto, dark or light
 keychain = true                          # SESHI_KEYCHAIN: false keeps credentials in credentials.json
 
 [capture]
-enabled = true                           # SESHI_CAPTURE__ENABLED: the global level (F9.5)
+enabled = true                           # SESHI_CAPTURE__ENABLED: the global level
 remotes = ["github.com/acme"]            # SESHI_CAPTURE__REMOTES: the org rule, see below
 exclude = ["acme/payments", "~/clients"] # SESHI_CAPTURE__EXCLUDE: added to the server's list, see below
 redact_tool_calls = ["acme/research"]    # SESHI_CAPTURE__REDACT_TOOL_CALLS: uploaded without tool detail
 
-[[capture.paths]]                        # personal rules by folder, longest match wins (F9.5)
+[[capture.paths]]                        # personal rules by folder, longest match wins
 path = "~/clients/acme"
 capture = false
 
@@ -762,7 +763,7 @@ path = "~/code/monorepo/packages/billing"
 "dosu.project" = "github.com/acme/billing"
 ```
 
-**Capture rules** (F9.5, [capture.md](capture.md#what-is-captured)). `capture.enabled` is the
+**Capture rules** ([capture.md](capture.md#what-is-captured)). `capture.enabled` is the
 global level, on by default once capture is installed; `seshi capture off|on` sets it.
 `[[capture.paths]]` are personal folder rules (`seshi capture off|on --path <folder>` adds or
 changes one); the longest matching folder decides. A worktree outside its checkout is also off
@@ -816,7 +817,7 @@ for everyone who works in it with its own committed `.seshi/config.toml`:
 
 ```toml
 capture = false        # no session in this repo is captured, whatever anyone's personal rules
-visibility = "owner"   # sessions uploaded from this repo are private to their owner (X5.10)
+visibility = "owner"   # sessions uploaded from this repo are private to their owner
 ```
 
 A repo config can only narrow who reads a session. `visibility = "owner"` is sent with every
@@ -893,7 +894,7 @@ makes its folder Administrators' own, users reading only. See [fleet.md](fleet.m
 `seshi login --server <url>` writes `server` here, and `--user` writes `user`; everything else
 in the file is left as written. The credentials themselves are never in this file: they go in
 the OS keychain, or `credentials.json` (0600) beside it where there is none, with the
-non-secret `logins.json` ([cli.md](cli.md#signing-in-f82)). `keychain = false`
+non-secret `logins.json` ([cli.md](cli.md#signing-in)). `keychain = false`
 (`SESHI_KEYCHAIN=false`) skips the keychain and always uses that file: for a CI runner, a
 container or a headless machine whose keychain prompts or hangs instead of refusing. Run
 `seshi logout` before turning it off: a login made with the keychain cannot be read with
@@ -910,7 +911,7 @@ after an update; `keychain = false` avoids the dialog altogether.
 ### Serverless mode
 
 Instead of `server`, the CLI can write a shared bucket directly: it runs the pipeline itself and
-writes its owner's folder (F11, [serverless.md](serverless.md)). `seshi init --serverless`
+writes its owner's folder ([serverless.md](serverless.md)). `seshi init --serverless`
 writes these tables. Set `server` or `serverless`, not both.
 
 ```toml
@@ -943,7 +944,7 @@ lowest first: built-in defaults, the bucket's `config/seshi.toml`, the file `con
 `SESHI_*` env, `--set`; `[[sources]]` (OTLP intake included), `[auth]`, `[server]` and `[worker]` are ignored
 in any of them.
 
-`[search]`, this machine's search index in serverless mode (F11.9):
+`[search]`, this machine's search index in serverless mode:
 
 | Key | Default | |
 |---|---|---|
@@ -955,7 +956,7 @@ To include other owners' private sessions in `search`, `sql` or `sessions recent
 those queries reject the flag. The same applies to MCP's `search` and `sql` tools.
 Bucket reads such as `sessions ls` and `sessions read` accept the flag at any scope.
 
-**`[local]`** is the old name of `[serverless]` (F11.1), from local mode, and is still read:
+**`[local]`** is the old name of `[serverless]`, from local mode, and is still read:
 `local.config` (`SESHI_LOCAL__CONFIG`) names a server config whose `[store]` gives the bucket,
 and `local.owner` (`SESHI_LOCAL__OWNER`) is `serverless.owner`. `seshi config check --cli`
 prints the new table. Set one of the two, not both; `seshi init --serverless` replaces `[local]`

@@ -36,7 +36,6 @@ import {
   parseCaptureArgs,
   planCaptureInstall,
   resolveSession,
-  splitWords,
 } from "./commands/capture";
 import { pathsOf } from "./commands/capture-host";
 import {
@@ -827,10 +826,6 @@ describe("seshi capture's arguments", () => {
     });
     expect(parseCaptureArgs(["--agent"])).toBe("--agent needs an agent name");
     expect(parseCaptureArgs(["--bogus"])).toBe("unknown option --bogus");
-    expect(splitWords('"/Applications/Se shi/seshi" --x')).toEqual([
-      "/Applications/Se shi/seshi",
-      "--x",
-    ]);
   });
 
   it("finds the session from the env, the state, or the folder", () => {

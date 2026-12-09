@@ -170,24 +170,45 @@ export class MemoryHealthCounters implements HealthCounters {
   async flush(): Promise<void> {}
 }
 
+/** Default coalescing window between background writes to a health shard.
+ * Object stores such as GCS cap mutations to the same object at 1/s, so
+ * coalescing bursts over 2s avoids 429s while `flush()` still writes at once. */
+const DEFAULT_HEALTH_WRITE_INTERVAL_MS = 2_000;
+const MAX_HEALTH_WRITE_INTERVAL_MS = 2_147_483_647;
+
 /** Counts into the store's health shards (`addHealth`): this process's own shard per source
- * and day, so instances never contend. Counts made while a write is in flight are coalesced
- * into the next one; a failed write is reported to `onError` and its counts are lost, since
- * counters are a health signal, not an audit. */
+ * and day, so instances never contend. Counts arriving within `minWriteIntervalMs` (or while
+ * a write is in flight) are coalesced into one write; `flush()` drains immediately. A failed
+ * write is reported to `onError` and its counts are lost, since counters are a health signal,
+ * not an audit. */
 export class StoreHealthCounters implements HealthCounters {
   private pending = new Map<string, { source: string; day: string; counts: HealthCounts }>();
   private writing: Promise<void> | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly instance: string;
   private readonly now: () => Date;
   private readonly onError: (err: unknown) => void;
+  private readonly minWriteIntervalMs: number;
 
   constructor(
     private readonly store: Store,
-    options: { instance: string; now?: () => Date; onError?: (err: unknown) => void },
+    options: {
+      instance: string;
+      now?: () => Date;
+      onError?: (err: unknown) => void;
+      minWriteIntervalMs?: number;
+    },
   ) {
     this.instance = options.instance;
     this.now = options.now ?? (() => new Date());
     this.onError = options.onError ?? (() => {});
+    const ms = options.minWriteIntervalMs ?? DEFAULT_HEALTH_WRITE_INTERVAL_MS;
+    if (!Number.isFinite(ms) || ms < 0 || ms > MAX_HEALTH_WRITE_INTERVAL_MS) {
+      throw new RangeError(
+        `minWriteIntervalMs must be a finite number from 0 to ${MAX_HEALTH_WRITE_INTERVAL_MS}, got ${ms}`,
+      );
+    }
+    this.minWriteIntervalMs = ms;
   }
 
   count(sourceId: string, outcome: HealthOutcome): void {
@@ -196,40 +217,55 @@ export class StoreHealthCounters implements HealthCounters {
     const entry = this.pending.get(id) ?? { source: sourceId, day, counts: {} };
     entry.counts[outcome] = (entry.counts[outcome] ?? 0) + 1;
     this.pending.set(id, entry);
-    this.kick();
+    this.schedule();
   }
 
   async flush(): Promise<void> {
     while (this.writing !== undefined || this.pending.size > 0) {
-      this.kick();
+      if (this.timer !== undefined) {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
+      if (this.writing === undefined) this.kick();
       await this.writing;
     }
   }
 
+  private schedule(): void {
+    if (this.writing !== undefined || this.timer !== undefined || this.pending.size === 0) return;
+    if (this.minWriteIntervalMs === 0) {
+      this.kick();
+      return;
+    }
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.kick();
+    }, this.minWriteIntervalMs);
+    this.timer.unref?.();
+  }
+
   private kick(): void {
-    if (this.writing !== undefined) return;
-    this.writing = this.drain().finally(() => {
+    if (this.writing !== undefined || this.pending.size === 0) return;
+    this.writing = this.drainOnce().finally(() => {
       this.writing = undefined;
-      if (this.pending.size > 0) this.kick();
+      if (this.pending.size > 0) this.schedule();
     });
   }
 
-  private async drain(): Promise<void> {
-    while (this.pending.size > 0) {
-      const batch = [...this.pending.values()];
-      this.pending = new Map();
-      for (const { source, day, counts } of batch) {
-        try {
-          await addHealth(this.store, {
-            source,
-            day,
-            instance: this.instance,
-            counts,
-            at: this.now().toISOString(),
-          });
-        } catch (err) {
-          this.onError(err);
-        }
+  private async drainOnce(): Promise<void> {
+    const batch = [...this.pending.values()];
+    this.pending = new Map();
+    for (const { source, day, counts } of batch) {
+      try {
+        await addHealth(this.store, {
+          source,
+          day,
+          instance: this.instance,
+          counts,
+          at: this.now().toISOString(),
+        });
+      } catch (err) {
+        this.onError(err);
       }
     }
   }

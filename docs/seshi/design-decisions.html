@@ -1424,8 +1424,8 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
         <h3>Which Cursor key</h3>
         <dl>
           <dt>Ownership</dt><dd>Settled by <a href="#identity">X5.4</a>: sessions belong to the source's service account, whichever key it uses. No Cursor endpoint names the user who started an agent, so there is no person claim to record.</dd>
-          <dt>Options</dt><dd><ul><li>A user API key: only that user's agents, so one source per user, which is also the only way to tell whose agents they are.</li><li>A service account key: possibly the whole team. Both key types work with the SDK; Team Admin keys do not.</li></ul></dd>
-          <dt>To check</dt><dd>Whether a service account key lists all team agents.</dd>
+          <dt>Options</dt><dd><ul><li>A user API key: only that user's agents, so one source per user, which is also the only way to tell whose agents they are.</li><li>A service account key: only the agents that service account started, not the team's. Both key types work with the SDK; Team Admin keys do not.</li></ul></dd>
+          <dt>Cursor's docs</dt><dd><code>GET /v1/agents</code> lists the authenticated user's agents (<a href="https://cursor.com/docs/cloud-agent/api/endpoints">API reference</a>), so a <a href="https://cursor.com/docs/account/enterprise/service-accounts">service account</a>'s key lists only its own agents. Not checked against the live API.</dd>
         </dl>
       </div>
     </div>
@@ -1882,6 +1882,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
 <section id="log">
   <h2>Change log</h2>
   <ul class="log">
+    <li><b>8 Dec 2026.</b> F7.3: per Cursor's docs, a key lists only its own account's agents, so a service account's key does not list the team's. Not checked against the live API.</li>
     <li><b>25 Nov 2026.</b> F10.6–F10.12 agreed: an optional shared search index on LanceDB for servers, written by the worker and read by every API instance, carried only by the server build (the image and the <code>seshi-server-linux-*</code> archives). SQLite stays the default and serverless always uses it.</li>
     <li><b>20 Nov 2026.</b> X5.10: being a session's owner is enough to read it, as to share it. A device token reads, lists, exports and searches its owner's own sessions without a read scope, and still nothing of anyone else's.</li>
     <li><b>15 Nov 2026.</b> After a security review: a repo&#39;s <code>.seshi/config.toml</code> can only narrow visibility, never widen it (X5.10, F9.5); a session&#39;s retraction hash is set only by the write that creates it (F9.7); only <code>seshi serve</code> reads <code>./seshi.toml</code> without <code>--config</code>.</li>

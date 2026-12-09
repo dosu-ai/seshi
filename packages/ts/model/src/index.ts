@@ -81,6 +81,13 @@ export {
 export { upgradeMetadata, upgradeTrace } from "./legacy";
 export { type ParseOptions, parseTrace } from "./parse";
 export { canonicalJson, PrefixHash, prefixSha256, ResumableSha256 } from "./prefix-hash";
+export {
+  MAX_PULL_REQUESTS,
+  mergePullRequests,
+  type PullRequestLink,
+  pullRequestOfUrl,
+  pullRequestsInRecords,
+} from "./pull-requests";
 export type {
   OtlpAnyValue,
   OtlpKeyValue,
@@ -205,9 +212,13 @@ export {
 } from "./session-events";
 export type {
   AssembledSpans,
+  PlainValue,
   ReceivedSpan,
   SpanAdapter,
   SpanAttribute,
+  SpanAttributeMapper,
+  SpanAttributes,
+  SpanContent,
   SpanEvent,
   SpanLink,
   SpanPart,
@@ -215,6 +226,7 @@ export type {
   SpanStatus,
   SpanTool,
   SpanValue,
+  SpanView,
 } from "./spans";
 export type {
   SqlColumn,
@@ -222,8 +234,11 @@ export type {
   SqlIndexInfo,
   SqlRequest,
   SqlResult,
+  SqlResultLimits,
   SqlSchema,
   SqlScope,
+  SqlTimings,
+  SqlTruncatedBy,
 } from "./sql";
 export {
   codePoints,

@@ -50,6 +50,9 @@ behaviour. It then has exactly four H2 sections, in this order:
 
 - [Capture and upload](./capture.md): an agent session reaches the store through the hooks and
   the uploader, chunk by chunk, in local and server mode.
+- [Claude Code cloud sessions](./claude-cloud.md): the plugin's cloud setup through a stand-in
+  for the environment's proxy, capture, `/session-capture off`, a repository's own cloud hooks,
+  and a session above several clones.
 - [pi and OpenCode capture](./pi-opencode.md): the real agents against a fake model, through
   seshi's pi extension and OpenCode plugin, with their status and `/session-capture`.
 - [Copilot CLI capture](./copilot-cli.md): a real, signed-in Copilot CLI through seshi's hook

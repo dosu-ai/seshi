@@ -12,14 +12,17 @@ import { MEMORY_INDEX } from "../paths";
 import { type SearchService, SearchUnavailable } from "../service";
 import type { Viewer } from "../viewer";
 import { MAX_SQL_BYTES } from "./check-sqlite";
-import { SqlPool, type SqlPoolStatus, scriptWorkerCommand } from "./pool";
+import { SqlBusy, SqlPool, type SqlPoolStatus, scriptWorkerCommand } from "./pool";
 import {
   SQL_ENGINE_ENV,
+  SQL_QUERIES_ENV,
+  SQL_RECYCLE_ENV,
+  SQL_SHARED_ENV,
   SQL_STORAGE_FAILURE,
   type SqlErrorKind,
   type SqlJob,
   type SqlTables,
-  type SqlWorkerResponse,
+  type SqlWorkerError,
 } from "./protocol";
 import { SQL_DIALECT_HINT, SQL_EXAMPLES, type SqlWindow, sqlSchema, sqlViews } from "./views";
 
@@ -43,19 +46,48 @@ export interface SqlSettings {
   memory: number;
   /** DuckDB's threads per worker (2). */
   threads: number;
-  /** The watchdog kills a worker whose resident memory passes this (2 GiB). */
-  workerMemory: number;
+  /** The watchdog kills a worker whose resident memory passes this. Unset, it is
+   * `defaultWorkerMemory` of the statements one worker runs at once. */
+  workerMemory?: number;
   /** Rows per answer, at most `SQL_MAX_ROWS` (1,000). */
   maxRows: number;
+  /** Statements one caller may have running or waiting at once (2). */
+  perCaller: number;
+  /** Statements one DuckDB worker runs at once (1). A SQLite worker runs one. */
+  queriesPerWorker: number;
+  /** A DuckDB worker keeps one database for all its statements, each on its own connection
+   * with its own views, so the `lance` extension's cache outlives a statement (true; false
+   * only for tests that compare the two). Memory and threads are then the worker's,
+   * `queriesPerWorker` × `memory` and × `threads`, and it replaces the database once, idle,
+   * it holds a quarter of `workerMemory` more than when it opened. Not a server setting. */
+  shareDatabase?: boolean;
+  /** `perCaller` for named callers, by `SqlCaller.key` (an owner id: `svc:dashboards`). */
+  callers: Readonly<Record<string, number>>;
+}
+
+/** `[search.sql] worker_memory` when unset: 2 GiB, or room for `queries` statements of
+ * `memory` each and 512 MiB for DuckDB and its `lance` extension, when that is more. */
+export function defaultWorkerMemory(queries: number, memory: number): number {
+  return Math.max(2 * 1024 ** 3, queries * memory + 512 * 1024 ** 2);
+}
+
+/** The queue a pool keeps: at least 8, and room for two callers at the largest allowance. The
+ * queue is shared, so a caller with a large allowance can still be refused while others fill
+ * it. */
+export function sqlMaxQueue(settings: Pick<SqlSettings, "perCaller" | "callers">): number {
+  return Math.max(8, 2 * Math.max(settings.perCaller, ...Object.values(settings.callers)));
 }
 
 export const DEFAULT_SQL_SETTINGS: SqlSettings = {
   workers: 2,
   timeout: 15_000,
   memory: 1024 ** 3,
-  workerMemory: 2 * 1024 ** 3,
   maxRows: SQL_MAX_ROWS,
   threads: 2,
+  perCaller: 2,
+  queriesPerWorker: 1,
+  shareDatabase: true,
+  callers: {},
 };
 
 /** How long past its timeout the watchdog waits for a DuckDB query, which the worker
@@ -74,8 +106,11 @@ export interface SqlCaller {
   as: string;
   /** `admin`, `service`, `member`, or `local` on a serverless laptop. */
   role: string;
-  /** Whose queries count against the per-principal limit. */
+  /** Whose queries count against the per-caller limit: the owner, or for a service that asks
+   * `as` someone, the service and that owner together. */
   key: string;
+  /** The service that asked `as` this owner, whose `[search.sql.callers]` allowance applies. */
+  by?: string;
 }
 
 /** A request `sql` cannot run as given (`400 bad_field`, or `bad_query` for the schema's query
@@ -87,6 +122,10 @@ export class SqlRequestError extends Error {
     this.name = "SqlRequestError";
   }
 }
+
+/** Why `as` is refused on a LanceDB index whose sql workers hold its own credential. */
+const AS_NEEDS_STORAGE =
+  "as needs [search.sql.storage], a read-only credential for the LanceDB index: without one the sql workers hold the index's own, which can write (docs/search.md)";
 
 /** This index cannot answer `sql` (`501 sql_unavailable`). */
 export class SqlUnavailable extends Error {
@@ -109,13 +148,12 @@ const CODES: Record<SqlErrorKind, string> = {
 
 /** What a caller who does not see everything (a member) is told instead of the worker's own
  * message: a runtime error's can quote a value from any row it was evaluated on, and an internal
- * or unavailable one can name the index's location or the server's folders. Memory is here too,
- * whatever the engine says, so a misread kind can never carry a value (the review in
- * docs/seshi/session-tools.md, findings 1 and 2). Refusals and bind errors are about the
- * statement's own text, and stay. */
+ * or unavailable one can name the index's location or the server's folders. Memory gets its own
+ * words with its limit (`SqlService.shown`), whatever the engine says, so a misread kind can never
+ * carry a value (the review in docs/seshi/session-tools.md, findings 1 and 2). Refusals and bind
+ * errors are about the statement's own text, and stay. */
 const SCOPED_MESSAGES: Partial<Record<SqlErrorKind, string>> = {
   runtime: "the statement failed while running",
-  memory: "the statement needed more memory than a query may have: narrow it, or add LIMIT",
   internal: "the sql worker failed while answering: try again, or ask an admin to run seshi doctor",
   unavailable: "sql cannot answer on this server right now: ask an admin to run seshi doctor",
 };
@@ -139,24 +177,62 @@ export class SqlFailed extends Error {
 /** What a caller with the `sql` scope sees: every session for admins and services (the views
  * then carry only the window), else its own and the org's, as search. */
 export function sqlViewerFor(principal: Principal, aliases = new OwnerAliases()): Viewer {
-  const everything = seesEverything(principal);
   const own = aliases.storedAs(principal.owner);
+  if (!seesEverything(principal)) return memberViewer(own, false);
+  return { everything: true, own, canRead: () => true };
+}
+
+/** What a member who stores as `own` reads: their own sessions and the org's, or with
+ * `ownOnly` their own only. */
+function memberViewer(own: readonly string[], ownOnly: boolean): Viewer {
   return {
-    everything,
+    everything: false,
     own,
+    ...(ownOnly ? { ownOnly } : {}),
     canRead: (session: { owner: string; visibility?: Visibility }) =>
-      everything || (session.visibility ?? "org") === "org" || own.includes(session.owner),
+      own.includes(session.owner) || (!ownOnly && (session.visibility ?? "org") === "org"),
   };
 }
 
-/** The caller of a server request. */
-export function sqlCallerFor(principal: Principal, aliases = new OwnerAliases()): SqlCaller {
+/** Who a service with `sql` asks to answer as (`as`, `own_only`). */
+export interface SqlOnBehalf {
+  as: string;
+  ownOnly?: boolean;
+}
+
+/** The caller of a server request; `onBehalf` for a service that sent `as`, which the route
+ * allows only for a service. The views then hold what that owner may read: their own sessions
+ * and the org's, or with `ownOnly` their own only. Never more than the service itself reads. */
+export function sqlCallerFor(
+  principal: Principal,
+  aliases = new OwnerAliases(),
+  onBehalf?: SqlOnBehalf,
+): SqlCaller {
+  if (onBehalf !== undefined) {
+    const as = aliases.canonical(onBehalf.as);
+    return {
+      viewer: memberViewer(aliases.storedAs(as), onBehalf.ownOnly === true),
+      as,
+      role: "member",
+      // Not a valid owner id, so never a person's own key: each owner the service asks as has
+      // their own allowance.
+      key: `${principal.owner} as ${as}`,
+      by: principal.owner,
+    };
+  }
   return {
     viewer: sqlViewerFor(principal, aliases),
     as: principal.owner,
     role: principal.role,
     key: principal.owner,
   };
+}
+
+/** Bytes as MiB or GiB, for a message. */
+function memoryText(bytes: number): string {
+  return bytes >= 1024 ** 3 && bytes % 1024 ** 3 === 0
+    ? `${bytes / 1024 ** 3} GiB`
+    : `${Math.round(bytes / 1024 ** 2)} MiB`;
 }
 
 const AGE = /^(\d+)(ms|s|m|h|d|w)$/;
@@ -214,6 +290,9 @@ export interface SqlServiceOptions {
   /** Short-lived storage options minted by the parent before each DuckDB query (delegated
    * `[search.sql.storage]` such as GCP service account impersonation or AWS STS `AssumeRole`). */
   storageOptions?: () => Promise<Record<string, string>>;
+  /** The workers hold a LanceDB bucket's own credential, which can write: no read-only one in
+   * `[search.sql.storage]`. A statement asked `as` someone is refused then, as members' are. */
+  ownCredential?: boolean;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -246,10 +325,16 @@ export class SqlService {
 
   private pool(engine: Target["engine"]): SqlPool {
     if (this.closed) throw new SqlUnavailable("sql is shut down");
+    const queriesPerWorker = engine === "duckdb" ? this.settings.queriesPerWorker : 1;
+    const workerMemory =
+      this.settings.workerMemory ?? defaultWorkerMemory(queriesPerWorker, this.settings.memory);
     this.workers ??= new SqlPool({
       command: this.options.command ?? scriptWorkerCommand(),
       workers: this.settings.workers,
-      workerMemory: this.settings.workerMemory,
+      workerMemory,
+      perPrincipal: this.settings.perCaller,
+      maxQueue: sqlMaxQueue(this.settings),
+      queriesPerWorker,
       graceMs: engine === "duckdb" ? SQL_DUCKDB_GRACE_MS : 0,
       // A DuckDB worker reads a few hundred MB of library and extension as it starts: one at a
       // time, so the first is up as soon as it can be, and the next finds them in the cache.
@@ -260,7 +345,17 @@ export class SqlService {
           ? // DuckDB's bindings write TIMESTAMPTZ values in the process's time zone; Lance's
             // times are UTC, and so is every answer. A SQLite worker keeps the server's zone
             // ('localtime').
-            { [SQL_ENGINE_ENV]: "duckdb", TZ: "UTC" }
+            {
+              [SQL_ENGINE_ENV]: "duckdb",
+              [SQL_QUERIES_ENV]: String(queriesPerWorker),
+              ...(this.settings.shareDatabase !== false
+                ? {
+                    [SQL_SHARED_ENV]: "1",
+                    [SQL_RECYCLE_ENV]: String(Math.floor(workerMemory / 4)),
+                  }
+                : {}),
+              TZ: "UTC",
+            }
           : {}),
       },
       ...(this.options.log ? { log: this.options.log } : {}),
@@ -321,10 +416,24 @@ export class SqlService {
     };
   }
 
+  /** Refuses `as` where the statement check is the only wall: on SQLite (T11), and on a LanceDB
+   * bucket whose workers hold the index's own credential. */
+  private allowOnBehalf(caller: SqlCaller, target: Target): void {
+    if (caller.by === undefined) return;
+    if (target.engine === "sqlite") {
+      throw new SqlUnavailable(
+        "as needs a LanceDB index: on SQLite the statement check is the only wall (docs/seshi/session-tools.md, T11)",
+      );
+    }
+    if (this.options.ownCredential) throw new SqlUnavailable(AS_NEEDS_STORAGE);
+  }
+
   private scope(caller: SqlCaller, window: SqlWindow): SqlScope {
     return {
       as: caller.as,
       role: caller.role,
+      ...(caller.by !== undefined ? { by: caller.by } : {}),
+      ...(caller.viewer.ownOnly ? { own_only: true } : {}),
       since: new Date(window.since).toISOString(),
       until: new Date(window.until).toISOString(),
     };
@@ -337,10 +446,12 @@ export class SqlService {
     if (typeof asked?.sql !== "string" || asked.sql.trim() === "") {
       throw new SqlRequestError("sql is required: one SELECT over sessions, events and llm_calls");
     }
+    const started = performance.now();
     const now = this.now();
     const window = sqlWindow(asked, now.getTime());
     const maxRows = maxRowsOf(asked.max_rows, this.settings.maxRows);
     const target = await this.target();
+    this.allowOnBehalf(caller, target);
     const limits = {
       timeout_ms: this.settings.timeout,
       max_rows: maxRows,
@@ -368,30 +479,92 @@ export class SqlService {
             limits: { ...limits, threads: this.settings.threads },
           };
     const { index } = target;
-    const response: SqlWorkerResponse = await this.pool(target.engine).run(
-      caller.key,
-      request,
-      signal,
-    );
+    // The pool first: on the first statement it starts the workers, the server's own work.
+    const pool = this.pool(target.engine);
+    const server_ms = Math.round(performance.now() - started);
+    const allowed = this.allowance(caller.by ?? caller.key);
+    let response: Awaited<ReturnType<SqlPool["run"]>>;
+    try {
+      response = await pool.run(caller.key, request, signal, allowed);
+    } catch (err) {
+      if (err instanceof SqlBusy) throw this.busy(err, caller);
+      throw err;
+    }
     if (!response.ok) {
       const { kind, message, at } = response.error;
-      // Only callers who see everything get the engine's own words for these.
-      const shown = caller.viewer.everything ? message : (SCOPED_MESSAGES[kind] ?? message);
+      const shown = this.shown(caller, response.error);
       if (shown !== message && (kind === "internal" || kind === "unavailable")) {
         this.options.log?.(`sql: ${kind} answering ${caller.as}: ${message}`);
       }
       if (kind === "unavailable") throw new SqlUnavailable(shown);
       throw new SqlFailed(kind, shown, at);
     }
+    const truncated_by = response.truncated_by ?? null;
     return {
       now: now.toISOString(),
       scope: this.scope(caller, window),
       index,
       columns: response.columns,
       rows: response.rows,
-      truncated: response.truncated,
+      truncated: truncated_by !== null,
+      truncated_by,
+      limits: {
+        max_rows: limits.max_rows,
+        max_bytes: limits.max_bytes,
+        timeout_ms: limits.timeout_ms,
+      },
       elapsed_ms: response.elapsed_ms,
+      timings: { server_ms, queue_ms: response.queue_ms, ...response.timings },
     };
+  }
+
+  /** `busy` again, its message naming the limit that was full and its value. */
+  private busy(busy: SqlBusy, caller: SqlCaller): SqlBusy {
+    if (busy.reason === "queue") {
+      return new SqlBusy(
+        `the sql workers are busy, with ${busy.limit} statements waiting, the most the queue holds for the ${this.settings.workers} workers (search.sql.workers): try again shortly`,
+        busy.reason,
+        busy.limit,
+      );
+    }
+    const owner = caller.by ?? caller.key;
+    const setting = Object.hasOwn(this.settings.callers, owner)
+      ? `search.sql.callers."${owner}"`
+      : "search.sql.per_caller";
+    const who = caller.by !== undefined ? `${caller.by} as ${caller.as} has` : "you have";
+    return new SqlBusy(
+      `${who} ${busy.limit} sql statements running or waiting, the most at once (${setting} = ${busy.limit}): wait for one to finish`,
+      busy.reason,
+      busy.limit,
+    );
+  }
+
+  /** What `caller` is told of a worker's failure. Only callers who see everything get the
+   * engine's own words for the kinds in `SCOPED_MESSAGES`. A timeout and the watchdog's memory
+   * quote no row and get their setting's name; an engine's `memory` gets the statement's own
+   * limit, and for anyone else only that, whatever the engine said: a misread kind can never
+   * carry a value. */
+  private shown(caller: SqlCaller, error: SqlWorkerError): string {
+    const { kind, message } = error;
+    if (kind === "timeout") {
+      return `the query was stopped after ${this.settings.timeout / 1000} s (search.sql.timeout): narrow it, or add LIMIT`;
+    }
+    if (error.watchdog) return `${message} (search.sql.worker_memory)`;
+    if (kind === "memory") {
+      const limit = memoryText(this.settings.memory);
+      return caller.viewer.everything
+        ? `${message} (search.sql.memory = ${limit})`
+        : `the statement needed more than ${limit} of memory (search.sql.memory): narrow it, or add LIMIT`;
+    }
+    return caller.viewer.everything ? message : (SCOPED_MESSAGES[kind] ?? message);
+  }
+
+  /** Statements `key` may have running or waiting at once: its own in `callers`, else
+   * `perCaller`. */
+  private allowance(key: string): number {
+    return Object.hasOwn(this.settings.callers, key)
+      ? (this.settings.callers[key] as number)
+      : this.settings.perCaller;
   }
 
   /** Delegated storage options for a DuckDB query, minted in this process; undefined without
@@ -429,7 +602,9 @@ export class SqlService {
   ): Promise<SqlSchema> {
     const window = sqlWindow(request, this.now().getTime());
     // A laptop can describe its SQLite views before its first index catch-up.
-    const { index } = await this.target(caller.role !== "local");
+    const target = await this.target(caller.role !== "local");
+    this.allowOnBehalf(caller, target);
+    const { index } = target;
     const { dialect } = index;
     return {
       dialect,

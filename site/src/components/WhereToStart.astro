@@ -1,0 +1,82 @@
+---
+/** The three ways people start with seshi, each with the page that goes further. */
+import { withBase } from "./links.ts";
+
+interface Start {
+  readonly name: string;
+  readonly text: string;
+  readonly link: string;
+  readonly linkText: string;
+}
+
+const starts: Start[] = [
+  {
+    name: "On your laptop",
+    text: "Install the binary and turn on capture. Hooks in Claude Code, Codex, Grok Build, OpenCode and pi hand every turn to seshi, and a status line says whether this session is being captured.",
+    link: "/install/",
+    linkText: "Install seshi",
+  },
+  {
+    name: "For your team",
+    text: "Run seshi serve in front of one bucket, or skip the server and let each laptop write the shared bucket itself. Either way the bucket stays the source of truth.",
+    link: "/server/",
+    linkText: "Run a server",
+  },
+  {
+    name: "For your agents",
+    text: "seshi mcp gives a coding agent four read-only tools over your team's sessions: what was asked, what the agent did, and what its tools printed.",
+    link: "/agents/",
+    linkText: "Connect an agent",
+  },
+];
+---
+
+<section aria-labelledby="where-to-start" class="seshi-starts">
+  <h2 id="where-to-start">Where to start</h2>
+  <ul>
+    {starts.map((start) => (
+      <li>
+        <h3>{start.name}</h3>
+        <p>{start.text}</p>
+        <a href={withBase(start.link)}>{start.linkText}</a>
+      </li>
+    ))}
+  </ul>
+</section>
+
+<style>
+  .seshi-starts {
+    margin-top: clamp(2.5rem, 6vw, 4rem);
+  }
+  .seshi-starts h2 {
+    margin: 0;
+  }
+  .seshi-starts ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    gap: 0 2.5rem;
+    padding: 0;
+    margin: 1.5rem 0 0;
+    list-style: none;
+  }
+  .seshi-starts li {
+    padding: 1.25rem 0 1.5rem;
+    margin: 0;
+    border-top: 2px solid var(--seshi-thread);
+  }
+  .seshi-starts h3 {
+    margin: 0;
+    font-size: 1.375rem;
+    font-weight: 800;
+    line-height: 1.2;
+    color: var(--sl-color-white);
+    letter-spacing: -0.015em;
+  }
+  .seshi-starts p {
+    margin: 0.625rem 0 0.875rem;
+    color: var(--sl-color-text);
+  }
+  .seshi-starts a {
+    font-weight: 700;
+  }
+</style>

@@ -33,9 +33,12 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   payloadObject,
   plannedJson,
   planSkill,
@@ -201,7 +204,17 @@ function statusLineConfig(context: InstallContext) {
   const path = cliConfigPath(context);
   const config = readJsonConfig(path);
   const target = statusTarget(context);
-  return { path, config, target, ...attachStatusLine(config, context.command, target) };
+  return {
+    path,
+    config,
+    target,
+    ...attachStatusLine(
+      config,
+      context.command,
+      target,
+      installedCommandLines(context, skillsDir(context)),
+    ),
+  };
 }
 
 /** The change uninstall makes to the CLI's config, worked out without making it. */
@@ -209,7 +222,12 @@ function planStatusLine(context: InstallContext): FileChange[] {
   const path = cliConfigPath(context);
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
-  const status = detachStatusLine(config, statusTarget(context));
+  const status = detachStatusLine(
+    config,
+    statusTarget(context),
+    context.command,
+    installedCommandLines(context, skillsDir(context)),
+  );
   if (!status.touched) return [];
   return [{ path, text: jsonText(config) }, ...status.remove.map((file) => ({ path: file }))];
 }
@@ -255,10 +273,11 @@ function planHooks(context: InstallContext): FileChange[] {
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
+  const commands = installedCommandLines(context, skillsDir(context));
   let touched = false;
   for (const event of Object.keys(table)) {
     const hooks = list(table[event]);
-    const kept = hooks.filter((h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)));
+    const kept = hooks.filter((h) => !isSeshiHook(h.command, AGENT, commands));
     if (kept.length === hooks.length) continue;
     touched = true;
     if (kept.length > 0) table[event] = kept;
@@ -272,18 +291,33 @@ function hooksConfig(context: InstallContext): { path: string; config: Record<st
   const path = hooksPath(context);
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
+  const commands = installedCommandLines(context, skillsDir(context));
   for (const event of CURSOR_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
     const hooks = list(table[event]);
-    const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commandLine(context.command)));
-    if (ours.length > 0) for (const hook of ours) hook.command = command;
-    else hooks.push({ command });
-    table[event] = hooks;
+    // Move seshi's hook in place; drop a duplicate.
+    const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commands));
+    const kept = hooks.filter((h) => h === ours[0] || !ours.includes(h));
+    if (ours[0]) ours[0].command = command;
+    else kept.push({ command });
+    table[event] = kept;
   }
   return { path, config: { version: config.version ?? 1, ...config, hooks: table } };
 }
 
 export const cursorInstaller: Installer = {
+  legacyPrograms(context) {
+    const path = hooksPath(context);
+    const table = hooksTable(readJsonConfig(path), path);
+    return legacyHookPrograms(
+      AGENT,
+      CURSOR_EVENTS,
+      (event) => list(table[event]).map((h) => h.command),
+      legacyStatusLine(readJsonConfig(cliConfigPath(context)), statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
+    );
+  },
+
   detect: (host) => existsSync(cursorDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
@@ -342,9 +376,9 @@ export const cursorInstaller: Installer = {
     const path = hooksPath(context);
     const present = existsSync(path);
     const table = present ? hooksTable(readJsonConfig(path), path) : {};
+    const commands = installedCommandLines(context, skillsDir(context));
     const missing = CURSOR_EVENTS.filter(
-      (e) =>
-        !list(table[e]).some((h) => isSeshiHook(h.command, AGENT, commandLine(context.command))),
+      (e) => !list(table[e]).some((h) => isSeshiHook(h.command, AGENT, commands)),
     );
     const skill = skillStatus(skillsDir(context));
     return {
@@ -358,7 +392,13 @@ export const cursorInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install cursor`]
           : []),
         ...(existsSync(cliConfigPath(context))
-          ? statusLineNotes(readJsonConfig(cliConfigPath(context)), statusTarget(context), AGENT)
+          ? statusLineNotes(
+              readJsonConfig(cliConfigPath(context)),
+              statusTarget(context),
+              AGENT,
+              context.command,
+              installedCommandLines(context, skillsDir(context)),
+            )
           : []),
         ...skill.notes,
       ],

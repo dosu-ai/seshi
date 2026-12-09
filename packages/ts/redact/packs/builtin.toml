@@ -16,7 +16,7 @@
 # that secret scanners take for a real credential.
 
 id = "builtin"
-version = "seshi/rules/3"
+version = "seshi/rules/4"
 description = "Secrets in the shapes credentials take, files that hold secrets, and commands that print them."
 
 # --- Text rules, in the order they run (after the operator's text rules). ---
@@ -178,6 +178,13 @@ tests.match = ["deploy \u0073bp_0123456789abcdef0123456789abcdef01234567"]
 id = "provider-token"
 description = "Any other provider token shape the provider pattern finds (a fallback name)."
 implementation = "builtin"
+
+[[rules]]
+id = "prefixed-token"
+description = "A key from a provider no rule names, wherever it appears: a short lowercase prefix (keen_, acme_live_, tok-) and a random tail of 20+ characters. Identifiers, hashes and tool-call or message ids are left alone."
+implementation = "builtin"
+tests.match = ["here is my key acme_aB3xY7pQ9zK2mN8vR4tWcD5f, thanks", "use acme_live_k7x2m9p4q8w3n6v1z5r0t2y8 for prod"]
+tests.no_match = ["use_ReactQueryClientProvider", "migration_20240101120000_add_users", "toolu_01HxQ7vB9kZ3mN8pR2sT5wY4", "sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm+Abc/def=="]
 
 [[rules]]
 id = "entropy"

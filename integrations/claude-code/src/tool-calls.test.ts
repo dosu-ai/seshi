@@ -238,6 +238,18 @@ describe("Claude Code's tool-call redaction (capture.redact_tool_calls)", () => 
     .filter(Boolean)
     .map((l) => JSON.parse(l));
 
+  it("keeps the PR the session opened, so a listed repo's session still links to it", () => {
+    const link = {
+      type: "pr-link",
+      sessionId: "s1",
+      prNumber: 412,
+      prUrl: "https://github.com/acme/app/pull/412",
+      prRepository: "acme/app",
+      timestamp: "2026-11-19T00:00:09Z",
+    };
+    expect(JSON.parse(redactClaudeToolCalls(`${JSON.stringify(link)}\n`).trim())).toEqual(link);
+  });
+
   it("is the capture agent's pass", () => {
     expect(CLAUDE_CODE_CAPTURE.redactToolCalls).toBe(redactClaudeToolCalls);
   });

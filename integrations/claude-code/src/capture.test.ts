@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, commandLine, hookHandler, SKILL_MARKER } from "@seshi/kit";
+import { VERSION } from "@seshi/model";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CLAUDE_CODE_CAPTURE,
@@ -20,10 +21,12 @@ import {
   chainedStatusPath,
   claudeAccountIds,
   claudeCodeInstaller,
+  cloudFolder,
   identifyClaudeTranscript,
   locateClaudeTranscript,
   sessionCaptureSkill,
 } from "./capture";
+import { cloudScript, pluginScript } from "./cloud";
 
 const HOOKS = join(import.meta.dirname, "../testdata/hooks");
 const payload = (name: string) => JSON.parse(readFileSync(join(HOOKS, `${name}.json`), "utf8"));
@@ -213,6 +216,82 @@ describe("Claude Code's hooks run by other agents", () => {
   });
 });
 
+describe("Claude Code's hooks in a cloud session", () => {
+  const SERVER = "https://seshi.acme.com";
+  const stop = (cwd: string) => ({ hook_event_name: "Stop", session_id: "s1", cwd });
+  const cloud = (project: string, more: Record<string, string> = {}) => ({
+    ...host,
+    env: { CLAUDE_CODE_REMOTE: "true", CLAUDE_PROJECT_DIR: project, ...more },
+  });
+  /** A repository whose committed cloud hooks name SERVER, signed in on this VM or not. */
+  const repository = (signedIn: boolean) => {
+    const project = join(home, "app");
+    mkdirSync(join(project, ".claude"), { recursive: true });
+    writeFileSync(join(project, ".claude", "seshi-cloud.sh"), cloudScript(SERVER, "1.2.3"));
+    const state = join(home, ".local", "state", cloudFolder(SERVER));
+    mkdirSync(state, { recursive: true });
+    if (signedIn) writeFileSync(join(state, "signed-in"), "");
+    return { project, state };
+  };
+
+  it("leaves the session to the repository's own cloud hooks once they have signed in", () => {
+    const { project, state } = repository(true);
+    expect(parse("Stop", stop(project), cloud(project))).toMatchObject({
+      captures: [],
+      ignored: expect.stringContaining(`which capture it to ${SERVER}`),
+    });
+    // Their own calls, which say so, capture it.
+    expect(
+      parse(
+        "Stop",
+        stop(project),
+        cloud(project, { SESHI_CLOUD_HOOKS: "1", XDG_STATE_HOME: state }),
+      ).captures,
+    ).toHaveLength(1);
+    // Their seshi, reached through the session's PATH by another hook, is not them.
+    expect(
+      parse("Stop", stop(project), cloud(project, { XDG_STATE_HOME: state })).captures,
+    ).toEqual([]);
+    // On a laptop, the person's hooks capture as ever.
+    const laptop = { ...host, env: { CLAUDE_PROJECT_DIR: project } };
+    expect(parse("Stop", stop(project), laptop).captures).toHaveLength(1);
+  });
+
+  it("captures the session while those hooks have not signed in (blocked, or a failed sign-in)", () => {
+    const { project } = repository(false);
+    expect(parse("Stop", stop(project), cloud(project)).captures).toHaveLength(1);
+  });
+
+  it("judges a session with several repositories by each clone it starts above", () => {
+    const workspace = join(home, "workspace");
+    for (const name of ["payments", "web"])
+      mkdirSync(join(workspace, name, ".git"), { recursive: true });
+    mkdirSync(join(workspace, "notes"));
+    expect(parse("Stop", stop(workspace), cloud(workspace)).captures[0]?.folders).toEqual([
+      join(workspace, "payments"),
+      join(workspace, "web"),
+    ]);
+    // Its subagents too.
+    const transcript = join(home, "agent-a1.jsonl");
+    writeFileSync(transcript, "");
+    const subagent = {
+      ...stop(workspace),
+      hook_event_name: "SubagentStop",
+      agent_id: "a1",
+      agent_transcript_path: transcript,
+    };
+    const { captures } = parse("SubagentStop", subagent, cloud(workspace));
+    expect(captures.map((capture) => capture.folders)).toEqual([
+      [join(workspace, "payments"), join(workspace, "web")],
+      [join(workspace, "payments"), join(workspace, "web")],
+    ]);
+    // A session in one repository is judged by it, and a laptop's session as ever.
+    const one = join(workspace, "web");
+    expect(parse("Stop", stop(one), cloud(one)).captures[0]?.folders).toBeUndefined();
+    expect(parse("Stop", stop(workspace)).captures[0]?.folders).toBeUndefined();
+  });
+});
+
 describe("Claude Code's transcripts", () => {
   const head = [
     JSON.stringify({ type: "summary", summary: "x" }),
@@ -326,6 +405,33 @@ describe("the installer (F9.6)", () => {
     expect(again.hooks.Stop[1].hooks[0].command).toBe("seshi hook claude-code Stop");
   });
 
+  it("preserves other programs using the same hook arguments and each session-start matcher", async () => {
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    const audit = { type: "command", command: "/opt/team/audit hook claude-code Stop" };
+    const statusLine = { command: "/opt/team/audit statusline" };
+    const groups = ["startup", "resume"].map((matcher) => ({
+      matcher,
+      hooks: [{ type: "command", command: "seshi hook claude-code SessionStart" }],
+    }));
+    writeFileSync(
+      settings(),
+      JSON.stringify({ hooks: { Stop: [{ hooks: [audit] }], SessionStart: groups }, statusLine }),
+    );
+    await claudeCodeInstaller.install(context());
+    await claudeCodeInstaller.install(context());
+    const after = JSON.parse(readFileSync(settings(), "utf8"));
+    expect(after.hooks.Stop[0].hooks).toEqual([audit]);
+    expect(after.hooks.SessionStart.map((g: { matcher: string }) => g.matcher)).toEqual([
+      "startup",
+      "resume",
+    ]);
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual({
+      hooks: { Stop: [{ hooks: [audit] }] },
+      statusLine,
+    });
+  });
+
   it("runs someone else's status line before its own, keeps their skill, and says so", async () => {
     mkdirSync(join(home, ".claude", "skills", "session-capture"), { recursive: true });
     const theirs = { type: "command", command: "~/.claude/my-line.py", padding: 1 };
@@ -353,6 +459,50 @@ describe("the installer (F9.6)", () => {
     // Uninstall puts theirs back.
     const removed = await claudeCodeInstaller.uninstall(context());
     expect(removed.changed).toContain(chain);
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
+  it("keeps the line it chains when someone quoted the saved file's path by hand", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { type: "command", command: "~/.claude/my-line.py" };
+    writeFileSync(settings(), JSON.stringify({ statusLine: theirs }));
+    await claudeCodeInstaller.install(context());
+    const chain = chainedStatusPath(context());
+    const quoted = `/opt/seshi/bin/seshi statusline --chain "${chain}"`;
+    const edited = JSON.parse(readFileSync(settings(), "utf8"));
+    writeFileSync(
+      settings(),
+      JSON.stringify({ statusLine: { ...edited.statusLine, command: quoted } }),
+    );
+    // Still chained: install keeps the saved line and seshi's runs it first.
+    await claudeCodeInstaller.install(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine.command).toBe(
+      commandLine(["/opt/seshi/bin/seshi", "statusline", "--chain", chain]),
+    );
+    writeFileSync(
+      settings(),
+      JSON.stringify({ statusLine: { ...edited.statusLine, command: quoted } }),
+    );
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
+  it("knows its status line by the command install ran it with, whatever its name", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { type: "command", command: "~/.claude/my-line.py" };
+    writeFileSync(settings(), JSON.stringify({ statusLine: theirs }));
+    const wrapped = { ...host, command: ["/opt/tools/session-wrapper"] };
+    await claudeCodeInstaller.install(wrapped);
+    // A second install leaves theirs saved, rather than saving its own line, which would run itself.
+    await claudeCodeInstaller.install(wrapped);
+    const chain = chainedStatusPath(wrapped);
+    expect(JSON.parse(readFileSync(chain, "utf8"))).toEqual({ statusLine: theirs });
+    expect((await claudeCodeInstaller.status(wrapped)).notes).toEqual([
+      expect.stringContaining(`yours is kept in ${chain}`),
+    ]);
+    await claudeCodeInstaller.uninstall(wrapped);
     expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
     expect(existsSync(chain)).toBe(false);
   });
@@ -484,8 +634,21 @@ describe("the installer (F9.6)", () => {
     const hooks = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
     expect(Object.keys(hooks)).toEqual([...CLAUDE_CODE_EVENTS]);
     for (const event of CLAUDE_CODE_EVENTS) {
-      expect(hooks[event][0].hooks[0].command).toBe(`seshi hook claude-code ${event}`);
+      expect(hooks[event][0].hooks[0]).toEqual({
+        type: "command",
+        command: `seshi hook claude-code ${event}`,
+        timeout: 30,
+      });
     }
+    // And on SessionStart the cloud setup, which may install seshi with npm first; it does
+    // nothing outside a cloud session (cloud.test.ts runs it).
+    expect(hooks.SessionStart[0].hooks.slice(1)).toEqual([
+      { type: "command", command: `sh "\${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh"`, timeout: 180 },
+    ]);
+    expect(
+      readFileSync(join(plugin, "hooks", "capture.sh"), "utf8"),
+      "write plugin/hooks/capture.sh from pluginScript(VERSION) again (see plugin/README.md)",
+    ).toBe(pluginScript(VERSION));
     expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
       sessionCaptureSkill(["seshi"]),
     );
