@@ -358,10 +358,20 @@ function noticeConfig(context: InstallContext): { path: string; config: Record<s
   const commands = installedCommandLines(context, skillsDir(context));
   for (const { event, matcher, timeout } of LIFECYCLE) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
-    const groups = groupsOf(table[event]);
-    const ours = groups.flatMap((g) => (g.hooks ?? []).filter(ourHook(commands)));
-    if (ours.length > 0) for (const hook of ours) Object.assign(hook, { command, timeout });
-    else
+    const matchers = new Set<string | undefined>();
+    // Rewrite seshi's hook in place; drop a duplicate under the same matcher.
+    const groups = groupsOf(table[event]).flatMap((group) => {
+      if (!Array.isArray(group.hooks)) return [group];
+      const hooks = group.hooks.filter((hook) => {
+        if (!ourHook(commands)(hook)) return true;
+        if (matchers.has(group.matcher)) return false;
+        Object.assign(hook, { command, timeout });
+        matchers.add(group.matcher);
+        return true;
+      });
+      return hooks.length > 0 || group.hooks.length === 0 ? [{ ...group, hooks }] : [];
+    });
+    if (matchers.size === 0)
       groups.push({
         ...(matcher ? { matcher } : {}),
         hooks: [{ type: "command", command, timeout }],

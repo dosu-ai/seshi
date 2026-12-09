@@ -32,7 +32,13 @@ import {
 } from "@seshi/capture";
 import { parseDuration } from "@seshi/config";
 import type { CaptureAgent, InstallContext, InstallStatus, PlannedFile } from "@seshi/kit";
-import { commandLine, expandTilde, handedTranscriptDir } from "@seshi/kit";
+import {
+  commandLine,
+  commandWords,
+  expandTilde,
+  handedTranscriptDir,
+  normalCommandLine,
+} from "@seshi/kit";
 import { type Account, openAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
 import {
@@ -160,7 +166,7 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
 }
 
 export function splitWords(text: string): string[] {
-  return [...text.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => (m[1] ?? m[2]) as string);
+  return commandWords(text);
 }
 
 function accountOrNone(ctx: CommandContext): Account | undefined {
@@ -704,13 +710,16 @@ function configuredHookPrograms(
   if (!agents?.[agent.name]) return undefined;
   const found = agent.installer?.legacyPrograms?.(context);
   if (!found || !installedCommand({ agents }, agent.name)) return found;
-  return { ...found, programs: [], unresolved: found.possibleReplacements ?? [] };
+  // A program another seshi setting names stays seshi's; any other needs the person's answer.
+  const unresolved = (found.possibleReplacements ?? []).filter((p) => !found.programs.includes(p));
+  return { ...found, unresolved };
 }
 
 /** The program name is enough to locate the entry. Its arguments can contain credentials. */
 function hookProgramLabel(program: string): string {
+  if (commandWords(program).length === 1) return program;
   const name = /^[\w./\\:-]+(?= |$)/.exec(program)?.[0];
-  return name === program ? name : `${name ?? "command"} (see settings for the full command)`;
+  return `${name ?? "command"} (see settings for the full command)`;
 }
 
 /** Why install or uninstall stopped on programs it can't place, and uninstall's two answers. */
@@ -724,7 +733,7 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
   const command = args.command ? splitWords(args.command) : hookCommand();
-  const keep = new Set(args.keepCommands?.map((words) => commandLine(splitWords(words))));
+  const keep = new Set(args.keepCommands?.map(normalCommandLine));
   if (args.command && keep.has(commandLine(command))) {
     return helpOrUsageError(ctx, json, "--command and --keep-command name the same program", USAGE);
   }
@@ -755,7 +764,8 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         return [];
       }
     });
-    const unlisted = [...keep].filter((program) => !listed.includes(program));
+    const listedLines = new Set(listed.map(normalCommandLine));
+    const unlisted = [...keep].filter((program) => !listedLines.has(program));
     if (unlisted.length > 0) {
       return fail(
         ctx,
@@ -767,19 +777,22 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
     }
   }
   const results: { agent: string; changed: string[]; notes: string[] }[] = [];
-  const failed: { agent: string; error: string }[] = [];
+  const failed: { agent: string; error: string; removed?: string[] }[] = [];
   for (const agent of agents) {
     if (!agent.installer) continue;
+    let removed: string[] = [];
     try {
       const context = contextOf(agent.name);
       const legacy = programsFor(agent);
-      const unresolved = legacy?.unresolved.filter((program) => !keep.has(program)) ?? [];
+      const kept = (program: string) => keep.has(normalCommandLine(program));
+      const unresolved = legacy?.unresolved.filter((program) => !kept(program)) ?? [];
       if (unresolved.length && !args.command)
         throw new Error(legacyCommandNote(agent.name, unresolved));
       const report = await agent.installer.uninstall({
         ...context,
         legacyPrograms: legacy?.programs,
       });
+      removed = report.changed;
       if (legacy && (legacy.unresolved.length || legacy.nested?.length)) {
         const after = programsFor(agent);
         if (after?.nested?.some((program) => !after.unresolved.includes(program))) {
@@ -792,7 +805,7 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         const current = recorded && installedCommand(recorded, agent.name);
         const remaining =
           after?.unresolved.filter((p) => !current || legacy.unresolved.includes(p)) ?? [];
-        const unidentified = remaining.filter((p) => !keep.has(p));
+        const unidentified = remaining.filter((p) => !kept(p));
         if (unidentified.length) throw new Error(legacyCommandNote(agent.name, unidentified));
         if (remaining.length)
           report.notes.push(
@@ -802,7 +815,12 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });
     } catch (err) {
-      failed.push({ agent: agent.name, error: (err as Error).message });
+      // What was already removed is said too; the agent stays recorded until it is resolved.
+      failed.push({
+        agent: agent.name,
+        error: (err as Error).message,
+        ...(removed.length > 0 ? { removed } : {}),
+      });
     }
   }
   await updateState(paths, (state) => {
@@ -839,7 +857,11 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
             : `${style.status("removed", "success")} ${r.agent} (nothing of seshi's was there)`,
         ...r.notes.map((n) => `  ${style.warn("note")}: ${n}`),
       ]),
-      ...failed.map((f) => `${style.status("not removed", "error")} ${f.agent}: ${f.error}`),
+      ...failed.map((f) =>
+        f.removed
+          ? `${style.status("partly removed", "error")} ${f.agent}: ${f.removed.join(", ")}; ${f.error}`
+          : `${style.status("not removed", "error")} ${f.agent}: ${f.error}`,
+      ),
       ...(service
         ? [`${service.changed ? "service removed" : "no service entry"}: ${service.entry}`]
         : []),

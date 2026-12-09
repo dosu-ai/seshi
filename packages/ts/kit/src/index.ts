@@ -67,11 +67,13 @@ export {
 export {
   applyFileChanges,
   commandLine,
+  commandWords,
   type FileChange,
   isSeshiCommand,
   isSeshiHook,
   isSeshiStatusline,
   jsonText,
+  normalCommandLine,
   plannedJson,
   plannedRemoval,
   plannedText,

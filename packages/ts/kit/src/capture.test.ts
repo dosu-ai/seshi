@@ -21,6 +21,7 @@ import {
   hookHandler,
   isSeshiHook,
   isSeshiStatusline,
+  legacyHookPrograms,
   onPath,
   payloadObject,
   readJsonConfig,
@@ -124,6 +125,13 @@ describe("hook commands", () => {
     expect(isSeshiHook("my-wrap hook claude-code", "claude-code")).toBe(false);
     expect(isSeshiHook("my-tool --hook claude-code Stop", "claude-code")).toBe(false);
     expect(isSeshiHook("hook claude-code Stop", "claude-code")).toBe(false);
+    // A hand edit may space or quote it differently.
+    expect(isSeshiHook("seshi  hook  claude-code  Stop", "claude-code")).toBe(true);
+    expect(isSeshiHook("'/opt/wrap' hook claude-code Stop", "claude-code", ["/opt/wrap"])).toBe(
+      true,
+    );
+    expect(isSeshiStatusline("seshi  statusline")).toBe(true);
+    expect(isSeshiStatusline("'my-wrap' statusline", "my-wrap")).toBe(true);
     expect(isSeshiStatusline("/opt/seshi statusline")).toBe(true);
     expect(isSeshiStatusline("my-line")).toBe(false);
     expect(isSeshiStatusline("my-wrap statusline --chain f")).toBe(false);
@@ -136,6 +144,7 @@ describe("hook commands", () => {
       "seshi statusline --agent x --chain /h/.x/seshi-statusline.json",
       'seshi statusline --agent x --chain "/h/.x/seshi-statusline.json"',
       "seshi statusline --chain '/h/.x/seshi-statusline.json' --agent x",
+      'seshi statusline --agent x --chain "/h"/.x/seshi-statusline.json',
     ]) {
       expect(usesStatusLineChain(line, target), line).toBe(true);
     }
@@ -152,6 +161,13 @@ describe("hook commands", () => {
     expect(
       usesStatusLineChain(`seshi statusline --chain ${commandLine([windows.chain])}`, windows),
     ).toBe(true);
+  });
+
+  it("finds a program in seshi's hook form however it is spaced", () => {
+    const hooks = [["Stop", ["my-wrap  hook  claude-code  Stop"]]] as const;
+    expect(legacyHookPrograms("claude-code", hooks, () => true, [])).toMatchObject({
+      programs: ["my-wrap"],
+    });
   });
 });
 

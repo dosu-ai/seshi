@@ -965,6 +965,42 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       },
     );
 
+    it.each(["--command", "--keep-command"])(
+      "places a hand-quoted launcher with %s",
+      async (flag) => {
+        expect((await install()).code).toBe(0);
+        const settings = read();
+        const launcher = "'/opt/tools/audit'";
+        settings.hooks.Stop[0].hooks[0].command = `${launcher} hook claude-code Stop`;
+        writeFileSync(settingsFile(), JSON.stringify(settings));
+        const stopped = await install();
+        expect(stopped.code).not.toBe(0);
+        expect(stopped.out + stopped.err).toContain(launcher);
+        const run = await machine.seshi(["capture", "uninstall", "claude-code", flag, launcher]);
+        expect(run.code).toBe(0);
+        const stop = (read().hooks?.Stop ?? []) as { hooks: { command: string }[] }[];
+        expect(stop.flatMap((g) => g.hooks.map((h) => h.command))).toEqual(
+          flag === "--command" ? [] : [`${launcher} hook claude-code Stop`],
+        );
+        expect((await install()).code).toBe(0);
+      },
+    );
+
+    it("takes back a hand-edited launcher that the status line also names", async () => {
+      expect((await install()).code).toBe(0);
+      const settings = read();
+      const launcher = "env FOO=1 seshi";
+      for (const [event, groups] of Object.entries(settings.hooks)) {
+        (groups as { hooks: { command: string }[] }[])[0].hooks[0].command =
+          `${launcher} hook claude-code ${event}`;
+      }
+      settings.statusLine.command = `${launcher} statusline`;
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect((await install()).code).toBe(0);
+      expect(programs()).toEqual(Object.keys(settings.hooks).map(() => "seshi"));
+      expect(read().statusLine.command).toBe("seshi statusline");
+    });
+
     it.each(["seshi", "/opt/tools/company-wrapper"])(
       "asks before adding a hook beside a hand-edited %s launcher",
       async (program) => {
@@ -1217,11 +1253,42 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       expect((await run(action)).code).not.toBe(0);
       expect(readFileSync(config, "utf8")).toBe(nested);
     }
-    expect((await run("uninstall", "--keep-command", outer.join(" "))).code).not.toBe(0);
+    const kept = await run("uninstall", "--keep-command", outer.join(" "));
+    expect(kept.code).not.toBe(0);
+    // Its lifecycle hooks went: said so, and the agent stays recorded.
+    expect(kept.out + kept.err).toContain("partly removed");
+    expect(kept.out + kept.err).toContain("hooks.json");
     expect(state().agents.codex).toBeDefined();
     expect((await run("uninstall", "--command", outer.join(" "))).code).toBe(0);
     expect(readFileSync(config, "utf8")).not.toContain("notify");
     expect(state().agents.codex).toBeUndefined();
+  });
+
+  it("keeps one Codex lifecycle hook per matcher when moving to another command", async () => {
+    const dir = join(machine.dir, ".codex");
+    mkdirSync(dir, { recursive: true });
+    const install = (...flags: string[]) =>
+      machine.seshi(["capture", "install", "codex", ...flags]);
+    expect((await install("--command", "/opt/wrap-a")).code).toBe(0);
+    const path = join(dir, "hooks.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    // An older seshi left its default hooks beside the wrapper's.
+    config.hooks.SessionStart.push({
+      matcher: "startup|resume",
+      hooks: [{ type: "command", command: "seshi hook codex SessionStart", timeout: 5 }],
+    });
+    config.hooks.UserPromptSubmit.push({
+      hooks: [{ type: "command", command: "seshi hook codex UserPromptSubmit", timeout: 20 }],
+    });
+    writeFileSync(path, JSON.stringify(config));
+    expect((await install("--command", "/opt/wrap-b")).code).toBe(0);
+    const hooks = JSON.parse(readFileSync(path, "utf8")).hooks;
+    for (const event of ["SessionStart", "UserPromptSubmit"]) {
+      const groups = hooks[event] as { hooks: { command: string }[] }[];
+      expect(groups.flatMap((g) => g.hooks.map((h) => h.command))).toEqual([
+        `/opt/wrap-b hook codex ${event}`,
+      ]);
+    }
   });
 
   it.each([false, true])(

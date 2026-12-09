@@ -123,11 +123,19 @@ export function commandLine(words: readonly string[]): string {
   return words.map(commandWord).join(" ");
 }
 
-/** Split a command line into words, honouring `"…"` (with `\"`) and `'…'`. */
+/** Split a command line into words, honouring `"…"` (with `\"`) and `'…'`; quoted and unquoted
+ * parts that touch make one word, as in a shell. */
 export function commandWords(line: string): string[] {
-  return [...line.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(
-    (m) => m[1]?.replace(/\\(["\\])/g, "$1") ?? m[2] ?? (m[3] as string),
+  return [...line.matchAll(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+|["'])+/g)].map((word) =>
+    [...word[0].matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|([^"']+|["'])/g)]
+      .map((m) => m[1]?.replace(/\\(["\\])/g, "$1") ?? m[2] ?? (m[3] as string))
+      .join(""),
   );
+}
+
+/** `line` as `commandLine` writes it, so programs compare whatever their quoting or spacing. */
+export function normalCommandLine(line: string): string {
+  return commandLine(commandWords(line));
 }
 
 function commandWord(word: string): string {
@@ -139,9 +147,10 @@ function commandWord(word: string): string {
 
 /** Whether `program` runs seshi: one of `known`, a `seshi` binary, or `seshi` through a package runner. */
 export function isSeshiCommand(program: string, known: readonly string[]): boolean {
+  const normal = normalCommandLine(program);
   if (
-    known.includes(program) ||
-    /^(?:npx(?: (?:-y|--yes))?|bunx|pnpm exec|npm exec --) seshi$/.test(program)
+    known.some((k) => k === program || normalCommandLine(k) === normal) ||
+    /^(?:npx(?: (?:-y|--yes))?|bunx|pnpm exec|npm exec --) seshi$/.test(normal)
   )
     return true;
   const quoted = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)')$/.exec(program);
@@ -157,7 +166,7 @@ export function isSeshiHook(
   own: string | readonly string[] = [],
 ): boolean {
   if (typeof command !== "string") return false;
-  const match = /^(.+) hook ([\w-]+) [A-Za-z][\w-]*$/.exec(command);
+  const match = /^(.+?)\s+hook\s+([\w-]+)\s+[A-Za-z][\w-]*$/.exec(command);
   return (
     match?.[1] !== undefined &&
     match[2] === agent &&
@@ -170,6 +179,6 @@ export function isSeshiStatusline(command: unknown, own: string | readonly strin
   const programs = typeof own === "string" ? [own] : own;
   if (programs.some((p) => command === `${p} statusline` || command.startsWith(`${p} statusline `)))
     return true;
-  const match = /^(.+?) statusline(?: |$)/.exec(command);
-  return match?.[1] !== undefined && isSeshiCommand(match[1], []);
+  const match = /^(.+?)\s+statusline(?:\s|$)/.exec(command);
+  return match?.[1] !== undefined && isSeshiCommand(match[1], programs);
 }
