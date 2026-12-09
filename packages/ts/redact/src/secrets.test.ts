@@ -401,6 +401,80 @@ describe("redactSecrets", () => {
     });
   });
 
+  describe("prefixed tokens", () => {
+    // Assembled at runtime so secret scanners do not flag the fixtures.
+    const tail = "Xq7Rm2Pb9TzLw4Vn8Kd3Hs6F";
+    const key = `${"keen"}_${tail}`;
+
+    it("redacts a vendor_<random> key pasted mid-sentence", () => {
+      const { text, counts } = redactSecrets(`here's my keenable key ${key}, use it`);
+
+      expect(counts).toEqual({ "prefixed-token": 1 });
+      expect(text).toBe("here's my keenable key [redacted:prefixed-token], use it");
+    });
+
+    it.each([
+      ["a two-segment prefix", `${"acme"}_live_${tail}`],
+      ["a hyphen", `${"tok"}-${tail}`],
+      ["a lowercase-and-digit tail", `${"acme"}_k7x2m9p4q8w3n6v1z5r0t2y8`],
+      ["an uppercase-and-digit tail", `${"acme"}_K7X2M9P4Q8W3N6V1Z5R0T2Y8`],
+    ])("redacts a key with %s", (_name, k) => {
+      expect(redactSecrets(`token is ${k} ok`).text).toBe("token is [redacted:prefixed-token] ok");
+    });
+
+    it("redacts the key after an assignment or inside a URL", () => {
+      expect(redactSecrets(`curl https://api.example.com/v1?k=${key}&q=1`).text).toBe(
+        "curl https://api.example.com/v1?k=[redacted:prefixed-token]&q=1",
+      );
+    });
+
+    it.each([
+      "use_ReactQueryClientProvider",
+      "get_user_profile_settings_handler_for_admins",
+      "test_shouldReturnUserForAdminCaseWhenEnabled",
+      "migration_20240101120000_add_users",
+      "v1_PaginatedListResponseOfUsers",
+      "build-2024120912000000000000",
+      "abc_12345678901234567890123",
+      "commit_d3b07384d113edec49eaa6238ad5ff00d3b07384",
+      "toolu_01HxQ7vB9kZ3mN8pR2sT5wY4",
+      "msg_01XyZaB3xY7pQ9zK2mN8vR4tW",
+      "chatcmpl-AbC123dEf456GhI789jKl0",
+      "integrity sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm+Abc/def==",
+      "data:image/png;base64,iVBORw0KGgo/aaa_Xq7Rm2Pb9TzLw4Vn8Kd3Hs6F+",
+      "Xq7_Rm2Pb9TzLw4Vn8Kd3Hs6FAAA",
+      "a_b_c_Xq7Rm2Pb9TzLw4Vn8Kd3Hs6F",
+    ])("leaves %s alone", (input) => {
+      expect(redactSecrets(input).counts["prefixed-token"]).toBeUndefined();
+    });
+
+    it("leaves a provider's shape to its own rule, even when that rule is off", () => {
+      const input = `push with ${"ghp"}_abcdefghijklmnopqrstuvwx0123456789 ok`;
+      expect(redactSecrets(input, new Set(["github-token"])).text).toBe(input);
+    });
+
+    it("can be turned off by its id", () => {
+      const input = `key ${key} here`;
+      expect(redactSecrets(input, new Set(["prefixed-token"])).text).toBe(input);
+    });
+
+    it("scans a long token run in linear time", () => {
+      const inputsOf = (n: number) => [
+        `${"a".repeat(n)}`,
+        `ab_${"Xq7Rm2".repeat(n / 6)}`,
+        `${"ab_".repeat(n / 3)}`,
+        `${"x_Xq7Rm2Pb9TzLw4Vn8Kd3Hs6F ".repeat(n / 27)}`,
+      ];
+      expectLinear(inputsOf, 200_000);
+    });
+  });
+
+  it("keeps the closing quote of an outer string after an unquoted credential", () => {
+    const { text } = redactSecrets('curl -H "X-Api-Key: abcd1234efgh5678ijkl" https://api');
+
+    expect(text).toBe('curl -H "X-Api-Key: [redacted:credential]" https://api');
+  });
+
   describe("entropy pass", () => {
     it("redacts a high-entropy assignment value no pattern knows", () => {
       const { text, counts } = redactSecrets("DEPLOY_CRED=aB3xY7pQ9zK2mN8vR4tWcD5f");

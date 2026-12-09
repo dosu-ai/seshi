@@ -27,6 +27,7 @@ export const BUILTIN_SECRET_KINDS: readonly string[] = [
   "pulumi-token",
   "supabase-token",
   "provider-token",
+  "prefixed-token",
   "entropy",
 ];
 
@@ -208,8 +209,11 @@ function replaceSubmatch(
   return out;
 }
 
-function closingQuote(open: string, close: string): string {
-  return open === "" ? "" : close;
+/** What follows the value, kept whether or not a quote opened it: an unquoted value's closing
+ * quote belongs to an outer string (`-H "X-Api-Key: <key>"`), and dropping it corrupts the text
+ * around the redaction. */
+function closingQuote(close: string | undefined): string {
+  return close ?? "";
 }
 
 const isTokenChar = (code: number) => isAlnum(code) || code === UNDERSCORE || code === HYPHEN;
@@ -369,7 +373,7 @@ export function redactSecrets(text: string, off?: ReadonlySet<string>): Redactio
       awsSecretRE,
       "aws-secret",
       counts,
-      (m) => `${m[1]}${m[2]}${m[3]}[redacted:aws-secret]${closingQuote(m[3], m[5])}`,
+      (m) => `${m[1]}${m[2]}${m[3]}[redacted:aws-secret]${closingQuote(m[5])}`,
     );
   }
   if (on("seshi-token") && s.includes("seshi_")) {
@@ -420,7 +424,7 @@ export function redactSecrets(text: string, off?: ReadonlySet<string>): Redactio
   }
   if (on("credential") && kvAssignmentNearby(lower)) {
     const kvRepl = (m: string[]) =>
-      `${m[1]}${m[2]}${m[3]}[redacted:credential]${closingQuote(m[3], m[5])}`;
+      `${m[1]}${m[2]}${m[3]}[redacted:credential]${closingQuote(m[5])}`;
     s = replaceSubmatch(s, genericKVRE, "credential", counts, kvRepl);
     s = replaceSubmatch(s, authTokenKVRE, "credential", counts, kvRepl);
     s = replaceSubmatch(s, envKeyRE, "credential", counts, kvRepl);
@@ -429,11 +433,127 @@ export function redactSecrets(text: string, off?: ReadonlySet<string>): Redactio
   if (containsAny(s, providerHints)) {
     s = replaceProvider(s, counts, off);
   }
+  if (on("prefixed-token")) s = redactPrefixedTokens(s, counts);
   if (on("entropy")) s = redactEntropy(s, counts);
 
   let count = 0;
   for (const n of Object.values(counts)) count += n;
   return { text: s, count, counts };
+}
+
+// --- Prefixed tokens: `vendor_<random>` keys from providers no rule names. ---
+//
+// Most API keys today are a short lowercase vendor prefix, sometimes a second segment, and a long
+// random tail (`keen_…`, `acme_live_…`, `tok-…`). The provider pattern above names the common
+// vendors; this catches the rest wherever they appear, mid-sentence included, by the shape of the
+// tail: random-looking, not a word, CamelCase identifier, hash or timestamp.
+
+const prefixedMinTail = 20;
+const prefixedMaxPrefix = 12;
+const prefixedMaxMiddle = 10;
+// Prefixes of ids that look like keys but are not secrets, and that transcripts carry constantly:
+// tool-call, message, request and completion ids, and lockfile integrity hashes.
+const prefixedSkip = new Set([
+  "toolu",
+  "srvtoolu",
+  "msg",
+  "req",
+  "chatcmpl",
+  "call",
+  "resp",
+  "run",
+  "evt",
+  "file",
+  "asst",
+  "thread",
+  "batch",
+  "sha1",
+  "sha256",
+  "sha384",
+  "sha512",
+]);
+
+const isLowerAlnum = (code: number) =>
+  (code >= LOWER_A && code <= LOWER_Z) || (code >= DIGIT_0 && code <= DIGIT_9);
+/** `+` and `/` continue a base64 blob: a run touching one is part of a larger string. */
+const isBase64Edge = (code: number) => code === PLUS || code === SLASH;
+
+function lowerAlnumSegment(s: string, from: number, to: number, max: number): boolean {
+  if (to - from < 1 || to - from > max) return false;
+  for (let i = from; i < to; i++) if (!isLowerAlnum(s.charCodeAt(i))) return false;
+  return true;
+}
+
+/** A tail that reads as random: mixed case in random proportions, or one case with digits mixed
+ * in; not hex; and with the entropy a random string of its length has. */
+function randomTail(tail: string): boolean {
+  if (isHexish(tail)) return false;
+  let upper = 0;
+  let lower = 0;
+  let digits = 0;
+  for (let i = 0; i < tail.length; i++) {
+    const c = tail.charCodeAt(i);
+    if (c >= UPPER_A && c <= UPPER_Z) upper++;
+    else if (c >= LOWER_A && c <= LOWER_Z) lower++;
+    else digits++;
+  }
+  const letters = upper + lower;
+  // CamelCase identifiers capitalise one letter in five or fewer; random base62 about half.
+  const mixedCase = upper > 0 && lower > 0 && upper / letters >= 0.2 && upper / letters <= 0.8;
+  const oneCaseWithDigits =
+    (upper === 0 || lower === 0) && letters > 0 && digits / tail.length >= 0.1;
+  if (!mixedCase && !oneCaseWithDigits) return false;
+  return shannonBits(tail) >= Math.min(4, 0.8 * Math.log2(tail.length));
+}
+
+/** Where a prefixed token in the run `[start, end)` begins its tail, or -1. The run's shape is
+ * `prefix[_-]tail` or `prefix[_-]middle[_-]tail`: a lowercase prefix starting with a letter, an
+ * optional lowercase middle, and an alphanumeric tail. */
+function prefixedTail(s: string, start: number, end: number): number {
+  const seps: number[] = [];
+  for (let i = start; i < end; i++) {
+    const c = s.charCodeAt(i);
+    if (c === UNDERSCORE || c === HYPHEN) {
+      seps.push(i);
+      if (seps.length > 2) return -1;
+    }
+  }
+  if (seps.length === 0) return -1;
+  const first = s.charCodeAt(start);
+  if (first < LOWER_A || first > LOWER_Z) return -1;
+  if (!lowerAlnumSegment(s, start, seps[0], prefixedMaxPrefix)) return -1;
+  if (prefixedSkip.has(s.slice(start, seps[0]))) return -1;
+  if (seps.length === 2 && !lowerAlnumSegment(s, seps[0] + 1, seps[1], prefixedMaxMiddle)) {
+    return -1;
+  }
+  const tail = seps[seps.length - 1] + 1;
+  return end - tail >= prefixedMinTail ? tail : -1;
+}
+
+function redactPrefixedTokens(s: string, counts: RedactionCounts): string {
+  if (s.length < prefixedMinTail + 3) return s;
+  let out = "";
+  let last = 0;
+  for (let i = 0; i < s.length; ) {
+    if (!isTokenChar(s.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < s.length && isTokenChar(s.charCodeAt(i))) i++;
+    const end = i;
+    if (end - start < prefixedMinTail + 3) continue;
+    if (start > 0 && isBase64Edge(s.charCodeAt(start - 1))) continue;
+    if (end < s.length && isBase64Edge(s.charCodeAt(end))) continue;
+    // A shape the provider pass names is its own rule's to redact, or to keep when that is off.
+    if (providerHints.some((h) => s.startsWith(h, start))) continue;
+    const tail = prefixedTail(s, start, end);
+    if (tail < 0 || !randomTail(s.slice(tail, end))) continue;
+    out += `${s.slice(last, start)}${REDACTION_MARKER}prefixed-token]`;
+    last = end;
+    add(counts, "prefixed-token", 1);
+  }
+  return last === 0 ? s : out + s.slice(last);
 }
 
 const entropyMinBits = 4.5;
