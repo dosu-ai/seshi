@@ -23,7 +23,8 @@ export const CLAUDE_CODE_FORMAT: FormatAdapter = lettaAdapter({
   source: "claude-code",
   // 2: the meta record names Claude Code's version (`agent_version`).
   // 3: a compaction's summary is labelled `compaction` and `synthetic`.
-  revision: 3,
+  // 4: a call carries the times of its first and last transcript lines (`started_at`, `ended_at`).
+  revision: 4,
   // `{ type: "user" | "assistant", uuid, sessionId, message: { role, content } }`.
   detect: {
     record: (row) =>

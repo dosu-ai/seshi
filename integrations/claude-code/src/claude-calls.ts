@@ -7,10 +7,13 @@
  * call is keyed by `requestId` (else the message id, else the line's uuid), and the last line's
  * usage and stop reason, the most complete, win. A speed other than the standard one that the
  * API served the call at (`usage.speed`: `fast` for fast mode) is kept as `parameters.speed`.
+ * The transcript records no request times, only when each line was written. A call starts when
+ * the line before its first one was written (the prompt or tool result it answers), or at its first
+ * line when it has none before it, and ends at its last line.
  * Lines Claude Code makes up itself (model `<synthetic>`, such as an API error shown as a
  * reply) are no call. */
 
-import type { CallSite, SourceCalls } from "@seshi/formats";
+import { type CallSite, isoTimestamp, type SourceCalls } from "@seshi/formats";
 import type { JsonObject, LlmCall, TokenUsage } from "@seshi/model";
 
 const isObject = (value: unknown): value is JsonObject =>
@@ -45,15 +48,21 @@ export function usageOf(value: unknown): TokenUsage | undefined {
 export function claudeCodeCalls(transcript: string): SourceCalls {
   const calls = new Map<string, LlmCall>();
   const sites: CallSite[] = [];
+  // When the last user or assistant line was written: what a new call answers.
+  let before: string | null = null;
   for (const line of transcript.split("\n")) {
-    if (!line.includes('"assistant"')) continue;
+    if (!line.includes('"assistant"') && !line.includes('"user"')) continue;
     let row: unknown;
     try {
       row = JSON.parse(line);
     } catch {
       continue;
     }
-    if (!isObject(row) || row.type !== "assistant" || !isObject(row.message)) continue;
+    if (!isObject(row)) continue;
+    const at = isoTimestamp(row.timestamp);
+    const previous = before;
+    if (at !== null && (row.type === "user" || row.type === "assistant")) before = at;
+    if (row.type !== "assistant" || !isObject(row.message)) continue;
     const message = row.message;
     const model = text(message.model);
     if (model === "<synthetic>") continue;
@@ -61,6 +70,10 @@ export function claudeCodeCalls(transcript: string): SourceCalls {
     const id = requestId ?? text(message.id) ?? text(row.uuid);
     if (id === undefined) continue;
     const call: LlmCall = calls.get(id) ?? { id };
+    if (at !== null) {
+      call.started_at ??= previous !== null && previous <= at ? previous : at;
+      if (call.ended_at === undefined || at > call.ended_at) call.ended_at = at;
+    }
     if (model) call.model = model;
     if (requestId) call.request_id = requestId;
     const stop = text(message.stop_reason);
