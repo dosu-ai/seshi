@@ -427,7 +427,7 @@ export const claudeCodeInstaller: Installer = {
         ] as const,
     );
     const evidence = legacyStatusLine(settings, statusTarget(context));
-    return legacyHookPrograms(AGENT, hooks, evidence, known);
+    return legacyHookPrograms(AGENT, hooks, evidence, known, skillsDir(context));
   },
 
   // A Claude Code that was installed but never started has no ~/.claude yet: its binary on the
@@ -438,7 +438,7 @@ export const claudeCodeInstaller: Installer = {
     const { path, settings, target, chain, notes } = prepare(context);
     const chained = chain !== undefined && writeJsonConfig(target.chain, chain);
     const wrote = writeJsonConfig(path, settings);
-    const skill = installSkill(skillsDir(context), context.command);
+    const skill = installSkill(skillsDir(context), context.command, context);
     return {
       changed: [...(wrote ? [path] : []), ...(chained ? [target.chain] : []), ...skill.changed],
       notes: [...notes, ...skill.notes],
@@ -447,7 +447,7 @@ export const claudeCodeInstaller: Installer = {
 
   async plan(context: InstallContext): Promise<InstallPlan> {
     const { path, settings, target, chain, notes } = prepare(context);
-    const skill = planSkill(skillsDir(context), context.command);
+    const skill = planSkill(skillsDir(context), context.command, context);
     return {
       files: [
         plannedJson(path, settings, "seshi's hooks and status line"),
@@ -465,7 +465,7 @@ export const claudeCodeInstaller: Installer = {
     // the uninstall with nothing changed, and a skill seshi cannot remove (a read-only store only
     // adds a note) fails it with the hooks and the status line in place.
     const changes = planUninstall(context);
-    const skill = removeSkill(skillsDir(context));
+    const skill = removeSkill(skillsDir(context), context);
     applyFileChanges(changes);
     return { changed: [...changes.map((c) => c.path), ...skill.changed], notes: skill.notes };
   },
@@ -484,7 +484,7 @@ export const claudeCodeInstaller: Installer = {
     notes.push(
       ...statusLineNotes(settings, statusTarget(context), AGENT, context.command, commands),
     );
-    const skill = skillStatus(skillsDir(context));
+    const skill = skillStatus(skillsDir(context), context);
     return {
       installed: present && missing.length === 0,
       files: [

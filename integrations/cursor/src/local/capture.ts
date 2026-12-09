@@ -317,7 +317,7 @@ export const cursorInstaller: Installer = {
       readJsonConfig(cliConfigPath(context)),
       statusTarget(context),
     );
-    return legacyHookPrograms(AGENT, hooks, evidence, known);
+    return legacyHookPrograms(AGENT, hooks, evidence, known, skillsDir(context));
   },
 
   detect: (host) => existsSync(cursorDir(host)),
@@ -329,7 +329,7 @@ export const cursorInstaller: Installer = {
     const chained =
       status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
     const lined = writeJsonConfig(status.path, status.config);
-    const skill = installSkill(skillsDir(context), context.command);
+    const skill = installSkill(skillsDir(context), context.command, context);
     return {
       changed: [
         ...(hooked ? [hooks.path] : []),
@@ -344,7 +344,7 @@ export const cursorInstaller: Installer = {
   async plan(context: InstallContext): Promise<InstallPlan> {
     const hooks = hooksConfig(context);
     const status = statusLineConfig(context);
-    const skill = planSkill(skillsDir(context), context.command);
+    const skill = planSkill(skillsDir(context), context.command, context);
     return {
       files: [
         plannedJson(hooks.path, hooks.config, "seshi's hooks"),
@@ -369,7 +369,7 @@ export const cursorInstaller: Installer = {
     // the uninstall with nothing changed, and a skill seshi cannot remove (a read-only store only
     // adds a note) fails it with the hooks and the status line in place.
     const changes = [...planHooks(context), ...planStatusLine(context)];
-    const skill = removeSkill(skillsDir(context));
+    const skill = removeSkill(skillsDir(context), context);
     applyFileChanges(changes);
     return { changed: [...changes.map((c) => c.path), ...skill.changed], notes: skill.notes };
   },
@@ -382,7 +382,7 @@ export const cursorInstaller: Installer = {
     const missing = CURSOR_EVENTS.filter(
       (e) => !list(table[e]).some((h) => isSeshiHook(h.command, AGENT, commands)),
     );
-    const skill = skillStatus(skillsDir(context));
+    const skill = skillStatus(skillsDir(context), context);
     return {
       installed: present && missing.length === 0,
       files: [

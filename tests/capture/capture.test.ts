@@ -29,7 +29,7 @@ import {
   writeOpencodeDb,
   writeOpencodeDbV2,
 } from "@seshi/integration-opencode/testing";
-import { commandLine } from "@seshi/kit";
+import { captureSkill, commandLine } from "@seshi/kit";
 import { VERSION } from "@seshi/model";
 import { getSession } from "@seshi/pipeline";
 import { compileRuleSet, validatePack } from "@seshi/redact";
@@ -985,6 +985,164 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
         expect((await install()).code).toBe(0);
       },
     );
+
+    it.each([false, true])(
+      "preserves a complete second profile through reinstall and uninstall (shared backup: %s)",
+      async (chained) => {
+        expect((await install()).code).toBe(0);
+        const settings = read();
+        const profile = "env XDG_STATE_HOME=/other seshi";
+        const skillPath = join(claude(), "skills", "session-capture", "SKILL.md");
+        const skill = captureSkill(["env", "XDG_STATE_HOME=/other", "seshi"]);
+        writeFileSync(skillPath, skill);
+        const otherLine = {
+          type: "command",
+          command: `${profile} statusline${chained ? ` --chain ${commandLine([chainFile()])}` : ""}`,
+        };
+        if (chained) writeFileSync(chainFile(), JSON.stringify({ statusLine: mine }));
+        const foreign = { hooks: {}, statusLine: otherLine };
+        for (const event of Object.keys(settings.hooks)) {
+          const group = {
+            hooks: [{ type: "command", command: `${profile} hook claude-code ${event}` }],
+          };
+          Object.assign(foreign.hooks, { [event]: [group] });
+          settings.hooks[event].push(group);
+        }
+        settings.statusLine = foreign.statusLine;
+        writeFileSync(settingsFile(), JSON.stringify(settings));
+        expect((await install()).code).toBe(0);
+        expect(read().hooks).toEqual(settings.hooks);
+        expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(
+          chained ? mine : otherLine,
+        );
+        expect(readFileSync(skillPath, "utf8")).toBe(skill);
+        expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+        expect(read()).toEqual(foreign);
+        expect(readFileSync(skillPath, "utf8")).toBe(skill);
+        if (chained) expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
+        const remove = () => machine.seshi(["capture", "uninstall", "claude-code"]);
+        expect((await remove()).code).toBe(0);
+        expect(read()).toEqual(foreign);
+        expect(readFileSync(skillPath, "utf8")).toBe(skill);
+        expect((await install()).code).toBe(0);
+        expect(read().hooks.Stop).toHaveLength(2);
+        expect((await remove()).code).toBe(0);
+        expect(read()).toEqual(foreign);
+        expect(readFileSync(skillPath, "utf8")).toBe(skill);
+        if (chained) expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
+      },
+    );
+
+    it("preserves the default profile when uninstalling the isolated one", async () => {
+      const isolated = "env XDG_STATE_HOME=/isolated seshi";
+      expect((await install("--command", isolated)).code).toBe(0);
+      const settings = read();
+      for (const event of Object.keys(settings.hooks)) {
+        settings.hooks[event].push({
+          hooks: [{ type: "command", command: `seshi hook claude-code ${event}` }],
+        });
+      }
+      const sharedSkill = join(claude(), "skills", "session-capture", "SKILL.md");
+      const skill = captureSkill(["seshi"]);
+      writeFileSync(sharedSkill, skill);
+      settings.statusLine = {
+        type: "command",
+        command: `seshi statusline --chain ${commandLine([chainFile()])}`,
+      };
+      writeFileSync(chainFile(), JSON.stringify({ statusLine: mine }));
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect((await install()).code).not.toBe(0);
+      expect(read()).toEqual(settings);
+      expect((await install("--command", isolated)).code).toBe(0);
+      expect(read()).toEqual(settings);
+      const remove = () => machine.seshi(["capture", "uninstall", "claude-code"]);
+      for (let pass = 0; pass < 2; pass++) {
+        expect((await remove()).code).toBe(0);
+        expect(programs()).toEqual(Object.keys(settings.hooks).map(() => "seshi"));
+        expect(read().statusLine).toEqual(settings.statusLine);
+        expect(readFileSync(sharedSkill, "utf8")).toBe(skill);
+        expect(JSON.parse(readFileSync(chainFile(), "utf8")).statusLine).toEqual(mine);
+      }
+      expect((await install("--command", isolated)).code).toBe(0);
+      expect(read().hooks.Stop).toHaveLength(2);
+      expect((await remove()).code).toBe(0);
+      expect(read().hooks.Stop).toHaveLength(1);
+      expect(readFileSync(sharedSkill, "utf8")).toBe(skill);
+    });
+
+    it("keeps a neighboring shell wildcard distinct from a recorded literal argument", async () => {
+      const literal = 'wrap "*"';
+      const wildcard = { hooks: [{ type: "command", command: "wrap * hook claude-code Stop" }] };
+      expect((await install("--command", literal)).code).toBe(0);
+      const settings = read();
+      settings.hooks.Stop.push(wildcard);
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect((await install("--command", literal)).code).toBe(0);
+      expect(read().hooks.Stop).toEqual(settings.hooks.Stop);
+      expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+      expect(read().hooks).toEqual({ Stop: [wildcard] });
+    });
+
+    it("keeps a previously recorded launcher's arguments out of migration output", async () => {
+      expect((await install("--command", "env TOKEN=fixture-value wrapper")).code).toBe(0);
+      for (const flags of [["--dry-run", "--json"], ["--dry-run"], ["--json"]]) {
+        const run = await install(...flags);
+        expect(run.code).toBe(0);
+        expect(run.out + run.err).not.toContain("fixture-value");
+      }
+    });
+
+    it("omits bare environment assignments from ownership diagnostics", async () => {
+      expect((await install()).code).toBe(0);
+      const settings = read();
+      settings.hooks.Stop[0].hooks[0].command = "TOKEN=fixture-value hook claude-code Stop";
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      for (const flags of [[], ["--json"]]) {
+        const result = await install(...flags);
+        expect(result.code).not.toBe(0);
+        expect(result.out + result.err).toContain("see settings for the full command");
+        expect(result.out + result.err).not.toContain("fixture-value");
+      }
+      expect(read()).toEqual(settings);
+    });
+
+    it("reinstalls and removes a hook with trailing spaces or tabs", async () => {
+      expect((await install()).code).toBe(0);
+      const original = read();
+      const edited = read();
+      edited.hooks.Stop[0].hooks[0].command += " \t ";
+      writeFileSync(settingsFile(), JSON.stringify(edited));
+      expect((await install()).code).toBe(0);
+      expect(read()).toEqual(original);
+      writeFileSync(settingsFile(), JSON.stringify(edited));
+      expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+      expect(read()).toEqual({});
+    });
+
+    it.each([
+      [String.raw`C:\Tools\team-wrapper.exe`, String.raw`C:\Tools\team-wrapper.exe`],
+      [
+        String.raw`"\\fileserver\Tool Share\wrapper.exe"`,
+        String.raw`"\\fileserver\Tool Share\wrapper.exe"`,
+      ],
+      ['"/opt/R&D tools/team-wrapper"', "'/opt/R&D tools/team-wrapper'"],
+    ])("resolves the literal wrapper %s after its spelling changes", async (installed, edited) => {
+      expect((await install("--command", installed)).code).toBe(0);
+      const settings = read();
+      settings.hooks.Stop[0].hooks[0].command = `${edited} hook claude-code Stop`;
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      expect(
+        (await machine.seshi(["capture", "uninstall", "claude-code", "--command", edited])).code,
+      ).toBe(0);
+      expect(read()).toEqual({});
+    });
+
+    it("records a quoted UNC wrapper as a network path", async () => {
+      const unc = String.raw`\\fileserver\Tool Share\wrapper.exe`;
+      expect((await install("--command", `"${unc}"`)).code).toBe(0);
+      expect(state().agents["claude-code"].command).toEqual([unc]);
+      expect(new Set(programs())).toEqual(new Set(['"//fileserver/Tool Share/wrapper.exe"']));
+    });
 
     it("takes back a hand-edited launcher that the status line also names", async () => {
       expect((await install()).code).toBe(0);

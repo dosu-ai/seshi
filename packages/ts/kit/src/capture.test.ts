@@ -164,7 +164,7 @@ describe("hook commands", () => {
   });
 
   it("finds a program in seshi's hook form however it is spaced", () => {
-    const hooks = [["Stop", ["my-wrap  hook  claude-code  Stop"]]] as const;
+    const hooks = [["Stop", ["my-wrap  hook  claude-code  Stop \t"]]] as const;
     expect(legacyHookPrograms("claude-code", hooks, () => true, [])).toMatchObject({
       programs: ["my-wrap"],
     });

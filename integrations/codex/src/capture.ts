@@ -472,7 +472,13 @@ export const codexInstaller: Installer = {
       candidates.push(commandLine(words.slice(0, at)));
       words = words.slice(at + HOOK_WORDS.length + 1);
     }
-    const legacy = legacyHookPrograms(AGENT, hooks, (p) => candidates.includes(p), known);
+    const legacy = legacyHookPrograms(
+      AGENT,
+      hooks,
+      (p) => candidates.includes(p),
+      known,
+      skillsDir(context),
+    );
     const identified = [...known, ...legacy.programs];
     const outer = candidates[0];
     // Naming a previously unknown outer wrapper identifies that wrapper only.
@@ -498,7 +504,7 @@ export const codexInstaller: Installer = {
     const notice = noticeConfig(context);
     const notified = writeChangedFile(notify.path, notify.text);
     const noticed = writeJsonConfig(notice.path, notice.config);
-    const skill = installSkill(skillsDir(context), context.command);
+    const skill = installSkill(skillsDir(context), context.command, context);
     return {
       changed: [
         ...(notified ? [notify.path] : []),
@@ -512,7 +518,7 @@ export const codexInstaller: Installer = {
   async plan(context: InstallContext): Promise<InstallPlan> {
     const notify = notifyConfig(context);
     const notice = noticeConfig(context);
-    const skill = planSkill(skillsDir(context), context.command);
+    const skill = planSkill(skillsDir(context), context.command, context);
     return {
       files: [
         plannedText(notify.path, notify.text, "notify runs seshi's hook after every turn"),
@@ -538,7 +544,7 @@ export const codexInstaller: Installer = {
       if (chain.length > 0) notes.push("Codex's original notify program is restored");
     }
     changes.push(...planNotice(context));
-    const skill = removeSkill(skillsDir(context));
+    const skill = removeSkill(skillsDir(context), context);
     applyFileChanges(changes);
     return {
       changed: [...changes.map((c) => c.path), ...skill.changed],
@@ -551,7 +557,7 @@ export const codexInstaller: Installer = {
     const present = existsSync(path);
     const commands = installedCommandLines(context, skillsDir(context));
     const ours = present && isSeshiNotify(readNotify(path).notify, context.command, commands);
-    const skill = skillStatus(skillsDir(context));
+    const skill = skillStatus(skillsDir(context), context);
     const notice = hasNotice(context);
     return {
       installed: ours,

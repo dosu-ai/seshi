@@ -390,7 +390,7 @@ export const antigravityInstaller: Installer = {
       ] as const;
     });
     const evidence = legacyStatusLine(readJsonConfig(settingsPath(context)), statusTarget(context));
-    return legacyHookPrograms(AGENT, hooks, evidence, known);
+    return legacyHookPrograms(AGENT, hooks, evidence, known, skillsDir(context));
   },
 
   detect: (host) =>
@@ -405,7 +405,7 @@ export const antigravityInstaller: Installer = {
     const chained =
       status?.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
     const lined = status !== undefined && writeJsonConfig(status.path, status.settings);
-    const skill = installSkill(skillsDir(context), context.command);
+    const skill = installSkill(skillsDir(context), context.command, context);
     return {
       changed: [
         ...(hooked ? [hooks] : []),
@@ -421,7 +421,7 @@ export const antigravityInstaller: Installer = {
     const hooks = hooksPath(context);
     const config = readJsonConfig(hooks);
     const status = hasCli(context) ? statusLineSettings(context) : undefined;
-    const skill = planSkill(skillsDir(context), context.command);
+    const skill = planSkill(skillsDir(context), context.command, context);
     return {
       files: [
         plannedJson(hooks, { ...config, [GROUP]: ourGroup(config, context) }, "seshi's hooks"),
@@ -443,7 +443,7 @@ export const antigravityInstaller: Installer = {
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
     const changes = planUninstall(context);
-    const skill = removeSkill(skillsDir(context));
+    const skill = removeSkill(skillsDir(context), context);
     applyFileChanges(changes);
     return { changed: [...changes.map((c) => c.path), ...skill.changed], notes: skill.notes };
   },
@@ -454,7 +454,7 @@ export const antigravityInstaller: Installer = {
     const ours = present ? ourEvents(readJsonConfig(path), context) : [];
     const missing = ANTIGRAVITY_EVENTS.filter((event) => !ours.includes(event));
     const settings = settingsPath(context);
-    const skill = skillStatus(skillsDir(context));
+    const skill = skillStatus(skillsDir(context), context);
     return {
       installed: ours.length > 0 && missing.length === 0,
       files: [{ path, present, ours: ours.length > 0 }, skill.file],

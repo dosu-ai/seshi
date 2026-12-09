@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { CAPTURE_COMMAND, type InstallContext, type PlannedFile } from "./capture";
-import { commandLine, plannedText, readTextFile, writeChangedFile } from "./files";
+import { commandLine, isSeshiCommand, plannedText, readTextFile, writeChangedFile } from "./files";
 
 export const SKILL_MARKER =
   "<!-- written by seshi capture install; seshi capture uninstall removes it -->";
@@ -83,20 +83,40 @@ export function skillFile(skillsDir: string): string {
   return join(skillsDir, CAPTURE_COMMAND, "SKILL.md");
 }
 
-/** Commands that run seshi for this agent; without a recorded one, the skill seshi wrote names it. */
+function skillProgram(text: string): string | undefined {
+  return /^- Off: run `(.+) capture off --session --agent <agent>`/m.exec(text)?.[1];
+}
+
+export function installedSkillProgram(skillsDir: string): string | undefined {
+  try {
+    const text = readTextFile(skillFile(skillsDir));
+    return text?.includes(SKILL_MARKER) ? skillProgram(text) : undefined;
+  } catch {
+    return undefined; // The skill is optional.
+  }
+}
+
+function ownsSkill(text: string | undefined, context?: InstallContext): boolean {
+  if (!text?.includes(SKILL_MARKER)) return false;
+  if (!context || context.recorded === null) return true;
+  const program = skillProgram(text);
+  if (!program) return true; // Older skills did not include the launcher.
+  const known = [
+    commandLine(context.command),
+    ...(context.recorded ? [commandLine(context.recorded)] : []),
+    ...(context.legacyPrograms ?? []),
+  ];
+  return isSeshiCommand(program, known);
+}
+
+/** Commands that run seshi for this agent; a tracked legacy install may also be identified by the skill it wrote. */
 export function installedCommandLines(context: InstallContext, skillsDir: string): string[] {
   const lines = [commandLine(context.command), ...(context.legacyPrograms ?? [])];
   if (context.recorded) lines.push(commandLine(context.recorded));
-  else {
-    try {
-      const skill = readTextFile(skillFile(skillsDir));
-      const previous = skill?.includes(SKILL_MARKER)
-        ? /^- Off: run `(.+) capture off --session --agent <agent>`/m.exec(skill)?.[1]
-        : undefined;
-      if (previous) lines.push(previous);
-    } catch {
-      // The skill is optional.
-    }
+  else if (context.recorded === null) {
+    const previous = installedSkillProgram(skillsDir);
+    if (previous) lines.push(previous);
+    lines.push("seshi"); // Older installs could leave both the wrapper and the default hooks.
   }
   return [...new Set(lines)];
 }
@@ -126,12 +146,16 @@ function linkOf(path: string): string | undefined {
 }
 
 /** Why install leaves the skill at `path` as it is, if it does: it is someone else's, or a link. */
-function blockedSkill(path: string, verb: "was" | "is"): string | undefined {
+function blockedSkill(
+  path: string,
+  verb: "was" | "is",
+  context?: InstallContext,
+): string | undefined {
   if (linkOf(path) !== undefined) {
     return `${path} is a link or in a linked folder, so it ${verb} left as it is`;
   }
   const existing = readTextFile(path);
-  return existing !== undefined && !existing.includes(SKILL_MARKER)
+  return existing !== undefined && !ownsSkill(existing, context)
     ? `${path} is someone else's skill, so it ${verb} left as it is`
     : undefined;
 }
@@ -149,11 +173,12 @@ function unwritableNote(skillsDir: string, error: unknown, verb: "was" | "is"): 
 export function installSkill(
   skillsDir: string,
   command: readonly string[],
+  context?: InstallContext,
 ): { changed: string[]; notes: string[] } {
   const path = skillFile(skillsDir);
   let changed: string[];
   try {
-    const blocked = blockedSkill(path, "was");
+    const blocked = blockedSkill(path, "was", context);
     if (blocked !== undefined) return { changed: [], notes: [blocked] };
     changed = writeChangedFile(path, captureSkill(command)) ? [path] : [];
   } catch (error) {
@@ -161,7 +186,7 @@ export function installSkill(
   }
   const old = oldSkillFile(skillsDir);
   try {
-    const removed = removeOne(old);
+    const removed = removeOne(old, context);
     return {
       changed,
       notes: [
@@ -204,11 +229,12 @@ function assertWritableDir(dir: string): void {
 export function planSkill(
   skillsDir: string,
   command: readonly string[],
+  context?: InstallContext,
 ): { files: PlannedFile[]; notes: string[] } {
   const path = skillFile(skillsDir);
   let file: PlannedFile;
   try {
-    const blocked = blockedSkill(path, "is");
+    const blocked = blockedSkill(path, "is", context);
     if (blocked !== undefined) return { files: [], notes: [blocked] };
     file = plannedText(path, captureSkill(command), `the /${CAPTURE_COMMAND} skill`);
     if (file.action !== "unchanged") assertWritableDir(dirname(path));
@@ -217,7 +243,7 @@ export function planSkill(
   }
   const old = oldSkillFile(skillsDir);
   try {
-    if (!isOurSkill(old)) return { files: [file], notes: [] };
+    if (!isOurSkill(old, context)) return { files: [file], notes: [] };
     const removeIn = linkOf(old) === dirname(old) ? skillsDir : dirname(old);
     accessSync(removeIn, constants.W_OK);
     return {
@@ -238,7 +264,10 @@ export function planSkill(
 /** Remove the skill from `skillsDir`, under its name and its old one, where the skill there is
  * seshi's. A folder seshi cannot change (a read-only mount) keeps the skill, with a note: the
  * uninstall goes on. */
-export function removeSkill(skillsDir: string): { changed: string[]; notes: string[] } {
+export function removeSkill(
+  skillsDir: string,
+  context?: InstallContext,
+): { changed: string[]; notes: string[] } {
   const changed: string[] = [];
   const notes: string[] = [];
   const left = (path: string, error: unknown) =>
@@ -249,7 +278,7 @@ export function removeSkill(skillsDir: string): { changed: string[]; notes: stri
   // where a file has the old name) stops the uninstall with both in place.
   const ours = [skillFile(skillsDir), oldSkillFile(skillsDir)].filter((path) => {
     try {
-      return isOurSkill(path);
+      return isOurSkill(path, context);
     } catch (error) {
       left(path, error);
       return false;
@@ -257,7 +286,7 @@ export function removeSkill(skillsDir: string): { changed: string[]; notes: stri
   });
   for (const path of ours) {
     try {
-      const removed = removeOne(path);
+      const removed = removeOne(path, context);
       changed.push(...removed.changed);
       notes.push(...removed.notes);
     } catch (error) {
@@ -269,13 +298,19 @@ export function removeSkill(skillsDir: string): { changed: string[]; notes: stri
 
 /** The skill's entry in an installer's status. A skills folder seshi cannot read leaves it
  * unknown, with a note, so the status of the hooks still shows. */
-export function skillStatus(skillsDir: string): {
+export function skillStatus(
+  skillsDir: string,
+  context?: InstallContext,
+): {
   file: { path: string; present: boolean; ours: boolean };
   notes: string[];
 } {
   const path = skillFile(skillsDir);
   try {
-    return { file: { path, present: existsSync(path), ours: isOurSkill(path) }, notes: [] };
+    return {
+      file: { path, present: existsSync(path), ours: isOurSkill(path, context) },
+      notes: [],
+    };
   } catch (error) {
     return {
       file: { path, present: false, ours: false },
@@ -297,8 +332,8 @@ function notWritable(error: unknown): string {
 /** Remove the skill at `path` when it is seshi's, and its folder once nothing else is in it: a
  * file someone keeps beside it stays. A folder that is a link goes as a link: what it points to
  * stays. */
-function removeOne(path: string): { changed: string[]; notes: string[] } {
-  if (!isOurSkill(path)) return { changed: [], notes: [] };
+function removeOne(path: string, context?: InstallContext): { changed: string[]; notes: string[] } {
+  if (!isOurSkill(path, context)) return { changed: [], notes: [] };
   const folder = dirname(path);
   if (linkOf(path) === folder) {
     // On Windows a linked folder (junction or directory symlink) is removed with rmdir, not unlink.
@@ -328,9 +363,9 @@ function removeOne(path: string): { changed: string[]; notes: string[] } {
 
 /** Whether the skill at `path` is seshi's: its text, read through any link, has seshi's marker. A
  * link that loops, or that reaches a file where a folder should be, holds no skill. */
-export function isOurSkill(path: string): boolean {
+export function isOurSkill(path: string, context?: InstallContext): boolean {
   try {
-    return readTextFile(path)?.includes(SKILL_MARKER) ?? false;
+    return ownsSkill(readTextFile(path), context);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if ((code === "ELOOP" || code === "ENOTDIR") && linkOf(path) !== undefined) return false;

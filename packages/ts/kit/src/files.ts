@@ -128,14 +128,39 @@ export function commandLine(words: readonly string[]): string {
 export function commandWords(line: string): string[] {
   return [...line.matchAll(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+|["'])+/g)].map((word) =>
     [...word[0].matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|([^"']+|["'])/g)]
-      .map((m) => m[1]?.replace(/\\(["\\])/g, "$1") ?? m[2] ?? (m[3] as string))
+      .map((m) => {
+        const quoted = m[1];
+        if (quoted === undefined) return m[2] ?? (m[3] as string);
+        // A conventional UNC path starts with two literal backslashes inside the quotes.
+        if (/^\\\\[^\\]/.test(quoted)) return quoted;
+        return quoted.replace(/\\(["\\])/g, "$1");
+      })
       .join(""),
   );
 }
 
-/** `line` as `commandLine` writes it, so programs compare whatever their quoting or spacing. */
+/** Return literal arguments only when quotes and separators can be normalized without changing
+ * execution. A native Windows executable is also accepted in the spelling used by --command. */
+function literalCommandWords(line: string): string[] | undefined {
+  const executable = /^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"]+))(?=[ \t]|$)/.exec(line);
+  const path = executable?.[1] ?? executable?.[2] ?? executable?.[3];
+  if (executable && path && /^(?:[A-Za-z]:\\|\\\\[^\\])/.test(path)) {
+    line = executable[0].replaceAll("\\", "/") + line.slice(executable[0].length);
+  }
+  if (/[\r\n$`!%\\]/.test(line)) return undefined;
+  // Quoted wildcard and operator characters are literal; unquoted ones are shell syntax.
+  const bare = line.replace(/"[^"]*"|'[^']*'/g, "x");
+  if (/[^\w@+=:,./ \t-]/.test(bare)) return undefined;
+  const words = commandWords(line);
+  // Quoting the name in a leading assignment changes how the shell treats it.
+  if (/^[A-Za-z_]\w*=/.test(words[0] ?? "") || words.some((word) => /['"]/.test(word)))
+    return undefined;
+  return words;
+}
+
 export function normalCommandLine(line: string): string {
-  return commandLine(commandWords(line));
+  const words = literalCommandWords(line);
+  return words ? commandLine(words) : line;
 }
 
 function commandWord(word: string): string {
@@ -145,18 +170,21 @@ function commandWord(word: string): string {
   return `"${body}"`;
 }
 
-/** Whether `program` runs seshi: one of `known`, a `seshi` binary, or `seshi` through a package runner. */
+/** A direct seshi executable and its standard package runners use the same default profile. */
+function standardSeshiCommand(program: string): boolean {
+  const words = literalCommandWords(program);
+  if (!words) return false;
+  if (words.length === 1) return /^(?:.*[/\\])?seshi(?:\.exe)?$/i.test(words[0] ?? "");
+  return /^(?:npx(?: (?:-y|--yes))?|bunx|pnpm exec|npm exec --) seshi$/.test(commandLine(words));
+}
+
+/** Match a known launcher. Standard launchers are interchangeable within the default profile. */
 export function isSeshiCommand(program: string, known: readonly string[]): boolean {
   const normal = normalCommandLine(program);
-  if (
-    known.some((k) => k === program || normalCommandLine(k) === normal) ||
-    /^(?:npx(?: (?:-y|--yes))?|bunx|pnpm exec|npm exec --) seshi$/.test(normal)
-  )
-    return true;
-  const quoted = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)')$/.exec(program);
-  const path = quoted?.[1] ?? quoted?.[2] ?? program;
-  if (!quoted && !/^[\w@%+=:,./\\-]+$/.test(path)) return false;
-  return /^(?:.*[/\\])?seshi(?:\.exe)?$/i.test(path);
+  if (known.some((k) => k === program || normalCommandLine(k) === normal)) return true;
+  return (
+    standardSeshiCommand(program) && (!known.some(Boolean) || known.some(standardSeshiCommand))
+  );
 }
 
 /** Whether `command` is `<program> hook <agent> <event>` with a program that runs seshi. */
@@ -166,7 +194,7 @@ export function isSeshiHook(
   own: string | readonly string[] = [],
 ): boolean {
   if (typeof command !== "string") return false;
-  const match = /^(.+?)\s+hook\s+([\w-]+)\s+[A-Za-z][\w-]*$/.exec(command);
+  const match = /^(.+?)[ \t]+hook[ \t]+([\w-]+)[ \t]+[A-Za-z][\w-]*[ \t]*$/.exec(command);
   return (
     match?.[1] !== undefined &&
     match[2] === agent &&
@@ -179,6 +207,6 @@ export function isSeshiStatusline(command: unknown, own: string | readonly strin
   const programs = typeof own === "string" ? [own] : own;
   if (programs.some((p) => command === `${p} statusline` || command.startsWith(`${p} statusline `)))
     return true;
-  const match = /^(.+?)\s+statusline(?:\s|$)/.exec(command);
+  const match = /^(.+?)[ \t]+statusline(?:[ \t]|$)/.exec(command);
   return match?.[1] !== undefined && isSeshiCommand(match[1], programs);
 }
