@@ -29,7 +29,8 @@ paths and results are already separate fields; the transcript itself is never st
    than its call is caught too: the session's `metadata.json` keeps the withheld calls' ids.
 2. **Your text rules**, in pack order, each where its `applies_to` says.
 3. **The built-in secret patterns**: provider tokens, credential assignments, bearer headers,
-   JWTs, connection URLs, private-key blocks, and the entropy pass.
+   JWTs, connection URLs, private-key blocks, keys shaped `vendor_<random>` from providers no
+   rule names (`prefixed-token`), and the entropy pass.
 
 A session from a place the org lists in `[capture] redact_tool_calls` (the server's list, with
 a laptop's own `capture.redact_tool_calls`) goes through one pass more first: every string of

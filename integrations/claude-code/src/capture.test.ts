@@ -405,6 +405,33 @@ describe("the installer (F9.6)", () => {
     expect(again.hooks.Stop[1].hooks[0].command).toBe("seshi hook claude-code Stop");
   });
 
+  it("preserves other programs using the same hook arguments and each session-start matcher", async () => {
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    const audit = { type: "command", command: "/opt/team/audit hook claude-code Stop" };
+    const statusLine = { command: "/opt/team/audit statusline" };
+    const groups = ["startup", "resume"].map((matcher) => ({
+      matcher,
+      hooks: [{ type: "command", command: "seshi hook claude-code SessionStart" }],
+    }));
+    writeFileSync(
+      settings(),
+      JSON.stringify({ hooks: { Stop: [{ hooks: [audit] }], SessionStart: groups }, statusLine }),
+    );
+    await claudeCodeInstaller.install(context());
+    await claudeCodeInstaller.install(context());
+    const after = JSON.parse(readFileSync(settings(), "utf8"));
+    expect(after.hooks.Stop[0].hooks).toEqual([audit]);
+    expect(after.hooks.SessionStart.map((g: { matcher: string }) => g.matcher)).toEqual([
+      "startup",
+      "resume",
+    ]);
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual({
+      hooks: { Stop: [{ hooks: [audit] }] },
+      statusLine,
+    });
+  });
+
   it("runs someone else's status line before its own, keeps their skill, and says so", async () => {
     mkdirSync(join(home, ".claude", "skills", "session-capture"), { recursive: true });
     const theirs = { type: "command", command: "~/.claude/my-line.py", padding: 1 };
@@ -432,6 +459,50 @@ describe("the installer (F9.6)", () => {
     // Uninstall puts theirs back.
     const removed = await claudeCodeInstaller.uninstall(context());
     expect(removed.changed).toContain(chain);
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
+  it("keeps the line it chains when someone quoted the saved file's path by hand", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { type: "command", command: "~/.claude/my-line.py" };
+    writeFileSync(settings(), JSON.stringify({ statusLine: theirs }));
+    await claudeCodeInstaller.install(context());
+    const chain = chainedStatusPath(context());
+    const quoted = `/opt/seshi/bin/seshi statusline --chain "${chain}"`;
+    const edited = JSON.parse(readFileSync(settings(), "utf8"));
+    writeFileSync(
+      settings(),
+      JSON.stringify({ statusLine: { ...edited.statusLine, command: quoted } }),
+    );
+    // Still chained: install keeps the saved line and seshi's runs it first.
+    await claudeCodeInstaller.install(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine.command).toBe(
+      commandLine(["/opt/seshi/bin/seshi", "statusline", "--chain", chain]),
+    );
+    writeFileSync(
+      settings(),
+      JSON.stringify({ statusLine: { ...edited.statusLine, command: quoted } }),
+    );
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
+  it("knows its status line by the command install ran it with, whatever its name", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { type: "command", command: "~/.claude/my-line.py" };
+    writeFileSync(settings(), JSON.stringify({ statusLine: theirs }));
+    const wrapped = { ...host, command: ["/opt/tools/session-wrapper"] };
+    await claudeCodeInstaller.install(wrapped);
+    // A second install leaves theirs saved, rather than saving its own line, which would run itself.
+    await claudeCodeInstaller.install(wrapped);
+    const chain = chainedStatusPath(wrapped);
+    expect(JSON.parse(readFileSync(chain, "utf8"))).toEqual({ statusLine: theirs });
+    expect((await claudeCodeInstaller.status(wrapped)).notes).toEqual([
+      expect.stringContaining(`yours is kept in ${chain}`),
+    ]);
+    await claudeCodeInstaller.uninstall(wrapped);
     expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
     expect(existsSync(chain)).toBe(false);
   });

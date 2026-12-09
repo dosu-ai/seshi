@@ -1,7 +1,7 @@
 import { BUILTIN_PACK_TOML } from "./generated/builtin-pack";
 import { parsePackToml, type RulePack } from "./pack";
 
-export const BUILTIN_RULES_VERSION = "seshi/rules/3";
+export const BUILTIN_RULES_VERSION = "seshi/rules/4";
 
 export const BUILTIN_PACK_ID = "builtin";
 

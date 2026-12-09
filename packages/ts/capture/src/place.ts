@@ -1,8 +1,23 @@
 import { realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from "node:path";
 import { repoLabel } from "@seshi/kit";
-import { GIT_CONFIG_MAX_BYTES, REPO_FILE_MAX_BYTES, readUntrustedRepoFile } from "./files";
-import { normalizeRemote, type Place, type RepoConfig } from "./rules";
+import {
+  GIT_CONFIG_MAX_BYTES,
+  REPO_FILE_MAX_BYTES,
+  readUntrustedRepoFile,
+  tryRealpath,
+} from "./files";
+import { type CheckoutFolder, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -214,6 +229,118 @@ export function parseRepoConfig(text: string | undefined): RepoConfig {
   return config;
 }
 
+/** The main checkout of a worktree that lives outside it, links resolved: the folder its shared
+ * `.git` is in, or a submodule's, which its git folder names in `core.worktree`. None for a
+ * checkout, a worktree inside its checkout (it already has the checkout's rules), a bare repo, or
+ * a git folder kept elsewhere. */
+function checkoutOutside(
+  repo: { root: string; gitDir: string; commonDir: string },
+  configs: GitConfigs,
+): string | undefined {
+  if (repo.commonDir === repo.gitDir) return undefined;
+  const text = gitConfigOf(configs, repo.commonDir).text ?? "";
+  if (/^(true|yes|on|1)$/i.test(coreSetting(text, "bare") ?? "")) return undefined;
+  const worktree = coreSetting(text, "worktree");
+  const main =
+    worktree !== undefined
+      ? resolve(repo.commonDir, worktree)
+      : basename(repo.commonDir) === ".git"
+        ? dirname(repo.commonDir)
+        : undefined;
+  if (main === undefined) return undefined;
+  const checkout = tryRealpath(main) ?? main;
+  const root = tryRealpath(repo.root) ?? repo.root;
+  return within(root, checkout, process.platform) ? undefined : checkout;
+}
+
+/** Each git folder's config as `placeOf` has read it, so it reads each once. */
+type GitConfigs = Map<string, { text?: string; invalid?: string }>;
+
+function gitConfigOf(configs: GitConfigs, gitDir: string): { text?: string; invalid?: string } {
+  let config = configs.get(gitDir);
+  if (config === undefined) {
+    config = repoFile(join(gitDir, "config"), "git's config", GIT_CONFIG_MAX_BYTES);
+    configs.set(gitDir, config);
+  }
+  return config;
+}
+
+/** A `[core]` setting of a git config file, the last one written; undefined when unset. */
+function coreSetting(configText: string, key: string): string | undefined {
+  let core = false;
+  let value: string | undefined;
+  for (const raw of configText.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("[")) {
+      core = /^\[core\]/i.test(line);
+      continue;
+    }
+    const setting = core ? /^([A-Za-z][\w-]*)\s*=\s*(.*)$/.exec(line) : null;
+    if (setting?.[1]?.toLowerCase() === key) {
+      value = setting[2]?.trim().replace(/^"(.*)"$/, "$1");
+    }
+  }
+  return value;
+}
+
+/** `checkout`'s subfolder `path` (`/`-separated), joined for `platform`: a drive or share root
+ * (`D:\\`) already ends in a separator. */
+export function inFolder(checkout: string, path: string | undefined, platform: NodeJS.Platform) {
+  if (!path) return checkout;
+  return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
+}
+
+/** `path` with its existing part's links resolved and the rest appended, so a folder only the
+ * worktree's branch has still lands under the checkout's link. */
+function realAsFarAsItGoes(path: string): string | undefined {
+  const rest: string[] = [];
+  for (let at = path; ; ) {
+    const real = tryRealpath(at);
+    if (real !== undefined) return rest.length > 0 ? join(real, ...rest.reverse()) : real;
+    const parent = dirname(at);
+    if (parent === at) return undefined;
+    rest.push(basename(at));
+    at = parent;
+  }
+}
+
+/** The same folder in each main checkout of a worktree it is in, nearest first, through submodules
+ * and nested worktrees. A folder reached through a link is mapped by both its names, also when
+ * the link leaves the worktree, and each is resolved again by the checkout's own links. */
+function inMainCheckouts(
+  cwd: string,
+  real: string | undefined,
+  repo: ReturnType<typeof findRepo>,
+  configs: GitConfigs,
+): CheckoutFolder[] {
+  const found = new Map<string, CheckoutFolder>();
+  const platform = process.platform;
+  for (const start of real === undefined ? [repo] : [repo, findRepo(cwd)]) {
+    for (let at = start; at !== undefined; ) {
+      const checkout = checkoutOutside(at, configs);
+      const root = at.root;
+      const worktree = tryRealpath(root) ?? root;
+      for (const folder of checkout === undefined ? [] : [cwd, real]) {
+        if (checkout === undefined || folder === undefined || !within(folder, root, platform)) {
+          continue;
+        }
+        const there = inFolder(checkout, pathInRepo(root, folder), platform);
+        const resolved = realAsFarAsItGoes(there);
+        const mirror: CheckoutFolder = {
+          checkout,
+          worktree,
+          cwd: there,
+          ...(resolved !== undefined && resolved !== there ? { real: resolved } : {}),
+        };
+        found.set(JSON.stringify(mirror), mirror);
+      }
+      const parent = dirname(root);
+      at = parent === root ? undefined : findRepo(parent);
+    }
+  }
+  return [...found.values()];
+}
+
 /** Where `cwd` is: its repo, the repo's rules, remotes and branch. `cwd` undefined gives a place
  * the rules refuse (unknown). */
 export function placeOf(cwd: string | undefined): Place {
@@ -224,6 +351,9 @@ export function placeOf(cwd: string | undefined): Place {
     if (real !== cwd) place.real = real;
   } catch {}
   const repo = findRepo(place.real ?? cwd);
+  const configs: GitConfigs = new Map();
+  const mirrors = inMainCheckouts(cwd, place.real, repo, configs);
+  if (mirrors.length > 0) place.checkoutFolders = mirrors;
   if (repo) {
     if (repo.invalid !== undefined) {
       place.repo = {
@@ -236,7 +366,7 @@ export function placeOf(cwd: string | undefined): Place {
     }
     const head = repoFile(join(repo.gitDir, "HEAD"), "git's HEAD");
     const config = repoFile(join(repo.root, REPO_CONFIG), REPO_CONFIG);
-    const git = repoFile(join(repo.commonDir, "config"), "git's config", GIT_CONFIG_MAX_BYTES);
+    const git = gitConfigOf(configs, repo.commonDir);
     const invalid = config.invalid ?? head.invalid ?? git.invalid;
     const branch = headBranch(head.text);
     const remote = repoRemote(git.text ?? "");

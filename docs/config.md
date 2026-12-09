@@ -766,7 +766,10 @@ path = "~/code/monorepo/packages/billing"
 **Capture rules** ([capture.md](capture.md#what-is-captured)). `capture.enabled` is the
 global level, on by default once capture is installed; `seshi capture off|on` sets it.
 `[[capture.paths]]` are personal folder rules (`seshi capture off|on --path <folder>` adds or
-changes one); the longest matching folder decides. `capture.remotes` is the org rule, meant to
+changes one); the longest matching folder decides. A worktree outside its checkout is also off
+where the checkout's own rule turns capture off, unless a rule in the worktree turns capture on
+at least as deep below the worktree as that rule is below the checkout; the checkout's rules
+that turn capture on don't follow it. `capture.remotes` is the org rule, meant to
 be delivered with a managed CLI config: when it is set, only sessions in a git repo with a
 remote matching one of its patterns are captured (`github.com/acme` matches every repo under
 it; `*` stands for one path segment, `**` for any number, none included). `capture.exclude` is
@@ -783,7 +786,12 @@ which the uploader downloads; this one can only add to it. Each entry is
   everything under it, as in `capture.remotes` (`github.com/acme`: every acme repo there);
 - a folder, starting with `/`, `~`, a drive (`C:\`) or a network share (`\\server`), and
   everything under it: `~/clients` is `~/clients/x`, not `~/clients-old`. Its symbolic links are
-  resolved too (up to its first wildcard).
+  resolved too (up to its first wildcard). A git worktree outside its checkout, such as the
+  ones the GitHub Copilot app makes under `~/.copilot/repos`, is in the folders its checkout is
+  in, and so is a submodule in one: `~/work/payroll` also keeps out its worktrees elsewhere, at
+  the same subfolder. Not for a repo whose git folder is kept apart
+  (`git init --separate-git-dir`): git records no checkout for it, so its worktrees match by
+  their own folders only.
 
 In both, `*` matches within one path segment and `**` across any number of them, none included
 (`~/work/**/secrets` is `~/work/secrets` too). Blank entries and `#` comments are skipped. From
@@ -841,7 +849,9 @@ session runs in; nothing else (no files, no commands). Per key, highest first:
 
 1. the `[[labels.paths]]` entries the session's folder is in, the longest folder first
    (matched as `[[capture.paths]]` is: `~` is the home folder, whole folder names only, and
-   symbolic links resolved);
+   symbolic links resolved). A git worktree outside its checkout also has the entries its
+   checkout's same folder is in, the deepest below the worktree or the checkout first, the
+   worktree's own first on a tie;
 2. `[labels]`;
 3. `[labels]` in the repo's committed `.seshi/config.toml`, plain strings only.
 

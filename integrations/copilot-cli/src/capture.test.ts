@@ -223,6 +223,21 @@ describe("Copilot CLI's files", () => {
     expect(existsSync(chain)).toBe(false);
   });
 
+  it("knows its status line by the command install ran it with, whatever its name", async () => {
+    const settings = settingsPath(context);
+    const theirs = { type: "command", command: "my-line" };
+    mkdirSync(join(home, ".copilot"));
+    writeFileSync(settings, JSON.stringify({ statusLine: theirs }));
+    const wrapped = { ...context, command: ["/opt/tools/session-wrapper"] };
+    await copilotCliInstaller.install(wrapped);
+    await copilotCliInstaller.install(wrapped);
+    const chain = join(home, ".copilot", "seshi-statusline.json");
+    expect(JSON.parse(readFileSync(chain, "utf8")).statusLine).toEqual(theirs);
+    await copilotCliInstaller.uninstall(wrapped);
+    expect(JSON.parse(readFileSync(settings, "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
   it("keeps the comments in a settings.json that has them", async () => {
     const settings = settingsPath(context);
     const text = '\uFEFF{\n  // my model\n  "model": "auto", /* pinned, for now\n   */\n}\n';
