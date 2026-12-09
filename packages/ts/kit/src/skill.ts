@@ -86,8 +86,21 @@ export function skillFile(skillsDir: string): string {
   return join(skillsDir, CAPTURE_COMMAND, "SKILL.md");
 }
 
-/** Commands that run seshi for this agent; without a recorded one, the skill seshi wrote names it. */
+const commandLinesSeen = new WeakMap<InstallContext, Map<string, string[]>>();
+
+/** Commands that run seshi for this agent; without a recorded one, the skill seshi wrote names it.
+ * Worked out once per context: an install's helpers all see the skill as it was before it ran. */
 export function installedCommandLines(context: InstallContext, skillsDir: string): string[] {
+  const seen = commandLinesSeen.get(context) ?? new Map<string, string[]>();
+  commandLinesSeen.set(context, seen);
+  const cached = seen.get(skillsDir);
+  if (cached) return cached;
+  const lines = readCommandLines(context, skillsDir);
+  seen.set(skillsDir, lines);
+  return lines;
+}
+
+function readCommandLines(context: InstallContext, skillsDir: string): string[] {
   const lines = [commandLine(context.command), ...(context.legacyPrograms ?? [])];
   if (context.recorded) lines.push(commandLine(context.recorded));
   else {

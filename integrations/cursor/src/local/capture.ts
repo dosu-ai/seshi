@@ -307,17 +307,15 @@ function hooksConfig(context: InstallContext): { path: string; config: Record<st
 
 export const cursorInstaller: Installer = {
   legacyPrograms(context) {
-    const known = installedCommandLines(context, skillsDir(context));
     const path = hooksPath(context);
     const table = hooksTable(readJsonConfig(path), path);
-    const hooks = CURSOR_EVENTS.map(
-      (event) => [event, list(table[event]).map((h) => h.command)] as const,
+    return legacyHookPrograms(
+      AGENT,
+      CURSOR_EVENTS,
+      (event) => list(table[event]).map((h) => h.command),
+      legacyStatusLine(readJsonConfig(cliConfigPath(context)), statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
     );
-    const evidence = legacyStatusLine(
-      readJsonConfig(cliConfigPath(context)),
-      statusTarget(context),
-    );
-    return legacyHookPrograms(AGENT, hooks, evidence, known);
   },
 
   detect: (host) => existsSync(cursorDir(host)),

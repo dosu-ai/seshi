@@ -459,13 +459,6 @@ export const codexInstaller: Installer = {
     const known = installedCommandLines(context, skillsDir(context));
     const path = hooksPath(context);
     const table = hooksTable(readJsonConfig(path), path);
-    const hooks = LIFECYCLE.map(
-      ({ event }) =>
-        [
-          event,
-          groupsOf(table[event]).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
-        ] as const,
-    );
     const { notify } = readNotify(configPath(context));
     const candidates: string[] = [];
     let words: string[] =
@@ -490,7 +483,13 @@ export const codexInstaller: Installer = {
       if (!knownDefault && isSeshiCommand(program, [])) break;
       words = words.slice(at + HOOK_WORDS.length + 1);
     }
-    const legacy = legacyHookPrograms(AGENT, hooks, (p) => candidates.includes(p), known);
+    const legacy = legacyHookPrograms(
+      AGENT,
+      LIFECYCLE.map(({ event }) => event),
+      (event) => groupsOf(table[event]).flatMap((g) => (g.hooks ?? []).map((h) => h.command)),
+      (p) => candidates.includes(p),
+      known,
+    );
     const identified = [...known, ...legacy.programs];
     const outer = candidates[0];
     // Naming a previously unknown outer wrapper identifies that wrapper only.

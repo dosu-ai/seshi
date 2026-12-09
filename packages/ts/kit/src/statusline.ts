@@ -44,11 +44,18 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * install, an unknown hook may replace ours when its event has no known hook. */
 export function legacyHookPrograms(
   agent: string,
-  hooks: readonly (readonly [string, readonly unknown[]])[],
+  events: readonly string[],
+  commandsOf: (event: string) => readonly unknown[],
   corroborated: (program: string) => boolean,
   known: readonly string[],
-): { programs: string[]; unresolved: string[]; possibleReplacements: string[] } {
-  const events = new Map<string, Set<string>>();
+): {
+  programs: string[];
+  unresolved: string[];
+  possibleReplacements: string[];
+  recognized: boolean;
+} {
+  const hooks = events.map((event) => [event, commandsOf(event)] as const);
+  const programs = new Map<string, Set<string>>();
   for (const [event, entries] of hooks) {
     const form = new RegExp(
       `^(.+?)[ \\t]+hook[ \\t]+${escaped(agent)}[ \\t]+${escaped(event)}[ \\t]*$`,
@@ -56,13 +63,13 @@ export function legacyHookPrograms(
     for (const entry of entries) {
       const program = typeof entry === "string" ? form.exec(entry)?.[1] : undefined;
       if (!program) continue;
-      const seen = events.get(program) ?? new Set<string>();
+      const seen = programs.get(program) ?? new Set<string>();
       seen.add(event);
-      events.set(program, seen);
+      programs.set(program, seen);
     }
   }
   const ownEvents = new Set<string>();
-  const candidates = [...events].filter(([program, seen]) => {
+  const candidates = [...programs].filter(([program, seen]) => {
     if (!isSeshiCommand(program, known)) return true;
     for (const event of seen) ownEvents.add(event);
     return false;
@@ -73,7 +80,7 @@ export function legacyHookPrograms(
   const recovered = candidates
     .filter(([program, seen]) => seen.size === hooks.length && corroborated(program))
     .map(([program]) => program);
-  const recognized = recovered.length > 0 || candidates.length < events.size;
+  const recognized = recovered.length > 0 || candidates.length < programs.size;
   const ambiguous = candidates
     .filter(
       ([program, seen]) =>
@@ -81,7 +88,7 @@ export function legacyHookPrograms(
         (!recognized || seen.size === hooks.length || corroborated(program)),
     )
     .map(([program]) => program);
-  return { programs: recovered, unresolved: ambiguous, possibleReplacements };
+  return { programs: recovered, unresolved: ambiguous, possibleReplacements, recognized };
 }
 
 /** Whether the status line, or the saved one, is exactly what seshi writes for a program. */

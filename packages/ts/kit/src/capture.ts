@@ -185,6 +185,8 @@ export interface Installer {
     nested?: string[];
     /** Unknown programs in hook position for an event with no recognized capture hook. */
     possibleReplacements?: string[];
+    /** Whether some hook in seshi's form is seshi's, by its program or another seshi setting. */
+    recognized?: boolean;
   };
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
