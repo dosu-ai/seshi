@@ -2,8 +2,9 @@
  * own `sql` (the server's `POST /v1/sql`, or a serverless laptop's index), with what the caller
  * may read. Nothing is stored or cached: every load asks again. */
 
-import type { SqlRequest, SqlResult, SqlSchema } from "@seshi/model";
-import { INSIGHT_PANELS, type InsightFilter, insightSql } from "@seshi/search";
+import { shellWord } from "@seshi/capture";
+import type { SqlDialect, SqlRequest, SqlResult, SqlSchema } from "@seshi/model";
+import { INSIGHT_PANELS, type InsightFilter, insightSql, SQL_MAX_ROWS } from "@seshi/search";
 import { failureOf } from "../doctor/deps";
 import type { InsightPanelView, InsightsView } from "./types";
 
@@ -14,19 +15,13 @@ export interface InsightsSource {
   sqlSchema(): Promise<SqlSchema>;
 }
 
-/** The most rows a panel asks for (`sql`'s own limit). The daily panel asks newest first, so a
- * window with more day and model pairs loses its oldest days. */
-const MAX_ROWS = 1000;
-
-/** `value` as one POSIX shell word: single-quoted, so nothing in it is expanded. */
-export function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
+/** Panels run at once: `sql` takes at most two statements from one caller at a time. */
+const AT_ONCE = 2;
 
 const messageOf = (err: unknown) => failureOf(err).message;
 
 export class InsightsApi {
-  private dialect: SqlSchema["dialect"] | undefined;
+  private dialect: SqlDialect | undefined;
 
   constructor(
     private readonly source: InsightsSource | undefined,
@@ -36,8 +31,6 @@ export class InsightsApi {
   async insights(filter: InsightFilter): Promise<InsightsView> {
     const view: InsightsView = {
       days: filter.days,
-      ...(filter.agent !== undefined ? { agent: filter.agent } : {}),
-      ...(filter.repo !== undefined ? { repo: filter.repo } : {}),
       where: this.source?.where ?? "nowhere",
       panels: {},
     };
@@ -51,18 +44,15 @@ export class InsightsApi {
       view.error = messageOf(err);
       return view;
     }
-    view.dialect = this.dialect;
-    // One at a time: a serverless laptop catches its index up before each statement.
-    for (const panel of INSIGHT_PANELS) {
-      const sql = insightSql(this.dialect, panel, filter);
-      const flags = `--since ${filter.days}d${this.options.includePrivate ? " --include-private" : ""}`;
-      const shown: InsightPanelView = { sql, command: `seshi sql ${flags} ${shellQuote(sql)}` };
+    const dialect = this.dialect;
+    const source = this.source;
+    const flags = `--since ${filter.days}d${this.options.includePrivate ? " --include-private" : ""}`;
+    const run = async (panel: (typeof INSIGHT_PANELS)[number]) => {
+      const sql = insightSql(dialect, panel, filter);
+      const shown: InsightPanelView = { sql, command: `seshi sql ${flags} ${shellWord(sql)}` };
       try {
-        const result = await this.source.sql({
-          sql,
-          since: `${filter.days}d`,
-          max_rows: MAX_ROWS,
-        });
+        // The daily panel asks newest first, so an answer cut at the limit loses the oldest days.
+        const result = await source.sql({ sql, since: `${filter.days}d`, max_rows: SQL_MAX_ROWS });
         shown.columns = result.columns.map((c) => c.name);
         shown.rows = result.rows;
         if (result.truncated) shown.truncated = true;
@@ -73,7 +63,14 @@ export class InsightsApi {
         shown.error = messageOf(err);
       }
       view.panels[panel] = shown;
+    };
+    for (let i = 0; i < INSIGHT_PANELS.length; i += AT_ONCE) {
+      await Promise.all(INSIGHT_PANELS.slice(i, i + AT_ONCE).map(run));
     }
+    // In the panels' own order, whatever order they answered in.
+    view.panels = Object.fromEntries(
+      INSIGHT_PANELS.flatMap((p) => (view.panels[p] ? [[p, view.panels[p]]] : [])),
+    );
     return view;
   }
 }

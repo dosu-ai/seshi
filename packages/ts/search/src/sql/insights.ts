@@ -9,9 +9,6 @@ import { sqlString } from "./views";
 export const INSIGHT_PANELS = ["totals", "daily", "models", "sessions", "repos", "facets"] as const;
 export type InsightPanel = (typeof INSIGHT_PANELS)[number];
 
-/** The windows the page offers, in days: `sql` reads at most 400. */
-export const INSIGHT_DAYS = [7, 30, 90] as const;
-
 export interface InsightFilter {
   /** Calls started in the last `days` days; sessions overlapping them (the request's `since`). */
   days: number;

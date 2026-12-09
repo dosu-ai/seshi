@@ -126,12 +126,11 @@ export interface InsightPanelView {
   error?: string;
 }
 
+/** The windows the Insights page offers, in days. */
+export const INSIGHT_DAYS = [7, 30, 90] as const;
+
 export interface InsightsView {
   days: number;
-  agent?: string;
-  repo?: string;
-  /** The index's dialect; absent when it could not be asked. */
-  dialect?: "sqlite" | "duckdb";
   /** Where the answers come from, in words. */
   where: string;
   /** Why no panel could run: no backend, or the index refused its schema. */

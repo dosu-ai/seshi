@@ -3,11 +3,9 @@
 
 import type { SqlDialect } from "@seshi/model";
 import { expect } from "vitest";
-import { callsOf, FIXTURE_NOW, FIXTURE_SESSIONS, type FixtureSession } from "./fixture";
+import { callsOf, DAY, FIXTURE_NOW, FIXTURE_SESSIONS, type FixtureSession } from "./fixture";
 import { type InsightFilter, type InsightPanel, insightSql } from "./insights";
 import type { SqlCaller, SqlService } from "./service";
-
-const DAY = 86_400_000;
 
 /** The sessions an admin sees in the window that `filter` keeps, with their fixture number. */
 function kept(filter: InsightFilter): { s: FixtureSession; n: number }[] {
@@ -91,8 +89,29 @@ export function insightAnswer(panel: InsightPanel, filter: InsightFilter): unkno
   }
 }
 
-/** Run `panel` in `dialect` as an admin and expect the fixture's answer. The sessions panel's
- * `started_at` (a time, typed by dialect) is checked to be there, then left out. */
+/** `rows` as `insightAnswer` gives them: the sessions panel's `started_at` (a time, typed by
+ * dialect) is checked to be there, then left out. */
+export function comparableRows(
+  panel: InsightPanel,
+  names: string[],
+  rows: unknown[][],
+): unknown[][] {
+  if (panel !== "sessions") return rows;
+  expect(names).toEqual([
+    "owner",
+    "agent",
+    "session_id",
+    "repo",
+    "started_at",
+    "calls",
+    "tokens",
+    "usd",
+  ]);
+  for (const row of rows) expect(row[4]).toBeTruthy();
+  return rows.map((row) => [...row.slice(0, 4), ...row.slice(5)]);
+}
+
+/** Run `panel` in `dialect` as an admin and expect the fixture's answer. */
 export async function expectInsight(
   service: SqlService,
   caller: SqlCaller,
@@ -104,20 +123,6 @@ export async function expectInsight(
     sql: insightSql(dialect, panel, filter),
     since: `${filter.days}d`,
   });
-  let rows = result.rows;
-  if (panel === "sessions") {
-    expect(result.columns.map((c) => c.name)).toEqual([
-      "owner",
-      "agent",
-      "session_id",
-      "repo",
-      "started_at",
-      "calls",
-      "tokens",
-      "usd",
-    ]);
-    for (const row of rows) expect(row[4]).toBeTruthy();
-    rows = rows.map((row) => [...row.slice(0, 4), ...row.slice(5)]);
-  }
-  expect(rows).toEqual(insightAnswer(panel, filter));
+  const names = result.columns.map((c) => c.name);
+  expect(comparableRows(panel, names, result.rows)).toEqual(insightAnswer(panel, filter));
 }

@@ -1,4 +1,4 @@
-import type { InsightPanelView, InsightsView } from "../types";
+import { INSIGHT_DAYS, type InsightPanelView, type InsightsView } from "../types";
 import { api } from "./api";
 import { h, replace } from "./dom";
 import { sessionHref } from "./list";
@@ -152,11 +152,7 @@ const seriesClass = (series: Map<string, number>, model: string) =>
 /** UTC days from `days` ago to today, as `YYYY-MM-DD`: the window starts `days` days before now,
  * partway through that first day. */
 function daysOf(days: number): string[] {
-  const today = Date.UTC(
-    new Date().getUTCFullYear(),
-    new Date().getUTCMonth(),
-    new Date().getUTCDate(),
-  );
+  const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
   return Array.from({ length: days + 1 }, (_, i) =>
     new Date(today - (days - i) * 86_400_000).toISOString().slice(0, 10),
   );
@@ -403,7 +399,7 @@ export function renderInsights(root: HTMLElement, isCurrent: () => boolean): voi
   const status = h("p", { class: "muted", role: "status" }, "Asking the index…");
   const where = h("p", { class: "muted small" });
   const body = h("div", { class: "insights" });
-  const windowButtons = [7, 30, 90].map((d) =>
+  const windowButtons = INSIGHT_DAYS.map((d) =>
     h(
       "button",
       {
@@ -412,8 +408,8 @@ export function renderInsights(root: HTMLElement, isCurrent: () => boolean): voi
         class: filters.days === d ? "current" : undefined,
         onclick: () => {
           filters.days = d;
-          for (const b of windowButtons) {
-            const on = b.textContent === `${d}d`;
+          for (const [j, b] of windowButtons.entries()) {
+            const on = INSIGHT_DAYS[j] === d;
             b.setAttribute("aria-pressed", String(on));
             b.className = on ? "current" : "";
           }

@@ -10,9 +10,8 @@ import { INSIGHT_PANELS, insightSql, SqlService } from "@seshi/search";
 import { buildFixture, FIXTURE_NOW, HOSTILE_ADMIN, insightAnswer } from "@seshi/search/sql-testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Assets } from "./assets";
-import { InsightsApi, type InsightsSource, shellQuote } from "./insights";
+import { InsightsApi, type InsightsSource } from "./insights";
 import { exploreHandler, TOKEN_HEADER } from "./server";
-import type { InsightsView } from "./types";
 
 let dir: string;
 let service: SqlService;
@@ -55,7 +54,6 @@ describe("InsightsApi", () => {
     asked.length = 0;
     const view = await new InsightsApi(source).insights({ days: 30 });
     expect(view.error).toBeUndefined();
-    expect(view.dialect).toBe("sqlite");
     expect(view.where).toBe("bucket file:///fixture");
     expect(view.as).toBe("ops");
     expect(Object.keys(view.panels)).toEqual([...INSIGHT_PANELS]);
@@ -80,7 +78,6 @@ describe("InsightsApi", () => {
     // The shell reads the quoted word back as the statement, unexpanded.
     const run = Bun.spawnSync(["sh", "-c", `printf %s ${command.slice(command.indexOf("'"))}`]);
     expect(run.stdout.toString()).toBe(view.panels.totals?.sql);
-    expect(shellQuote("it's")).toBe("'it'\\''s'");
   });
 
   it("keeps a panel's failure to that panel", async () => {
@@ -130,9 +127,11 @@ describe("GET /api/insights", () => {
         },
         detail: async () => undefined,
         records: async () => undefined,
+      },
+      insights: {
         insights: async (filter) => {
           filters.push(filter);
-          return { ...filter, where: "here", panels: {} } as InsightsView;
+          return { days: filter.days, where: "here", panels: {} };
         },
       },
       assets: ASSETS,
@@ -142,6 +141,27 @@ describe("GET /api/insights", () => {
   );
   const get = (path: string, token = TOKEN) =>
     serve(new Request(`http://${HOST}${path}`, { headers: { host: HOST, [TOKEN_HEADER]: token } }));
+
+  it("is not found when the server has no insights", async () => {
+    const bare = exploreHandler(
+      {
+        api: {
+          list: () => ({}) as never,
+          detail: async () => undefined,
+          records: async () => undefined,
+        },
+        assets: ASSETS,
+        token: TOKEN,
+      },
+      () => 4321,
+    );
+    const response = await bare(
+      new Request(`http://${HOST}/api/insights`, {
+        headers: { host: HOST, [TOKEN_HEADER]: TOKEN },
+      }),
+    );
+    expect(response.status).toBe(404);
+  });
 
   it("needs the token", async () => {
     expect((await get("/api/insights", "wrong")).status).toBe(401);

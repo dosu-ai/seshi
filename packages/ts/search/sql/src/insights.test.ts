@@ -2,18 +2,24 @@
  * fixture's answer over tables shaped as the `sql` views, in memory (no Lance extension needed). */
 
 import { type DuckDBConnection, DuckDBInstance, type DuckDBType } from "@duckdb/node-api";
-import { INSIGHT_PANELS, type InsightFilter, insightSql } from "@seshi/search";
-import { callsOf, FIXTURE_NOW, FIXTURE_SESSIONS, insightAnswer } from "@seshi/search/sql-testing";
+import { INSIGHT_PANELS, type InsightFilter, insightSql, sqlString } from "@seshi/search";
+import {
+  callsOf,
+  comparableRows,
+  DAY,
+  FIXTURE_NOW,
+  FIXTURE_SESSIONS,
+  insightAnswer,
+} from "@seshi/search/sql-testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkDuckdb } from "./check-duckdb";
 import { jsonValue } from "./engine";
 
-const DAY = 86_400_000;
 let instance: DuckDBInstance;
 let connection: DuckDBConnection;
 
 const literal = (v: string | number | null | undefined) =>
-  v === null || v === undefined ? "NULL" : typeof v === "number" ? String(v) : `'${v}'`;
+  v === null || v === undefined ? "NULL" : typeof v === "number" ? String(v) : sqlString(v);
 const time = (ms: number) => `epoch_ms(${ms})::TIMESTAMPTZ`;
 
 beforeAll(async () => {
@@ -60,12 +66,7 @@ async function rows(sql: string): Promise<{ names: string[]; rows: unknown[][] }
 
 async function expectPanel(panel: (typeof INSIGHT_PANELS)[number], filter: InsightFilter) {
   const got = await rows(insightSql("duckdb", panel, filter));
-  let answer = got.rows;
-  if (panel === "sessions") {
-    expect(got.names[4]).toBe("started_at");
-    answer = answer.map((row) => [...row.slice(0, 4), ...row.slice(5)]);
-  }
-  expect(answer).toEqual(insightAnswer(panel, filter));
+  expect(comparableRows(panel, got.names, got.rows)).toEqual(insightAnswer(panel, filter));
 }
 
 describe("insightSql on DuckDB", () => {

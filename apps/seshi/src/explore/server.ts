@@ -1,9 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { checkInsightFilter, INSIGHT_DAYS, type InsightFilter } from "@seshi/search";
+import { checkInsightFilter, type InsightFilter } from "@seshi/search";
 import type { ExploreApi } from "./api";
 import type { Assets } from "./assets";
 import type { InsightsApi } from "./insights";
-import type { RowFilter } from "./types";
+import { INSIGHT_DAYS, type RowFilter } from "./types";
 
 export const TOKEN_HEADER = "x-seshi-token";
 
@@ -61,11 +61,13 @@ const text = (status: number, message: string, extra = {}) =>
 const json = (status: number, value: unknown) =>
   respond(JSON.stringify(value), status, "application/json; charset=utf-8");
 
-export type ExploreHandler = Pick<ExploreApi, "list" | "detail" | "records"> &
-  Partial<Pick<InsightsApi, "insights">>;
+export type ExploreHandler = Pick<ExploreApi, "list" | "detail" | "records">;
+export type InsightsHandler = Pick<InsightsApi, "insights">;
 
 export interface ExploreServerOptions {
   api: ExploreHandler;
+  /** The Insights page's data; without it `/api/insights` is not found. */
+  insights?: InsightsHandler;
   assets: Assets;
   port?: number;
   token?: string;
@@ -102,10 +104,10 @@ function refuseCrossOrigin(request: Request, allowed: readonly string[]): Respon
 }
 
 export function exploreHandler(
-  options: { api: ExploreHandler; assets: Assets; token: string },
+  options: { api: ExploreHandler; insights?: InsightsHandler; assets: Assets; token: string },
   port: () => number,
 ): (request: Request) => Promise<Response> {
-  const { api, assets, token } = options;
+  const { api, insights, assets, token } = options;
   return async (request) => {
     const p = port();
     const allowed = [`127.0.0.1:${p}`, `localhost:${p}`];
@@ -122,6 +124,7 @@ export function exploreHandler(
         return json(401, { error: "unauthorized", message: "the token is missing or wrong" });
       }
       try {
+        if (path === "/api/insights") return await insightsRoute(insights, url.searchParams);
         return await route(api, path, url.searchParams);
       } catch (err) {
         return json(500, {
@@ -148,7 +151,6 @@ export function exploreHandler(
 
 async function route(api: ExploreHandler, path: string, query: URLSearchParams) {
   const parts = path.slice("/api/".length).split("/");
-  if (parts[0] === "insights" && parts.length === 1) return insights(api, query);
   if (parts[0] !== "sessions") return json(404, { error: "not_found" });
   if (parts.length === 1) return json(200, api.list({ refresh: query.get("refresh") === "1" }));
   let agent: string;
@@ -181,8 +183,8 @@ async function route(api: ExploreHandler, path: string, query: URLSearchParams) 
   return json(404, { error: "not_found" });
 }
 
-async function insights(api: ExploreHandler, query: URLSearchParams) {
-  if (!api.insights) return json(404, { error: "not_found" });
+async function insightsRoute(insights: InsightsHandler | undefined, query: URLSearchParams) {
+  if (!insights) return json(404, { error: "not_found" });
   const days = Number(query.get("days") ?? "30");
   if (!(INSIGHT_DAYS as readonly number[]).includes(days)) {
     return json(400, {
@@ -200,7 +202,7 @@ async function insights(api: ExploreHandler, query: URLSearchParams) {
   } catch (err) {
     return json(400, { error: "bad_request", message: (err as Error).message });
   }
-  return json(200, await api.insights(filter));
+  return json(200, await insights.insights(filter));
 }
 
 const notSeen = (agent: string, id: string) => ({
@@ -216,7 +218,15 @@ export function startExploreServer(options: ExploreServerOptions): ExploreServer
     port: options.port ?? 0,
     development: false,
     reusePort: false,
-    fetch: exploreHandler({ api: options.api, assets: options.assets, token }, () => port),
+    fetch: exploreHandler(
+      {
+        api: options.api,
+        ...(options.insights ? { insights: options.insights } : {}),
+        assets: options.assets,
+        token,
+      },
+      () => port,
+    ),
     error: () => text(500, "seshi explore: internal error"),
   });
   port = server.port as number;

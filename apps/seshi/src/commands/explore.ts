@@ -106,12 +106,8 @@ export async function startExplore(
       ...(args.includePrivate ? { includePrivate: true } : {}),
     });
     const server = startExploreServer({
-      api: {
-        list: (o) => api.list(o),
-        detail: (agent, id, o) => api.detail(agent, id, o),
-        records: (agent, id, o) => api.records(agent, id, o),
-        insights: (filter) => insights.insights(filter),
-      },
+      api,
+      insights,
       assets,
       ...(args.port !== undefined ? { port: args.port } : {}),
     });
