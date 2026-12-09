@@ -43,9 +43,11 @@ export function insightAnswer(panel: InsightPanel, filter: InsightFilter): unkno
         const key = `${new Date(c.started_at as number).toISOString().slice(0, 10)}\t${c.model}`;
         by.set(key, (by.get(key) ?? 0) + 1);
       }
+      // Day newest first, then model.
       return [...by]
-        .sort(([a], [b]) => (a < b ? -1 : 1))
-        .map(([key, n]) => [...key.split("\t"), null, n]);
+        .map(([key, n]) => ({ day: key.slice(0, 10), model: key.slice(11), n }))
+        .sort((a, b) => b.day.localeCompare(a.day) || a.model.localeCompare(b.model))
+        .map(({ day, model, n }) => [day, model, null, n]);
     }
     case "models": {
       const by = new Map<string, { calls: number; tokens: number }>();

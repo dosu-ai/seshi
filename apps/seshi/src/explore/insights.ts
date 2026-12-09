@@ -14,8 +14,14 @@ export interface InsightsSource {
   sqlSchema(): Promise<SqlSchema>;
 }
 
-/** The most rows a panel asks for: a 90-day window of daily spend by model fits. */
+/** The most rows a panel asks for (`sql`'s own limit). The daily panel asks newest first, so a
+ * window with more day and model pairs loses its oldest days. */
 const MAX_ROWS = 1000;
+
+/** `value` as one POSIX shell word: single-quoted, so nothing in it is expanded. */
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 const messageOf = (err: unknown) => failureOf(err).message;
 
@@ -24,7 +30,7 @@ export class InsightsApi {
 
   constructor(
     private readonly source: InsightsSource | undefined,
-    private readonly sourceError?: string,
+    private readonly options: { sourceError?: string; includePrivate?: boolean } = {},
   ) {}
 
   async insights(filter: InsightFilter): Promise<InsightsView> {
@@ -36,7 +42,7 @@ export class InsightsApi {
       panels: {},
     };
     if (!this.source) {
-      view.error = this.sourceError ?? "no server or bucket is configured";
+      view.error = this.options.sourceError ?? "no server or bucket is configured";
       return view;
     }
     try {
@@ -49,7 +55,8 @@ export class InsightsApi {
     // One at a time: a serverless laptop catches its index up before each statement.
     for (const panel of INSIGHT_PANELS) {
       const sql = insightSql(this.dialect, panel, filter);
-      const shown: InsightPanelView = { sql };
+      const flags = `--since ${filter.days}d${this.options.includePrivate ? " --include-private" : ""}`;
+      const shown: InsightPanelView = { sql, command: `seshi sql ${flags} ${shellQuote(sql)}` };
       try {
         const result = await this.source.sql({
           sql,

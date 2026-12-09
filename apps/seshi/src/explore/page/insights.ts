@@ -51,9 +51,9 @@ function rowsOf(panel: InsightPanelView | undefined): Record<string, unknown>[] 
 }
 
 /** The statement behind a panel, as `seshi sql` takes it, with a copy button. */
-function sqlOf(panel: InsightPanelView | undefined, days: number): HTMLElement | null {
+function sqlOf(panel: InsightPanelView | undefined): HTMLElement | null {
   if (!panel) return null;
-  const command = `seshi sql --since ${days}d "${panel.sql.replaceAll('"', '\\"')}"`;
+  const command = panel.command;
   const copy = h(
     "button",
     {
@@ -79,7 +79,7 @@ function sqlOf(panel: InsightPanelView | undefined, days: number): HTMLElement |
       "div",
       { class: "sql-run small muted" },
       "Copy it as a ",
-      h("code", null, `seshi sql --since ${days}d`),
+      h("code", null, "seshi sql"),
       " command: ",
       copy,
     ),
@@ -89,17 +89,22 @@ function sqlOf(panel: InsightPanelView | undefined, days: number): HTMLElement |
 function card(
   title: string,
   panel: InsightPanelView | undefined,
-  days: number,
   ...body: Parameters<typeof h>[2][]
 ) {
   return h(
     "section",
     { class: "card" },
-    h("div", { class: "card-head" }, h("h2", null, title), sqlOf(panel, days)),
+    h("div", { class: "card-head" }, h("h2", null, title), sqlOf(panel)),
     panel?.error
       ? h("p", { class: "panel-error", role: "alert" }, `Could not answer: ${panel.error}`)
       : body,
-    panel?.truncated ? h("p", { class: "small muted" }, "Only the first rows came back.") : null,
+    panel?.truncated
+      ? h(
+          "p",
+          { class: "small muted" },
+          "The answer hit its row limit, so some rows (for spend per day, the oldest days) are missing.",
+        )
+      : null,
   );
 }
 
@@ -116,7 +121,7 @@ function tile(label: string, value: string, sub: string): HTMLElement {
 function totals(view: InsightsView): HTMLElement {
   const panel = view.panels.totals;
   const t = rowsOf(panel)[0] ?? {};
-  if (panel?.error) return card("Totals", panel, view.days);
+  if (panel?.error) return card("Totals", panel);
   const unpriced = num(t.unpriced);
   return h(
     "section",
@@ -144,15 +149,16 @@ function seriesOf(view: InsightsView): Map<string, number> {
 const seriesClass = (series: Map<string, number>, model: string) =>
   `series-${series.get(model) ?? "other"}`;
 
-/** UTC days from `days - 1` ago to today, as `YYYY-MM-DD`. */
+/** UTC days from `days` ago to today, as `YYYY-MM-DD`: the window starts `days` days before now,
+ * partway through that first day. */
 function daysOf(days: number): string[] {
   const today = Date.UTC(
     new Date().getUTCFullYear(),
     new Date().getUTCMonth(),
     new Date().getUTCDate(),
   );
-  return Array.from({ length: days }, (_, i) =>
-    new Date(today - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10),
+  return Array.from({ length: days + 1 }, (_, i) =>
+    new Date(today - (days - i) * 86_400_000).toISOString().slice(0, 10),
   );
 }
 
@@ -260,7 +266,6 @@ function daily(view: InsightsView): HTMLElement {
   return card(
     "Spend per day, by model",
     panel,
-    view.days,
     priced ? [legend, chart] : h("p", { class: "muted" }, "No priced calls in this window."),
   );
 }
@@ -273,7 +278,6 @@ function models(view: InsightsView): HTMLElement {
   return card(
     "Models",
     panel,
-    view.days,
     rows.length === 0
       ? h("p", { class: "muted" }, "No model calls in this window.")
       : h(
@@ -351,7 +355,6 @@ function sessions(view: InsightsView): HTMLElement {
   return card(
     "Most expensive sessions",
     panel,
-    view.days,
     rows.length === 0
       ? h("p", { class: "muted" }, "No sessions with model calls in this window.")
       : table(
@@ -386,7 +389,6 @@ function repos(view: InsightsView): HTMLElement {
   return card(
     "Repositories",
     panel,
-    view.days,
     rows.length === 0
       ? h("p", { class: "muted" }, "No model calls in this window.")
       : table(
@@ -461,11 +463,14 @@ export function renderInsights(root: HTMLElement, isCurrent: () => boolean): voi
     ),
   );
 
+  /** The choices the index offers, and the one chosen even when this window has none of it, so
+   * the select never shows "All" while a filter still applies. */
   function options(select: HTMLSelectElement, all: string, values: string[], chosen: string) {
+    const shown = chosen && !values.includes(chosen) ? [...values, chosen].sort() : values;
     replace(
       select,
       h("option", { value: "" }, all),
-      values.map((v) => h("option", { value: v, selected: v === chosen }, v)),
+      shown.map((v) => h("option", { value: v, selected: v === chosen }, v)),
     );
   }
 
@@ -477,8 +482,10 @@ export function renderInsights(root: HTMLElement, isCurrent: () => boolean): voi
     try {
       view = await api.insights(filters.days, filters.agent, filters.repo);
     } catch (err) {
-      if (mine === asked && isCurrent())
+      if (mine === asked && isCurrent()) {
         replace(status, `Could not load insights: ${(err as Error).message}`);
+        replace(body);
+      }
       return;
     }
     if (mine !== asked || !isCurrent()) return;

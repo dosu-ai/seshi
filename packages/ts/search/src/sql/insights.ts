@@ -86,7 +86,8 @@ export function insightSql(
       return [
         `SELECT ${day} AS day, c.model, sum(c.cost_usd) AS usd, count(*) AS calls`,
         from,
-        "GROUP BY 1, 2 ORDER BY 1, 2",
+        // Newest first: an answer cut at its row limit loses the oldest days.
+        "GROUP BY 1, 2 ORDER BY 1 DESC, 2",
       ].join("\n");
     case "models":
       return [

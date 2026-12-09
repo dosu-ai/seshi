@@ -101,7 +101,10 @@ export async function startExplore(
     });
     const assets = options.assets ?? (await loadAssets());
     const api = new ExploreApi(deps, { sinceMs: options.sinceMs ?? DEFAULT_SINCE_MS });
-    const insights = new InsightsApi(backend, backendError?.message);
+    const insights = new InsightsApi(backend, {
+      ...(backendError ? { sourceError: backendError.message } : {}),
+      ...(args.includePrivate ? { includePrivate: true } : {}),
+    });
     const server = startExploreServer({
       api: {
         list: (o) => api.list(o),

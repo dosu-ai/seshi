@@ -10,7 +10,7 @@ import { INSIGHT_PANELS, insightSql, SqlService } from "@seshi/search";
 import { buildFixture, FIXTURE_NOW, HOSTILE_ADMIN, insightAnswer } from "@seshi/search/sql-testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Assets } from "./assets";
-import { InsightsApi, type InsightsSource } from "./insights";
+import { InsightsApi, type InsightsSource, shellQuote } from "./insights";
 import { exploreHandler, TOKEN_HEADER } from "./server";
 import type { InsightsView } from "./types";
 
@@ -69,6 +69,20 @@ describe("InsightsApi", () => {
     expect(asked.every((r) => r.since === "30d" && r.max_rows === 1000)).toBe(true);
   });
 
+  it("gives each panel as a seshi sql command the shell cannot expand", async () => {
+    const repo = "github.com/x/$(touch pwned)`id`\\'q";
+    const view = await new InsightsApi(source, { includePrivate: true }).insights({
+      days: 7,
+      repo,
+    });
+    const command = view.panels.totals?.command ?? "";
+    expect(command.startsWith("seshi sql --since 7d --include-private '")).toBe(true);
+    // The shell reads the quoted word back as the statement, unexpanded.
+    const run = Bun.spawnSync(["sh", "-c", `printf %s ${command.slice(command.indexOf("'"))}`]);
+    expect(run.stdout.toString()).toBe(view.panels.totals?.sql);
+    expect(shellQuote("it's")).toBe("'it'\\''s'");
+  });
+
   it("keeps a panel's failure to that panel", async () => {
     let n = 0;
     const flaky: InsightsSource = {
@@ -84,7 +98,9 @@ describe("InsightsApi", () => {
   });
 
   it("says why nothing can be asked: no backend, or no index", async () => {
-    const none = await new InsightsApi(undefined, "no server is configured").insights({ days: 7 });
+    const none = await new InsightsApi(undefined, {
+      sourceError: "no server is configured",
+    }).insights({ days: 7 });
     expect(none).toEqual({
       days: 7,
       where: "nowhere",

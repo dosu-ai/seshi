@@ -117,6 +117,8 @@ export type RowFilter = "all" | "mismatch" | "redacted" | "local" | "stored";
 /** One panel of the Insights page: the statement it ran, and its answer or why there is none. */
 export interface InsightPanelView {
   sql: string;
+  /** The same statement as a `seshi sql` command, quoted for a POSIX shell. */
+  command: string;
   columns?: string[];
   rows?: unknown[][];
   /** The answer stopped at a limit: the panel shows what came back and says so. */
