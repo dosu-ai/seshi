@@ -59,7 +59,7 @@ describe("resolving a session's labels", () => {
     });
   });
 
-  it("gives a worktree outside its checkout the checkout's folder labels, after its own", () => {
+  it("gives a worktree outside its checkout its checkout's folder labels, ranked by depth", () => {
     const write = (path: string, text: string) => {
       mkdirSync(join(dir, path, ".."), { recursive: true });
       writeFileSync(join(dir, path), text);
@@ -81,6 +81,19 @@ describe("resolving a session's labels", () => {
       { path: "~/wt", project: "wt" },
     ]);
     expect(resolve(own, api).labels).toEqual({ team: "payroll", project: "wt" });
+    // Depth below the worktree or the checkout ranks them, as in the checkout: its deeper entry
+    // wins over the worktree's root, and the worktree's own wins a tie.
+    const billing = folder("wt/billing");
+    const deeper = rules({}, [
+      { path: "~/wt", project: "wt" },
+      { path: "~/app/billing", project: "billing", team: "money" },
+    ]);
+    expect(resolve(deeper, billing).labels).toEqual({ project: "billing", team: "money" });
+    const tie = rules({}, [
+      { path: "~/app/billing", project: "billing" },
+      { path: "~/wt/billing", project: "wt-billing" },
+    ]);
+    expect(resolve(tie, billing).labels).toEqual({ project: "wt-billing" });
   });
 
   it("lets an unset env reference in a folder entry fall through", () => {
