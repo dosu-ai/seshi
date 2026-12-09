@@ -144,6 +144,9 @@ describe("the session's repository, commit and folder", () => {
 describe("git files", () => {
   it("reads remotes and the branch without git", () => {
     expect(gitRemotes(GIT_CONFIG)).toEqual(["github.com/acme/app", "github.com/me/app"]);
+    expect(gitRemotes('[remote "origin"]\n\turl = git@github.com:acme/app.git # main\n')).toEqual([
+      "github.com/acme/app",
+    ]);
     expect(headBranch("ref: refs/heads/feature/x\n")).toBe("feature/x");
     expect(headBranch("0123abcd\n")).toBeUndefined();
   });
@@ -242,12 +245,13 @@ describe("git files", () => {
   });
 
   it("finds a submodule's checkout for a worktree of the submodule, and none for a bare repo's", () => {
-    // app's submodule at vendor/lib: its git folder, in app's, names its checkout (core.worktree).
+    // app's submodule at vendor/lib: its git folder, in app's, names its checkout (core.worktree,
+    // here with a comment as `git config --comment` writes one).
     write("app/.git/HEAD", "ref: refs/heads/main\n");
     write("app/.git/modules/lib/HEAD", "ref: refs/heads/main\n");
     write(
       "app/.git/modules/lib/config",
-      "[core]\n\tbare = false\n\tworktree = ../../../vendor/lib\n",
+      "[core]\n\tbare = false\n\tworktree = ../../../vendor/lib # vendored\n",
     );
     write("app/vendor/lib/.git", `gitdir: ${join(dir, "app/.git/modules/lib")}\n`);
     // A worktree of that submodule, elsewhere.

@@ -17,6 +17,7 @@ import {
   readUntrustedRepoFile,
   tryRealpath,
 } from "./files";
+import { gitConfig } from "./git-config";
 import { type CheckoutFolder, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
@@ -86,19 +87,11 @@ export function repoName(root: string, commonDir: string): string {
 /** The remotes a git config file names, each as its name and its first url normalized
  * (`github.com/acme/app`), in the order the file names them. */
 export function namedRemotes(configText: string): { name: string; url: string }[] {
-  const remotes: { name: string; url: string }[] = [];
-  let remote: string | undefined;
-  for (const raw of configText.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith("[")) {
-      remote = /^\[remote\s+"(.*)"\s*\]/.exec(line)?.[1];
-      continue;
-    }
-    if (remote === undefined) continue;
-    const url = /^url\s*=\s*(.+)$/.exec(line)?.[1]?.trim();
-    if (url) remotes.push({ name: remote, url: normalizeRemote(url.replace(/^"(.*)"$/, "$1")) });
-  }
-  return remotes;
+  return gitConfig(configText).flatMap(({ section, subsection, key, value }) =>
+    section === "remote" && subsection !== undefined && key === "url" && value
+      ? [{ name: subsection, url: normalizeRemote(value) }]
+      : [],
+  );
 }
 
 /** The remotes a git config file names, normalized (`github.com/acme/app`). */
@@ -240,9 +233,9 @@ function checkoutOutside(repo: {
 }): string | undefined {
   if (repo.commonDir === repo.gitDir) return undefined;
   const config = repoFile(join(repo.commonDir, "config"), "git's config", GIT_CONFIG_MAX_BYTES);
-  const text = config.text ?? "";
-  if (/^(true|yes|on|1)$/i.test(coreSetting(text, "bare") ?? "")) return undefined;
-  const worktree = coreSetting(text, "worktree");
+  const core = coreSettings(config.text ?? "");
+  if (/^(true|yes|on|1)$/i.test(core.get("bare") ?? "")) return undefined;
+  const worktree = core.get("worktree");
   const main =
     worktree !== undefined
       ? resolve(repo.commonDir, worktree)
@@ -255,22 +248,12 @@ function checkoutOutside(repo: {
   return within(root, checkout, process.platform) ? undefined : checkout;
 }
 
-/** A `[core]` setting of a git config file, the last one written; undefined when unset. */
-function coreSetting(configText: string, key: string): string | undefined {
-  let core = false;
-  let value: string | undefined;
-  for (const raw of configText.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith("[")) {
-      core = /^\[core\]/i.test(line);
-      continue;
-    }
-    const setting = core ? /^([A-Za-z][\w-]*)\s*=\s*(.*)$/.exec(line) : null;
-    if (setting?.[1]?.toLowerCase() === key) {
-      value = setting[2]?.trim().replace(/^"(.*)"$/, "$1");
-    }
-  }
-  return value;
+/** The `[core]` settings of a git config file, each the last one written. */
+function coreSettings(configText: string): Map<string, string> {
+  const core = gitConfig(configText).filter(
+    (e) => e.section === "core" && e.subsection === undefined,
+  );
+  return new Map(core.map((e) => [e.key, e.value]));
 }
 
 /** `checkout`'s subfolder `path` (`/`-separated), joined for `platform`: a drive or share root
