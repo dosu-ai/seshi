@@ -1025,6 +1025,26 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       expect(read()).toEqual(settings);
     });
 
+    it("names a one-word launcher as written when it asks about it", async () => {
+      expect((await install()).code).toBe(0);
+      const settings = read();
+      settings.hooks.Stop[0].hooks[0].command = "~/bin/seshi-wrap hook claude-code Stop";
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      const result = await install();
+      expect(result.code).not.toBe(0);
+      expect(result.out + result.err).toContain("cannot tell whether ~/bin/seshi-wrap in");
+    });
+
+    it("refuses --command and --keep-command for one program, however it is written", async () => {
+      const program = "env T=$X seshi";
+      const run = await machine.seshi([
+        ...["capture", "uninstall", "claude-code"],
+        ...["--command", program, "--keep-command", program],
+      ]);
+      expect(run.code).not.toBe(0);
+      expect(run.out + run.err).toContain("name the same program");
+    });
+
     it("reinstalls and removes a hook with trailing spaces or tabs", async () => {
       expect((await install()).code).toBe(0);
       const original = read();

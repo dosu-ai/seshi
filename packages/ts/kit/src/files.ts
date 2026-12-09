@@ -186,7 +186,7 @@ function standardSeshiCommand(program: string): boolean {
 /** Whether the program is a known launcher or runs a standard seshi command. */
 export function isSeshiCommand(program: string, known: readonly string[]): boolean {
   const normal = normalCommandLine(program);
-  if (known.some((k) => k === program || normalCommandLine(k) === normal)) return true;
+  if (known.some((k) => normalCommandLine(k) === normal)) return true;
   return standardSeshiCommand(program);
 }
 
@@ -207,9 +207,8 @@ export function isSeshiHook(
 
 export function isSeshiStatusline(command: unknown, own: string | readonly string[] = []): boolean {
   if (typeof command !== "string") return false;
-  const programs = typeof own === "string" ? [own] : own;
-  if (programs.some((p) => command === `${p} statusline` || command.startsWith(`${p} statusline `)))
-    return true;
   const match = /^(.+?)[ \t]+statusline(?:[ \t]|$)/.exec(command);
-  return match?.[1] !== undefined && isSeshiCommand(match[1], programs);
+  return (
+    match?.[1] !== undefined && isSeshiCommand(match[1], typeof own === "string" ? [own] : own)
+  );
 }

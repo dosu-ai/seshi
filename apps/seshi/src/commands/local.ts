@@ -52,7 +52,6 @@ import {
 import {
   type CaptureAgentPlan,
   type CaptureInstallPlan,
-  capturePlanSummary,
   planCaptureInstall,
   publicPlan,
   run as runCaptureCmd,
@@ -1298,7 +1297,7 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
         state_exists: plan.stateExists,
         state_action: plan.stateAction,
         ...(plan.stateError ? { state_error: plan.stateError } : {}),
-        agents: plan.agents.map(capturePlanSummary),
+        agents: publicPlan(plan).agents,
         skipped: plan.skipped,
         // How `--yes` with these flags will treat past sessions: `run` (--backfill), `ask` (a
         // prompt, on a terminal and without --json; otherwise only the command is printed), or
