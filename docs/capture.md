@@ -217,9 +217,9 @@ error at each session start, and capture goes on.
 
 A machine where `seshi capture install claude-code` already wrote seshi's hooks into
 `~/.claude/settings.json` runs both sets, the plugin's and its own, so each event starts
-seshi twice. Each session is still uploaded once: a hook only tells the uploader which
-transcript changed, and the uploader sends what the server does not have yet. The second run
-costs one short process per event.
+seshi twice. The session is still uploaded once (seen on a laptop with both): a hook only tells
+the uploader which transcript changed, and the uploader sends what the server does not have yet.
+The second run costs one short process per event.
 
 In a cloud session, the plugin's SessionStart runs `seshi hook claude-code SessionStart` and its
 cloud setup (`hooks/capture.sh`) at once. The setup installs the release (unless the seshi on the
@@ -236,9 +236,8 @@ Claude Code installs a managed settings plugin in the background, so a cloud ses
 before the plugin is on the VM. Such a session never runs the plugin's SessionStart, so the setup
 never runs and nothing of the session is captured. Whether a session wins that race varies from
 one VM to the next. The environment variables in [step 3 below](#in-each-cloud-environment) make
-every session wait for the install, then run SessionStart. They belong in the environment, not
-in the managed settings' `env`, which arrives with the plugin, too late to make the session
-wait.
+a session wait for the install, then run SessionStart. They belong in the environment's variables,
+not in the managed settings' `env`.
 
 ### For one repository: committed hooks
 
@@ -294,8 +293,9 @@ any other, once the project runs its threads in a cloud environment set up as
 claude.ai: a thread runs in the environment its project names, not the one you last used at
 claude.ai/code. Repository hooks don't load in a thread, so the plugin is the only way to capture
 one from inside it. A Claude Enterprise organization can read threads through the
-[Compliance API sync](claude-compliance.md) instead; with both, leave `claude_projects` out of
-the sync's `product_surfaces`, or each thread is stored twice.
+[Compliance API sync](claude-compliance.md) instead; with both, set the sync's `product_surfaces`
+to `["cowork_remote", "claude_tag"]` (left empty, it reads every product), or each thread is
+stored twice.
 
 A thread in a project with no repository runs in `/home/user`, which is no repository, so its
 upload names none.
@@ -340,11 +340,12 @@ in (claude.ai/code, the environment's settings; an Owner edits a shared environm
    CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS=60000
    ```
 
-   They make each session wait up to a minute for the plugin to install before its first turn,
-   then run the plugin's SessionStart. Without them, a session that starts before the install
-   ends is not captured ([above](#for-the-whole-organization-server-managed-settings)). Committed
-   hooks don't need them, since Claude Code reads a repository's own settings as the session
-   starts.
+   They make each session install the plugin before its first turn, then run the plugin's
+   SessionStart. The timeout bounds the step that adds seshi's marketplace: past a minute, the
+   session goes on without the plugin and is not captured. Without them, a session that starts
+   before the install ends is not captured
+   ([above](#for-the-whole-organization-server-managed-settings)). Committed hooks don't need them,
+   since Claude Code reads a repository's own settings as the session starts.
 
 Network secrets exist only in Anthropic-hosted environments, so neither way signs in from a
 [self-hosted environment](https://code.claude.com/docs/en/self-hosted-environments).
@@ -371,19 +372,21 @@ hooks in `~/.claude/settings.json`, and in a cloud session the hooks come from t
 `uploader: not running · 0 queued` is true until the first turn ends, since the hook that ends a
 turn starts the uploader.
 
-When something is missing:
+When something is missing (with the plugin; with committed hooks, `seshi capture status` alone is
+the check):
 
 - **No `SYNC_PLUGIN` lines**: the environment lacks step 3, or the session runs in another
   environment (a thread runs in the one its project names).
 - **No `CLOUD_SESHI_SERVER`**: the managed settings lack it, or don't apply to this member (with
   group configurations, each group's needs it).
-- **No `cloud-setup.log`**: the plugin's setup never ran. Check the two lines above.
+- **No `cloud-setup.log`**: the plugin's setup never ran, or hasn't finished yet, since the first
+  turn doesn't wait for it. Send the prompt again after a minute, then check the two lines above.
 - **`could not sign in`** in the log: the server's host is not an allowed domain, or its network
   secret is missing.
 
 Send one more message so a turn ends. Then, from your own machine, signed in as an admin:
 `seshi sessions ls --owner <the token's owner>` (`alice@acme.com`, or `svc:claude-cloud`) lists
-`claude-code/<the session's id>`.
+`claude-code/<the session's id>` (the key under `recent sessions:` in the check's output).
 
 ## Cursor Cloud agents
 
