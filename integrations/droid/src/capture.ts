@@ -363,17 +363,12 @@ function planUninstall(context: InstallContext): FileChange[] {
 export const droidInstaller: Installer = {
   legacyPrograms(context) {
     const table = hooksOf(readJsoncConfig(hooksPath(context)));
-    const hooks = DROID_EVENTS.map(
-      (event) =>
-        [
-          event,
-          eventHooks(table, event).map((hook) => (isObject(hook) ? hook.command : undefined)),
-        ] as const,
-    );
     // Droid has recorded the install command since its first release.
     return legacyHookPrograms(
       AGENT,
-      hooks,
+      DROID_EVENTS,
+      (event) =>
+        eventHooks(table, event).map((hook) => (isObject(hook) ? hook.command : undefined)),
       () => false,
       installedCommandLines(context, skillsDir(context)),
     );
