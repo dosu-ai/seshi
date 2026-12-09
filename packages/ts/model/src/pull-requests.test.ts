@@ -180,14 +180,14 @@ describe("pullRequestsInRecords", () => {
     ]);
   });
 
-  it("counts a create whose PR's body says 'already exists' as created", () => {
+  it("counts a create tool's answer as created, whatever its PR's body says", () => {
     expect(
       relations([
         call("c1", "mcp__github__create_pull_request", { title: "x" }),
         result(
           "c1",
           JSON.stringify({
-            body: "The cache already exists",
+            body: "A pull request for this feature already exists",
             html_url: "https://github.com/acme/app/pull/9",
           }),
         ),

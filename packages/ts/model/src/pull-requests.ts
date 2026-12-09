@@ -181,6 +181,17 @@ function commandText(args: string): string {
   return parts.join("\n");
 }
 
+/** Whether a result is a create tool's JSON answer naming the PR (`html_url`, `web_url`). */
+function answersWithPr(content: string): boolean {
+  if (!content.trimStart().startsWith("{")) return false;
+  try {
+    const parsed = JSON.parse(content) as Record<string, unknown>;
+    return ["html_url", "web_url"].some((k) => typeof parsed?.[k] === "string");
+  } catch {
+    return false;
+  }
+}
+
 /** The pull request a create call's result names as the one it opened: the `html_url` or
  * `web_url` of a create tool's JSON answer (whose other fields, such as the body, may mention
  * other PRs), else the last URL it prints (`gh pr create` prints the new PR's URL last). */
@@ -240,7 +251,9 @@ export function pullRequestsInRecords(records: readonly NormalizedRecord[]): Pul
     const found = scan(content);
     if (found.length === 0) continue;
     const call = calls.get(id);
-    const failed = ok === false || ALREADY_EXISTS.test(content);
+    // A create tool's JSON answer names the PR it made; only a command's output (or an error
+    // that is not that answer) can be `gh pr create`'s "already exists".
+    const failed = ok === false || (!answersWithPr(content) && ALREADY_EXISTS.test(content));
     const made =
       call !== undefined && createsPullRequest(call) && !failed
         ? madeBy(content, found)
