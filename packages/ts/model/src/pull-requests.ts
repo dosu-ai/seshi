@@ -59,10 +59,14 @@ const SHAPES: readonly Shape[] = [
   },
 ];
 
-/** A PR's repository as `normalizeRemote` names a clone of it, with a `www.` host (a link
- * GitHub also serves) named as the host itself, so one PR is one repository. */
+/** The public hosts that also serve their links under `www.`, where no clone is ever named. */
+const WWW_ALIASES = /^www\.(?=(?:github\.com|gitlab\.com|bitbucket\.org)\/)/;
+
+/** A PR's repository as `normalizeRemote` names a clone of it; `www.github.com` (and GitLab's
+ * and Bitbucket's) named as the host itself, so one PR is one repository. Any other host is kept
+ * as written, as a session's `repo` keeps it. */
 function repoOf(remote: string): string {
-  return normalizeRemote(`https://${remote}`).replace(/^www\./, "");
+  return normalizeRemote(`https://${remote}`).replace(WWW_ALIASES, "");
 }
 
 export interface PullRequestRef {
@@ -128,7 +132,7 @@ const CREATE_COMMAND =
 const CREATE_TOOL = /create[_-]?(?:pull[_-]?request|merge[_-]?request)/i;
 /** `gh pr create`'s answer when the branch already has one: it names that PR, which it did not
  * open. */
-const ALREADY_EXISTS = /already exists/i;
+const ALREADY_EXISTS = /(?:pull|merge) request[^\n]*already exists/i;
 
 interface Call {
   name: string;

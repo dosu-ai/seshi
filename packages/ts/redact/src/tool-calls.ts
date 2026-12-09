@@ -23,7 +23,7 @@ import {
   redactCommandOutput,
   TOOL_CALL_MARKER,
 } from "@seshi/model/tool-calls";
-import type { RecordRedaction, Redactor } from "./redactor";
+import { type RecordRedaction, type Redactor, redactTextWith } from "./redactor";
 import { bump } from "./ruleset";
 import type { WithheldCalls } from "./sensitive";
 
@@ -139,7 +139,8 @@ export function withToolCallsRedacted(inner: Redactor, options: ToolCallRedactio
       for (const rule of before.rules) bump(out.summary.counts, rule);
       return out;
     },
-    ...(inner.redactText ? { redactText: inner.redactText.bind(inner) } : {}),
+    // Text on its own is never a tool call's: the rules alone redact it.
+    redactText: (text, field) => redactTextWith(inner, text, field),
     ...(inner.withholds ? { withholds: inner.withholds.bind(inner) } : {}),
   };
 }

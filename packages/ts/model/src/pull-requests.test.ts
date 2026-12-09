@@ -17,6 +17,10 @@ describe("pullRequestUrls", () => {
         "https://www.github.com/acme/app/pull/7 https://github.com/acme/app/pull/7",
       ).map((r) => [r.repo, r.number]),
     ).toEqual([["github.com/acme/app", 7]]);
+    // Another host's www. is its own, as a session's repo keeps it.
+    expect(pullRequestUrls("https://www.git.example/acme/app/pull/7")[0]?.repo).toBe(
+      "www.git.example/acme/app",
+    );
   });
 
   it("reads GitHub, GitLab and Bitbucket URLs, on any host", () => {
@@ -174,6 +178,21 @@ describe("pullRequestsInRecords", () => {
       [3, "referenced"],
       [9, "created"],
     ]);
+  });
+
+  it("counts a create whose PR's body says 'already exists' as created", () => {
+    expect(
+      relations([
+        call("c1", "mcp__github__create_pull_request", { title: "x" }),
+        result(
+          "c1",
+          JSON.stringify({
+            body: "The cache already exists",
+            html_url: "https://github.com/acme/app/pull/9",
+          }),
+        ),
+      ]),
+    ).toEqual(["created"]);
   });
 
   it("takes the PR printed last as the one a create command made", () => {

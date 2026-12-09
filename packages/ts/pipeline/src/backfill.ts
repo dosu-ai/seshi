@@ -329,9 +329,10 @@ async function backfillSession(
 
   const metadata = withoutMetaRecordFields(head.metadata as TraceMetadata);
   // The one trace holds every trace's records, so it records every trace's links, and those the
-  // rewritten records still show (another result printing a PR whose first one is now withheld).
+  // rewritten records still show (another result printing a PR whose first one is now withheld),
+  // told apart as the records were before the new rules took anything out of them.
   const pull_requests = storedLinks(
-    [...stored, ...pullRequestsInRecords(redacted.records)],
+    [...stored, ...pullRequestsInRecords(records)],
     redacted.records,
     redactor,
   );
