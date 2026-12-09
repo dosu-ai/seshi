@@ -74,7 +74,7 @@ import {
   type WriteContext,
 } from "./ingest";
 import { DEFAULT_LIMITS, type Limits } from "./limits";
-import { linksOf, storedLinks } from "./pull-requests";
+import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 import {
   type AssembledSession,
@@ -362,7 +362,7 @@ interface WholeOptions {
   rebuild?: boolean;
   retract_secret?: string;
   llm_calls?: readonly LlmCall[];
-  /** The pull requests the format read from the transcript itself (not its records). */
+  /** The pull requests the upload showed, read before redaction. */
   pull_requests?: readonly PullRequestLink[];
   arrived?: RedactionSummary;
   recordsBeforeCut?: (bytes: number) => LogCut | undefined;
@@ -853,12 +853,7 @@ export class Pipeline {
         transcript: text,
         ...(offset > 0 ? { chunk: { offset, session_id: sessionId } } : {}),
       });
-      if (outcome.empty) return { records: outcome.records };
-      return {
-        records: outcome.records,
-        ...(outcome.llm_calls ? { llm_calls: outcome.llm_calls } : {}),
-        ...(outcome.pull_requests ? { pull_requests: outcome.pull_requests } : {}),
-      };
+      return outcome.empty ? { records: outcome.records } : outcome;
     } catch (err) {
       if (err instanceof NormalizeError) {
         throw new SessionRejected(`normalize_${err.code}`, err.message);
@@ -882,9 +877,8 @@ export class Pipeline {
     const {
       records: raw,
       llm_calls,
-      pull_requests: recorded,
+      pull_requests,
     } = this.normalize(envelope.format, text, envelope.session_key, offset);
-    const pull_requests = linksOf(raw, recorded);
     const redacted = run.redactor.redact(raw, session.withheld_calls ?? {});
     const bytes = offset + utf8Length(text);
     if (redacted.records.length === 0) {
@@ -960,7 +954,7 @@ export class Pipeline {
     const branch = recordedBranch((meta as { git_branch?: unknown } | undefined)?.git_branch);
     const common = {
       llm_calls: options.llm_calls,
-      pull_requests: linksOf(raw, options.pull_requests),
+      pull_requests: options.pull_requests,
       project: envelope.project,
       branch: branch ?? envelope.branch,
       guard,

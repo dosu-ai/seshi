@@ -7,7 +7,7 @@ import type {
   Normalizer,
   PullRequestLink,
 } from "@seshi/model";
-import { VERSION } from "@seshi/model";
+import { pullRequestsInRecords, VERSION } from "@seshi/model";
 import { asTranscript } from "./calls";
 import { detectFormat } from "./detect";
 import { TRAJECTORY_VERSION } from "./letta";
@@ -134,14 +134,17 @@ export class FormatRegistry {
       const {
         records: raw,
         llm_calls,
-        pull_requests,
+        pull_requests: recorded,
       } = asTranscript(adapter.normalize(transcript, chunk));
+      // The URLs tool results print, read before any redaction (a repository whose tool calls
+      // are redacted still records them); what a trace keeps is filtered after.
+      const pull_requests = [...(recorded ?? []), ...pullRequestsInRecords(raw)];
       const records = options.postprocess ? options.postprocess(raw) : raw;
       if (chunk && records.length === 0) return { records: [], empty: true };
       return {
         records,
         ...(llm_calls && llm_calls.length > 0 ? { llm_calls } : {}),
-        ...(pull_requests && pull_requests.length > 0 ? { pull_requests } : {}),
+        ...(pull_requests.length > 0 ? { pull_requests } : {}),
       };
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;

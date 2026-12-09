@@ -161,7 +161,7 @@ export function redactLlmCalls(
     return { calls: calls ? [...calls] : undefined, counts };
   }
   const text = (value: string): string => {
-    const out = redactor.redactText?.(value, "text") ?? textAsRecord(redactor, value);
+    const out = redactTextWith(redactor, value);
     for (const [id, n] of Object.entries(out.counts)) bump(counts, id, n);
     return out.text;
   };

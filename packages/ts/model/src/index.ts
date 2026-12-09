@@ -85,10 +85,8 @@ export {
   MAX_PULL_REQUESTS,
   mergePullRequests,
   type PullRequestLink,
-  type PullRequestRef,
   pullRequestOfUrl,
   pullRequestsInRecords,
-  pullRequestUrls,
 } from "./pull-requests";
 export type {
   OtlpAnyValue,

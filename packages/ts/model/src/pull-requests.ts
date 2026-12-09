@@ -65,8 +65,13 @@ export interface PullRequestRef {
   url: string;
 }
 
+/** What every shape's path holds before its number: text without it (nearly every tool result)
+ * is not scanned four times. */
+const MAYBE = /\/(?:pull|merge_requests|pull-requests)\/\d/;
+
 /** Every pull request URL in `text`, each once, in the order they first appear. */
 export function pullRequestUrls(text: string): PullRequestRef[] {
+  if (!MAYBE.test(text)) return [];
   const found: { at: number; ref: PullRequestRef }[] = [];
   // Every shape starts at `http(s)://` and holds no `//` after it, so two matches overlap only
   // when they start at the same place: a URL another shape took first is skipped by its start.
@@ -116,10 +121,18 @@ function createsPullRequest(call: Call): boolean {
   return CREATE_COMMAND.test(commandText(call.args));
 }
 
-/** The argument keys a shell tool takes its command under: Claude Code's, Cursor's and Gemini
- * CLI's `command`, Codex's `cmd` and argv `command`. A call with none of them (a search whose
- * pattern is `gh pr create`) runs no command. */
-const COMMAND_KEYS = ["command", "cmd", "commands", "script"];
+/** The argument keys a shell tool takes its command under, whatever their case: the ones the
+ * sensitive-file rules read commands from (`@seshi/redact`'s `sensitive.ts`), such as Claude
+ * Code's `command`, Codex's `cmd` and Antigravity's `CommandLine`. A call with none of them (a
+ * search whose pattern is `gh pr create`) runs no command. */
+const COMMAND_KEYS = new Set([
+  "command",
+  "cmd",
+  "script",
+  "commands",
+  "commandline",
+  "command_line",
+]);
 
 /** The command a call runs, as text: its command key's string, or its argv joined; empty for a
  * call that runs none, or whose arguments are not a JSON object (a freeform tool's input, such as
@@ -133,8 +146,8 @@ function commandText(args: string): string {
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "";
   const parts: string[] = [];
-  for (const key of COMMAND_KEYS) {
-    const value = (parsed as Record<string, unknown>)[key];
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!COMMAND_KEYS.has(key.toLowerCase())) continue;
     if (typeof value === "string") parts.push(value);
     else if (Array.isArray(value)) {
       parts.push(value.filter((v): v is string => typeof v === "string").join(" "));
@@ -185,6 +198,7 @@ export function pullRequestsInRecords(records: readonly NormalizedRecord[]): Pul
       content,
       tool_call_id: id,
       timestamp,
+      ok,
     } = record as {
       content?: unknown;
       tool_call_id?: unknown;
@@ -195,7 +209,7 @@ export function pullRequestsInRecords(records: readonly NormalizedRecord[]): Pul
     const refs = pullRequestUrls(content);
     if (refs.length === 0) continue;
     const call = calls.get(id);
-    const failed = (record as { ok?: unknown }).ok === false || ALREADY_EXISTS.test(content);
+    const failed = ok === false || ALREADY_EXISTS.test(content);
     const made =
       call !== undefined && createsPullRequest(call) && !failed ? madeBy(content, refs) : undefined;
     for (const ref of refs) {
@@ -212,21 +226,11 @@ export function pullRequestsInRecords(records: readonly NormalizedRecord[]): Pul
   return links;
 }
 
-const RELATION_RANK: Readonly<Record<PullRequestLink["relation"], number>> = {
-  referenced: 0,
-  created: 1,
-};
-const SOURCE_RANK: Readonly<Record<PullRequestLink["source"], number>> = {
-  tool_output: 0,
-  agent: 1,
-};
-
 /** Whether `a` says more than `b` about the same pull request: created over referenced, then
  * the agent's own record over a tool's output. */
 function stronger(a: PullRequestLink, b: PullRequestLink): boolean {
-  const relation = RELATION_RANK[a.relation] - RELATION_RANK[b.relation];
-  if (relation !== 0) return relation > 0;
-  return SOURCE_RANK[a.source] > SOURCE_RANK[b.source];
+  if (a.relation !== b.relation) return a.relation === "created";
+  return a.source === "agent" && b.source !== "agent";
 }
 
 /** The earlier of two times, compared as instants; one that does not parse loses to one that

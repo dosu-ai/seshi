@@ -4,6 +4,7 @@
  * `{"type":"pr-link","sessionId":"…","prNumber":412,"prUrl":"https://github.com/acme/app/pull/412","prRepository":"acme/app","timestamp":"…"}`.
  * The library that normalizes the transcript skips the row, so it is read here. */
 
+import { isJsonObject } from "@seshi/kit";
 import { normalizeRemote, type PullRequestLink, pullRequestOfUrl } from "@seshi/model";
 
 /** The pull request a link names: from its URL (stored as the URL matched), else, for an
@@ -28,12 +29,17 @@ function refOf(
  * created. A line that is not one, or not whole, is skipped. */
 export function claudeCodePullRequests(transcript: string): PullRequestLink[] {
   const links: PullRequestLink[] = [];
-  for (const line of transcript.split("\n")) {
-    if (!line.includes('"pr-link"')) continue;
+  // Only the lines that name the row are split out: nearly every transcript has none.
+  for (let at = transcript.indexOf('"pr-link"'); at !== -1; ) {
+    const start = transcript.lastIndexOf("\n", at) + 1;
+    const newline = transcript.indexOf("\n", at);
+    const end = newline === -1 ? transcript.length : newline;
+    const line = transcript.slice(start, end);
+    at = newline === -1 ? -1 : transcript.indexOf('"pr-link"', end);
     let row: Record<string, unknown>;
     try {
       const parsed = JSON.parse(line) as unknown;
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      if (!isJsonObject(parsed)) continue;
       row = parsed as Record<string, unknown>;
     } catch {
       continue;
