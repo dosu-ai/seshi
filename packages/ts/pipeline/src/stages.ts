@@ -174,6 +174,7 @@ export class MemoryHealthCounters implements HealthCounters {
  * Object stores such as GCS cap mutations to the same object at 1/s, so
  * coalescing bursts over 2s avoids 429s while `flush()` still writes at once. */
 const DEFAULT_HEALTH_WRITE_INTERVAL_MS = 2_000;
+const MAX_HEALTH_WRITE_INTERVAL_MS = 2_147_483_647;
 
 /** Counts into the store's health shards (`addHealth`): this process's own shard per source
  * and day, so instances never contend. Counts arriving within `minWriteIntervalMs` (or while
@@ -201,10 +202,13 @@ export class StoreHealthCounters implements HealthCounters {
     this.instance = options.instance;
     this.now = options.now ?? (() => new Date());
     this.onError = options.onError ?? (() => {});
-    this.minWriteIntervalMs = Math.max(
-      0,
-      options.minWriteIntervalMs ?? DEFAULT_HEALTH_WRITE_INTERVAL_MS,
-    );
+    const ms = options.minWriteIntervalMs ?? DEFAULT_HEALTH_WRITE_INTERVAL_MS;
+    if (!Number.isFinite(ms) || ms < 0 || ms > MAX_HEALTH_WRITE_INTERVAL_MS) {
+      throw new RangeError(
+        `minWriteIntervalMs must be a finite number from 0 to ${MAX_HEALTH_WRITE_INTERVAL_MS}, got ${ms}`,
+      );
+    }
+    this.minWriteIntervalMs = ms;
   }
 
   count(sourceId: string, outcome: HealthOutcome): void {
