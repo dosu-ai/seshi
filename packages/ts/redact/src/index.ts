@@ -43,6 +43,7 @@ export {
   type RecordRedaction,
   type Redactor,
   redactLlmCalls,
+  redactTextWith,
   ruleRedactor,
   ruleSetHash,
 } from "./redactor";

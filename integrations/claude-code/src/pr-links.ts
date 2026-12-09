@@ -6,13 +6,19 @@
 
 import { normalizeRemote, type PullRequestLink, pullRequestOfUrl } from "@seshi/model";
 
-/** The repository a link names: from its URL, else its host and `prRepository`. */
-function repoOf(url: string, repository: unknown): { repo: string; number?: number } | undefined {
+/** The pull request a link names: from its URL (stored as the URL matched), else, for an
+ * http(s) URL of another shape, its host and `prRepository`. */
+function refOf(
+  url: string,
+  repository: unknown,
+): { repo: string; url: string; number?: number } | undefined {
   const ref = pullRequestOfUrl(url);
-  if (ref) return { repo: ref.repo, number: ref.number };
+  if (ref) return ref;
   if (typeof repository !== "string" || repository === "") return undefined;
   try {
-    return { repo: normalizeRemote(`${new URL(url).host}/${repository}`) };
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
+    return { repo: normalizeRemote(`https://${parsed.host}/${repository}`), url: parsed.href };
   } catch {
     return undefined;
   }
@@ -33,13 +39,13 @@ export function claudeCodePullRequests(transcript: string): PullRequestLink[] {
       continue;
     }
     if (row.type !== "pr-link" || typeof row.prUrl !== "string") continue;
-    const named = repoOf(row.prUrl, row.prRepository);
+    const named = refOf(row.prUrl, row.prRepository);
     const number = typeof row.prNumber === "number" ? row.prNumber : named?.number;
     if (!named || number === undefined || !Number.isSafeInteger(number) || number < 1) continue;
     links.push({
       repo: named.repo,
       number,
-      url: row.prUrl,
+      url: named.url,
       relation: "created",
       source: "agent",
       ...(typeof row.timestamp === "string" && row.timestamp !== "" ? { at: row.timestamp } : {}),

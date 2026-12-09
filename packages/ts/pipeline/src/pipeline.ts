@@ -12,7 +12,6 @@ import {
   type Labels,
   type LlmCall,
   MAX_LABELS,
-  mergePullRequests,
   type NormalizedRecord,
   type NormalizedState,
   type Normalizer,
@@ -20,7 +19,6 @@ import {
   PrefixHash,
   type PullRequestLink,
   prefixSha256,
-  pullRequestsInRecords,
   type ReceivedSpan,
   type RedactionSummary,
   SessionConflict,
@@ -42,7 +40,6 @@ import {
   redactionRules,
   redactLlmCalls,
   ruleRedactor,
-  TOOL_CALL_MARKER,
   withToolCallsRedacted,
 } from "@seshi/redact";
 import {
@@ -77,6 +74,7 @@ import {
   type WriteContext,
 } from "./ingest";
 import { DEFAULT_LIMITS, type Limits } from "./limits";
+import { linksOf, storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 import {
   type AssembledSession,
@@ -282,49 +280,6 @@ function replayed(applied: AppliedEnvelope, session: SessionMetadata): StoreSess
     };
   }
   return { status: applied.status === "dropped" ? "dropped" : "unchanged", ...shipped };
-}
-
-/** The pull requests an upload showed: what the format read from the transcript, and the URLs
- * its tool results print, from the records before redaction (a repository whose tool calls are
- * redacted still records them). Undefined when there are none. */
-function linksOf(
-  raw: readonly NormalizedRecord[],
-  recorded: readonly PullRequestLink[] | undefined,
-): PullRequestLink[] | undefined {
-  const links = mergePullRequests(recorded, pullRequestsInRecords(raw));
-  return links.length > 0 ? links : undefined;
-}
-
-/** The links a trace records, as redaction and review left what showed them. A tool's link is
- * kept only while the result this trace stores still prints its URL, or when the org's
- * `redact_tool_calls` blanked that result whole (kept on purpose: a link names no more than the
- * session's `repo`); a result withheld, redacted by a rule or by review, or stored by an earlier
- * trace gives none. Every link is dropped when the rules would redact its URL. */
-function storedLinks(
-  links: readonly PullRequestLink[] | undefined,
-  write: readonly NormalizedRecord[],
-  redactor: Redactor,
-): PullRequestLink[] {
-  if (!links || links.length === 0) return [];
-  const results = new Map<string, string>();
-  for (const record of write) {
-    if (record.role !== "tool") continue;
-    const content = (record as { content?: unknown }).content;
-    results.set(record.tool_call_id, typeof content === "string" ? content : "");
-  }
-  // The rules see a link's URL as they would its record's text: a result `redact_tool_calls`
-  // blanked never reached them, so they are run on the URL itself.
-  const unredacted = (link: PullRequestLink) =>
-    !redactor.redactText ||
-    redactor.redactText(link.url, link.source === "agent" ? "text" : "tool_output").text ===
-      link.url;
-  return links.filter((link) => {
-    if (!unredacted(link)) return false;
-    if (link.source === "agent") return true;
-    const content = link.tool_call_id === undefined ? undefined : results.get(link.tool_call_id);
-    if (content === undefined) return false;
-    return content === TOOL_CALL_MARKER || content.includes(link.url);
-  });
 }
 
 function callsFor(

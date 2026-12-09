@@ -143,8 +143,28 @@ function commandText(args: string): string {
   return parts.join("\n");
 }
 
-/** The pull requests tool results in `records` print: `created` when the call that printed it
- * opens one and did not fail, `referenced` otherwise. Read before redaction. */
+/** The pull request a create call's result names as the one it opened: the `html_url` or
+ * `web_url` of a create tool's JSON answer (whose other fields, such as the body, may mention
+ * other PRs), else the last URL it prints (`gh pr create` prints the new PR's URL last). */
+function madeBy(content: string, refs: readonly PullRequestRef[]): PullRequestRef | undefined {
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      for (const key of ["html_url", "web_url"]) {
+        const value = (parsed as Record<string, unknown>)[key];
+        const ref = typeof value === "string" ? pullRequestOfUrl(value) : undefined;
+        if (ref) return refs.find((r) => r.repo === ref.repo && r.number === ref.number) ?? ref;
+      }
+    }
+  } catch {
+    // Not JSON: a command's output.
+  }
+  return refs.at(-1);
+}
+
+/** The pull requests tool results in `records` print, one link per result and PR (merge them
+ * with `mergePullRequests`): `created` for the one PR a call that opens one made, when it did not
+ * fail, `referenced` otherwise. Read before redaction. */
 export function pullRequestsInRecords(records: readonly NormalizedRecord[]): PullRequestLink[] {
   const calls = new Map<string, Call>();
   const links: PullRequestLink[] = [];
@@ -176,8 +196,10 @@ export function pullRequestsInRecords(records: readonly NormalizedRecord[]): Pul
     if (refs.length === 0) continue;
     const call = calls.get(id);
     const failed = (record as { ok?: unknown }).ok === false || ALREADY_EXISTS.test(content);
-    const created = call !== undefined && createsPullRequest(call) && !failed;
+    const made =
+      call !== undefined && createsPullRequest(call) && !failed ? madeBy(content, refs) : undefined;
     for (const ref of refs) {
+      const created = made !== undefined && made.repo === ref.repo && made.number === ref.number;
       links.push({
         ...ref,
         relation: created ? "created" : "referenced",
@@ -187,7 +209,7 @@ export function pullRequestsInRecords(records: readonly NormalizedRecord[]): Pul
       });
     }
   }
-  return mergePullRequests(links);
+  return links;
 }
 
 const RELATION_RANK: Readonly<Record<PullRequestLink["relation"], number>> = {

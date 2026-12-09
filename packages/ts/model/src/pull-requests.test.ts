@@ -136,6 +136,38 @@ describe("pullRequestsInRecords", () => {
     expect(relations([patch, result("c1", url)])).toEqual(["referenced"]);
   });
 
+  it("counts only the PR a create call made as created", () => {
+    const links = (records: NormalizedRecord[]) =>
+      pullRequestsInRecords(records).map((l) => [l.number, l.relation]);
+    expect(
+      links([
+        call("c1", "mcp__github__create_pull_request", { title: "x" }),
+        result(
+          "c1",
+          JSON.stringify({
+            body: "Follow-up to https://github.com/acme/app/pull/3",
+            html_url: "https://github.com/acme/app/pull/9",
+          }),
+        ),
+      ]),
+    ).toEqual([
+      [3, "referenced"],
+      [9, "created"],
+    ]);
+    expect(
+      links([
+        call("c1", "Bash", { command: "gh pr create --body 'see #3'" }),
+        result(
+          "c1",
+          "Base: https://github.com/acme/app/pull/3\nhttps://github.com/acme/app/pull/9\n",
+        ),
+      ]),
+    ).toEqual([
+      [3, "referenced"],
+      [9, "created"],
+    ]);
+  });
+
   it("names the call that showed it and when", () => {
     expect(
       pullRequestsInRecords([call("c1", "Bash", { command: "gh pr create" }), result("c1", url)]),

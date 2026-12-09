@@ -25,6 +25,7 @@ import {
 } from "@seshi/model/tool-calls";
 import type { RecordRedaction, Redactor } from "./redactor";
 import { bump } from "./ruleset";
+import type { WithheldCalls } from "./sensitive";
 
 export { TOOL_CALL_MARKER };
 
@@ -98,17 +99,47 @@ export function redactToolCallRecords(
   return { records: out, count };
 }
 
+/** The calls in `records` whose results `inner`'s rules withhold, judged on their arguments as
+ * written (the tool-call pass blanks the paths and commands they are judged by), with the rule
+ * that withholds each; a call already withheld is left to `carried`. */
+function withheldBefore(
+  inner: Redactor,
+  records: readonly NormalizedRecord[],
+  carried: Readonly<WithheldCalls>,
+): { withheld: WithheldCalls; rules: string[] } {
+  const withheld: WithheldCalls = {};
+  const rules: string[] = [];
+  if (!inner.withholds) return { withheld, rules };
+  for (const record of records) {
+    if (record.role !== "assistant" || !("tool_calls" in record)) continue;
+    if (!Array.isArray(record.tool_calls)) continue;
+    for (const call of record.tool_calls) {
+      if (typeof call.args !== "string" || Object.hasOwn(carried, call.id)) continue;
+      const found = inner.withholds(call.args);
+      if (!found) continue;
+      withheld[call.id] = found.kind;
+      rules.push(found.rule);
+    }
+  }
+  return { withheld, rules };
+}
+
 /** `inner` with the tool-call pass before it: what a write to a listed repository redacts with.
- * Its rule set is `inner`'s; the summary counts the values it replaced under `tool-call`. */
+ * Its rule set is `inner`'s; the summary counts the values it replaced under `tool-call`. A call
+ * `inner`'s rules withhold is judged before its arguments are blanked, so its result is withheld
+ * (`[redacted:<kind>]`, carried to later uploads) as it is in any other repository. */
 export function withToolCallsRedacted(inner: Redactor, options: ToolCallRedaction = {}): Redactor {
   return {
     rule_set: inner.rule_set,
-    redact(records, carried): RecordRedaction {
+    redact(records, carried = {}): RecordRedaction {
+      const before = withheldBefore(inner, records, carried);
       const { records: blanked, count } = redactToolCallRecords(records, options);
-      const out = inner.redact(blanked, carried);
+      const out = inner.redact(blanked, { ...carried, ...before.withheld });
       if (count > 0) bump(out.summary.counts, TOOL_CALL_COUNT, count);
+      for (const rule of before.rules) bump(out.summary.counts, rule);
       return out;
     },
     ...(inner.redactText ? { redactText: inner.redactText.bind(inner) } : {}),
+    ...(inner.withholds ? { withholds: inner.withholds.bind(inner) } : {}),
   };
 }

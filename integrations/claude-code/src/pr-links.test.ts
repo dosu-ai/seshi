@@ -25,6 +25,20 @@ const message = (type: "user" | "assistant", uuid: string, content: string) =>
   });
 
 describe("claudeCodePullRequests", () => {
+  it("reads a host with a port, and stores only an http(s) URL", () => {
+    const at = (prUrl: string) =>
+      claudeCodePullRequests(
+        row({ type: "pr-link", prNumber: 5, prUrl, prRepository: "acme/app", timestamp: ts }),
+      ).map((l) => [l.repo, l.url]);
+    expect(at("https://git.acme.com:8443/acme/app/pulls?id=5")).toEqual([
+      ["git.acme.com/acme/app", "https://git.acme.com:8443/acme/app/pulls?id=5"],
+    ]);
+    expect(at("javascript:alert(1)//https://github.com/acme/app/pull/5")).toEqual([
+      ["github.com/acme/app", "https://github.com/acme/app/pull/5"],
+    ]);
+    expect(at("javascript:alert(1)")).toEqual([]);
+  });
+
   it("reads the PRs Claude Code linked the session to", () => {
     expect(
       claudeCodePullRequests(

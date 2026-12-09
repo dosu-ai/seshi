@@ -1538,6 +1538,44 @@ describe("pull requests on the trace", () => {
     });
     expect((await linksOf(answer))?.map((l) => l.number)).toEqual([412]);
   });
+
+  it("withholds a listed repo's sensitive file, and records no PR it printed", async () => {
+    const listed = repoExcludes(["acme/app"]);
+    const p = pipeline({ toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]) });
+    const env =
+      call("t1", { file_path: ".env" }) +
+      result("t1", "PR=https://github.com/acme/secret/pull/1") +
+      reply("read");
+    const answer = await submit(p, { ...upload(HEAD + env + opened), repo: "github.com/acme/app" });
+    const trace = await getTrace(
+      store,
+      "alice",
+      ARCHIVE,
+      (answer as { content_hash: string }).content_hash,
+    );
+    expect(
+      trace?.records.find((r) => (r as { tool_call_id?: string }).tool_call_id === "t1"),
+    ).toMatchObject({ content: "[redacted:sensitive-file]", withheld: "sensitive-file" });
+    expect(trace?.metadata.pull_requests?.map((l) => l.number)).toEqual([412]);
+  });
+
+  it("keeps a PR another result still shows when the first one is redacted", async () => {
+    const viewed = shell("c2", "gh pr view 412") + result("c2", URL_412) + reply("ok");
+    const p = pipeline({
+      reviewer: reviewer((input) => ({
+        action: "redact",
+        records: input.records.map((rec) =>
+          rec.role === "tool" && (rec as { tool_call_id: string }).tool_call_id === "c1"
+            ? ({ ...rec, content: "[redacted:customer-data]" } as NormalizedRecord)
+            : rec,
+        ),
+      })),
+    });
+    const answer = await submit(p, upload(HEAD + opened + viewed));
+    expect((await linksOf(answer))?.map((l) => [l.number, l.relation, l.tool_call_id])).toEqual([
+      [412, "referenced", "c2"],
+    ]);
+  });
 });
 
 describe("the org's tool-call redaction list at ingest", () => {

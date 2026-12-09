@@ -33,6 +33,7 @@ import {
   withInput,
 } from "@seshi/store";
 import { getTrace, keyPastSpansOf, listSessions, type WithheldCallIds } from "./ingest";
+import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 
 export type BackfillOutcome =
@@ -320,6 +321,15 @@ async function backfillSession(
   }
 
   const metadata = withoutMetaRecordFields(head.metadata as TraceMetadata);
+  // The one trace holds every trace's records, so it records every trace's links, as the new
+  // rules leave the records that show them.
+  const pull_requests = storedLinks(
+    traces.flatMap((t) => (t.metadata as TraceMetadata).pull_requests ?? []),
+    redacted.records,
+    redactor,
+  );
+  if (pull_requests.length > 0) metadata.pull_requests = pull_requests;
+  else delete metadata.pull_requests;
   const continuation = metadata.continuation;
   let trace: Trace;
   try {

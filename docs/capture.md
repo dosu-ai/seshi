@@ -561,7 +561,10 @@ agent, [cursor-cloud.md](cursor-cloud.md#the-orgs-tool-call-redaction-list)) and
 any upload whose `repo` an entry names (a laptop running an older seshi, or one whose copy of
 the list is old). It redacts the normalized records the same way: a tool call's arguments and
 its result, what a background task or a command the person ran returned in the conversation,
-and every text of a subagent's session (usually leaving too little to keep). What is only in a
+and every text of a subagent's session (usually leaving too little to keep). A call the rules
+withhold (reading a sensitive file, running a secret command) is judged on its arguments before
+they are blanked, and its result stored as `[redacted:sensitive-file]` or
+`[redacted:secret-output]`, as in any other repository. What is only in a
 raw log's structure, a compaction's summary, cannot be told apart in the records and comes
 through from an older laptop as it was.
 

@@ -6,7 +6,12 @@ import {
 } from "@seshi/model";
 import type { AppliesTo } from "./pack";
 import { bump, type Counts, compileRuleSet, type RuleSet } from "./ruleset";
-import { classifyCall, trimSensitiveInput, type WithheldCalls } from "./sensitive";
+import {
+  classifyCall,
+  trimSensitiveInput,
+  type WithheldCalls,
+  type WithheldKind,
+} from "./sensitive";
 
 export { BUILTIN_RULES_VERSION } from "./builtin";
 
@@ -20,6 +25,9 @@ export interface Redactor {
   readonly rule_set: string;
   redact(records: readonly NormalizedRecord[], carried?: Readonly<WithheldCalls>): RecordRedaction;
   redactText?(text: string, field?: AppliesTo): { text: string; counts: Record<string, number> };
+  /** Whether the rules withhold a call with these arguments' result, and the rule that does:
+   * what a pass that blanks the arguments first (`withToolCallsRedacted`) asks before it does. */
+  withholds?(args: string): { kind: WithheldKind; rule: string } | undefined;
 }
 
 const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
@@ -119,7 +127,21 @@ export function ruleRedactor(rules: RuleSet = compileRuleSet()): Redactor {
       const counts: Counts = {};
       return { text: rules.redactString(text, field, counts), counts };
     },
+    withholds(args) {
+      const kind = classifyCall(args, rules.sensitive);
+      return kind ? { kind, rule: rules.withholdingRule(args, kind) } : undefined;
+    },
   };
+}
+
+/** `text` as the rules redact it in `field`: with `redactText` where the redactor has it, else
+ * as a record's text. */
+export function redactTextWith(
+  redactor: Redactor,
+  text: string,
+  field: AppliesTo = "text",
+): { text: string; counts: Counts } {
+  return redactor.redactText?.(text, field) ?? textAsRecord(redactor, text);
 }
 
 function textAsRecord(redactor: Redactor, text: string): { text: string; counts: Counts } {

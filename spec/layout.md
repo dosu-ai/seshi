@@ -204,11 +204,14 @@ stands for several (a turn with more calls than replies) has none. The metadata 
 wrote the trace showed, one per `repo` and `number`, at most 50 (created ones kept first). Each
 says how it was found (`source`: `agent`, a record the agent wrote about it, Claude Code's
 `pr-link`; `tool_output`, a tool result that printed its URL, with that call's `tool_call_id`)
-and what the session did (`relation`: `created` when the agent recorded it or a create command
-or tool printed it, `referenced` otherwise). They are read before redaction, so a session whose
+and what the session did (`relation`: `created` when the agent recorded it or it is the one PR a
+create command or tool made, the `html_url`/`web_url` of a create tool's answer or the last URL a
+create command prints; `referenced` otherwise). They are read before redaction, so a session whose
 tool calls are redacted (`redact_tool_calls`) still has them; but a tool's link is stored only
 while the result this trace stores still prints its URL (or that list blanked it), so a result
-withheld or redacted by a rule or by review gives none. A later upload of the same session may name the same
+withheld or redacted by a rule or by review gives none (in a listed repository too: a call the
+rules withhold is judged before its arguments are blanked, and its result withheld). A backfill
+that rewrites a session as one trace keeps every trace's links on it, as the new rules leave them. A later upload of the same session may name the same
 pull request again; readers take the union over the session's traces. `events[i].index` is
 stable for the object's lifetime; anything that addresses a span of a session does so by event
 index range.
