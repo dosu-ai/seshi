@@ -119,8 +119,17 @@ is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook), in Codex
 (`CODEX_THREAD_ID`) and in Copilot CLI (`COPILOT_AGENT_SESSION_ID`); in Grok Build it is the one Grok Build session seen in the current folder in the
 past day.
 
-Hooks run the binary by its absolute path when seshi is the compiled binary, else `seshi` from
-the agent's PATH; `--command <program>` names it. A Claude Code plugin with the same hooks and
+Hooks run the compiled seshi binary by its absolute path, or `seshi` from the agent's PATH.
+Use `--command <program>` to install through a wrapper. On reinstall, seshi recognizes the
+command you give it, the one it recorded, the one in its skill, and standard launchers such as
+`npx -y seshi`. It also recognizes a wrapper used for every capture event when the status line
+or Codex notifier names it too.
+
+If an unfamiliar command has replaced a capture hook, seshi asks whose it is. Run
+`seshi capture uninstall <agent> --command <program>` for a wrapper that runs seshi, or
+`seshi capture uninstall <agent> --keep-command <program>` for another tool. Then reinstall.
+
+A Claude Code plugin with the same hooks and
 skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
 managed settings. To wire up every agent for every user of a fleet's machines, see
 [fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a

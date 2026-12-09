@@ -1113,8 +1113,18 @@ describe("seshi local", () => {
     expect(existsSync(join(claudeDir, "seshi-statusline.json"))).toBe(true);
     expect(existsSync(join(claudeDir, "skills", "session-capture", "SKILL.md"))).toBe(true);
 
-    // 5. Existing team server config is refused with exit 6.
+    // 5. Existing team server config is refused with exit 6. Its preview shows a recorded
+    // launcher's program, not its arguments.
     writeFileSync(realCfg, 'server = "https://seshi.acme.example"\n', { mode: 0o600 });
+    const wrapped = await runCli(
+      ["capture", "install", "claude-code", "--command", "/opt/wrap --token=fixture-value"],
+      env,
+    );
+    expect(wrapped.code, wrapped.err).toBe(0);
+    const serverPreview = await runCli(["local", "capture", "--json"], env);
+    expect(serverPreview.code).toBe(EXIT.ok);
+    expect(JSON.parse(serverPreview.out).existing_destination.mode).toBe("server");
+    expect(serverPreview.out).not.toContain("fixture-value");
     const refused = await runCli(["local", "capture", "--yes"], env);
     expect(refused.code).toBe(EXIT.conflict);
     expect(readFileSync(realCfg, "utf8")).toContain("https://seshi.acme.example");
