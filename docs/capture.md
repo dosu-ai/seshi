@@ -119,7 +119,7 @@ is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook), in Codex
 (`CODEX_THREAD_ID`) and in Copilot CLI (`COPILOT_AGENT_SESSION_ID`); in Grok Build it is the one Grok Build session seen in the current folder in the
 past day.
 
-Hooks run the compiled seshi binary by its absolute path, or `seshi` from the agent’s PATH.
+Hooks run the compiled seshi binary by its absolute path, or `seshi` from the agent's PATH.
 Use `--command <program>` to install through a wrapper. On reinstall, seshi recognizes the
 command you give it, the one it recorded, the one in its skill, and standard launchers such as
 `npx -y seshi`. It also recognizes a wrapper used for every capture event when the status line
