@@ -156,7 +156,7 @@ we tested (1.6.1 on macOS):
   `~/.copilot/chats/`. A folder in `capture.exclude` also keeps out the same folder of its repo's
   worktrees ([config.md](config.md#the-clis-config)).
 - Deleting a chat in the app does not delete seshi's copy. While the chat is open,
-  `/session-capture off` retracts what it uploaded ([below](#retraction-f97)); once it is gone,
+  `/session-capture off` retracts what it uploaded ([below](#retraction)); once it is gone,
   `seshi sessions rm copilot-cli <id>` deletes it, with the id `seshi sessions ls` shows.
 - Work the app hands to GitHub's cloud agent runs on GitHub and is not captured.
 
