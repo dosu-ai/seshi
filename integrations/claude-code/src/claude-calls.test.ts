@@ -3,11 +3,15 @@ import { describe, expect, it } from "vitest";
 import { claudeCodeCalls } from "./claude-calls";
 import { CLAUDE_CODE_FORMAT } from "./index";
 
-const line = (requestId: string, usage: Record<string, unknown>) =>
+const line = (
+  requestId: string,
+  usage: Record<string, unknown>,
+  timestamp: unknown = "2026-12-03T00:00:00.000Z",
+) =>
   JSON.stringify({
     type: "assistant",
     requestId,
-    timestamp: "2026-12-03T00:00:00.000Z",
+    timestamp,
     message: { id: `msg_${requestId}`, model: "claude-opus-5-5", stop_reason: "end_turn", usage },
   });
 
@@ -140,20 +144,15 @@ describe("claudeCodeCalls cache writes", () => {
 });
 
 describe("claudeCodeCalls times", () => {
-  const at = (requestId: string, timestamp: unknown) =>
-    JSON.stringify({
-      type: "assistant",
-      requestId,
-      timestamp,
-      message: { id: `msg_${requestId}`, model: "claude-opus-5-5", usage: { output_tokens: 1 } },
-    });
+  const timed = (requestId: string, timestamp: unknown) =>
+    line(requestId, { output_tokens: 1 }, timestamp);
 
   it("ends a call at its last line, and leaves its start unsaid", () => {
     const transcript = [
       JSON.stringify({ type: "user", timestamp: "2026-12-03T00:00:00.000Z", message: {} }),
-      at("req_1", "2026-12-03T00:00:05.000Z"),
-      at("req_1", "2026-12-03T00:00:09+00:00"),
-      at("req_2", "2026-12-03T00:01:00.000Z"),
+      timed("req_1", "2026-12-03T00:00:05.000Z"),
+      timed("req_1", "2026-12-03T00:00:09+00:00"),
+      timed("req_2", "2026-12-03T00:01:00.000Z"),
     ].join("\n");
     const { calls } = claudeCodeCalls(transcript);
     expect(calls.map((c) => [c.id, c.started_at, c.ended_at])).toEqual([
@@ -163,8 +162,8 @@ describe("claudeCodeCalls times", () => {
   });
 
   it("refuses a time that is a number, names no zone or does not parse", () => {
-    for (const time of [1764720000, "2026-12-03T00:00:05", "soon", undefined]) {
-      expect(claudeCodeCalls(at("req_1", time)).calls[0]?.ended_at).toBeUndefined();
+    for (const time of [1764720000, "2026-12-03T00:00:05", "soon", null]) {
+      expect(claudeCodeCalls(timed("req_1", time)).calls[0]?.ended_at).toBeUndefined();
     }
   });
 

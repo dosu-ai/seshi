@@ -72,7 +72,7 @@ export function claudeCodeCalls(transcript: string): SourceCalls {
     if (id === undefined) continue;
     const call: LlmCall = calls.get(id) ?? { id };
     const at = zonedTime(row.timestamp);
-    if (at !== undefined && (call.ended_at === undefined || at > call.ended_at)) call.ended_at = at;
+    if (at) call.ended_at = at;
     if (model) call.model = model;
     if (requestId) call.request_id = requestId;
     const stop = text(message.stop_reason);
