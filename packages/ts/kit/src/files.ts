@@ -141,7 +141,7 @@ function commandWord(word: string): string {
 export function isSeshiCommand(program: string, known: readonly string[]): boolean {
   if (
     known.includes(program) ||
-    /^(?:(?:npx|bunx) seshi|pnpm exec seshi|npm exec -- seshi)$/.test(program)
+    /^(?:npx(?: (?:-y|--yes))?|bunx|pnpm exec|npm exec --) seshi$/.test(program)
   )
     return true;
   const quoted = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)')$/.exec(program);

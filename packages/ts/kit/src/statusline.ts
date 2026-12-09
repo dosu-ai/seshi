@@ -38,13 +38,14 @@ export function chainedNote(target: StatusLineTarget): string {
 }
 
 /** For installs from before the command was recorded: wrappers with every event that another
- * seshi setting names (`corroborated`), and programs in seshi's form nothing places. */
+ * seshi setting names (`corroborated`), and programs in seshi's form nothing places. For a
+ * recorded install, an unknown hook may replace ours when its event has no known hook. */
 export function legacyHookPrograms(
   agent: string,
   hooks: readonly (readonly [string, readonly unknown[]])[],
   corroborated: (program: string) => boolean,
   known: readonly string[],
-): { programs: string[]; unresolved: string[] } {
+): { programs: string[]; unresolved: string[]; possibleReplacements: string[] } {
   const events = new Map<string, Set<string>>();
   for (const [event, entries] of hooks) {
     const suffix = ` hook ${agent} ${event}`;
@@ -57,7 +58,15 @@ export function legacyHookPrograms(
       events.set(program, seen);
     }
   }
-  const candidates = [...events].filter(([program]) => !isSeshiCommand(program, known));
+  const ownEvents = new Set<string>();
+  const candidates = [...events].filter(([program, seen]) => {
+    if (!isSeshiCommand(program, known)) return true;
+    for (const event of seen) ownEvents.add(event);
+    return false;
+  });
+  const possibleReplacements = candidates
+    .filter(([, seen]) => [...seen].some((event) => !ownEvents.has(event)))
+    .map(([program]) => program);
   const recovered = candidates
     .filter(([program, seen]) => seen.size === hooks.length && corroborated(program))
     .map(([program]) => program);
@@ -69,7 +78,7 @@ export function legacyHookPrograms(
         (!recognized || seen.size === hooks.length || corroborated(program)),
     )
     .map(([program]) => program);
-  return { programs: recovered, unresolved: ambiguous };
+  return { programs: recovered, unresolved: ambiguous, possibleReplacements };
 }
 
 /** Whether the status line, or the saved one, is exactly what seshi writes for a program. */

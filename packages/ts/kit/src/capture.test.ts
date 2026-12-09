@@ -112,6 +112,10 @@ describe("hook commands", () => {
     expect(isSeshiHook('"C:\\seshi\\seshi.exe" hook cursor stop', "cursor")).toBe(true);
     expect(isSeshiHook("seshi hook codex notify", "claude-code")).toBe(false);
     expect(isSeshiHook("say seshi", "claude-code")).toBe(false);
+    expect(isSeshiHook("npx --yes seshi hook claude-code Stop", "claude-code")).toBe(true);
+    expect(isSeshiHook("env A=1 B=2 /opt/seshi hook claude-code Stop", "claude-code")).toBe(false);
+    expect(isSeshiHook("npx -y audit seshi hook claude-code Stop", "claude-code")).toBe(false);
+    expect(isSeshiHook("env A=1 audit seshi hook claude-code Stop", "claude-code")).toBe(false);
     expect(isSeshiHook(undefined, "claude-code")).toBe(false);
     // The form install writes, with a wrapper this install knows.
     expect(isSeshiHook("my-wrap hook claude-code Stop", "claude-code", ["my-wrap"])).toBe(true);
