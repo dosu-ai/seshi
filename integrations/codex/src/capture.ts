@@ -475,7 +475,7 @@ export const codexInstaller: Installer = {
     const legacy = legacyHookPrograms(
       AGENT,
       hooks,
-      (p) => candidates.includes(p),
+      (p) => candidates.some((candidate) => isSeshiCommand(candidate, [p])),
       known,
       skillsDir(context),
     );

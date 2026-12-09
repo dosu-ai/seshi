@@ -19,7 +19,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HttpSeshi } from "@seshi/client";
 import {
@@ -1450,6 +1450,55 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect((await run("uninstall", "--command", outer.join(" "))).code).toBe(0);
     expect(readFileSync(config, "utf8")).not.toContain("notify");
     expect(state().agents.codex).toBeUndefined();
+  });
+
+  it("preserves a default Codex peer identified by its nested notifier", async () => {
+    const dir = join(machine.dir, ".codex");
+    mkdirSync(dir, { recursive: true });
+    const run = (action: string, ...flags: string[]) =>
+      machine.seshi(["capture", action, "codex", ...flags]);
+    const scoped = "env PROFILE=custom seshi";
+    expect((await run("install", "--command", scoped)).code).toBe(0);
+    const path = join(dir, "hooks.json");
+    const settings = JSON.parse(readFileSync(path, "utf8"));
+    for (const event of Object.keys(settings.hooks)) {
+      const source = event === "SessionStart" ? "'seshi'" : "npx seshi";
+      settings.hooks[event].push({
+        hooks: [{ type: "command", command: `${source} hook codex ${event}` }],
+      });
+    }
+    writeFileSync(path, JSON.stringify(settings));
+    const config = join(dir, "config.toml");
+    const inner = ["seshi", "hook", "codex", "notify"];
+    writeFileSync(
+      config,
+      `notify = ${JSON.stringify(["env", "PROFILE=custom", "seshi", "hook", "codex", "notify", "--", ...inner])}\n`,
+    );
+    expect((await run("uninstall")).code).toBe(0);
+    const hooks = JSON.parse(readFileSync(path, "utf8")).hooks;
+    for (const event of Object.keys(settings.hooks))
+      expect(hooks[event]).toEqual(settings.hooks[event].slice(1));
+    expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({ notify: inner });
+  });
+
+  it("reports an untracked OpenCode capture plugin even if its companion files are missing", async () => {
+    const run = (action: string, ...flags: string[]) =>
+      machine.seshi(["capture", action, "opencode", ...flags, "--json"]);
+    const installed = await run("install");
+    expect(installed.code).toBe(0);
+    const plugin: string = JSON.parse(installed.out).installed[0].changed.find((path: string) =>
+      path.endsWith(join("plugins", "seshi.js")),
+    );
+    const contents = readFileSync(plugin, "utf8");
+    expect((await run("uninstall")).code).toBe(0);
+    mkdirSync(dirname(plugin), { recursive: true });
+    writeFileSync(plugin, contents);
+    const partial = await run("uninstall");
+    expect(partial.code).not.toBe(0);
+    expect(partial.out).toContain("--command <program>");
+    expect(readFileSync(plugin, "utf8")).toBe(contents);
+    expect((await run("uninstall", "--command", "seshi")).code).toBe(0);
+    expect(existsSync(plugin)).toBe(false);
   });
 
   it("keeps one Codex lifecycle hook per matcher when moving to another command", async () => {

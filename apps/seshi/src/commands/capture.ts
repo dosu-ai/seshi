@@ -802,8 +802,10 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       const context = contextOf(agent.name);
       if (!args.command && context.recorded === undefined) {
         // An interrupted install and another profile can both leave callbacks without a state entry.
-        const configured = agent.installer.legacyPrograms?.(context)?.hasHookEntries;
-        if (configured || (await agent.installer.status(context)).installed)
+        const scan = agent.installer.legacyPrograms?.(context);
+        const status = await agent.installer.status(context);
+        // File-based integrations can have an active plugin before every companion file exists.
+        if (scan?.hasHookEntries || status.installed || (!scan && status.files.some((f) => f.ours)))
           throw new Error(
             `${agent.name} still has capture settings but this profile has no installation record. Check its settings; to remove this profile's hooks, run seshi capture uninstall ${agent.name} --command <program>`,
           );
