@@ -175,11 +175,13 @@ export interface InstallPlan {
 }
 
 export interface Installer {
-  /** Identify wrappers left by releases that did not record their command. */
+  /** Identify older wrappers and possible hand edits in an existing install. */
   legacyPrograms?(context: InstallContext): {
     programs: string[];
     unresolved: string[];
     nested?: string[];
+    /** Unknown programs in hook position for an event with no recognized capture hook. */
+    possibleReplacements?: string[];
   };
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
