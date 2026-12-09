@@ -233,7 +233,7 @@ export function toolCallsRedactedBy(
 
 /** A worktree's folders in its main checkouts, grouped by worktree. Used only to keep sessions out:
  * a `.git` file can name any checkout, so none turns capture on. */
-function inCheckouts(place: Place): Place[][] {
+function inCheckouts(place: Place): { worktree: string; folders: Place[] }[] {
   const byWorktree = new Map<string, Place[]>();
   for (const { worktree, cwd, real } of place.checkoutFolders ?? []) {
     byWorktree.set(worktree, [
@@ -241,7 +241,7 @@ function inCheckouts(place: Place): Place[][] {
       { cwd, ...(real ? { real } : {}) },
     ]);
   }
-  return [...byWorktree.values()];
+  return [...byWorktree].map(([worktree, folders]) => ({ worktree, folders }));
 }
 
 function listedIn(
@@ -250,7 +250,7 @@ function listedIn(
   platform: NodeJS.Platform,
 ): ExcludeRule | undefined {
   const remotes = place.repo?.remotes ?? [];
-  const mirrors = inCheckouts(place).flat();
+  const mirrors = inCheckouts(place).flatMap((c) => c.folders);
   return entries.find((rule) => {
     const repo = rule.repo;
     if (repo !== undefined) return remotes.some((r) => repoExcluded(r, repo));
@@ -270,7 +270,7 @@ export function folderMatch(
 }
 
 /** The folder rule for `place`: the longest one it is in. A worktree is also off where its main
- * checkout's longest rule turns capture off. */
+ * checkout's longest rule turns capture off, unless a rule in the worktree turns it on. */
 export function folderRule(
   rules: CaptureRules,
   place: Place,
@@ -278,7 +278,10 @@ export function folderRule(
 ): PathRule | undefined {
   const own = longestRule(rules, [place], platform);
   if (own?.capture === false) return own;
-  for (const folders of inCheckouts(place)) {
+  const ownIn = (worktree: string) =>
+    [own?.path, own?.real].some((base) => base !== undefined && within(base, worktree, platform));
+  for (const { worktree, folders } of inCheckouts(place)) {
+    if (ownIn(worktree)) continue;
     const checkout = longestRule(rules, folders, platform);
     if (checkout?.capture === false) return checkout;
   }
