@@ -387,9 +387,11 @@ the check):
 - **`could not sign in`** in the log: the server's host is not an allowed domain, or its network
   secret is missing.
 
-Send one more message so a turn ends. Then, from your own machine, signed in as an admin:
+Send one more message so a turn ends, and have it run `seshi capture status` again. The session's
+id is now a key under `recent sessions:`. The first check may not list it, since SessionStart
+records nothing. Then, from your own machine, signed in as an admin:
 `seshi sessions ls --all --owner <the token's owner>` (`alice@acme.com`, or `svc:claude-cloud`)
-lists `claude-code/<the session's id>` (the key under `recent sessions:` in the check's output).
+lists `claude-code/<that id>`.
 
 ## Cursor Cloud agents
 
