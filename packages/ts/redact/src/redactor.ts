@@ -141,13 +141,21 @@ export function redactTextWith(
   text: string,
   field: AppliesTo = "text",
 ): { text: string; counts: Counts } {
-  return redactor.redactText?.(text, field) ?? textAsRecord(redactor, text);
+  return redactor.redactText?.(text, field) ?? textAsRecord(redactor, text, field);
 }
 
-function textAsRecord(redactor: Redactor, text: string): { text: string; counts: Counts } {
-  const out = redactor.redact([
-    { role: "system", content: text, timestamp: "" } as NormalizedRecord,
-  ]);
+/** `text` redacted as the content of a record whose field it is: a tool's result for
+ * `tool_output`, else a message (a tool's input is redacted as text). */
+function textAsRecord(
+  redactor: Redactor,
+  text: string,
+  field: AppliesTo = "text",
+): { text: string; counts: Counts } {
+  const record =
+    field === "tool_output"
+      ? { role: "tool", tool_call_id: "", content: text, timestamp: "" }
+      : { role: "system", content: text, timestamp: "" };
+  const out = redactor.redact([record as NormalizedRecord]);
   const content = (out.records[0] as { content?: unknown } | undefined)?.content;
   return { text: typeof content === "string" ? content : text, counts: { ...out.summary.counts } };
 }

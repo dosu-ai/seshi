@@ -186,6 +186,38 @@ describe("backfillRedaction (F2.5)", () => {
     ]);
   });
 
+  it("finds a PR again in another result when the new rules withhold the one stored", async () => {
+    const shell = (id: string) =>
+      line({
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id, name: "Bash", args: JSON.stringify({ command: "gh pr view 9" }) }],
+        timestamp: ts,
+      });
+    const url = "https://github.com/acme/app/pull/9";
+    await store1(
+      "s1",
+      meta() +
+        user(`go ${LONG}`) +
+        call("c1", { file_path: "acme-vault.conf" }) +
+        result("c1", url) +
+        shell("c2") +
+        result("c2", url) +
+        reply("ok"),
+    );
+    expect((await run()).outcomes).toMatchObject({ rewritten: 1 });
+    const after = await metadata("s1");
+    const trace = await getTrace(
+      store,
+      "alice",
+      after?.archive_id as string,
+      after?.head as string,
+    );
+    expect(trace?.metadata.pull_requests?.map((l) => [l.number, l.tool_call_id])).toEqual([
+      [9, "c2"],
+    ]);
+  });
+
   it("keeps the drops in applied, which explain records review left out", async () => {
     // Found by the scenario explorer (33): review dropped a chunk (records in no trace, which a
     // drop in `applied` explains); the backfill cleared `applied`, and checkStore then found a

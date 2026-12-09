@@ -168,6 +168,21 @@ describe("pullRequestsInRecords", () => {
     ]);
   });
 
+  it("takes the PR printed last as the one a create command made", () => {
+    expect(
+      pullRequestsInRecords([
+        call("c1", "Bash", { command: "gh pr create" }),
+        result(
+          "c1",
+          "https://github.com/acme/app/pull/9 replaces https://github.com/acme/app/pull/3\nhttps://github.com/acme/app/pull/9",
+        ),
+      ]).map((l) => [l.number, l.relation]),
+    ).toEqual([
+      [9, "created"],
+      [3, "referenced"],
+    ]);
+  });
+
   it("names the call that showed it and when", () => {
     expect(
       pullRequestsInRecords([call("c1", "Bash", { command: "gh pr create" }), result("c1", url)]),

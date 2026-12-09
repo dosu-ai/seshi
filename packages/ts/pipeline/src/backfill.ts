@@ -2,8 +2,10 @@ import {
   canonicalJson,
   isStub,
   type LlmCall,
+  mergePullRequests,
   type NormalizedRecord,
   parseTrace,
+  pullRequestsInRecords,
   type RedactionSummary,
   type SessionMetadata,
   type SessionTraceRef,
@@ -273,9 +275,14 @@ async function backfillSession(
   const llm_calls = calls.calls ?? [];
   const counts = { ...redacted.summary.counts };
   addCounts(counts, calls.counts);
+  // The links stored on the traces, as the new rules leave the records that show them: one the
+  // rules now drop rewrites the session as a changed record would.
+  const stored = traces.flatMap((t) => (t.metadata as TraceMetadata).pull_requests ?? []);
   const changed =
     canonicalJson(redacted.records) !== canonicalJson(records) ||
-    canonicalJson(llm_calls) !== canonicalJson(joinedTraces.llm_calls);
+    canonicalJson(llm_calls) !== canonicalJson(joinedTraces.llm_calls) ||
+    canonicalJson(storedLinks(stored, redacted.records, redactor)) !==
+      canonicalJson(mergePullRequests(stored));
 
   const step = (next: (existing: SessionMetadata) => SessionMetadata) => {
     return (existing: SessionMetadata | null) => {
@@ -321,10 +328,10 @@ async function backfillSession(
   }
 
   const metadata = withoutMetaRecordFields(head.metadata as TraceMetadata);
-  // The one trace holds every trace's records, so it records every trace's links, as the new
-  // rules leave the records that show them.
+  // The one trace holds every trace's records, so it records every trace's links, and those the
+  // rewritten records still show (another result printing a PR whose first one is now withheld).
   const pull_requests = storedLinks(
-    traces.flatMap((t) => (t.metadata as TraceMetadata).pull_requests ?? []),
+    [...stored, ...pullRequestsInRecords(redacted.records)],
     redacted.records,
     redactor,
   );

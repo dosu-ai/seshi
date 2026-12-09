@@ -172,7 +172,17 @@ function madeBy(content: string, refs: readonly PullRequestRef[]): PullRequestRe
   } catch {
     // Not JSON: a command's output.
   }
-  return refs.at(-1);
+  // The one printed last, by where it last appears (a PR printed again after another counts there).
+  let last: PullRequestRef | undefined;
+  let lastAt = -1;
+  for (const ref of refs) {
+    const at = content.lastIndexOf(ref.url);
+    if (at > lastAt) {
+      last = ref;
+      lastAt = at;
+    }
+  }
+  return last;
 }
 
 /** The pull requests tool results in `records` print, one link per result and PR (merge them
