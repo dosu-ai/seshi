@@ -59,6 +59,12 @@ const SHAPES: readonly Shape[] = [
   },
 ];
 
+/** A PR's repository as `normalizeRemote` names a clone of it, with a `www.` host (a link
+ * GitHub also serves) named as the host itself, so one PR is one repository. */
+function repoOf(remote: string): string {
+  return normalizeRemote(`https://${remote}`).replace(/^www\./, "");
+}
+
 export interface PullRequestRef {
   repo: string;
   number: number;
@@ -91,7 +97,7 @@ function scan(text: string): { at: number; last: number; ref: PullRequestRef }[]
       taken.add(start);
       const number = Number(m[m.length - 1]);
       if (!Number.isSafeInteger(number) || number < 1 || number > MAX_NUMBER) continue;
-      const repo = normalizeRemote(`https://${shape.repo(m)}`);
+      const repo = repoOf(shape.repo(m));
       const key = `${repo}#${number}`;
       const had = byKey.get(key);
       if (had) {

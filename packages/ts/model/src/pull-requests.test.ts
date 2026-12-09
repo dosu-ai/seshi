@@ -11,6 +11,14 @@ import type { NormalizedRecord } from "./schemas/trajectory";
 const ts = "2026-12-08T19:51:33Z";
 
 describe("pullRequestUrls", () => {
+  it("names a www. host's PR as the host's", () => {
+    expect(
+      pullRequestUrls(
+        "https://www.github.com/acme/app/pull/7 https://github.com/acme/app/pull/7",
+      ).map((r) => [r.repo, r.number]),
+    ).toEqual([["github.com/acme/app", 7]]);
+  });
+
   it("reads GitHub, GitLab and Bitbucket URLs, on any host", () => {
     const text = [
       "https://github.com/Acme/App/pull/412",
