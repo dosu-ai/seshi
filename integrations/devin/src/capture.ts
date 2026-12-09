@@ -263,17 +263,12 @@ function planUninstall(context: InstallContext): FileChange[] {
 export const devinInstaller: Installer = {
   legacyPrograms(context) {
     const table = hooksOf(readJsoncConfig(configPath(context)));
-    const hooks = DEVIN_EVENTS.map(
-      (event) =>
-        [
-          event,
-          eventHooks(table, event).map((hook) => (isObject(hook) ? hook.command : undefined)),
-        ] as const,
-    );
     // Devin has recorded the install command since its first release.
     return legacyHookPrograms(
       AGENT,
-      hooks,
+      DEVIN_EVENTS,
+      (event) =>
+        eventHooks(table, event).map((hook) => (isObject(hook) ? hook.command : undefined)),
       () => false,
       installedCommandLines(context, skillsDir(context)),
     );
