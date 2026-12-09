@@ -134,27 +134,28 @@ export function commandWords(line: string): string[] {
         const quoted = m[1];
         if (quoted === undefined) return m[2] ?? (m[3] as string);
         // A conventional UNC path starts with two literal backslashes inside the quotes.
-        if (/^\\\\[^\\]/.test(quoted)) return quoted;
-        return quoted.replace(/\\(["\\])/g, "$1");
+        const start = /^\\\\[^\\]/.test(quoted) ? 2 : 0;
+        return quoted.slice(0, start) + quoted.slice(start).replace(/\\(["\\])/g, "$1");
       })
       .join(""),
   );
 }
 
-/** Match the absolute drive and UNC paths that commandWord writes with forward slashes. */
-function nativePathSlashes(word: string): string {
+/** Backslashes in whole drive and UNC paths are handled by commandWords and commandLine. */
+function hasNonPathEscape(word: string): boolean {
+  if (!word.includes("\\")) return false;
   const token = /^(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"]+))$/.exec(word);
   const path = token?.[1] ?? token?.[2] ?? token?.[3];
-  return path && /^(?:[A-Za-z]:\\|\\\\[^\\])/.test(path) ? word.replaceAll("\\", "/") : word;
+  return !path || !/^(?:[A-Za-z]:\\|\\\\[^\\])/.test(path);
 }
 
 /** Return literal arguments only when quotes and separators can be normalized safely. */
 function literalCommandWords(line: string): string[] | undefined {
-  if (line.includes("\\")) line = line.replace(COMMAND_WORD, nativePathSlashes);
-  if (/[\r\n$`!%\\]/.test(line)) return undefined;
+  if (/[\r\n$`!%]/.test(line)) return undefined;
+  if (line.includes("\\") && line.match(COMMAND_WORD)?.some(hasNonPathEscape)) return undefined;
   // Quoted wildcard and operator characters are literal; unquoted ones are shell syntax.
   const bare = line.replace(/"[^"]*"|'[^']*'/g, "x");
-  if (/[^\w@+=:,./ \t-]/.test(bare)) return undefined;
+  if (/[^\w@+=:,./\\ \t-]/.test(bare)) return undefined;
   const words = commandWords(line);
   // Quoting the name in a leading assignment changes how the shell treats it.
   if (/^[A-Za-z_]\w*=/.test(words[0] ?? "") || words.some((word) => /['"]/.test(word)))

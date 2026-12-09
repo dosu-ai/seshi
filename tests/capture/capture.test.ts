@@ -1049,6 +1049,8 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
         String.raw`node "\\server\Tool Share\wrap.js"`,
         String.raw`node "\\server\Tool Share\wrap.js"`,
       ],
+      [String.raw`node "C:\Team Tools\\"`, String.raw`node "C:\Team Tools\\"`],
+      [String.raw`node "\\server\Team Tools\\"`, String.raw`node "\\server\Team Tools\\"`],
     ])("resolves the literal wrapper %s after its spelling changes", async (installed, edited) => {
       expect((await install("--command", installed)).code).toBe(0);
       const settings = read();
