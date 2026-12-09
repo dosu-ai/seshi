@@ -299,7 +299,7 @@ function linksOf(
  * kept only while the result this trace stores still prints its URL, or when the org's
  * `redact_tool_calls` blanked that result whole (kept on purpose: a link names no more than the
  * session's `repo`); a result withheld, redacted by a rule or by review, or stored by an earlier
- * trace gives none. The agent's own link is kept when the rules leave its URL as it is. */
+ * trace gives none. Every link is dropped when the rules would redact its URL. */
 function storedLinks(
   links: readonly PullRequestLink[] | undefined,
   write: readonly NormalizedRecord[],
@@ -312,10 +312,15 @@ function storedLinks(
     const content = (record as { content?: unknown }).content;
     results.set(record.tool_call_id, typeof content === "string" ? content : "");
   }
+  // The rules see a link's URL as they would its record's text: a result `redact_tool_calls`
+  // blanked never reached them, so they are run on the URL itself.
+  const unredacted = (link: PullRequestLink) =>
+    !redactor.redactText ||
+    redactor.redactText(link.url, link.source === "agent" ? "text" : "tool_output").text ===
+      link.url;
   return links.filter((link) => {
-    if (link.source === "agent") {
-      return !redactor.redactText || redactor.redactText(link.url).text === link.url;
-    }
+    if (!unredacted(link)) return false;
+    if (link.source === "agent") return true;
     const content = link.tool_call_id === undefined ? undefined : results.get(link.tool_call_id);
     if (content === undefined) return false;
     return content === TOOL_CALL_MARKER || content.includes(link.url);

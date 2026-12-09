@@ -1523,6 +1523,21 @@ describe("pull requests on the trace", () => {
     ).not.toContain(URL_412);
     expect((await linksOf(answer))?.map((l) => l.number)).toEqual([412]);
   });
+
+  it("drops a listed repo's PR whose URL a rule redacts, though its result was blanked", async () => {
+    const listed = repoExcludes(["acme/app"]);
+    const p = pipeline({
+      redaction: redactionRules({ patterns: ["secret-app"] }),
+      toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]),
+    });
+    const ruled =
+      shell("t2", "gh pr view") + result("t2", "https://github.com/acme/secret-app/pull/2");
+    const answer = await submit(p, {
+      ...upload(HEAD + ruled + opened),
+      repo: "github.com/acme/app",
+    });
+    expect((await linksOf(answer))?.map((l) => l.number)).toEqual([412]);
+  });
 });
 
 describe("the org's tool-call redaction list at ingest", () => {
