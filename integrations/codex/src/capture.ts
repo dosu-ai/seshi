@@ -384,7 +384,7 @@ function notifyConfig(context: InstallContext): { path: string; text: string; no
   } else if (Array.isArray(notify) && notify.every((w) => typeof w === "string")) {
     chain = notify as string[];
     if (chain.length > 0) {
-      notes.push(`Codex's notify program (${chain.join(" ")}) still runs, after seshi's hook`);
+      notes.push("Codex's existing notify program still runs after seshi's hook");
     }
   } else if (notify !== undefined) {
     throw new Error(`${path}: notify is not a list of words; fix it, then run again`);
@@ -443,7 +443,7 @@ export const codexInstaller: Installer = {
         ] as const,
     );
     const { notify } = readNotify(configPath(context));
-    const candidates = new Set<string>();
+    const candidates: string[] = [];
     let words: string[] =
       Array.isArray(notify) && notify.every((w) => typeof w === "string") ? notify : [];
     while (words.length) {
@@ -459,16 +459,26 @@ export const codexInstaller: Installer = {
                 (i + HOOK_WORDS.length === words.length || words[i + HOOK_WORDS.length] === "--"),
             );
       if (at < 0) break;
-      candidates.add(commandLine(words.slice(0, at)));
+      candidates.push(commandLine(words.slice(0, at)));
       words = words.slice(at + HOOK_WORDS.length + 1);
     }
-    const legacy = legacyHookPrograms(AGENT, hooks, (p) => candidates.has(p), known);
+    const legacy = legacyHookPrograms(AGENT, hooks, (p) => candidates.includes(p), known);
     const identified = [...known, ...legacy.programs];
+    const outer = candidates[0];
+    // Naming a previously unknown outer wrapper identifies that wrapper only.
+    const before = context.recorded ? [commandLine(context.recorded)] : known;
+    const unknownNotifier = outer !== undefined && !isSeshiCommand(outer, before);
     for (const program of candidates) {
+      if (
+        unknownNotifier &&
+        !isSeshiCommand(program, known) &&
+        !legacy.possibleReplacements.includes(program)
+      )
+        legacy.possibleReplacements.push(program);
       if (!isSeshiCommand(program, identified) && !legacy.unresolved.includes(program))
         legacy.unresolved.push(program);
     }
-    return { ...legacy, nested: [...candidates].slice(1) };
+    return { ...legacy, nested: candidates.slice(1) };
   },
 
   detect: (host) => existsSync(codexDir(host)),
@@ -515,7 +525,7 @@ export const codexInstaller: Installer = {
     if (current && isSeshiNotify(current.notify, context.command, commands)) {
       const chain = unwrapNestedSeshiNotify(current.notify, context.command, commands);
       changes.push({ path, text: withNotify(current.text, chain.length > 0 ? chain : null) });
-      if (chain.length > 0) notes.push(`Codex's notify is ${chain.join(" ")} again`);
+      if (chain.length > 0) notes.push("Codex's original notify program is restored");
     }
     changes.push(...planNotice(context));
     const skill = removeSkill(skillsDir(context));

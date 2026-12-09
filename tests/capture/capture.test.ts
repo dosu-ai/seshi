@@ -946,6 +946,77 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
         .map((c) => c.slice(0, c.lastIndexOf(" hook ")));
     beforeEach(() => mkdirSync(claude(), { recursive: true }));
 
+    it.each(["npx -y seshi", "npx --yes seshi"])(
+      "reinstalls hand-edited %s hooks once per event",
+      async (launcher) => {
+        const audit = { type: "command", command: "env FOO=1 audit seshi hook claude-code Stop" };
+        expect((await install()).code).toBe(0);
+        const settings = read();
+        for (const event of Object.keys(settings.hooks)) {
+          const hook = settings.hooks[event][0].hooks[0];
+          hook.timeout = 73;
+          hook.command = `${launcher} hook claude-code ${event}`;
+        }
+        settings.hooks.Stop[0].hooks.push(audit);
+        writeFileSync(settingsFile(), JSON.stringify(settings));
+
+        expect((await install()).code).toBe(0);
+        const hooks = read().hooks;
+        for (const event of Object.keys(settings.hooks)) {
+          const own = { type: "command", command: `seshi hook claude-code ${event}`, timeout: 73 };
+          expect(hooks[event]).toEqual([{ hooks: event === "Stop" ? [own, audit] : [own] }]);
+        }
+        expect((await machine.seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+        expect(read().hooks).toEqual({ Stop: [{ hooks: [audit] }] });
+      },
+    );
+
+    it.each(["seshi", "/opt/tools/company-wrapper"])(
+      "asks before adding a hook beside a hand-edited %s launcher",
+      async (program) => {
+        expect((await install("--command", program)).code).toBe(0);
+        const settings = read();
+        const environment = `env FOO=1 ${program}`;
+        settings.hooks.Stop[0].hooks[0].command = `${environment} hook claude-code Stop`;
+        writeFileSync(settingsFile(), JSON.stringify(settings));
+        for (const flags of [["--dry-run"], []]) {
+          const run = await install("--command", program, ...flags, "--json");
+          expect(run.code).not.toBe(0);
+          expect(run.out).toContain("env (see settings for the full command)");
+          expect(run.out + run.err).not.toContain("FOO=1");
+          expect(read()).toEqual(settings);
+        }
+        const remove = (...flags: string[]) =>
+          machine.seshi(["capture", "uninstall", "claude-code", ...flags]);
+        expect((await remove()).code).not.toBe(0);
+        expect(read()).toEqual(settings);
+        expect((await remove("--command", environment)).code).toBe(0);
+        expect(read()).toEqual({});
+        expect((await install("--command", program)).code).toBe(0);
+        expect(read().hooks.Stop).toHaveLength(1);
+      },
+    );
+
+    it("keeps a separate profile after one ownership decision", async () => {
+      expect((await install()).code).toBe(0);
+      const settings = read();
+      const profile = "env XDG_STATE_HOME=/other seshi";
+      const other = { type: "command", command: `${profile} hook claude-code Stop` };
+      settings.hooks.Stop[0].hooks = [other];
+      writeFileSync(settingsFile(), JSON.stringify(settings));
+      const remove = (...flags: string[]) =>
+        machine.seshi(["capture", "uninstall", "claude-code", ...flags]);
+      expect((await remove("--keep-command", profile)).code).toBe(0);
+      expect(read().hooks.Stop).toEqual([{ hooks: [other] }]);
+      expect((await install()).code).toBe(0);
+      const together = read();
+      expect(together.hooks.Stop).toHaveLength(2);
+      expect((await install()).code).toBe(0);
+      expect(read()).toEqual(together);
+      expect((await remove()).code).toBe(0);
+      expect(read().hooks).toEqual({ Stop: [{ hooks: [other] }] });
+    });
+
     it("moves them in place, keeping what someone set on them, as the dry run says", async () => {
       writeFileSync(settingsFile(), JSON.stringify({ statusLine: mine }));
       expect((await install("--command", commandA)).code).toBe(0);
@@ -1136,6 +1207,70 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       expect(existsSync(chainFile())).toBe(false);
     });
   });
+
+  it("keeps tracking a hand-edited Codex notifier until its nested capture is removed", async () => {
+    const dir = join(machine.dir, ".codex");
+    mkdirSync(dir, { recursive: true });
+    const run = (action: string, ...flags: string[]) =>
+      machine.seshi(["capture", action, "codex", ...flags]);
+    expect((await run("install")).code).toBe(0);
+    const config = join(dir, "config.toml");
+    const words = ["hook", "codex", "notify"];
+    const outer = ["env", "FOO=1", "seshi"];
+    const nested = `notify = ${JSON.stringify([...outer, ...words, "--", "seshi", ...words])}\n`;
+    writeFileSync(config, nested);
+    for (const action of ["install", "uninstall"]) {
+      expect((await run(action)).code).not.toBe(0);
+      expect(readFileSync(config, "utf8")).toBe(nested);
+    }
+    expect((await run("uninstall", "--keep-command", outer.join(" "))).code).not.toBe(0);
+    expect(state().agents.codex).toBeDefined();
+    expect((await run("uninstall", "--command", outer.join(" "))).code).toBe(0);
+    expect(readFileSync(config, "utf8")).not.toContain("notify");
+    expect(state().agents.codex).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "places the inner Codex notifier when the outer is identified (keep: %s)",
+    async (keep) => {
+      const dir = join(machine.dir, ".codex");
+      mkdirSync(dir, { recursive: true });
+      const run = (action: string, ...flags: string[]) =>
+        machine.seshi(["capture", action, "codex", ...flags, "--json"]);
+      expect((await run("install")).code).toBe(0);
+      const config = join(dir, "config.toml");
+      const words = ["hook", "codex", "notify"];
+      const outer = ["env", "OUTER=1", "seshi"];
+      const inner = ["env", "TOKEN=test-value", "seshi"];
+      writeFileSync(
+        config,
+        `notify = ${JSON.stringify([...outer, ...words, "--", ...inner, ...words])}\n`,
+      );
+      const result = await run(
+        "uninstall",
+        "--command",
+        outer.join(" "),
+        ...(keep ? ["--keep-command", inner.join(" ")] : []),
+      );
+      expect(result.out).not.toContain("test-value");
+      if (!keep) {
+        expect(result.code).not.toBe(0);
+        expect(state().agents.codex).toBeDefined();
+        expect((await run("uninstall", "--keep-command", inner.join(" "))).code).toBe(0);
+      } else {
+        expect(result.code).toBe(0);
+      }
+      expect(state().agents.codex).toBeUndefined();
+      for (const action of ["install", "uninstall"]) {
+        const resolved = await run(action);
+        expect(resolved.code).toBe(0);
+        expect(resolved.out + resolved.err).not.toContain("test-value");
+      }
+      expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({
+        notify: [...inner, ...words],
+      });
+    },
+  );
 
   it("keeps legacy tracking until the last confirmed notify-only wrapper is removed", async () => {
     const dir = join(machine.dir, ".codex");

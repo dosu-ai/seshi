@@ -32,7 +32,7 @@ import {
 } from "@seshi/capture";
 import { readTraced } from "@seshi/capture/fast";
 import { parseDuration } from "@seshi/config";
-import type { CaptureAgent, InstallStatus, PlannedFile } from "@seshi/kit";
+import type { CaptureAgent, InstallContext, InstallStatus, PlannedFile } from "@seshi/kit";
 import { commandLine, expandTilde, handedTranscriptDir } from "@seshi/kit";
 import { type Account, openAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
@@ -472,12 +472,10 @@ export async function planCaptureInstall(
     };
     try {
       if (!installer.plan) throw new Error(`seshi cannot preview its install for ${agent.name}`);
-      if (recorded[agent.name] && !installedCommand({ agents: recorded }, agent.name)) {
-        const legacy = installer.legacyPrograms?.({ ...host, command });
-        if (legacy?.unresolved.length)
-          throw new Error(legacyCommandNote(agent.name, legacy.unresolved, true));
-        if (legacy?.programs.length) plan.legacyPrograms = legacy.programs;
-      }
+      const found = configuredHookPrograms(agent, { ...host, command, recorded: former }, recorded);
+      if (found?.unresolved.length)
+        throw new Error(legacyCommandNote(agent.name, found.unresolved, true));
+      if (found?.programs.length) plan.legacyPrograms = found.programs;
       const { files, notes } = await installer.plan({
         legacyPrograms: plan.legacyPrograms,
         ...host,
@@ -724,9 +722,26 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
 export const TEAM_VISIBILITY_NOTE =
   'Your team can read new sessions unless your admin changed default_visibility. To keep one private: /session-capture unshare in the session, or visibility = "owner" in a repo\'s .seshi/config.toml.';
 
+function configuredHookPrograms(
+  agent: CaptureAgent,
+  context: InstallContext,
+  agents: CaptureState["agents"] | undefined,
+) {
+  if (!agents?.[agent.name]) return undefined;
+  const found = agent.installer?.legacyPrograms?.(context);
+  if (!found || !installedCommand({ agents }, agent.name)) return found;
+  return { ...found, programs: [], unresolved: found.possibleReplacements ?? [] };
+}
+
+/** The program name is enough to locate the entry. Its arguments can contain credentials. */
+function hookProgramLabel(program: string): string {
+  const name = /^[\w./\\:-]+(?= |$)/.exec(program)?.[0];
+  return name === program ? name : `${name ?? "command"} (see settings for the full command)`;
+}
+
 /** Why install or uninstall stopped on programs it can't place, and uninstall's two answers. */
 function legacyCommandNote(agent: string, programs: string[], installing = false): string {
-  return `cannot tell whether ${programs.join(", ")} in ${agent}'s settings runs seshi: for one that does, run seshi capture uninstall ${agent} --command <program>; for another tool's, seshi capture uninstall ${agent} --keep-command <program>${installing ? `; then seshi capture install ${agent} again` : ""}`;
+  return `cannot tell whether ${programs.map(hookProgramLabel).join(", ")} in ${agent}'s settings runs seshi: for one that does, run seshi capture uninstall ${agent} --command <program>; for another tool's, seshi capture uninstall ${agent} --keep-command <program>${installing ? `; then seshi capture install ${agent} again` : ""}`;
 }
 
 async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
@@ -755,16 +770,13 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       ...(former && !sameWords(former, use) ? { recorded: former } : {}),
     };
   };
-  // Programs an older install left that seshi can't place, by agent (read only).
-  const legacyOf = (agent: CaptureAgent) =>
-    agent.installer && recorded?.agents[agent.name] && !installedCommand(recorded, agent.name)
-      ? agent.installer.legacyPrograms?.(contextOf(agent.name))
-      : undefined;
+  const programsFor = (agent: CaptureAgent) =>
+    configuredHookPrograms(agent, contextOf(agent.name), recorded?.agents);
   if (keep.size > 0) {
     // Applies where listed; a program no agent lists is refused before anything changes.
     const listed = agents.flatMap((agent) => {
       try {
-        return legacyOf(agent)?.unresolved ?? [];
+        return programsFor(agent)?.unresolved ?? [];
       } catch {
         return [];
       }
@@ -776,7 +788,7 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         json,
         EXIT.usage,
         "keep_command",
-        `no agent's settings run ${unlisted.join(", ")} where seshi cannot tell whose it is: --keep-command names a program a previous uninstall or install listed`,
+        `no agent's settings run ${unlisted.map(hookProgramLabel).join(", ")} where seshi cannot tell whose it is: --keep-command names a program a previous uninstall or install listed`,
       );
     }
   }
@@ -786,7 +798,7 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
     if (!agent.installer) continue;
     try {
       const context = contextOf(agent.name);
-      const legacy = legacyOf(agent);
+      const legacy = programsFor(agent);
       const unresolved = legacy?.unresolved.filter((program) => !keep.has(program)) ?? [];
       if (unresolved.length && !args.command)
         throw new Error(legacyCommandNote(agent.name, unresolved));
@@ -794,18 +806,24 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
         ...context,
         legacyPrograms: legacy?.programs,
       });
-      if (legacy?.unresolved.length) {
-        const after = agent.installer.legacyPrograms?.(context);
+      if (legacy && (legacy.unresolved.length || legacy.nested?.length)) {
+        const after = programsFor(agent);
         if (after?.nested?.some((program) => !after.unresolved.includes(program))) {
           throw new Error(
             `seshi still runs chained under a ${agent.name} notifier seshi cannot place: take it out of that notifier's settings, or name the outer program with --command if it runs seshi`,
           );
         }
-        const remaining = after?.unresolved ?? [];
+        // Removing our hooks can expose a foreign neighbor in another event. It was already
+        // alongside a recognized hook, so it needs no ownership decision.
+        const current = recorded && installedCommand(recorded, agent.name);
+        const remaining =
+          after?.unresolved.filter((p) => !current || legacy.unresolved.includes(p)) ?? [];
         const unidentified = remaining.filter((p) => !keep.has(p));
         if (unidentified.length) throw new Error(legacyCommandNote(agent.name, unidentified));
         if (remaining.length)
-          report.notes.push(`left the other configured hooks in place: ${remaining.join(", ")}`);
+          report.notes.push(
+            `left the other configured hooks in place: ${remaining.map(hookProgramLabel).join(", ")}`,
+          );
       }
       if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
         results.push({ agent: agent.name, ...report });

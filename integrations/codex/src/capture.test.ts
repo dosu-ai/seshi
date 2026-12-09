@@ -142,7 +142,7 @@ describe("the installer (F9.6)", () => {
       'model = "o3"\nnotify = ["notify-send", "Codex"]\n\n[profiles.x]\nmodel = "o4"\n',
     );
     const report = await codexInstaller.install({ ...host, ...context });
-    expect(report.notes[0]).toContain("notify-send Codex");
+    expect(report.notes[0]).toContain("still runs after seshi");
     const parsed = Bun.TOML.parse(readFileSync(config(), "utf8")) as Record<string, unknown>;
     expect(parsed.notify).toEqual([
       "seshi",
@@ -427,7 +427,7 @@ describe("the installer (F9.6)", () => {
       [skill(), "create"],
       [old, "remove"],
     ]);
-    expect(plan?.notes).toEqual(["Codex's notify program (say hi) still runs, after seshi's hook"]);
+    expect(plan?.notes).toEqual(["Codex's existing notify program still runs after seshi's hook"]);
 
     await codexInstaller.install({ ...host, ...context });
     expect(readFileSync(join(home, ".agents", "skills", "seshi", "notes.md"), "utf8")).toBe(
