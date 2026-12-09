@@ -30,7 +30,7 @@ beforeAll(async () => {
     "CREATE TABLE sessions (owner VARCHAR, archive_id VARCHAR, agent VARCHAR, session_id VARCHAR, repo VARCHAR, started_at TIMESTAMPTZ, updated_at TIMESTAMPTZ)",
   );
   await connection.run(
-    "CREATE TABLE llm_calls (owner VARCHAR, archive_id VARCHAR, model VARCHAR, started_at TIMESTAMPTZ, input_tokens BIGINT, output_tokens BIGINT, total_tokens BIGINT, cost_usd DOUBLE)",
+    "CREATE TABLE llm_calls (owner VARCHAR, archive_id VARCHAR, model VARCHAR, started_at TIMESTAMPTZ, ended_at TIMESTAMPTZ, input_tokens BIGINT, output_tokens BIGINT, total_tokens BIGINT, cost_usd DOUBLE)",
   );
   // What the views show an admin over 30 days: sessions not removed, overlapping the window.
   for (const [i, s] of FIXTURE_SESSIONS.entries()) {
@@ -41,7 +41,7 @@ beforeAll(async () => {
     );
     for (const c of callsOf(s, n)) {
       await connection.run(
-        `INSERT INTO llm_calls VALUES (${[s.owner, s.archive, c.model].map(literal).join(", ")}, ${time(c.started_at as number)}, ${[c.input_tokens, c.output_tokens, c.total_tokens].map(literal).join(", ")}, NULL)`,
+        `INSERT INTO llm_calls VALUES (${[s.owner, s.archive, c.model].map(literal).join(", ")}, ${time(c.started_at as number)}, ${time(c.ended_at as number)}, ${[c.input_tokens, c.output_tokens, c.total_tokens].map(literal).join(", ")}, NULL)`,
       );
     }
   }
@@ -84,7 +84,7 @@ describe("insightSql on DuckDB", () => {
   });
 });
 
-describe("a call that records no start time", () => {
+describe("a call that records no time", () => {
   it("counts in its session's window and on its session's day", async () => {
     const db = await (await DuckDBInstance.create(":memory:")).connect();
     await db.run("SET TimeZone = 'UTC'");
@@ -92,14 +92,14 @@ describe("a call that records no start time", () => {
       "CREATE TABLE sessions (owner VARCHAR, archive_id VARCHAR, agent VARCHAR, session_id VARCHAR, repo VARCHAR, started_at TIMESTAMPTZ, updated_at TIMESTAMPTZ)",
     );
     await db.run(
-      "CREATE TABLE llm_calls (owner VARCHAR, archive_id VARCHAR, model VARCHAR, started_at TIMESTAMPTZ, input_tokens BIGINT, output_tokens BIGINT, total_tokens BIGINT, cost_usd DOUBLE)",
+      "CREATE TABLE llm_calls (owner VARCHAR, archive_id VARCHAR, model VARCHAR, started_at TIMESTAMPTZ, ended_at TIMESTAMPTZ, input_tokens BIGINT, output_tokens BIGINT, total_tokens BIGINT, cost_usd DOUBLE)",
     );
     const started = FIXTURE_NOW - 2 * DAY;
     await db.run(
       `INSERT INTO sessions VALUES ('alice', 'a', 'claude-code', 's1', 'github.com/acme/app', ${time(started)}, ${time(started)})`,
     );
     await db.run(
-      "INSERT INTO llm_calls VALUES ('alice', 'a', 'claude-opus-5-5', NULL, 10, 1, 11, 0.5)",
+      "INSERT INTO llm_calls VALUES ('alice', 'a', 'claude-opus-5-5', NULL, NULL, 10, 1, 11, 0.5)",
     );
     const read = async (sql: string) => {
       const reader = await db.runAndReadAll(sql);
@@ -111,6 +111,39 @@ describe("a call that records no start time", () => {
     expect(await read(insightSql("duckdb", "totals", { days: 30 }))).toEqual([[1, 0.5, 11, 0, 1]]);
     expect(await read(insightSql("duckdb", "daily", { days: 30 }))).toEqual([
       [new Date(started).toISOString().slice(0, 10), "claude-opus-5-5", 0.5, 1],
+    ]);
+    db.closeSync();
+  });
+});
+
+describe("a call that records only when it ended", () => {
+  it("counts on its own day, even when its session started before the window", async () => {
+    const db = await (await DuckDBInstance.create(":memory:")).connect();
+    await db.run("SET TimeZone = 'UTC'");
+    await db.run(
+      "CREATE TABLE sessions (owner VARCHAR, archive_id VARCHAR, agent VARCHAR, session_id VARCHAR, repo VARCHAR, started_at TIMESTAMPTZ, updated_at TIMESTAMPTZ)",
+    );
+    await db.run(
+      "CREATE TABLE llm_calls (owner VARCHAR, archive_id VARCHAR, model VARCHAR, started_at TIMESTAMPTZ, ended_at TIMESTAMPTZ, input_tokens BIGINT, output_tokens BIGINT, total_tokens BIGINT, cost_usd DOUBLE)",
+    );
+    // A Claude Code session opened 31 days ago that made a call 2 days ago.
+    const started = Date.now() - 31 * DAY;
+    const ended = Date.now() - 2 * DAY;
+    await db.run(
+      `INSERT INTO sessions VALUES ('alice', 'a', 'claude-code', 's1', 'github.com/acme/app', ${time(started)}, ${time(ended)})`,
+    );
+    await db.run(
+      `INSERT INTO llm_calls VALUES ('alice', 'a', 'claude-opus-5-5', NULL, ${time(ended)}, 10, 1, 11, 0.5)`,
+    );
+    const read = async (sql: string) => {
+      const reader = await db.runAndReadAll(sql);
+      const types = reader.columnTypes();
+      return reader
+        .getRowsJson()
+        .map((row) => row.map((v, i) => jsonValue(v, types[i] as DuckDBType)));
+    };
+    expect(await read(insightSql("duckdb", "daily", { days: 30 }))).toEqual([
+      [new Date(ended).toISOString().slice(0, 10), "claude-opus-5-5", 0.5, 1],
     ]);
     db.closeSync();
   });

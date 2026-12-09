@@ -1077,8 +1077,8 @@ calls, filtered by agent and repository, it shows:
 - the ten most expensive sessions, each linking to its page when this machine captured it;
 - spend and sessions per repository.
 
-A call whose source records no start time (Claude Code's transcripts time lines, not calls)
-counts at its session's start.
+A call counts at its start time, else its end time (all a Claude Code transcript records), else
+its session's start, for calls captured before Claude Code's calls were timed.
 
 Each panel is one read-only `SELECT` run through [`seshi sql`](search.md#sql)'s path, with
 the same rules on what you can read. It runs over a serverless laptop's own index, or on a

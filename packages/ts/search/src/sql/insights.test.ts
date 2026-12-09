@@ -72,17 +72,17 @@ describe("insightSql", () => {
 
   it("asks each dialect for its own window", () => {
     expect(insightSql("sqlite", "models", { days: 30 })).toContain(
-      "coalesce(c.started_at, s.started_at, s.updated_at) >= datetime('now', '-30 days')",
+      "coalesce(c.started_at, c.ended_at, s.started_at, s.updated_at) >= datetime('now', '-30 days')",
     );
     expect(insightSql("duckdb", "models", { days: 30 })).toContain(
-      "coalesce(c.started_at, s.started_at, s.updated_at) >= now() - INTERVAL 30 DAY",
+      "coalesce(c.started_at, c.ended_at, s.started_at, s.updated_at) >= now() - INTERVAL 30 DAY",
     );
   });
 });
 
-describe("a call that records no start time", () => {
+describe("a call that records no time", () => {
   it("counts in its session's window and on its session's day", async () => {
-    // Claude Code's transcripts time the lines, not the calls: their calls have no started_at.
+    // Calls captured from a Claude Code transcript before it timed them have no time at all.
     const path = join(dir, "untimed.sqlite");
     const index = new SqliteIndex({ path, deployment: "fixture", events: ["user"] });
     const s = FIXTURE_SESSIONS[0] as (typeof FIXTURE_SESSIONS)[number];

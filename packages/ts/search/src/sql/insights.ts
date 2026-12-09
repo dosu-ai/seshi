@@ -46,7 +46,7 @@ function sessionWhere(filter: InsightFilter): string[] {
 
 /** When a call started: its own time, else its session's. Some sources record none for a call
  * (Claude Code's transcripts time the lines, not the calls), and those calls still count. */
-const CALLED_AT = "coalesce(c.started_at, s.started_at, s.updated_at)";
+const CALLED_AT = "coalesce(c.started_at, c.ended_at, s.started_at, s.updated_at)";
 
 /** Calls in the window, of the sessions asked for. */
 function callsFrom(dialect: SqlDialect, filter: InsightFilter): string {
