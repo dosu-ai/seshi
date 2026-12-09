@@ -5,6 +5,7 @@ import type {
   LlmCall,
   NormalizedRecord,
   Normalizer,
+  PullRequestLink,
 } from "@seshi/model";
 import { VERSION } from "@seshi/model";
 import { asTranscript } from "./calls";
@@ -32,7 +33,12 @@ export function compareNormalizerVersions(a: string, b: string): number {
 const EMPTY_CONVERSATION_CODES = new Set(["missing_user_records", "missing_assistant_records"]);
 
 export type NormalizeOutcome =
-  | { records: NormalizedRecord[]; llm_calls?: LlmCall[]; empty?: false }
+  | {
+      records: NormalizedRecord[];
+      llm_calls?: LlmCall[];
+      pull_requests?: PullRequestLink[];
+      empty?: false;
+    }
   | { records: []; empty: true };
 
 export class NormalizeError extends Error {
@@ -125,10 +131,18 @@ export class FormatRegistry {
     try {
       const adapter = this.adapters.get(source);
       if (!adapter) throw new NormalizeError("unsupported_source", `no format named '${source}'`);
-      const { records: raw, llm_calls } = asTranscript(adapter.normalize(transcript, chunk));
+      const {
+        records: raw,
+        llm_calls,
+        pull_requests,
+      } = asTranscript(adapter.normalize(transcript, chunk));
       const records = options.postprocess ? options.postprocess(raw) : raw;
       if (chunk && records.length === 0) return { records: [], empty: true };
-      return llm_calls && llm_calls.length > 0 ? { records, llm_calls } : { records };
+      return {
+        records,
+        ...(llm_calls && llm_calls.length > 0 ? { llm_calls } : {}),
+        ...(pull_requests && pull_requests.length > 0 ? { pull_requests } : {}),
+      };
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
       if (typeof code === "string" && EMPTY_CONVERSATION_CODES.has(code)) {

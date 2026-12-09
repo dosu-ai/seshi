@@ -1,0 +1,231 @@
+/** The pull requests (merge requests) a session shows, recorded on each trace's metadata
+ * (`pull_requests`) so that analytics can tell which sessions opened which PRs. Found before
+ * redaction, from two places: a record the agent wrote about it (Claude Code's `pr-link`, read by
+ * its integration) and the URLs tool results print (`pullRequestsInRecords`). GitHub, GitLab and
+ * Bitbucket, matched on the URL's path rather than its host, so GitHub Enterprise and self-hosted
+ * GitLab count too. */
+
+import { normalizeRemote } from "./exclude";
+import type { PullRequestLink } from "./generated/trace";
+import type { NormalizedRecord } from "./schemas/trajectory";
+
+export type { PullRequestLink };
+
+/** The most a trace records, created ones first: a tool that lists hundreds of PRs is noise. */
+export const MAX_PULL_REQUESTS = 50;
+
+/** The largest number a link may carry: anything past it is not a PR number. */
+const MAX_NUMBER = 2 ** 31 - 1;
+
+const HOST = String.raw`[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?`;
+const PART = `[A-Za-z0-9_.-]+`;
+/** The number, ended by something that is not part of a path segment's name. */
+const NUMBER = String.raw`(\d{1,10})(?![A-Za-z0-9_-])`;
+
+interface Shape {
+  pattern: RegExp;
+  /** The repository's remote, as `normalizeRemote` takes it, from the match. */
+  repo: (m: RegExpExecArray) => string;
+}
+
+/** Most specific first: a URL is taken by the first shape it matches. */
+const SHAPES: readonly Shape[] = [
+  {
+    // GitLab, groups nested to any depth: https://gitlab.com/acme/team/app/-/merge_requests/7
+    pattern: new RegExp(
+      `https?://(${HOST})/((?:${PART}/)+${PART})/-/merge_requests/${NUMBER}`,
+      "g",
+    ),
+    repo: (m) => `${m[1]}/${m[2]}`,
+  },
+  {
+    // Bitbucket Data Center: https://git.acme.com/projects/ENG/repos/app/pull-requests/7, whose
+    // clone URL is https://git.acme.com/scm/eng/app.git.
+    pattern: new RegExp(
+      `https?://(${HOST})/projects/(${PART})/repos/(${PART})/pull-requests/${NUMBER}`,
+      "g",
+    ),
+    repo: (m) => `${m[1]}/scm/${m[2]}/${m[3]}`,
+  },
+  {
+    // Bitbucket Cloud: https://bitbucket.org/acme/app/pull-requests/7
+    pattern: new RegExp(`https?://(${HOST})/(${PART})/(${PART})/pull-requests/${NUMBER}`, "g"),
+    repo: (m) => `${m[1]}/${m[2]}/${m[3]}`,
+  },
+  {
+    // GitHub and GitHub Enterprise: https://github.com/acme/app/pull/7
+    pattern: new RegExp(`https?://(${HOST})/(${PART})/(${PART})/pull/${NUMBER}`, "g"),
+    repo: (m) => `${m[1]}/${m[2]}/${m[3]}`,
+  },
+];
+
+export interface PullRequestRef {
+  repo: string;
+  number: number;
+  url: string;
+}
+
+/** Every pull request URL in `text`, each once, in the order they first appear. */
+export function pullRequestUrls(text: string): PullRequestRef[] {
+  const found: { at: number; ref: PullRequestRef }[] = [];
+  const taken: [number, number][] = [];
+  const seen = new Set<string>();
+  for (const shape of SHAPES) {
+    shape.pattern.lastIndex = 0;
+    for (let m = shape.pattern.exec(text); m !== null; m = shape.pattern.exec(text)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (taken.some(([s, e]) => start < e && end > s)) continue;
+      taken.push([start, end]);
+      const number = Number(m[m.length - 1]);
+      if (!Number.isSafeInteger(number) || number < 1 || number > MAX_NUMBER) continue;
+      const repo = normalizeRemote(`https://${shape.repo(m)}`);
+      const key = `${repo}#${number}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      found.push({ at: start, ref: { repo, number, url: m[0] } });
+    }
+  }
+  return found.sort((a, b) => a.at - b.at).map((f) => f.ref);
+}
+
+/** The pull request a URL names, or undefined when it names none. */
+export function pullRequestOfUrl(url: string): PullRequestRef | undefined {
+  const [first] = pullRequestUrls(url);
+  return first;
+}
+
+/** Commands and tools that open a pull request: what one of them prints is one it created. */
+const CREATE_COMMAND =
+  /(?:^|[\s;&|(`"'])(?:gh\s+pr\s+create|glab\s+mr\s+create|hub\s+pull-request)(?=\s|$|["'`;&|)])/;
+const CREATE_TOOL = /create[_-]?(?:pull[_-]?request|merge[_-]?request)/i;
+/** `gh pr create`'s answer when the branch already has one: it names that PR, which it did not
+ * open. */
+const ALREADY_EXISTS = /already exists/i;
+
+interface Call {
+  name: string;
+  args: string;
+}
+
+/** Whether a call opens a pull request: a create command in a shell, or a create tool (the
+ * GitHub and GitLab MCP servers' `create_pull_request`, `create_merge_request`). */
+function createsPullRequest(call: Call): boolean {
+  if (CREATE_TOOL.test(call.name)) return true;
+  return CREATE_COMMAND.test(commandText(call.args));
+}
+
+/** A call's arguments as text to look for a command in: a JSON object's string values (a
+ * shell's `command`, Codex's argv), or the text as it is. */
+function commandText(args: string): string {
+  try {
+    const parsed = JSON.parse(args) as unknown;
+    const strings: string[] = [];
+    const walk = (value: unknown) => {
+      if (typeof value === "string") strings.push(value);
+      else if (Array.isArray(value))
+        strings.push(value.filter((v) => typeof v === "string").join(" "));
+      else if (typeof value === "object" && value !== null) Object.values(value).forEach(walk);
+    };
+    walk(parsed);
+    return strings.join("\n");
+  } catch {
+    return args;
+  }
+}
+
+/** The pull requests tool results in `records` print: `created` when the call that printed it
+ * opens one and did not fail, `referenced` otherwise. Read before redaction. */
+export function pullRequestsInRecords(records: readonly NormalizedRecord[]): PullRequestLink[] {
+  const calls = new Map<string, Call>();
+  const links: PullRequestLink[] = [];
+  for (const record of records) {
+    if (record.role === "assistant" && "tool_calls" in record && Array.isArray(record.tool_calls)) {
+      for (const call of record.tool_calls) {
+        if (typeof call?.id === "string") {
+          calls.set(call.id, {
+            name: typeof call.name === "string" ? call.name : "",
+            args: typeof call.args === "string" ? call.args : "",
+          });
+        }
+      }
+      continue;
+    }
+    if (record.role !== "tool") continue;
+    const {
+      content,
+      tool_call_id: id,
+      timestamp,
+    } = record as {
+      content?: unknown;
+      tool_call_id?: unknown;
+      timestamp?: unknown;
+      ok?: unknown;
+    };
+    if (typeof content !== "string" || typeof id !== "string") continue;
+    const refs = pullRequestUrls(content);
+    if (refs.length === 0) continue;
+    const call = calls.get(id);
+    const failed = (record as { ok?: unknown }).ok === false || ALREADY_EXISTS.test(content);
+    const created = call !== undefined && createsPullRequest(call) && !failed;
+    for (const ref of refs) {
+      links.push({
+        ...ref,
+        relation: created ? "created" : "referenced",
+        source: "tool_output",
+        tool_call_id: id,
+        ...(typeof timestamp === "string" && timestamp !== "" ? { at: timestamp } : {}),
+      });
+    }
+  }
+  return mergePullRequests(links);
+}
+
+const RELATION_RANK: Readonly<Record<PullRequestLink["relation"], number>> = {
+  referenced: 0,
+  created: 1,
+};
+const SOURCE_RANK: Readonly<Record<PullRequestLink["source"], number>> = {
+  tool_output: 0,
+  agent: 1,
+};
+
+/** Whether `a` says more than `b` about the same pull request: created over referenced, then
+ * the agent's own record over a tool's output. */
+function stronger(a: PullRequestLink, b: PullRequestLink): boolean {
+  const relation = RELATION_RANK[a.relation] - RELATION_RANK[b.relation];
+  if (relation !== 0) return relation > 0;
+  return SOURCE_RANK[a.source] > SOURCE_RANK[b.source];
+}
+
+/** One link per repository and number, in the order they first appear: the strongest one, with
+ * the earliest time and a tool call id where only another link had one. At most
+ * `MAX_PULL_REQUESTS`, created ones kept first. */
+export function mergePullRequests(
+  ...lists: readonly (readonly PullRequestLink[] | undefined)[]
+): PullRequestLink[] {
+  const byKey = new Map<string, PullRequestLink>();
+  for (const list of lists) {
+    for (const link of list ?? []) {
+      const key = `${link.repo}#${link.number}`;
+      const had = byKey.get(key);
+      if (!had) {
+        byKey.set(key, { ...link });
+        continue;
+      }
+      const best = stronger(link, had) ? { ...link } : { ...had };
+      const at = [had.at, link.at].filter((t): t is string => t !== undefined).sort()[0];
+      if (at !== undefined) best.at = at;
+      else delete best.at;
+      const callId = best.tool_call_id ?? had.tool_call_id ?? link.tool_call_id;
+      if (callId !== undefined) best.tool_call_id = callId;
+      byKey.set(key, best);
+    }
+  }
+  const all = [...byKey.values()];
+  if (all.length <= MAX_PULL_REQUESTS) return all;
+  const created = all.filter((l) => l.relation === "created");
+  const rest = all.filter((l) => l.relation !== "created");
+  const kept = new Set([...created, ...rest].slice(0, MAX_PULL_REQUESTS));
+  return all.filter((l) => kept.has(l));
+}

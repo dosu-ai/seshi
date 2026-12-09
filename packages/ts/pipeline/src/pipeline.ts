@@ -12,12 +12,15 @@ import {
   type Labels,
   type LlmCall,
   MAX_LABELS,
+  mergePullRequests,
   type NormalizedRecord,
   type NormalizedState,
   type Normalizer,
   OffsetMismatch,
   PrefixHash,
+  type PullRequestLink,
   prefixSha256,
+  pullRequestsInRecords,
   type ReceivedSpan,
   type RedactionSummary,
   SessionConflict,
@@ -280,6 +283,17 @@ function replayed(applied: AppliedEnvelope, session: SessionMetadata): StoreSess
   return { status: applied.status === "dropped" ? "dropped" : "unchanged", ...shipped };
 }
 
+/** The pull requests an upload showed: what the format read from the transcript, and the URLs
+ * its tool results print, from the records before redaction (a repository whose tool calls are
+ * redacted still records them). Undefined when there are none. */
+function linksOf(
+  raw: readonly NormalizedRecord[],
+  recorded: readonly PullRequestLink[] | undefined,
+): PullRequestLink[] | undefined {
+  const links = mergePullRequests(recorded, pullRequestsInRecords(raw));
+  return links.length > 0 ? links : undefined;
+}
+
 function callsFor(
   records: readonly NormalizedRecord[],
   calls: readonly LlmCall[] | undefined,
@@ -360,6 +374,8 @@ interface WholeOptions {
   rebuild?: boolean;
   retract_secret?: string;
   llm_calls?: readonly LlmCall[];
+  /** The pull requests the format read from the transcript itself (not its records). */
+  pull_requests?: readonly PullRequestLink[];
   arrived?: RedactionSummary;
   recordsBeforeCut?: (bytes: number) => LogCut | undefined;
 }
@@ -397,6 +413,8 @@ interface Plan {
   withheld: WithheldCallIds;
   summary: RedactionSummary;
   llm_calls?: readonly LlmCall[];
+  /** The pull requests the upload showed, read before redaction: recorded on the trace. */
+  pull_requests?: readonly PullRequestLink[];
   project?: string;
   branch?: string;
   guard: (existing: SessionMetadata | null) => void;
@@ -761,7 +779,7 @@ export class Pipeline {
       );
     }
     if (payload.text.trim() === "") throw new SessionRejected("empty", "transcript is empty");
-    const { records, llm_calls } = this.normalize(
+    const { records, llm_calls, pull_requests } = this.normalize(
       envelope.format,
       payload.text,
       envelope.session_key,
@@ -775,6 +793,7 @@ export class Pipeline {
           ...(envelope.rebuild === true ? { rebuild: true } : {}),
           ...(retractSecret !== undefined ? { retract_secret: retractSecret } : {}),
           ...(llm_calls ? { llm_calls } : {}),
+          ...(pull_requests ? { pull_requests } : {}),
           recordsBeforeCut: (bytes) => this.recordsBeforeCut(envelope, bytes),
         }),
       redactor,
@@ -839,16 +858,19 @@ export class Pipeline {
     text: string,
     sessionId: string,
     offset = 0,
-  ): { records: NormalizedRecord[]; llm_calls?: LlmCall[] } {
+  ): { records: NormalizedRecord[]; llm_calls?: LlmCall[]; pull_requests?: PullRequestLink[] } {
     try {
       const outcome = this.formats.normalize({
         source: format,
         transcript: text,
         ...(offset > 0 ? { chunk: { offset, session_id: sessionId } } : {}),
       });
-      return outcome.empty || !outcome.llm_calls
-        ? { records: outcome.records }
-        : { records: outcome.records, llm_calls: outcome.llm_calls };
+      if (outcome.empty) return { records: outcome.records };
+      return {
+        records: outcome.records,
+        ...(outcome.llm_calls ? { llm_calls: outcome.llm_calls } : {}),
+        ...(outcome.pull_requests ? { pull_requests: outcome.pull_requests } : {}),
+      };
     } catch (err) {
       if (err instanceof NormalizeError) {
         throw new SessionRejected(`normalize_${err.code}`, err.message);
@@ -869,12 +891,12 @@ export class Pipeline {
       if (at !== offset) throw new OffsetMismatch(offset, at);
       if (rewrittenByBackfill(existing, session)) throw new StalePlan();
     };
-    const { records: raw, llm_calls } = this.normalize(
-      envelope.format,
-      text,
-      envelope.session_key,
-      offset,
-    );
+    const {
+      records: raw,
+      llm_calls,
+      pull_requests: recorded,
+    } = this.normalize(envelope.format, text, envelope.session_key, offset);
+    const pull_requests = linksOf(raw, recorded);
     const redacted = run.redactor.redact(raw, session.withheld_calls ?? {});
     const bytes = offset + utf8Length(text);
     if (redacted.records.length === 0) {
@@ -899,6 +921,7 @@ export class Pipeline {
       withheld: redacted.withheld,
       summary: redacted.summary,
       ...(llm_calls ? { llm_calls } : {}),
+      ...(pull_requests ? { pull_requests } : {}),
       project: envelope.project ?? session.project,
       branch: envelope.branch ?? session.branch,
       guard,
@@ -949,6 +972,7 @@ export class Pipeline {
     const branch = recordedBranch((meta as { git_branch?: unknown } | undefined)?.git_branch);
     const common = {
       llm_calls: options.llm_calls,
+      pull_requests: linksOf(raw, options.pull_requests),
       project: envelope.project,
       branch: branch ?? envelope.branch,
       guard,
@@ -1040,6 +1064,7 @@ export class Pipeline {
     options: WholeOptions,
     common: {
       llm_calls: readonly LlmCall[] | undefined;
+      pull_requests: readonly PullRequestLink[] | undefined;
       project: string | undefined;
       guard: (existing: SessionMetadata | null) => void;
     },
@@ -1175,6 +1200,9 @@ export class Pipeline {
         parent_session_id: envelope.parent_session_id,
         ...(plan.continuation ? { continuation: plan.continuation } : {}),
         normalizer: this.formats.normalizerFor(envelope.format),
+        ...(plan.pull_requests && plan.pull_requests.length > 0
+          ? { pull_requests: [...plan.pull_requests] }
+          : {}),
       },
       ...(plan.sessionNormalizer ? { session_normalizer: plan.sessionNormalizer } : {}),
       normalized: plan.normalized,

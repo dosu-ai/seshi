@@ -163,7 +163,12 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
     "parent_session_id": "…",
     "continuation": { "from_record": 6, "prefix_sha256": "…" },
     "normalizer": { "name": "@dosu/seshi", "version": "0.9.0+trajectory.0.4.4",
-                    "format_version": "1+trajectory.0.4.4" }
+                    "format_version": "1+trajectory.0.4.4" },
+    "pull_requests": [
+      { "repo": "github.com/acme/widget", "number": 412,
+        "url": "https://github.com/acme/widget/pull/412", "relation": "created",
+        "source": "tool_output", "tool_call_id": "toolu_…", "at": "…" }
+    ]
   },
   "llm_calls": [
     { "id": "call_1", "model": "claude-sonnet-4-5", "provider": "anthropic",
@@ -195,7 +200,14 @@ source says what each call was sent (OTLP chat spans); it names a record the cal
 rather than copying it, so what a call saw can be rebuilt after the agent compacted or edited its
 history. One exception: a reasoning record the call was sent again that the session does not hold
 at that place (the provider resent thinking the spans never reported) is not named. A call that
-stands for several (a turn with more calls than replies) has none. `events[i].index` is
+stands for several (a turn with more calls than replies) has none. The metadata may carry `pull_requests`: the pull requests (merge requests) the upload that
+wrote the trace showed, one per `repo` and `number`, at most 50 (created ones kept first). Each
+says how it was found (`source`: `agent`, a record the agent wrote about it, Claude Code's
+`pr-link`; `tool_output`, a tool result that printed its URL, with that call's `tool_call_id`)
+and what the session did (`relation`: `created` when the agent recorded it or a create command
+or tool printed it, `referenced` otherwise). They are read before redaction, so a session whose
+tool calls are redacted still has them. A later upload of the same session may name the same
+pull request again; readers take the union over the session's traces. `events[i].index` is
 stable for the object's lifetime; anything that addresses a span of a session does so by event
 index range.
 

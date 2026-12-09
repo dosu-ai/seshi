@@ -661,7 +661,11 @@ was cloned), `commit` (the sha
 lines were written at), `path_in_repo` (the working folder relative to the repository's root, absent at
 the root) and `client` (`seshi/0.15.0 darwin-arm64`), all read from `.git` without running git.
 The session keeps the first `repo` it is sent, so a remote renamed mid-session does not move it;
-`commit`, `path_in_repo` and `client` go on each upload's trace metadata. `project` stays the
+`commit`, `path_in_repo` and `client` go on each upload's trace metadata, and so do the pull
+requests the upload showed (`pull_requests`, [layout.md](../spec/layout.md)): the ones Claude
+Code recorded opening (its `pr-link` rows), and every GitHub, GitLab or Bitbucket pull request
+URL a tool result printed, `created` when the call was a create (`gh pr create`,
+`glab mr create`, a `create_pull_request` tool) and `referenced` otherwise. `project` stays the
 client's own label (the repository's folder name). These are labels, never a reason to refuse
 a session: one that is not fit to keep is left out and the session stored all the same (a `repo`
 with user info or a scheme, an absolute `path_in_repo` or one with `..`, a `commit` that is not
