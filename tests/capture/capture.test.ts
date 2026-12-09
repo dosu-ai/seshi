@@ -23,6 +23,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HttpSeshi } from "@seshi/client";
 import {
+  addDevinNodes,
+  devinFixture,
+  devinMessage,
+  writeDevinDb,
+} from "@seshi/integration-devin/testing";
+import {
   addOpencodeTurn,
   type OpencodeExport,
   opencodeSessionAt,
@@ -1299,6 +1305,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       ["codex", false],
       ["copilot-cli", false],
       ["cursor", true],
+      ["devin", false],
       ["opencode", false],
       ["pi", false],
     ]);
@@ -1709,6 +1716,62 @@ describe("seshi upload (F8.1)", () => {
       expect.objectContaining({ key: `copilot-cli:${moved}`, result: "skipped" }),
     );
     expect(await stored(moved)).toBeNull();
+  });
+
+  it("captures a Devin session and its subagent from Devin's database, and a turn no hook announced", async () => {
+    const data = join(machine.dir, ".local", "share", "devin", "cli");
+    const db = join(data, "sessions.db");
+    const rows = JSON.stringify(devinFixture("dawn-lilac")).replaceAll(
+      "/Users/dev/code/calc",
+      project,
+    );
+    writeDevinDb(db, [JSON.parse(rows)]);
+    writeFileSync(join(data, "installation_id"), "3fa2c1d0-0000-4000-8000-000000000000");
+    const key = "dawn-lilac.3fa2c1d0";
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    const env = { DEVIN_PROJECT_DIR: project, DEVIN_TRACEPARENT: traceparent };
+    const devin = (event: string, payload: Record<string, unknown>) =>
+      machine.seshi(["hook", "devin", event], {
+        stdin: JSON.stringify({ hook_event_name: event, session_id: "dawn-lilac", ...payload }),
+        env,
+      });
+    for (const [event, payload] of [
+      ["SessionStart", { source: "startup" }],
+      ["Stop", { stop_hook_active: false }],
+      ["SessionEnd", { reason: "other" }],
+    ] as const) {
+      const run = await devin(event, payload);
+      expect(run.code, run.err).toBe(0);
+    }
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    const storedDevin = (id: string) => getSession(server.instance.store, OWNER, "devin", id);
+    expect(await storedDevin(key)).toMatchObject({ status: "stored", project: "app" });
+    expect(await storedDevin(`${key}/95c17052`)).toMatchObject({
+      status: "stored",
+      parent_session_id: key,
+    });
+    // A command Devin runs, from Claude Code's shell, finds Devin's session by the run's trace.
+    const status = await machine.seshi(["capture", "status", "--session", "--agent", "devin"], {
+      env: { DEVIN_TRACEPARENT: traceparent, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" },
+    });
+    expect(status.out).toContain(`session devin ${key}: capture is on`);
+    // A resumed turn whose hooks did not run: the sweep sends it, once.
+    const now = Math.floor(Date.now() / 1000);
+    addDevinNodes(db, "dawn-lilac", [
+      devinMessage(100, 69, "user", "And divide?", now),
+      devinMessage(101, 100, "assistant", "divide(a, b) added.", now),
+    ]);
+    const sweep = () => machine.seshi(["upload", "--since", "1d", "--agent", "devin"]);
+    const first = await sweep();
+    expect(first.code, first.err).toBe(0);
+    expect(first.out).toContain(`uploaded devin:${key}`);
+    const second = await sweep();
+    expect(second.out).toContain(`up to date devin:${key}`);
+    const exported = await machine.seshi(["sessions", "export", `devin/${key}`]);
+    const prompts = (JSON.parse(exported.out).records as { role: string; content: unknown }[])
+      .filter((r) => r.role === "user")
+      .map((r) => r.content);
+    expect(prompts.filter((p) => p === "And divide?")).toHaveLength(1);
   });
 
   it("keeps --private for a session a hook recorded but did not send yet", async () => {

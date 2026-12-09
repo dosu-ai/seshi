@@ -62,6 +62,42 @@ export function readRecent(
   return found.sort((a, b) => b.at.localeCompare(a.at));
 }
 
+/** A run's record (`HookResult.traced`): one file per run and session. */
+function tracedPrefix(paths: CapturePaths, agent: string, trace: string): string {
+  const key = createHash("sha256").update(trace).digest("hex").slice(0, 16);
+  return join(paths.recent, `${agent}-trace-${key}-`);
+}
+
+export function writeTraced(
+  paths: CapturePaths,
+  record: { agent: string; trace: string; session_id: string; at: string },
+): boolean {
+  const session = createHash("sha256").update(record.session_id).digest("hex").slice(0, 16);
+  const file = `${tracedPrefix(paths, record.agent, record.trace)}${session}.json`;
+  return tryWritePrivateFile(file, JSON.stringify(record));
+}
+
+/** The sessions `agent`'s hooks recorded for the run `trace`, so a command run in it finds its
+ * own; more than one means the id does not tell them apart. */
+export function readTraced(paths: CapturePaths, agent: string, trace: string): string[] {
+  const prefix = tracedPrefix(paths, agent, trace);
+  const dir = paths.recent;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const found = new Set<string>();
+  for (const name of names) {
+    if (!join(dir, name).startsWith(prefix)) continue;
+    const record = tryReadJson(join(dir, name)) as { session_id?: unknown; trace?: unknown } | null;
+    if (typeof record?.session_id === "string" && record.trace === trace)
+      found.add(record.session_id);
+  }
+  return [...found];
+}
+
 export type CurrentBy = "focused" | "selected" | "prompt" | "recent";
 
 export interface CurrentCandidate {

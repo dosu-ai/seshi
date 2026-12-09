@@ -5,6 +5,7 @@ export {
   currentSession,
   type RecentPrompt,
   readRecent,
+  readTraced,
 } from "./current";
 export { appendLog } from "./files";
 export { type HookOutcome, type HookRun, runHook } from "./hook";

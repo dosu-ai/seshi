@@ -454,6 +454,7 @@ describe("seshi capture install --dry-run", () => {
     );
     mkdirSync(at("config", "opencode"), { recursive: true });
     writeFileSync(at("config", "opencode", "cli.json"), JSON.stringify({ plugins: [] }));
+    mkdirSync(at("config", "devin"), { recursive: true });
     mkdirSync(at(".pi", "agent"), { recursive: true });
   }
 
@@ -494,6 +495,7 @@ describe("seshi capture install --dry-run", () => {
       "codex",
       "copilot-cli",
       "cursor",
+      "devin",
       "opencode",
       "pi",
     ]);
@@ -554,7 +556,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(6);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(7);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -694,6 +696,7 @@ describe("seshi capture install --dry-run", () => {
       "codex",
       "copilot-cli",
       "cursor",
+      "devin",
       "opencode",
     ]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(
@@ -918,6 +921,31 @@ describe("seshi capture's arguments", () => {
         now,
       ),
     ).not.toEqual({ agent: "copilot-cli", id: "cp-3" });
+    // Devin's commands get its run's trace id, which its SessionStart hook recorded for the
+    // session; started from Claude Code's shell, they also inherit Claude Code's session.
+    const trace = "0af7651916cd43dd8448eb211c80319c";
+    const inDevin = {
+      DEVIN_TRACEPARENT: `00-${trace}-b7ad6b7169203331-01`,
+      SESHI_SESSION_ID: "s9",
+      SESHI_AGENT: "claude-code",
+    };
+    const runs: Record<string, string[]> = { [trace]: ["dawn-lilac.3fa2c1d0"] };
+    const traced = (agent: string, id: string) => (agent === "devin" ? (runs[id] ?? []) : []);
+    const inDevinAs = (agent?: string) =>
+      resolveSession(
+        { positionals: [], session: true, ...(agent ? { agent } : {}) },
+        state,
+        inDevin,
+        "/",
+        now,
+        traced,
+      );
+    expect(inDevinAs("devin")).toEqual({ agent: "devin", id: "dawn-lilac.3fa2c1d0" });
+    expect(inDevinAs("claude-code")).toEqual({ agent: "claude-code", id: "s9" });
+    expect(inDevinAs()).toContain("sees sessions of claude-code and devin");
+    // A run recorded for two sessions says nothing: the folder's one session decides, or none.
+    runs[trace] = ["dawn-lilac.3fa2c1d0", "foamy-mice.3fa2c1d0"];
+    expect(inDevinAs("devin")).toContain("which session?");
     // Copilot started from Claude Code's shell inherits its SESHI_SESSION_ID, which is Claude
     // Code's session, not Copilot's.
     const fromClaude = { ...inCopilot, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" };

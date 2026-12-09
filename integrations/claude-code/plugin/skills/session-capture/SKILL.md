@@ -8,7 +8,8 @@ description: Turn Session Capture off or on for this session, show whether it is
 
 seshi uploads this session to the team's session store as it happens. The user controls it.
 In each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in
-Codex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity.
+Codex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,
+`devin` in Devin CLI.
 
 - Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is
   uploaded, and what was already uploaded is retracted from the session store.
@@ -22,15 +23,17 @@ Codex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in An
   read it again.
 
 `--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,
-which its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`) and in Copilot CLI
-(`COPILOT_AGENT_SESSION_ID`). Elsewhere it is the one session of that agent seen in the
+which its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI
+(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook
+records). Elsewhere it is the one session of that agent seen in the
 current folder in the past day, so in a session that has not finished a turn yet seshi may not
 know it: say so. When seshi answers that more than one ran
 here, show the user the sessions it lists and ask which, then run the command again with
 `--session <id>`.
 
-In Codex, Grok Build and Antigravity, when the user's whole message is `$session-capture` with `off`,
-`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build and Antigravity),
+In Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,
+`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,
+Antigravity and Devin CLI),
 seshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.
 After off, on or status, run `seshi capture status --session --agent <agent>`, which only
 reads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's

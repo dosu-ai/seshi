@@ -10,7 +10,7 @@ import {
   hookHandler,
   keptSessionDir,
 } from "@seshi/kit";
-import { writeRecent } from "./current";
+import { writeRecent, writeTraced } from "./current";
 import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
@@ -81,6 +81,13 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       agent: run.agent.name,
       session_id: result.active.session_id,
       cwd: result.active.cwd,
+      at: (run.now ?? new Date()).toISOString(),
+    });
+  }
+  if (result.traced) {
+    writeTraced(run.paths, {
+      agent: run.agent.name,
+      ...result.traced,
       at: (run.now ?? new Date()).toISOString(),
     });
   }

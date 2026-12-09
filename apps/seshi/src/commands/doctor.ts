@@ -21,7 +21,7 @@ import {
 } from "../doctor/index";
 import { type ServerPool, serverPool } from "../doctor/pool";
 import { serverlessChecks } from "../doctor/serverless";
-import { resolveSession } from "./capture";
+import { resolveSession, tracedSessions } from "./capture";
 import { hostOf, pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
 
@@ -248,6 +248,7 @@ function targetsOf(
       ctx.env,
       process.cwd(),
       now,
+      tracedSessions(ctx),
     );
     return typeof which === "string" ? which : [{ agent: which.agent, session_id: which.id }];
   }

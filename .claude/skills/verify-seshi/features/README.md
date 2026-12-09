@@ -59,6 +59,8 @@ behaviour. It then has exactly four H2 sections, in this order:
   file, and a backfill of its earlier sessions.
 - [Antigravity capture](./antigravity.md): a real, signed-in agy through seshi's hook group, its
   subagents, `/session-capture`, and a backfill of earlier conversations.
+- [Devin CLI capture](./devin.md): a real, signed-in Devin CLI through seshi's hooks and its
+  session database, a subagent, `/session-capture`, a compaction and a sweep.
 - [Turn capture off, on or pause it](./toggle-pause.md): per-session toggles with retraction, and
   pause and resume.
 - [Agent tools](./mcp.md): `seshi mcp`'s tools over the protocol, `sql` among them, as a

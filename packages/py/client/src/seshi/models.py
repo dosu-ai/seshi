@@ -35,6 +35,7 @@ Format = Literal[
     "codex",
     "copilot-cli",
     "cursor",
+    "devin",
     "opencode",
     "pi",
     "gemini-cli",

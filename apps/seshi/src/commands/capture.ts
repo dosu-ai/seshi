@@ -30,6 +30,7 @@ import {
   uploadId,
   within,
 } from "@seshi/capture";
+import { readTraced } from "@seshi/capture/fast";
 import { parseDuration } from "@seshi/config";
 import type { CaptureAgent, InstallStatus, PlannedFile } from "@seshi/kit";
 import { commandLine, expandTilde, handedTranscriptDir } from "@seshi/kit";
@@ -171,13 +172,33 @@ function accountOrNone(ctx: CommandContext): Account | undefined {
   }
 }
 
+/** The trace id in a W3C `traceparent` (Devin's `DEVIN_TRACEPARENT`). */
+function traceId(traceparent: string | undefined): string | undefined {
+  return /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/.exec(traceparent ?? "")?.[1];
+}
+
+/** The sessions an agent's hooks recorded for a run (`HookResult.traced`). */
+export type TracedSessions = (agent: string, trace: string) => string[];
+
+/** `resolveSession`'s lookup of recorded runs, from seshi's state folder. */
+export function tracedSessions(ctx: CommandContext): TracedSessions {
+  const { paths } = pathsOf(ctx);
+  return (agent, trace) => readTraced(paths, agent, trace);
+}
+
 export function resolveSession(
   args: Args,
   state: CaptureState,
   env: Record<string, string | undefined>,
   cwd: string,
   now: Date,
+  traced?: TracedSessions,
 ): { agent: string; id: string } | string {
+  // Devin's commands inherit its run's trace id, which its SessionStart hook recorded; one
+  // recorded for more than one session tells nothing.
+  const trace = traceId(env.DEVIN_TRACEPARENT);
+  const devinRun = trace && traced ? traced("devin", trace) : [];
+  const devin = devinRun.length === 1 ? devinRun[0] : undefined;
   // SESHI_SESSION_ID names a session of SESHI_AGENT. Another agent started from that agent's
   // shell (Copilot or Codex run from Claude Code) inherits both: asked about itself, it skips them.
   // Which of two agents runs inside the other can't be told from the environment: asked about
@@ -187,6 +208,7 @@ export function resolveSession(
       ...(env.SESHI_SESSION_ID && env.SESHI_AGENT ? [env.SESHI_AGENT] : []),
       ...(env.CODEX_THREAD_ID ? ["codex"] : []),
       ...(env.COPILOT_AGENT_SESSION_ID ? ["copilot-cli"] : []),
+      ...(devin ? ["devin"] : []),
     ];
     const agents = [...new Set(seen)];
     if (agents.length > 1) {
@@ -204,6 +226,10 @@ export function resolveSession(
   if (args.session === true && !id && copilot && (!agent || agent === "copilot-cli")) {
     id = copilot;
     agent = "copilot-cli";
+  }
+  if (args.session === true && !id && devin && (!agent || agent === "devin")) {
+    id = devin;
+    agent = "devin";
   }
   // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
   const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;
@@ -874,7 +900,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     | { agent: string; id: string; state?: SessionState; decision: ReturnType<typeof judge> }
     | undefined;
   if (args.session !== undefined) {
-    const which = resolveSession(args, state, ctx.env, cwd, now);
+    const which = resolveSession(args, state, ctx.env, cwd, now, tracedSessions(ctx));
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const known = state.sessions[sessionKey(which.agent, which.id)];
     session = {
@@ -1180,6 +1206,7 @@ async function toggleSession(
     ctx.env,
     process.cwd(),
     now,
+    tracedSessions(ctx),
   );
   if (typeof which_ === "string") return helpOrUsageError(ctx, json, which_, USAGE);
   const { agent, id } = which_;
@@ -1311,7 +1338,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       .filter((k) => !args.agent || state.sessions[k]?.agent === args.agent)
       .sort();
   } else {
-    const which = resolveSession(args, state, ctx.env, process.cwd(), now);
+    const which = resolveSession(args, state, ctx.env, process.cwd(), now, tracedSessions(ctx));
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const key = sessionKey(which.agent, which.id);
     if (!state.sessions[key]) {
