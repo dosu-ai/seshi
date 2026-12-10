@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -7,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type ServerConfig, serverConfigSchema } from "@seshi/config";
@@ -17,10 +19,25 @@ import { requestBodyCap } from "./serve";
 import { configFlags, serveSettings } from "./serve-settings";
 
 let dir: string;
+/** This test's servers' token: a probe's 401 then tells another test's server on the same port. */
+let token: string;
+/** The connections `slowUpload` opened and the servers `listening` started, closed after each
+ * test, also those of a test that failed early. */
+const sockets: Socket[] = [];
+const servers: ReturnType<typeof spawn>[] = [];
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "seshi-serve-"));
+  token = `sdb_test-token-${randomUUID().replaceAll("-", "")}`;
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(async () => {
+  for (const socket of sockets.splice(0)) socket.destroy();
+  for (const proc of servers.splice(0)) {
+    // SIGKILL: a SIGTERM would wait out server.shutdown_grace on a request still open.
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+    await proc.exited;
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const MAIN = join(import.meta.dirname, "..", "main.ts");
 
@@ -29,7 +46,7 @@ function spawn(env: Record<string, string>, args: string[] = []) {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
-      SESHI_AUTH__TOKENS__DEFAULT: "sdb_test-token-0123456789abcdef",
+      SESHI_AUTH__TOKENS__DEFAULT: token,
       SESHI_STORE__URL: `file://${join(dir, "bucket")}`,
       SESHI_SERVER__LISTEN: "127.0.0.1:0",
       SESHI_SEARCH__PATH: join(dir, "search.sqlite"),
@@ -52,46 +69,129 @@ async function boot(
   return { code: exited, out };
 }
 
-/** An upload to `port` that sends half its body now and the rest on `finish()`: a request in
- * flight for as long as the test wants. */
-function slowUpload(port: string): { response: Promise<Response>; finish(): void } {
+/** An upload to `port` that sends its headers now and its body on `finish()`: a request in flight
+ * for as long as the test wants. `inFlight` settles on the server's `100 Continue`, which Bun
+ * sends once it hands the request to the handler, so a signal sent after it finds the request
+ * there. An answer or a close before it fails `inFlight`, saying so. */
+function slowUpload(port: string): {
+  inFlight: Promise<void>;
+  response: Promise<number | "closed">;
+  finish(): void;
+} {
   const line = (r: Record<string, unknown>) => `${JSON.stringify(r)}\n`;
-  const body = new TextEncoder().encode(
-    JSON.stringify({
-      format: "trajectory",
-      session_id: "slow",
-      transcript:
-        line({ role: "meta", source: "trajectory" }) +
-        line({
-          role: "user",
-          content: `a long upload ${"context ".repeat(260)}`,
-          timestamp: "2026-11-01T10:00:00Z",
-        }) +
-        line({ role: "assistant", content: "stored at last", timestamp: "2026-11-01T10:00:01Z" }),
-    }),
+  const body = JSON.stringify({
+    format: "trajectory",
+    session_id: "slow",
+    transcript:
+      line({ role: "meta", source: "trajectory" }) +
+      line({
+        role: "user",
+        content: `a long upload ${"context ".repeat(260)}`,
+        timestamp: "2026-11-01T10:00:00Z",
+      }) +
+      line({ role: "assistant", content: "stored at last", timestamp: "2026-11-01T10:00:01Z" }),
+  });
+  const socket = connect(Number(port), "127.0.0.1");
+  sockets.push(socket);
+  let received = "";
+  let taken = () => {};
+  let missed = (_: Error) => {};
+  const inFlight = new Promise<void>((resolve, reject) => {
+    // The server sends nothing else while it waits for the body: without the 100 Continue, say so.
+    const late = setTimeout(
+      () =>
+        reject(
+          new Error(
+            "no 100 Continue in 15s: a slow runner, or has Bun's Expect: 100-continue changed?",
+          ),
+        ),
+      15_000,
+    );
+    taken = () => {
+      clearTimeout(late);
+      resolve();
+    };
+    missed = (error) => {
+      clearTimeout(late);
+      reject(error);
+    };
+  });
+  const response = new Promise<number | "closed">((resolve) => {
+    socket.on("data", (chunk) => {
+      received += chunk.toString();
+      // Whole status lines only: one cut after `HTTP/1.1 100` is not an answer.
+      const codes = [...received.matchAll(/HTTP\/1\.1 (\d{3})[^\r\n]*\r\n/g)].map((m) => m[1]);
+      if (codes.includes("100")) taken();
+      const status = codes.find((code) => code !== "100");
+      if (status !== undefined) {
+        missed(new Error(`the server answered ${status} before it took the upload in`));
+        resolve(Number(status));
+        socket.end();
+      }
+    });
+    const closed = () => {
+      missed(new Error("the connection closed before the server took the upload in"));
+      resolve("closed");
+    };
+    socket.on("close", closed);
+    socket.on("error", closed);
+  });
+  socket.write(
+    [
+      "POST /v1/sessions HTTP/1.1",
+      `Host: 127.0.0.1:${port}`,
+      `Authorization: Bearer ${token}`,
+      "Content-Type: application/json",
+      `Content-Length: ${Buffer.byteLength(body)}`,
+      "Expect: 100-continue",
+      "",
+      "",
+    ].join("\r\n"),
   );
-  let finish = () => {};
-  const rest = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      controller.enqueue(body.slice(0, 20));
-      await rest;
-      controller.enqueue(body.slice(20));
-      controller.close();
-    },
-  });
-  const response = fetch(`http://127.0.0.1:${port}/v1/sessions`, {
-    method: "POST",
-    body: stream,
-    duplex: "half",
-    headers: {
-      authorization: "Bearer sdb_test-token-0123456789abcdef",
-      "content-type": "application/json",
-    },
-  } as RequestInit);
-  return { response, finish };
+  return { inFlight, response, finish: () => void socket.write(body) };
+}
+
+/** Wait until this test's server no longer listens on `port`: it has begun to shut down. A
+ * server that takes the connection but refuses this test's token is another test's, given the
+ * port once this one let it go. */
+async function refusing(port: string): Promise<void> {
+  for (const until = Date.now() + 5000; Date.now() < until; ) {
+    const ours = await new Promise<boolean>((resolve) => {
+      const probe = connect(Number(port), "127.0.0.1");
+      // A slow answer may be another test's server under load: wait for it. None by the
+      // deadline counts as this one still listening.
+      const slow = setTimeout(
+        () => {
+          probe.destroy();
+          resolve(true);
+        },
+        Math.max(until - Date.now(), 0),
+      );
+      let answer = "";
+      probe.once("connect", () => {
+        probe.write(
+          `GET /v1/sessions HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n`,
+        );
+      });
+      probe.on("data", (chunk) => {
+        answer += chunk.toString();
+        const status = /^HTTP\/1\.1 (\d{3})[^\r\n]*\r\n/.exec(answer)?.[1];
+        if (status === undefined) return;
+        clearTimeout(slow);
+        probe.destroy();
+        resolve(status !== "401");
+      });
+      const gone = () => {
+        clearTimeout(slow);
+        resolve(false);
+      };
+      probe.once("error", gone);
+      probe.once("close", gone);
+    });
+    if (!ours) return;
+    await Bun.sleep(20);
+  }
+  throw new Error(`the server still listens on port ${port}`);
 }
 
 /** Start the server and wait until it says where it listens. */
@@ -100,6 +200,7 @@ async function listening(
   args: string[] = [],
 ): Promise<{ port: string; out: string; proc: ReturnType<typeof spawn>; stop(): Promise<void> }> {
   const proc = spawn(env, args);
+  servers.push(proc);
   const reader = proc.stdout.getReader();
   let out = "";
   while (!/localhost:(\d+)|127\.0\.0\.1:(\d+)/.test(out)) {
@@ -203,48 +304,38 @@ describe("seshi serve", () => {
   it("lets a request in flight finish within server.shutdown_grace on SIGTERM, then exits 0", async () => {
     const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "10s" });
     const upload = slowUpload(server.port);
-    await Bun.sleep(200);
+    await upload.inFlight;
     server.proc.kill("SIGTERM");
-    await Bun.sleep(200);
+    await refusing(server.port);
     upload.finish();
-    expect((await upload.response).status).toBe(201);
+    expect(await upload.response).toBe(201);
     expect(await server.proc.exited).toBe(0);
   });
 
   it("closes a request that overruns server.shutdown_grace and exits 0 just after it", async () => {
     const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "300ms" });
     const upload = slowUpload(server.port);
-    const outcome = upload.response.then(
-      (r) => r.status,
-      () => "closed",
-    );
-    await Bun.sleep(200);
+    await upload.inFlight;
     const signalled = Date.now();
     server.proc.kill("SIGTERM");
     expect(await server.proc.exited).toBe(0);
     const took = Date.now() - signalled;
     expect(took).toBeGreaterThanOrEqual(300);
     expect(took).toBeLessThan(3000);
-    expect(await outcome).toBe("closed");
-    upload.finish();
+    expect(await upload.response).toBe("closed");
   });
 
   it("exits at once on a second SIGTERM", async () => {
     const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "1m" });
     const upload = slowUpload(server.port);
-    const outcome = upload.response.then(
-      (r) => r.status,
-      () => "closed",
-    );
-    await Bun.sleep(200);
+    await upload.inFlight;
     server.proc.kill("SIGTERM");
-    await Bun.sleep(200);
+    await refusing(server.port);
     const again = Date.now();
     server.proc.kill("SIGTERM");
     expect(await server.proc.exited).toBe(1);
     expect(Date.now() - again).toBeLessThan(2000);
-    expect(await outcome).toBe("closed");
-    upload.finish();
+    expect(await upload.response).toBe("closed");
   });
 
   it("runs the worker's jobs in the same process by default (X7.1, X7.2)", async () => {
@@ -270,7 +361,7 @@ describe("seshi serve", () => {
       expect(worker.out).toContain("worker only: /healthz, /readyz and nothing else");
       expect((await fetch(`http://127.0.0.1:${worker.port}/healthz`)).status).toBe(200);
       const me = await fetch(`http://127.0.0.1:${worker.port}/v1/me`, {
-        headers: { authorization: "Bearer sdb_test-token-0123456789abcdef" },
+        headers: { authorization: `Bearer ${token}` },
       });
       expect(me.status).toBe(404);
     } finally {
