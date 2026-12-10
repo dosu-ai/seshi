@@ -779,8 +779,9 @@ which the uploader downloads; this one can only add to it. Each entry is
 
 - a repository, `owner/name` on any host or `host/owner/name` on that one (`acme/payments`,
   `github.com/acme/*`; a remote URL works too, and a number after the host is read as a port),
-  matched against every remote of the session's repo, ignoring case, with the `insteadOf`
-  rewrites from the repo's and your own git config applied as git applies them. An entry names the
+  matched against every remote of the session's repo, ignoring case. The `insteadOf` rewrites in
+  the repo's git config, `~/.gitconfig` and `~/.config/git/config` (or `GIT_CONFIG_GLOBAL`) apply,
+  the longest prefix first; files those include, and the system config, are not read. An entry names the
   remote's last segments: `acme/payments` is `github.com/acme/payments` and
   `gitlab.example.com/acme/payments`, never `acme/payments-ui`, and a bare `payments` is any repo
   named payments, not an owner called that. A whole remote with no wildcard also covers

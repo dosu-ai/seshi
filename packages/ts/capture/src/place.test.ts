@@ -20,10 +20,17 @@ import {
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
 
 let dir: string;
+const globalConfig = process.env.GIT_CONFIG_GLOBAL;
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "seshi-place-")));
+  // placeOf reads the user's git config for insteadOf: not the real one of whoever runs this.
+  process.env.GIT_CONFIG_GLOBAL = join(dir, "no-gitconfig");
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  if (globalConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+  else process.env.GIT_CONFIG_GLOBAL = globalConfig;
+  rmSync(dir, { recursive: true, force: true });
+});
 
 function write(path: string, text: string): void {
   mkdirSync(join(dir, path, ".."), { recursive: true });
@@ -180,17 +187,12 @@ describe("git files", () => {
     ]);
     write("app/.git/HEAD", "ref: refs/heads/main\n");
     write("app/.git/config", '[remote "origin"]\n\turl = gh:acme/app\n');
-    const before = process.env.GIT_CONFIG_GLOBAL;
+    expect(placeOf(join(dir, "app")).repo?.remotes).toEqual(["gh/acme/app"]);
     process.env.GIT_CONFIG_GLOBAL = join(dir, "home/.gitconfig");
-    try {
-      expect(placeOf(join(dir, "app")).repo).toMatchObject({
-        remote: "github.com/acme/app",
-        remotes: ["github.com/acme/app"],
-      });
-    } finally {
-      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-      else process.env.GIT_CONFIG_GLOBAL = before;
-    }
+    expect(placeOf(join(dir, "app")).repo).toMatchObject({
+      remote: "github.com/acme/app",
+      remotes: ["github.com/acme/app"],
+    });
     expect(headBranch("0123abcd\n")).toBeUndefined();
   });
 

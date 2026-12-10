@@ -119,7 +119,8 @@ function remotesIn(
 }
 
 /** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, else
- * `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. */
+ * `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor the system
+ * config. */
 export function userGitConfigs(env = process.env, home = homedir()): string[] {
   const files = env.GIT_CONFIG_GLOBAL
     ? [env.GIT_CONFIG_GLOBAL]
