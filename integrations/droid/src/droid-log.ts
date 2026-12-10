@@ -63,17 +63,24 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
   if (Array.isArray(content) && content.length === 0) return " ".repeat(size);
   const notice = typeof message.visibility === "string" || message.systemNotice === true;
   const synthetic = notice || (role === "user" && handoff(content));
-  let id = typeof row.id === "string" && row.id ? row.id : undefined;
-  if (synthetic) {
-    // A label needs an id: derive one that is the same in a chunk and in the whole log.
-    id ??= `notice-${createHash("sha256").update(line).digest("base64url").slice(0, 16)}`;
-    labels.set(id, role === "user" ? SYNTHETIC : { assistantNotice: true });
-  }
   const model = role === "assistant" ? message.modelId : undefined;
-  return fit({
+  const claude = (uuid: string | undefined) => ({
     type: role,
-    ...(id ? { uuid: id } : {}),
+    ...(uuid ? { uuid } : {}),
     ...(typeof row.timestamp === "string" ? { timestamp: row.timestamp } : {}),
     message: { role, content, ...(typeof model === "string" ? { model } : {}) },
   });
+  const label: RecordLabels = role === "user" ? SYNTHETIC : { assistantNotice: true };
+  const own = typeof row.id === "string" && row.id ? row.id : undefined;
+  if (own || !synthetic) {
+    if (own && synthetic) labels.set(own, label);
+    return fit(claude(own));
+  }
+  // A label needs an id: one derived from the line is the same in a chunk and in the whole log,
+  // shortened so the line does not grow (a short notice), down to 6 characters.
+  const hash = createHash("sha256").update(line).digest("base64url");
+  const over = Buffer.byteLength(JSON.stringify(claude(`notice-${hash.slice(0, 16)}`))) - size;
+  const id = `notice-${hash.slice(0, Math.max(6, 16 - Math.max(0, over)))}`;
+  labels.set(id, label);
+  return fit(claude(id));
 }

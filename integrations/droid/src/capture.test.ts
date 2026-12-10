@@ -127,6 +127,9 @@ describe("Droid's hooks", () => {
       expect(parse("SessionEnd", pathless, on).captures[0]?.parent_session_id).toBe(SESSION);
       expect(locateDroidLog(SUBAGENT, on)).toBe(log);
       expect(locateDroidLog("../x", on)).toBeUndefined();
+      // A Stop, which a main session's turn ends with, leaves the log unread.
+      const stop = { ...payload, hook_event_name: "Stop" };
+      expect(parse("Stop", stop, on).captures[0]?.parent_session_id).toBeUndefined();
     });
   });
 });

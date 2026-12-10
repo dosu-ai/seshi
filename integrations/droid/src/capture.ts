@@ -110,17 +110,25 @@ function callingSession(start: unknown): string | undefined {
   return typeof parent === "string" && parent !== "" ? parent : undefined;
 }
 
-/** `capture` with its parent session: from the payload, else from the log (SessionEnd has none). */
-function withParent(capture: HookCapture, payload: unknown, host: CaptureHost): HookCapture {
+/** Where a subagent's hook can leave its parent out (SessionEnd names none): the log says. A main
+ * session's Stop and PreCompact have none to find, so they leave the log unread. */
+const READS_PARENT: ReadonlySet<string> = new Set(["SubagentStop", "SessionEnd"]);
+
+/** `capture` with its parent session: from the payload, else from the log at `READS_PARENT`. */
+function withParent(
+  capture: HookCapture,
+  payload: unknown,
+  host: CaptureHost,
+  event: string,
+): HookCapture {
   if (capture.parent_session_id) return capture;
   const named = isObject(payload) ? payload.calling_session_id : undefined;
+  if (typeof named === "string" && named !== "") {
+    return named !== capture.session_id ? { ...capture, parent_session_id: named } : capture;
+  }
+  if (!READS_PARENT.has(event)) return capture;
   const log = capture.transcript_path ?? locateDroidLog(capture.session_id, host);
-  const parent =
-    typeof named === "string" && named !== ""
-      ? named
-      : log
-        ? callingSession(firstLine(log))
-        : undefined;
+  const parent = log ? callingSession(firstLine(log)) : undefined;
   return parent && parent !== capture.session_id
     ? { ...capture, parent_session_id: parent }
     : capture;
@@ -130,7 +138,10 @@ export const DROID_HOOKS: readonly HookHandler[] = SHARED.map((handler) => ({
   ...handler,
   parse(payload, host) {
     const result = handler.parse(payload, host);
-    return { ...result, captures: result.captures.map((c) => withParent(c, payload, host)) };
+    return {
+      ...result,
+      captures: result.captures.map((c) => withParent(c, payload, host, handler.event)),
+    };
   },
 }));
 

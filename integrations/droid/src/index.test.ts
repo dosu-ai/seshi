@@ -111,6 +111,17 @@ describe("Droid's log", () => {
     expect(rewritten.map((l) => Buffer.byteLength(l))).toEqual(
       LOG.split("\n").map((l) => Buffer.byteLength(l)),
     );
+    // A short notice with no id of its own: the one it is given still fits, and labels it.
+    const notice = JSON.stringify({
+      type: "message",
+      timestamp: "2026-12-08T10:00:00.000Z",
+      seq: 3,
+      message: { role: "user", content: [{ type: "text", text: "ok" }], systemNotice: true },
+    });
+    const { transcript, labels } = droidAsClaude(notice);
+    expect(Buffer.byteLength(transcript)).toBe(Buffer.byteLength(notice));
+    const uuid = (JSON.parse(transcript) as { uuid: string }).uuid;
+    expect(labels.get(uuid)).toEqual({ synthetic: true });
   });
 
   it("reads a subagent's log as a session of its own, its task from its parent Droid's", () => {
