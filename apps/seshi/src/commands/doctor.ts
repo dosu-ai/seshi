@@ -353,7 +353,9 @@ export async function run(ctx: CommandContext): Promise<number> {
         const allOk =
           !backendError &&
           [...bucket, ...hooks].every((c) => c.status !== "fail") &&
-          reports.every((r) => r.checks.every((c) => c.status !== "fail"));
+          reports.every((r) => r.checks.every((c) => c.status !== "fail")) &&
+          // Something stored to look at: a session the filter dropped leaves nothing to browse.
+          reports.some((r) => r.evidence.server.metadata?.status === "stored");
         return [
           ...head,
           ...overviewLines(reports, since, where, style),

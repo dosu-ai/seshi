@@ -1211,6 +1211,19 @@ describe("seshi local", () => {
     expect(accepted.out).not.toContain("Browse them:  seshi explore");
     expect(accepted.out).toContain("Browse your sessions and their insights:  seshi explore");
     expect(asked.slice(-2)).toEqual(["Send 1 session? [y/N] ", "\nOpen seshi explore now? [Y/n] "]);
+    // On a CI runner with a pseudo-terminal, nobody is there to answer the optional offer.
+    const askedBefore = asked.length;
+    const onCi = await runCli(
+      ["local", "capture", "--yes", "--no-backfill"],
+      { ...env, CI: "true" },
+      {
+        terminal: terminal("y"),
+        tty,
+      },
+    );
+    expect(onCi.code, onCi.err).toBe(EXIT.ok);
+    expect(onCi.out).toContain("Browse your sessions and their insights:  seshi explore");
+    expect(asked.length).toBe(askedBefore);
     expect(sessionsIn()).toEqual([`claude-code:${SAMPLE_SESSION_ID}`]);
     const stored = walkFiles(realStore).filter((f) => f.endsWith("metadata.json"));
     expect(stored).toHaveLength(1);

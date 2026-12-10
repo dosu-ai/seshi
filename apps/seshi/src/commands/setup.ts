@@ -484,18 +484,25 @@ export async function runLocalCaptureSetup(
   }
   if (!capturing) return installCode;
   // One block, printed last, so the next step is what is on screen when setup finishes.
-  const hasSessions = (backfill?.sent ?? 0) > 0 || storedSessionsSeen(ctx);
-  // Agents capture is on for: changed now, or already wired in (unchanged, with nothing noted).
-  const agents = installed
-    .filter((r) => r.changed.length > 0 || r.notes.length === 0)
-    .map((r) => r.agent);
+  // Sessions this machine stored before count only when setup kept the store they went to.
+  const hasSessions = (backfill?.sent ?? 0) > 0 || (!configuredNewStore && storedSessionsSeen(ctx));
+  // Agents whose hooks are in place: a note (an optional skill file left alone) does not stop capture.
+  const failedNames = new Set(failedAgents.map((f) => f.agent));
+  const agents = installed.map((r) => r.agent).filter((a) => !failedNames.has(a));
   for (const line of whatsNextLines({ agents, hasSessions }, style)) ctx.stdout(line);
   if (hasSessions && (await askYes(ctx, "\nOpen seshi explore now? [Y/n] "))) {
     ctx.stdout("");
     // Explore keeps running until Ctrl-C (undefined keeps the process up). Capture is on
     // whatever happens: if explore cannot start, it says why and setup still succeeds.
-    const explored = await runExploreCmd({ ...ctx, argv: [] });
-    return explored === undefined ? undefined : installCode;
+    try {
+      const explored = await runExploreCmd({ ...ctx, argv: [] });
+      return explored === undefined ? undefined : installCode;
+    } catch (err) {
+      ctx.stderr(
+        `seshi: explore could not start (${printable(err instanceof Error ? err.message : String(err))}); run seshi explore later`,
+      );
+      return installCode;
+    }
   }
   return installCode;
 }
@@ -513,6 +520,8 @@ function storedSessionsSeen(ctx: CommandContext): boolean {
 /** A yes/no question on the terminal, yes by default; false without a terminal to ask on. */
 async function askYes(ctx: CommandContext, question: string): Promise<boolean> {
   if (ctx.tty?.stdin !== true || ctx.terminal === undefined) return false;
+  // A CI runner can have a pseudo-terminal with nobody at it.
+  if (ctx.env.CI !== undefined && ctx.env.CI !== "" && ctx.env.CI !== "false") return false;
   try {
     const answer = await (await ctx.terminal()).ask(question);
     return /^(y(es)?)?$/i.test(answer.trim());
