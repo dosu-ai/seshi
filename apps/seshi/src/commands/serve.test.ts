@@ -18,13 +18,19 @@ import { requestBodyCap } from "./serve";
 import { configFlags, serveSettings } from "./serve-settings";
 
 let dir: string;
-/** The connections `slowUpload` opened, closed after each test, also one that failed early. */
+/** The connections `slowUpload` opened and the servers `listening` started, closed after each
+ * test, also those of a test that failed early. */
 const sockets: Socket[] = [];
+const servers: ReturnType<typeof spawn>[] = [];
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "seshi-serve-"));
 });
-afterEach(() => {
+afterEach(async () => {
   for (const socket of sockets.splice(0)) socket.destroy();
+  for (const proc of servers.splice(0)) {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+    await proc.exited;
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -93,8 +99,10 @@ function slowUpload(port: string): {
   const response = new Promise<number | "closed">((resolve) => {
     socket.on("data", (chunk) => {
       received += chunk.toString();
-      if (received.includes(" 100 Continue")) taken();
-      const status = /HTTP\/1\.1 (?!100 )(\d{3})/.exec(received)?.[1];
+      // Whole status lines only: one cut after `HTTP/1.1 100` is not an answer.
+      const codes = [...received.matchAll(/HTTP\/1\.1 (\d{3})[^\r\n]*\r\n/g)].map((m) => m[1]);
+      if (codes.includes("100")) taken();
+      const status = codes.find((code) => code !== "100");
       if (status !== undefined) {
         missed(new Error(`the server answered ${status} before it took the upload in`));
         resolve(Number(status));
@@ -146,6 +154,7 @@ async function listening(
   args: string[] = [],
 ): Promise<{ port: string; out: string; proc: ReturnType<typeof spawn>; stop(): Promise<void> }> {
   const proc = spawn(env, args);
+  servers.push(proc);
   const reader = proc.stdout.getReader();
   let out = "";
   while (!/localhost:(\d+)|127\.0\.0\.1:(\d+)/.test(out)) {
