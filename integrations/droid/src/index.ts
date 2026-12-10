@@ -9,7 +9,6 @@ export { droidAsClaude } from "./droid-log";
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** A line of Droid's log: its `session_start`, or a message, which carries a `seq`. */
 const isDroidLine = (row: Record<string, unknown>) =>
   (row.type === "session_start" && typeof row.id === "string" && typeof row.version === "number") ||
   (row.type === "message" && typeof row.seq === "number" && isObject(row.message));

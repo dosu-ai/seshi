@@ -1,7 +1,6 @@
 /** Droid's pass for `capture.redact_tool_calls`. Tool inputs and results lose their strings;
- * what the person and the model said stays. Droid's own text (`visibility`, `systemNotice`), a
- * hook's run and any other role are blanked like a tool's output. Unknown records keep only their
- * type, ids and time. Imports only `@seshi/kit` (loaded with the capture agent). */
+ * what the person and the model said stays. Imports only `@seshi/kit` (loaded with the capture
+ * agent). */
 
 import {
   blankResult,

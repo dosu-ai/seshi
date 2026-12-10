@@ -22,17 +22,16 @@ export type LettaSource = TranscriptTrajectorySource;
 
 export interface LettaAdapterOptions {
   source: LettaSource;
-  /** The parser to use when `prepare` rewrites the log as another agent's (Droid's as Claude
-   * Code's); the meta record still names `source`. */
+  /** The parser to use when the log is rewritten as another agent's (Droid's as Claude Code's);
+   * the meta record still names `source`. */
   parser?: LettaSource;
   chunkable?: boolean;
   revision?: number;
   detect?: FormatDetection;
   prepare?: (transcript: string) => string;
-  /** Content an agent or a plugin added to a user turn, run on the transcript after `prepare`: the
-   * transcript with flagged items' text gone, and labels for the user records the items
-   * normalize to (`synthetic`, `omitted`, `compaction`), which the library has no field for. A record labelled
-   * `omitted` has its content emptied. Applied to user records only. */
+  /** Content an agent or a plugin added, run on the transcript after `prepare`: the transcript
+   * with flagged items' text gone, and labels the library has no field for (`synthetic`,
+   * `omitted`, `compaction`) for the records the items normalize to. */
   inject?: (transcript: string) => Injected;
   finish?: (records: NormalizedRecord[], transcript: string) => NormalizedRecord[];
   /** The version of the harness that wrote the transcript, which the library leaves out of the
@@ -96,8 +95,9 @@ function lettaChunk(source: LettaSource, transcript: string, chunk: Chunk): Cano
   };
 }
 
-/** Labels applied to the user records they name. An `omitted` count goes on the first record of
- * its item only, and that record's content is emptied. */
+/** Labels applied to the user records they name; an `assistantNotice` marks an assistant turn's
+ * records `synthetic`. An `omitted` count goes on the first record of its item only, and that
+ * record's content is emptied. */
 function applyLabels(
   records: NormalizedRecord[],
   ids: readonly string[],

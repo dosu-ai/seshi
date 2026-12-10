@@ -11,7 +11,7 @@ const isObject = (value: unknown): value is Json =>
 
 const SYNTHETIC: RecordLabels = { synthetic: true };
 
-/** A subagent's task from its parent, as Droid writes it: heading, then both delimiters. */
+/** A subagent's task from its parent, as Droid writes it. */
 const handoff = (content: unknown) =>
   Array.isArray(content) &&
   content.some(
@@ -24,9 +24,9 @@ const handoff = (content: unknown) =>
       block.text.includes("---END TASK FROM PARENT AGENT---"),
   );
 
-/** The log as Claude Code's, labelling Droid's own text `synthetic`: a message with a
- * `visibility` or a `systemNotice`, and a subagent's task. A hook's run (no content) is blanked.
- * Lines keep their byte length, so a chunk normalizes as it does in the whole log. */
+/** The log as Claude Code's, labelling Droid's own text `synthetic` and blanking a hook's run (a
+ * message with no content). Lines keep their byte length, so a chunk normalizes as it does in the
+ * whole log. */
 export function droidAsClaude(transcript: string): Injected {
   const labels = new Map<string, RecordLabels>();
   const lines = transcript.split("\n").map((line) => claudeLine(line, labels));
@@ -76,8 +76,8 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
     if (own && synthetic) labels.set(own, label);
     return fit(claude(own));
   }
-  // A label needs an id: one derived from the line is the same in a chunk and in the whole log,
-  // shortened so the line does not grow (a short notice), down to 6 characters.
+  // A label needs an id. One hashed from the line is the same in a chunk and in the whole log,
+  // and is cut short so a short notice's line does not grow.
   const hash = createHash("sha256").update(line).digest("base64url");
   const over = Buffer.byteLength(JSON.stringify(claude(`notice-${hash.slice(0, 16)}`))) - size;
   const id = `notice-${hash.slice(0, Math.max(6, 16 - Math.max(0, over)))}`;

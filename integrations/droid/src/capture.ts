@@ -1,6 +1,6 @@
-/** Factory Droid's capture: hooks (Claude Code's shape), logs at
- * `~/.factory/sessions/<folder>/<id>.jsonl`, a status line, the skill and an installer. Loaded by
- * `seshi hook`, so it imports only `@seshi/kit` and `node:` (X3.3). */
+/** Factory Droid's capture. Its hooks take Claude Code's shape; its logs are at
+ * `~/.factory/sessions/<folder>/<id>.jsonl`. Loaded by `seshi hook`, so it imports only
+ * `@seshi/kit` and `node:` (X3.3). */
 
 import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -56,8 +56,8 @@ function sessionsDir(host: CaptureHost): string {
   return join(factoryDir(host), "sessions");
 }
 
-/** The events seshi hooks, in install's order. Since Droid 1.29 SubagentStop runs in the
- * subagent's own session; before, it ran in the parent's. */
+/** Since Droid 1.29 SubagentStop runs in the subagent's own session; before, it ran in the
+ * parent's. */
 export const DROID_EVENTS: readonly string[] = [
   "SessionStart",
   "Stop",
@@ -110,12 +110,10 @@ function callingSession(start: unknown): string | undefined {
   return typeof parent === "string" && parent !== "" ? parent : undefined;
 }
 
-/** Where a subagent's hook can leave its parent out (SessionEnd names none, nor does a compaction
- * in a subagent's session): the log says. A Stop, which only ends a main session's turn, has none
- * to find, so it leaves the log unread. */
+/** Events whose payload can leave a subagent's parent out (SessionEnd never names it, nor does a
+ * subagent's PreCompact), so the log is read for it. Stop only ends a main session's turn. */
 const READS_PARENT: ReadonlySet<string> = new Set(["SubagentStop", "PreCompact", "SessionEnd"]);
 
-/** `capture` with its parent session: from the payload, else from the log at `READS_PARENT`. */
 function withParent(
   capture: HookCapture,
   payload: unknown,
@@ -295,7 +293,6 @@ function eventHooks(table: HooksTable, event: string): unknown[] {
     : [];
 }
 
-/** The events whose hooks in `settings` are seshi's. */
 function ourEvents(settings: Record<string, unknown>, own: readonly string[]): string[] {
   const hooks = settings.hooks;
   if (!isObject(hooks)) return [];
@@ -313,8 +310,8 @@ function statusTarget(host: CaptureHost, path: string): StatusLineTarget {
   };
 }
 
-/** What install writes: seshi's hooks, and its status line in the file Droid shows it from (the
- * local one when it sets one, taking seshi's out of `settings.json`). Reads only. */
+/** What install writes, without writing it. The status line goes in the file Droid shows it
+ * from: the local settings when they set one. */
 function prepare(context: InstallContext) {
   const former = installedCommandLines(context, skillsDir(context));
   const localPath = hooksPath(context);
@@ -339,7 +336,6 @@ function prepare(context: InstallContext) {
 /** Text with no keys and no comments: what is left of a file that held only seshi's. */
 const empty = (text: string) => text.replace(/^\uFEFF/, "").trim() === "{}";
 
-/** The changes uninstall makes, worked out without making them. */
 function planUninstall(context: InstallContext): FileChange[] {
   const changes: FileChange[] = [];
   const former = installedCommandLines(context, skillsDir(context));

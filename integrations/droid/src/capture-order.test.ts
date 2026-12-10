@@ -1,6 +1,5 @@
-/** The order install writes in: the person's status line is saved before seshi's takes its
- * place, so an install cut short between two writes loses nothing. Each test makes one write
- * fail and checks what is on disk. */
+/** Install saves the person's status line before seshi's takes its place, so an install cut
+ * short between two writes loses nothing. */
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
