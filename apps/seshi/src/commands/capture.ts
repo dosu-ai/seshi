@@ -1431,9 +1431,11 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       if (!session) continue;
       // Asked for: where its folders are now is accepted, and the current rules judge it there.
       if (args.release) {
+        const goesBy = keptPlaces(st, session.agent, session);
         released = releaseHolds(st, session);
-        // Not held: --release asks for nothing else.
-        if (released.length === 0) continue;
+        // Not held, or held only through another session of its conversation: released, if
+        // anything, and not resent.
+        if (!released.some((r) => goesBy[r.folder] !== undefined)) continue;
       }
       // Excluded for good: sent again only when asked for by name (the org's list may have
       // changed since); judged again then, and kept again if an entry still names it.

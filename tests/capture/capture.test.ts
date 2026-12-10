@@ -2003,6 +2003,29 @@ describe("seshi upload (F8.1)", () => {
     expect(run.out).not.toContain("Its uploads resume");
   });
 
+  it("releases a subagent held on a folder of its own when its parent is named, resending neither", async () => {
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    // A subagent recorded in tools, then a repo other than the one recorded is there.
+    const tools = join(machine.dir, "tools");
+    mkdirSync(join(tools, ".git"), { recursive: true });
+    writeFileSync(join(tools, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const s = state();
+    s.sessions["claude-code:sub-1"] = {
+      agent: "claude-code",
+      session_id: "sub-1",
+      first_seen: new Date().toISOString(),
+      parent_session_id: SESSION,
+      places: { [tools]: JSON.stringify(["/elsewhere/tools", "1:1", [], null]) },
+    };
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain(`released ${tools}: was in /elsewhere/tools, now in`);
+    expect(run.out).not.toContain("resending");
+    expect(state().sessions[`claude-code:${SESSION}`].rebuild).toBeUndefined();
+  });
+
   it("takes --release only with resend --session", async () => {
     const run = await machine.seshi(["capture", "resend", "--all", "--release"]);
     expect(run.code).toBe(2);
