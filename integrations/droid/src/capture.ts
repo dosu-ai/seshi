@@ -110,9 +110,10 @@ function callingSession(start: unknown): string | undefined {
   return typeof parent === "string" && parent !== "" ? parent : undefined;
 }
 
-/** Where a subagent's hook can leave its parent out (SessionEnd names none): the log says. A main
- * session's Stop and PreCompact have none to find, so they leave the log unread. */
-const READS_PARENT: ReadonlySet<string> = new Set(["SubagentStop", "SessionEnd"]);
+/** Where a subagent's hook can leave its parent out (SessionEnd names none, nor does a compaction
+ * in a subagent's session): the log says. A Stop, which only ends a main session's turn, has none
+ * to find, so it leaves the log unread. */
+const READS_PARENT: ReadonlySet<string> = new Set(["SubagentStop", "PreCompact", "SessionEnd"]);
 
 /** `capture` with its parent session: from the payload, else from the log at `READS_PARENT`. */
 function withParent(
