@@ -77,6 +77,7 @@ export function renderConversation(
   let role: RoleFilter = "all";
   let events: SessionEvent[] = [];
   let headerData: (SessionEvents & { has_capture: boolean }) | undefined;
+  let currentHead: string | undefined;
   let nextFrom: number | undefined;
   let seq = 0;
 
@@ -113,10 +114,11 @@ export function renderConversation(
     if (!headerData) return;
     const s = headerData.session;
     const totalTokens =
+      s.tokens.total_tokens ||
       s.tokens.input_tokens +
-      s.tokens.output_tokens +
-      s.tokens.cache_read_input_tokens +
-      s.tokens.cache_creation_input_tokens;
+        s.tokens.output_tokens +
+        s.tokens.cache_read_input_tokens +
+        s.tokens.cache_creation_input_tokens;
     const place = [s.repo ?? s.project, s.branch ? `@ ${s.branch}` : undefined]
       .filter(Boolean)
       .join(" ");
@@ -201,12 +203,24 @@ export function renderConversation(
 
   async function load(from: number, append: boolean): Promise<void> {
     const mine = ++seq;
+    if (!append) {
+      currentHead = undefined;
+      replace(moreEl);
+    }
     replace(status, append ? "Loading more events…" : "Loading transcript…");
     try {
       const roles = role === "all" ? undefined : [role];
       const res = await api.archiveEvents(target, from, from + PAGE_SIZE, roles);
       if (mine !== seq || !isCurrent()) return;
+      if (append && currentHead !== undefined && res.session.head !== currentHead) {
+        events = [];
+        nextFrom = undefined;
+        currentHead = undefined;
+        void load(0, false);
+        return;
+      }
       headerData = res;
+      currentHead = res.session.head;
       events = append ? [...events, ...res.events] : res.events;
       nextFrom = res.next;
       if (!append) renderAll();

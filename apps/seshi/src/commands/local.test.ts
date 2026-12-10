@@ -1444,7 +1444,11 @@ describe("seshi local", () => {
     const fixtureFile = join(fixturesDir, "extra.jsonl");
     writeFileSync(fixtureFile, buildSampleTranscript(process.platform));
     const symlinkFile = join(fixturesDir, "sneaky.jsonl");
-    symlinkSync(fixtureFile, symlinkFile);
+    let hasFileSymlink = false;
+    try {
+      symlinkSync(fixtureFile, symlinkFile);
+      hasFileSymlink = true;
+    } catch {}
 
     const dry = await runCli(
       ["local", "push", fixtureFile, "--dir", sandboxDir, "--dry-run", "--json"],
@@ -1458,7 +1462,7 @@ describe("seshi local", () => {
         "local",
         "push",
         fixtureFile,
-        symlinkFile,
+        ...(hasFileSymlink ? [symlinkFile] : []),
         "--dir",
         sandboxDir,
         "--repo",
@@ -1472,7 +1476,14 @@ describe("seshi local", () => {
     expect(pushed.code, pushed.err).toBe(EXIT.ok);
     const pushDoc = JSON.parse(pushed.out) as { stored: number; skipped: number };
     expect(pushDoc.stored).toBe(1);
-    expect(pushDoc.skipped).toBe(1);
+    expect(pushDoc.skipped).toBe(hasFileSymlink ? 1 : 0);
+
+    const badAgent = await runCli(
+      ["local", "push", fixtureFile, "--agent", "claude-cdoe", "--dir", sandboxDir, "--json"],
+      env,
+    );
+    expect(badAgent.code).toBe(EXIT.failure);
+    expect(parseLocalArgs(["seed", "--owner", "--wait"])).toBe("--owner needs a value");
 
     expect(
       parseLocalArgs(["up", "--port=7305", "--dir=/tmp/a", "-d", "--ephemeral"]),
@@ -1525,12 +1536,18 @@ describe("seshi local", () => {
   it("handles browse search duration & pagination, port-scoped derived cookie, repeated --wait seed, reset safety/token retention, dry-run, busy down, and instance validation", async () => {
     const env = baseEnv();
 
-    // 1. Invalid SESHI_LOCAL_INSTANCE is rejected before touching disk
+    // 1. Invalid SESHI_LOCAL_INSTANCE is rejected when selected, but SESHI_LOCAL_DIR takes precedence
     const badInst = await runCli(["local", "status", "--json"], {
       ...env,
       SESHI_LOCAL_INSTANCE: "../escape",
     });
     expect(badInst.code).toBe(EXIT.usage);
+    const dirWins = await runCli(["local", "status", "--json"], {
+      ...env,
+      SESHI_LOCAL_DIR: join(root, "dir-wins-sandbox"),
+      SESHI_LOCAL_INSTANCE: "../escape",
+    });
+    expect(dirWins.code, dirWins.err).toBe(EXIT.ok);
 
     // 2. push --dry-run does not create an uninitialized sandbox directory
     const dryDir = join(root, "never-created-sandbox");
@@ -1648,7 +1665,7 @@ describe("seshi local", () => {
     mkdirSync(join(outsideTarget, "seshi"), { recursive: true });
     writeFileSync(join(outsideTarget, "seshi", "keep.txt"), "precious");
     rmSync(r.layout.cacheHome, { recursive: true, force: true });
-    symlinkSync(outsideTarget, r.layout.cacheHome);
+    dirLink(outsideTarget, r.layout.cacheHome);
 
     const unsafeReset = await runCli(
       ["local", "reset", "--dir", sandboxDir, "--seed", "sample", "--yes", "--json"],

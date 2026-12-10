@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   type Stats,
   unlinkSync,
@@ -894,7 +895,15 @@ export function acquireInstanceLock(layout: SandboxLayout): InstanceLock {
           if (released) return;
           const current = readLockInfo(lockPath);
           if (current?.instance_id !== instanceId) return;
-          writeFileSync(lockPath, `${JSON.stringify({ ...info, port })}\n`, { mode: 0o600 });
+          const tmp = join(key, `.run.lock.tmp.${instanceId}`);
+          try {
+            writeFileSync(tmp, `${JSON.stringify({ ...info, port })}\n`, { mode: 0o600 });
+            renameSync(tmp, lockPath);
+          } catch {
+            try {
+              unlinkSync(tmp);
+            } catch {}
+          }
         },
         release() {
           if (released) return;

@@ -142,15 +142,20 @@ export async function postSessionHttp(
 ): Promise<{ status: "stored" | "filtered" | "failed"; reason?: string }> {
   const body = JSON.stringify(upload);
   for (let attempt = 0; attempt < 6; attempt++) {
-    const res = await fetch(`${apiUrl}/v1/sessions`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "x-seshi-user": owner,
-        "content-type": "application/json",
-      },
-      body,
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${apiUrl}/v1/sessions`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "x-seshi-user": owner,
+          "content-type": "application/json",
+        },
+        body,
+      });
+    } catch (err) {
+      return { status: "failed", reason: err instanceof Error ? err.message : String(err) };
+    }
     if (res.status === 429 || res.status === 503) {
       const retryAfter = Number(res.headers.get("retry-after") ?? "1");
       await Bun.sleep(
@@ -166,8 +171,15 @@ export async function postSessionHttp(
       } catch {}
       return { status: "failed", reason: msg };
     }
-    const parsed = (await res.json()) as { status?: string };
-    return { status: parsed.status === "filtered" ? "filtered" : "stored" };
+    try {
+      const parsed = (await res.json()) as { status?: string };
+      return { status: parsed.status === "filtered" ? "filtered" : "stored" };
+    } catch (err) {
+      return {
+        status: "failed",
+        reason: `invalid server response: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
   }
   return { status: "failed", reason: "server stayed busy after retries" };
 }
@@ -179,12 +191,13 @@ export async function waitForLocalIndex(
   timeoutMs = 30_000,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  while (true) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
     try {
-      const remaining = Math.max(500, Math.min(3_000, deadline - Date.now()));
       const res = await fetch(`${apiUrl}/v1/admin/jobs`, {
         headers: { authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(remaining),
+        signal: AbortSignal.timeout(Math.min(3_000, remaining)),
       });
       if (res.ok) {
         const doc = (await res.json()) as {
@@ -204,6 +217,7 @@ export async function waitForLocalIndex(
           : Number.NaN;
         const okAt = search?.last?.last_ok ? Date.parse(search.last.last_ok) : Number.NaN;
         if (
+          Date.now() <= deadline &&
           Number.isFinite(started) &&
           started >= afterMs &&
           Number.isFinite(okAt) &&
@@ -213,15 +227,23 @@ export async function waitForLocalIndex(
         }
       }
     } catch {}
-    await Bun.sleep(200);
+    const sleepMs = Math.min(200, deadline - Date.now());
+    if (sleepMs <= 0) return false;
+    await Bun.sleep(sleepMs);
   }
-  return false;
+}
+
+export interface IngestUploadItem {
+  path?: string;
+  session_id: string;
+  format: string;
+  load: () => Upload;
 }
 
 export async function ingestUploadsIntoSandbox(
   ctx: CommandContext,
   layout: SandboxLayout,
-  uploads: readonly { path?: string; upload: Upload }[],
+  uploads: readonly IngestUploadItem[],
   options: {
     owner?: string;
     concurrency?: number;
@@ -241,6 +263,11 @@ export async function ingestUploadsIntoSandbox(
   let indexWait: "ok" | "timeout" | undefined;
 
   if (rt && creds) {
+    if (owner !== creds.owner) {
+      throw new Error(
+        `--owner ${JSON.stringify(owner)} cannot override sandbox owner ${JSON.stringify(creds.owner)} while the sandbox is running; run \`seshi local down\` first or omit --owner`,
+      );
+    }
     const concurrency = Math.max(1, Math.min(16, options.concurrency ?? 8));
     let cursor = 0;
     let done = 0;
@@ -248,15 +275,21 @@ export async function ingestUploadsIntoSandbox(
       for (;;) {
         const idx = cursor++;
         if (idx >= uploads.length) return;
-        const item = uploads[idx] as { path?: string; upload: Upload };
-        const res = await postSessionHttp(rt.api_url, creds.api_token, owner, item.upload);
+        const item = uploads[idx] as IngestUploadItem;
+        let res: { status: "stored" | "filtered" | "failed"; reason?: string };
+        try {
+          const upload = item.load();
+          res = await postSessionHttp(rt.api_url, creds.api_token, owner, upload);
+        } catch (err) {
+          res = { status: "failed", reason: err instanceof Error ? err.message : String(err) };
+        }
         if (res.status === "stored") stored++;
         else if (res.status === "filtered") filtered++;
         else failed++;
         outcomes.push({
           ...(item.path ? { path: item.path } : {}),
-          session_id: item.upload.session_id,
-          format: item.upload.format,
+          session_id: item.session_id,
+          format: item.format,
           status: res.status,
           ...(res.reason ? { reason: res.reason } : {}),
         });
@@ -288,22 +321,23 @@ export async function ingestUploadsIntoSandbox(
         let done = 0;
         for (const item of uploads) {
           try {
-            const res = await sessions.ingest(item.upload);
+            const upload = item.load();
+            const res = await sessions.ingest(upload);
             const status = res.status === "filtered" ? "filtered" : "stored";
             if (status === "stored") stored++;
             else filtered++;
             outcomes.push({
               ...(item.path ? { path: item.path } : {}),
-              session_id: item.upload.session_id,
-              format: item.upload.format,
+              session_id: item.session_id,
+              format: item.format,
               status,
             });
           } catch (err) {
             failed++;
             outcomes.push({
               ...(item.path ? { path: item.path } : {}),
-              session_id: item.upload.session_id,
-              format: item.upload.format,
+              session_id: item.session_id,
+              format: item.format,
               status: "failed",
               reason: err instanceof Error ? err.message : String(err),
             });
@@ -359,12 +393,18 @@ export async function pushFilesToSandbox(
   } = {},
 ): Promise<PushSummary> {
   const t0 = performance.now();
-  let agents: CaptureAgent[] = await allCaptureAgents();
+  const allAgents: CaptureAgent[] = await allCaptureAgents();
+  let agents = allAgents;
   if (options.agent !== undefined) {
-    agents = agents.filter((a) => a.name === options.agent);
+    agents = allAgents.filter((a) => a.name === options.agent);
+    if (agents.length === 0) {
+      throw new Error(
+        `unknown agent ${JSON.stringify(options.agent)} (available: ${allAgents.map((a) => a.name).join(", ")})`,
+      );
+    }
   }
   const { files, skipped } = collectRegularTranscripts(inputs);
-  const prepared: { path: string; upload: Upload }[] = [];
+  const prepared: IngestUploadItem[] = [];
   const outcomes: PushOutcome[] = [...skipped];
 
   for (const file of files) {
@@ -396,21 +436,23 @@ export async function pushFilesToSandbox(
       });
       continue;
     }
-    const transcript = readFileSync(file, "utf8");
+    const { agent, session_id } = matched;
     prepared.push({
       path: file,
-      upload: {
-        format: matched.agent.format,
-        encoding: matched.agent.encoding,
-        session_id: matched.session_id,
-        transcript,
+      session_id,
+      format: agent.format,
+      load: () => ({
+        format: agent.format,
+        encoding: agent.encoding,
+        session_id,
+        transcript: readFileSync(file, "utf8"),
         ...(options.repo ? { repo: options.repo } : {}),
         ...(options.branch ? { branch: options.branch } : {}),
         ...(options.labels && Object.keys(options.labels).length > 0
           ? { labels: options.labels }
           : {}),
         ...(options.private ? { visibility: "owner" } : {}),
-      },
+      }),
     });
   }
 
@@ -449,11 +491,13 @@ export async function seedSandbox(
   const generated = generateSeedSessions(seedOptions);
   const agentCounts: Record<string, number> = {};
   const repoSet = new Set<string>();
-  const uploads = generated.map((g) => {
+  const uploads: IngestUploadItem[] = generated.map((g) => {
     agentCounts[g.format] = (agentCounts[g.format] ?? 0) + 1;
     repoSet.add(g.repo);
     return {
-      upload: {
+      session_id: g.session_id,
+      format: g.format,
+      load: () => ({
         format: g.format,
         encoding: g.encoding,
         session_id: g.session_id,
@@ -463,7 +507,7 @@ export async function seedSandbox(
         labels: g.labels,
         replace: true,
         ...(g.parent_session_id ? { parent_session_id: g.parent_session_id } : {}),
-      } satisfies Upload,
+      }),
     };
   });
   const summary = await ingestUploadsIntoSandbox(ctx, layout, uploads, options);

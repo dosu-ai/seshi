@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openAccount } from "../account/account";
 import { isLoopbackServer } from "../account/credential";
@@ -9,10 +9,10 @@ import { emit, fail, helpOrUsageError } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
 import {
   defaultRealStoreDir,
-  localDataDir,
   localStoreDir,
   type ProtectedPath,
   resolveLocalOwner,
+  resolveSandboxRoot,
   sandboxLayout,
 } from "../local/sandbox";
 import { openServerless, serverlessBucketUrl } from "../serverless/open";
@@ -144,7 +144,14 @@ const STATE_ACTION_TEXT: Record<CaptureInstallPlan["stateAction"], string> = {
 };
 
 function sandboxExists(ctx: CommandContext, dir: string | undefined): boolean {
-  return existsSync(sandboxLayout(resolve(dir ?? localDataDir(ctx.env))).metaFile);
+  try {
+    return existsSync(
+      sandboxLayout(resolveSandboxRoot(ctx.env, { ...(dir !== undefined ? { dir } : {}) }))
+        .metaFile,
+    );
+  } catch {
+    return false;
+  }
 }
 
 export const SANDBOX_SEPARATE_NOTE =

@@ -2,11 +2,11 @@ import { spawn } from "node:child_process";
 import {
   closeSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   rmSync,
   statSync,
 } from "node:fs";
@@ -748,7 +748,7 @@ export function parseLocalArgs(argv: readonly string[]): ParsedLocalArgs | strin
         if (!w.includes("=")) j++;
       } else if (w === "--owner" || w.startsWith("--owner=")) {
         const raw = w.includes("=") ? w.slice("--owner=".length) : rest[j + 1];
-        if (!raw) return "--owner needs a value";
+        if (!raw || (!w.includes("=") && raw.startsWith("-"))) return "--owner needs a value";
         owner = raw;
         if (!w.includes("=")) j++;
       } else if (w.startsWith("-")) return `unknown option ${w}`;
@@ -966,7 +966,7 @@ export interface RunningLocal {
   creds: LocalCredentials;
   runtime: LocalRuntimeInfo;
   countSessions(): Promise<number>;
-  close(): Promise<void>;
+  close(options?: { beforeRelease?: () => void }): Promise<void>;
 }
 
 export interface StartLocalError {
@@ -984,6 +984,34 @@ export type StartLocalOutcome =
   | { ok: false; alreadyRunning: { pid: number; root: string; runtime?: LocalRuntimeInfo } }
   | { ok: false; portBusy: { port: number; root: string; sessionsCount: number; code: string } }
   | { ok: false; failed: StartLocalError; root: string };
+
+async function recordSampleInCaptureState(
+  sandboxCapturePaths: ReturnType<typeof pathsOf>["paths"],
+  layout: SandboxLayout,
+  bytes: number,
+  now: Date,
+): Promise<void> {
+  const ts = now.toISOString();
+  await updateState(sandboxCapturePaths, (st) => {
+    st.sessions[sessionKey(SAMPLE_AGENT, SAMPLE_SESSION_ID)] = {
+      agent: SAMPLE_AGENT,
+      session_id: SAMPLE_SESSION_ID,
+      path: layout.sampleFile,
+      cwd: "/seshi-sample",
+      first_seen: ts,
+      last_seen: ts,
+      sent: true,
+      stored: true,
+      file_offset: bytes,
+      server_offset: bytes,
+      sent_path: layout.sampleFile,
+      aligned: true,
+      uploaded_at: ts,
+      last_status: "stored",
+    };
+    return true;
+  });
+}
 
 export async function startLocalInstance(
   ctx: CommandContext,
@@ -1041,12 +1069,14 @@ export async function startLocalInstance(
     lock = acquireInstanceLock(layout);
   } catch (err) {
     if (err instanceof AlreadyRunningError) {
+      const rt = activeRuntime(layout);
+      const matchingRt = rt && rt.instance_id === err.info.instance_id ? rt : undefined;
       return {
         ok: false,
         alreadyRunning: {
           pid: err.info.pid,
           root,
-          ...(activeRuntime(layout) ? { runtime: activeRuntime(layout) } : {}),
+          ...(matchingRt ? { runtime: matchingRt } : {}),
         },
       };
     }
@@ -1177,26 +1207,7 @@ export async function startLocalInstance(
       if (ingestRes.status === "filtered") {
         throw new Error(`sample session ${SAMPLE_AGENT}/${SAMPLE_SESSION_ID} was filtered`);
       }
-      const ts = now.toISOString();
-      await updateState(sandboxCapturePaths, (st) => {
-        st.sessions[sessionKey(SAMPLE_AGENT, SAMPLE_SESSION_ID)] = {
-          agent: SAMPLE_AGENT,
-          session_id: SAMPLE_SESSION_ID,
-          path: layout.sampleFile,
-          cwd: "/seshi-sample",
-          first_seen: ts,
-          last_seen: ts,
-          sent: true,
-          stored: true,
-          file_offset: bytes,
-          server_offset: bytes,
-          sent_path: layout.sampleFile,
-          aligned: true,
-          uploaded_at: ts,
-          last_status: "stored",
-        };
-        return true;
-      });
+      await recordSampleInCaptureState(sandboxCapturePaths, layout, bytes, now);
     } else if (!meta.sample_seeded && seedPreset === "mixed") {
       const { generateSeedSessions } = await import("../local/seed");
       for (const g of generateSeedSessions({
@@ -1406,11 +1417,12 @@ export async function startLocalInstance(
           } catch {}
           return sessionsCount;
         },
-        async close() {
+        async close(closeOptions?: { beforeRelease?: () => void }) {
           if (closed) return;
           closed = true;
           try {
             await runningHttp.close();
+            closeOptions?.beforeRelease?.();
           } finally {
             lock.release();
           }
@@ -1515,11 +1527,8 @@ async function runStart(ctx: CommandContext, args: LocalStartArgs): Promise<numb
     if (!rootCheck.ok) {
       return fail(ctx, args.json, EXIT.config, "unsafe_sandbox", rootCheck.reason);
     }
-    if (!existsSync(layout.root)) {
-      mkdirSync(layout.root, { recursive: true, mode: 0o700 });
-    }
-    const logOffset = existsSync(layout.logFile) ? statSync(layout.logFile).size : 0;
-    const logFd = openSync(layout.logFile, "a", 0o600);
+    const startupLog = join(tmpdir(), `seshi-local-start-${process.pid}-${Date.now()}.log`);
+    const logFd = openSync(startupLog, "w", 0o600);
     const childArgs = [
       ...selfCommand(),
       "local",
@@ -1552,9 +1561,9 @@ async function runStart(ctx: CommandContext, args: LocalStartArgs): Promise<numb
       exited = { code, signal };
     });
 
-    const readNewLogTail = (): string => {
+    const readStartupLogTail = (): string => {
       try {
-        const text = readFileSync(layout.logFile, "utf8").slice(logOffset).trim();
+        const text = readFileSync(startupLog, "utf8").trim();
         const lines = text
           .split("\n")
           .map((l) => l.trim())
@@ -1567,62 +1576,66 @@ async function runStart(ctx: CommandContext, args: LocalStartArgs): Promise<numb
 
     const deadline = Date.now() + 15_000;
     let readyRt: LocalRuntimeInfo | undefined;
-    while (Date.now() < deadline) {
-      if (spawnError) {
+    try {
+      while (Date.now() < deadline) {
+        if (spawnError) {
+          return fail(
+            ctx,
+            args.json,
+            EXIT.failure,
+            "startup_failed",
+            `could not spawn detached sandbox: ${spawnError.message}`,
+          );
+        }
+        if (exited) {
+          const detail = readStartupLogTail();
+          return fail(
+            ctx,
+            args.json,
+            exited.code && exited.code > 0 ? (exited.code as ExitCode) : EXIT.failure,
+            "startup_failed",
+            detail
+              ? `detached sandbox exited (${exited.code ?? exited.signal}): ${detail}`
+              : `detached sandbox exited before becoming ready (code ${exited.code ?? exited.signal}; check ${layout.logFile})`,
+          );
+        }
+        const rt = activeRuntime(layout);
+        if (rt && (child.pid === undefined || rt.pid === child.pid)) {
+          try {
+            const remaining = Math.max(500, Math.min(3_000, deadline - Date.now()));
+            const res = await fetch(`${rt.api_url}/healthz`, {
+              signal: AbortSignal.timeout(remaining),
+            });
+            if (res.ok) {
+              readyRt = rt;
+              break;
+            }
+          } catch {}
+        }
+        await Bun.sleep(150);
+      }
+      if (!readyRt) {
+        if (child.pid !== undefined && isPidAlive(child.pid)) {
+          try {
+            process.kill(child.pid, "SIGTERM");
+          } catch {}
+        }
+        child.unref();
+        const detail = readStartupLogTail();
         return fail(
           ctx,
           args.json,
           EXIT.failure,
-          "startup_failed",
-          `could not spawn detached sandbox: ${spawnError.message}`,
-        );
-      }
-      if (exited) {
-        const detail = readNewLogTail();
-        return fail(
-          ctx,
-          args.json,
-          exited.code && exited.code > 0 ? (exited.code as ExitCode) : EXIT.failure,
-          "startup_failed",
+          "startup_timeout",
           detail
-            ? `detached sandbox exited (${exited.code ?? exited.signal}): ${detail}`
-            : `detached sandbox exited before becoming ready (code ${exited.code ?? exited.signal}; check ${layout.logFile})`,
+            ? `detached sandbox did not become ready in time: ${detail}`
+            : `detached sandbox did not become ready in time (check ${layout.logFile})`,
         );
-      }
-      const rt = activeRuntime(layout);
-      if (rt && (child.pid === undefined || rt.pid === child.pid)) {
-        try {
-          const remaining = Math.max(500, Math.min(3_000, deadline - Date.now()));
-          const res = await fetch(`${rt.api_url}/healthz`, {
-            signal: AbortSignal.timeout(remaining),
-          });
-          if (res.ok) {
-            readyRt = rt;
-            break;
-          }
-        } catch {}
-      }
-      await Bun.sleep(150);
-    }
-    if (!readyRt) {
-      if (child.pid !== undefined && isPidAlive(child.pid)) {
-        try {
-          process.kill(child.pid, "SIGTERM");
-        } catch {}
       }
       child.unref();
-      const detail = readNewLogTail();
-      return fail(
-        ctx,
-        args.json,
-        EXIT.failure,
-        "startup_timeout",
-        detail
-          ? `detached sandbox did not become ready in time: ${detail}`
-          : `detached sandbox did not become ready in time (check ${layout.logFile})`,
-      );
+    } finally {
+      rmSync(startupLog, { force: true });
     }
-    child.unref();
     const meta = readLocalMeta(layout.metaFile);
     const creds = readLocalCredentials(layout.credentialsFile);
     let count = 0;
@@ -1849,23 +1862,27 @@ async function runStart(ctx: CommandContext, args: LocalStartArgs): Promise<numb
         running.countSessions(),
         Bun.sleep(1_000).then(() => sessionsCount),
       ]);
-      await running.close();
       let ephemeralDeleted = false;
       let ephemeralKeptReason: string | undefined;
-      if (removeOnExit) {
-        const realDest = resolveRealDestination(ctx);
-        if (!realDest.ok) {
-          ephemeralKeptReason = `could not verify real CLI config (${realDest.message})`;
-        } else {
-          const check = validateResetTarget(layout.root, realDest.protectedPaths);
+      await running.close({
+        beforeRelease() {
+          if (!removeOnExit) return;
+          const realDest = resolveRealDestination(ctx);
+          if (!realDest.ok) {
+            ephemeralKeptReason = `could not verify real CLI config (${realDest.message})`;
+            return;
+          }
+          const check = validateResetTarget(layout.root, realDest.protectedPaths, {
+            ignoreLockId: running.runtime.instance_id,
+          });
           if (check.ok && check.exists) {
             deleteSandboxDir(check.canonical);
             ephemeralDeleted = true;
           } else if (!check.ok) {
             ephemeralKeptReason = check.message;
           }
-        }
-      }
+        },
+      });
       if (!args.json && !args.detachedChild) {
         ctx.stdout("");
         if (removeOnExit) {
@@ -1953,16 +1970,35 @@ async function runDown(ctx: CommandContext, args: LocalDownArgs): Promise<number
   let removed = false;
   let keptReason: string | undefined;
   if (shouldRm && existsSync(layout.root)) {
-    const realDest = resolveRealDestination(ctx);
-    if (!realDest.ok) {
-      keptReason = `could not verify real CLI config (${realDest.message})`;
-    } else {
-      const check = validateResetTarget(root, realDest.protectedPaths);
-      if (check.ok && check.exists) {
-        deleteSandboxDir(check.canonical);
-        removed = true;
-      } else if (!check.ok) {
-        keptReason = check.message;
+    let rmLock: InstanceLock | undefined;
+    try {
+      rmLock = acquireInstanceLock(layout);
+    } catch (err) {
+      keptReason =
+        err instanceof AlreadyRunningError
+          ? `sandbox was restarted concurrently (pid ${err.info.pid})`
+          : err instanceof Error
+            ? err.message
+            : String(err);
+    }
+    if (rmLock) {
+      try {
+        const realDest = resolveRealDestination(ctx);
+        if (!realDest.ok) {
+          keptReason = `could not verify real CLI config (${realDest.message})`;
+        } else {
+          const check = validateResetTarget(root, realDest.protectedPaths, {
+            ignoreLockId: rmLock.instanceId,
+          });
+          if (check.ok && check.exists) {
+            deleteSandboxDir(check.canonical);
+            removed = true;
+          } else if (!check.ok) {
+            keptReason = check.message;
+          }
+        }
+      } finally {
+        rmLock.release();
       }
     }
   } else if (!existsSync(layout.root) && rt.ephemeral) {
@@ -2016,7 +2052,7 @@ async function runStatus(ctx: CommandContext, args: LocalStatusArgs): Promise<nu
         if (typeof search?.backlog?.sessions === "number") sessionsCount = search.backlog.sessions;
       }
     } catch {}
-  } else if (existsSync(join(layout.bucket, "seshi.json"))) {
+  } else if (existsSync(join(layout.bucket, "seshi.json")) && !sandboxConfigProblem(ctx, layout)) {
     try {
       const inspectCtx = sandboxContext(ctx, layout, []);
       const account = openAccount(inspectCtx);
@@ -2181,6 +2217,23 @@ async function runExec(ctx: CommandContext, args: LocalExecArgs): Promise<number
   });
 }
 
+function readBytesAt(file: string, offset: number, length: number): Buffer {
+  if (length <= 0) return Buffer.alloc(0);
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(length);
+    let total = 0;
+    while (total < length) {
+      const n = readSync(fd, buf, total, length - total, offset + total);
+      if (n <= 0) break;
+      total += n;
+    }
+    return buf.subarray(0, total);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 async function runLogs(ctx: CommandContext, args: LocalLogsArgs): Promise<number | undefined> {
   const root = resolveSandboxRoot(ctx.env, args);
   const layout = sandboxLayout(root);
@@ -2193,13 +2246,21 @@ async function runLogs(ctx: CommandContext, args: LocalLogsArgs): Promise<number
       `no log file yet at ${layout.logFile}; start the sandbox with \`seshi local${formatTargetFlags(args)} up\``,
     );
   }
-  const initial = readFileSync(layout.logFile, "utf8");
-  const allLines = initial.split("\n");
+  const MAX_TAIL_BYTES = 1024 * 1024;
+  const initialSize = statSync(layout.logFile).size;
+  const startOffset = Math.max(0, initialSize - MAX_TAIL_BYTES);
+  const initialBuf = readBytesAt(layout.logFile, startOffset, initialSize - startOffset);
+  let initialText = initialBuf.toString("utf8");
+  if (startOffset > 0) {
+    const nl = initialText.indexOf("\n");
+    if (nl >= 0) initialText = initialText.slice(nl + 1);
+  }
+  const allLines = initialText.split("\n");
   if (allLines.at(-1) === "") allLines.pop();
   for (const line of allLines.slice(-args.lines)) ctx.stdout(line);
   if (!args.follow) return EXIT.ok;
 
-  let offset = Buffer.byteLength(initial, "utf8");
+  let offset = startOffset + initialBuf.length;
   let stopped = false;
   const stop = () => {
     stopped = true;
@@ -2211,9 +2272,9 @@ async function runLogs(ctx: CommandContext, args: LocalLogsArgs): Promise<number
     try {
       const size = statSync(layout.logFile).size;
       if (size > offset) {
-        const buf = readFileSync(layout.logFile);
-        const chunk = buf.subarray(offset).toString("utf8");
-        offset = buf.length;
+        const chunkBuf = readBytesAt(layout.logFile, offset, size - offset);
+        offset += chunkBuf.length;
+        const chunk = chunkBuf.toString("utf8");
         for (const line of chunk.split("\n")) {
           if (line.length > 0) ctx.stdout(line);
         }
@@ -2229,7 +2290,11 @@ async function ensureSandboxInitializedForWrite(
   ctx: CommandContext,
   layout: SandboxLayout,
 ): Promise<{ ok: true } | { ok: false; code: ExitCode; kind: string; message: string }> {
-  if (existsSync(layout.metaFile) && existsSync(join(layout.bucket, "seshi.json"))) {
+  const hasReadyFiles = () =>
+    existsSync(layout.metaFile) &&
+    existsSync(join(layout.bucket, "seshi.json")) &&
+    readLocalCredentials(layout.credentialsFile) !== undefined;
+  if (hasReadyFiles()) {
     return { ok: true };
   }
   const check = validateSandboxRootForStart(layout.root);
@@ -2242,7 +2307,7 @@ async function ensureSandboxInitializedForWrite(
     lock = acquireInstanceLock(layout);
   } catch (err) {
     if (err instanceof AlreadyRunningError) {
-      if (activeRuntime(layout) && existsSync(join(layout.bucket, "seshi.json"))) {
+      if (activeRuntime(layout) && hasReadyFiles()) {
         return { ok: true };
       }
       return {
@@ -2261,22 +2326,30 @@ async function ensureSandboxInitializedForWrite(
   }
 
   try {
-    if (existsSync(layout.metaFile) && existsSync(join(layout.bucket, "seshi.json"))) {
+    if (hasReadyFiles()) {
       return { ok: true };
     }
-    const owner = resolveLocalOwner(ctx.env);
-    const meta: LocalMeta = {
-      schema: LOCAL_SCHEMA_V2,
-      created_at: new Date().toISOString(),
-      seshi_version: VERSION,
-      owner,
-      sample_session_id: SAMPLE_SESSION_ID,
-      sample_seeded: true,
-    };
-    writeLocalMeta(layout.metaFile, meta);
+    const existingMeta = readLocalMeta(layout.metaFile);
+    const owner = existingMeta?.owner ?? resolveLocalOwner(ctx.env);
+    if (!existingMeta) {
+      const meta: LocalMeta = {
+        schema: LOCAL_SCHEMA_V2,
+        created_at: new Date().toISOString(),
+        seshi_version: VERSION,
+        owner,
+        sample_session_id: SAMPLE_SESSION_ID,
+        sample_seeded: true,
+      };
+      writeLocalMeta(layout.metaFile, meta);
+    }
     ensureSandboxDirs(layout);
-    writeLocalCliConfig(layout, owner);
-    const opened = await openLocalInstance(ctx, layout, { port: DEFAULT_LOCAL_PORT });
+    const cliConfigFile = join(layout.configHome, "seshi", "config.toml");
+    if (!existsSync(cliConfigFile)) {
+      writeLocalCliConfig(layout, owner);
+    }
+    const opened = await openLocalInstance(ctx, layout, {
+      port: existingMeta?.port ?? DEFAULT_LOCAL_PORT,
+    });
     try {
       await ensureLocalCredentials(layout, opened.instance, owner);
     } finally {
@@ -2642,7 +2715,10 @@ async function runDeleteSandbox(
       };
       writeLocalMeta(layout.metaFile, freshMeta);
       ensureSandboxDirs(layout);
-      writeLocalCliConfig(layout, freshMeta.owner);
+      const cliConfigFile = join(layout.configHome, "seshi", "config.toml");
+      if (!existsSync(cliConfigFile) || sandboxConfigProblem(ctx, layout) !== undefined) {
+        writeLocalCliConfig(layout, freshMeta.owner);
+      }
       const opened = await openLocalInstance(ctx, layout, {
         port: freshMeta.port ?? DEFAULT_LOCAL_PORT,
       });
@@ -2663,6 +2739,13 @@ async function runDeleteSandbox(
             branch: "fix/db-pool-timeout",
             labels: { env: "local", sample: "true" },
           });
+          const sandboxCapturePaths = pathsOf(sandboxContext(ctx, layout, [])).paths;
+          await recordSampleInCaptureState(
+            sandboxCapturePaths,
+            layout,
+            Buffer.byteLength(transcript, "utf8"),
+            now,
+          );
           writeLocalMeta(layout.metaFile, { ...freshMeta, sample_seeded: true });
         } else if (args.seed === "mixed") {
           const { generateSeedSessions } = await import("../local/seed");
@@ -2732,6 +2815,7 @@ export async function run(ctx: CommandContext): Promise<number | undefined> {
   const envInstance = ctx.env.SESHI_LOCAL_INSTANCE?.trim();
   if (
     envInstance &&
+    !ctx.env.SESHI_LOCAL_DIR?.trim() &&
     !("dir" in parsed && parsed.dir !== undefined) &&
     !("instance" in parsed && parsed.instance !== undefined) &&
     !isValidInstanceName(envInstance)
