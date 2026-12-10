@@ -2742,7 +2742,7 @@ export async function run(ctx: CommandContext): Promise<number | undefined> {
       json,
       EXIT.usage,
       "usage",
-      `invalid SESHI_LOCAL_INSTANCE ${JSON.stringify(envInstance)}: use 1-64 letters, digits, ".", "_", or "-"`,
+      `invalid SESHI_LOCAL_INSTANCE ${JSON.stringify(envInstance)}: use 1-64 lowercase letters, digits, ".", "_", or "-"`,
     );
   }
   switch (parsed.kind) {
