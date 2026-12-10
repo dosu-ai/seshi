@@ -1,4 +1,4 @@
-import type { RecordsView, RowFilter, SessionDetail, SessionList } from "../types";
+import type { InsightsView, RecordsView, RowFilter, SessionDetail, SessionList } from "../types";
 
 let token = "";
 
@@ -47,6 +47,12 @@ export interface OpenedSession {
 }
 
 export const api = {
+  insights: (days: number, agent: string, repo: string) => {
+    const query = new URLSearchParams({ days: String(days) });
+    if (agent) query.set("agent", agent);
+    if (repo) query.set("repo", repo);
+    return get<InsightsView>(`/api/insights?${query}`);
+  },
   list: (refresh = false) => get<SessionList>(`/api/sessions${refresh ? "?refresh=1" : ""}`),
   open: async (agent: string, id: string, fresh = false): Promise<OpenedSession> => {
     const path = sessionPath(agent, id);

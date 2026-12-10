@@ -1,5 +1,6 @@
 import { setToken } from "./api";
 import { h, replace } from "./dom";
+import { renderInsights } from "./insights";
 import { renderList } from "./list";
 import { renderSession, type Tab } from "./session";
 
@@ -21,7 +22,14 @@ function route(): void {
   } catch {
     parts = [];
   }
-  if (parts[0] === "s" && parts[1] && parts[2]) {
+  const view = parts[0] === "insights" ? "insights" : "sessions";
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("nav.views a")) {
+    if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (parts[0] === "insights") {
+    renderInsights(root, isCurrent);
+  } else if (parts[0] === "s" && parts[1] && parts[2]) {
     const tab = (
       ["records", "timeline", "raw"].includes(parts[3] ?? "") ? parts[3] : "records"
     ) as Tab;
