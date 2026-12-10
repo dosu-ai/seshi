@@ -190,11 +190,11 @@ describe("git files", () => {
     write("home/.gitconfig", '[url "git@github.com:"]\n\tinsteadOf = gh:\n');
     write("own.gitconfig", '[url "https://example.com/"]\n\tinsteadOf = gh:\n');
     const home = join(dir, "home");
-    expect(userGitConfigs({}, home)).toHaveLength(2);
-    expect(userGitConfigs({ XDG_CONFIG_HOME: join(dir, "nowhere") }, home)).toHaveLength(1);
+    expect(userGitConfigs({}, home).texts).toHaveLength(2);
+    expect(userGitConfigs({ XDG_CONFIG_HOME: join(dir, "nowhere") }, home).texts).toHaveLength(1);
     // Set empty, as git 2.52 takes it: no global config at all.
-    expect(userGitConfigs({ GIT_CONFIG_GLOBAL: "" }, home)).toEqual([]);
-    expect(userGitConfigs({ GIT_CONFIG_GLOBAL: join(dir, "own.gitconfig") }, home)).toEqual([
+    expect(userGitConfigs({ GIT_CONFIG_GLOBAL: "" }, home)).toEqual({ texts: [] });
+    expect(userGitConfigs({ GIT_CONFIG_GLOBAL: join(dir, "own.gitconfig") }, home).texts).toEqual([
       '[url "https://example.com/"]\n\tinsteadOf = gh:\n',
     ]);
     write("app/.git/HEAD", "ref: refs/heads/main\n");
@@ -370,6 +370,20 @@ describe("git files", () => {
     // Numbers that are 0 are false: not bare, so the folder holding `.git` is the checkout.
     write("archive/.git/config", "[core]\n\tbare = 0x0\n");
     expect(placeOf(join(dir, "bw")).checkoutFolders?.[0]?.checkout).toBe(join(dir, "archive"));
+  });
+
+  it("refuses a repo with remotes when the user's git config can't be read safely", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("bare/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/config", '[remote "origin"]\n\turl = https://private.example/acme/app\n');
+    // Its rewrites could change what the remote is: not knowing them, nothing is captured.
+    mkdirSync(join(dir, "gitconfig-dir"));
+    process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig-dir");
+    expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
+      `${join(dir, "gitconfig-dir")} is not a regular file`,
+    );
+    // A repo with no remote has nothing it could rewrite.
+    expect(placeOf(join(dir, "bare")).repo?.config.invalid).toBeUndefined();
   });
 
   it("reads many rewrites under one base quickly", () => {

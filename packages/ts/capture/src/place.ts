@@ -159,8 +159,11 @@ function remotesIn(
 
 /** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, none when it is set
  * empty, else `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor
- * the system config. */
-export function userGitConfigs(env = process.env, home = homedir()): string[] {
+ * the system config. `invalid` names one that can't be read safely: its rewrites would be missed. */
+export function userGitConfigs(
+  env = process.env,
+  home = homedir(),
+): { texts: string[]; invalid?: string } {
   const global = env.GIT_CONFIG_GLOBAL;
   const files =
     global !== undefined
@@ -171,7 +174,14 @@ export function userGitConfigs(env = process.env, home = homedir()): string[] {
           join(env.XDG_CONFIG_HOME || join(home, ".config"), "git", "config"),
           join(home, ".gitconfig"),
         ];
-  return files.flatMap((file) => repoFile(file, file, GIT_CONFIG_MAX_BYTES).text ?? []);
+  const texts: string[] = [];
+  let invalid: string | undefined;
+  for (const file of files) {
+    const read = repoFile(file, file, GIT_CONFIG_MAX_BYTES);
+    if (read.text !== undefined) texts.push(read.text);
+    invalid ??= read.invalid;
+  }
+  return { texts, ...(invalid !== undefined ? { invalid } : {}) };
 }
 
 const urlsOf = (remotes: readonly Remote[]) => [...new Set(remotes.map((r) => r.url))];
@@ -481,10 +491,21 @@ export function placeOf(cwd: string | undefined): Place {
     const head = repoFile(join(repo.gitDir, "HEAD"), "git's HEAD");
     const config = repoFile(join(repo.root, REPO_CONFIG), REPO_CONFIG);
     const git = gitConfigOf(configs, repo.commonDir);
-    const read = remotesIn(entriesOf(git), () => userGitConfigs().flatMap((t) => gitConfig(t)));
+    // The user's git config is read only for a repo with remotes, which its rewrites change.
+    let userInvalid: string | undefined;
+    const read = remotesIn(entriesOf(git), () => {
+      const user = userGitConfigs();
+      userInvalid = user.invalid;
+      return user.texts.flatMap((t) => gitConfig(t));
+    });
     // A git file that says where this folder's checkout is, and cannot be trusted, as well.
     const invalid =
-      config.invalid ?? head.invalid ?? git.invalid ?? mirrors.invalid ?? read.invalid;
+      config.invalid ??
+      head.invalid ??
+      git.invalid ??
+      mirrors.invalid ??
+      read.invalid ??
+      userInvalid;
     const branch = headBranch(head.text);
     const remotes = read.remotes;
     const remote = mainRemote(remotes);
