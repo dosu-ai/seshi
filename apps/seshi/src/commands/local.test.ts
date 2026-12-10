@@ -49,6 +49,7 @@ import { main } from "../main";
 import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
 import { parseLocalArgs, passthroughProblem, type RunningLocal, startLocalInstance } from "./local";
+import { MCP_PROMPT } from "./next-steps";
 
 const FAKE_ASSETS: Assets = {
   index: '<!doctype html><html><body><script src="/app.js"></script></body></html>',
@@ -1172,7 +1173,7 @@ describe("seshi local", () => {
     const terminal = (answer: string) => async () => ({
       ask: async (q: string) => {
         asked.push(q);
-        return answer;
+        return q.includes("Open seshi explore") ? "n" : answer;
       },
       background: async () => undefined,
       openUrl: async () => false,
@@ -1189,6 +1190,14 @@ describe("seshi local", () => {
     expect(plain(declined.out)).toContain("Would send 1 session");
     expect(declined.out).toContain("Nothing sent.");
     expect(sessionsIn()).toEqual([]);
+    // Setup ends with what to do next; with nothing stored yet, the first session comes first.
+    expect(plain(declined.out)).toContain("What's next");
+    expect(declined.out).toContain("After your first session, browse it:  seshi explore");
+    expect(declined.out).toContain("claude mcp add --scope user seshi -- seshi mcp");
+    expect(declined.out).toContain(`"${MCP_PROMPT}"`);
+    expect(plain(declined.out).trimEnd().endsWith("Check capture anytime:  seshi doctor")).toBe(
+      true,
+    );
 
     // A "yes" sends it in the foreground, private, then shows it the way search finds it.
     const accepted = await runCli(["local", "capture", "--yes"], env, {
@@ -1198,6 +1207,23 @@ describe("seshi local", () => {
     expect(accepted.code, accepted.err).toBe(EXIT.ok);
     expect(plain(accepted.out)).toContain("Collected 1 session");
     expect(accepted.out).toContain("Your newest sessions");
+    // The backfill's own footer gives way to the one "What's next" block, which offers explore.
+    expect(accepted.out).not.toContain("Browse them:  seshi explore");
+    expect(accepted.out).toContain("Browse your sessions and their insights:  seshi explore");
+    expect(asked.slice(-2)).toEqual(["Send 1 session? [y/N] ", "\nOpen seshi explore now? [Y/n] "]);
+    // On a CI runner with a pseudo-terminal, nobody is there to answer the optional offer.
+    const askedBefore = asked.length;
+    const onCi = await runCli(
+      ["local", "capture", "--yes", "--no-backfill"],
+      { ...env, CI: "true" },
+      {
+        terminal: terminal("y"),
+        tty,
+      },
+    );
+    expect(onCi.code, onCi.err).toBe(EXIT.ok);
+    expect(onCi.out).toContain("Browse your sessions and their insights:  seshi explore");
+    expect(asked.length).toBe(askedBefore);
     expect(sessionsIn()).toEqual([`claude-code:${SAMPLE_SESSION_ID}`]);
     const stored = walkFiles(realStore).filter((f) => f.endsWith("metadata.json"));
     expect(stored).toHaveLength(1);

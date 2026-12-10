@@ -396,8 +396,9 @@ Restart pi and OpenCode after an install; Grok Build suggests its status bar ext
 
 Sessions started from now on are captured; this one, started before the hooks, is not. Offer to
 let agents read the team's sessions through MCP ([agents.md](https://github.com/dosu-ai/seshi/blob/main/docs/agents.md)):
-`claude mcp add seshi -- seshi mcp` in Claude Code, or `{"command": "seshi", "args": ["mcp"]}`
-in another client's MCP config.
+`claude mcp add --scope user seshi -- seshi mcp` in Claude Code (`--scope user` reaches every
+project, not just this folder), `codex mcp add seshi -- seshi mcp` in Codex, or
+`{"command": "seshi", "args": ["mcp"]}` in another client's MCP config.
 
 ## 5. Check it works
 
@@ -411,10 +412,20 @@ start a new agent session, take one turn, and run `seshi doctor --session --json
 `seshi doctor --json` again) to see it captured end to end. In serverless mode `doctor` first
 checks the bucket: its marker, the storage test, read access and the shared settings.
 
-## 6. Tell them what they have
+## 6. Tell them what they have, and what to do next
 
-End with a few lines: where sessions go, who can read them, the commands they will use
-(`seshi sessions ls`, `seshi search <words>`, `seshi explore`), that `/session-capture off` (or
+When past sessions were sent, show them one result now: run `seshi search <a word from their
+most-used repo> --limit 3` (or `seshi sessions recent --limit 5`) and say in a sentence what it
+found. An MCP server added in this session loads only in a new one, so use the CLI here.
+
+End with a few lines: where sessions go, who can read them, that `/session-capture off` (or
 `$session-capture off` in Codex) stops capturing the session they are in and retracts it, and
 anything still to do (members to onboard, a file of secrets to move and delete, TLS to put in
-front of the server).
+front of the server). Then the next steps, in this order, each with its command:
+
+1. Browse their sessions and the Insights tab: `seshi explore` (offer to start it for them, in
+   the background, and give them its address).
+2. Ask their agent about their sessions: once seshi's MCP server is added (section 4), start a
+   new session and ask: "Use seshi MCP to identify repetitive human feedback and agent friction in my sessions".
+3. Keep working: new sessions show `Session Capture ◉` and are captured as they go; `seshi doctor`
+   checks them.

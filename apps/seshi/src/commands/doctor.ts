@@ -24,6 +24,7 @@ import { serverlessChecks } from "../doctor/serverless";
 import { resolveSession } from "./capture";
 import { hostOf, pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
+import { MCP_PROMPT } from "./next-steps";
 
 const USAGE = `usage: seshi doctor [--session [<id>]] [--agent <agent>] [--since <duration>] [--deep]
                     [--server <url>] [--json]
@@ -341,12 +342,31 @@ export async function run(ctx: CommandContext): Promise<number> {
           return [
             ...head,
             `No sessions seen since ${since.toISOString()}${args.agent ? ` for ${printable(args.agent)}` : ""}.`,
+            ...(backendError || [...bucket, ...hooks].some((c) => c.status === "fail")
+              ? []
+              : ["Next: start a session in your agent, then run seshi doctor again."]),
           ];
         }
         if (args.session !== undefined) {
           return [...head, ...sessionLines(reports[0] as SessionReport, style)];
         }
-        return [...head, ...overviewLines(reports, since, where, style)];
+        const allOk =
+          !backendError &&
+          [...bucket, ...hooks].every((c) => c.status !== "fail") &&
+          reports.every((r) => r.checks.every((c) => c.status !== "fail")) &&
+          // Something stored to look at: a session the filter dropped leaves nothing to browse.
+          reports.some((r) => r.evidence.server.metadata?.status === "stored");
+        return [
+          ...head,
+          ...overviewLines(reports, since, where, style),
+          ...(allOk
+            ? [
+                "",
+                "Next: browse them with seshi explore, or ask your agent through seshi's MCP server",
+                `  (seshi mcp), for example: "${MCP_PROMPT}"`,
+              ]
+            : []),
+        ];
       },
     );
     if (!json && backendError)

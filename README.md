@@ -114,7 +114,7 @@ for the session you are in, and `/session-capture share` (or `unshare`) shares i
 every agent below that captures live.
 
 To let a coding agent list, search, read and query those sessions itself, add seshi as an MCP server
-([docs/agents.md](docs/agents.md)): `claude mcp add seshi -- seshi mcp`.
+([docs/agents.md](docs/agents.md)): `claude mcp add --scope user seshi -- seshi mcp`, then ask it: *"Use seshi MCP to identify repetitive human feedback and agent friction in my sessions"*.
 
 ### Run it for a team
 

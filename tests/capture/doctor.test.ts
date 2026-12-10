@@ -160,6 +160,8 @@ describe("seshi doctor (28)", () => {
     const all = await machine.seshi(["doctor"], { env: { NO_COLOR: "1" } });
     expect(all.code, all.out).toBe(0);
     expect(all.out).toContain(`claude-code ${SESSION}`);
+    // Every check passed: it ends with where to go next.
+    expect(all.out).toContain("Next: browse them with seshi explore");
   });
 
   it("fails presence for a session the server lost", async () => {
@@ -177,6 +179,7 @@ describe("seshi doctor (28)", () => {
     expect(all.code).toBe(8);
     expect(all.out).toContain("Failed checks:");
     expect(all.out).toMatch(/fail {2}claude-code/);
+    expect(all.out).not.toContain("Next: browse them");
   });
 
   it("fails residue for a secret planted in the stored trace, naming the rule, never the text", async () => {

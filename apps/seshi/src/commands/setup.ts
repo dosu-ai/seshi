@@ -1,12 +1,14 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readState } from "@seshi/capture";
 import { openAccount } from "../account/account";
 import { isLoopbackServer } from "../account/credential";
 import { EXIT, type ExitCode } from "../cli/exit";
 import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
+import { Cancelled } from "../cli/terminal";
 import {
   defaultRealStoreDir,
   localStoreDir,
@@ -32,8 +34,11 @@ import {
   run as runCaptureCmd,
 } from "./capture";
 import { pathsOf } from "./capture-host";
+import { run as runExploreCmd } from "./explore";
 import type { CommandContext } from "./index";
 import { run as runInitCmd } from "./init";
+import { whatsNextLines } from "./next-steps";
+import { lastUploadOf } from "./search";
 
 const USAGE = [
   "usage: seshi setup --local [--yes] [--backfill <30d | all> | --no-backfill] [--json]",
@@ -161,7 +166,7 @@ export async function runLocalCaptureSetup(
   rawCtx: CommandContext,
   args: LocalCaptureSetupArgs,
   commandLabel = "seshi setup --local",
-): Promise<number> {
+): Promise<number | undefined> {
   const ctx: CommandContext = { ...rawCtx, env: withoutLoopbackEnvTarget(rawCtx.env) };
   const home = ctx.env.HOME || ctx.env.USERPROFILE || "";
   const showPath = (p: string) => (home ? shortenPath(p, home) : p);
@@ -446,13 +451,7 @@ export async function runLocalCaptureSetup(
     ),
     "",
     ...(capturing
-      ? [
-          "Live capture is active for new sessions.",
-          "  Start a session in your agent — look for `Session Capture ◉` in the status bar.",
-          "  Verify capture:   seshi doctor",
-          "  Browse sessions:  seshi explore",
-          "  Search sessions:  seshi search <query>",
-        ]
+      ? ["Live capture is active for new sessions."]
       : [
           "Capture was not fully enabled (see errors or notes above).",
           ...installErr.map((line) => `  ${line}`),
@@ -468,6 +467,7 @@ export async function runLocalCaptureSetup(
         ...(args.backfill !== undefined ? { since: args.backfill } : {}),
         ...(args.noBackfill ? { skip: true } : {}),
         json: args.json,
+        nextSteps: false,
       });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -480,11 +480,58 @@ export async function runLocalCaptureSetup(
   }
   if (args.json) {
     emit(ctx, true, { ...appliedDoc, ...(backfill ? { backfill } : {}) }, appliedLines);
+    return installCode;
+  }
+  if (!capturing) return installCode;
+  // One block, printed last, so the next step is what is on screen when setup finishes.
+  // Sessions this machine stored before count only when setup kept the store they went to.
+  const hasSessions = (backfill?.sent ?? 0) > 0 || (!configuredNewStore && storedSessionsSeen(ctx));
+  // Agents whose hooks are in place: a note (an optional skill file left alone) does not stop capture.
+  const failedNames = new Set(failedAgents.map((f) => f.agent));
+  const agents = installed.map((r) => r.agent).filter((a) => !failedNames.has(a));
+  for (const line of whatsNextLines({ agents, hasSessions }, style)) ctx.stdout(line);
+  if (hasSessions && (await askYes(ctx, "\nOpen seshi explore now? [Y/n] "))) {
+    ctx.stdout("");
+    // Explore keeps running until Ctrl-C (undefined keeps the process up). Capture is on
+    // whatever happens: if explore cannot start, it says why and setup still succeeds.
+    try {
+      const explored = await runExploreCmd({ ...ctx, argv: [] });
+      return explored === undefined ? undefined : installCode;
+    } catch (err) {
+      ctx.stderr(
+        `seshi: explore could not start (${printable(err instanceof Error ? err.message : String(err))}); run seshi explore later`,
+      );
+      return installCode;
+    }
   }
   return installCode;
 }
 
-export async function run(ctx: CommandContext): Promise<number> {
+/** Whether this machine has stored any session yet, by its capture state (as `lastUploadOf`
+ * reads it, older state included). */
+function storedSessionsSeen(ctx: CommandContext): boolean {
+  try {
+    return lastUploadOf(readState(pathsOf(ctx).paths)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** A yes/no question on the terminal, yes by default; false without a terminal to ask on. */
+async function askYes(ctx: CommandContext, question: string): Promise<boolean> {
+  if (ctx.tty?.stdin !== true || ctx.terminal === undefined) return false;
+  // A CI runner can have a pseudo-terminal with nobody at it.
+  if (ctx.env.CI !== undefined && ctx.env.CI !== "" && ctx.env.CI !== "false") return false;
+  try {
+    const answer = await (await ctx.terminal()).ask(question);
+    return /^(y(es)?)?$/i.test(answer.trim());
+  } catch (err) {
+    if (err instanceof Cancelled) return false;
+    throw err;
+  }
+}
+
+export async function run(ctx: CommandContext): Promise<number | undefined> {
   let local = false;
   let yes = false;
   let json = false;
