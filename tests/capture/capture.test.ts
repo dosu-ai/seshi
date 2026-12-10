@@ -26,6 +26,7 @@ import { pathToFileURL } from "node:url";
 import { HttpSeshi } from "@seshi/client";
 import {
   addDevinNodes,
+  type DevinSessionRows,
   devinFixture,
   devinMessage,
   writeDevinDb,
@@ -2176,11 +2177,16 @@ describe("seshi upload (F8.1)", () => {
   it("captures a Devin session and its subagent from Devin's database, and a turn no hook announced", async () => {
     const data = join(machine.dir, ".local", "share", "devin", "cli");
     const db = join(data, "sessions.db");
-    const rows = JSON.stringify(devinFixture("dawn-lilac")).replaceAll(
-      "/Users/dev/code/calc",
-      project,
-    );
-    writeDevinDb(db, [JSON.parse(rows)]);
+    const rows = JSON.parse(
+      JSON.stringify(devinFixture("dawn-lilac")).replaceAll("/Users/dev/code/calc", project),
+    ) as DevinSessionRows;
+    // The recording, moved to an hour ago: `upload --since 1d` below counts from its start.
+    const shift = Math.floor(Date.now() / 1000) - 3600 - rows.session.created_at;
+    rows.session.created_at += shift;
+    rows.session.last_activity_at += shift;
+    for (const node of rows.message_nodes) node.created_at += shift;
+    for (const head of rows.subagent_heads) head.updated_at += shift;
+    writeDevinDb(db, [rows]);
     writeFileSync(join(data, "installation_id"), "3fa2c1d0-0000-4000-8000-000000000000");
     const key = "dawn-lilac.3fa2c1d0";
     const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
