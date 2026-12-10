@@ -26,15 +26,23 @@ import {
   releaseHolds,
   repoName,
   repoRemote,
+  userGitConfigs,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
 import { type CaptureState, placeKey, type SessionState, STATE_SCHEMA } from "./state";
 
 let dir: string;
+const globalConfig = process.env.GIT_CONFIG_GLOBAL;
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "seshi-place-")));
+  // placeOf reads the user's git config for insteadOf: not the real one of whoever runs this.
+  process.env.GIT_CONFIG_GLOBAL = join(dir, "no-gitconfig");
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  if (globalConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+  else process.env.GIT_CONFIG_GLOBAL = globalConfig;
+  rmSync(dir, { recursive: true, force: true });
+});
 
 function write(path: string, text: string): void {
   mkdirSync(join(dir, path, ".."), { recursive: true });
@@ -252,7 +260,59 @@ describe("releasing a held session", () => {
 describe("git files", () => {
   it("reads remotes and the branch without git", () => {
     expect(gitRemotes(GIT_CONFIG)).toEqual(["github.com/acme/app", "github.com/me/app"]);
+    expect(gitRemotes('[remote "origin"]\n\turl = git@github.com:acme/app.git # main\n')).toEqual([
+      "github.com/acme/app",
+    ]);
+    // git's older section form, and the file's insteadOf rewrites, longest prefix first (as git
+    // 2.52 resolves the same file).
+    expect(
+      gitRemotes(
+        '[remote.Up]\n\turl = https://github.com/acme/up\n[url "git@github.com:"]\n\tinsteadOf = gh:\n' +
+          '[url "https://gitlab.com/"]\n\tinsteadOf = gh:gl/\n[remote "origin"]\n\turl = gh:acme/app\n' +
+          "\turl = gh:gl/g/app\n",
+      ),
+    ).toEqual(["github.com/acme/up", "github.com/acme/app", "gitlab.com/g/app"]);
+    // Rewrites from the user's git config too, where they usually are; the longest prefix wins
+    // wherever it is written.
+    expect(
+      gitRemotes('[remote "origin"]\n\turl = gh:acme/app\n\turl = gh:gl/g/app\n', [
+        '[url "git@github.com:"]\n\tinsteadOf = gh:\n',
+        '[url "https://gitlab.com/"]\n\tinsteadOf = gh:gl/\n',
+      ]),
+    ).toEqual(["github.com/acme/app", "gitlab.com/g/app"]);
+    // As git 2.52 resolves them: an empty prefix matches any url a longer one doesn't, and a tie
+    // goes to the base that listed a prefix first, then to the order within it.
+    expect(
+      gitRemotes(
+        '[url "https://one.example/"]\n\tinsteadOf = other:\n[url "https://two.example/"]\n' +
+          '\tinsteadOf = gh:\n[url "https://one.example/"]\n\tinsteadOf = gh:\n' +
+          '[url "https://github.com/"]\n\tinsteadOf =\n[remote "o"]\n\turl = gh:acme/app\n' +
+          "\turl = plain:acme/b\n",
+      ),
+    ).toEqual(["one.example/acme/app", "github.com/plain:acme/b"]);
     expect(headBranch("ref: refs/heads/feature/x\n")).toBe("feature/x");
+  });
+
+  it("finds the user's git config files as git does, and applies their rewrites in placeOf", () => {
+    write("home/.config/git/config", '[url "https://gitlab.com/"]\n\tinsteadOf = gl:\n');
+    write("home/.gitconfig", '[url "git@github.com:"]\n\tinsteadOf = gh:\n');
+    write("own.gitconfig", '[url "https://example.com/"]\n\tinsteadOf = gh:\n');
+    const home = join(dir, "home");
+    expect(userGitConfigs({}, home).texts).toHaveLength(2);
+    expect(userGitConfigs({ XDG_CONFIG_HOME: join(dir, "nowhere") }, home).texts).toHaveLength(1);
+    // Set empty, as git 2.52 takes it: no global config at all.
+    expect(userGitConfigs({ GIT_CONFIG_GLOBAL: "" }, home)).toEqual({ texts: [] });
+    expect(userGitConfigs({ GIT_CONFIG_GLOBAL: join(dir, "own.gitconfig") }, home).texts).toEqual([
+      '[url "https://example.com/"]\n\tinsteadOf = gh:\n',
+    ]);
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/config", '[remote "origin"]\n\turl = gh:acme/app\n');
+    expect(placeOf(join(dir, "app")).repo?.remotes).toEqual(["gh/acme/app"]);
+    process.env.GIT_CONFIG_GLOBAL = join(dir, "home/.gitconfig");
+    expect(placeOf(join(dir, "app")).repo).toMatchObject({
+      remote: "github.com/acme/app",
+      remotes: ["github.com/acme/app"],
+    });
     expect(headBranch("0123abcd\n")).toBeUndefined();
   });
 
@@ -353,12 +413,13 @@ describe("git files", () => {
   });
 
   it("finds a submodule's checkout for a worktree of the submodule, and none for a bare repo's", () => {
-    // app's submodule at vendor/lib: its git folder, in app's, names its checkout (core.worktree).
+    // app's submodule at vendor/lib: its git folder, in app's, names its checkout (core.worktree,
+    // here with a comment as `git config --comment` writes one).
     write("app/.git/HEAD", "ref: refs/heads/main\n");
     write("app/.git/modules/lib/HEAD", "ref: refs/heads/main\n");
     write(
       "app/.git/modules/lib/config",
-      "[core]\n\tbare = false\n\tworktree = ../../../vendor/lib\n",
+      "[core]\n\tbare = false\n\tworktree = ../../../vendor/lib # vendored\n",
     );
     write("app/vendor/lib/.git", `gitdir: ${join(dir, "app/.git/modules/lib")}\n`);
     // A worktree of that submodule, elsewhere.
@@ -386,6 +447,105 @@ describe("git files", () => {
     write("archive/.git/worktrees/bw/HEAD", "ref: refs/heads/bw\n");
     write("bw/.git", `gitdir: ${join(dir, "archive/.git/worktrees/bw")}\n`);
     expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+  });
+
+  it("reads core.worktree and core.bare from config.worktree when worktreeConfig is on", () => {
+    // As git's docs say to after `extensions.worktreeConfig`: the core settings move out of config.
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/config", "[extensions]\n\tworktreeConfig = 2\n");
+    write("app/.git/modules/lib/config.worktree", "[core]\n\tworktree = ../../../vendor/lib\n");
+    write("app/.git/modules/lib/worktrees/lw/commondir", "../..\n");
+    write("app/.git/modules/lib/worktrees/lw/HEAD", "ref: refs/heads/lw\n");
+    write("lw/.git", `gitdir: ${join(dir, "app/.git/modules/lib/worktrees/lw")}\n`);
+    mkdirSync(join(dir, "app/vendor/lib"), { recursive: true });
+    expect(placeOf(join(dir, "lw")).checkoutFolders?.map((f) => f.checkout)).toEqual([
+      join(dir, "app/vendor/lib"),
+    ]);
+    // Without the extension git ignores config.worktree, and so does seshi.
+    write("app/.git/modules/lib/config", "[core]\n\tbare = false\n");
+    expect(placeOf(join(dir, "lw"))).not.toHaveProperty("checkoutFolders");
+    // A bare repo named .git, bare by its config.worktree: no checkout.
+    write("archive/.git/HEAD", "ref: refs/heads/main\n");
+    write("archive/.git/config", "[extensions]\n\tworktreeConfig = true\n");
+    write("archive/.git/config.worktree", "[core]\n\tbare = true\n");
+    write("archive/.git/worktrees/bw/commondir", "../..\n");
+    write("archive/.git/worktrees/bw/HEAD", "ref: refs/heads/bw\n");
+    write("bw/.git", `gitdir: ${join(dir, "archive/.git/worktrees/bw")}\n`);
+    expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+    // Bare by a `bare` with no `=`, or a number, which git reads as true.
+    for (const bare of ["", " = 2", " = 0x10", " = 1k"]) {
+      write("archive/.git/config", `[core]\n\tbare${bare}\n`);
+      expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+    }
+    // Numbers that are 0 are false: not bare, so the folder holding `.git` is the checkout.
+    write("archive/.git/config", "[core]\n\tbare = 0x0\n");
+    expect(placeOf(join(dir, "bw")).checkoutFolders?.[0]?.checkout).toBe(join(dir, "archive"));
+  });
+
+  it("refuses a repo with remotes when the user's git config can't be read safely", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("bare/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/config", '[remote "origin"]\n\turl = https://private.example/acme/app\n');
+    // Its rewrites could change what the remote is: not knowing them, nothing is captured.
+    mkdirSync(join(dir, "gitconfig-dir"));
+    process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig-dir");
+    expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
+      `${join(dir, "gitconfig-dir")} is not a regular file`,
+    );
+    // A repo with no remote has nothing it could rewrite.
+    expect(placeOf(join(dir, "bare")).repo?.config.invalid).toBeUndefined();
+  });
+
+  it("reads many rewrites under one base quickly", () => {
+    const prefixes = Array.from({ length: 200_000 }, (_, i) => `\tinsteadOf = z${i}:\n`).join("");
+    const text = `[remote "o"]\n\turl = gh:acme/app\n[url "https://github.com/"]\n${prefixes}\tinsteadOf = gh:\n`;
+    const started = performance.now();
+    expect(gitRemotes(text)).toEqual(["github.com/acme/app"]);
+    // Copying the list for each one took about 50 s here.
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("refuses a repo whose rewrites lengthen its urls past the cap", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    const base = `https://example.com/${"p".repeat(64 * 1024)}/`;
+    const urls = Array.from({ length: 100 }, (_, i) => `\turl = gh:r${i}\n`).join("");
+    write("app/.git/config", `[remote "o"]\n${urls}[url "${base}"]\n\tinsteadOf = gh:\n`);
+    expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
+      "git's config rewrites its remote urls to more than 4194304 characters",
+    );
+  });
+
+  it("refuses a repo with too many remotes and rewrites to check", () => {
+    const many = (n: number, line: (i: number) => string) =>
+      Array.from({ length: n }, (_, i) => line(i)).join("");
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write(
+      "app/.git/config",
+      `[remote "o"]\n${many(1001, (i) => `\turl = a${i}\n`)}[url "b"]\n${many(1000, (i) => `\tinsteadOf = z${i}\n`)}`,
+    );
+    expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
+      "git's config has too many remotes and url rewrites to check (1001 × 1000)",
+    );
+  });
+
+  it("refuses a worktree whose config.worktree cannot be read, rather than lose its checkout", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/config", "[extensions]\n\tworktreeConfig = true\n");
+    mkdirSync(join(dir, "app/.git/modules/lib/config.worktree"), { recursive: true });
+    write("app/.git/modules/lib/worktrees/lw/commondir", "../..\n");
+    write("app/.git/modules/lib/worktrees/lw/HEAD", "ref: refs/heads/lw\n");
+    write("lw/.git", `gitdir: ${join(dir, "app/.git/modules/lib/worktrees/lw")}\n`);
+    const place = placeOf(join(dir, "lw"));
+    // The git folder is named: it may belong to a repo the folder is nested in.
+    expect(place.repo?.config.invalid).toBe(
+      `git's config.worktree is not a regular file (in ${join(dir, "app/.git/modules/lib")})`,
+    );
+    expect(decide({ rules: DEFAULT_RULES, place })).toMatchObject({
+      capture: false,
+      level: "repo",
+    });
   });
 
   it.skipIf(process.platform === "win32")(
