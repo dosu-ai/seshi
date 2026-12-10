@@ -55,7 +55,7 @@ describe("a Devin session rebuilt from its database", () => {
     expect(ours).toMatchObject({
       schema_version: "ATIF-v1.7",
       session_id: KEY,
-      agent: { name: "devin", version: "unknown", model_name: "swe-2-flash-medium" },
+      agent: { name: "devin", version: "3000.16.16", model_name: "swe-2-flash-medium" },
       extra: { devin_session: "dawn-lilac", cwd: "/Users/dev/code/calc" },
     });
   });
@@ -213,11 +213,25 @@ describe("a Devin session rebuilt from its database", () => {
     expect(steps.length).toBeLessThan(before);
   });
 
-  it("names Devin's release when the install says which", () => {
+  it("names the release that ran the session, else the one installed", () => {
     const versions = join(devinDataDir(host()), "_versions");
-    mkdirSync(join(versions, "3000.16.16"), { recursive: true });
-    symlinkSync("3000.16.16", join(versions, "current"));
+    mkdirSync(join(versions, "3000.17.16"), { recursive: true });
+    symlinkSync("3000.17.16", join(versions, "current"));
+    // Run before an upgrade: its skill list names the release's docs folder.
     expect(read().agent.version).toBe("3000.16.16");
+    expect(read().subagent_trajectories[0].agent.version).toBe("3000.16.16");
+    // A user message naming such a folder is not Devin's own.
+    const quiet = {
+      session: { ...devinFixture("dawn-lilac").session, id: "quiet-otter", main_chain_id: 2 },
+      message_nodes: [
+        devinMessage(1, null, "user", "See /x/3000.1.0/share/devin/docs", 1796774900),
+        devinMessage(2, 1, "assistant", "Seen.", 1796774901),
+      ],
+      subagent_heads: [],
+    };
+    writeDevinDb(database(), [quiet]);
+    const plain = JSON.parse(readDevinSession(host(), "quiet-otter.0123abcd").transcript);
+    expect(plain.agent.version).toBe("3000.17.16");
   });
 
   it("reads the database where DEVIN_SESSIONS_DIR moved it, in its cli folder as Devin does", () => {

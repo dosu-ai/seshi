@@ -160,6 +160,22 @@ function iso(value: unknown, seconds: number): string {
   return new Date(seconds * 1000).toISOString();
 }
 
+/** A system message lists Devin's skills with its release's docs folder,
+ * `…/<release>/share/devin/docs`. */
+const RELEASE_DOCS = /(\d+(?:\.\d+)+)[\\/]+share[\\/]+devin[\\/]+docs/;
+
+/** The release the conversation's newest system message names, which ran it. */
+function namedRelease(nodes: readonly NodeRow[]): string | undefined {
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const raw = nodes[i]?.chat_message ?? "";
+    const release = RELEASE_DOCS.exec(raw)?.[1];
+    if (!release) continue;
+    const message = parseJson(raw);
+    if (isObject(message) && message.role === "system") return release;
+  }
+  return undefined;
+}
+
 interface Built {
   steps: Json[];
   /** Subagent ids the steps' `run_subagent` results name, in order. */
@@ -254,7 +270,7 @@ function steps(nodes: readonly NodeRow[]): Built {
 const modelOf = (built: Built) =>
   built.steps.find((s) => s.source === "agent" && typeof s.model_name === "string")?.model_name;
 
-function document(db: Database, row: SessionRow, key: string, version: string): Json {
+function document(db: Database, row: SessionRow, key: string, installed: string): Json {
   const nodes = new Map<number, NodeRow>(
     db
       .query<NodeRow, [string]>(
@@ -271,7 +287,9 @@ function document(db: Database, row: SessionRow, key: string, version: string): 
       .all(row.id)
       .map((h) => [h.agent_id, h.chain_node_id]),
   );
-  const main = steps(chain(nodes, row.main_chain_id));
+  const conversation = chain(nodes, row.main_chain_id);
+  const main = steps(conversation);
+  const release = namedRelease(conversation) ?? installed;
   // Subagents' own subagents too, each once.
   const embedded = new Set<string>();
   const embed = (ids: readonly string[]): Json[] =>
@@ -285,7 +303,7 @@ function document(db: Database, row: SessionRow, key: string, version: string): 
       return [
         {
           trajectory_id: id,
-          agent: { name: "devin", version, ...(model ? { model_name: model } : {}) },
+          agent: { name: "devin", version: release, ...(model ? { model_name: model } : {}) },
           steps: built.steps,
           ...(nested.length > 0 ? { subagent_trajectories: nested } : {}),
         },
@@ -297,8 +315,8 @@ function document(db: Database, row: SessionRow, key: string, version: string): 
   return {
     schema_version: DEVIN_ATIF_VERSION,
     session_id: key,
-    // ATIF requires a version; Devin's database keeps none, so use the installed one.
-    agent: { name: "devin", version, ...(model ? { model_name: model } : {}) },
+    // ATIF requires a version: the release the session names, else the installed one.
+    agent: { name: "devin", version: release, ...(model ? { model_name: model } : {}) },
     // Before `steps`: `identifyDevinDocument` reads it from the head.
     extra: {
       devin_session: row.id,

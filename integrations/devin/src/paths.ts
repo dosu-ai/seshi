@@ -65,8 +65,8 @@ export function devinSessionName(key: string): string {
   return key.replace(/\.[0-9a-f]{8}$/, "");
 }
 
-/** From the `_versions/current` link; undefined for other installs (Homebrew). Sessions do not
- * record which release ran them. */
+/** The installed release, from the `_versions/current` link; undefined for other installs
+ * (Homebrew). For a session that names no release. */
 export function devinVersion(host: CaptureHost): string | undefined {
   try {
     const target = basename(readlinkSync(joiner(host)(devinDataDir(host), "_versions", "current")));
