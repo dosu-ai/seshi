@@ -789,6 +789,52 @@ describe("review", () => {
     ]);
   });
 
+  it("takes gemini-decisions as a decision model, with its own defaults", () => {
+    const gemini = { provider: "gemini-decisions", api_key: "gm-key" };
+    const config = ok({
+      review: {
+        policies: [
+          { id: "g", decision: gemini, redactor: { provider: "anthropic", api_key: "sk-ant" } },
+        ],
+      },
+    });
+    const { decision: d } = resolveSteps(config.review.policies[0] as ReviewPolicy);
+    expect(d).toMatchObject({
+      provider: "gemini-decisions",
+      model: "gemini-decision-1",
+      base_url: "https://generativelanguage.googleapis.com/v1beta",
+      timeout_ms: 10_000,
+      thresholds: { drop: 0.75, redact: 0.5 },
+    });
+    expect(d.long_context).toBeUndefined();
+    expect(maxInputCharsOf(config.review.policies[0] as ReviewPolicy)).toBe(
+      DEFAULT_MAX_INPUT_CHARS,
+    );
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", decision: gemini },
+            {
+              id: "b",
+              decision: { ...gemini, max_tokens: 10 },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "c",
+              decision: { provider: "gemini-decisions" },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.redactor: gemini-decisions makes decisions only; name the redactor's provider",
+      "review.policies.1.decision: gemini-decisions writes no text, so max_tokens does not apply",
+      "review.policies.2.decision: gemini-decisions needs an api_key (review is off until a provider key is given)",
+    ]);
+  });
+
   it("refuses typesafe as a redactor, and decision-model keys on an LLM", () => {
     const ts = { provider: "typesafe", api_key: "ts-key" };
     expect(
@@ -836,7 +882,7 @@ describe("review", () => {
       "review.policies.0.redactor: typesafe makes decisions only; name the redactor's provider",
       "review.policies.1.decision: typesafe needs an api_key (review is off until a provider key is given)",
       "review.policies.2.decision: typesafe writes no text, so max_tokens does not apply",
-      "review.policies.3.decision: thresholds apply to decision models only (typesafe, openai-decisions): an LLM answers with its own label",
+      "review.policies.3.decision: thresholds apply to decision models only (typesafe, openai-decisions, gemini-decisions): an LLM answers with its own label",
       "review.policies.4.decision: long_context applies to typesafe only",
       "review.policies.5.decision.thresholds.redact: Too small: expected number to be >0",
       "review.policies.6.decision: thresholds.redact (0.95) is above thresholds.drop (0.85): a likely drop would be allowed",
