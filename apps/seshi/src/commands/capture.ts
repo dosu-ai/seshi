@@ -1421,6 +1421,8 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const fromStore: SessionState[] = [];
   const skipped: { key: string; reason: string }[] = [];
   let released: Released[] = [];
+  /** A released session `seshi upload` skipped and never sent: only a later upload sends it. */
+  let toUpload: string | undefined;
   await updateState(paths, (st) => {
     for (const key of keys) {
       const session = st.sessions[key];
@@ -1446,8 +1448,11 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       const storeOnly = key === inStore && (!session.path || !existsSync(session.path));
       const reason = notResendable(st, session, !storeOnly);
       if (reason) {
-        // Released and never sent: the uploader judges it as any other session.
-        if (!(released.length > 0 && reason === "never uploaded from here")) {
+        // Released and never sent: judged as any other session, a backfill's skip by the next
+        // `seshi upload`.
+        if (released.length > 0 && reason === "never uploaded from here") {
+          if (session.backfill_skipped !== undefined) toUpload = session.agent;
+        } else {
           skipped.push({ key, reason });
         }
         continue;
@@ -1500,11 +1505,15 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         ? [
             `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`,
           ]
-        : releases.length > 0
-          ? ["Its uploads resume, judged by the rules where it is now."]
-          : args.release
-            ? []
-            : ["Nothing to resend."]),
+        : toUpload !== undefined
+          ? [
+              `seshi upload --all --agent ${toUpload} sends it, judged by the rules where it is now.`,
+            ]
+          : releases.length > 0
+            ? ["Its uploads resume, judged by the rules where it is now."]
+            : args.release
+              ? []
+              : ["Nothing to resend."]),
       ...fromStore.map(
         (s) =>
           `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; seshi upload --all --agent ${s.agent} sends it`,

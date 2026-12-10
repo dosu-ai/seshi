@@ -564,6 +564,8 @@ conversation (parents and subagents), and the current rules judge it there, so a
 to let them. A plain `resend --session` doesn't release it, and a new session is captured as usual.
 A repo is known by its path and its git folder's inode and creation time, not by the device it is
 on, which Docker's overlay, recreated devcontainers, network mounts and WSL drives can renumber.
+On a filesystem that keeps no creation time, a clone that happens to get the old git folder's
+inode back reads as the same repo.
 See [config.md](config.md#the-clis-config) for the settings.
 
 ```sh

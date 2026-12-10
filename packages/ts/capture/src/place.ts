@@ -300,7 +300,9 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
 
 /** The identity on disk of a repo's shared git folder (inode, birth time), so another repo cloned
  * at the same path doesn't match. Not its device: that number changes under Docker's overlay, a
- * recreated devcontainer, network mounts and WSL drives, with the same folder. */
+ * recreated devcontainer, network mounts and WSL drives, with the same folder. Where the
+ * filesystem keeps no birth time (0), a clone that gets the old folder's inode back reads as the
+ * same repo: nothing else git writes is both stable and unique to a clone. */
 function gitFolderId(commonDir: string): string | undefined {
   try {
     const at = statSync(commonDir, { bigint: true });

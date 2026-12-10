@@ -495,7 +495,7 @@ describe("the org's exclude list (capture.exclude)", () => {
     expect(moved).toEqual({
       capture: false,
       level: "unknown",
-      reason: `${wt} is no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume it, accept where it is now with seshi capture resend --session --release, or start a new session`,
+      reason: `${wt} is no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume it, accept where it is now with seshi capture resend --session <id> --release, or start a new session`,
     });
     // An exclusion that matches as it is now still decides, for good.
     const out: CaptureRules = { ...DEFAULT_RULES, exclude: [folder("/home/me/.copilot")] };

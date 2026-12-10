@@ -1972,7 +1972,7 @@ describe("seshi upload (F8.1)", () => {
     await hook();
     expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
     const held = await machine.seshi(["capture", "status", "--session", SESSION]);
-    expect(held.out).toContain("seshi capture resend --session --release");
+    expect(held.out).toContain("seshi capture resend --session <id> --release");
     // Asked for: accepted where it is now, and sent whole.
     const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(run.code, run.err).toBe(0);
@@ -2614,6 +2614,38 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     });
     expect(stop.code, stop.err).toBe(0);
     expect(existsSync(copy("ses_excluded"))).toBe(false);
+  });
+
+  it("releases a held chat only in the database that a backfill skipped, for the next backfill to send", async () => {
+    // Its repo turns capture off: the backfill skips it and records where it was.
+    mkdirSync(join(project, ".git"), { recursive: true });
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(project, ".seshi"));
+    writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
+    writeOpencodeDb(database(), [session("ses_held", Date.now() - DAY)]);
+    expect(await upload()).toEqual([expect.objectContaining({ result: "skipped" })]);
+    // Another repo at its path, which captures: held, never sent, no copy here.
+    renameSync(join(project, ".git"), join(machine.dir, "first-git"));
+    rmSync(join(project, ".seshi"), { recursive: true, force: true });
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    expect(await upload()).toEqual([expect.objectContaining({ result: "skipped" })]);
+    expect(existsSync(copy("ses_held"))).toBe(false);
+    const run = await machine.seshi([
+      "capture",
+      "resend",
+      "--session",
+      "ses_held",
+      "--agent",
+      "opencode",
+      "--release",
+    ]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain("another repo at the same path now");
+    expect(run.out).toContain("seshi upload --all --agent opencode sends it");
+    expect(run.out).not.toContain("not resent");
+    expect(await upload()).toEqual([expect.objectContaining({ result: "uploaded" })]);
+    expect((await storedOpencode("ses_held"))?.status).toBe("stored");
   });
 
   it("releases a chat only in the database when asked for by name, owner-only until the next backfill sends it", async () => {
