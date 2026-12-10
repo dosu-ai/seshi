@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -18,17 +19,21 @@ import { requestBodyCap } from "./serve";
 import { configFlags, serveSettings } from "./serve-settings";
 
 let dir: string;
+/** This test's servers' token: a probe's 401 then tells another test's server on the same port. */
+let token: string;
 /** The connections `slowUpload` opened and the servers `listening` started, closed after each
  * test, also those of a test that failed early. */
 const sockets: Socket[] = [];
 const servers: ReturnType<typeof spawn>[] = [];
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "seshi-serve-"));
+  token = `sdb_test-token-${randomUUID().replaceAll("-", "")}`;
 });
 afterEach(async () => {
   for (const socket of sockets.splice(0)) socket.destroy();
   for (const proc of servers.splice(0)) {
-    if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+    // SIGKILL: a SIGTERM would wait out server.shutdown_grace on a request still open.
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
     await proc.exited;
   }
   rmSync(dir, { recursive: true, force: true });
@@ -41,7 +46,7 @@ function spawn(env: Record<string, string>, args: string[] = []) {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
-      SESHI_AUTH__TOKENS__DEFAULT: "sdb_test-token-0123456789abcdef",
+      SESHI_AUTH__TOKENS__DEFAULT: token,
       SESHI_STORE__URL: `file://${join(dir, "bucket")}`,
       SESHI_SERVER__LISTEN: "127.0.0.1:0",
       SESHI_SEARCH__PATH: join(dir, "search.sqlite"),
@@ -93,8 +98,19 @@ function slowUpload(port: string): {
   let taken = () => {};
   let missed = (_: Error) => {};
   const inFlight = new Promise<void>((resolve, reject) => {
-    taken = resolve;
-    missed = reject;
+    // The server sends nothing else while it waits for the body: without the 100 Continue, say so.
+    const late = setTimeout(
+      () => reject(new Error("no 100 Continue in 5s: has Bun's Expect: 100-continue changed?")),
+      5000,
+    );
+    taken = () => {
+      clearTimeout(late);
+      resolve();
+    };
+    missed = (error) => {
+      clearTimeout(late);
+      reject(error);
+    };
   });
   const response = new Promise<number | "closed">((resolve) => {
     socket.on("data", (chunk) => {
@@ -120,7 +136,7 @@ function slowUpload(port: string): {
     [
       "POST /v1/sessions HTTP/1.1",
       `Host: 127.0.0.1:${port}`,
-      "Authorization: Bearer sdb_test-token-0123456789abcdef",
+      `Authorization: Bearer ${token}`,
       "Content-Type: application/json",
       `Content-Length: ${Buffer.byteLength(body)}`,
       "Expect: 100-continue",
@@ -131,21 +147,33 @@ function slowUpload(port: string): {
   return { inFlight, response, finish: () => void socket.write(body) };
 }
 
-/** Wait until nothing listens on `port` any more: the server has begun to shut down. */
+/** Wait until this test's server no longer listens on `port`: it has begun to shut down. A
+ * server that takes the connection but refuses this test's token is another test's, given the
+ * port once this one let it go. */
 async function refusing(port: string): Promise<void> {
   for (let i = 0; i < 250; i++) {
-    const accepting = await new Promise<boolean>((resolve) => {
+    const ours = await new Promise<boolean>((resolve) => {
       const probe = connect(Number(port), "127.0.0.1");
+      let answer = "";
       probe.once("connect", () => {
+        probe.write(
+          `GET /v1/sessions HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n`,
+        );
+      });
+      probe.on("data", (chunk) => {
+        answer += chunk.toString();
+        const status = /^HTTP\/1\.1 (\d{3})[^\r\n]*\r\n/.exec(answer)?.[1];
+        if (status === undefined) return;
         probe.destroy();
-        resolve(true);
+        resolve(status !== "401");
       });
       probe.once("error", () => resolve(false));
+      probe.once("close", () => resolve(false));
     });
-    if (!accepting) return;
+    if (!ours) return;
     await Bun.sleep(20);
   }
-  throw new Error(`port ${port} still accepts connections`);
+  throw new Error(`the server still listens on port ${port}`);
 }
 
 /** Start the server and wait until it says where it listens. */
@@ -315,7 +343,7 @@ describe("seshi serve", () => {
       expect(worker.out).toContain("worker only: /healthz, /readyz and nothing else");
       expect((await fetch(`http://127.0.0.1:${worker.port}/healthz`)).status).toBe(200);
       const me = await fetch(`http://127.0.0.1:${worker.port}/v1/me`, {
-        headers: { authorization: "Bearer sdb_test-token-0123456789abcdef" },
+        headers: { authorization: `Bearer ${token}` },
       });
       expect(me.status).toBe(404);
     } finally {
