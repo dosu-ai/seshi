@@ -442,19 +442,10 @@ export interface Released {
   now?: string;
 }
 
-/** Release `session`'s hold (`seshi capture resend --release`): each folder it goes by (its
- * records and its parents') that reads as another repo now is recorded as it reads now, on the
- * session and the rest of its conversation (parents and subagents), or forgotten when it is in no
- * repo. What it released. */
+/** Release `session`'s hold (`seshi capture resend --release`): each folder it or the rest of
+ * its conversation (parents and subagents) goes by that reads as another repo now is recorded as
+ * it reads now, on every one of them, or forgotten when it is in no repo. What it released. */
 export function releaseHolds(state: CaptureState, session: SessionState): Released[] {
-  const released = Object.entries(keptPlaces(state, session.agent, session)).flatMap(
-    ([folder, keys]) => {
-      const now = placeKey(placeOf(folder));
-      const was = keys.filter((key) => key !== now);
-      return was.length > 0 ? [{ folder, was, ...(now !== undefined ? { now } : {}) }] : [];
-    },
-  );
-  if (released.length === 0) return [];
   const family = new Set<SessionState>([session]);
   for (let id = session.parent_session_id; id !== undefined; ) {
     const parent = state.sessions[sessionKey(session.agent, id)];
@@ -473,6 +464,21 @@ export function releaseHolds(state: CaptureState, session: SessionState): Releas
       }
     }
   }
+  const folders = new Map<string, { was: Set<string>; now?: string }>();
+  for (const member of family) {
+    for (const [folder, keys] of Object.entries(keptPlaces(state, member.agent, member))) {
+      let reading = folders.get(folder);
+      if (!reading) {
+        const now = placeKey(placeOf(folder));
+        reading = { was: new Set(), ...(now !== undefined ? { now } : {}) };
+        folders.set(folder, reading);
+      }
+      for (const key of keys) if (key !== reading.now) reading.was.add(key);
+    }
+  }
+  const released = [...folders].flatMap(([folder, { was, now }]) =>
+    was.size > 0 ? [{ folder, was: [...was], ...(now !== undefined ? { now } : {}) }] : [],
+  );
   for (const member of family) {
     const places = member.places;
     if (!places) continue;

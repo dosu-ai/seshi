@@ -1986,6 +1986,23 @@ describe("seshi upload (F8.1)", () => {
     expect(again.code).toBe(6);
   });
 
+  it("says a released session that is turned off stays off", async () => {
+    mkdirSync(join(project, ".git"), { recursive: true });
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    renameSync(join(project, ".git"), join(machine.dir, "first-git"));
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    expect((await machine.seshi(["capture", "off", "--session", SESSION])).code).toBe(0);
+    const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain("another repo at the same path now");
+    expect(run.out).toContain("not resent, turned off");
+    expect(run.out).not.toContain("Its uploads resume");
+  });
+
   it("takes --release only with resend --session", async () => {
     const run = await machine.seshi(["capture", "resend", "--all", "--release"]);
     expect(run.code).toBe(2);

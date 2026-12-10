@@ -1423,6 +1423,8 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   let released: Released[] = [];
   /** A released session `seshi upload` skipped and never sent: only a later upload sends it. */
   let toUpload: string | undefined;
+  /** A released session that won't send anyway (turned off, its transcript gone). */
+  let releasedButSkipped = false;
   await updateState(paths, (st) => {
     for (const key of keys) {
       const session = st.sessions[key];
@@ -1454,6 +1456,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
           if (session.backfill_skipped !== undefined) toUpload = session.agent;
         } else {
           skipped.push({ key, reason });
+          if (released.length > 0) releasedButSkipped = true;
         }
         continue;
       }
@@ -1509,7 +1512,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
           ? [
               `seshi upload --all --agent ${toUpload} sends it, judged by the rules where it is now.`,
             ]
-          : releases.length > 0
+          : releases.length > 0 && !releasedButSkipped
             ? ["Its uploads resume, judged by the rules where it is now."]
             : args.release
               ? []

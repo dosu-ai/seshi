@@ -217,6 +217,36 @@ describe("releasing a held session", () => {
     releaseHolds(state, state.sessions["fake:p"] as SessionState);
     expect(state.sessions["fake:p"]?.places).toBeUndefined();
   });
+
+  it("releases a subagent held on a folder of its own when its parent is named", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("tools/.git/HEAD", "ref: refs/heads/main\n");
+    const [app, tools] = [join(dir, "app"), join(dir, "tools")];
+    const [a, t] = [placeKey(placeOf(app)) as string, placeKey(placeOf(tools)) as string];
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: {
+        "fake:main": { agent: "fake", session_id: "main", first_seen: "x", places: { [app]: a } },
+        "fake:sub": {
+          agent: "fake",
+          session_id: "sub",
+          first_seen: "x",
+          parent_session_id: "main",
+          places: { [tools]: t },
+        },
+      },
+    };
+    // Only the subagent's folder is another repo now.
+    renameSync(join(dir, "tools/.git"), join(dir, "aside"));
+    write("tools/.git/HEAD", "ref: refs/heads/main\n");
+    const now = placeKey(placeOf(tools)) as string;
+    expect(releaseHolds(state, state.sessions["fake:main"] as SessionState)).toEqual([
+      { folder: tools, was: [t], now },
+    ]);
+    expect(state.sessions["fake:sub"]?.places).toEqual({ [tools]: now });
+    expect(state.sessions["fake:main"]?.places).toEqual({ [app]: a });
+  });
 });
 
 describe("git files", () => {
