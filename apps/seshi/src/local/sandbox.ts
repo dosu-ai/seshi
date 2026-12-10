@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   type Stats,
   unlinkSync,
@@ -32,7 +33,16 @@ import { writePrivateFile } from "../account/secrets";
 import { SAMPLE_SESSION_ID } from "./sample";
 
 export const LOCAL_SCHEMA = "seshi/local/1";
+export const LOCAL_SCHEMA_V2 = "seshi/local/2";
 export const DEFAULT_LOCAL_OWNER = "local";
+export const DEFAULT_LOCAL_PORT = 7300;
+export const DEFAULT_LOCAL_INSTANCE = "default";
+
+const INSTANCE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export function isValidInstanceName(name: string): boolean {
+  return INSTANCE_NAME_RE.test(name);
+}
 
 /** Environment variables stripped from the parent env when running inside the local sandbox. */
 const STRIPPED_AGENT_ENV = new Set([
@@ -56,17 +66,42 @@ export interface SandboxLayout {
   configHome: string;
   stateHome: string;
   cacheHome: string;
+  exportsDir: string;
   metaFile: string;
   lockFile: string;
+  runtimeFile: string;
+  credentialsFile: string;
+  serverConfig: string;
+  logFile: string;
 }
 
 export interface LocalMeta {
-  schema: typeof LOCAL_SCHEMA;
+  schema: typeof LOCAL_SCHEMA | typeof LOCAL_SCHEMA_V2;
   created_at: string;
   seshi_version: string;
   owner: string;
   sample_session_id: string;
   sample_seeded: boolean;
+  port?: number;
+}
+
+export interface LocalCredentials {
+  owner: string;
+  api_token: string;
+  otlp_token: string;
+  ui_token: string;
+}
+
+export interface LocalRuntimeInfo {
+  pid: number;
+  instance_id: string;
+  port: number;
+  started_at: string;
+  ephemeral: boolean;
+  api_url: string;
+  ui_url: string;
+  otlp_url: string;
+  log_file: string;
 }
 
 export interface LockInfo {
@@ -86,19 +121,48 @@ export interface InstanceLock {
 /** Tracks locks currently held by this process (for concurrent in-process calls in tests). */
 const ACTIVE_LOCKS = new Map<string, string>();
 
-/** Default root directory for `seshi local`: `$XDG_DATA_HOME/seshi/local` (or
- * `~/.local/share/seshi/local`; `%LOCALAPPDATA%\seshi\local` on Windows). */
 export function localDataDir(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform = process.platform,
   home: string = homeOf(env),
+  instance?: string,
 ): string {
-  if (platform === "win32") {
-    const base = env.LOCALAPPDATA || win32.join(home, "AppData", "Local");
-    return win32.join(base, "seshi", "local");
+  const joinPath = platform === "win32" ? win32.join : posix.join;
+  const base =
+    platform === "win32"
+      ? env.LOCALAPPDATA || win32.join(home, "AppData", "Local")
+      : env.XDG_DATA_HOME || posix.join(home, ".local", "share");
+  if (instance && instance !== DEFAULT_LOCAL_INSTANCE) {
+    return joinPath(base, "seshi", "local-instances", instance);
   }
-  const base = env.XDG_DATA_HOME || posix.join(home, ".local", "share");
-  return posix.join(base, "seshi", "local");
+  return joinPath(base, "seshi", "local");
+}
+
+export function resolveSandboxRoot(
+  env: Record<string, string | undefined>,
+  options: { dir?: string; instance?: string } = {},
+): string {
+  if (options.dir !== undefined) return resolve(options.dir);
+  if (options.instance !== undefined) {
+    if (!isValidInstanceName(options.instance)) {
+      throw new Error(
+        `invalid instance name ${JSON.stringify(options.instance)}: use 1-64 lowercase letters, digits, ".", "_", or "-"`,
+      );
+    }
+    return resolve(localDataDir(env, process.platform, homeOf(env), options.instance));
+  }
+  const envDir = env.SESHI_LOCAL_DIR?.trim();
+  if (envDir) return resolve(envDir);
+  const envInstance = env.SESHI_LOCAL_INSTANCE?.trim();
+  if (envInstance) {
+    if (!isValidInstanceName(envInstance)) {
+      throw new Error(
+        `invalid SESHI_LOCAL_INSTANCE ${JSON.stringify(envInstance)}: use 1-64 lowercase letters, digits, ".", "_", or "-"`,
+      );
+    }
+    return resolve(localDataDir(env, process.platform, homeOf(env), envInstance));
+  }
+  return resolve(localDataDir(env));
 }
 
 /** Dedicated durable local store for real agent capture (`~/.local/share/seshi/store`), kept
@@ -130,8 +194,13 @@ export function sandboxLayout(dir: string): SandboxLayout {
     configHome: join(root, "config"),
     stateHome: join(root, "state"),
     cacheHome: join(root, "cache"),
+    exportsDir: join(root, "exports"),
     metaFile: join(root, "local.json"),
     lockFile: join(root, "run.lock"),
+    runtimeFile: join(root, "runtime.json"),
+    credentialsFile: join(root, "local-credentials.json"),
+    serverConfig: join(root, "seshi.toml"),
+    logFile: join(root, "server.log"),
   };
 }
 
@@ -247,13 +316,96 @@ export function assertSandboxPathsSafe(layout: SandboxLayout): void {
   }
 }
 
+export function assertSandboxLayoutSafe(layout: SandboxLayout): void {
+  if (!existsSync(layout.root)) return;
+  const rootStat = lstatSync(layout.root);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`${layout.root} must be a real directory (not a symlink or file)`);
+  }
+  const canonRoot = realpathSync(layout.root);
+  const checkRegular = (full: string): void => {
+    const st = lstatOrUndefined(full);
+    if (!st) return;
+    if (st.isSymbolicLink()) {
+      throw new Error(`refusing to write through symlink inside sandbox: ${full}`);
+    }
+    if (!st.isFile()) {
+      throw new Error(`refusing to use ${full}: not a regular file or directory`);
+    }
+    if (st.nlink > 1 && !isTransientLockEntry(dirname(full), canonRoot, basename(full))) {
+      throw new Error(
+        `refusing to write ${full}: it is hard-linked to another file (${st.nlink} links)`,
+      );
+    }
+  };
+  const walkSmallDir = (start: string): void => {
+    const startSt = lstatOrUndefined(start);
+    if (!startSt) return;
+    if (startSt.isSymbolicLink() || !startSt.isDirectory()) {
+      throw new Error(`refusing to use ${start}: expected a real directory`);
+    }
+    const stack: string[] = [start];
+    while (stack.length > 0) {
+      const dir = stack.pop() as string;
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) {
+          throw new Error(`refusing to write through symlink inside sandbox: ${full}`);
+        }
+        if (st.isDirectory()) {
+          if (process.platform === "win32") {
+            const real = realpathSync(full);
+            if (!isPathWithin(real, canonRoot)) {
+              throw new Error(`sandbox path ${full} resolves outside ${canonRoot}`);
+            }
+          }
+          stack.push(full);
+          continue;
+        }
+        if (!st.isFile()) {
+          throw new Error(`refusing to use ${full}: not a regular file or directory`);
+        }
+        if (st.nlink > 1 && !isTransientLockEntry(dir, canonRoot, name)) {
+          throw new Error(
+            `refusing to write ${full}: it is hard-linked to another file (${st.nlink} links)`,
+          );
+        }
+      }
+    }
+  };
+
+  for (const name of readdirSync(canonRoot)) {
+    const full = join(canonRoot, name);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) {
+      throw new Error(`refusing to write through symlink inside sandbox: ${full}`);
+    }
+    if (name === "bucket") {
+      if (!st.isDirectory()) throw new Error(`refusing to use ${full}: expected a directory`);
+      checkRegular(join(full, "seshi.json"));
+      continue;
+    }
+    if (st.isDirectory()) {
+      walkSmallDir(full);
+    } else if (!st.isFile()) {
+      throw new Error(`refusing to use ${full}: not a regular file or directory`);
+    } else if (st.nlink > 1 && !isTransientLockEntry(canonRoot, canonRoot, name)) {
+      throw new Error(
+        `refusing to write ${full}: it is hard-linked to another file (${st.nlink} links)`,
+      );
+    }
+  }
+}
+
 /** Leftovers of an interrupted lock or `local.json` write, which never make a folder in use. */
 function isStartupLeftover(name: string): boolean {
   return (
     name === "run.lock" ||
     name.startsWith(".run.lock.") ||
     /^run\.lock\..+\.tmp$/.test(name) ||
-    /^local\.json\..+\.tmp$/.test(name)
+    /^local\.json\..+\.tmp$/.test(name) ||
+    /^runtime\.json\..+\.tmp$/.test(name)
   );
 }
 
@@ -316,17 +468,18 @@ export function validateSandboxRootForStart(
 /** Create the sandbox's child folders. The root and its `local.json` come first (see
  * `startLocalInstance`), so an interrupted start is recognized and resumed. */
 export function ensureSandboxDirs(layout: SandboxLayout): void {
-  assertSandboxPathsSafe(layout);
+  assertSandboxLayoutSafe(layout);
   for (const dir of [
     layout.home,
     layout.configHome,
     layout.stateHome,
     layout.cacheHome,
     layout.samples,
+    layout.exportsDir,
   ]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  assertSandboxPathsSafe(layout);
+  assertSandboxLayoutSafe(layout);
 }
 
 export function resolveLocalOwner(env: Record<string, string | undefined>): string {
@@ -362,6 +515,8 @@ export function sandboxEnv(
   next.LOCALAPPDATA = layout.stateHome;
   next.SESHI_KEYCHAIN = "false";
   next.SESHI_NO_UPLOADER = "1";
+  next.SESHI_NO_SYSTEM_CONFIG = "1";
+  next.SESHI_MANAGED_CONFIG = join(layout.configHome, "seshi", "no-managed.toml");
   return next;
 }
 
@@ -388,7 +543,7 @@ export function readLocalMeta(path: string): LocalMeta | undefined {
   }
   const parsed = JSON.parse(raw) as Partial<LocalMeta>;
   if (
-    parsed.schema !== LOCAL_SCHEMA ||
+    (parsed.schema !== LOCAL_SCHEMA && parsed.schema !== LOCAL_SCHEMA_V2) ||
     typeof parsed.created_at !== "string" ||
     typeof parsed.owner !== "string" ||
     typeof parsed.sample_session_id !== "string"
@@ -396,17 +551,100 @@ export function readLocalMeta(path: string): LocalMeta | undefined {
     throw new Error(`unrecognized local sandbox metadata in ${path}`);
   }
   return {
-    schema: LOCAL_SCHEMA,
+    schema: parsed.schema,
     created_at: parsed.created_at,
     seshi_version: typeof parsed.seshi_version === "string" ? parsed.seshi_version : "0.0.0",
     owner: parsed.owner,
     sample_session_id: parsed.sample_session_id,
     sample_seeded: parsed.sample_seeded === true,
+    ...(typeof parsed.port === "number" ? { port: parsed.port } : {}),
   };
 }
 
 export function writeLocalMeta(path: string, meta: LocalMeta): void {
   writePrivateFile(path, `${JSON.stringify(meta, null, 2)}\n`);
+}
+
+export function readLocalCredentials(path: string): LocalCredentials | undefined {
+  const st = lstatOrUndefined(path);
+  if (!st?.isFile()) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LocalCredentials>;
+    if (
+      typeof parsed.owner !== "string" ||
+      typeof parsed.api_token !== "string" ||
+      typeof parsed.otlp_token !== "string" ||
+      typeof parsed.ui_token !== "string"
+    ) {
+      return undefined;
+    }
+    return {
+      owner: parsed.owner,
+      api_token: parsed.api_token,
+      otlp_token: parsed.otlp_token,
+      ui_token: parsed.ui_token,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeLocalCredentials(path: string, creds: LocalCredentials): void {
+  writePrivateFile(path, `${JSON.stringify(creds, null, 2)}\n`);
+}
+
+export function readRuntimeInfo(path: string): LocalRuntimeInfo | undefined {
+  const st = lstatOrUndefined(path);
+  if (!st?.isFile()) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LocalRuntimeInfo>;
+    if (
+      typeof parsed.pid !== "number" ||
+      typeof parsed.instance_id !== "string" ||
+      typeof parsed.port !== "number" ||
+      typeof parsed.api_url !== "string" ||
+      typeof parsed.ui_url !== "string" ||
+      typeof parsed.otlp_url !== "string"
+    ) {
+      return undefined;
+    }
+    return {
+      pid: parsed.pid,
+      instance_id: parsed.instance_id,
+      port: parsed.port,
+      started_at: typeof parsed.started_at === "string" ? parsed.started_at : "",
+      ephemeral: parsed.ephemeral === true,
+      api_url: parsed.api_url,
+      ui_url: parsed.ui_url,
+      otlp_url: parsed.otlp_url,
+      log_file: typeof parsed.log_file === "string" ? parsed.log_file : "",
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeRuntimeInfo(path: string, info: LocalRuntimeInfo): void {
+  writePrivateFile(path, `${JSON.stringify(info, null, 2)}\n`);
+}
+
+export function clearRuntimeInfo(path: string, instanceId?: string): void {
+  if (instanceId !== undefined) {
+    const current = readRuntimeInfo(path);
+    if (current && current.instance_id !== instanceId) return;
+  }
+  try {
+    unlinkSync(path);
+  } catch {}
+}
+
+export function activeRuntime(layout: SandboxLayout): LocalRuntimeInfo | undefined {
+  const canon = canonicalDir(layout.root);
+  const lock = readLockInfo(join(canon, "run.lock"));
+  if (!lock || !isLockAlive(canon, lock)) return undefined;
+  const rt = readRuntimeInfo(join(canon, "runtime.json"));
+  if (!rt || rt.instance_id !== lock.instance_id) return undefined;
+  return rt;
 }
 
 export function isPidAlive(pid: number): boolean {
@@ -657,12 +895,21 @@ export function acquireInstanceLock(layout: SandboxLayout): InstanceLock {
           if (released) return;
           const current = readLockInfo(lockPath);
           if (current?.instance_id !== instanceId) return;
-          writePrivateFile(lockPath, `${JSON.stringify({ ...info, port })}\n`);
+          const tmp = join(key, `.run.lock.tmp.${instanceId}`);
+          try {
+            writeFileSync(tmp, `${JSON.stringify({ ...info, port })}\n`, { mode: 0o600 });
+            renameSync(tmp, lockPath);
+          } catch {
+            try {
+              unlinkSync(tmp);
+            } catch {}
+          }
         },
         release() {
           if (released) return;
           released = true;
           if (ACTIVE_LOCKS.get(key) === instanceId) ACTIVE_LOCKS.delete(key);
+          clearRuntimeInfo(join(key, "runtime.json"), instanceId);
           const current = readLockInfo(lockPath);
           if (current?.instance_id === instanceId) {
             try {

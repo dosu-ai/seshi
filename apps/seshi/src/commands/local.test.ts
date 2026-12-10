@@ -37,6 +37,7 @@ import {
   localDataDir,
   localStoreDir,
   pathWithin,
+  readLocalCredentials,
   readLocalMeta,
   readLockInfo,
   sandboxEnv,
@@ -1245,5 +1246,445 @@ describe("seshi local", () => {
         ? join(fakeHome, "AppData", "Local", "seshi", "local")
         : join(fakeHome, ".local", "share", "seshi", "local"),
     );
+  });
+
+  it("produces a fresh priced sample visible in sessions recent, Insights, and reloadable Browse UI", async () => {
+    const env = baseEnv();
+    const { ctx } = makeCtx([], env);
+    const outcome = await startLocalInstance(ctx, { dir: sandboxDir, assets: FAKE_ASSETS });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    openInstances.push(outcome.running);
+    const { port, token } = outcome.running.explore.server;
+
+    const recent = await runCli(
+      ["local", "--dir", sandboxDir, "sessions", "recent", "--json"],
+      env,
+    );
+    expect(recent.code, recent.err).toBe(EXIT.ok);
+    const recentDoc = JSON.parse(recent.out) as { sessions: { session_id: string }[] };
+    expect(recentDoc.sessions.map((s) => s.session_id)).toContain(SAMPLE_SESSION_ID);
+
+    const insightsRes = await fetch(`http://127.0.0.1:${port}/api/insights?days=30`, {
+      headers: { [TOKEN_HEADER]: token },
+    });
+    expect(insightsRes.status).toBe(200);
+    const insightsDoc = (await insightsRes.json()) as {
+      panels: {
+        totals: { rows: [number, number, number, number, number][]; command: string };
+        repos: { rows: [string | null, number, number, number, number][] };
+      };
+    };
+    const [calls, usd, tokens, unpriced, sessions] = insightsDoc.panels.totals.rows[0] ?? [];
+    expect(calls).toBe(8);
+    expect(usd).toBeGreaterThan(0);
+    expect(tokens).toBeGreaterThan(0);
+    expect(unpriced).toBe(0);
+    expect(sessions).toBe(1);
+    expect(insightsDoc.panels.repos.rows[0]?.[0]).toBe("github.com/acme/checkout");
+    expect(insightsDoc.panels.totals.command).toContain("seshi local");
+    expect(insightsDoc.panels.totals.command).toContain("sql ");
+
+    const firstLoad = await fetch(`http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`);
+    expect(firstLoad.status).toBe(200);
+    const cookie = firstLoad.headers.get("set-cookie");
+    expect(cookie).toContain(`seshi_explore_${outcome.running.runtime.port}=`);
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=Strict");
+    const reload = await fetch(`http://127.0.0.1:${port}/`, {
+      headers: { cookie: (cookie ?? "").split(";")[0] ?? "" },
+    });
+    expect(reload.status).toBe(200);
+    const apiWithCookieOnly = await fetch(`http://127.0.0.1:${port}/api/browse`, {
+      headers: { cookie: (cookie ?? "").split(";")[0] ?? "" },
+    });
+    expect(apiWithCookieOnly.status).toBe(401);
+  });
+
+  it("exposes real HTTP + OTLP APIs, disables short-stub filtering, and browses API-born sessions", async () => {
+    const env = baseEnv();
+    const { ctx } = makeCtx([], env);
+    const outcome = await startLocalInstance(ctx, {
+      dir: sandboxDir,
+      assets: FAKE_ASSETS,
+      seed: "none",
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    openInstances.push(outcome.running);
+    const { apiUrl, otlpUrl, creds, explore } = outcome.running;
+
+    expect((await fetch(`${apiUrl}/healthz`)).status).toBe(200);
+    expect(
+      (await fetch(`${apiUrl}/healthz`, { headers: { host: "evil.example:7300" } })).status,
+    ).toBe(403);
+
+    const shortId = "11111111-5e51-4000-8000-000000000001";
+    const shortTranscript = [
+      JSON.stringify({
+        type: "user",
+        uuid: "u0",
+        timestamp: new Date().toISOString(),
+        cwd: "/stub",
+        sessionId: shortId,
+        message: { role: "user", content: "Ping stub test" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        uuid: "a0",
+        timestamp: new Date().toISOString(),
+        sessionId: shortId,
+        message: {
+          role: "assistant",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 100, output_tokens: 50 },
+          content: [{ type: "text", text: "Pong from local stub" }],
+        },
+      }),
+    ].join("\n");
+    const postRes = await fetch(`${apiUrl}/v1/sessions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${creds.api_token}`,
+        "x-seshi-user": creds.owner,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        format: "claude-code",
+        encoding: "jsonl",
+        session_id: shortId,
+        transcript: shortTranscript,
+        repo: "github.com/acme/stub-service",
+      }),
+    });
+    expect(postRes.status).toBe(201);
+    const postDoc = (await postRes.json()) as { status: string; archive_id: string };
+    expect(postDoc.status).toBe("stored");
+
+    expect((await fetch(`${otlpUrl}/v1/traces`, { method: "POST", body: "{}" })).status).toBe(401);
+    const otlpRes = await fetch(`${otlpUrl}/v1/traces`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${creds.otlp_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ resourceSpans: [] }),
+    });
+    expect(otlpRes.status).toBe(200);
+
+    let found = false;
+    for (let i = 0; i < 30; i++) {
+      const browseRes = await fetch(`${apiUrl}/api/browse?q=Ping+stub`, {
+        headers: { [TOKEN_HEADER]: explore.server.token },
+      });
+      const browseDoc = (await browseRes.json()) as { sessions: { session_id: string }[] };
+      if (browseDoc.sessions.some((s) => s.session_id === shortId)) {
+        found = true;
+        break;
+      }
+      await Bun.sleep(150);
+    }
+    expect(found).toBe(true);
+
+    const evRes = await fetch(
+      `${apiUrl}/api/archive/o/${encodeURIComponent(creds.owner)}/${encodeURIComponent(postDoc.archive_id)}/events`,
+      { headers: { [TOKEN_HEADER]: explore.server.token } },
+    );
+    expect(evRes.status).toBe(200);
+    const evDoc = (await evRes.json()) as { events: { text: string }[] };
+    expect(evDoc.events.some((e) => e.text.includes("Pong from local stub"))).toBe(true);
+
+    const cfg = realConfigFile(env);
+    mkdirSync(dirname(cfg), { recursive: true });
+    writeFileSync(cfg, '[serverless]\nurl = "file:///nonexistent-real-bucket"\n', { mode: 0o600 });
+
+    const envRes = await runCli(["local", "env", "--dir", sandboxDir, "--otel", "--json"], env);
+    expect(envRes.code, envRes.err).toBe(EXIT.ok);
+    const envVars = JSON.parse(envRes.out) as Record<string, string>;
+    expect(envVars.SESHI_SERVER).toBe(apiUrl);
+    expect(envVars.SESHI_TOKEN).toBe(creds.api_token);
+    expect(envVars.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(otlpUrl);
+
+    const topLevelSearch = await runCli(
+      ["search", "Ping stub", "--json"],
+      baseEnv({ SESHI_SERVER: envVars.SESHI_SERVER, SESHI_TOKEN: envVars.SESHI_TOKEN }),
+    );
+    expect(topLevelSearch.code, topLevelSearch.err).toBe(EXIT.ok);
+    expect(JSON.parse(topLevelSearch.out).results.length).toBe(1);
+
+    const remoteAttempt = await runCli(
+      ["whoami", "--server", "https://remote.example.invalid"],
+      baseEnv({ SESHI_TOKEN: creds.api_token }),
+    );
+    expect(remoteAttempt.code).toBe(EXIT.auth);
+  });
+
+  it("supports bulk seeding (>100 sessions, true count), push with dry-run & symlink rejection, status, open, reset --seed, rm, and setup --local", async () => {
+    const env = baseEnv();
+
+    const seeded = await runCli(
+      [
+        "local",
+        "seed",
+        "--dir",
+        sandboxDir,
+        "--count",
+        "110",
+        "--agents",
+        "claude-code,codex",
+        "--repos",
+        "5",
+        "--secrets",
+        "--seed",
+        "42",
+        "--json",
+      ],
+      env,
+    );
+    expect(seeded.code, seeded.err).toBe(EXIT.ok);
+    const seedDoc = JSON.parse(seeded.out) as { stored: number; failed: number };
+    expect(seedDoc.stored).toBe(110);
+    expect(seedDoc.failed).toBe(0);
+
+    const st = await runCli(["local", "status", "--dir", sandboxDir, "--json"], env);
+    expect(st.code, st.err).toBe(EXIT.ok);
+    const stDoc = JSON.parse(st.out) as { running: boolean; sessions_count: number };
+    expect(stDoc.running).toBe(false);
+    expect(stDoc.sessions_count).toBe(110);
+
+    const fixturesDir = join(root, "push-fixtures");
+    mkdirSync(fixturesDir, { recursive: true });
+    const fixtureFile = join(fixturesDir, "extra.jsonl");
+    writeFileSync(fixtureFile, buildSampleTranscript(process.platform));
+    const symlinkFile = join(fixturesDir, "sneaky.jsonl");
+    let hasFileSymlink = false;
+    try {
+      symlinkSync(fixtureFile, symlinkFile);
+      hasFileSymlink = true;
+    } catch {}
+
+    const dry = await runCli(
+      ["local", "push", fixtureFile, "--dir", sandboxDir, "--dry-run", "--json"],
+      env,
+    );
+    expect(dry.code, dry.err).toBe(EXIT.ok);
+    expect(JSON.parse(dry.out).stored).toBe(1);
+
+    const pushed = await runCli(
+      [
+        "local",
+        "push",
+        fixtureFile,
+        ...(hasFileSymlink ? [symlinkFile] : []),
+        "--dir",
+        sandboxDir,
+        "--repo",
+        "github.com/acme/pushed",
+        "--label",
+        "suite=smoke",
+        "--json",
+      ],
+      env,
+    );
+    expect(pushed.code, pushed.err).toBe(EXIT.ok);
+    const pushDoc = JSON.parse(pushed.out) as { stored: number; skipped: number };
+    expect(pushDoc.stored).toBe(1);
+    expect(pushDoc.skipped).toBe(hasFileSymlink ? 1 : 0);
+
+    const badAgent = await runCli(
+      ["local", "push", fixtureFile, "--agent", "claude-cdoe", "--dir", sandboxDir, "--json"],
+      env,
+    );
+    expect(badAgent.code).toBe(EXIT.failure);
+    expect(parseLocalArgs(["seed", "--owner", "--wait"])).toBe("--owner needs a value");
+
+    expect(
+      parseLocalArgs(["up", "--port=7305", "--dir=/tmp/a", "-d", "--ephemeral"]),
+    ).toMatchObject({
+      kind: "start",
+      port: 7305,
+      dir: "/tmp/a",
+      detach: true,
+      ephemeral: true,
+    });
+    expect(parseLocalArgs(["sessions", "ls", "--dir", sandboxDir])).toMatchObject({
+      kind: "passthrough",
+      dir: sandboxDir,
+      command: "sessions",
+      argv: ["ls"],
+    });
+    expect(passthroughProblem("search", ["--", "--server"])).toBeUndefined();
+
+    const resetEmpty = await runCli(
+      ["local", "reset", "--dir", sandboxDir, "--seed", "none", "--yes", "--json"],
+      env,
+    );
+    expect(resetEmpty.code, resetEmpty.err).toBe(EXIT.ok);
+    expect(JSON.parse(resetEmpty.out).sessions_count).toBe(0);
+    expect(existsSync(sandboxDir)).toBe(true);
+
+    const removed = await runCli(["local", "rm", "--dir", sandboxDir, "--yes", "--json"], env);
+    expect(removed.code, removed.err).toBe(EXIT.ok);
+    expect(existsSync(sandboxDir)).toBe(false);
+
+    const setupPreview = await runCli(["setup", "--local", "--json"], env);
+    expect(setupPreview.code, setupPreview.err).toBe(EXIT.ok);
+    expect(JSON.parse(setupPreview.out).dry_run).toBe(true);
+  });
+
+  it("isolates sandbox from system /etc/seshi/seshi.toml and managed config", () => {
+    const layout = sandboxLayout(sandboxDir);
+    const env = sandboxEnv(
+      {
+        SESHI_CONFIG: "/etc/seshi/seshi.toml",
+        SESHI_MANAGED_CONFIG: "/Library/Application Support/seshi/managed.toml",
+      },
+      layout,
+    );
+    expect(env.SESHI_CONFIG).toBeUndefined();
+    expect(env.SESHI_NO_SYSTEM_CONFIG).toBe("1");
+    expect(env.SESHI_MANAGED_CONFIG).toBe(join(layout.configHome, "seshi", "no-managed.toml"));
+  });
+
+  it("handles browse search duration & pagination, port-scoped derived cookie, repeated --wait seed, reset safety/token retention, dry-run, busy down, and instance validation", async () => {
+    const env = baseEnv();
+
+    // 1. Invalid SESHI_LOCAL_INSTANCE is rejected when selected, but SESHI_LOCAL_DIR takes precedence
+    const badInst = await runCli(["local", "status", "--json"], {
+      ...env,
+      SESHI_LOCAL_INSTANCE: "../escape",
+    });
+    expect(badInst.code).toBe(EXIT.usage);
+    const dirWins = await runCli(["local", "status", "--json"], {
+      ...env,
+      SESHI_LOCAL_DIR: join(root, "dir-wins-sandbox"),
+      SESHI_LOCAL_INSTANCE: "../escape",
+    });
+    expect(dirWins.code, dirWins.err).toBe(EXIT.ok);
+
+    // 2. push --dry-run does not create an uninitialized sandbox directory
+    const dryDir = join(root, "never-created-sandbox");
+    const fixture = join(root, "dry-fixture.jsonl");
+    writeFileSync(fixture, buildSampleTranscript(process.platform));
+    const dryPush = await runCli(
+      ["local", "push", fixture, "--dir", dryDir, "--dry-run", "--json"],
+      env,
+    );
+    expect(dryPush.code, dryPush.err).toBe(EXIT.ok);
+    expect(existsSync(dryDir)).toBe(false);
+
+    // 3. Start sandbox with 5 seeded sessions, test /api/browse?q=...&since=30d, pagination, and cookie
+    const outcome = await startLocalInstance(makeCtx([], env).ctx, {
+      dir: sandboxDir,
+      port: 0,
+      assets: FAKE_ASSETS,
+      seed: "sample",
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    openInstances.push(outcome.running);
+    const r = outcome.running;
+    const port = r.runtime.port;
+
+    // Seed 5 sessions with --wait TWICE (second run re-uploads deterministic IDs; must finish fast!)
+    const t0 = Date.now();
+    const s1 = await runCli(
+      ["local", "seed", "--dir", sandboxDir, "--count", "5", "--seed", "7", "--wait", "--json"],
+      env,
+    );
+    expect(s1.code, s1.err).toBe(EXIT.ok);
+    expect(JSON.parse(s1.out).index_wait).toBe("ok");
+
+    const s2 = await runCli(
+      ["local", "seed", "--dir", sandboxDir, "--count", "5", "--seed", "7", "--wait", "--json"],
+      env,
+    );
+    expect(s2.code, s2.err).toBe(EXIT.ok);
+    expect(JSON.parse(s2.out).index_wait).toBe("ok");
+    expect(Date.now() - t0).toBeLessThan(15_000);
+
+    // /api/browse?q=case&since=30d&limit=2 returns results AND cursor, and paginates with after=cursor
+    const page1Res = await fetch(`${r.apiUrl}/api/browse?q=case&since=30d&limit=2`, {
+      headers: { [TOKEN_HEADER]: r.creds.ui_token },
+    });
+    expect(page1Res.status).toBe(200);
+    const page1 = (await page1Res.json()) as {
+      mode: string;
+      error?: string;
+      sessions: { session_id: string }[];
+      cursor?: string;
+    };
+    expect(page1.error).toBeUndefined();
+    expect(page1.mode).toBe("search");
+    expect(page1.sessions.length).toBe(2);
+    expect(page1.cursor).toBeTruthy();
+
+    const page2Res = await fetch(
+      `${r.apiUrl}/api/browse?q=case&since=30d&limit=2&after=${encodeURIComponent(page1.cursor as string)}`,
+      { headers: { [TOKEN_HEADER]: r.creds.ui_token } },
+    );
+    expect(page2Res.status).toBe(200);
+    const page2 = (await page2Res.json()) as { sessions: { session_id: string }[] };
+    expect(page2.sessions.length).toBeGreaterThan(0);
+    expect(page2.sessions[0]?.session_id).not.toBe(page1.sessions[0]?.session_id);
+
+    // Reload cookie is port-scoped and derived (never exposes ui_token, rejected by /api/*)
+    const firstPage = await fetch(`${r.apiUrl}/?token=${encodeURIComponent(r.creds.ui_token)}`);
+    expect(firstPage.status).toBe(200);
+    const setCookie = firstPage.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain(`seshi_explore_${port}=`);
+    expect(setCookie).not.toContain(r.creds.ui_token);
+    const cookiePair = setCookie.split(";")[0] ?? "";
+    const cookieVal = decodeURIComponent(cookiePair.slice(cookiePair.indexOf("=") + 1));
+    expect(cookieVal).not.toBe(r.creds.ui_token);
+
+    const apiWithCookieVal = await fetch(`${r.apiUrl}/api/browse`, {
+      headers: { [TOKEN_HEADER]: cookieVal },
+    });
+    expect(apiWithCookieVal.status).toBe(401);
+
+    const reloaded = await fetch(`${r.apiUrl}/`, { headers: { cookie: cookiePair } });
+    expect(reloaded.status).toBe(200);
+    const reloadedHtml = await reloaded.text();
+    expect(reloadedHtml).not.toContain(r.creds.ui_token);
+
+    const beforeCreds = readLocalCredentials(r.layout.credentialsFile);
+    expect(beforeCreds).toBeDefined();
+    await r.close();
+    openInstances.pop();
+
+    // 4. `down` refuses to kill an active lock holder that has no running server runtime
+    const writeLock = acquireInstanceLock(r.layout);
+    try {
+      const busyDown = await runCli(["local", "down", "--dir", sandboxDir, "--json"], env);
+      expect(busyDown.code).toBe(EXIT.conflict);
+      expect(JSON.parse(busyDown.err).error.code).toBe("busy");
+    } finally {
+      writeLock.release();
+    }
+
+    // 5. `reset --seed sample` preserves api_token and otlp_token
+    const resetKeepTokens = await runCli(
+      ["local", "reset", "--dir", sandboxDir, "--seed", "sample", "--yes", "--json"],
+      env,
+    );
+    expect(resetKeepTokens.code, resetKeepTokens.err).toBe(EXIT.ok);
+    const afterCreds = readLocalCredentials(r.layout.credentialsFile);
+    expect(afterCreds?.api_token).toBe(beforeCreds?.api_token);
+    expect(afterCreds?.otlp_token).toBe(beforeCreds?.otlp_token);
+
+    // 6. `reset --seed sample` refuses a symlinked cache dir without touching target
+    const outsideTarget = join(root, "outside-cache");
+    mkdirSync(join(outsideTarget, "seshi"), { recursive: true });
+    writeFileSync(join(outsideTarget, "seshi", "keep.txt"), "precious");
+    rmSync(r.layout.cacheHome, { recursive: true, force: true });
+    dirLink(outsideTarget, r.layout.cacheHome);
+
+    const unsafeReset = await runCli(
+      ["local", "reset", "--dir", sandboxDir, "--seed", "sample", "--yes", "--json"],
+      env,
+    );
+    expect(unsafeReset.code).toBe(EXIT.config);
+    expect(existsSync(join(outsideTarget, "seshi", "keep.txt"))).toBe(true);
   });
 });
