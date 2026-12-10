@@ -344,7 +344,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   const read = readJsonConfig(path);
   const also = installedCommandLines(context, skillsDir(context));
   const { table, touched } = withoutOurHooks(hookTable(read, SETTINGS), ourHook(also));
-  const settings = touched ? withHookTable(read, table) : read;
+  const settings = withHookTable(read, table);
   const status = detachStatusLine(settings, statusTarget(context), context.command, also);
   return [
     ...status.remove.map((file) => ({ path: file })),

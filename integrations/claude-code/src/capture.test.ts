@@ -567,6 +567,18 @@ describe("the installer (F9.6)", () => {
     );
   });
 
+  it("drops an empty hooks table when it writes the settings", async () => {
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(settings(), JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    await claudeCodeInstaller.install(context());
+    const written = JSON.parse(readFileSync(settings(), "utf8"));
+    writeFileSync(settings(), JSON.stringify({ ...written, hooks: {} }));
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual({
+      statusLine: { type: "command", command: "mine" },
+    });
+  });
+
   it("leaves a hook group it cannot read as it is, and takes out the rest of seshi's", async () => {
     await claudeCodeInstaller.install(context());
     const written = JSON.parse(readFileSync(settings(), "utf8"));
