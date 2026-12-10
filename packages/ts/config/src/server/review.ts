@@ -10,6 +10,7 @@ export const PROVIDERS = [
   "openai-compatible",
   "typesafe",
   "openai-decisions",
+  "gemini-decisions",
 ] as const;
 export type ReviewProvider = (typeof PROVIDERS)[number];
 
@@ -18,11 +19,16 @@ export const BUILT_PROVIDERS: readonly ReviewProvider[] = [
   "openai-compatible",
   "typesafe",
   "openai-decisions",
+  "gemini-decisions",
 ];
 
 /** Decision models: they answer the decision step with probabilities and write no text, so
  * they cannot be a redactor. */
-export const DECISION_PROVIDERS: readonly ReviewProvider[] = ["typesafe", "openai-decisions"];
+export const DECISION_PROVIDERS: readonly ReviewProvider[] = [
+  "typesafe",
+  "openai-decisions",
+  "gemini-decisions",
+];
 
 export function decidesOnly(provider: ReviewProvider): boolean {
   return DECISION_PROVIDERS.includes(provider);
@@ -35,6 +41,7 @@ export const DEFAULT_MODELS: Readonly<Partial<Record<ReviewProvider, string>>> =
   anthropic: DEFAULT_REVIEW_MODEL,
   typesafe: "jev-latest",
   "openai-decisions": "gpt-6-luna",
+  "gemini-decisions": "gemini-decision-1",
 };
 
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>> = {
@@ -42,6 +49,7 @@ export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>
   "openai-compatible": "https://api.openai.com/v1",
   typesafe: "https://api.typesafe.ai",
   "openai-decisions": "https://api.openai.com/v1",
+  "gemini-decisions": "https://generativelanguage.googleapis.com/v1beta",
 };
 
 /** Where a decision model's scores become a label (F3.1): drop at `drop` or above, else redact
@@ -55,11 +63,16 @@ export interface Thresholds {
  * docs/seshi/decision-models.md. Jev's drop scores fall a little as a policy lists more drop
  * cases (0.88 on true drops with five cases), while it never scored ordinary work above 0.8, so
  * drop sits between them. OpenAI's probabilities run higher on the same parts: it flags with
- * confidence, so its redact threshold is high, and its drop threshold sits just above it. A
- * likely drop below the drop threshold is still redacted, never allowed. */
+ * confidence, so its redact threshold is high, and its drop threshold sits just above it.
+ * On seshi's 14 built-in fixtures, Gemini Decision 1 scored true drops 0.90 to 0.98 and
+ * everything else at most 0.09, with four or six drop cases alike, and scored redacts 0.64 to 1
+ * against at most 0.28 for allows. Its drop threshold sits well below its lowest true drop, since
+ * the gap is wide, and its redact threshold sits midway. A likely drop below the drop threshold
+ * is still redacted, never allowed. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
   typesafe: { drop: 0.85, redact: 0.5 },
   "openai-decisions": { drop: 0.91, redact: 0.9 },
+  "gemini-decisions": { drop: 0.75, redact: 0.5 },
 };
 
 /** A decision model's call is fast; a hung one should fail over to a retry sooner. */
@@ -109,7 +122,7 @@ const modelStep = z.strictObject({
   api_key: reviewSecret()
     .optional()
     .describe(
-      "The provider key. Required for anthropic, and for openai-compatible without a base_url.",
+      `The provider key. Required for anthropic and the decision models (${DECISION_PROVIDERS.join(", ")}), and for openai-compatible without a base_url.`,
     ),
   base_url: httpUrl
     .optional()
