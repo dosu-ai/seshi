@@ -127,3 +127,62 @@ export interface DecisionProvider {
   readonly endpoint: string;
   decide(request: DecisionRequest): Promise<DecisionAnswer>;
 }
+
+/** One POST to a decision model's HTTP API, shared by the decision models that call `fetch`
+ * directly: the reviewer's timeout and abort, redirects refused (content goes to the configured
+ * endpoint only), and an error body never read, since it can echo the input. Errors map to codes
+ * from their status. Returns the parsed JSON answer. */
+export async function postDecision(
+  fetcher: typeof fetch,
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  body: unknown,
+  request: DecisionRequest,
+): Promise<unknown> {
+  const timeout = AbortSignal.timeout(request.timeoutMs);
+  const signal = request.signal ? AbortSignal.any([timeout, request.signal]) : timeout;
+  const aborted = () => new ProviderError("aborted", false, "aborted");
+  let response: Response;
+  try {
+    response = await fetcher(url, {
+      method: "POST",
+      redirect: "error",
+      signal,
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    if (request.signal?.aborted) throw aborted();
+    if (isTimeout(err)) throw new ProviderError("timeout", true, "the call timed out");
+    throw new ProviderError("network", true, "the provider could not be reached");
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    if (request.signal?.aborted) throw aborted();
+    throw statusError(response.status);
+  }
+  try {
+    return await response.json();
+  } catch (err) {
+    if (request.signal?.aborted) throw aborted();
+    if (isTimeout(err)) throw new ProviderError("timeout", true, "the call timed out");
+    throw new ProviderError("invalid_response", true, "the provider's answer is not JSON");
+  }
+}
+
+/** A decision model's probability for each label, as the two scores, with the model version
+ * that answered when the API names one. */
+export function scoredAnswer(p: { redact: number; drop: number }, model: unknown): DecisionAnswer {
+  return {
+    scores: { flag: Math.min(1, p.redact + p.drop), drop: p.drop },
+    ...(typeof model === "string" && model !== "" ? { model } : {}),
+  };
+}
+
+export function notOneLabel(): ProviderError {
+  return new ProviderError("invalid_answer", true, "the decision model's answer is not one label");
+}
+
+export function refusal(): ProviderError {
+  return new ProviderError("refusal", false, "the decision model refused to answer");
+}
