@@ -71,9 +71,8 @@ async function boot(
 
 /** An upload to `port` that sends its headers now and its body on `finish()`: a request in flight
  * for as long as the test wants. `inFlight` settles on the server's `100 Continue`, which Bun
- * (1.4) sends once the handler starts reading the body, not when it has read the headers: a
- * signal sent after it finds the request in the handler. An answer or a close before it fails
- * `inFlight`, saying so. */
+ * sends once it hands the request to the handler, so a signal sent after it finds the request
+ * there. An answer or a close before it fails `inFlight`, saying so. */
 function slowUpload(port: string): {
   inFlight: Promise<void>;
   response: Promise<number | "closed">;
