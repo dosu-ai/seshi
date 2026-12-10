@@ -8,6 +8,7 @@ import type { CommandContext } from "../commands/index";
 import {
   acquireInstanceLock,
   activeRuntime,
+  assertSandboxPathsSafe,
   pathWithin,
   readLocalCredentials,
   readLocalMeta,
@@ -38,6 +39,7 @@ export interface PushSummary {
   failed: number;
   total: number;
   duration_ms: number;
+  index_wait?: "ok" | "timeout";
   outcomes: PushOutcome[];
 }
 
@@ -173,23 +175,42 @@ export async function postSessionHttp(
 export async function waitForLocalIndex(
   apiUrl: string,
   token: string,
-  expectedMinSessions: number,
+  afterMs: number,
   timeoutMs = 30_000,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
+      const remaining = Math.max(500, Math.min(3_000, deadline - Date.now()));
       const res = await fetch(`${apiUrl}/v1/admin/jobs`, {
         headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(remaining),
       });
       if (res.ok) {
         const doc = (await res.json()) as {
-          jobs?: { name: string; backlog?: Record<string, number> }[];
+          jobs?: {
+            name: string;
+            last?: {
+              last_started?: string;
+              last_finished?: string;
+              last_ok?: string;
+              last_outcome?: string;
+            };
+          }[];
         };
         const search = doc.jobs?.find((j) => j.name === "search-index");
-        const indexed = search?.backlog?.sessions ?? 0;
-        const pending = search?.backlog?.pending ?? 0;
-        if (indexed >= expectedMinSessions && pending === 0) return true;
+        const started = search?.last?.last_started
+          ? Date.parse(search.last.last_started)
+          : Number.NaN;
+        const okAt = search?.last?.last_ok ? Date.parse(search.last.last_ok) : Number.NaN;
+        if (
+          Number.isFinite(started) &&
+          started >= afterMs &&
+          Number.isFinite(okAt) &&
+          okAt >= started
+        ) {
+          return true;
+        }
       }
     } catch {}
     await Bun.sleep(200);
@@ -217,23 +238,9 @@ export async function ingestUploadsIntoSandbox(
   let stored = 0;
   let filtered = 0;
   let failed = 0;
+  let indexWait: "ok" | "timeout" | undefined;
 
   if (rt && creds) {
-    let beforeIndexed = 0;
-    if (options.wait) {
-      try {
-        const res = await fetch(`${rt.api_url}/v1/admin/jobs`, {
-          headers: { authorization: `Bearer ${creds.api_token}` },
-        });
-        if (res.ok) {
-          const doc = (await res.json()) as {
-            jobs?: { name: string; backlog?: Record<string, number> }[];
-          };
-          beforeIndexed = doc.jobs?.find((j) => j.name === "search-index")?.backlog?.sessions ?? 0;
-        }
-      } catch {}
-    }
-
     const concurrency = Math.max(1, Math.min(16, options.concurrency ?? 8));
     let cursor = 0;
     let done = 0;
@@ -266,12 +273,15 @@ export async function ingestUploadsIntoSandbox(
     await Promise.all(Array.from({ length: Math.min(concurrency, uploads.length) }, worker));
 
     if (options.wait && stored > 0) {
+      const uploadedAt = Date.now();
       if (options.progress) ctx.stderr("seshi local: waiting for search index to catch up…");
-      await waitForLocalIndex(rt.api_url, creds.api_token, beforeIndexed + stored);
+      const caughtUp = await waitForLocalIndex(rt.api_url, creds.api_token, uploadedAt);
+      indexWait = caughtUp ? "ok" : "timeout";
     }
   } else {
     const lock = acquireInstanceLock(layout);
     try {
+      assertSandboxPathsSafe(layout);
       const opened = await openLocalInstance(ctx, layout, { port: meta?.port ?? 7300 });
       try {
         const sessions = opened.instance.localSessions(owner, "claimed");
@@ -310,6 +320,7 @@ export async function ingestUploadsIntoSandbox(
         if (stored > 0 && opened.instance.search) {
           if (options.progress) ctx.stderr("seshi local: updating search index…");
           await opened.instance.search.catchUp();
+          if (options.wait) indexWait = "ok";
         }
       } finally {
         await opened.instance.close(3000);
@@ -326,6 +337,7 @@ export async function ingestUploadsIntoSandbox(
     failed,
     total: uploads.length,
     duration_ms: Math.round(performance.now() - t0),
+    ...(indexWait !== undefined ? { index_wait: indexWait } : {}),
     outcomes,
   };
 }
@@ -449,6 +461,7 @@ export async function seedSandbox(
         repo: g.repo,
         branch: g.branch,
         labels: g.labels,
+        replace: true,
         ...(g.parent_session_id ? { parent_session_id: g.parent_session_id } : {}),
       } satisfies Upload,
     };

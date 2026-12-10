@@ -16,6 +16,7 @@ import {
   credentialFor,
   isLoopbackServer,
   type ManagedOrgKey,
+  matchesLoopbackEnvTarget,
   type Purpose,
 } from "./credential";
 import { LOGINS_FILE, Logins, normalizeServer, SECRETS_FILE } from "./logins";
@@ -66,6 +67,20 @@ export function hasLoopbackEnvTarget(env: Record<string, string | undefined>): b
   return Boolean(server && token && isLoopbackServer(server));
 }
 
+function explicitServerFlag(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const w = argv[i] ?? "";
+    if (w === "--") break;
+    if (w === "--server") {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("-")) return next;
+      continue;
+    }
+    if (w.startsWith("--server=")) return w.slice("--server=".length);
+  }
+  return undefined;
+}
+
 /** Load the CLI config and open the logins. Throws the loader's `ConfigError` for a CLI config
  * it cannot use. */
 export function openAccount(ctx: CommandContext): Account {
@@ -73,9 +88,18 @@ export function openAccount(ctx: CommandContext): Account {
   const home = homeOf(env);
   const cliFile = cliConfigPath({ env, home, platform: process.platform });
   const dir = dirname(cliFile);
-  const loaded = hasLoopbackEnvTarget(env)
-    ? loadCliConfig({ env, managed: false })
-    : loadCliConfig({ env, home });
+  const explicitServer = explicitServerFlag(ctx.argv);
+  const loopbackActive = hasLoopbackEnvTarget(env);
+  const targetsOtherServer =
+    loopbackActive &&
+    explicitServer !== undefined &&
+    !matchesLoopbackEnvTarget(env, explicitServer);
+  const loaded =
+    loopbackActive && !targetsOtherServer
+      ? loadCliConfig({ env, managed: false })
+      : targetsOtherServer
+        ? loadCliConfig({ env: { ...env, SESHI_SERVER: undefined }, home })
+        : loadCliConfig({ env, home });
   for (const warning of loaded.warnings) ctx.stderr(`seshi: warning: ${warning}`);
   const secrets =
     ctx.secrets ??

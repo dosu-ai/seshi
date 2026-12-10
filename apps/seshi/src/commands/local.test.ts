@@ -37,6 +37,7 @@ import {
   localDataDir,
   localStoreDir,
   pathWithin,
+  readLocalCredentials,
   readLocalMeta,
   readLockInfo,
   sandboxEnv,
@@ -1274,7 +1275,7 @@ describe("seshi local", () => {
     const firstLoad = await fetch(`http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`);
     expect(firstLoad.status).toBe(200);
     const cookie = firstLoad.headers.get("set-cookie");
-    expect(cookie).toContain("seshi_explore=");
+    expect(cookie).toContain(`seshi_explore_${outcome.running.runtime.port}=`);
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("SameSite=Strict");
     const reload = await fetch(`http://127.0.0.1:${port}/`, {
@@ -1519,5 +1520,141 @@ describe("seshi local", () => {
     expect(env.SESHI_CONFIG).toBeUndefined();
     expect(env.SESHI_NO_SYSTEM_CONFIG).toBe("1");
     expect(env.SESHI_MANAGED_CONFIG).toBe(join(layout.configHome, "seshi", "no-managed.toml"));
+  });
+
+  it("handles browse search duration & pagination, port-scoped derived cookie, repeated --wait seed, reset safety/token retention, dry-run, busy down, and instance validation", async () => {
+    const env = baseEnv();
+
+    // 1. Invalid SESHI_LOCAL_INSTANCE is rejected before touching disk
+    const badInst = await runCli(["local", "status", "--json"], {
+      ...env,
+      SESHI_LOCAL_INSTANCE: "../escape",
+    });
+    expect(badInst.code).toBe(EXIT.usage);
+
+    // 2. push --dry-run does not create an uninitialized sandbox directory
+    const dryDir = join(root, "never-created-sandbox");
+    const fixture = join(root, "dry-fixture.jsonl");
+    writeFileSync(fixture, buildSampleTranscript(process.platform));
+    const dryPush = await runCli(
+      ["local", "push", fixture, "--dir", dryDir, "--dry-run", "--json"],
+      env,
+    );
+    expect(dryPush.code, dryPush.err).toBe(EXIT.ok);
+    expect(existsSync(dryDir)).toBe(false);
+
+    // 3. Start sandbox with 5 seeded sessions, test /api/browse?q=...&since=30d, pagination, and cookie
+    const outcome = await startLocalInstance(makeCtx([], env).ctx, {
+      dir: sandboxDir,
+      port: 0,
+      assets: FAKE_ASSETS,
+      seed: "sample",
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    openInstances.push(outcome.running);
+    const r = outcome.running;
+    const port = r.runtime.port;
+
+    // Seed 5 sessions with --wait TWICE (second run re-uploads deterministic IDs; must finish fast!)
+    const t0 = Date.now();
+    const s1 = await runCli(
+      ["local", "seed", "--dir", sandboxDir, "--count", "5", "--seed", "7", "--wait", "--json"],
+      env,
+    );
+    expect(s1.code, s1.err).toBe(EXIT.ok);
+    expect(JSON.parse(s1.out).index_wait).toBe("ok");
+
+    const s2 = await runCli(
+      ["local", "seed", "--dir", sandboxDir, "--count", "5", "--seed", "7", "--wait", "--json"],
+      env,
+    );
+    expect(s2.code, s2.err).toBe(EXIT.ok);
+    expect(JSON.parse(s2.out).index_wait).toBe("ok");
+    expect(Date.now() - t0).toBeLessThan(15_000);
+
+    // /api/browse?q=case&since=30d&limit=2 returns results AND cursor, and paginates with after=cursor
+    const page1Res = await fetch(`${r.apiUrl}/api/browse?q=case&since=30d&limit=2`, {
+      headers: { [TOKEN_HEADER]: r.creds.ui_token },
+    });
+    expect(page1Res.status).toBe(200);
+    const page1 = (await page1Res.json()) as {
+      mode: string;
+      error?: string;
+      sessions: { session_id: string }[];
+      cursor?: string;
+    };
+    expect(page1.error).toBeUndefined();
+    expect(page1.mode).toBe("search");
+    expect(page1.sessions.length).toBe(2);
+    expect(page1.cursor).toBeTruthy();
+
+    const page2Res = await fetch(
+      `${r.apiUrl}/api/browse?q=case&since=30d&limit=2&after=${encodeURIComponent(page1.cursor as string)}`,
+      { headers: { [TOKEN_HEADER]: r.creds.ui_token } },
+    );
+    expect(page2Res.status).toBe(200);
+    const page2 = (await page2Res.json()) as { sessions: { session_id: string }[] };
+    expect(page2.sessions.length).toBeGreaterThan(0);
+    expect(page2.sessions[0]?.session_id).not.toBe(page1.sessions[0]?.session_id);
+
+    // Reload cookie is port-scoped and derived (never exposes ui_token, rejected by /api/*)
+    const firstPage = await fetch(`${r.apiUrl}/?token=${encodeURIComponent(r.creds.ui_token)}`);
+    expect(firstPage.status).toBe(200);
+    const setCookie = firstPage.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain(`seshi_explore_${port}=`);
+    expect(setCookie).not.toContain(r.creds.ui_token);
+    const cookiePair = setCookie.split(";")[0] ?? "";
+    const cookieVal = decodeURIComponent(cookiePair.slice(cookiePair.indexOf("=") + 1));
+    expect(cookieVal).not.toBe(r.creds.ui_token);
+
+    const apiWithCookieVal = await fetch(`${r.apiUrl}/api/browse`, {
+      headers: { [TOKEN_HEADER]: cookieVal },
+    });
+    expect(apiWithCookieVal.status).toBe(401);
+
+    const reloaded = await fetch(`${r.apiUrl}/`, { headers: { cookie: cookiePair } });
+    expect(reloaded.status).toBe(200);
+    const reloadedHtml = await reloaded.text();
+    expect(reloadedHtml).not.toContain(r.creds.ui_token);
+
+    const beforeCreds = readLocalCredentials(r.layout.credentialsFile);
+    expect(beforeCreds).toBeDefined();
+    await r.close();
+    openInstances.pop();
+
+    // 4. `down` refuses to kill an active lock holder that has no running server runtime
+    const writeLock = acquireInstanceLock(r.layout);
+    try {
+      const busyDown = await runCli(["local", "down", "--dir", sandboxDir, "--json"], env);
+      expect(busyDown.code).toBe(EXIT.conflict);
+      expect(JSON.parse(busyDown.err).error.code).toBe("busy");
+    } finally {
+      writeLock.release();
+    }
+
+    // 5. `reset --seed sample` preserves api_token and otlp_token
+    const resetKeepTokens = await runCli(
+      ["local", "reset", "--dir", sandboxDir, "--seed", "sample", "--yes", "--json"],
+      env,
+    );
+    expect(resetKeepTokens.code, resetKeepTokens.err).toBe(EXIT.ok);
+    const afterCreds = readLocalCredentials(r.layout.credentialsFile);
+    expect(afterCreds?.api_token).toBe(beforeCreds?.api_token);
+    expect(afterCreds?.otlp_token).toBe(beforeCreds?.otlp_token);
+
+    // 6. `reset --seed sample` refuses a symlinked cache dir without touching target
+    const outsideTarget = join(root, "outside-cache");
+    mkdirSync(join(outsideTarget, "seshi"), { recursive: true });
+    writeFileSync(join(outsideTarget, "seshi", "keep.txt"), "precious");
+    rmSync(r.layout.cacheHome, { recursive: true, force: true });
+    symlinkSync(outsideTarget, r.layout.cacheHome);
+
+    const unsafeReset = await runCli(
+      ["local", "reset", "--dir", sandboxDir, "--seed", "sample", "--yes", "--json"],
+      env,
+    );
+    expect(unsafeReset.code).toBe(EXIT.config);
+    expect(existsSync(join(outsideTarget, "seshi", "keep.txt"))).toBe(true);
   });
 });

@@ -39,6 +39,17 @@ function eventCard(ev: SessionEvent): HTMLElement {
     });
     bodyWrap.append(toggle);
   }
+  if (ev.cut && ev.cut > 0) {
+    bodyWrap.append(
+      h(
+        "p",
+        { class: "muted small" },
+        `… ${ev.cut.toLocaleString("en-US")} more characters not shown (read with `,
+        h("code", null, `--event ${ev.seq} --offset ${(ev.offset ?? 0) + ev.text.length}`),
+        ")",
+      ),
+    );
+  }
   return h(
     "article",
     { class: roleClass },

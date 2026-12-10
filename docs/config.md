@@ -875,10 +875,14 @@ resolved once, when the session is first seen, and kept: see
 ```
 
 `SESHI_SESSION_ID`, `SESHI_AGENT` and `SESHI_NO_UPLOADER` are capture's own variables, not
-settings; both loaders pass over them (with `SESHI_CONFIG` and `SESHI_MANAGED_CONFIG`). Claude Code sets the first two for
-every command it runs in a captured session, so the `/session-capture` skill can name the session.
-They also pass over `SESHI_TOKEN`, a name scripts use for the token they pipe to
-`seshi login --token -`: seshi never reads a token from the environment itself.
+settings; both loaders pass over them (with `SESHI_CONFIG`, `SESHI_MANAGED_CONFIG`,
+`SESHI_NO_SYSTEM_CONFIG`, `SESHI_LOCAL_DIR` and `SESHI_LOCAL_INSTANCE`). Claude Code sets the
+first two for every command it runs in a captured session, so the `/session-capture` skill can name
+the session. `SESHI_NO_SYSTEM_CONFIG=1` skips `/etc/seshi/seshi.toml` (used by `seshi local`), and
+`SESHI_LOCAL_DIR` / `SESHI_LOCAL_INSTANCE` select a sandbox directory or named instance for
+`seshi local`. Both loaders also pass over `SESHI_TOKEN`; the CLI ignores `SESHI_TOKEN` for remote
+servers (keychain/login only, except `seshi mcp`) and honors it only when `SESHI_SERVER` is a
+matching loopback URL (set by `eval "$(seshi local env)"`).
 
 ### The managed config (fleet rollout)
 

@@ -1,5 +1,5 @@
 import { exchangeIdToken, ServerError } from "@seshi/client";
-import type { LoginProfile, Logins } from "./logins";
+import { type LoginProfile, type Logins, normalizeServer } from "./logins";
 import { peekClaims, refreshIdToken, SignInError } from "./oidc";
 import { type ConfiguredUser, resolveUser } from "./user";
 
@@ -167,6 +167,22 @@ export function isLoopbackServer(server: string): boolean {
   }
 }
 
+export function matchesLoopbackEnvTarget(
+  env: Record<string, string | undefined>,
+  server: string,
+): boolean {
+  const envServer = env.SESHI_SERVER?.trim();
+  const envToken = env.SESHI_TOKEN?.trim();
+  if (!envServer || !envToken || !isLoopbackServer(envServer) || !isLoopbackServer(server)) {
+    return false;
+  }
+  try {
+    return normalizeServer(server) === normalizeServer(envServer);
+  } catch {
+    return false;
+  }
+}
+
 /** The credential for `server` and `purpose`. Throws `NotSignedIn` when there is none. */
 export async function credentialFor(
   options: CredentialOptions,
@@ -174,7 +190,7 @@ export async function credentialFor(
   purpose: Purpose,
 ): Promise<Credential> {
   const envToken = options.env.SESHI_TOKEN?.trim();
-  if (envToken && isLoopbackServer(server)) {
+  if (envToken && matchesLoopbackEnvTarget(options.env, server)) {
     return {
       server,
       token: envToken,

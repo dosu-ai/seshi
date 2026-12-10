@@ -1,5 +1,15 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readState, sessionKey, shellWord, updateState } from "@seshi/capture";
@@ -10,7 +20,7 @@ import { writePrivateFile } from "../account/secrets";
 import { openBackend } from "../backend";
 import { EXIT, type ExitCode } from "../cli/exit";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
-import { selfCommand, spawnDetached } from "../cli/spawn";
+import { selfCommand } from "../cli/spawn";
 import { printable, styleFor } from "../cli/style";
 import type { Assets } from "../explore/assets";
 import { pushFilesToSandbox, seedSandbox } from "../local/ingest";
@@ -955,6 +965,7 @@ export interface RunningLocal {
   otlpUrl: string;
   creds: LocalCredentials;
   runtime: LocalRuntimeInfo;
+  countSessions(): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -1386,6 +1397,15 @@ export async function startLocalInstance(
         otlpUrl: runningHttp.otlpUrl,
         creds,
         runtime,
+        async countSessions() {
+          try {
+            if (openedInstance.instance.search) {
+              const st = await openedInstance.instance.search.status();
+              if (typeof st.sessions === "number") return st.sessions;
+            }
+          } catch {}
+          return sessionsCount;
+        },
         async close() {
           if (closed) return;
           closed = true;
@@ -1491,6 +1511,15 @@ async function runStart(ctx: CommandContext, args: LocalStartArgs): Promise<numb
       return EXIT.conflict;
     }
 
+    const rootCheck = validateSandboxRootForStart(root);
+    if (!rootCheck.ok) {
+      return fail(ctx, args.json, EXIT.config, "unsafe_sandbox", rootCheck.reason);
+    }
+    if (!existsSync(layout.root)) {
+      mkdirSync(layout.root, { recursive: true, mode: 0o700 });
+    }
+    const logOffset = existsSync(layout.logFile) ? statSync(layout.logFile).size : 0;
+    const logFd = openSync(layout.logFile, "a", 0o600);
     const childArgs = [
       ...selfCommand(),
       "local",
@@ -1505,15 +1534,68 @@ async function runStart(ctx: CommandContext, args: LocalStartArgs): Promise<numb
       ...(args.rm ? ["--rm"] : []),
       ...(args.seed ? ["--seed", args.seed] : []),
     ];
-    await spawnDetached(childArgs, ctx.env);
+    const [program, ...programArgs] = childArgs;
+    const child = spawn(program as string, programArgs, {
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+      env: ctx.env as NodeJS.ProcessEnv,
+      windowsHide: true,
+    });
+    closeSync(logFd);
+
+    let spawnError: Error | undefined;
+    let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    child.once("error", (err) => {
+      spawnError = err;
+    });
+    child.once("exit", (code, signal) => {
+      exited = { code, signal };
+    });
+
+    const readNewLogTail = (): string => {
+      try {
+        const text = readFileSync(layout.logFile, "utf8").slice(logOffset).trim();
+        const lines = text
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        return lines.slice(-6).join(" | ");
+      } catch {
+        return "";
+      }
+    };
 
     const deadline = Date.now() + 15_000;
     let readyRt: LocalRuntimeInfo | undefined;
     while (Date.now() < deadline) {
+      if (spawnError) {
+        return fail(
+          ctx,
+          args.json,
+          EXIT.failure,
+          "startup_failed",
+          `could not spawn detached sandbox: ${spawnError.message}`,
+        );
+      }
+      if (exited) {
+        const detail = readNewLogTail();
+        return fail(
+          ctx,
+          args.json,
+          exited.code && exited.code > 0 ? (exited.code as ExitCode) : EXIT.failure,
+          "startup_failed",
+          detail
+            ? `detached sandbox exited (${exited.code ?? exited.signal}): ${detail}`
+            : `detached sandbox exited before becoming ready (code ${exited.code ?? exited.signal}; check ${layout.logFile})`,
+        );
+      }
       const rt = activeRuntime(layout);
-      if (rt) {
+      if (rt && (child.pid === undefined || rt.pid === child.pid)) {
         try {
-          const res = await fetch(`${rt.api_url}/healthz`);
+          const remaining = Math.max(500, Math.min(3_000, deadline - Date.now()));
+          const res = await fetch(`${rt.api_url}/healthz`, {
+            signal: AbortSignal.timeout(remaining),
+          });
           if (res.ok) {
             readyRt = rt;
             break;
@@ -1523,21 +1605,33 @@ async function runStart(ctx: CommandContext, args: LocalStartArgs): Promise<numb
       await Bun.sleep(150);
     }
     if (!readyRt) {
+      if (child.pid !== undefined && isPidAlive(child.pid)) {
+        try {
+          process.kill(child.pid, "SIGTERM");
+        } catch {}
+      }
+      child.unref();
+      const detail = readNewLogTail();
       return fail(
         ctx,
         args.json,
         EXIT.failure,
         "startup_timeout",
-        `detached sandbox did not become ready in time (check ${layout.logFile})`,
+        detail
+          ? `detached sandbox did not become ready in time: ${detail}`
+          : `detached sandbox did not become ready in time (check ${layout.logFile})`,
       );
     }
+    child.unref();
     const meta = readLocalMeta(layout.metaFile);
     const creds = readLocalCredentials(layout.credentialsFile);
     let count = 0;
     if (creds) {
       try {
+        const remaining = Math.max(500, Math.min(3_000, deadline - Date.now()));
         const res = await fetch(`${readyRt.api_url}/v1/admin/jobs`, {
           headers: { authorization: `Bearer ${creds.api_token}` },
+          signal: AbortSignal.timeout(remaining),
         });
         if (res.ok) {
           const doc = (await res.json()) as {
@@ -1751,35 +1845,37 @@ async function runStart(ctx: CommandContext, args: LocalStartArgs): Promise<numb
     if (stopping) return;
     stopping = true;
     void (async () => {
-      let finalCount = sessionsCount;
-      try {
-        finalCount = await countStoredSessions(
-          running.explore.api
-            ? {
-                sql: (req) =>
-                  fetch(`${apiUrl}/v1/sql`, {
-                    method: "POST",
-                    headers: {
-                      authorization: `Bearer ${running.creds.api_token}`,
-                      "content-type": "application/json",
-                    },
-                    body: JSON.stringify(req),
-                  }).then((r) => r.json() as Promise<{ rows: unknown[][] }>),
-                listSessions: async () => ({ sessions: [] }),
-              }
-            : { sql: async () => ({ rows: [] }), listSessions: async () => ({ sessions: [] }) },
-        );
-      } catch {}
+      const finalCount = await Promise.race([
+        running.countSessions(),
+        Bun.sleep(1_000).then(() => sessionsCount),
+      ]);
       await running.close();
+      let ephemeralDeleted = false;
+      let ephemeralKeptReason: string | undefined;
       if (removeOnExit) {
         const realDest = resolveRealDestination(ctx);
-        const check = validateResetTarget(layout.root, realDest.ok ? realDest.protectedPaths : []);
-        if (check.ok && check.exists) deleteSandboxDir(check.canonical);
+        if (!realDest.ok) {
+          ephemeralKeptReason = `could not verify real CLI config (${realDest.message})`;
+        } else {
+          const check = validateResetTarget(layout.root, realDest.protectedPaths);
+          if (check.ok && check.exists) {
+            deleteSandboxDir(check.canonical);
+            ephemeralDeleted = true;
+          } else if (!check.ok) {
+            ephemeralKeptReason = check.message;
+          }
+        }
       }
       if (!args.json && !args.detachedChild) {
         ctx.stdout("");
         if (removeOnExit) {
-          ctx.stdout(`Stopped and deleted ephemeral sandbox ${showPath(layout.root)}.`);
+          if (ephemeralDeleted) {
+            ctx.stdout(`Stopped and deleted ephemeral sandbox ${showPath(layout.root)}.`);
+          } else {
+            ctx.stderr(
+              `seshi: stopped ephemeral sandbox, but kept ${showPath(layout.root)}: ${ephemeralKeptReason ?? "verification failed"}`,
+            );
+          }
         } else {
           ctx.stdout(
             `Stopped local sandbox. ${finalCount} session${finalCount === 1 ? "" : "s"} persisted in ${showPath(layout.bucket)}.`,
@@ -1808,7 +1904,16 @@ async function runDown(ctx: CommandContext, args: LocalDownArgs): Promise<number
   const rt = activeRuntime(layout);
   const shouldRm = args.rm || rt?.ephemeral === true;
 
-  if (!lock || !isPidAlive(lock.pid)) {
+  if (!rt) {
+    if (lock && isPidAlive(lock.pid)) {
+      return fail(
+        ctx,
+        args.json,
+        EXIT.conflict,
+        "busy",
+        `sandbox at ${root} is busy (pid ${lock.pid} is writing; no running server to stop)`,
+      );
+    }
     if (shouldRm && existsSync(layout.root)) {
       return runDeleteSandbox(ctx, { kind: "rm", dir: root, yes: true, json: args.json });
     }
@@ -1818,49 +1923,67 @@ async function runDown(ctx: CommandContext, args: LocalDownArgs): Promise<number
     return EXIT.ok;
   }
 
+  const targetPid = rt.pid;
   try {
-    process.kill(lock.pid, "SIGTERM");
+    process.kill(targetPid, "SIGTERM");
   } catch (err) {
     return fail(
       ctx,
       args.json,
       EXIT.failure,
       "stop_failed",
-      `could not stop pid ${lock.pid}: ${err instanceof Error ? err.message : String(err)}`,
+      `could not stop pid ${targetPid}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
   const deadline = Date.now() + 8_000;
-  while (Date.now() < deadline && isPidAlive(lock.pid)) {
+  while (Date.now() < deadline && isPidAlive(targetPid)) {
     await Bun.sleep(100);
   }
-  if (isPidAlive(lock.pid)) {
+  if (isPidAlive(targetPid)) {
     return fail(
       ctx,
       args.json,
       EXIT.failure,
       "stop_timeout",
-      `pid ${lock.pid} did not exit within 8s (run \`kill -9 ${lock.pid}\` if stuck)`,
+      `pid ${targetPid} did not exit within 8s (run \`kill -9 ${targetPid}\` if stuck)`,
     );
   }
 
   let removed = false;
+  let keptReason: string | undefined;
   if (shouldRm && existsSync(layout.root)) {
     const realDest = resolveRealDestination(ctx);
-    if (realDest.ok) {
+    if (!realDest.ok) {
+      keptReason = `could not verify real CLI config (${realDest.message})`;
+    } else {
       const check = validateResetTarget(root, realDest.protectedPaths);
       if (check.ok && check.exists) {
         deleteSandboxDir(check.canonical);
         removed = true;
+      } else if (!check.ok) {
+        keptReason = check.message;
       }
     }
-  } else if (!existsSync(layout.root) && rt?.ephemeral) {
+  } else if (!existsSync(layout.root) && rt.ephemeral) {
     removed = true;
   }
 
-  emit(ctx, args.json, { stopped: true, pid: lock.pid, dir: root, removed }, () => [
-    `Stopped seshi local (pid ${lock.pid})${removed ? ` and removed ${root}` : ""}.`,
-  ]);
+  emit(
+    ctx,
+    args.json,
+    {
+      stopped: true,
+      pid: targetPid,
+      dir: root,
+      removed,
+      ...(keptReason ? { kept_reason: keptReason } : {}),
+    },
+    () => [
+      `Stopped seshi local (pid ${targetPid})${removed ? ` and removed ${root}` : ""}.`,
+      ...(keptReason ? [`  Kept ${root}: ${keptReason}`] : []),
+    ],
+  );
   return EXIT.ok;
 }
 
@@ -1879,11 +2002,11 @@ async function runStatus(ctx: CommandContext, args: LocalStatusArgs): Promise<nu
   }
 
   let sessionsCount: number | undefined;
-  let pending: number | undefined;
   if (rt && creds) {
     try {
       const res = await fetch(`${rt.api_url}/v1/admin/jobs`, {
         headers: { authorization: `Bearer ${creds.api_token}` },
+        signal: AbortSignal.timeout(3_000),
       });
       if (res.ok) {
         const doc = (await res.json()) as {
@@ -1891,7 +2014,6 @@ async function runStatus(ctx: CommandContext, args: LocalStatusArgs): Promise<nu
         };
         const search = doc.jobs?.find((j) => j.name === "search-index");
         if (typeof search?.backlog?.sessions === "number") sessionsCount = search.backlog.sessions;
-        if (typeof search?.backlog?.pending === "number") pending = search.backlog.pending;
       }
     } catch {}
   } else if (existsSync(join(layout.bucket, "seshi.json"))) {
@@ -1914,7 +2036,6 @@ async function runStatus(ctx: CommandContext, args: LocalStatusArgs): Promise<nu
     bucket_url: layout.bucketUrl,
     owner: meta?.owner ?? creds?.owner ?? "local",
     ...(sessionsCount !== undefined ? { sessions_count: sessionsCount } : {}),
-    ...(pending !== undefined ? { index_pending: pending } : {}),
     ...(rt
       ? {
           pid: rt.pid,
@@ -1935,9 +2056,7 @@ async function runStatus(ctx: CommandContext, args: LocalStatusArgs): Promise<nu
       : `seshi local: stopped`,
     `  Data       ${layout.root}`,
     `  Owner      ${doc.owner}`,
-    ...(sessionsCount !== undefined
-      ? [`  Sessions   ${sessionsCount}${pending && pending > 0 ? ` (${pending} indexing…)` : ""}`]
-      : []),
+    ...(sessionsCount !== undefined ? [`  Sessions   ${sessionsCount}`] : []),
     ...(rt
       ? [
           `  UI         ${rt.ui_url}`,
@@ -2109,70 +2228,126 @@ async function runLogs(ctx: CommandContext, args: LocalLogsArgs): Promise<number
 async function ensureSandboxInitializedForWrite(
   ctx: CommandContext,
   layout: SandboxLayout,
-): Promise<boolean> {
-  if (existsSync(layout.metaFile) && existsSync(join(layout.bucket, "seshi.json"))) return true;
-  const check = validateSandboxRootForStart(layout.root);
-  if (!check.ok) return false;
-  const owner = resolveLocalOwner(ctx.env);
-  const meta: LocalMeta = {
-    schema: LOCAL_SCHEMA_V2,
-    created_at: new Date().toISOString(),
-    seshi_version: VERSION,
-    owner,
-    sample_session_id: SAMPLE_SESSION_ID,
-    sample_seeded: true,
-  };
-  writeLocalMeta(layout.metaFile, meta);
-  ensureSandboxDirs(layout);
-  writeLocalCliConfig(layout, owner);
-  const opened = await openLocalInstance(ctx, layout, { port: DEFAULT_LOCAL_PORT });
-  try {
-    await ensureLocalCredentials(layout, opened.instance, owner);
-  } finally {
-    await opened.instance.close(2000);
+): Promise<{ ok: true } | { ok: false; code: ExitCode; kind: string; message: string }> {
+  if (existsSync(layout.metaFile) && existsSync(join(layout.bucket, "seshi.json"))) {
+    return { ok: true };
   }
-  return true;
+  const check = validateSandboxRootForStart(layout.root);
+  if (!check.ok) {
+    return { ok: false, code: EXIT.config, kind: "unsafe_sandbox", message: check.reason };
+  }
+
+  let lock: InstanceLock;
+  try {
+    lock = acquireInstanceLock(layout);
+  } catch (err) {
+    if (err instanceof AlreadyRunningError) {
+      if (activeRuntime(layout) && existsSync(join(layout.bucket, "seshi.json"))) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        code: EXIT.conflict,
+        kind: "busy",
+        message: `sandbox at ${layout.root} is busy (pid ${err.info.pid}); retry once it finishes`,
+      };
+    }
+    return {
+      ok: false,
+      code: EXIT.failure,
+      kind: "lock",
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  try {
+    if (existsSync(layout.metaFile) && existsSync(join(layout.bucket, "seshi.json"))) {
+      return { ok: true };
+    }
+    const owner = resolveLocalOwner(ctx.env);
+    const meta: LocalMeta = {
+      schema: LOCAL_SCHEMA_V2,
+      created_at: new Date().toISOString(),
+      seshi_version: VERSION,
+      owner,
+      sample_session_id: SAMPLE_SESSION_ID,
+      sample_seeded: true,
+    };
+    writeLocalMeta(layout.metaFile, meta);
+    ensureSandboxDirs(layout);
+    writeLocalCliConfig(layout, owner);
+    const opened = await openLocalInstance(ctx, layout, { port: DEFAULT_LOCAL_PORT });
+    try {
+      await ensureLocalCredentials(layout, opened.instance, owner);
+    } finally {
+      await opened.instance.close(2000);
+    }
+    return { ok: true };
+  } finally {
+    lock.release();
+  }
 }
 
 async function runPush(ctx: CommandContext, args: LocalPushArgs): Promise<number> {
   const root = resolveSandboxRoot(ctx.env, args);
   const layout = sandboxLayout(root);
-  if (!(await ensureSandboxInitializedForWrite(ctx, layout))) {
-    return fail(
-      ctx,
-      args.json,
-      EXIT.config,
-      "unsafe_sandbox",
-      `cannot initialize sandbox at ${root}`,
-    );
+  if (!args.dryRun) {
+    const init = await ensureSandboxInitializedForWrite(ctx, layout);
+    if (!init.ok) {
+      return fail(ctx, args.json, init.code, init.kind, init.message);
+    }
+    try {
+      assertSandboxLayoutSafe(layout);
+    } catch (err) {
+      return fail(
+        ctx,
+        args.json,
+        EXIT.config,
+        "unsafe_sandbox",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   }
+  let summary: Awaited<ReturnType<typeof pushFilesToSandbox>>;
   try {
-    assertSandboxLayoutSafe(layout);
+    summary = await pushFilesToSandbox(ctx, layout, args.paths, {
+      ...(args.agent ? { agent: args.agent } : {}),
+      ...(args.repo ? { repo: args.repo } : {}),
+      ...(args.branch ? { branch: args.branch } : {}),
+      ...(args.owner ? { owner: args.owner } : {}),
+      labels: args.labels,
+      private: args.private,
+      dryRun: args.dryRun,
+      wait: args.wait,
+      progress: !args.json,
+    });
   } catch (err) {
+    if (err instanceof AlreadyRunningError) {
+      return fail(
+        ctx,
+        args.json,
+        EXIT.conflict,
+        "busy",
+        `sandbox at ${root} is busy (pid ${err.info.pid}); retry once it finishes`,
+      );
+    }
     return fail(
       ctx,
       args.json,
-      EXIT.config,
-      "unsafe_sandbox",
+      EXIT.failure,
+      "push_failed",
       err instanceof Error ? err.message : String(err),
     );
   }
-  const summary = await pushFilesToSandbox(ctx, layout, args.paths, {
-    ...(args.agent ? { agent: args.agent } : {}),
-    ...(args.repo ? { repo: args.repo } : {}),
-    ...(args.branch ? { branch: args.branch } : {}),
-    ...(args.owner ? { owner: args.owner } : {}),
-    labels: args.labels,
-    private: args.private,
-    dryRun: args.dryRun,
-    wait: args.wait,
-    progress: !args.json,
-  });
+  const waitTimedOut = summary.index_wait === "timeout";
   const style = await styleFor(ctx, { json: args.json });
   emit(ctx, args.json, { dry_run: args.dryRun, dir: layout.root, ...summary }, () => [
     args.dryRun
       ? `${style.status("Dry run", "progress")}: would push ${summary.stored} session${summary.stored === 1 ? "" : "s"} (${summary.skipped} skipped)`
-      : `${style.status("Pushed", summary.failed > 0 ? "warn" : "success")} ${summary.stored} session${summary.stored === 1 ? "" : "s"} in ${summary.duration_ms}ms${summary.filtered > 0 ? ` · ${summary.filtered} filtered` : ""}${summary.skipped > 0 ? ` · ${summary.skipped} skipped` : ""}${summary.failed > 0 ? ` · ${summary.failed} failed` : ""}`,
+      : `${style.status("Pushed", summary.failed > 0 || waitTimedOut ? "warn" : "success")} ${summary.stored} session${summary.stored === 1 ? "" : "s"} in ${summary.duration_ms}ms${summary.filtered > 0 ? ` · ${summary.filtered} filtered` : ""}${summary.skipped > 0 ? ` · ${summary.skipped} skipped` : ""}${summary.failed > 0 ? ` · ${summary.failed} failed` : ""}`,
+    ...(waitTimedOut
+      ? ["  warning: search index did not catch up before timeout (sessions were stored)"]
+      : []),
     ...summary.outcomes
       .filter((o) => o.status === "failed" || o.status === "skipped")
       .slice(0, 10)
@@ -2181,20 +2356,15 @@ async function runPush(ctx: CommandContext, args: LocalPushArgs): Promise<number
           `  ${o.status}: ${printable(o.path ?? o.session_id)}${o.reason ? ` (${printable(o.reason)})` : ""}`,
       ),
   ]);
-  return summary.failed > 0 ? EXIT.failure : EXIT.ok;
+  return summary.failed > 0 || waitTimedOut ? EXIT.failure : EXIT.ok;
 }
 
 async function runSeed(ctx: CommandContext, args: LocalSeedArgs): Promise<number> {
   const root = resolveSandboxRoot(ctx.env, args);
   const layout = sandboxLayout(root);
-  if (!(await ensureSandboxInitializedForWrite(ctx, layout))) {
-    return fail(
-      ctx,
-      args.json,
-      EXIT.config,
-      "unsafe_sandbox",
-      `cannot initialize sandbox at ${root}`,
-    );
+  const init = await ensureSandboxInitializedForWrite(ctx, layout);
+  if (!init.ok) {
+    return fail(ctx, args.json, init.code, init.kind, init.message);
   }
   try {
     assertSandboxLayoutSafe(layout);
@@ -2207,38 +2377,62 @@ async function runSeed(ctx: CommandContext, args: LocalSeedArgs): Promise<number
       err instanceof Error ? err.message : String(err),
     );
   }
-  const summary = await seedSandbox(
-    ctx,
-    layout,
-    {
-      count: args.count,
-      agents: args.agents,
-      repos: args.repos,
-      days: args.days,
-      turns: args.turns,
-      seed: args.seed,
-      secrets: args.secrets,
-      errorRate: args.errorRate,
-      subagents: args.subagents,
-    },
-    {
-      ...(args.owner ? { owner: args.owner } : {}),
-      wait: args.wait,
-      progress: !args.json,
-    },
-  );
+  let summary: Awaited<ReturnType<typeof seedSandbox>>;
+  try {
+    summary = await seedSandbox(
+      ctx,
+      layout,
+      {
+        count: args.count,
+        agents: args.agents,
+        repos: args.repos,
+        days: args.days,
+        turns: args.turns,
+        seed: args.seed,
+        secrets: args.secrets,
+        errorRate: args.errorRate,
+        subagents: args.subagents,
+      },
+      {
+        ...(args.owner ? { owner: args.owner } : {}),
+        wait: args.wait,
+        progress: !args.json,
+      },
+    );
+  } catch (err) {
+    if (err instanceof AlreadyRunningError) {
+      return fail(
+        ctx,
+        args.json,
+        EXIT.conflict,
+        "busy",
+        `sandbox at ${root} is busy (pid ${err.info.pid}); retry once it finishes`,
+      );
+    }
+    return fail(
+      ctx,
+      args.json,
+      EXIT.failure,
+      "seed_failed",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  const waitTimedOut = summary.index_wait === "timeout";
   const style = await styleFor(ctx, { json: args.json });
   emit(ctx, args.json, { dir: layout.root, seed: args.seed, ...summary }, () => [
-    `${style.status("Seeded", summary.failed > 0 ? "warn" : "success")} ${summary.stored} session${summary.stored === 1 ? "" : "s"} in ${summary.duration_ms}ms (seed=${args.seed}, ${summary.repos} repo${summary.repos === 1 ? "" : "s"}, ${Object.entries(
+    `${style.status("Seeded", summary.failed > 0 || waitTimedOut ? "warn" : "success")} ${summary.stored} session${summary.stored === 1 ? "" : "s"} in ${summary.duration_ms}ms (seed=${args.seed}, ${summary.repos} repo${summary.repos === 1 ? "" : "s"}, ${Object.entries(
       summary.agents,
     )
       .map(([a, n]) => `${a}=${n}`)
       .join(", ")})`,
     ...(summary.failed > 0 ? [`  ${summary.failed} failed`] : []),
+    ...(waitTimedOut
+      ? ["  warning: search index did not catch up before timeout (sessions were stored)"]
+      : []),
     `  Browse:  seshi local${formatTargetFlags(args)} open`,
     `  Search:  seshi local${formatTargetFlags(args)} search "pool timeout"`,
   ]);
-  return summary.failed > 0 ? EXIT.failure : EXIT.ok;
+  return summary.failed > 0 || waitTimedOut ? EXIT.failure : EXIT.ok;
 }
 
 async function runPassthrough(
@@ -2420,7 +2614,23 @@ async function runDeleteSandbox(
     }
 
     if (args.kind === "reset" && args.seed !== undefined) {
-      rmSync(layout.bucket, { recursive: true, force: true });
+      try {
+        assertSandboxPathsSafe(layout);
+      } catch (err) {
+        return fail(
+          ctx,
+          args.json,
+          EXIT.config,
+          "unsafe_path",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      if (existsSync(layout.bucket)) {
+        for (const entry of readdirSync(layout.bucket)) {
+          if (entry === "tokens" || entry === "seshi.json") continue;
+          rmSync(join(layout.bucket, entry), { recursive: true, force: true });
+        }
+      }
       rmSync(join(layout.cacheHome, "seshi"), { recursive: true, force: true });
       rmSync(join(layout.stateHome, "seshi"), { recursive: true, force: true });
       rmSync(layout.sampleFile, { force: true });
@@ -2518,6 +2728,22 @@ export async function run(ctx: CommandContext): Promise<number | undefined> {
   if (parsed.kind === "help") {
     ctx.stdout(USAGE);
     return EXIT.ok;
+  }
+  const envInstance = ctx.env.SESHI_LOCAL_INSTANCE?.trim();
+  if (
+    envInstance &&
+    !("dir" in parsed && parsed.dir !== undefined) &&
+    !("instance" in parsed && parsed.instance !== undefined) &&
+    !isValidInstanceName(envInstance)
+  ) {
+    const json = "json" in parsed ? parsed.json === true : takeJson(ctx.argv).json;
+    return fail(
+      ctx,
+      json,
+      EXIT.usage,
+      "usage",
+      `invalid SESHI_LOCAL_INSTANCE ${JSON.stringify(envInstance)}: use 1-64 letters, digits, ".", "_", or "-"`,
+    );
   }
   switch (parsed.kind) {
     case "start":

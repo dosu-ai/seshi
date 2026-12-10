@@ -151,10 +151,11 @@ export const SANDBOX_SEPARATE_NOTE =
   "The sample session stays in the sandbox (seshi local search …); seshi search covers your real sessions from now on.";
 
 export async function runLocalCaptureSetup(
-  ctx: CommandContext,
+  rawCtx: CommandContext,
   args: LocalCaptureSetupArgs,
   commandLabel = "seshi setup --local",
 ): Promise<number> {
+  const ctx: CommandContext = { ...rawCtx, env: withoutLoopbackEnvTarget(rawCtx.env) };
   const home = ctx.env.HOME || ctx.env.USERPROFILE || "";
   const showPath = (p: string) => (home ? shortenPath(p, home) : p);
   const style = await styleFor(ctx, { json: args.json });

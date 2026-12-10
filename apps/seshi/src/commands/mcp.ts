@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { HttpSeshi } from "@seshi/client";
 import { VERSION } from "@seshi/model";
 import { type Account, openAccount } from "../account/account";
+import { isLoopbackServer, matchesLoopbackEnvTarget } from "../account/credential";
 import { normalizeServer } from "../account/logins";
 import { type Backend, openBackend, ServerBackend } from "../backend";
 import { EXIT } from "../cli/exit";
@@ -43,7 +44,17 @@ export function backendSource(
   values: Values,
   resources?: AsyncDisposableStack,
 ): () => Promise<HostBackend> {
-  const token = values.token ?? ctx.env.SESHI_TOKEN;
+  const envToken =
+    ctx.env.SESHI_TOKEN &&
+    !(
+      ctx.env.SESHI_SERVER &&
+      isLoopbackServer(ctx.env.SESHI_SERVER) &&
+      values.server !== undefined &&
+      !matchesLoopbackEnvTarget(ctx.env, values.server)
+    )
+      ? ctx.env.SESHI_TOKEN
+      : undefined;
+  const token = values.token ?? envToken;
   let account: Account | undefined;
   const opened = () => {
     account ??= openAccount(ctx);

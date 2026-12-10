@@ -9,6 +9,7 @@ import type {
 } from "@seshi/model";
 import type { SessionRef } from "../backend";
 import { failureOf } from "../doctor/deps";
+import { timeOrAge } from "../session-text";
 import type { BrowseFilter, BrowseResult, BrowseRow } from "./types";
 
 export interface BrowseSource {
@@ -49,15 +50,21 @@ export class BrowseApi {
 
     const limit = Math.min(MAX_LIMIT, Math.max(1, filter.limit ?? DEFAULT_LIMIT));
     const q = filter.q?.trim() ?? "";
+    const now = new Date();
 
     try {
       if (q) {
+        const since =
+          filter.since && filter.since !== "all"
+            ? (timeOrAge(filter.since, now) ?? filter.since)
+            : undefined;
         const res = await this.source.search({
           q,
           limit,
           ...(filter.agent ? { agent: filter.agent } : {}),
           ...(filter.repo ? { repo: filter.repo } : {}),
-          ...(filter.since && filter.since !== "all" ? { since: filter.since } : {}),
+          ...(since ? { since } : {}),
+          ...(filter.after ? { cursor: filter.after } : {}),
         });
         const sessions: BrowseRow[] = res.results.map((r) => ({
           owner: r.owner,
@@ -86,11 +93,13 @@ export class BrowseApi {
           q,
           server,
           sessions,
+          ...(res.cursor ? { cursor: res.cursor } : {}),
           ...(res.index.caught_up_at ? { index_updated_at: res.index.caught_up_at } : {}),
         };
       }
 
-      const since = filter.since === "all" ? "1970-01-01T00:00:00Z" : (filter.since ?? "30d");
+      const rawSince = filter.since === "all" ? "1970-01-01T00:00:00Z" : (filter.since ?? "30d");
+      const since = timeOrAge(rawSince, now) ?? rawSince;
       const res = await this.source.searchSessions({
         since,
         limit,

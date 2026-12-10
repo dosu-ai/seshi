@@ -143,12 +143,22 @@ export function resolveSandboxRoot(
 ): string {
   if (options.dir !== undefined) return resolve(options.dir);
   if (options.instance !== undefined) {
+    if (!isValidInstanceName(options.instance)) {
+      throw new Error(
+        `invalid instance name ${JSON.stringify(options.instance)}: use 1-64 letters, digits, ".", "_", or "-"`,
+      );
+    }
     return resolve(localDataDir(env, process.platform, homeOf(env), options.instance));
   }
   const envDir = env.SESHI_LOCAL_DIR?.trim();
   if (envDir) return resolve(envDir);
   const envInstance = env.SESHI_LOCAL_INSTANCE?.trim();
   if (envInstance) {
+    if (!isValidInstanceName(envInstance)) {
+      throw new Error(
+        `invalid SESHI_LOCAL_INSTANCE ${JSON.stringify(envInstance)}: use 1-64 letters, digits, ".", "_", or "-"`,
+      );
+    }
     return resolve(localDataDir(env, process.platform, homeOf(env), envInstance));
   }
   return resolve(localDataDir(env));

@@ -8,7 +8,9 @@ import type { InsightsApi } from "./insights";
 import { INSIGHT_DAYS, type RowFilter } from "./types";
 
 export const TOKEN_HEADER = "x-seshi-token";
-const COOKIE_NAME = "seshi_explore";
+const cookieNameForPort = (port: number) => `seshi_explore_${port}`;
+const pageCookieSecret = (token: string, port: number) =>
+  createHash("sha256").update(`explore-page:${port}:${token}`, "utf8").digest("base64url");
 
 export const CSP = [
   "default-src 'self'",
@@ -108,14 +110,14 @@ function refuseCrossOrigin(request: Request, allowed: readonly string[]): Respon
   return undefined;
 }
 
-function cookieToken(request: Request): string | undefined {
+function cookieToken(request: Request, cookieName: string): string | undefined {
   const header = request.headers.get("cookie");
   if (!header) return undefined;
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
     const name = part.slice(0, eq).trim();
-    if (name === COOKIE_NAME) {
+    if (name === cookieName) {
       try {
         return decodeURIComponent(part.slice(eq + 1).trim());
       } catch {
@@ -167,9 +169,11 @@ export function exploreHandler(
       }
     }
 
+    const cookieName = cookieNameForPort(p);
+    const cookieSecret = pageCookieSecret(token, p);
     const queryTok = url.searchParams.get("token");
     const validQuery = sameToken(queryTok, token);
-    const validCookie = !validQuery && sameToken(cookieToken(request), token);
+    const validCookie = !validQuery && sameToken(cookieToken(request, cookieName), cookieSecret);
     if (!validQuery && !validCookie) {
       return text(
         401,
@@ -178,11 +182,12 @@ export function exploreHandler(
     }
     const cookieExtra = validQuery
       ? {
-          "set-cookie": `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/`,
+          "set-cookie": `${cookieName}=${encodeURIComponent(cookieSecret)}; HttpOnly; SameSite=Strict; Path=/`,
         }
       : {};
     if (path === "/" || path === "/index.html" || path === "/explore" || path === "/explore/") {
-      return respond(withToken(assets.index, token), 200, "text/html; charset=utf-8", cookieExtra);
+      const html = validQuery ? withToken(assets.index, token) : assets.index;
+      return respond(html, 200, "text/html; charset=utf-8", cookieExtra);
     }
     const assetPath = path.startsWith("/explore/") ? path.slice("/explore".length) : path;
     const file = assets.files.get(assetPath);
