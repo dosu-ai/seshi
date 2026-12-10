@@ -67,10 +67,12 @@ export interface Thresholds {
  * Gemini Decision 1 has not been through that eval yet, so it starts at Jev's thresholds, the
  * more cautious pair; run `seshi review eval` and set a policy's own before relying on it. A
  * likely drop below the drop threshold is still redacted, never allowed. */
+const JEV_THRESHOLDS: Thresholds = { drop: 0.85, redact: 0.5 };
+
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
-  typesafe: { drop: 0.85, redact: 0.5 },
+  typesafe: JEV_THRESHOLDS,
   "openai-decisions": { drop: 0.91, redact: 0.9 },
-  "gemini-decisions": { drop: 0.85, redact: 0.5 },
+  "gemini-decisions": JEV_THRESHOLDS,
 };
 
 /** A decision model's call is fast; a hung one should fail over to a retry sooner. */
@@ -120,7 +122,7 @@ const modelStep = z.strictObject({
   api_key: reviewSecret()
     .optional()
     .describe(
-      "The provider key. Required for anthropic, and for openai-compatible without a base_url.",
+      `The provider key. Required for anthropic and the decision models (${DECISION_PROVIDERS.join(", ")}), and for openai-compatible without a base_url.`,
     ),
   base_url: httpUrl
     .optional()

@@ -172,6 +172,7 @@ describe("GeminiDecisions", () => {
         false,
       ],
       [{ status: 429, body: {} }, "http_429", true],
+      [bad({ label: { type: "refusal" } }), "refusal", false],
       [{ status: 500, body: {} }, "http_500", true],
       [bad({}), "invalid_answer", true],
       [bad([choice(ALLOW)]), "invalid_answer", true],

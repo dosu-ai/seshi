@@ -127,44 +127,26 @@ export type DecisionModelFactory = (
 
 export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFactory {
   return (step, instructions) => {
-    if (step.provider === "typesafe") {
-      if (!step.base_url) throw new ReviewSetupError("typesafe needs a base_url");
-      const apiKey = step.api_key?.reveal();
-      if (!apiKey) throw new ReviewSetupError("typesafe needs an api_key");
-      return new TypeSafeDecision({
-        model: step.model,
-        apiKey,
-        baseUrl: step.base_url,
-        instructions,
-        longContext: step.long_context ?? false,
-        ...(fetcher ? { fetch: fetcher } : {}),
-      });
+    const kind = step.provider;
+    if (kind !== "typesafe" && kind !== "openai-decisions" && kind !== "gemini-decisions") {
+      throw new ReviewSetupError(`provider ${kind} is not a decision model`);
     }
-    if (step.provider === "openai-decisions") {
-      if (!step.base_url) throw new ReviewSetupError("openai-decisions needs a base_url");
-      const apiKey = step.api_key?.reveal();
-      if (!apiKey) throw new ReviewSetupError("openai-decisions needs an api_key");
-      return new OpenAiDecisions({
-        model: step.model,
-        apiKey,
-        baseUrl: step.base_url,
-        instructions,
-        ...(fetcher ? { fetch: fetcher } : {}),
-      });
+    if (!step.base_url) throw new ReviewSetupError(`${kind} needs a base_url`);
+    const apiKey = step.api_key?.reveal();
+    if (!apiKey) throw new ReviewSetupError(`${kind} needs an api_key`);
+    const options = {
+      model: step.model,
+      apiKey,
+      baseUrl: step.base_url,
+      instructions,
+      ...(fetcher ? { fetch: fetcher } : {}),
+    };
+    if (kind === "typesafe") {
+      return new TypeSafeDecision({ ...options, longContext: step.long_context ?? false });
     }
-    if (step.provider === "gemini-decisions") {
-      if (!step.base_url) throw new ReviewSetupError("gemini-decisions needs a base_url");
-      const apiKey = step.api_key?.reveal();
-      if (!apiKey) throw new ReviewSetupError("gemini-decisions needs an api_key");
-      return new GeminiDecisions({
-        model: step.model,
-        apiKey,
-        baseUrl: step.base_url,
-        instructions,
-        ...(fetcher ? { fetch: fetcher } : {}),
-      });
-    }
-    throw new ReviewSetupError(`provider ${step.provider} is not a decision model`);
+    return kind === "openai-decisions"
+      ? new OpenAiDecisions(options)
+      : new GeminiDecisions(options);
   };
 }
 

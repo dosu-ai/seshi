@@ -970,7 +970,7 @@
                     "minLength": 1
                   },
                   "api_key": {
-                    "description": "The provider key. Required for anthropic, and for openai-compatible without a base_url.",
+                    "description": "The provider key. Required for anthropic and the decision models (typesafe, openai-decisions, gemini-decisions), and for openai-compatible without a base_url.",
                     "x-seshi-secret": true,
                     "anyOf": [
                       {
@@ -1124,7 +1124,7 @@
                     "minLength": 1
                   },
                   "api_key": {
-                    "description": "The provider key. Required for anthropic, and for openai-compatible without a base_url.",
+                    "description": "The provider key. Required for anthropic and the decision models (typesafe, openai-decisions, gemini-decisions), and for openai-compatible without a base_url.",
                     "x-seshi-secret": true,
                     "anyOf": [
                       {
