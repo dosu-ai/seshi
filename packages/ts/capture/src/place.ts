@@ -157,6 +157,13 @@ function remotesIn(
   return { remotes };
 }
 
+/** Whether git skips a user config file that fails with `code`, as `access_or_die` with
+ * ACCESS_EACCES_OK does: one that isn't there, or that this user may not read. Anything else (a
+ * loop of links, EPERM) git fails on, and `repoFile` names it. */
+export function skippedByGit(code: string | undefined): boolean {
+  return code === "ENOENT" || code === "ENOTDIR" || code === "EACCES";
+}
+
 /** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, none when it is set
  * empty, else `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor
  * the system config. One this user can't read is skipped, as git skips it; `invalid` names one
@@ -181,12 +188,7 @@ export function userGitConfigs(
     try {
       accessSync(file, constants.R_OK);
     } catch (err) {
-      // What git skips: a file that isn't there, or that this user may not read. Anything else
-      // (a loop of links) git fails on, and `repoFile` names it.
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM") {
-        continue;
-      }
+      if (skippedByGit((err as NodeJS.ErrnoException).code)) continue;
     }
     const read = repoFile(file, file, GIT_CONFIG_MAX_BYTES);
     if (read.text !== undefined) texts.push(read.text);
