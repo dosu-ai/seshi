@@ -158,11 +158,15 @@ async function refusing(port: string): Promise<void> {
   for (const until = Date.now() + 5000; Date.now() < until; ) {
     const ours = await new Promise<boolean>((resolve) => {
       const probe = connect(Number(port), "127.0.0.1");
-      // An answer that takes this long is from a server still running: ask again.
-      const slow = setTimeout(() => {
-        probe.destroy();
-        resolve(true);
-      }, 500);
+      // A slow answer may be another test's server under load: wait for it. None by the
+      // deadline counts as this one still listening.
+      const slow = setTimeout(
+        () => {
+          probe.destroy();
+          resolve(true);
+        },
+        Math.max(until - Date.now(), 0),
+      );
       let answer = "";
       probe.once("connect", () => {
         probe.write(
