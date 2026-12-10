@@ -64,15 +64,15 @@ export interface Thresholds {
  * cases (0.88 on true drops with five cases), while it never scored ordinary work above 0.8, so
  * drop sits between them. OpenAI's probabilities run higher on the same parts: it flags with
  * confidence, so its redact threshold is high, and its drop threshold sits just above it.
- * Gemini Decision 1 has not been through that eval yet, so it starts at Jev's thresholds, the
- * more cautious pair; run `seshi review eval` and set a policy's own before relying on it. A
- * likely drop below the drop threshold is still redacted, never allowed. */
-const JEV_THRESHOLDS: Thresholds = { drop: 0.85, redact: 0.5 };
-
+ * On seshi's 14 built-in fixtures, Gemini Decision 1 scored true drops 0.90 to 0.98 and
+ * everything else at most 0.09, with four or six drop cases alike, and scored redacts 0.64 to 1
+ * against at most 0.28 for allows. Its drop threshold sits well below its lowest true drop, since
+ * the gap is wide, and its redact threshold sits midway. A likely drop below the drop threshold
+ * is still redacted, never allowed. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
-  typesafe: JEV_THRESHOLDS,
+  typesafe: { drop: 0.85, redact: 0.5 },
   "openai-decisions": { drop: 0.91, redact: 0.9 },
-  "gemini-decisions": JEV_THRESHOLDS,
+  "gemini-decisions": { drop: 0.75, redact: 0.5 },
 };
 
 /** A decision model's call is fast; a hung one should fail over to a retry sooner. */

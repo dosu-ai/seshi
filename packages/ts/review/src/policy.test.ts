@@ -205,7 +205,7 @@ describe("loadPolicy", () => {
     expect(policy.decision.provider).toBeInstanceOf(GeminiDecisions);
     expect(policy.decision).toMatchObject({
       timeoutMs: 10_000,
-      thresholds: { drop: 0.85, redact: 0.5 },
+      thresholds: { drop: 0.75, redact: 0.5 },
     });
     expect(policy.decision.provider).toMatchObject({
       kind: "gemini-decisions",

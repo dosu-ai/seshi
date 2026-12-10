@@ -118,11 +118,11 @@ the policy, `api_key = { stored = "<name>" }`, with `PATCH /v1/admin/config`
 
 seshi writes the question from `drop_when` and the redactor's `categories` (or a decision
 `prompt`), adds its own description of each label, and turns the probabilities into a label
-with `thresholds`: drop at `drop` (0.85 for Jev and Gemini, 0.91 for OpenAI) or above, otherwise
-redact when the chance that something must be removed is at least `redact` (0.5 for Jev and
-Gemini, 0.9 for OpenAI, whose probabilities run higher on the same parts), otherwise allow.
-Gemini's defaults are Jev's until it has been through seshi's eval, so run `seshi review eval`
-on your policy and set its own `thresholds` before relying on it. A likely drop below its
+with `thresholds`: drop at `drop` (0.85 for Jev, 0.91 for OpenAI, 0.75 for Gemini) or above,
+otherwise redact when the chance that something must be removed is at least `redact` (0.5 for
+Jev and Gemini, 0.9 for OpenAI, whose probabilities run higher on the same parts), otherwise
+allow. On seshi's fixtures Gemini scored true drops 0.90 to 0.98 and everything else at most
+0.09, and answered in a median of 238 ms a part. A likely drop below its
 threshold is still redacted when its drop score reaches `redact`, even if the model scored `flag`
 lower. The review record keeps each part's two scores and the
 model version that answered (`typesafe/jev-1.14.0`), never text. By default Jev keeps its

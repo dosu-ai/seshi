@@ -804,7 +804,7 @@ describe("review", () => {
       model: "gemini-decision-1",
       base_url: "https://generativelanguage.googleapis.com/v1beta",
       timeout_ms: 10_000,
-      thresholds: { drop: 0.85, redact: 0.5 },
+      thresholds: { drop: 0.75, redact: 0.5 },
     });
     expect(d.long_context).toBeUndefined();
     expect(maxInputCharsOf(config.review.policies[0] as ReviewPolicy)).toBe(
