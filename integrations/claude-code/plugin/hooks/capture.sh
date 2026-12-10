@@ -8,7 +8,7 @@
 # the cloud environment's network secret for the server's host, which its proxy adds.
 server="$CLOUD_SESHI_SERVER"
 [ -n "$server" ] || exit 0
-version="${CLOUD_SESHI_VERSION:-0.59.1}"
+version="${CLOUD_SESHI_VERSION:-0.60.0}"
 log="${XDG_STATE_HOME:-$HOME/.local/state}/seshi/cloud-setup.log"
 say() {
   echo "seshi: $*" >&2
