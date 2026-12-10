@@ -130,17 +130,17 @@ export function identifyDevinDocument(path: string, head: string): TranscriptInf
   };
 }
 
-/** The folders `extra.workspace_dirs` lists: every one the rules judge the session by. */
+/** The folders `extra.workspace_dirs` lists, read from `extra` whole: every one the rules judge
+ * the session by. */
 function workspaces(extra: string): string[] {
-  const at = extra.indexOf('"workspace_dirs":');
-  if (at < 0) return [];
-  const list = extra.slice(at + '"workspace_dirs":'.length, extra.indexOf("]", at) + 1);
+  let parsed: unknown;
   try {
-    const folders: unknown = JSON.parse(list);
-    return Array.isArray(folders) ? folders.filter((f): f is string => typeof f === "string") : [];
+    parsed = JSON.parse(extra.slice(extra.indexOf("{"), extra.lastIndexOf("}") + 1));
   } catch {
     return [];
   }
+  const folders = isObject(parsed) ? parsed.workspace_dirs : undefined;
+  return Array.isArray(folders) ? folders.filter((f): f is string => typeof f === "string") : [];
 }
 
 export function locateDevinDocument(sessionId: string, host: CaptureHost): string | undefined {

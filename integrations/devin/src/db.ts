@@ -57,7 +57,7 @@ interface SessionRow {
   newest: number | null;
   /** The newest message's row: Devin numbers rows as it writes them. */
   through: number | null;
-  /** The newest message as stored, which an edit in place changes. */
+  /** A digest of the newest message, which an edit in place changes (`digested`). */
   last: string | null;
 }
 
@@ -122,8 +122,19 @@ const sessions = (where: string) => `SELECT t.*,
     s.workspace_dirs, (SELECT max(n.row_id) FROM message_nodes n WHERE n.session_id = s.id) AS through
     FROM sessions s ${where}) t`;
 
-const sessionRow = (db: Database, name: string) =>
-  db.query<SessionRow, [string]>(sessions("WHERE s.id = ?")).get(name);
+/** `row` with its newest message reduced to a digest, so a listing keeps no message text. */
+function digested(row: SessionRow): SessionRow {
+  const last = createHash("sha256")
+    .update(row.last ?? "")
+    .digest("base64url")
+    .slice(0, 12);
+  return { ...row, last };
+}
+
+function sessionRow(db: Database, name: string): SessionRow | undefined {
+  const row = db.query<SessionRow, [string]>(sessions("WHERE s.id = ?")).get(name);
+  return row ? digested(row) : undefined;
+}
 
 const changedMs = (row: SessionRow) => Math.max(row.last_activity_at, row.newest ?? 0) * 1000;
 
@@ -131,11 +142,7 @@ const changedMs = (row: SessionRow) => Math.max(row.last_activity_at, row.newest
  * needs no rebuild. Rows tell turns within one second apart, which the times cannot; a digest of
  * the newest message tells it rewritten in place. */
 function revision(row: SessionRow): string {
-  const last = createHash("sha256")
-    .update(row.last ?? "")
-    .digest("base64url")
-    .slice(0, 12);
-  return `${row.through ?? 0}:${last}:${row.last_activity_at}`;
+  return `${row.through ?? 0}:${row.last ?? ""}:${row.last_activity_at}`;
 }
 
 function current(row: SessionRow, kept: string | undefined): boolean {
@@ -417,13 +424,15 @@ export function readDevinSession(host: CaptureHost, key: string, kept?: string):
 export function storedDevinSessions(host: CaptureHost, sinceMs: number): StoredSession[] {
   const path = devinDatabasePath(host);
   if (!existsSync(path)) return [];
-  const rows = withDb(path, (db) =>
-    db
-      .query<SessionRow, [number]>(
-        `SELECT * FROM (${sessions("")}) WHERE max(last_activity_at, coalesce(newest, 0)) * 1000 >= ?`,
-      )
-      .all(sinceMs),
-  );
+  // One row at a time, each message reduced to its digest as it is read.
+  const rows = withDb(path, (db) => {
+    const out: SessionRow[] = [];
+    const query = db.query<SessionRow, [number]>(
+      `SELECT * FROM (${sessions("")}) WHERE max(last_activity_at, coalesce(newest, 0)) * 1000 >= ?`,
+    );
+    for (const row of query.iterate(sinceMs)) out.push(digested(row));
+    return out;
+  });
   if (rows.length === 0) return [];
   const install = devinInstall(host);
   const version = devinVersion(host) ?? "unknown";

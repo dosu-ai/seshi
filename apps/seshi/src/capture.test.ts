@@ -967,7 +967,9 @@ describe("seshi capture's arguments", () => {
         now,
         traced,
       ),
-    ).toContain("this Devin run's start was not recorded");
+    ).toBe(
+      "which session? this Devin run's start was not recorded; Devin sessions here in the past day: other.3fa2c1d0 (last seen 2026-11-01T11:58:00Z): pass --session <id> --agent devin",
+    );
     // Copilot started from Claude Code's shell inherits its SESHI_SESSION_ID, which is Claude
     // Code's session, not Copilot's.
     const fromClaude = { ...inCopilot, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" };

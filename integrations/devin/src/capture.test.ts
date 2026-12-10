@@ -125,11 +125,11 @@ describe("seshi's copy of a Devin session", () => {
     // Every workspace it lists, for the rules.
     const two = head("dawn-lilac.3fa2c1d0").replace(
       '"cwd":"/Users/dev/code/calc",',
-      '"cwd":"/Users/dev/code/calc","workspace_dirs":["/Users/dev/code/calc","/Users/dev/clients"],',
+      '"cwd":"/Users/dev/code/calc","workspace_dirs":["/Users/dev/code/calc","/Users/dev/clients[old]"],',
     );
     expect(identifyDevinDocument("/x/dawn-lilac.3fa2c1d0.json", two)?.folders).toEqual([
       "/Users/dev/code/calc",
-      "/Users/dev/clients",
+      "/Users/dev/clients[old]",
     ]);
     expect(identifyDevinDocument("/x/other.json", head("dawn-lilac"))).toBeNull();
     expect(identifyDevinDocument("/x/dawn-lilac.json", '{"info":{}}')).toBeNull();

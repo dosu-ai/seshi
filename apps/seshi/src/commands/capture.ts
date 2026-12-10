@@ -183,6 +183,26 @@ export function tracedSessions(ctx: CommandContext): TracedSessions {
   return (agent, trace) => readTraced(paths, agent, trace);
 }
 
+/** The sessions (not subagents) of `agent`, or any, seen in `cwd` or a folder above it in the
+ * past day, most recent first. */
+function recentHere(
+  state: CaptureState,
+  agent: string | undefined,
+  cwd: string,
+  now: Date,
+): SessionState[] {
+  return Object.values(state.sessions)
+    .filter(
+      (s) =>
+        (!agent || s.agent === agent) &&
+        s.parent_session_id === undefined &&
+        s.cwd !== undefined &&
+        within(cwd, s.cwd, process.platform) &&
+        now.getTime() - Date.parse(s.last_seen ?? s.first_seen) < 24 * 3600 * 1000,
+    )
+    .sort((a, b) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""));
+}
+
 export function resolveSession(
   args: Args,
   state: CaptureState,
@@ -231,9 +251,14 @@ export function resolveSession(
   // A Devin run whose trace names no one session: it asks, rather than take another session of
   // the folder for this one.
   if (args.session === true && !id && trace && !devin && (!agent || agent === "devin")) {
-    return devinRun.length > 1
-      ? `which session? this Devin run was recorded for ${devinRun.join(", ")}: pass --session <id> --agent devin`
-      : "which session? this Devin run's start was not recorded: pass --session <id> --agent devin";
+    if (devinRun.length > 1) {
+      return `which session? this Devin run was recorded for ${devinRun.join(", ")}: pass --session <id> --agent devin`;
+    }
+    const here = recentHere(state, "devin", cwd, now);
+    const listed = here
+      .slice(0, 5)
+      .map((s) => `${s.session_id} (last seen ${s.last_seen ?? s.first_seen})`);
+    return `which session? this Devin run's start was not recorded${listed.length > 0 ? `; Devin sessions here in the past day: ${listed.join(", ")}${here.length > 5 ? ", …" : ""}` : ""}: pass --session <id> --agent devin`;
   }
   // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
   const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;
@@ -255,16 +280,7 @@ export function resolveSession(
     if (agents.size === 1) agent = [...agents][0];
   }
   if (!id) {
-    const candidates = Object.values(state.sessions)
-      .filter(
-        (s) =>
-          (!agent || s.agent === agent) &&
-          s.parent_session_id === undefined &&
-          s.cwd !== undefined &&
-          within(cwd, s.cwd, process.platform) &&
-          now.getTime() - Date.parse(s.last_seen ?? s.first_seen) < 24 * 3600 * 1000,
-      )
-      .sort((a, b) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""));
+    const candidates = recentHere(state, agent, cwd, now);
     const recent = candidates[0];
     if (!recent) {
       return "which session? run it from inside the agent (the /session-capture skill), or pass --session <id>";
