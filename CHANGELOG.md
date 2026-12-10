@@ -1,3 +1,21 @@
+# [0.60.0](https://github.com/dosu-ai/seshi/compare/v0.59.1...v0.60.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* **capture:** apply a checkout's folder rules to its worktrees outside it ([#186](https://github.com/dosu-ai/seshi/issues/186)) ([ee3be7b](https://github.com/dosu-ai/seshi/commit/ee3be7ba79eedf3e7ab78b428b891625b8cef82d))
+* **capture:** know a --command install by the command it ran seshi with ([#210](https://github.com/dosu-ai/seshi/issues/210)) ([d517c81](https://github.com/dosu-ai/seshi/commit/d517c81126e9ee69096a43c067027b95458991f7))
+* **capture:** read git config values the way git does ([#227](https://github.com/dosu-ai/seshi/issues/227)) ([669e237](https://github.com/dosu-ai/seshi/commit/669e237c0132e42f4eaec55de0674a1ddf0ba65d))
+* **claude-code:** time each call from its transcript lines ([#228](https://github.com/dosu-ai/seshi/issues/228)) ([6ccebc6](https://github.com/dosu-ai/seshi/commit/6ccebc6c75ccd0c6d5185e59f1bf1171c1c5cc5d))
+
+
+### Features
+
+* **explore:** add an Insights tab with spend, tokens, sessions and repositories ([#226](https://github.com/dosu-ai/seshi/issues/226)) ([99e2e7e](https://github.com/dosu-ai/seshi/commit/99e2e7e05a98f286d2264060c796ef66ad934654)), closes [#228](https://github.com/dosu-ai/seshi/issues/228)
+* **pipeline:** record the pull requests each upload shows on its trace ([#219](https://github.com/dosu-ai/seshi/issues/219)) ([3b66198](https://github.com/dosu-ai/seshi/commit/3b661982ac5815b94078bca377d30cc6b92ba87b))
+* **redact:** catch vendor_<random> keys from providers no rule names ([#224](https://github.com/dosu-ai/seshi/issues/224)) ([61381d7](https://github.com/dosu-ai/seshi/commit/61381d7fdbc5c108de36a6b84095f08051cbe04a))
+* **review:** add Gemini Decision 1 as a decision model ([#232](https://github.com/dosu-ai/seshi/issues/232)) ([7c322f7](https://github.com/dosu-ai/seshi/commit/7c322f7f829e82d316c00b4d8e51cd36c41b2d43))
+
 ## [0.59.1](https://github.com/dosu-ai/seshi/compare/v0.59.0...v0.59.1) (2026-12-09)
 
 

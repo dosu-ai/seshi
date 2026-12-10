@@ -10,6 +10,7 @@ trace already holds and a price table built into seshi.
 |---|---|
 | `seshi sessions read`, the `read_session` tool, `GET /v1/owners/{owner}/sessions/{archive_id}/events` | The session's header: `cost_usd`, the sum over its priced calls, and `unpriced_calls`, the calls with tokens but no price |
 | `sql`, the `llm_calls` view | `cost_usd` on each call, `NULL` for a model with no price |
+| `seshi explore`, the Insights tab | Spend per day, per model, per session and per repository, summed over the `llm_calls` view |
 
 Spend per person and model over the last 30 days, in DuckDB:
 
