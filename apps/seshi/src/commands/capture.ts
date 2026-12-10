@@ -183,8 +183,7 @@ export function tracedSessions(ctx: CommandContext): TracedSessions {
   return (agent, trace) => readTraced(paths, agent, trace);
 }
 
-/** The sessions (not subagents) of `agent`, or any, seen in `cwd` or a folder above it in the
- * past day, most recent first. */
+/** Recent top-level sessions of `agent`, or any, that ran in `cwd` or a folder above it. */
 function recentHere(
   state: CaptureState,
   agent: string | undefined,

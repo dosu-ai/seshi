@@ -1241,10 +1241,8 @@ export class Uploader {
     return (await this.save(key, (s) => keepHistory(s, history.session))) ?? history.session;
   }
 
-  /** A session carrying a decision that its agent's store could surface again stays recorded:
-   * forgotten, a later sweep would find it as new and judge it again. That is an excluded
-   * session with no file of its own (one in an agent's database), and a turned-off session of
-   * an agent with its own store (turning it off deleted seshi's copy). */
+  /** Keeps a decision on a session seshi has no copy of (one in an agent's database, or turned
+   * off): forgotten, the sweep would find it in the store again and judge it as new. */
   private resurfaces(session: SessionState): boolean {
     return (
       (!session.path && session.excluded?.entry !== undefined) ||
@@ -1785,9 +1783,8 @@ export class Uploader {
           ? { replace: true }
           : {}),
     };
-    // The sessions it embeds are kept before it is sent, so a retraction finds them though the
-    // answer is lost. One whose embedded sessions cannot be listed is not sent (it is retried):
-    // it could not be retracted whole.
+    // Embedded sessions are recorded before sending, so a retraction finds them though the answer
+    // is lost. If they cannot be listed the upload waits: it could not be retracted whole.
     let embedded: string[] | undefined;
     if (agent.embedded) {
       try {
@@ -1990,8 +1987,7 @@ export class Uploader {
     }
     try {
       const sink = await this.getSink();
-      // Embedded sessions first, under the same secret, a few at a time; on a retry those
-      // already gone answer absent.
+      // Embedded sessions first, under the same secret; on a retry those gone answer absent.
       const embedded = session.embedded ?? [];
       for (let i = 0; i < embedded.length; i += RETRACT_AT_ONCE) {
         await Promise.all(
