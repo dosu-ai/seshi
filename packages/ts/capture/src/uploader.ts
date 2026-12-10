@@ -44,7 +44,7 @@ import {
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeKeys, placeOf, placesFor } from "./place";
+import { headCommitAt, placeKeys, placeOf, placesFor, readingsToKeep } from "./place";
 import {
   type DecideInput,
   type Decision,
@@ -959,6 +959,11 @@ export class Uploader {
     const leftOut: SessionState[] = [];
     // Known sessions' folders with nothing recorded yet (from before).
     const knownRead = new Map<string, Record<string, string>>();
+    // Known chats in an agent's store that the exclude list now decides.
+    const knownExcluded = new Map<
+      string,
+      { entry: string; from: "server" | "config"; reason: string }
+    >();
     const sweptAgain = new Set<string>();
     // Stores this sweep looked in, and those it read: only a read store can say a chat is gone.
     const storesSwept = new Set<string>();
@@ -1005,15 +1010,24 @@ export class Uploader {
           const unread = [...folders].filter(
             (f): f is string => f !== undefined && known.places?.[f] === undefined,
           );
-          const places = placeKeys(unread.map((f) => [f, placeOf(f)] as const));
+          const places = placeKeys(
+            readingsToKeep(
+              keptPlaces(state, agent.name, known),
+              unread.map((f) => [f, placeOf(f)] as const),
+            ),
+          );
           if (places) knownRead.set(key, places);
           // Still in its agent's store: a session with records and no copy here stays kept.
           if (recordsWithoutCopy(known)) sweptAgain.add(key);
           if (found.keep) {
             const folder = known.cwd ?? found.info.cwd;
-            if (!this.decision(snapshot, known, folder, state).capture || !this.kept(found)) {
-              continue;
+            const decision = this.decision(snapshot, known, folder, state);
+            // The exclude list decides it: kept out for good, as a new one is below, so that
+            // dropping the entry later does not send it unasked.
+            if (decision.excluded && !known.excluded) {
+              knownExcluded.set(key, { ...decision.excluded, reason: decision.reason });
             }
+            if (!decision.capture || !this.kept(found)) continue;
           }
           if (known.path !== found.path) paths.set(key, found.path);
           // What its find says of its parent and folders (Antigravity's summaries), which a hook
@@ -1134,6 +1148,10 @@ export class Uploader {
       for (const [key, places] of knownRead) {
         const session = st.sessions[key];
         if (session) keepPlaces(session, places);
+      }
+      for (const [key, { reason, ...entry }] of knownExcluded) {
+        const session = st.sessions[key];
+        if (session) markExcluded(session, entry, reason, now.toISOString());
       }
       for (const key of foundOnItsOwn) delete st.sessions[key]?.backfill_skipped;
       for (const key of sweptAgain) {

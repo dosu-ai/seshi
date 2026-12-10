@@ -418,9 +418,22 @@ export function placeKeys(
   return Object.keys(keys).length > 0 ? keys : undefined;
 }
 
+/** The readings of `read` to record: not one for a folder whose kept record (its own, or a
+ * parent's it goes by) says another repo. Recorded, it would keep the session held once the
+ * folder is back in the repo of that record. */
+export function readingsToKeep<T extends readonly [string | undefined, Place]>(
+  kept: Record<string, string[]> | undefined,
+  read: readonly T[],
+): T[] {
+  return read.filter(([f, now]) => {
+    const keys = f === undefined ? undefined : kept?.[f];
+    return !keys?.length || keys.includes(placeKey(now) ?? "");
+  });
+}
+
 /** Where a session is judged: `folder` now (`place`), its other and recorded folders now (`seen`),
  * and the first recorded folder that no longer matches its record (`moved`). `read` is what was
- * read, to record. */
+ * read, to record (`readingsToKeep`). */
 export function placesFor(
   kept: Record<string, string[]> | undefined,
   folder: string | undefined,
@@ -439,6 +452,6 @@ export function placesFor(
     place,
     seen: rest.map(([, now]) => now),
     ...(moved !== undefined ? { moved } : {}),
-    read,
+    read: readingsToKeep(kept, read),
   };
 }

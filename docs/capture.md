@@ -1005,8 +1005,10 @@ nothing and changes no state. A session it skips while its folder is in a repo, 
 rule or the global setting skipped it, is remembered as skipped: turning capture on for it later
 does not send it by itself. A later `seshi upload` does, owner-only if the first run said
 `--private`, as does a hook or the sweep that finds it on its own. One the exclude list skips
-stays out, in a repo or not, until `seshi capture resend --session` asks for it. Any other
-session it skips outside a repo is judged again by each run.
+stays out, in a repo or not, until `seshi capture resend --session` asks for it; for a chat only
+its agent's database holds (OpenCode 2.x), `seshi upload --all --agent <agent>` then sends it,
+if the capture rules allow it. Any other session it skips outside a repo is judged again by each
+run.
 
 `seshi local capture --yes` ends with this as an opt-in: on a terminal it shows the dry run for
 the last 30 days and asks before sending (at most 200 sessions, owner-only), then shows

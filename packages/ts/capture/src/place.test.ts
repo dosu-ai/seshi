@@ -27,6 +27,7 @@ import {
   repoRemote,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
+import { placeKey } from "./state";
 
 let dir: string;
 beforeEach(() => {
@@ -148,6 +149,30 @@ describe("the session's repository, commit and folder", () => {
     expect(placeOf(join(dir, "elsewhere")).repo).toBeUndefined();
     expect(pathInRepo(join(dir, "app"), join(dir, "elsewhere"))).toBeUndefined();
     expect(pathInRepo(join(dir, "app"), join(dir, "app"))).toBeUndefined();
+  });
+});
+
+describe("the readings a session records", () => {
+  it("leaves out one that disagrees with a kept record, so a held child resumes with its parent", () => {
+    write("wt/.git/HEAD", "ref: refs/heads/main\n");
+    const wt = join(dir, "wt");
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    const a = placeKey(placeOf(wt)) as string;
+    // The parent recorded wt in its repo; the child, elsewhere, goes by that record.
+    const kept = { [wt]: [a] };
+    // wt is in another repo now: the child is held, and that reading is not recorded.
+    renameSync(join(dir, "wt/.git"), join(dir, "aside"));
+    write(".git/HEAD", "ref: refs/heads/main\n");
+    const away = placesFor(kept, elsewhere, [wt]);
+    expect(away.moved).toBe(wt);
+    expect(placeKeys(away.read)?.[wt]).toBeUndefined();
+    // Back in the first repo: not held, and recorded as kept.
+    rmSync(join(dir, ".git"), { recursive: true, force: true });
+    renameSync(join(dir, "aside"), join(dir, "wt/.git"));
+    const back = placesFor(kept, elsewhere, [wt]);
+    expect(back.moved).toBeUndefined();
+    expect(placeKeys(back.read)?.[wt]).toBe(a);
   });
 });
 

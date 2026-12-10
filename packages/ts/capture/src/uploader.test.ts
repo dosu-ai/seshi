@@ -1607,6 +1607,40 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  it("records the exclusion of a known chat only its agent's store holds, and never sends it later", async () => {
+    const clients = join(dir, "clients");
+    mkdirSync(clients);
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // Known from the agent's store only, left out before the entry was listed.
+      st.sessions["fake:db1"] = {
+        agent: "fake",
+        session_id: "db1",
+        first_seen: clock.toISOString(),
+        cwd: clients,
+        left_out: clock.toISOString(),
+      };
+    });
+    const text = `${JSON.stringify({ id: "db1", cwd: clients })}\n${line("two", "db1")}`;
+    const store: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        {
+          info: { session_id: "db1", cwd: clients },
+          updatedMs: clock.getTime(),
+          transcript: () => text,
+        },
+      ],
+    };
+    local = [clients];
+    await listed({ agents: [store] }).pass({ sweep: true });
+    expect(session("db1").excluded).toMatchObject({ entry: clients, from: "config" });
+    // The entry goes: still kept out.
+    local = [];
+    await listed({ agents: [store] }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
   it("judges a known session by the folder a sweep finds it in, a single one too", async () => {
     await updateState(paths, (st) => {
       st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };

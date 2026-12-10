@@ -15,6 +15,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -1956,6 +1957,33 @@ describe("seshi upload (F8.1)", () => {
     expect(await stored()).toBeNull();
   });
 
+  it("holds a session a hook skipped in another repo when a manual upload runs before the uploader", async () => {
+    // proj is a repo whose config turns capture off; the session runs in proj/sub.
+    const proj = join(machine.dir, "proj");
+    const sub = join(proj, "sub");
+    mkdirSync(join(proj, ".git"), { recursive: true });
+    writeFileSync(join(proj, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(proj, ".seshi"));
+    writeFileSync(join(proj, ".seshi", "config.toml"), "capture = false\n");
+    mkdirSync(sub);
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(sub)}`));
+    expect((await hook("Stop", { cwd: sub })).code).toBe(0);
+    // No uploader has run: the hook's record of the repo waits in the spool.
+    expect(spooled()).toBe(1);
+    // proj/sub becomes a repo of its own, which captures.
+    rmSync(join(proj, ".git"), { recursive: true, force: true });
+    rmSync(join(proj, ".seshi"), { recursive: true, force: true });
+    mkdirSync(join(sub, ".git"));
+    writeFileSync(join(sub, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const run = await machine.seshi(["upload", file, "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(await stored()).toBeNull();
+    // Still recorded in proj's repo, as the hook found it.
+    expect(state().sessions[`claude-code:${SESSION}`].places[sub]).toContain(
+      JSON.stringify(realpathSync(proj)),
+    );
+  });
+
   it("remembers a private manual backfill skipped by the global setting", async () => {
     mkdirSync(join(project, ".git"));
     writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
@@ -2411,7 +2439,7 @@ describe("seshi upload (F8.1)", () => {
       exec: async () => ({ code: 0, output: "" }),
     });
     expect(code).toBe(130);
-    expect(out.join("\n")).toContain("3 skipped before left to a later run again");
+    expect(out.join("\n")).toContain("3 previously skipped sessions were left for a later run");
     // Those it did not send wait for a later run again: the uploader leaves them alone.
     expect(skipped()).toBe(3);
     await daemon();

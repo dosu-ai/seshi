@@ -17,6 +17,7 @@ import {
   markExcluded,
   placeKeys,
   readHead,
+  readSpool,
   readState,
   recordBackfillSkip,
   resolveLabels,
@@ -384,7 +385,7 @@ function emitReport(
         : []),
       ...(report.cancelled
         ? [
-            `${style.status("Cancelled", "warn")}: ${report.cancelled.forgotten} session${report.cancelled.forgotten === 1 ? "" : "s"} not sent and forgotten${report.cancelled.skipped ? `, ${report.cancelled.skipped} skipped before left to a later run again` : ""}; what was sent stays`,
+            `${style.status("Cancelled", "warn")}: ${report.cancelled.forgotten} session${report.cancelled.forgotten === 1 ? "" : "s"} not sent and forgotten${report.cancelled.skipped ? `, ${report.cancelled.skipped} previously skipped ${report.cancelled.skipped === 1 ? "session was" : "sessions were"} left for a later run` : ""}; what was sent stays`,
           ]
         : []),
     ],
@@ -667,6 +668,13 @@ async function upload(
       delete session.failures;
       delete session.held_at_size;
       st.sessions[key] = session;
+    }
+    // A hook's record still in the spool came first: the repo it names for a folder is the one
+    // to compare with, not this run's reading (the uploader takes the spool only later).
+    for (const { entry } of readSpool(paths).items) {
+      if (entry.kind !== "capture" && entry.kind !== "seen" && entry.kind !== "paused") continue;
+      const session = st.sessions[sessionKey(entry.agent, entry.session_id)];
+      if (session) keepPlaces(session, entry.places);
     }
     for (const [key, places] of recorded) {
       const session = st.sessions[key];

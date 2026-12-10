@@ -155,7 +155,7 @@ export async function offerBackfill(
   const sent = report.outcomes.filter((o) => o.result === "uploaded").length;
   if (report.cancelled) {
     say(
-      `  ${style.status("Cancelled", "warn")}: ${sent} sent and kept; ${report.cancelled.forgotten} not sent and forgotten${report.cancelled.skipped ? `; ${report.cancelled.skipped} skipped before left to a later run again` : ""}.`,
+      `  ${style.status("Cancelled", "warn")}: ${sent} sent and kept; ${report.cancelled.forgotten} not sent and forgotten${report.cancelled.skipped ? `; ${report.cancelled.skipped} previously skipped ${report.cancelled.skipped === 1 ? "session was" : "sessions were"} left for a later run` : ""}.`,
     );
   } else {
     const held = report.outcomes.filter(
