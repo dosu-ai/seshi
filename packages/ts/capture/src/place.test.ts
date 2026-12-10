@@ -172,6 +172,16 @@ describe("git files", () => {
         '[url "https://gitlab.com/"]\n\tinsteadOf = gh:gl/\n',
       ]),
     ).toEqual(["github.com/acme/app", "gitlab.com/g/app"]);
+    // As git 2.52 resolves them: an empty prefix matches any url a longer one doesn't, and a tie
+    // goes to the base that listed a prefix first, then to the order within it.
+    expect(
+      gitRemotes(
+        '[url "https://one.example/"]\n\tinsteadOf = other:\n[url "https://two.example/"]\n' +
+          '\tinsteadOf = gh:\n[url "https://one.example/"]\n\tinsteadOf = gh:\n' +
+          '[url "https://github.com/"]\n\tinsteadOf =\n[remote "o"]\n\turl = gh:acme/app\n' +
+          "\turl = plain:acme/b\n",
+      ),
+    ).toEqual(["one.example/acme/app", "github.com/plain:acme/b"]);
     expect(headBranch("ref: refs/heads/feature/x\n")).toBe("feature/x");
   });
 
@@ -330,7 +340,7 @@ describe("git files", () => {
     // As git's docs say to after `extensions.worktreeConfig`: the core settings move out of config.
     write("app/.git/HEAD", "ref: refs/heads/main\n");
     write("app/.git/modules/lib/HEAD", "ref: refs/heads/main\n");
-    write("app/.git/modules/lib/config", "[extensions]\n\tworktreeConfig = true\n");
+    write("app/.git/modules/lib/config", "[extensions]\n\tworktreeConfig = 2\n");
     write("app/.git/modules/lib/config.worktree", "[core]\n\tworktree = ../../../vendor/lib\n");
     write("app/.git/modules/lib/worktrees/lw/commondir", "../..\n");
     write("app/.git/modules/lib/worktrees/lw/HEAD", "ref: refs/heads/lw\n");
@@ -350,9 +360,27 @@ describe("git files", () => {
     write("archive/.git/worktrees/bw/HEAD", "ref: refs/heads/bw\n");
     write("bw/.git", `gitdir: ${join(dir, "archive/.git/worktrees/bw")}\n`);
     expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
-    // Bare by a `bare` with no `=`, which git reads as true.
-    write("archive/.git/config", "[core]\n\tbare\n");
-    expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+    // Bare by a `bare` with no `=`, or a number, which git reads as true.
+    for (const bare of ["", " = 2", " = 0x10", " = 1k"]) {
+      write("archive/.git/config", `[core]\n\tbare${bare}\n`);
+      expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+    }
+    // Numbers that are 0 are false: not bare, so the folder holding `.git` is the checkout.
+    write("archive/.git/config", "[core]\n\tbare = 0x0\n");
+    expect(placeOf(join(dir, "bw")).checkoutFolders?.[0]?.checkout).toBe(join(dir, "archive"));
+  });
+
+  it("refuses a repo with too many remotes and rewrites to check", () => {
+    const many = (n: number, line: (i: number) => string) =>
+      Array.from({ length: n }, (_, i) => line(i)).join("");
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write(
+      "app/.git/config",
+      `[remote "o"]\n${many(1001, (i) => `\turl = a${i}\n`)}[url "b"]\n${many(1000, (i) => `\tinsteadOf = z${i}\n`)}`,
+    );
+    expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
+      "git's config has too many remotes and url rewrites to check (1001 × 1000)",
+    );
   });
 
   it("refuses a worktree whose config.worktree cannot be read, rather than lose its checkout", () => {

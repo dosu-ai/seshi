@@ -91,31 +91,50 @@ type Remote = { name: string; url: string };
  * order. `url.<base>.insteadOf` rewrites apply, from the user's git config files (`userConfigs`,
  * where they usually are) and this one, the longest prefix first, as in git. */
 export function namedRemotes(configText: string, userConfigs: readonly string[] = []): Remote[] {
-  return remotesIn(gitConfig(configText), () => userConfigs.flatMap((text) => gitConfig(text)));
+  return remotesIn(gitConfig(configText), () => userConfigs.flatMap((text) => gitConfig(text)))
+    .remotes;
 }
 
+/** Remote urls times rewrites past which a config is refused rather than checked: real ones have
+ * a few of each, and the check runs in every hook. */
+const MAX_REWRITE_CHECKS = 1_000_000;
+
+/** The remotes in `entries`, rewritten. git breaks a tie between equal prefixes by the order in
+ * which their bases first list one, then by the order within a base. None, and why, when there
+ * are too many to check. */
 function remotesIn(
   entries: readonly GitConfigEntry[],
   user: () => readonly GitConfigEntry[],
-): Remote[] {
+): { remotes: Remote[]; invalid?: string } {
   const urls = entries.flatMap(({ section, subsection, key, value }) =>
     section === "remote" && subsection !== undefined && key === "url" && value
       ? [{ name: subsection, url: value }]
       : [],
   );
-  if (urls.length === 0) return [];
-  const rewrites = [...user(), ...entries].flatMap(({ section, subsection, key, value }) =>
-    section === "url" && subsection !== undefined && key === "insteadof" && value
-      ? [{ prefix: value, base: subsection }]
-      : [],
-  );
-  return urls.map(({ name, url }) => {
-    let best: { prefix: string; base: string } | undefined;
+  if (urls.length === 0) return { remotes: [] };
+  const bases = new Map<string, string[]>();
+  for (const { section, subsection, key, value } of [...user(), ...entries]) {
+    if (section !== "url" || subsection === undefined || key !== "insteadof") continue;
+    if (value === undefined) continue;
+    const prefixes = bases.get(subsection) ?? [];
+    bases.set(subsection, [...prefixes, value]);
+  }
+  const rewrites = [...bases].flatMap(([base, prefixes]) => prefixes.map((p) => ({ base, p })));
+  if (urls.length * rewrites.length > MAX_REWRITE_CHECKS) {
+    return {
+      remotes: [],
+      invalid: `git's config has too many remotes and url rewrites to check (${urls.length} × ${rewrites.length})`,
+    };
+  }
+  const remotes = urls.map(({ name, url }) => {
+    // An empty prefix matches every url, and loses to any longer one.
+    let best: { base: string; p: string } | undefined;
     for (const r of rewrites) {
-      if (url.startsWith(r.prefix) && r.prefix.length > (best?.prefix.length ?? -1)) best = r;
+      if (url.startsWith(r.p) && (!best || r.p.length > best.p.length)) best = r;
     }
-    return { name, url: normalizeRemote(best ? best.base + url.slice(best.prefix.length) : url) };
+    return { name, url: normalizeRemote(best ? best.base + url.slice(best.p.length) : url) };
   });
+  return { remotes };
 }
 
 /** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, else
@@ -343,7 +362,12 @@ function coreSettings(
  * true words. */
 function isTrue(settings: Map<string, string | null>, key: string): boolean {
   const value = settings.get(key);
-  return value === null || /^(true|yes|on|1)$/i.test(value ?? "");
+  if (value === null) return true;
+  if (value === undefined) return false;
+  if (/^(true|yes|on)$/i.test(value)) return true;
+  // A number is true unless it is 0, in any base git reads (`0x10`, `010`) and with a unit (`1k`).
+  const number = /^[+-]?(0x[0-9a-f]+|[0-9]+)[kmg]?$/i.exec(value)?.[1];
+  return number !== undefined && /[1-9a-f]/i.test(number.replace(/^0x/i, ""));
 }
 
 /** `checkout`'s subfolder `path` (`/`-separated), joined for `platform`: a drive or share root
@@ -433,10 +457,12 @@ export function placeOf(cwd: string | undefined): Place {
     const head = repoFile(join(repo.gitDir, "HEAD"), "git's HEAD");
     const config = repoFile(join(repo.root, REPO_CONFIG), REPO_CONFIG);
     const git = gitConfigOf(configs, repo.commonDir);
+    const read = remotesIn(entriesOf(git), () => userGitConfigs().flatMap((t) => gitConfig(t)));
     // A git file that says where this folder's checkout is, and cannot be trusted, as well.
-    const invalid = config.invalid ?? head.invalid ?? git.invalid ?? mirrors.invalid;
+    const invalid =
+      config.invalid ?? head.invalid ?? git.invalid ?? mirrors.invalid ?? read.invalid;
     const branch = headBranch(head.text);
-    const remotes = remotesIn(entriesOf(git), () => userGitConfigs().flatMap((t) => gitConfig(t)));
+    const remotes = read.remotes;
     const remote = mainRemote(remotes);
     const path = pathInRepo(repo.root, place.real ?? cwd);
     place.repo = {

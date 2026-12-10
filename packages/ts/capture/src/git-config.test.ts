@@ -30,6 +30,11 @@ describe("gitConfig", () => {
     expect(list('[remote "o"]\n\turl = https://github.com/acme/\\\napp.git\n')).toEqual([
       "remote.o.url=https://github.com/acme/app.git",
     ]);
+    // A backslash that ends the file ends the value too; in an open quote git refuses the line.
+    expect(list('[remote "o"]\n\turl = https://github.com/acme/app\\')).toEqual([
+      "remote.o.url=https://github.com/acme/app",
+    ]);
+    expect(list('[remote "o"]\n\turl = "https://github.com/acme/app\\')).toEqual([]);
     expect(list('[core]\n\tx = a  b  \n\ty =   "  q  "  \n\tz =\n')).toEqual([
       "core.x=a  b",
       "core.y=  q  ",

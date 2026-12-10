@@ -100,7 +100,8 @@ function readValue(text: string, start: number): [string | undefined, number] {
     kept = undefined;
     if (c === '"') {
       quoted = !quoted;
-    } else if (text[++i] !== "\n") {
+    } else if (++i < text.length && text[i] !== "\n") {
+      // A backslash at the end of a line, or of the file, continues the value.
       const escaped = ESCAPES[text[i] ?? ""];
       if (escaped === undefined) return [undefined, lineEnd(text, i)];
       value += escaped;
