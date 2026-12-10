@@ -1791,7 +1791,7 @@ export class Uploader {
     );
     const embedded = await agent.embedded?.(redacted.text, upload.session_id).catch((err) => {
       // Its subagents stay stored after their parent is retracted.
-      this.log(`${upload.session_id}: could not list the sessions it embeds: ${message(err)}`);
+      this.logOnce(`${upload.session_id}: could not list the sessions it embeds: ${message(err)}`);
       return [];
     });
     return { result, redacted, keptLength, ...(embedded?.length ? { embedded } : {}) };

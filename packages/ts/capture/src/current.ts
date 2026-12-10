@@ -71,13 +71,20 @@ function tracedPrefix(paths: CapturePaths, agent: string, trace: string): string
 /** How long a run's record is kept: longer than a run lasts. */
 const TRACED_KEEP_MS = 7 * 24 * 3600 * 1000;
 
+/** Records past which a hook prunes them itself: the uploader's sweep normally does. */
+const TRACED_MAX = 1000;
+
 export function writeTraced(
   paths: CapturePaths,
   record: { agent: string; trace: string; session_id: string; at: string },
 ): boolean {
   const session = createHash("sha256").update(record.session_id).digest("hex").slice(0, 16);
   const file = `${tracedPrefix(paths, record.agent, record.trace)}${session}.json`;
-  return tryWritePrivateFile(file, JSON.stringify(record));
+  const written = tryWritePrivateFile(file, JSON.stringify(record));
+  try {
+    if (readdirSync(paths.traced).length > TRACED_MAX) pruneTraced(paths, new Date(record.at));
+  } catch {}
+  return written;
 }
 
 /** Remove runs' records written more than a week before `now`: the uploader's, off the hooks'

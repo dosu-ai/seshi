@@ -2822,10 +2822,17 @@ describe("retraction (F9.7)", () => {
       },
     };
     const logged: string[] = [];
-    await uploader({ agents: [failing], log: (line) => logged.push(line) }).pass();
-    expect(server.uploads).toHaveLength(1);
+    const up = uploader({ agents: [failing], log: (line) => logged.push(line) });
+    await up.pass();
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    await up.pass();
+    expect(server.uploads).toHaveLength(2);
     expect(session().embedded).toBeUndefined();
-    expect(logged).toContain("s1: could not list the sessions it embeds: not a document");
+    // Once, not at every upload.
+    expect(logged.filter((l) => l.includes("could not list"))).toEqual([
+      "s1: could not list the sessions it embeds: not a document",
+    ]);
   });
 
   it("retracts many embedded sessions a few at a time, every one before the session", async () => {

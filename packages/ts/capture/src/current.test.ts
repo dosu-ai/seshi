@@ -142,6 +142,20 @@ describe("a run a hook recorded", () => {
     expect(readTraced(paths, "devin", "t1").sort()).toEqual(["dawn-lilac", "festive-jitterbug"]);
   });
 
+  it("prunes old runs itself once a thousand pile up, as when no uploader runs", () => {
+    const at = now.toISOString();
+    for (let i = 0; i < 1000; i++) {
+      writeTraced(paths, { agent: "devin", trace: `t${i}`, session_id: "a", at });
+    }
+    const old = new Date(now.getTime() - 8 * 24 * 3600 * 1000);
+    for (const name of readdirSync(paths.traced)) {
+      utimesSync(join(paths.traced, name), old, old);
+    }
+    writeTraced(paths, { agent: "devin", trace: "new", session_id: "b", at });
+    expect(readdirSync(paths.traced)).toHaveLength(1);
+    expect(readTraced(paths, "devin", "new")).toEqual(["b"]);
+  });
+
   it("keeps runs in a folder of their own, apart from the prompts an editor reads", () => {
     writeTraced(paths, { agent: "devin", trace: "t1", session_id: "a", at: now.toISOString() });
     expect(readdirSync(paths.traced)).toHaveLength(1);

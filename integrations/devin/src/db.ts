@@ -56,6 +56,8 @@ interface SessionRow {
   newest: number | null;
   /** The newest message's row: Devin numbers rows as it writes them. */
   through: number | null;
+  /** The newest message's length, which an edit in place would likely change. */
+  size: number | null;
 }
 
 interface NodeRow {
@@ -113,7 +115,8 @@ function withDb<T>(path: string, use: (db: Database) => T): T {
 /** Sessions with their newest message, by row: Devin numbers rows as it writes them, and its
  * session index finds a session's last row without reading the others. */
 const sessions = (where: string) => `SELECT t.*,
-  (SELECT n.created_at FROM message_nodes n WHERE n.row_id = t.through) AS newest
+  (SELECT n.created_at FROM message_nodes n WHERE n.row_id = t.through) AS newest,
+  (SELECT length(n.chat_message) FROM message_nodes n WHERE n.row_id = t.through) AS size
   FROM (SELECT s.id, s.working_directory, s.created_at, s.last_activity_at, s.main_chain_id,
     s.workspace_dirs, (SELECT max(n.row_id) FROM message_nodes n WHERE n.session_id = s.id) AS through
     FROM sessions s ${where}) t`;
@@ -124,8 +127,10 @@ const sessionRow = (db: Database, name: string) =>
 const changedMs = (row: SessionRow) => Math.max(row.last_activity_at, row.newest ?? 0) * 1000;
 
 /** What the document was built from, kept in it: a copy that names the session's revision now
- * needs no rebuild. Rows tell turns within one second apart, which the times cannot. */
-const revision = (row: SessionRow) => `${row.through ?? 0}:${row.last_activity_at}`;
+ * needs no rebuild. Rows tell turns within one second apart, which the times cannot; the newest
+ * message's length tells it rewritten in place. */
+const revision = (row: SessionRow) =>
+  `${row.through ?? 0}:${row.size ?? 0}:${row.last_activity_at}`;
 
 function current(row: SessionRow, kept: string | undefined): boolean {
   if (kept === undefined) return false;

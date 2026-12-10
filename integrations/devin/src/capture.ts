@@ -64,8 +64,8 @@ function which(payload: unknown, host: CaptureHost, event: string): HookCapture 
 /** The transcript is read from Devin's database only once the session is captured. */
 function captured(payload: unknown, host: CaptureHost, event: string, final = false): HookCapture {
   const session = which(payload, host, event);
-  const read = async (kept?: string) =>
-    (await import("./db")).readDevinSession(host, session.session_id, kept);
+  const read = async (kept?: () => string | undefined) =>
+    (await import("./db")).readDevinSession(host, session.session_id, kept?.());
   return { ...session, read, ...(final ? { final } : {}) };
 }
 

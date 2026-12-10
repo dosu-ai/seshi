@@ -32,9 +32,11 @@ export interface HookCapture {
   /** For an agent whose hook names only the session (OpenCode 2.x, whose plugin cannot read a
    * whole session): reads the transcript from where the agent keeps it, only once the session is
    * captured, and seshi keeps it as it would `transcript`. `changedMs`, when the session last
-   * changed, dates seshi's copy, so a sweep can tell when the agent's store holds more. Given the
-   * head of seshi's copy (`kept`), it may answer undefined: the copy is current. */
-  read?: (kept?: string) => Promise<{ transcript: string; changedMs?: number } | undefined>;
+   * changed, dates seshi's copy, so a sweep can tell when the agent's store holds more. It may
+   * read the head of seshi's copy (`kept`) and answer undefined: the copy is current. */
+  read?: (
+    kept?: () => string | undefined,
+  ) => Promise<{ transcript: string; changedMs?: number } | undefined>;
 }
 
 export interface HookResult {

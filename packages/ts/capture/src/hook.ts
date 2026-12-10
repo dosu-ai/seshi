@@ -256,7 +256,7 @@ async function keep(
   }
   let read: Awaited<ReturnType<NonNullable<HookCapture["read"]>>>;
   try {
-    read = await (capture.read as NonNullable<HookCapture["read"]>)(keptHead(path));
+    read = await (capture.read as NonNullable<HookCapture["read"]>)(() => keptHead(path));
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     outcome.problems = [
