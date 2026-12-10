@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -385,6 +393,21 @@ describe("git files", () => {
     // A repo with no remote has nothing it could rewrite.
     expect(placeOf(join(dir, "bare")).repo?.config.invalid).toBeUndefined();
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "skips a user git config this user can't read, as git does",
+    () => {
+      write("app/.git/HEAD", "ref: refs/heads/main\n");
+      write("app/.git/config", '[remote "origin"]\n\turl = gh:acme/app\n');
+      write("locked", '[url "git@github.com:"]\n\tinsteadOf = gh:\n');
+      chmodSync(join(dir, "locked"), 0o000);
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "locked");
+      // git 2.52 leaves the remote as written: so does seshi, and the repo is not refused.
+      expect(placeOf(join(dir, "app")).repo).toMatchObject({ remotes: ["gh/acme/app"] });
+      expect(placeOf(join(dir, "app")).repo?.config.invalid).toBeUndefined();
+      chmodSync(join(dir, "locked"), 0o600);
+    },
+  );
 
   it("reads many rewrites under one base quickly", () => {
     const prefixes = Array.from({ length: 200_000 }, (_, i) => `\tinsteadOf = z${i}:\n`).join("");
