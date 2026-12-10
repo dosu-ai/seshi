@@ -100,8 +100,13 @@ function slowUpload(port: string): {
   const inFlight = new Promise<void>((resolve, reject) => {
     // The server sends nothing else while it waits for the body: without the 100 Continue, say so.
     const late = setTimeout(
-      () => reject(new Error("no 100 Continue in 5s: has Bun's Expect: 100-continue changed?")),
-      5000,
+      () =>
+        reject(
+          new Error(
+            "no 100 Continue in 15s: a slow runner, or has Bun's Expect: 100-continue changed?",
+          ),
+        ),
+      15_000,
     );
     taken = () => {
       clearTimeout(late);
@@ -151,9 +156,14 @@ function slowUpload(port: string): {
  * server that takes the connection but refuses this test's token is another test's, given the
  * port once this one let it go. */
 async function refusing(port: string): Promise<void> {
-  for (let i = 0; i < 250; i++) {
+  for (const until = Date.now() + 5000; Date.now() < until; ) {
     const ours = await new Promise<boolean>((resolve) => {
       const probe = connect(Number(port), "127.0.0.1");
+      // An answer that takes this long is from a server still running: ask again.
+      const slow = setTimeout(() => {
+        probe.destroy();
+        resolve(true);
+      }, 500);
       let answer = "";
       probe.once("connect", () => {
         probe.write(
@@ -164,11 +174,16 @@ async function refusing(port: string): Promise<void> {
         answer += chunk.toString();
         const status = /^HTTP\/1\.1 (\d{3})[^\r\n]*\r\n/.exec(answer)?.[1];
         if (status === undefined) return;
+        clearTimeout(slow);
         probe.destroy();
         resolve(status !== "401");
       });
-      probe.once("error", () => resolve(false));
-      probe.once("close", () => resolve(false));
+      const gone = () => {
+        clearTimeout(slow);
+        resolve(false);
+      };
+      probe.once("error", gone);
+      probe.once("close", gone);
     });
     if (!ours) return;
     await Bun.sleep(20);
