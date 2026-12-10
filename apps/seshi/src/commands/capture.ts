@@ -228,6 +228,13 @@ export function resolveSession(
     id = devin;
     agent = "devin";
   }
+  // A Devin run whose trace names no one session: it asks, rather than take another session of
+  // the folder for this one.
+  if (args.session === true && !id && trace && !devin && (!agent || agent === "devin")) {
+    return devinRun.length > 1
+      ? `which session? this Devin run was recorded for ${devinRun.join(", ")}: pass --session <id> --agent devin`
+      : "which session? this Devin run's start was not recorded: pass --session <id> --agent devin";
+  }
   // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
   const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;
   if (id && slash > 0) {

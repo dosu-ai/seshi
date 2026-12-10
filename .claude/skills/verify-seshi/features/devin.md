@@ -29,6 +29,8 @@ Install Devin where it touches nothing of yours, sign in once there, then bring 
 the release into the run:
 
 ```bash
+# Your own Devin data must not reach the run's install, Devin or the sweep.
+unset XDG_DATA_HOME DEVIN_SESSIONS_DIR
 mkdir -p <scratch>/devin-dl <scratch>/devin-home
 curl -fsSL -o <scratch>/devin-dl/install.sh https://cli.devin.ai/install.sh   # read it first
 HOME=<scratch>/devin-home bash <scratch>/devin-dl/install.sh < /dev/null

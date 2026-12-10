@@ -1785,15 +1785,27 @@ export class Uploader {
           ? { replace: true }
           : {}),
     };
+    // The sessions it embeds are kept before it is sent, so a retraction finds them though the
+    // answer is lost. One whose embedded sessions cannot be listed is not sent (it is retried):
+    // it could not be retracted whole.
+    let embedded: string[] | undefined;
+    if (agent.embedded) {
+      try {
+        embedded = await agent.embedded(redacted.text, upload.session_id);
+      } catch (err) {
+        throw new Error(`could not list the sessions it embeds: ${message(err)}`);
+      }
+      const ids = embedded;
+      if (ids.length > 0) {
+        await this.save(key, (s) => {
+          s.embedded = [...new Set([...(s.embedded ?? []), ...ids])];
+        });
+      }
+    }
     const result = await (await this.getSink()).ingest(
       upload,
       replacing || rebuild ? { retractSecret: secret } : {},
     );
-    const embedded = await agent.embedded?.(redacted.text, upload.session_id).catch((err) => {
-      // Its subagents stay stored after their parent is retracted.
-      this.logOnce(`${upload.session_id}: could not list the sessions it embeds: ${message(err)}`);
-      return [];
-    });
     return { result, redacted, keptLength, ...(embedded?.length ? { embedded } : {}) };
   }
 

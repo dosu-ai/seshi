@@ -121,7 +121,26 @@ export function identifyDevinDocument(path: string, head: string): TranscriptInf
   const extra = head.slice(head.indexOf('"extra":'), head.indexOf('"steps":'));
   const cwd = stringAfter(extra, "cwd");
   const started = stringAfter(extra, "started_at");
-  return { session_id: id, ...(cwd ? { cwd } : {}), ...(started ? { started_at: started } : {}) };
+  const folders = workspaces(extra);
+  return {
+    session_id: id,
+    ...(cwd ? { cwd } : {}),
+    ...(folders.length > 0 ? { folders } : {}),
+    ...(started ? { started_at: started } : {}),
+  };
+}
+
+/** The folders `extra.workspace_dirs` lists: every one the rules judge the session by. */
+function workspaces(extra: string): string[] {
+  const at = extra.indexOf('"workspace_dirs":');
+  if (at < 0) return [];
+  const list = extra.slice(at + '"workspace_dirs":'.length, extra.indexOf("]", at) + 1);
+  try {
+    const folders: unknown = JSON.parse(list);
+    return Array.isArray(folders) ? folders.filter((f): f is string => typeof f === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 export function locateDevinDocument(sessionId: string, host: CaptureHost): string | undefined {

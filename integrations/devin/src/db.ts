@@ -9,6 +9,7 @@
  * Loaded lazily, only for a captured session and by the sweep. */
 
 import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
   type CaptureHost,
@@ -56,8 +57,8 @@ interface SessionRow {
   newest: number | null;
   /** The newest message's row: Devin numbers rows as it writes them. */
   through: number | null;
-  /** The newest message's length, which an edit in place would likely change. */
-  size: number | null;
+  /** The newest message as stored, which an edit in place changes. */
+  last: string | null;
 }
 
 interface NodeRow {
@@ -116,7 +117,7 @@ function withDb<T>(path: string, use: (db: Database) => T): T {
  * session index finds a session's last row without reading the others. */
 const sessions = (where: string) => `SELECT t.*,
   (SELECT n.created_at FROM message_nodes n WHERE n.row_id = t.through) AS newest,
-  (SELECT length(n.chat_message) FROM message_nodes n WHERE n.row_id = t.through) AS size
+  (SELECT n.chat_message FROM message_nodes n WHERE n.row_id = t.through) AS last
   FROM (SELECT s.id, s.working_directory, s.created_at, s.last_activity_at, s.main_chain_id,
     s.workspace_dirs, (SELECT max(n.row_id) FROM message_nodes n WHERE n.session_id = s.id) AS through
     FROM sessions s ${where}) t`;
@@ -127,10 +128,15 @@ const sessionRow = (db: Database, name: string) =>
 const changedMs = (row: SessionRow) => Math.max(row.last_activity_at, row.newest ?? 0) * 1000;
 
 /** What the document was built from, kept in it: a copy that names the session's revision now
- * needs no rebuild. Rows tell turns within one second apart, which the times cannot; the newest
- * message's length tells it rewritten in place. */
-const revision = (row: SessionRow) =>
-  `${row.through ?? 0}:${row.size ?? 0}:${row.last_activity_at}`;
+ * needs no rebuild. Rows tell turns within one second apart, which the times cannot; a digest of
+ * the newest message tells it rewritten in place. */
+function revision(row: SessionRow): string {
+  const last = createHash("sha256")
+    .update(row.last ?? "")
+    .digest("base64url")
+    .slice(0, 12);
+  return `${row.through ?? 0}:${last}:${row.last_activity_at}`;
+}
 
 function current(row: SessionRow, kept: string | undefined): boolean {
   if (kept === undefined) return false;
@@ -423,13 +429,19 @@ export function storedDevinSessions(host: CaptureHost, sinceMs: number): StoredS
   const version = devinVersion(host) ?? "unknown";
   return rows.map((row) => {
     const key = devinSessionKey(row.id, host, install);
+    const folders = parseJson(row.workspace_dirs);
     return {
       info: {
         session_id: key,
         cwd: row.working_directory,
+        // Every workspace, so the rules judge the session by each.
+        ...(Array.isArray(folders) && folders.length > 0
+          ? { folders: folders.filter((f): f is string => typeof f === "string") }
+          : {}),
         started_at: new Date(row.created_at * 1000).toISOString(),
       },
       updatedMs: changedMs(row),
+      current: (head: string) => current(row, head),
       transcript: (copy?: string) =>
         withDb(path, (db) => {
           const now = sessionRow(db, row.id) ?? row;

@@ -938,9 +938,36 @@ describe("seshi capture's arguments", () => {
     expect(inDevinAs("devin")).toEqual({ agent: "devin", id: "dawn-lilac.3fa2c1d0" });
     expect(inDevinAs("claude-code")).toEqual({ agent: "claude-code", id: "s9" });
     expect(inDevinAs()).toContain("sees sessions of claude-code and devin");
-    // A run recorded for two sessions says nothing: the folder's one session decides, or none.
+    // A run recorded for two sessions, or none, asks which: another session of the folder is
+    // not taken for this one.
     runs[trace] = ["dawn-lilac.3fa2c1d0", "foamy-mice.3fa2c1d0"];
-    expect(inDevinAs("devin")).toContain("which session?");
+    expect(inDevinAs("devin")).toBe(
+      "which session? this Devin run was recorded for dawn-lilac.3fa2c1d0, foamy-mice.3fa2c1d0: pass --session <id> --agent devin",
+    );
+    runs[trace] = [];
+    const devinHere = {
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "devin:other.3fa2c1d0": {
+          agent: "devin",
+          session_id: "other.3fa2c1d0",
+          cwd: "/w/app",
+          first_seen: "2026-11-01T11:00:00Z",
+          last_seen: "2026-11-01T11:58:00Z",
+        },
+      },
+    };
+    expect(
+      resolveSession(
+        { positionals: [], session: true, agent: "devin" },
+        devinHere,
+        inDevin,
+        "/w/app",
+        now,
+        traced,
+      ),
+    ).toContain("this Devin run's start was not recorded");
     // Copilot started from Claude Code's shell inherits its SESHI_SESSION_ID, which is Claude
     // Code's session, not Copilot's.
     const fromClaude = { ...inCopilot, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" };

@@ -2812,7 +2812,7 @@ describe("retraction (F9.7)", () => {
     expect(session().embedded).toBeUndefined();
   });
 
-  it("says so when it cannot list what an upload embeds, which then stays at retraction", async () => {
+  it("sends nothing whose embedded sessions it cannot list, and says why", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     hooked();
     const failing: CaptureAgent = {
@@ -2821,18 +2821,36 @@ describe("retraction (F9.7)", () => {
         throw new Error("not a document");
       },
     };
-    const logged: string[] = [];
-    const up = uploader({ agents: [failing], log: (line) => logged.push(line) });
-    await up.pass();
-    appendFileSync(transcript(), line("three"));
+    await uploader({ agents: [failing] }).pass();
+    // Sent, it could not be retracted whole: it waits, to be tried again.
+    expect(server.uploads).toHaveLength(0);
+    expect(session().error?.message).toContain(
+      "could not list the sessions it embeds: not a document",
+    );
+  });
+
+  it("keeps embedded sessions before sending, so a lost answer still retracts them", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
     hooked();
-    await up.pass();
-    expect(server.uploads).toHaveLength(2);
-    expect(session().embedded).toBeUndefined();
-    // Once, not at every upload.
-    expect(logged.filter((l) => l.includes("could not list"))).toEqual([
-      "s1: could not list the sessions it embeds: not a document",
-    ]);
+    const embedding: CaptureAgent = { ...agent, embedded: async (_text, id) => [`${id}/sub`] };
+    const losing: SessionSink = {
+      target: server.target,
+      ready: () => server.ready(),
+      stale: () => server.stale(),
+      retract: (agent, id, secret) => server.retract(agent, id, secret),
+      async ingest(upload, options) {
+        await server.ingest(upload, options);
+        throw new TypeError("fetch failed: the connection closed before the response");
+      },
+    };
+    await uploader({ agents: [embedding], sink: async () => losing }).pass();
+    expect(session().embedded).toEqual(["s1/sub"]);
+    const secret = session().secret as string;
+    server.sessions.set("s1/sub", { text: "", hash: retractHash(secret) });
+    await turnOff();
+    clock = new Date(clock.getTime() + 60_000);
+    await uploader({ agents: [embedding] }).pass();
+    expect(server.retractions.map((r) => r.id)).toEqual(["s1/sub", "s1"]);
   });
 
   it("retracts many embedded sessions a few at a time, every one before the session", async () => {

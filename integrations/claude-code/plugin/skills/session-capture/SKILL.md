@@ -34,11 +34,14 @@ here, show the user the sessions it lists and ask which, then run the command ag
 In Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,
 `on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,
 Antigravity and Devin CLI),
-seshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.
+seshi's own hook has already done it before you see the message: do not run it again.
 After off, on or status, run `seshi capture status --session --agent <agent>`, which only
-reads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's
-answer (shared, or why not), so say in one sentence that seshi's hook took the request, without
-saying whether it worked.
+reads, and confirm in one sentence. After share or unshare in Codex, Grok Build and Antigravity,
+run nothing: they show the user seshi's answer (shared, or why not), so say in one sentence that
+seshi's hook took the request, without saying whether it worked. Devin CLI shows the user
+nothing, so there run `seshi capture status --session --agent devin` and then
+`seshi sessions show devin/<id>` with the id it names (both only read), and tell the user the
+visibility it shows: `org` is shared, `owner` is not.
 
 Share and unshare change the session in the session store, so they need the network. Until its
 first turn has finished, seshi has not uploaded the session and says so: tell the user to ask

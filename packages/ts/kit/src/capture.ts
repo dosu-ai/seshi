@@ -145,6 +145,10 @@ export interface StoredSession {
    * `copy`, it returns that copy as it is when it holds the same session, so nothing is sent
    * again for a difference that is not one (keys in another order, a newer time). */
   transcript(copy?: string): string;
+  /** Whether seshi's copy, given its head, is built from the session as it is now. Asked when the
+   * copy is dated the session's last change: a store whose times are whole seconds can change
+   * again within the second. Without it, a copy that is as new is taken as current. */
+  current?(head: string): boolean;
 }
 
 export interface InstallReport {

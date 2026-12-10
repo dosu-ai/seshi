@@ -122,6 +122,15 @@ describe("seshi's copy of a Devin session", () => {
       cwd: "/Users/dev/code/calc",
       started_at: "2026-12-09T00:06:55.000Z",
     });
+    // Every workspace it lists, for the rules.
+    const two = head("dawn-lilac.3fa2c1d0").replace(
+      '"cwd":"/Users/dev/code/calc",',
+      '"cwd":"/Users/dev/code/calc","workspace_dirs":["/Users/dev/code/calc","/Users/dev/clients"],',
+    );
+    expect(identifyDevinDocument("/x/dawn-lilac.3fa2c1d0.json", two)?.folders).toEqual([
+      "/Users/dev/code/calc",
+      "/Users/dev/clients",
+    ]);
     expect(identifyDevinDocument("/x/other.json", head("dawn-lilac"))).toBeNull();
     expect(identifyDevinDocument("/x/dawn-lilac.json", '{"info":{}}')).toBeNull();
   });

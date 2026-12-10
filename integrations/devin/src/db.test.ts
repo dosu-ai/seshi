@@ -270,7 +270,7 @@ describe("a Devin session rebuilt from its database", () => {
 describe("a Devin session read for a hook", () => {
   it("needs no rebuild of a copy built from it as it is, and gets one for a turn in the same second", () => {
     const built = readDevinSession(host(), KEY);
-    expect(JSON.parse(built.transcript).extra.devin_revision).toMatch(/^\d+:\d+:\d+$/);
+    expect(JSON.parse(built.transcript).extra.devin_revision).toMatch(/^\d+:[\w-]{12}:\d+$/);
     expect(readDevinSession(host(), KEY, built.transcript)).toBeUndefined();
     // Written within the second of the last message: the times alone cannot tell it.
     const second = built.changedMs / 1000;
@@ -291,6 +291,18 @@ describe("a Devin session read for a hook", () => {
     db.close();
     const edited = readDevinSession(host(), KEY, again?.transcript);
     expect(JSON.parse(edited?.transcript ?? "{}").steps.at(-1).message).toBe("And divide, please?");
+    // Rewritten again at the same length.
+    const same = new Database(database());
+    same
+      .query(
+        "UPDATE message_nodes SET chat_message = replace(chat_message, 'divide, please', 'modulo, please') WHERE session_id = 'dawn-lilac' AND node_id = 100",
+      )
+      .run();
+    same.close();
+    const rewritten = readDevinSession(host(), KEY, edited?.transcript);
+    expect(JSON.parse(rewritten?.transcript ?? "{}").steps.at(-1).message).toBe(
+      "And modulo, please?",
+    );
   });
 });
 
@@ -314,6 +326,18 @@ describe("Devin's stored sessions, for the sweep", () => {
     expect(again.updatedMs).toBe(1796775001 * 1000);
     const fresh = JSON.parse(again.transcript(copy));
     expect(fresh.steps.at(-1).message).toBe("divide(a, b) added.");
+  });
+
+  it("names every workspace a session lists, for the rules to judge it by", () => {
+    const db = new Database(database());
+    db.run(
+      `UPDATE sessions SET workspace_dirs = '["/Users/dev/code/calc","/Users/dev/clients"]' WHERE id = 'dawn-lilac'`,
+    );
+    db.close();
+    expect(storedDevinSessions(host(), 0)[0].info.folders).toEqual([
+      "/Users/dev/code/calc",
+      "/Users/dev/clients",
+    ]);
   });
 
   it("keys each session by its name and the install's id", () => {
