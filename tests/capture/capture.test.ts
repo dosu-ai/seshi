@@ -668,10 +668,15 @@ describe("the status line (F9.4, B1.6)", () => {
           env: { NO_COLOR: "1" },
         });
       };
-      // Theirs reads the same payload. An inline command, not a new script file: macOS checks a
-      // new executable the first time it runs, which under load can outlast the 1.5 s budget.
+      // Theirs reads the same payload: inline, and as a script file, the usual setup. macOS checks
+      // a new executable the first time it runs, which under load can outlast the 1.5 s budget, so
+      // the script runs once, untimed, before seshi chains it.
       const theirs = `IFS= read -r payload; case $payload in *'"cwd"'*) printf 'dosu: "cwd"' ;; esac`;
       expect((await chained(theirs)).out).toBe('dosu: "cwd" · Session Capture ◉');
+      const script = join(machine.dir, "their statusline.sh");
+      writeFileSync(script, `#!/bin/sh\n${theirs}\n`, { mode: 0o755 });
+      Bun.spawnSync([script], { stdin: new TextEncoder().encode("{}") });
+      expect((await chained(commandLine([script]))).out).toBe('dosu: "cwd" · Session Capture ◉');
       // Theirs prints nothing, fails, or is gone: seshi's alone.
       expect((await chained("true")).out).toBe("Session Capture ◉");
       expect((await chained("exit 3")).out).toBe("Session Capture ◉");
