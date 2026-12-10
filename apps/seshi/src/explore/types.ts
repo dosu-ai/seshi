@@ -1,3 +1,4 @@
+import type { InsightPanel } from "@seshi/search";
 import type { CheckResult, CheckStatus, SessionEvidence } from "../doctor/types";
 
 export type ListStatus = CheckStatus | "pending";
@@ -112,3 +113,31 @@ export interface RecordsView {
 }
 
 export type RowFilter = "all" | "mismatch" | "redacted" | "local" | "stored";
+
+/** One panel of the Insights page: the statement it ran, and its answer or why there is none. */
+export interface InsightPanelView {
+  sql: string;
+  /** The same statement as a `seshi sql` command, quoted for a POSIX shell. */
+  command: string;
+  columns?: string[];
+  rows?: unknown[][];
+  /** The answer stopped at a limit: the panel shows what came back and says so. */
+  truncated?: boolean;
+  error?: string;
+}
+
+/** The windows the Insights page offers, in days. */
+export const INSIGHT_DAYS = [7, 30, 90] as const;
+
+export interface InsightsView {
+  days: number;
+  /** Where the answers come from, in words. */
+  where: string;
+  /** Why no panel could run: no backend, or the index refused its schema. */
+  error?: string;
+  /** Who the answers were given as (`sql`'s scope), and when the index last caught up. */
+  as?: string;
+  role?: string;
+  index_updated_at?: string;
+  panels: Partial<Record<InsightPanel, InsightPanelView>>;
+}

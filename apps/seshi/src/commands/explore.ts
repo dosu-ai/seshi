@@ -7,6 +7,7 @@ import { printable } from "../cli/style";
 import { failureOf, realDeps } from "../doctor/index";
 import { ExploreApi } from "../explore/api";
 import { type Assets, loadAssets } from "../explore/assets";
+import { InsightsApi } from "../explore/insights";
 
 export { type Assets, buildAssets } from "../explore/assets";
 
@@ -100,8 +101,14 @@ export async function startExplore(
     });
     const assets = options.assets ?? (await loadAssets());
     const api = new ExploreApi(deps, { sinceMs: options.sinceMs ?? DEFAULT_SINCE_MS });
+    const insights = new InsightsApi(backend, {
+      ...(backendError ? { sourceError: backendError.message } : {}),
+      ...(args.includePrivate ? { includePrivate: true } : {}),
+      ...(args.server ? { server: args.server } : {}),
+    });
     const server = startExploreServer({
       api,
+      insights,
       assets,
       ...(args.port !== undefined ? { port: args.port } : {}),
     });
