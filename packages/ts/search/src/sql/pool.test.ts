@@ -181,11 +181,20 @@ describe("the sql workers (SqlPool)", () => {
   });
 
   it("kill a worker past its memory limit and answer memory", async () => {
-    // Any worker is past 1 MiB: the first reading kills it.
-    const workers = pool({ workerMemory: 1024 ** 2, pollMs: 50 });
+    // Only the first worker reads over the limit, so a late poll can't kill its replacement.
+    let first: number | undefined;
+    const workers = pool({
+      workerMemory: 1024 ** 2,
+      pollMs: 50,
+      rss: async (pid) => {
+        first ??= pid;
+        return pid === first ? 2 * 1024 ** 2 : 1024;
+      },
+    });
     const answer = await workers.run("ops", request(FOREVER, 10_000));
     expect(answer).toMatchObject({ ok: false, error: { kind: "memory" } });
     expect(await workers.run("ops", request("SELECT 1"))).toMatchObject({ ok: true });
+    expect(workers.status().restarts).toBe(1);
   });
 
   it("answer internal when the worker dies mid-statement, then carry on", async () => {
