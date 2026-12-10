@@ -192,6 +192,8 @@ describe("git files", () => {
     const home = join(dir, "home");
     expect(userGitConfigs({}, home)).toHaveLength(2);
     expect(userGitConfigs({ XDG_CONFIG_HOME: join(dir, "nowhere") }, home)).toHaveLength(1);
+    // Set empty, as git 2.52 takes it: no global config at all.
+    expect(userGitConfigs({ GIT_CONFIG_GLOBAL: "" }, home)).toEqual([]);
     expect(userGitConfigs({ GIT_CONFIG_GLOBAL: join(dir, "own.gitconfig") }, home)).toEqual([
       '[url "https://example.com/"]\n\tinsteadOf = gh:\n',
     ]);
@@ -368,6 +370,25 @@ describe("git files", () => {
     // Numbers that are 0 are false: not bare, so the folder holding `.git` is the checkout.
     write("archive/.git/config", "[core]\n\tbare = 0x0\n");
     expect(placeOf(join(dir, "bw")).checkoutFolders?.[0]?.checkout).toBe(join(dir, "archive"));
+  });
+
+  it("reads many rewrites under one base quickly", () => {
+    const prefixes = Array.from({ length: 200_000 }, (_, i) => `\tinsteadOf = z${i}:\n`).join("");
+    const text = `[remote "o"]\n\turl = gh:acme/app\n[url "https://github.com/"]\n${prefixes}\tinsteadOf = gh:\n`;
+    const started = performance.now();
+    expect(gitRemotes(text)).toEqual(["github.com/acme/app"]);
+    // Copying the list for each one took about 50 s here.
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("refuses a repo whose rewrites lengthen its urls past the cap", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    const base = `https://example.com/${"p".repeat(64 * 1024)}/`;
+    const urls = Array.from({ length: 100 }, (_, i) => `\turl = gh:r${i}\n`).join("");
+    write("app/.git/config", `[remote "o"]\n${urls}[url "${base}"]\n\tinsteadOf = gh:\n`);
+    expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
+      "git's config rewrites its remote urls to more than 4194304 characters",
+    );
   });
 
   it("refuses a repo with too many remotes and rewrites to check", () => {

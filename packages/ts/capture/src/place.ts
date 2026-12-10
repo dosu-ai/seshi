@@ -99,6 +99,10 @@ export function namedRemotes(configText: string, userConfigs: readonly string[] 
  * a few of each, and the check runs in every hook. */
 const MAX_REWRITE_CHECKS = 1_000_000;
 
+/** Characters the rewritten remote urls may come to, together, before a config is refused: a
+ * rewrite can lengthen every url by its base. */
+const MAX_REWRITTEN_CHARS = GIT_CONFIG_MAX_BYTES;
+
 /** The remotes in `entries`, rewritten. git breaks a tie between equal prefixes by the order in
  * which their bases first list one, then by the order within a base. None, and why, when there
  * are too many to check. */
@@ -116,8 +120,9 @@ function remotesIn(
   for (const { section, subsection, key, value } of [...user(), ...entries]) {
     if (section !== "url" || subsection === undefined || key !== "insteadof") continue;
     if (value === undefined) continue;
-    const prefixes = bases.get(subsection) ?? [];
-    bases.set(subsection, [...prefixes, value]);
+    const prefixes = bases.get(subsection);
+    if (prefixes) prefixes.push(value);
+    else bases.set(subsection, [value]);
   }
   const rewrites = [...bases].flatMap(([base, prefixes]) => prefixes.map((p) => ({ base, p })));
   if (urls.length * rewrites.length > MAX_REWRITE_CHECKS) {
@@ -126,27 +131,46 @@ function remotesIn(
       invalid: `git's config has too many remotes and url rewrites to check (${urls.length} × ${rewrites.length})`,
     };
   }
-  const remotes = urls.map(({ name, url }) => {
+  const chosen = urls.map(({ name, url }) => {
     // An empty prefix matches every url, and loses to any longer one.
     let best: { base: string; p: string } | undefined;
     for (const r of rewrites) {
       if (url.startsWith(r.p) && (!best || r.p.length > best.p.length)) best = r;
     }
-    return { name, url: normalizeRemote(best ? best.base + url.slice(best.p.length) : url) };
+    return { name, url, best };
   });
+  // Counted before any url is built.
+  let chars = 0;
+  for (const { url, best } of chosen) {
+    chars += best ? best.base.length + url.length - best.p.length : url.length;
+  }
+  if (chars > MAX_REWRITTEN_CHARS) {
+    return {
+      remotes: [],
+      invalid: `git's config rewrites its remote urls to more than ${MAX_REWRITTEN_CHARS} characters`,
+    };
+  }
+  const remotes = chosen.map(({ name, url, best }) => ({
+    name,
+    url: normalizeRemote(best ? best.base + url.slice(best.p.length) : url),
+  }));
   return { remotes };
 }
 
-/** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, else
- * `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor the system
- * config. */
+/** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, none when it is set
+ * empty, else `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor
+ * the system config. */
 export function userGitConfigs(env = process.env, home = homedir()): string[] {
-  const files = env.GIT_CONFIG_GLOBAL
-    ? [env.GIT_CONFIG_GLOBAL]
-    : [
-        join(env.XDG_CONFIG_HOME || join(home, ".config"), "git", "config"),
-        join(home, ".gitconfig"),
-      ];
+  const global = env.GIT_CONFIG_GLOBAL;
+  const files =
+    global !== undefined
+      ? global === ""
+        ? []
+        : [global]
+      : [
+          join(env.XDG_CONFIG_HOME || join(home, ".config"), "git", "config"),
+          join(home, ".gitconfig"),
+        ];
   return files.flatMap((file) => repoFile(file, file, GIT_CONFIG_MAX_BYTES).text ?? []);
 }
 
