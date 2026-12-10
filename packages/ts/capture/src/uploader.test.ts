@@ -4068,7 +4068,7 @@ describe("a worktree removed before its session is uploaded", () => {
     chat("s1");
     await uploader({ rules: async () => rules }).pass();
     expect(server.uploads.map((u) => u.session_id)).toEqual(["s1"]);
-    // The folder stops being a repo, and a new chat starts there: refused, as any folder in no repo.
+    // The folder stops being a repo: a new chat there is refused, as anywhere in no repo.
     rmSync(join(app, ".git"), { recursive: true, force: true });
     chat("s2");
     await uploader({ rules: async () => rules }).pass();

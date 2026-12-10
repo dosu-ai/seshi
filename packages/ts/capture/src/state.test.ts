@@ -379,7 +379,7 @@ describe("forgetting skipped backfills' records of chats gone from a store", () 
     // Meanwhile another run records a chat it found, and one again.
     state.sessions["fake:new"] = record("new", "t2");
     state.sessions["fake:again"] = record("again", "t2");
-    // Capture was turned off after the listing began. Its secret must survive to retract the server copy.
+    // Turned off after the listing began: its secret must survive to retract the server copy.
     state.sessions["fake:retracting"] = { ...uploaded, retract: "pending" };
     forgetBackfillsGone(state, before, new Map([["fake", new Set(["there"])]]));
     expect(Object.keys(state.sessions).sort()).toEqual([

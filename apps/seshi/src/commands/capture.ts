@@ -1423,18 +1423,17 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   let released: Released[] = [];
   /** A released session `seshi upload` skipped and never sent: only a later upload sends it. */
   let toUpload: string | undefined;
-  /** A released session that won't send anyway (turned off, its transcript gone). */
+  /** A released session that can't be resent anyway. */
   let releasedButSkipped = false;
   await updateState(paths, (st) => {
     for (const key of keys) {
       const session = st.sessions[key];
       if (!session) continue;
-      // Asked for: where its folders are now is accepted, and the current rules judge it there.
+      // Accept where its folders are now: the current rules judge it there.
       if (args.release) {
         const goesBy = keptPlaces(st, session.agent, session);
         released = releaseHolds(st, session);
-        // Not held, or held only through another session of its conversation: released, if
-        // anything, and not resent.
+        // Not held, or held only through another session of its conversation: not resent.
         if (!released.some((r) => r.was.some((k) => goesBy[r.folder]?.includes(k)))) continue;
       }
       // Excluded for good: sent again only when asked for by name (the org's list may have

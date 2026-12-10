@@ -701,7 +701,7 @@ describe("git files", () => {
     expect(placeOf(wt).repo?.root).toBe(join(dir, "home"));
     const { read: _, ...where } = placesFor(kept, wt);
     expect(where.moved).toBe(wt);
-    // As the uploader, status, the status line and doctor judge it: held.
+    // As every caller of `decide` judges it: held.
     expect(decide({ rules: DEFAULT_RULES, ...where })).toMatchObject({
       capture: false,
       level: "unknown",

@@ -468,8 +468,8 @@ async function upload(
   // What candidates' histories learned of parents the state knows (a parent link read from a log).
   const parents = new Map<string, SessionState>();
   const stopped: { session: SessionState; offset: number }[] = [];
-  // Where judged sessions' folders are, and new sessions a rule skipped: recorded so a later run
-  // holds them once a folder's repo is gone.
+  // Judged sessions' folders, and new sessions a rule skipped: recorded so a later run holds
+  // them once their repo is gone.
   const recorded = new Map<string, Record<string, string>>();
   const leftOut: SessionState[] = [];
   // Earlier backfill skips this run picks: a cancel puts back those it didn't send.
@@ -547,8 +547,7 @@ async function upload(
       if (!dryRun && known && decision.excluded) {
         excluded.set(key, { ...decision.excluded, reason: decision.reason });
       }
-      // New, and kept out while in a repo, or by the exclude list anywhere: recorded with this
-      // run's flags and left to a later run (`backfill_skipped`).
+      // Recorded with this run's flags and left to a later run (`backfill_skipped`).
       if (!dryRun && !known && decision.frozen === undefined && (places || decision.excluded)) {
         const at = now.toISOString();
         const session: SessionState = {

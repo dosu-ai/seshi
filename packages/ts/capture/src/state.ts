@@ -177,8 +177,7 @@ export interface CaptureState {
  * finding it (`SessionState.swept_at`). */
 export const KEPT_IN_STORE_MS = 30 * 24 * 3600 * 1000;
 
-/** The repo and checkout a folder is in: repo root and git folder, main checkouts, and where its
- * links lead. None outside both. */
+/** Which repo and checkout a folder is in, and where its links lead; none outside both. */
 export function placeKey(place: {
   real?: string;
   repo?: { root: string; id?: string };
@@ -214,9 +213,8 @@ export function newPlaces(
   return fresh.length > 0 ? Object.fromEntries(fresh) : undefined;
 }
 
-/** `places` less a reading for a folder that `session`'s parent recorded as another repo: kept,
- * it would hold the session once the folder is back in that repo (`readingsToKeep`). A subagent's
- * hook that ran after its folder changed records its reading so. */
+/** `places` less any reading for a folder `session`'s parent recorded as another repo, as
+ * `readingsToKeep` does: a subagent's hook can run after its folder changed. */
 export function placesAgreeing(
   state: CaptureState,
   session: SessionState,

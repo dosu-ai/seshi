@@ -166,16 +166,15 @@ function remotesIn(
 }
 
 /** Whether git skips a user config file that fails with `code`, as `access_or_die` with
- * ACCESS_EACCES_OK does: one that isn't there, or that this user may not read. Anything else (a
- * loop of links, EPERM) git fails on, and `repoFile` names it. */
+ * ACCESS_EACCES_OK does: missing or unreadable. git fails on anything else; `repoFile` names it. */
 export function skippedByGit(code: string | undefined): boolean {
   return code === "ENOENT" || code === "ENOTDIR" || code === "EACCES";
 }
 
 /** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, none when it is set
  * empty, else `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor
- * the system config. One this user can't read is skipped, as git skips it; `invalid` names one
- * git would read (or fail on) that seshi can't read safely, whose rewrites would be missed. */
+ * the system config. One git skips is skipped; `invalid` names any other that can't be read
+ * safely: its rewrites would be missed. */
 export function userGitConfigs(
   env = process.env,
   home = homedir(),
@@ -432,11 +431,10 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
-/** The identity on disk of a repo's shared git folder (inode, birth time), so another repo cloned
- * at the same path doesn't match. Not its device: that number changes under Docker's overlay, a
- * recreated devcontainer, network mounts and WSL drives, with the same folder. Where the
- * filesystem keeps no birth time (0), a clone that gets the old folder's inode back reads as the
- * same repo: nothing else git writes is both stable and unique to a clone. */
+/** Identity on disk of a repo's shared git folder, so another repo cloned at the same path doesn't
+ * match. Not its device, which can change for the same folder (containers, network mounts, WSL).
+ * Where the filesystem keeps no birth time, a clone that reuses the old inode reads as the same
+ * repo: nothing else git writes is both stable and unique to a clone. */
 function gitFolderId(commonDir: string): string | undefined {
   try {
     const at = statSync(commonDir, { bigint: true });
@@ -573,9 +571,8 @@ export function placeKeys(
   return Object.keys(keys).length > 0 ? keys : undefined;
 }
 
-/** The readings of `read` to record: not one for a folder whose kept record (its own, or a
- * parent's it goes by) says another repo. Recorded, it would keep the session held once the
- * folder is back in the repo of that record. */
+/** The readings of `read` to record: none for a folder whose kept record (its own or a parent's)
+ * names another repo, which would hold the session once the folder is back in that repo. */
 export function readingsToKeep<T extends readonly [string | undefined, Place]>(
   kept: Record<string, string[]> | undefined,
   read: readonly T[],
@@ -586,17 +583,16 @@ export function readingsToKeep<T extends readonly [string | undefined, Place]>(
   });
 }
 
-/** A folder whose repo is no longer the one recorded for it: what was recorded, and what it is now
- * (none outside a repo). */
+/** A folder whose repo is no longer the one recorded for it; `now` is unset outside a repo. */
 export interface Released {
   folder: string;
   was: string[];
   now?: string;
 }
 
-/** Release `session`'s hold (`seshi capture resend --release`): each folder it or the rest of
- * its conversation (parents and subagents) goes by that reads as another repo now is recorded as
- * it reads now, on every one of them, or forgotten when it is in no repo. What it released. */
+/** Release `session`'s hold (`seshi capture resend --release`): each moved folder of its
+ * conversation (parents and subagents) is recorded on all of them as it reads now, or forgotten
+ * when in no repo. */
 export function releaseHolds(state: CaptureState, session: SessionState): Released[] {
   const family = new Set<SessionState>([session]);
   for (let id = session.parent_session_id; id !== undefined; ) {
@@ -644,9 +640,8 @@ export function releaseHolds(state: CaptureState, session: SessionState): Releas
   return released;
 }
 
-/** Where a session is judged: `folder` now (`place`), its other and recorded folders now (`seen`),
- * and the first recorded folder that no longer matches its record (`moved`). `read` is what was
- * read, to record (`readingsToKeep`). */
+/** A session's folders as they read now, for `decide`; `moved` is the first that no longer
+ * matches its record. `read` holds the readings to record. */
 export function placesFor(
   kept: Record<string, string[]> | undefined,
   folder: string | undefined,

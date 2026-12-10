@@ -788,7 +788,6 @@ export class Uploader {
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
       if (history.unreadable) continue;
       session = await this.keepHistory(key, history, session);
-      // Record where the folders it's judged by are, where nothing is recorded yet.
       const { read: judgedBy, ...facts } = historyFacts(agent, history, this.now());
       const place = facts.place;
       const judged = placeKeys(judgedBy);
@@ -961,7 +960,7 @@ export class Uploader {
     const now = this.now();
     const state = readState(this.paths);
     const additions: SessionState[] = [];
-    // New sessions their repo kept out: recorded, not counted as found, to be held later.
+    // New sessions kept out while in a repo: recorded, not counted as found, to be held later.
     const leftOut: SessionState[] = [];
     // Known sessions' folders with nothing recorded yet (from before).
     const knownRead = new Map<string, Record<string, string>>();
@@ -971,7 +970,7 @@ export class Uploader {
       { entry: string; from: "server" | "config"; reason: string }
     >();
     const sweptAgain = new Set<string>();
-    // Stores this sweep looked in, and those it read: only a read store can say a chat is gone.
+    // Stores this sweep read: only a read store can say a chat is gone.
     const storesRead = new Set<string>();
     // Sessions only a skipped backfill had recorded, found by the sweep on its own.
     const foundOnItsOwn = new Set<string>();
@@ -1106,7 +1105,7 @@ export class Uploader {
           continue;
         }
         if (!decision.capture && decision.frozen === undefined) {
-          // Kept out while in a repo, whatever kept it out: recorded, to stay held once the repo is gone.
+          // Kept out while in a repo: recorded, to stay held once the repo is gone.
           if (places) {
             leftOut.push(
               keep({
@@ -1210,9 +1209,8 @@ export class Uploader {
         if (!session.path && session.excluded) continue;
         // So does a backfill record with no file: `seshi upload --all` forgets it.
         if (!session.path && session.backfill_skipped !== undefined) continue;
-        // So does one with records and no local copy of an agent with a store, while the store
-        // has it (`swept_at`): only a sweep that read the store can say it's gone, and one that
-        // did not read it (the agent uninstalled) cannot.
+        // So does one with records and no local copy while its agent's store may still have it:
+        // only a sweep that read the store can say it's gone.
         if (recordsWithoutCopy(session) && this.agents.get(session.agent)?.stored) {
           const seen = Date.parse(session.swept_at ?? session.left_out ?? session.first_seen);
           if (!storesRead.has(session.agent) || now.getTime() - seen <= KEPT_IN_STORE_MS) continue;
