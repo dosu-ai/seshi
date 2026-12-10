@@ -84,12 +84,25 @@ export function repoName(root: string, commonDir: string): string {
   return basename(root);
 }
 
-/** The remotes a git config file names, each as its name and its first url normalized
- * (`github.com/acme/app`), in the order the file names them. */
+/** Each url of each remote a git config file names, normalized (`github.com/acme/app`), in file
+ * order. The file's `url.<base>.insteadOf` rewrites apply, the longest prefix first, as in git. */
 export function namedRemotes(configText: string): { name: string; url: string }[] {
-  return gitConfig(configText).flatMap(({ section, subsection, key, value }) =>
+  const entries = gitConfig(configText);
+  const rewrites = entries.flatMap(({ section, subsection, key, value }) =>
+    section === "url" && subsection !== undefined && key === "insteadof" && value
+      ? [{ prefix: value, base: subsection }]
+      : [],
+  );
+  const rewritten = (url: string) => {
+    let best: { prefix: string; base: string } | undefined;
+    for (const r of rewrites) {
+      if (url.startsWith(r.prefix) && r.prefix.length > (best?.prefix.length ?? -1)) best = r;
+    }
+    return best ? best.base + url.slice(best.prefix.length) : url;
+  };
+  return entries.flatMap(({ section, subsection, key, value }) =>
     section === "remote" && subsection !== undefined && key === "url" && value
-      ? [{ name: subsection, url: normalizeRemote(value) }]
+      ? [{ name: subsection, url: normalizeRemote(rewritten(value)) }]
       : [],
   );
 }
@@ -229,21 +242,24 @@ export function parseRepoConfig(text: string | undefined): RepoConfig {
 function checkoutOutside(
   repo: { root: string; gitDir: string; commonDir: string },
   configs: GitConfigs,
-): string | undefined {
-  if (repo.commonDir === repo.gitDir) return undefined;
-  const core = coreSettings(repo.commonDir, gitConfigOf(configs, repo.commonDir).text ?? "");
-  if (isTrue(core.get("bare"))) return undefined;
+): { checkout?: string; invalid?: string } {
+  if (repo.commonDir === repo.gitDir) return {};
+  const config = gitConfigOf(configs, repo.commonDir);
+  if (config.invalid !== undefined) return { invalid: config.invalid };
+  const { core, invalid } = coreSettings(repo.commonDir, config.text ?? "");
+  if (invalid !== undefined) return { invalid };
+  if (isTrue(core, "bare")) return {};
   const worktree = core.get("worktree");
   const main =
-    worktree !== undefined
+    typeof worktree === "string"
       ? resolve(repo.commonDir, worktree)
       : basename(repo.commonDir) === ".git"
         ? dirname(repo.commonDir)
         : undefined;
-  if (main === undefined) return undefined;
+  if (main === undefined) return {};
   const checkout = tryRealpath(main) ?? main;
   const root = tryRealpath(repo.root) ?? repo.root;
-  return within(root, checkout, process.platform) ? undefined : checkout;
+  return within(root, checkout, process.platform) ? {} : { checkout };
 }
 
 /** Each git folder's config as `placeOf` has read it, so it reads each once. */
@@ -258,25 +274,35 @@ function gitConfigOf(configs: GitConfigs, gitDir: string): { text?: string; inva
   return config;
 }
 
-/** The `[core]` settings of a git folder's config (`configText`), each the last one written. With
- * `extensions.worktreeConfig` on, its `config.worktree` counts too: git's docs move
- * `core.worktree` and `core.bare` there. */
-function coreSettings(gitDir: string, configText: string): Map<string, string> {
+/** The `[core]` settings of a git folder's config (`configText`), each the last one written, a key
+ * with no `=` as null. With `extensions.worktreeConfig` on, its `config.worktree` counts too:
+ * git's docs move `core.worktree` and `core.bare` there. */
+function coreSettings(
+  gitDir: string,
+  configText: string,
+): { core: Map<string, string | null>; invalid?: string } {
   const shared = gitConfig(configText);
-  const extension = shared.findLast(
-    (e) => e.section === "extensions" && e.subsection === undefined && e.key === "worktreeconfig",
+  const extensions = new Map(
+    shared.flatMap((e) =>
+      e.section === "extensions" && e.subsection === undefined ? [[e.key, e.value ?? null]] : [],
+    ),
   );
-  const own = isTrue(extension?.value)
-    ? repoFile(join(gitDir, "config.worktree"), "git's config.worktree", GIT_CONFIG_MAX_BYTES).text
-    : undefined;
-  const entries = [...shared, ...gitConfig(own ?? "")];
+  const own = isTrue(extensions, "worktreeconfig")
+    ? repoFile(join(gitDir, "config.worktree"), "git's config.worktree", GIT_CONFIG_MAX_BYTES)
+    : {};
+  const entries = [...shared, ...gitConfig(own.text ?? "")];
   const core = entries.filter((e) => e.section === "core" && e.subsection === undefined);
-  return new Map(core.map((e) => [e.key, e.value]));
+  return {
+    core: new Map(core.map((e) => [e.key, e.value ?? null])),
+    ...(own.invalid !== undefined ? { invalid: own.invalid } : {}),
+  };
 }
 
-/** A git boolean that is true. */
-function isTrue(value: string | undefined): boolean {
-  return /^(true|yes|on|1)$/i.test(value ?? "");
+/** Whether `settings` sets `key` to a true git boolean: written without `=`, or as one of git's
+ * true words. */
+function isTrue(settings: Map<string, string | null>, key: string): boolean {
+  const value = settings.get(key);
+  return value === null || /^(true|yes|on|1)$/i.test(value ?? "");
 }
 
 /** `checkout`'s subfolder `path` (`/`-separated), joined for `platform`: a drive or share root
@@ -308,12 +334,15 @@ function inMainCheckouts(
   real: string | undefined,
   repo: ReturnType<typeof findRepo>,
   configs: GitConfigs,
-): CheckoutFolder[] {
+): { folders: CheckoutFolder[]; invalid?: string } {
   const found = new Map<string, CheckoutFolder>();
+  let invalid: string | undefined;
   const platform = process.platform;
   for (const start of real === undefined ? [repo] : [repo, findRepo(cwd)]) {
     for (let at = start; at !== undefined; ) {
-      const checkout = checkoutOutside(at, configs);
+      const outside = checkoutOutside(at, configs);
+      invalid ??= outside.invalid;
+      const checkout = outside.checkout;
       const root = at.root;
       const worktree = tryRealpath(root) ?? root;
       for (const folder of checkout === undefined ? [] : [cwd, real]) {
@@ -334,7 +363,7 @@ function inMainCheckouts(
       at = parent === root ? undefined : findRepo(parent);
     }
   }
-  return [...found.values()];
+  return { folders: [...found.values()], ...(invalid !== undefined ? { invalid } : {}) };
 }
 
 /** Where `cwd` is: its repo, the repo's rules, remotes and branch. `cwd` undefined gives a place
@@ -349,7 +378,7 @@ export function placeOf(cwd: string | undefined): Place {
   const repo = findRepo(place.real ?? cwd);
   const configs: GitConfigs = new Map();
   const mirrors = inMainCheckouts(cwd, place.real, repo, configs);
-  if (mirrors.length > 0) place.checkoutFolders = mirrors;
+  if (mirrors.folders.length > 0) place.checkoutFolders = mirrors.folders;
   if (repo) {
     if (repo.invalid !== undefined) {
       place.repo = {
@@ -363,7 +392,8 @@ export function placeOf(cwd: string | undefined): Place {
     const head = repoFile(join(repo.gitDir, "HEAD"), "git's HEAD");
     const config = repoFile(join(repo.root, REPO_CONFIG), REPO_CONFIG);
     const git = gitConfigOf(configs, repo.commonDir);
-    const invalid = config.invalid ?? head.invalid ?? git.invalid;
+    // A git file that says where this folder's checkout is, and cannot be trusted, as well.
+    const invalid = config.invalid ?? head.invalid ?? git.invalid ?? mirrors.invalid;
     const branch = headBranch(head.text);
     const remote = repoRemote(git.text ?? "");
     const path = pathInRepo(repo.root, place.real ?? cwd);

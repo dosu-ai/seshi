@@ -147,6 +147,15 @@ describe("git files", () => {
     expect(gitRemotes('[remote "origin"]\n\turl = git@github.com:acme/app.git # main\n')).toEqual([
       "github.com/acme/app",
     ]);
+    // git's older section form, and the file's insteadOf rewrites, longest prefix first (as git
+    // 2.52 resolves the same file).
+    expect(
+      gitRemotes(
+        '[remote.Up]\n\turl = https://github.com/acme/up\n[url "git@github.com:"]\n\tinsteadOf = gh:\n' +
+          '[url "https://gitlab.com/"]\n\tinsteadOf = gh:gl/\n[remote "origin"]\n\turl = gh:acme/app\n' +
+          "\turl = gh:gl/g/app\n",
+      ),
+    ).toEqual(["github.com/acme/up", "github.com/acme/app", "gitlab.com/g/app"]);
     expect(headBranch("ref: refs/heads/feature/x\n")).toBe("feature/x");
     expect(headBranch("0123abcd\n")).toBeUndefined();
   });
@@ -305,6 +314,25 @@ describe("git files", () => {
     write("archive/.git/worktrees/bw/HEAD", "ref: refs/heads/bw\n");
     write("bw/.git", `gitdir: ${join(dir, "archive/.git/worktrees/bw")}\n`);
     expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+    // Bare by a `bare` with no `=`, which git reads as true.
+    write("archive/.git/config", "[core]\n\tbare\n");
+    expect(placeOf(join(dir, "bw"))).not.toHaveProperty("checkoutFolders");
+  });
+
+  it("refuses a worktree whose config.worktree cannot be read, rather than lose its checkout", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/modules/lib/config", "[extensions]\n\tworktreeConfig = true\n");
+    mkdirSync(join(dir, "app/.git/modules/lib/config.worktree"), { recursive: true });
+    write("app/.git/modules/lib/worktrees/lw/commondir", "../..\n");
+    write("app/.git/modules/lib/worktrees/lw/HEAD", "ref: refs/heads/lw\n");
+    write("lw/.git", `gitdir: ${join(dir, "app/.git/modules/lib/worktrees/lw")}\n`);
+    const place = placeOf(join(dir, "lw"));
+    expect(place.repo?.config.invalid).toBe("git's config.worktree is not a regular file");
+    expect(decide({ rules: DEFAULT_RULES, place })).toMatchObject({
+      capture: false,
+      level: "repo",
+    });
   });
 
   it.skipIf(process.platform === "win32")(

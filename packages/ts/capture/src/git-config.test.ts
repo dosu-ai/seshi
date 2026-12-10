@@ -5,11 +5,14 @@ import { gitConfig } from "./git-config";
 const list = (text: string) =>
   gitConfig(text).map(
     (e) =>
-      `${e.section}${e.subsection === undefined ? "" : `.${e.subsection}`}.${e.key}=${e.value}`,
+      `${e.section}${e.subsection === undefined ? "" : `.${e.subsection}`}.${e.key}${
+        e.value === undefined ? "" : `=${e.value}`
+      }`,
   );
 
 describe("gitConfig", () => {
-  // Expected values are what git 2.52 reads from the same text.
+  // Expected values are what git 2.52 lists for the same text, except where it refuses a line:
+  // git then refuses the whole file, and seshi skips the line.
   it("drops comments, but not inside quotes", () => {
     expect(list("[core]\n\tworktree = ../../sub # sub checkout\n\tbare = false;x\n")).toEqual([
       "core.worktree=../../sub",
@@ -39,6 +42,17 @@ describe("gitConfig", () => {
       list('[Core]\n\tWorkTree = x\n[remote "Origin"]\n\tURL = y\n[core ""]\n\tbare = true\n'),
     ).toEqual(["core.worktree=x", "remote.Origin.url=y", "core..bare=true"]);
     expect(list('[remote "a\\"b"]\n\turl = z\n')).toEqual(['remote.a"b.url=z']);
+  });
+
+  it("reads git's older [section.subsection] headers, lowercased", () => {
+    expect(
+      list('[remote.Up]\n\turl = a\n[remote.a.B "Q"]\n\turl = b\n[remote.]\n\turl = c\n'),
+    ).toEqual(["remote.up.url=a", "remote.a.b.Q.url=b", "remote..url=c"]);
+  });
+
+  it("reads a key with no `=`, which git takes as true, and refuses one with anything else", () => {
+    expect(list("[core]\n\tbare   \n\tx\n\ty = 1\n")).toEqual(["core.bare", "core.x", "core.y=1"]);
+    expect(list("[core]\n\tbare # c\n\ty = 1")).toEqual(["core.y=1"]);
   });
 
   it("reads a setting on its section's line, CRLF lines and a byte order mark", () => {

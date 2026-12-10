@@ -3,16 +3,17 @@
  * an included file. */
 
 /** One setting: its section and key lowercased, as git compares them, and its subsection
- * (`origin` in `[remote "origin"]`) as written. */
+ * (`origin` in `[remote "origin"]`, lowercased in the older `[remote.origin]`). `value` is
+ * undefined for a key with no `=`, which git reads as true. */
 export interface GitConfigEntry {
   section: string;
   subsection?: string;
   key: string;
-  value: string;
+  value?: string;
 }
 
 const HEADER = /\[([A-Za-z0-9.-]+)(?:[ \t]+"((?:[^"\\\n]|\\[^\n])*)")?\]/y;
-const KEY = /([A-Za-z][A-Za-z0-9-]*)[ \t]*=/y;
+const KEY = /([A-Za-z][A-Za-z0-9-]*)[ \t]*(=|\n|$)/y;
 const ESCAPES: Record<string, string> = { t: "\t", b: "\b", n: "\n", "\\": "\\", '"': '"' };
 /** A run of a value's plain text: no quote, escape or comment; in quotes, `#` and `;` are plain. */
 const RUN = /[^"\\#;\n]+/y;
@@ -22,8 +23,8 @@ const LEADING_SPACES = /^[ \t\v\f\r]+/;
 const isSpace = (c: string | undefined) =>
   c === " " || c === "\t" || c === "\r" || c === "\v" || c === "\f";
 
-/** The settings of a git config file, in order. Skipped: a line git would refuse, and settings git
- * never writes (one outside a section, or with no `=`). */
+/** The settings of a git config file, in order. Skipped: a line git would refuse (git refuses the
+ * whole file), and a setting outside a section. */
 export function gitConfig(configText: string): GitConfigEntry[] {
   const text = configText.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
   const entries: GitConfigEntry[] = [];
@@ -39,8 +40,13 @@ export function gitConfig(configText: string): GitConfigEntry[] {
     if (c === "[") {
       HEADER.lastIndex = i;
       const header = HEADER.exec(text);
-      section = header?.[1]?.toLowerCase();
-      subsection = header?.[2]?.replace(/\\(.)/g, "$1");
+      // git's name for it: `remote.origin` for `[remote "origin"]` and `[remote.Origin]` alike.
+      const name = header?.[1]?.toLowerCase();
+      const quoted = header?.[2]?.replace(/\\(.)/g, "$1");
+      const full = name === undefined || quoted === undefined ? name : `${name}.${quoted}`;
+      const dot = full?.indexOf(".") ?? -1;
+      section = dot < 0 ? full : full?.slice(0, dot);
+      subsection = dot < 0 ? undefined : full?.slice(dot + 1);
       if (header) {
         i = HEADER.lastIndex;
         continue;
@@ -52,10 +58,14 @@ export function gitConfig(configText: string): GitConfigEntry[] {
       i = lineEnd(text, i);
       continue;
     }
-    const [value, end] = readValue(text, KEY.lastIndex);
-    if (value !== undefined) {
-      entries.push({ section, subsection, key: (key[1] as string).toLowerCase(), value });
+    const name = (key[1] as string).toLowerCase();
+    if (key[2] !== "=") {
+      entries.push({ section, subsection, key: name });
+      i = KEY.lastIndex;
+      continue;
     }
+    const [value, end] = readValue(text, KEY.lastIndex);
+    if (value !== undefined) entries.push({ section, subsection, key: name, value });
     i = end;
   }
   return entries;
