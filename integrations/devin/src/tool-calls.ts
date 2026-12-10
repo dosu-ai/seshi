@@ -1,8 +1,7 @@
-/** Devin's pass for `capture.redact_tool_calls`, over the ATIF document seshi rebuilds. Tool
- * inputs and results lose their strings; what the person and the model said stays. Devin's own
- * text (system steps: the environment it describes, the skills it lists) and every subagent's, which
- * is all its parent's tool call, are blanked like a tool's output. Unknown fields keep only their
- * shape. Imports only `@seshi/kit` (loaded with the capture agent). */
+/** Devin's `capture.redact_tool_calls` pass. Tool inputs and results lose their strings; what
+ * the person and the model said stays. System steps (Devin's environment and skill list) and all
+ * of a subagent's text, which is its parent's tool call, are blanked too. Imports only
+ * `@seshi/kit`. */
 
 import { blankResult, blankStrings, isJsonObject, redactRecords, reshape } from "@seshi/kit";
 

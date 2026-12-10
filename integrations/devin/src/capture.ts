@@ -1,6 +1,5 @@
-/** Devin CLI's capture: hooks in Devin's user config, which name only the session, sessions
- * rebuilt from Devin's database (`./db`, loaded only for a captured session and by the sweep),
- * the skill and an installer. Loaded by `seshi hook`, so it imports only `@seshi/kit` and `node:`
+/** Devin CLI's capture. Its hooks name only the session, so the transcript is rebuilt from
+ * Devin's database (`./db`). Loaded by `seshi hook`, so it imports only `@seshi/kit` and `node:`
  * (X3.3). */
 
 import { existsSync } from "node:fs";
@@ -54,8 +53,7 @@ export const DEVIN_EVENTS: readonly string[] = [
   "SessionEnd",
 ];
 
-/** The session a payload names, under seshi's key, and the folder it runs in: Devin's payloads
- * carry no `cwd`, its hooks get `DEVIN_PROJECT_DIR`. */
+/** Devin's payloads carry no `cwd`; its hooks get `DEVIN_PROJECT_DIR`. */
 function which(payload: unknown, host: CaptureHost, event: string): HookCapture {
   const name = stringField(payloadObject(payload, AGENT), "session_id");
   if (!name) throw new Error(`${AGENT}: ${event} has no session_id`);
@@ -63,7 +61,7 @@ function which(payload: unknown, host: CaptureHost, event: string): HookCapture 
   return { session_id: devinSessionKey(name, host), ...(cwd ? { cwd } : {}) };
 }
 
-/** A capture whose transcript is read from Devin's database once the session is captured. */
+/** The transcript is read from Devin's database only once the session is captured. */
 function captured(payload: unknown, host: CaptureHost, event: string, final = false): HookCapture {
   const session = which(payload, host, event);
   const read = async () => (await import("./db")).readDevinSession(host, session.session_id);
@@ -75,8 +73,8 @@ const reply = (message: string) => ({ systemMessage: message });
 
 export const DEVIN_HOOKS: readonly HookHandler[] = [
   {
-    // Devin's commands see the run's trace id but not the session: the hook records which it
-    // is. Devin shows no hook output, so there is no notice to give.
+    // Devin's commands see the run's trace id but not the session, so record which session it
+    // is. Devin shows no hook output, so there is no notice.
     event: "SessionStart",
     parse(payload, host) {
       const session = which(payload, host, "SessionStart");
@@ -88,9 +86,8 @@ export const DEVIN_HOOKS: readonly HookHandler[] = [
     },
   },
   {
-    // `/session-capture off|on|share|unshare`, typed by the person, is done here, outside the
-    // sandbox Devin's commands may run in, for the session the payload names. Devin shows no hook
-    // output: the skill then has the model read the result back (and answer a bare status).
+    // `/session-capture off|on|share|unshare` runs here, outside the sandbox Devin's commands may
+    // run in. Devin shows no hook output, so the skill has the model read the result back.
     event: "UserPromptSubmit",
     reply,
     parse(payload, host) {
@@ -115,7 +112,6 @@ export const DEVIN_HOOKS: readonly HookHandler[] = [
   },
 ];
 
-/** A JSON string value right after `"key":` in `text`, decoded. */
 function stringAfter(text: string, key: string): string | undefined {
   const match = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
   if (!match) return undefined;
@@ -126,8 +122,7 @@ function stringAfter(text: string, key: string): string | undefined {
   }
 }
 
-/** Which session a document seshi rebuilt is, from its head: its key names the file, and its
- * `extra` (written before the steps) says where it ran and when it started. */
+/** Reads only the document's head, which holds `extra`: it is written before the steps. */
 export function identifyDevinDocument(path: string, head: string): TranscriptInfo | null {
   if (!path.endsWith(".json") || !head.startsWith('{"schema_version":"ATIF-')) return null;
   const id = basename(path, ".json");
@@ -143,7 +138,6 @@ export function locateDevinDocument(sessionId: string, host: CaptureHost): strin
   return path && existsSync(path) ? path : undefined;
 }
 
-/** Where seshi's hooks go: Devin's user config. */
 export function configPath(host: CaptureHost): string {
   return join(devinConfigDir(host), "config.json");
 }
@@ -193,8 +187,8 @@ function othersHooks(table: HooksTable, own: readonly string[]): HooksTable {
   return others;
 }
 
-/** The config with seshi's hooks: moved in place to this command (keeping a timeout), one per
- * matcher, or added after anyone else's. */
+/** seshi's hooks are rewritten in place (keeping their timeout), one per matcher, or added
+ * after anyone else's. */
 function withOurHooks(
   config: Record<string, unknown>,
   context: InstallContext,
@@ -232,7 +226,6 @@ function eventHooks(table: HooksTable, event: string): unknown[] {
     : [];
 }
 
-/** The events whose hooks in `config` are seshi's. */
 function ourEvents(config: Record<string, unknown>, own: readonly string[]): string[] {
   const hooks = config.hooks;
   if (!isObject(hooks)) return [];
@@ -246,8 +239,7 @@ function prepare(context: InstallContext) {
   return { path, config };
 }
 
-/** The change uninstall makes to Devin's config, worked out without making it. The file stays:
- * Devin writes it itself. */
+/** The file stays even when emptied: Devin writes it itself. */
 function planUninstall(context: InstallContext): FileChange[] {
   const path = configPath(context);
   if (!existsSync(path)) return [];
@@ -336,8 +328,7 @@ export const DEVIN_CAPTURE: CaptureAgent = {
   ],
   identify: identifyDevinDocument,
   locate: locateDevinDocument,
-  // Sessions no hook handed over, read from Devin's database. Imported here, not at the top:
-  // `seshi hook` loads this module and never sweeps.
+  // Imported lazily: `seshi hook` loads this module and never sweeps.
   stored: async (host, sinceMs) => (await import("./db")).storedDevinSessions(host, sinceMs),
   embedded: async (text, id) => (await import("./embedded")).embeddedDevinSessions(text, id),
   installer: devinInstaller,

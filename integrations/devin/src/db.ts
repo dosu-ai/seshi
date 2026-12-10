@@ -1,14 +1,12 @@
-/** Devin CLI's sessions, read from its database and rebuilt as the ATIF document Devin's own
- * `--export` writes, with each subagent's conversation embedded, which `--export` leaves out.
+/** Devin CLI's sessions, rebuilt from its database as the ATIF document `--export` writes, plus
+ * each subagent's conversation, which `--export` leaves out.
  *
- * Devin keeps a session as a tree of messages (`message_nodes`, each naming its parent): the
- * conversation is the path from the session's head (`sessions.main_chain_id`) to the root, and a
- * subagent's from its head (`subagent_heads`), through a compaction to the conversation it
- * summarized. Nodes off those paths are drafts and earlier forms of the system prompt; the nodes
- * Devin flags as the system prefix are left out too.
+ * Devin keeps a session as a tree of messages. A conversation is the path from its head
+ * (`sessions.main_chain_id`, or a subagent's in `subagent_heads`) to the root, continued through a
+ * compaction into the conversation it summarized. Nodes off that path are drafts and earlier
+ * system prompts.
  *
- * Loaded by the uploader and by a hook only for a session it captures (`HookCapture.read`), never
- * with `seshi hook` itself. */
+ * Loaded lazily, only for a captured session and by the sweep. */
 
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
@@ -29,7 +27,7 @@ const isObject = (value: unknown): value is Json =>
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value !== "" ? value : undefined;
 
-/** The ATIF version written: the one Devin's `--export` writes. */
+/** The version Devin's `--export` writes. */
 export const DEVIN_ATIF_VERSION = "ATIF-v1.7";
 
 const WANTED: Readonly<Record<string, readonly string[]>> = {
@@ -92,7 +90,6 @@ function open(path: string): Database {
 const SESSION_COLUMNS = `s.id, s.working_directory, s.created_at, s.last_activity_at, s.main_chain_id,
   s.workspace_dirs, (SELECT max(n.created_at) FROM message_nodes n WHERE n.session_id = s.id) AS newest`;
 
-/** When a session last changed, in milliseconds: its activity or its newest message. */
 const changedMs = (row: SessionRow) => Math.max(row.last_activity_at, row.newest ?? 0) * 1000;
 
 function parseJson(value: string | null): unknown {
@@ -111,10 +108,9 @@ function summarizedFrom(node: NodeRow): number | undefined {
   return typeof from === "number" ? from : undefined;
 }
 
-/** The conversation ending at `head`, root first. Past a compaction it carries on from the
- * conversation the summary replaced, so the session only grows, as Devin's database keeps it
- * all: what came before the summary on its own path is the prompt Devin set up again. A loop or
- * a missing parent ends it. */
+/** The conversation ending at `head`, root first. At a compaction it carries on from the
+ * conversation the summary replaced, so the session only grows: the summary's own path holds
+ * just the prompt Devin set up again. */
 function chain(
   nodes: ReadonlyMap<number, NodeRow>,
   head: number | null,
@@ -135,7 +131,6 @@ function chain(
   return out.reverse();
 }
 
-/** A message's text: Devin's content is a string, or parts of which text is kept. */
 function messageText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -152,7 +147,7 @@ function messageText(content: unknown): string {
 }
 
 /** What the person typed, where Devin replaced it before the model saw it (a skill's
- * instructions in place of `/session-capture status`): the message's ACP content blocks. */
+ * instructions in place of `/session-capture status`). */
 function typedText(extensions: Json): string | undefined {
   const blocks = extensions["chisel/acp-content-blocks"];
   if (!Array.isArray(blocks)) return undefined;
@@ -160,7 +155,6 @@ function typedText(extensions: Json): string | undefined {
   return typed === "" ? undefined : typed;
 }
 
-/** A time as ATIF writes it, from a Devin metadata time or a node's seconds. */
 function iso(value: unknown, seconds: number): string {
   if (typeof value === "string" && !Number.isNaN(Date.parse(value))) return value;
   return new Date(seconds * 1000).toISOString();
@@ -172,8 +166,7 @@ interface Built {
   subagents: string[];
 }
 
-/** One conversation's nodes as ATIF steps: a tool result joins the agent step that called it,
- * also past a message written in between. */
+/** A tool result joins the step that called it, even past a message written in between. */
 function steps(nodes: readonly NodeRow[]): Built {
   const out: Json[] = [];
   const subagents: string[] = [];
@@ -261,7 +254,6 @@ function steps(nodes: readonly NodeRow[]): Built {
 const modelOf = (built: Built) =>
   built.steps.find((s) => s.source === "agent" && typeof s.model_name === "string")?.model_name;
 
-/** A session as ATIF: its main conversation, and each subagent its steps name, embedded. */
 function document(db: Database, row: SessionRow, key: string, version: string): Json {
   const nodes = new Map<number, NodeRow>(
     db
@@ -280,7 +272,7 @@ function document(db: Database, row: SessionRow, key: string, version: string): 
       .map((h) => [h.agent_id, h.chain_node_id]),
   );
   const main = steps(chain(nodes, row.main_chain_id));
-  // Each subagent with those it ran in turn, each once.
+  // Subagents' own subagents too, each once.
   const embedded = new Set<string>();
   const embed = (ids: readonly string[]): Json[] =>
     ids.flatMap((id) => {
@@ -305,9 +297,9 @@ function document(db: Database, row: SessionRow, key: string, version: string): 
   return {
     schema_version: DEVIN_ATIF_VERSION,
     session_id: key,
-    // ATIF requires a version, which Devin's database does not keep: the one installed here.
+    // ATIF requires a version; Devin's database keeps none, so use the installed one.
     agent: { name: "devin", version, ...(model ? { model_name: model } : {}) },
-    // Where it ran: the hooks and the sweep say so, and `identify` reads it back from here.
+    // Before `steps`: `identifyDevinDocument` reads it from the head.
     extra: {
       devin_session: row.id,
       cwd: row.working_directory,
@@ -319,8 +311,7 @@ function document(db: Database, row: SessionRow, key: string, version: string): 
   };
 }
 
-/** One session, rebuilt, and when it last changed, for a hook that names only the session
- * (`HookCapture.read`). Throws when Devin keeps no such session (yet). */
+/** For `HookCapture.read`. Throws when Devin has no such session yet. */
 export function readDevinSession(
   host: CaptureHost,
   key: string,
@@ -343,8 +334,7 @@ export function readDevinSession(
   }
 }
 
-/** Devin's sessions that changed at or after `sinceMs`, for the sweep. None when Devin keeps no
- * database here. */
+/** For the sweep: the sessions changed at or after `sinceMs`. */
 export function storedDevinSessions(host: CaptureHost, sinceMs: number): StoredSession[] {
   const path = devinDatabasePath(host);
   if (!existsSync(path)) return [];

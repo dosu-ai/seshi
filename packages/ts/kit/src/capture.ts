@@ -50,8 +50,8 @@ export interface HookResult {
   active?: HookCapture;
   /** Something to tell the person as it is, such as a `/session-capture` it could not read. */
   say?: string;
-  /** A run of the agent that its own commands can name, by an id they inherit (Devin's
-   * `DEVIN_TRACEPARENT`), but not the session: recorded so `--session` with no id finds it. */
+  /** A run id the agent's commands inherit where they cannot see the session (Devin's
+   * `DEVIN_TRACEPARENT`): recorded so a bare `--session` finds it. */
   traced?: { trace: string; session_id: string };
   /** What a tool returned, for an agent whose transcript leaves it out (Cursor writes each call,
    * never its result). Kept beside the session, only while the session is captured, and added to

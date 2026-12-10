@@ -1076,8 +1076,8 @@ export class Uploader {
           }
         }
         // An excluded session with no file of its own (one in an agent's database) stays recorded:
-        // forgotten, a later sweep would find it as new and judge it again. So does one turned
-        // off whose agent keeps its own store, which turning it off took seshi's copy of.
+        // forgotten, a later sweep would find it as new and judge it again. So does a turned-off
+        // session of an agent with its own store: turning it off deleted seshi's copy.
         if (!session.path && session.excluded?.entry !== undefined) continue;
         if (session.toggle === "off" && this.agents.get(session.agent)?.stored) continue;
         const gone = session.path
@@ -1963,7 +1963,7 @@ export class Uploader {
     }
     try {
       const sink = await this.getSink();
-      // What its uploads embedded goes first, under the same secret: a retry finds it gone.
+      // Embedded sessions first, under the same secret; on a retry they are already gone.
       for (const embedded of session.embedded ?? []) {
         await sink.retract(agent.format, embedded, session.secret);
       }

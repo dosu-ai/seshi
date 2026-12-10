@@ -182,7 +182,6 @@ function traceId(traceparent: string | undefined): string | undefined {
 /** The sessions an agent's hooks recorded for a run (`HookResult.traced`). */
 export type TracedSessions = (agent: string, trace: string) => string[];
 
-/** `resolveSession`'s lookup of recorded runs, from seshi's state folder. */
 export function tracedSessions(ctx: CommandContext): TracedSessions {
   const { paths } = pathsOf(ctx);
   return (agent, trace) => readTraced(paths, agent, trace);
@@ -196,8 +195,8 @@ export function resolveSession(
   now: Date,
   traced?: TracedSessions,
 ): { agent: string; id: string } | string {
-  // Devin's commands inherit its run's trace id, which its SessionStart hook recorded; one
-  // recorded for more than one session tells nothing.
+  // Devin's commands inherit the run's trace id, which its SessionStart hook recorded. It names
+  // the session only when one session recorded it.
   const trace = traceId(env.DEVIN_TRACEPARENT);
   const devinRun = trace && traced ? traced("devin", trace) : [];
   const devin = devinRun.length === 1 ? devinRun[0] : undefined;

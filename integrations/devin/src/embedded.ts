@@ -1,5 +1,5 @@
-/** The sessions a Devin document embeds, under the ids the store files them by: its subagents,
- * split as the store splits an ATIF document. Loaded by the uploader only. */
+/** Its subagents, under the ids the store splits an ATIF document into. Loaded by the uploader
+ * only. */
 
 import { ATIF_FORMAT } from "@seshi/formats";
 

@@ -76,7 +76,7 @@ export function writeTraced(
   paths: CapturePaths,
   record: { agent: string; trace: string; session_id: string; at: string },
 ): boolean {
-  // The records of runs that have ended go, so the folder does not keep a file per run.
+  // Prune old records, so the folder does not keep a file per run.
   try {
     for (const name of readdirSync(paths.recent)) {
       if (!name.startsWith(`${record.agent}-trace-`)) continue;
@@ -91,8 +91,7 @@ export function writeTraced(
   return tryWritePrivateFile(file, JSON.stringify(record));
 }
 
-/** The sessions `agent`'s hooks recorded for the run `trace`, so a command run in it finds its
- * own; more than one means the id does not tell them apart. */
+/** More than one means the run's id does not tell its sessions apart. */
 export function readTraced(paths: CapturePaths, agent: string, trace: string): string[] {
   const prefix = tracedPrefix(paths, agent, trace);
   const dir = paths.recent;

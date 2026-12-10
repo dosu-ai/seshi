@@ -4,8 +4,7 @@ import { DEVIN_CAPTURE } from "./capture";
 
 export { DEVIN_CAPTURE } from "./capture";
 
-/** A Devin CLI session: the ATIF document seshi rebuilds from Devin's database, embedded
- * subagents included. No detection: the same document is ATIF's too, and the uploader names it. */
+/** ATIF without detection: the document matches ATIF's too, so the uploader names the format. */
 export const DEVIN_FORMAT: FormatAdapter = (() => {
   const { detect: _detect, ...atif } = ATIF_FORMAT;
   return { ...atif, source: "devin" };
