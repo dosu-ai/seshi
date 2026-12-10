@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { AnthropicProvider } from "./anthropic";
 import { reviewerFromConfig } from "./build";
 import { LlmDecision } from "./decision";
+import { GeminiDecisions } from "./gemini-decisions";
 import { OpenAiCompatibleProvider } from "./openai";
 import { OpenAiDecisions } from "./openai-decisions";
 import { loadPolicy, matches, policyHash, providerFactory, ReviewSetupError } from "./policy";
@@ -189,6 +190,29 @@ describe("loadPolicy", () => {
       endpoint: "https://api.openai.com",
     });
     expect((policy.decision.provider as OpenAiDecisions).instructions).toContain(
+      "Choose redact only when you can point to specific text",
+    );
+    expect(policy.maxInputChars).toBe(100_000);
+  });
+
+  it("builds gemini-decisions as the decision step, with its own defaults", async () => {
+    const policy = await loadPolicy(
+      one({
+        decision: { provider: "gemini-decisions", api_key: "gm-key" },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    expect(policy.decision.provider).toBeInstanceOf(GeminiDecisions);
+    expect(policy.decision).toMatchObject({
+      timeoutMs: 10_000,
+      thresholds: { drop: 0.85, redact: 0.5 },
+    });
+    expect(policy.decision.provider).toMatchObject({
+      kind: "gemini-decisions",
+      model: "gemini-decision-1",
+      endpoint: "https://generativelanguage.googleapis.com",
+    });
+    expect((policy.decision.provider as GeminiDecisions).instructions).toContain(
       "Choose redact only when you can point to specific text",
     );
     expect(policy.maxInputChars).toBe(100_000);

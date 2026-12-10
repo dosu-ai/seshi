@@ -950,7 +950,8 @@
                       "vertex",
                       "openai-compatible",
                       "typesafe",
-                      "openai-decisions"
+                      "openai-decisions",
+                      "gemini-decisions"
                     ]
                   },
                   "model": {
@@ -1103,7 +1104,8 @@
                       "vertex",
                       "openai-compatible",
                       "typesafe",
-                      "openai-decisions"
+                      "openai-decisions",
+                      "gemini-decisions"
                     ]
                   },
                   "model": {

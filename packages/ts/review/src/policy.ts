@@ -12,6 +12,7 @@ import {
 import { canonicalJson } from "@seshi/model";
 import { AnthropicProvider } from "./anthropic";
 import { LlmDecision, type Thresholds } from "./decision";
+import { GeminiDecisions } from "./gemini-decisions";
 import { OpenAiCompatibleProvider } from "./openai";
 import { OpenAiDecisions } from "./openai-decisions";
 import {
@@ -144,6 +145,18 @@ export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFacto
       const apiKey = step.api_key?.reveal();
       if (!apiKey) throw new ReviewSetupError("openai-decisions needs an api_key");
       return new OpenAiDecisions({
+        model: step.model,
+        apiKey,
+        baseUrl: step.base_url,
+        instructions,
+        ...(fetcher ? { fetch: fetcher } : {}),
+      });
+    }
+    if (step.provider === "gemini-decisions") {
+      if (!step.base_url) throw new ReviewSetupError("gemini-decisions needs a base_url");
+      const apiKey = step.api_key?.reveal();
+      if (!apiKey) throw new ReviewSetupError("gemini-decisions needs an api_key");
+      return new GeminiDecisions({
         model: step.model,
         apiKey,
         baseUrl: step.base_url,
