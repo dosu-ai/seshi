@@ -80,4 +80,28 @@ describe("openAccount: where secrets go", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("https://a.example keeps its secrets in the OS keychain");
   });
+
+  it("preserves real & managed config when --server targets another server under loopback env", () => {
+    const managedFile = join(home, "managed.toml");
+    writeFileSync(managedFile, 'server = "https://team.example"\n');
+    cliConfig('keychain = false\nuser = "alice"\n');
+
+    const loopbackEnv = {
+      SESHI_SERVER: "http://127.0.0.1:7300",
+      SESHI_TOKEN: "seshi_local_tok",
+      SESHI_MANAGED_CONFIG: managedFile,
+    };
+
+    const sandboxAcc = openAccount(ctx(loopbackEnv));
+    expect(sandboxAcc.cli.server).toBe("http://127.0.0.1:7300");
+    expect(sandboxAcc.managed).toBeUndefined();
+
+    const remoteAcc = openAccount({
+      ...ctx(loopbackEnv),
+      argv: ["recent", "--server", "https://team.example"],
+    });
+    expect(remoteAcc.managed?.server).toBe("https://team.example");
+    expect(remoteAcc.user).toEqual({ user: "alice", from: "config" });
+    expect(remoteAcc.secrets).toBeInstanceOf(FileSecrets);
+  });
 });

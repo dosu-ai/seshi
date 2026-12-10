@@ -141,3 +141,48 @@ export interface InsightsView {
   index_updated_at?: string;
   panels: Partial<Record<InsightPanel, InsightPanelView>>;
 }
+
+export interface BrowseFilter {
+  q?: string;
+  agent?: string;
+  repo?: string;
+  since?: string;
+  limit?: number;
+  after?: string;
+}
+
+export interface BrowseSnippet {
+  seq: number;
+  role: string;
+  tool_name?: string;
+  text: string;
+}
+
+export interface BrowseRow {
+  owner: string;
+  archive_id: string;
+  agent: string;
+  session_id: string;
+  repo?: string;
+  project?: string;
+  branch?: string;
+  started_at?: string;
+  ended_at?: string;
+  updated_at?: string;
+  models?: string[];
+  labels?: Record<string, string>;
+  visibility?: string;
+  match_count?: number;
+  snippets?: BrowseSnippet[];
+  has_capture: boolean;
+}
+
+export interface BrowseResult {
+  mode: "recent" | "search";
+  q?: string;
+  server: { mode: "server" | "serverless" | "none"; where?: string; error?: string };
+  sessions: BrowseRow[];
+  cursor?: string;
+  index_updated_at?: string;
+  error?: string;
+}
