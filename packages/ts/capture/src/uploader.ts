@@ -69,6 +69,7 @@ import {
   newSecret,
   otherFolders,
   pauseWindows,
+  placesAgreeing,
   readState,
   type SentCheck,
   type SessionState,
@@ -790,8 +791,12 @@ export class Uploader {
       // Record where the folders it's judged by are, where nothing is recorded yet.
       const { read: judgedBy, ...facts } = historyFacts(agent, history, this.now());
       const place = facts.place;
-      const fresh = newPlaces(session, placeKeys(judgedBy));
+      const judged = placeKeys(judgedBy);
+      const fresh = newPlaces(session, judged);
       if (fresh) session = (await this.save(key, (s) => keepPlaces(s, fresh))) ?? session;
+      // Another process (`seshi upload`) recorded one of these folders first, as another repo:
+      // this decision went by a reading its record disagrees with, so the next pass decides.
+      if (Object.entries(judged ?? {}).some(([f, k]) => (session.places?.[f] ?? k) !== k)) continue;
       const decision = this.judged(snapshot, facts);
       if (decision.excluded) {
         const excluded = decision.excluded;
@@ -900,7 +905,6 @@ export class Uploader {
           session_id: entry.session_id,
           first_seen: entry.at,
         };
-        keepPlaces(session, entry.places);
         // A hook saw it: no longer only a backfill's.
         delete session.backfill_skipped;
         // A hook left it out by its repo: recorded.
@@ -918,6 +922,8 @@ export class Uploader {
           if (standIn) session.parent_stand_in = true;
           else delete session.parent_stand_in;
         }
+        // After its parent's earlier entries: a reading that disagrees with theirs is not kept.
+        keepPlaces(session, placesAgreeing(state, session, entry.places));
         if (entry.kind === "capture" && entry.final) session.final = true;
         // A hook found an entry of the exclude list deciding it: off for good.
         if (entry.kind === "seen" && entry.excluded) {
@@ -966,7 +972,6 @@ export class Uploader {
     >();
     const sweptAgain = new Set<string>();
     // Stores this sweep looked in, and those it read: only a read store can say a chat is gone.
-    const storesSwept = new Set<string>();
     const storesRead = new Set<string>();
     // Sessions only a skipped backfill had recorded, found by the sweep on its own.
     const foundOnItsOwn = new Set<string>();
@@ -981,7 +986,6 @@ export class Uploader {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
       if (!floor) continue;
-      if (agent.stored) storesSwept.add(agent.name);
       let storeRead = true;
       const swept = await sweepAgent(agent, this.host, floor.getTime(), {
         onProblem: (problem) => {
@@ -1206,9 +1210,10 @@ export class Uploader {
         if (!session.path && session.excluded) continue;
         // So does a backfill record with no file: `seshi upload --all` forgets it.
         if (!session.path && session.backfill_skipped !== undefined) continue;
-        // So does one with records and no local copy while its agent's store has it (`swept_at`):
-        // only a sweep that read the store can say it's gone.
-        if (recordsWithoutCopy(session) && storesSwept.has(session.agent)) {
+        // So does one with records and no local copy of an agent with a store, while the store
+        // has it (`swept_at`): only a sweep that read the store can say it's gone, and one that
+        // did not read it (the agent uninstalled) cannot.
+        if (recordsWithoutCopy(session) && this.agents.get(session.agent)?.stored) {
           const seen = Date.parse(session.swept_at ?? session.left_out ?? session.first_seen);
           if (!storesRead.has(session.agent) || now.getTime() - seen <= KEPT_IN_STORE_MS) continue;
         }

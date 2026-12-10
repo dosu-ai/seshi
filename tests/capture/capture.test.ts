@@ -2030,6 +2030,29 @@ describe("seshi upload (F8.1)", () => {
     expect(state().sessions[`claude-code:${SESSION}`].rebuild).toBeUndefined();
   });
 
+  it("resends no parent whose own record of a folder still holds when its subagent's did not", async () => {
+    mkdirSync(join(project, ".git"), { recursive: true });
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    const s = state();
+    expect(s.sessions[`claude-code:${SESSION}`].places?.[project]).toBeDefined();
+    s.sessions["claude-code:sub-1"] = {
+      agent: "claude-code",
+      session_id: "sub-1",
+      first_seen: new Date().toISOString(),
+      parent_session_id: SESSION,
+      places: { [project]: JSON.stringify(["/elsewhere/app", "1:1", [], null]) },
+    };
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain(`released ${project}: was in /elsewhere/app, now in`);
+    expect(run.out).not.toContain("resending");
+    expect(state().sessions[`claude-code:${SESSION}`].rebuild).toBeUndefined();
+  });
+
   it("takes --release only with resend --session", async () => {
     const run = await machine.seshi(["capture", "resend", "--all", "--release"]);
     expect(run.code).toBe(2);

@@ -214,6 +214,22 @@ export function newPlaces(
   return fresh.length > 0 ? Object.fromEntries(fresh) : undefined;
 }
 
+/** `places` less a reading for a folder that `session`'s parent recorded as another repo: kept,
+ * it would hold the session once the folder is back in that repo (`readingsToKeep`). A subagent's
+ * hook that ran after its folder changed records its reading so. */
+export function placesAgreeing(
+  state: CaptureState,
+  session: SessionState,
+  places: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!places || session.parent_session_id === undefined) return places;
+  const above = keptPlaces(state, session.agent, undefined, session.parent_session_id);
+  const agree = Object.entries(places).filter(
+    ([f, k]) => !above[f]?.length || above[f].includes(k),
+  );
+  return agree.length > 0 ? Object.fromEntries(agree) : undefined;
+}
+
 /** What `session` and its parents recorded, by folder, each key once. */
 export function keptPlaces(
   state: CaptureState | undefined,

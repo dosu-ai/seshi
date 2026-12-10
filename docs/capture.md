@@ -561,7 +561,8 @@ held until the folder is that repo again. Recreating the worktree from the same 
 it; a fresh clone at that path doesn't. `seshi capture resend --session [<id>] --release` accepts
 where its folders are now: it records them as they read now, for the session and the rest of its
 conversation (parents and subagents), and the current rules judge it there, so asking is a choice
-to let them. A plain `resend --session` doesn't release it, and a new session is captured as usual.
+to let them. A folder that is in no repo now loses its record instead, so a repo that appears there
+later is not held again. A plain `resend --session` doesn't release it, and a new session is captured as usual.
 A repo is known by its path and its git folder's inode and creation time, not by the device it is
 on, which Docker's overlay, recreated devcontainers, network mounts and WSL drives can renumber.
 On a filesystem that keeps no creation time, a clone that happens to get the old git folder's

@@ -2859,6 +2859,71 @@ describe("retraction (F9.7)", () => {
     expect(session().retract).toBeUndefined();
   });
 
+  it("keeps no subagent reading that disagrees with its parent's earlier one", async () => {
+    mkdirSync(join(dir, ".git"));
+    const recorded = placeKey(placeOf(dir)) as string;
+    const spool = (id: string, places: Record<string, string>, ms: number, parent?: string) =>
+      appendSpool(
+        paths,
+        {
+          v: 1,
+          kind: "capture",
+          at: clock.toISOString(),
+          agent: "fake",
+          event: "Stop",
+          session_id: id,
+          transcript_path: transcript(id),
+          cwd: dir,
+          places,
+          ...(parent ? { parent_session_id: parent } : {}),
+        },
+        new Date(clock.getTime() + ms),
+      );
+    writeFileSync(transcript(), line("one") + line("two"));
+    writeFileSync(transcript("c1"), line("sub one", "c1") + line("sub two", "c1"));
+    spool("s1", { [dir]: recorded }, 0);
+    // The subagent's hook ran later, while another repo stood at the folder, since put back.
+    spool("c1", { [dir]: "another repo" }, 1000, "s1");
+    await uploader().pass();
+    // The subagent's own record is the folder as it reads now, as its parent's is.
+    expect(session("s1").places).toEqual({ [dir]: recorded });
+    expect(session("c1").places).toEqual({ [dir]: recorded });
+    expect(session("c1").sent).toBe(true);
+  });
+
+  it("decides again when another process recorded its folder first, as another repo", async () => {
+    mkdirSync(join(dir, ".git"));
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    // No sweep this pass: one would record the folder before the upload reads it.
+    await updateState(paths, (s) => {
+      s.uploader = { last_sweep: clock.toISOString() };
+    });
+    // A `seshi upload` records the folder as another repo after this pass read the state for
+    // the session's history, and before it records the folder itself.
+    let raced = false;
+    const racing: CaptureAgent = {
+      ...agent,
+      identify: (path, head) => {
+        const state = readState(paths);
+        const s = state.sessions["fake:s1"];
+        if (!raced && s && new Error().stack?.includes("sessionHistory")) {
+          raced = true;
+          s.places = { [dir]: "another repo" };
+          writeFileSync(paths.state, JSON.stringify(state));
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await uploader({ agents: [racing] }).pass();
+    expect(raced).toBe(true);
+    expect(server.uploads).toHaveLength(0);
+    expect(session().places).toEqual({ [dir]: "another repo" });
+    // The next pass decides from the record: held.
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(0);
+  });
+
   it("asks nothing of the server for a session never sent", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     await updateState(paths, (s) => {
@@ -3751,6 +3816,22 @@ describe("a worktree removed before its session is uploaded", () => {
     await uploader().pass();
     expect(server.uploads).toHaveLength(1);
     expect(session().places).toEqual({ [wt]: recorded });
+  });
+
+  it("keeps a left-out session with no file of its own when its agent's store went unread", async () => {
+    const day = 24 * 3600 * 1000;
+    await updateState(paths, (s) => {
+      // The agent was uninstalled: no install time, so no sweep reads its store.
+      s.sessions["fake:db-left"] = {
+        agent: "fake",
+        session_id: "db-left",
+        first_seen: new Date(clock.getTime() - 2 * day).toISOString(),
+        left_out: new Date(clock.getTime() - 2 * day).toISOString(),
+      };
+    });
+    const stored: CaptureAgent = { ...agent, stored: async () => [] };
+    await uploader({ agents: [stored] }).pass({ sweep: true });
+    expect(session("db-left")).toBeDefined();
   });
 
   it("keeps a left-out session with no file of its own while its agent's store has it", async () => {

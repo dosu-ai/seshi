@@ -1435,7 +1435,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         released = releaseHolds(st, session);
         // Not held, or held only through another session of its conversation: released, if
         // anything, and not resent.
-        if (!released.some((r) => goesBy[r.folder] !== undefined)) continue;
+        if (!released.some((r) => r.was.some((k) => goesBy[r.folder]?.includes(k)))) continue;
       }
       // Excluded for good: sent again only when asked for by name (the org's list may have
       // changed since); judged again then, and kept again if an entry still names it.

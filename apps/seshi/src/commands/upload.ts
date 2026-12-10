@@ -16,6 +16,7 @@ import {
   keepPlaces,
   markExcluded,
   placeKeys,
+  placesAgreeing,
   readHead,
   readSpool,
   readState,
@@ -674,7 +675,7 @@ async function upload(
     for (const { entry } of readSpool(paths).items) {
       if (entry.kind !== "capture" && entry.kind !== "seen" && entry.kind !== "paused") continue;
       const session = st.sessions[sessionKey(entry.agent, entry.session_id)];
-      if (session) keepPlaces(session, entry.places);
+      if (session) keepPlaces(session, placesAgreeing(st, session, entry.places));
     }
     for (const [key, places] of recorded) {
       const session = st.sessions[key];
