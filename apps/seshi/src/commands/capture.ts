@@ -1426,7 +1426,11 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       const session = st.sessions[key];
       if (!session) continue;
       // Asked for: where its folders are now is accepted, and the current rules judge it there.
-      if (args.release) released = releaseHolds(st, session);
+      if (args.release) {
+        released = releaseHolds(st, session);
+        // Not held: --release asks for nothing else.
+        if (released.length === 0) continue;
+      }
       // Excluded for good: sent again only when asked for by name (the org's list may have
       // changed since); judged again then, and kept again if an entry still names it.
       if (session.excluded !== undefined && args.all) {
@@ -1492,11 +1496,15 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
           }`,
       ),
       ...(args.release && releases.length === 0 ? ["Not held: nothing to release."] : []),
-      marked.length > 0
-        ? `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`
+      ...(marked.length > 0
+        ? [
+            `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`,
+          ]
         : releases.length > 0
-          ? "Its uploads resume, judged by the rules where it is now."
-          : "Nothing to resend.",
+          ? ["Its uploads resume, judged by the rules where it is now."]
+          : args.release
+            ? []
+            : ["Nothing to resend."]),
       ...fromStore.map(
         (s) =>
           `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; seshi upload --all --agent ${s.agent} sends it`,

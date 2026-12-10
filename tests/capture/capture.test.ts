@@ -1982,6 +1982,8 @@ describe("seshi upload (F8.1)", () => {
     // Asked again: nothing is held.
     const again = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(again.out).toContain("Not held: nothing to release.");
+    expect(again.out).not.toContain("resending");
+    expect(again.code).toBe(6);
   });
 
   it("takes --release only with resend --session", async () => {
