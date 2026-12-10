@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, rmSync } from "node:fs";
+import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tryReadJson, tryWritePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
@@ -43,7 +43,6 @@ export function readRecent(
   const found: RecentPrompt[] = [];
   for (const name of names) {
     if (!name.startsWith(`${agent}-`) || !name.endsWith(".json")) continue;
-    if (name.startsWith(`${agent}-trace-`)) continue;
     const record = tryReadJson(join(paths.recent, name)) as
       | Partial<RecentPrompt>
       | null
@@ -66,7 +65,7 @@ export function readRecent(
 /** A run's record (`HookResult.traced`): one file per run and session. */
 function tracedPrefix(paths: CapturePaths, agent: string, trace: string): string {
   const key = createHash("sha256").update(trace).digest("hex").slice(0, 16);
-  return join(paths.recent, `${agent}-trace-${key}-`);
+  return join(paths.traced, `${agent}-${key}-`);
 }
 
 /** How long a run's record is kept: longer than a run lasts. */
@@ -76,25 +75,33 @@ export function writeTraced(
   paths: CapturePaths,
   record: { agent: string; trace: string; session_id: string; at: string },
 ): boolean {
-  // Prune old records, so the folder does not keep a file per run.
-  try {
-    for (const name of readdirSync(paths.recent)) {
-      if (!name.startsWith(`${record.agent}-trace-`)) continue;
-      const file = join(paths.recent, name);
-      const at = (tryReadJson(file) as { at?: unknown } | null | undefined)?.at;
-      const age = Date.parse(record.at) - (typeof at === "string" ? Date.parse(at) : Number.NaN);
-      if (!(age <= TRACED_KEEP_MS)) rmSync(file, { force: true });
-    }
-  } catch {}
   const session = createHash("sha256").update(record.session_id).digest("hex").slice(0, 16);
   const file = `${tracedPrefix(paths, record.agent, record.trace)}${session}.json`;
   return tryWritePrivateFile(file, JSON.stringify(record));
 }
 
+/** Remove runs' records written more than a week before `now`: the uploader's, off the hooks'
+ * path. */
+export function pruneTraced(paths: CapturePaths, now: Date): void {
+  let names: string[];
+  try {
+    names = readdirSync(paths.traced);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const file = join(paths.traced, name);
+    const written = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+    if (written !== undefined && now.getTime() - written > TRACED_KEEP_MS) {
+      rmSync(file, { force: true });
+    }
+  }
+}
+
 /** More than one means the run's id does not tell its sessions apart. */
 export function readTraced(paths: CapturePaths, agent: string, trace: string): string[] {
   const prefix = tracedPrefix(paths, agent, trace);
-  const dir = paths.recent;
+  const dir = paths.traced;
   let names: string[];
   try {
     names = readdirSync(dir);

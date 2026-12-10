@@ -1,8 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { currentSession, readRecent, readTraced, writeRecent, writeTraced } from "./current";
+import {
+  currentSession,
+  pruneTraced,
+  readRecent,
+  readTraced,
+  writeRecent,
+  writeTraced,
+} from "./current";
 import { type CapturePaths, capturePaths } from "./paths";
 import type { CaptureState } from "./state";
 
@@ -135,13 +142,28 @@ describe("a run a hook recorded", () => {
     expect(readTraced(paths, "devin", "t1").sort()).toEqual(["dawn-lilac", "festive-jitterbug"]);
   });
 
-  it("forgets runs older than a week when it records one, so a file per run does not pile up", () => {
-    const daysAgo = (n: number) => new Date(now.getTime() - n * 24 * 3600 * 1000).toISOString();
-    writeTraced(paths, { agent: "devin", trace: "old", session_id: "a", at: daysAgo(8) });
-    writeTraced(paths, { agent: "devin", trace: "recent", session_id: "b", at: daysAgo(6) });
-    writeTraced(paths, { agent: "devin", trace: "now", session_id: "c", at: now.toISOString() });
+  it("keeps runs in a folder of their own, apart from the prompts an editor reads", () => {
+    writeTraced(paths, { agent: "devin", trace: "t1", session_id: "a", at: now.toISOString() });
+    expect(readdirSync(paths.traced)).toHaveLength(1);
+    expect(() => readdirSync(paths.recent)).toThrow();
+  });
+
+  it("forgets runs written more than a week ago when pruned, so a file per run does not pile up", () => {
+    const written = (trace: string, days: number) => {
+      writeTraced(paths, { agent: "devin", trace, session_id: trace, at: now.toISOString() });
+      for (const name of readdirSync(paths.traced)) {
+        const file = join(paths.traced, name);
+        if (JSON.parse(readFileSync(file, "utf8")).trace !== trace) continue;
+        const at = new Date(now.getTime() - days * 24 * 3600 * 1000);
+        utimesSync(file, at, at);
+      }
+    };
+    written("old", 8);
+    written("recent", 6);
+    written("now", 0);
+    pruneTraced(paths, now);
     expect(readTraced(paths, "devin", "old")).toEqual([]);
-    expect(readTraced(paths, "devin", "recent")).toEqual(["b"]);
-    expect(readTraced(paths, "devin", "now")).toEqual(["c"]);
+    expect(readTraced(paths, "devin", "recent")).toEqual(["recent"]);
+    expect(readTraced(paths, "devin", "now")).toEqual(["now"]);
   });
 });

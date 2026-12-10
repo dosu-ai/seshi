@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync, rmSync, utimesSync } from "node:fs";
+import { appendFileSync, closeSync, openSync, readSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CaptureAgent,
@@ -256,7 +256,7 @@ async function keep(
   }
   let read: Awaited<ReturnType<NonNullable<HookCapture["read"]>>>;
   try {
-    read = await (capture.read as NonNullable<HookCapture["read"]>)();
+    read = await (capture.read as NonNullable<HookCapture["read"]>)(keptHead(path));
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     outcome.problems = [
@@ -265,12 +265,27 @@ async function keep(
     ];
     return undefined;
   }
+  if (read === undefined) return path;
   writePrivateFile(path, read.transcript);
   if (read.changedMs !== undefined) {
     const changed = new Date(read.changedMs);
     utimesSync(path, changed, changed);
   }
   return path;
+}
+
+/** The start of seshi's copy, which tells what it was built from; undefined without one. */
+function keptHead(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(64 * 1024);
+    return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Remove seshi's copy of a session it was handed whole, and whatever its hooks kept beside it

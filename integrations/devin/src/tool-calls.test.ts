@@ -26,6 +26,7 @@ it("keeps what the person and the model said, and only the shape of tools, Devin
   const before = JSON.parse(document);
   expect(out.session_id).toBe(before.session_id);
   expect(out.extra).toEqual(before.extra);
+  expect(out.agent).toEqual(before.agent);
   const steps = out.steps as Step[];
   const user = steps.find((s) => s.source === "user") as Step;
   expect(user.message).toBe(before.steps.find((s: Step) => s.source === "user").message);

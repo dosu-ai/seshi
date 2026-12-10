@@ -24,6 +24,7 @@ import {
   type Upload,
   VERSION,
 } from "@seshi/model";
+import { pruneTraced } from "./current";
 import { appendLog } from "./files";
 import {
   type History,
@@ -218,6 +219,8 @@ interface UploadProgress extends PassProgress {
 }
 
 const SECOND = 1000;
+/** How many embedded sessions a retraction retracts at once. */
+const RETRACT_AT_ONCE = 8;
 
 const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -1075,11 +1078,7 @@ export class Uploader {
             continue;
           }
         }
-        // An excluded session with no file of its own (one in an agent's database) stays recorded:
-        // forgotten, a later sweep would find it as new and judge it again. So does a turned-off
-        // session of an agent with its own store: turning it off deleted seshi's copy.
-        if (!session.path && session.excluded?.entry !== undefined) continue;
-        if (session.toggle === "off" && this.agents.get(session.agent)?.stored) continue;
+        if (this.resurfaces(session)) continue;
         const gone = session.path
           ? !existsSync(session.path)
           : now.getTime() - Date.parse(session.first_seen) > 24 * 3600 * SECOND;
@@ -1089,6 +1088,7 @@ export class Uploader {
     });
     if (additions.length > 0) this.log(`sweep found ${additions.length} session(s)`);
     this.pruneKept(readState(this.paths), snapshot, now);
+    pruneTraced(this.paths, now);
     return additions.length;
   }
 
@@ -1239,6 +1239,17 @@ export class Uploader {
     }
     if (history.session === session) return session;
     return (await this.save(key, (s) => keepHistory(s, history.session))) ?? history.session;
+  }
+
+  /** A session carrying a decision that its agent's store could surface again stays recorded:
+   * forgotten, a later sweep would find it as new and judge it again. That is an excluded
+   * session with no file of its own (one in an agent's database), and a turned-off session of
+   * an agent with its own store (turning it off deleted seshi's copy). */
+  private resurfaces(session: SessionState): boolean {
+    return (
+      (!session.path && session.excluded?.entry !== undefined) ||
+      (session.toggle === "off" && this.agents.get(session.agent)?.stored !== undefined)
+    );
   }
 
   private off(state: CaptureState, session: SessionState): boolean {
@@ -1778,7 +1789,11 @@ export class Uploader {
       upload,
       replacing || rebuild ? { retractSecret: secret } : {},
     );
-    const embedded = await agent.embedded?.(redacted.text, upload.session_id).catch(() => []);
+    const embedded = await agent.embedded?.(redacted.text, upload.session_id).catch((err) => {
+      // Its subagents stay stored after their parent is retracted.
+      this.log(`${upload.session_id}: could not list the sessions it embeds: ${message(err)}`);
+      return [];
+    });
     return { result, redacted, keptLength, ...(embedded?.length ? { embedded } : {}) };
   }
 
@@ -1963,9 +1978,15 @@ export class Uploader {
     }
     try {
       const sink = await this.getSink();
-      // Embedded sessions first, under the same secret; on a retry they are already gone.
-      for (const embedded of session.embedded ?? []) {
-        await sink.retract(agent.format, embedded, session.secret);
+      // Embedded sessions first, under the same secret, a few at a time; on a retry those
+      // already gone answer absent.
+      const embedded = session.embedded ?? [];
+      for (let i = 0; i < embedded.length; i += RETRACT_AT_ONCE) {
+        await Promise.all(
+          embedded
+            .slice(i, i + RETRACT_AT_ONCE)
+            .map((id) => sink.retract(agent.format, id, session.secret as string)),
+        );
       }
       const outcome = await sink.retract(agent.format, uploadId(session), session.secret);
       if (outcome === "absent" && session.stored) {

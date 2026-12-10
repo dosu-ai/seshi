@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS message_nodes (
   chat_message TEXT NOT NULL,
   created_at INTEGER NOT NULL, metadata TEXT,
   UNIQUE(session_id, node_id));
+CREATE INDEX IF NOT EXISTS idx_message_nodes_session ON message_nodes(session_id);
 CREATE TABLE IF NOT EXISTS subagent_heads (
   session_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,

@@ -2812,6 +2812,37 @@ describe("retraction (F9.7)", () => {
     expect(session().embedded).toBeUndefined();
   });
 
+  it("says so when it cannot list what an upload embeds, which then stays at retraction", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    const failing: CaptureAgent = {
+      ...agent,
+      embedded: async () => {
+        throw new Error("not a document");
+      },
+    };
+    const logged: string[] = [];
+    await uploader({ agents: [failing], log: (line) => logged.push(line) }).pass();
+    expect(server.uploads).toHaveLength(1);
+    expect(session().embedded).toBeUndefined();
+    expect(logged).toContain("s1: could not list the sessions it embeds: not a document");
+  });
+
+  it("retracts many embedded sessions a few at a time, every one before the session", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    const ids = Array.from({ length: 20 }, (_, i) => `s1/sub${i}`);
+    const embedding: CaptureAgent = { ...agent, embedded: async () => ids };
+    await uploader({ agents: [embedding] }).pass();
+    const secret = session().secret as string;
+    for (const id of ids) server.sessions.set(id, { text: "", hash: retractHash(secret) });
+    await turnOff();
+    await uploader({ agents: [embedding] }).pass();
+    expect(server.retractions.map((r) => r.id).sort()).toEqual([...ids, "s1"].sort());
+    expect(server.retractions.at(-1)?.id).toBe("s1");
+    expect(ids.every((id) => server.sessions.get(id)?.gone)).toBe(true);
+  });
+
   it("keeps a session turned off whose agent keeps its own store, so its sweep sends nothing", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     const text = readFileSync(transcript(), "utf8");

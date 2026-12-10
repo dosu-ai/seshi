@@ -10,7 +10,12 @@
 
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import type { CaptureHost, StoredSession } from "@seshi/kit";
+import {
+  type CaptureHost,
+  isJsonObject as isObject,
+  type StoredSession,
+  stringAfter,
+} from "@seshi/kit";
 import {
   devinDatabasePath,
   devinInstall,
@@ -20,9 +25,6 @@ import {
 } from "./paths";
 
 type Json = Record<string, unknown>;
-
-const isObject = (value: unknown): value is Json =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value !== "" ? value : undefined;
@@ -39,7 +41,7 @@ const WANTED: Readonly<Record<string, readonly string[]>> = {
     "main_chain_id",
     "workspace_dirs",
   ],
-  message_nodes: ["session_id", "node_id", "parent_node_id", "chat_message", "metadata"],
+  message_nodes: ["row_id", "session_id", "node_id", "parent_node_id", "chat_message", "metadata"],
   subagent_heads: ["session_id", "agent_id", "chain_node_id"],
 };
 
@@ -51,7 +53,9 @@ interface SessionRow {
   main_chain_id: number | null;
   workspace_dirs: string | null;
   /** The newest message's time, which `last_activity_at` can trail. */
-  newest?: number | null;
+  newest: number | null;
+  /** The newest message's row: Devin numbers rows as it writes them. */
+  through: number | null;
 }
 
 interface NodeRow {
@@ -60,6 +64,16 @@ interface NodeRow {
   chat_message: string;
   metadata: string | null;
   created_at: number;
+}
+
+/** A message node, its JSON parsed once. */
+interface Node {
+  id: number;
+  parent: number | null;
+  created_at: number;
+  raw: string;
+  message: unknown;
+  meta: unknown;
 }
 
 function open(path: string): Database {
@@ -87,10 +101,37 @@ function open(path: string): Database {
   }
 }
 
-const SESSION_COLUMNS = `s.id, s.working_directory, s.created_at, s.last_activity_at, s.main_chain_id,
-  s.workspace_dirs, (SELECT max(n.created_at) FROM message_nodes n WHERE n.session_id = s.id) AS newest`;
+function withDb<T>(path: string, use: (db: Database) => T): T {
+  const db = open(path);
+  try {
+    return use(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Sessions with their newest message, by row: Devin numbers rows as it writes them, and its
+ * session index finds a session's last row without reading the others. */
+const sessions = (where: string) => `SELECT t.*,
+  (SELECT n.created_at FROM message_nodes n WHERE n.row_id = t.through) AS newest
+  FROM (SELECT s.id, s.working_directory, s.created_at, s.last_activity_at, s.main_chain_id,
+    s.workspace_dirs, (SELECT max(n.row_id) FROM message_nodes n WHERE n.session_id = s.id) AS through
+    FROM sessions s ${where}) t`;
+
+const sessionRow = (db: Database, name: string) =>
+  db.query<SessionRow, [string]>(sessions("WHERE s.id = ?")).get(name);
 
 const changedMs = (row: SessionRow) => Math.max(row.last_activity_at, row.newest ?? 0) * 1000;
+
+/** What the document was built from, kept in it: a copy that names the session's revision now
+ * needs no rebuild. Rows tell turns within one second apart, which the times cannot. */
+const revision = (row: SessionRow) => `${row.through ?? 0}:${row.last_activity_at}`;
+
+function current(row: SessionRow, kept: string | undefined): boolean {
+  if (kept === undefined) return false;
+  const steps = kept.indexOf('"steps":');
+  return stringAfter(steps < 0 ? kept : kept.slice(0, steps), "devin_revision") === revision(row);
+}
 
 function parseJson(value: string | null): unknown {
   if (value === null) return undefined;
@@ -102,9 +143,8 @@ function parseJson(value: string | null): unknown {
 }
 
 /** The node a compaction summary stands for: the head of the conversation it replaced. */
-function summarizedFrom(node: NodeRow): number | undefined {
-  const meta = parseJson(node.metadata);
-  const from = isObject(meta) ? meta.summarized_from : undefined;
+function summarizedFrom(node: Node): number | undefined {
+  const from = isObject(node.meta) ? node.meta.summarized_from : undefined;
   return typeof from === "number" ? from : undefined;
 }
 
@@ -112,11 +152,11 @@ function summarizedFrom(node: NodeRow): number | undefined {
  * conversation the summary replaced, so the session only grows: the summary's own path holds
  * just the prompt Devin set up again. */
 function chain(
-  nodes: ReadonlyMap<number, NodeRow>,
+  nodes: ReadonlyMap<number, Node>,
   head: number | null,
   seen = new Set<number>(),
-): NodeRow[] {
-  const out: NodeRow[] = [];
+): Node[] {
+  const out: Node[] = [];
   for (let at = head; at !== null && !seen.has(at); ) {
     const node = nodes.get(at);
     if (!node) break;
@@ -126,7 +166,7 @@ function chain(
     if (from !== undefined && nodes.has(from) && !seen.has(from)) {
       return [...chain(nodes, from, seen), ...out.reverse()];
     }
-    at = node.parent_node_id;
+    at = node.parent;
   }
   return out.reverse();
 }
@@ -165,13 +205,12 @@ function iso(value: unknown, seconds: number): string {
 const RELEASE_DOCS = /(\d+(?:\.\d+)+)[\\/]+share[\\/]+devin[\\/]+docs/;
 
 /** The release the conversation's newest system message names, which ran it. */
-function namedRelease(nodes: readonly NodeRow[]): string | undefined {
+function namedRelease(nodes: readonly Node[]): string | undefined {
   for (let i = nodes.length - 1; i >= 0; i--) {
-    const raw = nodes[i]?.chat_message ?? "";
-    const release = RELEASE_DOCS.exec(raw)?.[1];
-    if (!release) continue;
-    const message = parseJson(raw);
-    if (isObject(message) && message.role === "system") return release;
+    const node = nodes[i] as Node;
+    if (!isObject(node.message) || node.message.role !== "system") continue;
+    const release = RELEASE_DOCS.exec(node.raw)?.[1];
+    if (release) return release;
   }
   return undefined;
 }
@@ -183,14 +222,13 @@ interface Built {
 }
 
 /** A tool result joins the step that called it, even past a message written in between. */
-function steps(nodes: readonly NodeRow[]): Built {
+function steps(nodes: readonly Node[]): Built {
   const out: Json[] = [];
   const subagents: string[] = [];
   const calling = new Map<string, Json>();
   for (const node of nodes) {
-    const meta = parseJson(node.metadata);
-    if (isObject(meta) && meta.is_system_prefix === true) continue;
-    const message = parseJson(node.chat_message);
+    if (isObject(node.meta) && node.meta.is_system_prefix === true) continue;
+    const message = node.message;
     if (!isObject(message)) continue;
     const info = isObject(message.metadata) ? message.metadata : {};
     const role = message.role;
@@ -271,13 +309,23 @@ const modelOf = (built: Built) =>
   built.steps.find((s) => s.source === "agent" && typeof s.model_name === "string")?.model_name;
 
 function document(db: Database, row: SessionRow, key: string, installed: string): Json {
-  const nodes = new Map<number, NodeRow>(
+  const nodes = new Map<number, Node>(
     db
       .query<NodeRow, [string]>(
         "SELECT node_id, parent_node_id, chat_message, metadata, created_at FROM message_nodes WHERE session_id = ?",
       )
       .all(row.id)
-      .map((n) => [n.node_id, n]),
+      .map((n) => [
+        n.node_id,
+        {
+          id: n.node_id,
+          parent: n.parent_node_id,
+          created_at: n.created_at,
+          raw: n.chat_message,
+          message: parseJson(n.chat_message),
+          meta: parseJson(n.metadata),
+        },
+      ]),
   );
   const heads = new Map(
     db
@@ -323,50 +371,51 @@ function document(db: Database, row: SessionRow, key: string, installed: string)
       cwd: row.working_directory,
       ...(Array.isArray(folders) && folders.length > 0 ? { workspace_dirs: folders } : {}),
       started_at: new Date(row.created_at * 1000).toISOString(),
+      devin_revision: revision(row),
     },
     steps: main.steps,
     ...(subagents.length > 0 ? { subagent_trajectories: subagents } : {}),
   };
 }
 
-/** For `HookCapture.read`. Throws when Devin has no such session yet. */
-export function readDevinSession(
-  host: CaptureHost,
-  key: string,
-): { transcript: string; changedMs: number } {
+interface Read {
+  transcript: string;
+  changedMs: number;
+}
+
+/** For `HookCapture.read`: undefined when `kept`, the head of seshi's copy, is built from the
+ * session as it is now. Throws when Devin has no such session yet. */
+export function readDevinSession(host: CaptureHost, key: string): Read;
+export function readDevinSession(host: CaptureHost, key: string, kept?: string): Read | undefined;
+export function readDevinSession(host: CaptureHost, key: string, kept?: string): Read | undefined {
   const path = devinDatabasePath(host);
   if (!existsSync(path)) throw new Error(`Devin keeps no session database at ${path}`);
-  const db = open(path);
-  try {
-    const row = db
-      .query<SessionRow, [string]>(`SELECT ${SESSION_COLUMNS} FROM sessions s WHERE s.id = ?`)
-      .get(devinSessionName(key));
+  return withDb(path, (db) => {
+    const row = sessionRow(db, devinSessionName(key));
     if (!row) throw new Error(`no Devin session ${devinSessionName(key)} in ${path}`);
+    if (current(row, kept)) return undefined;
     const version = devinVersion(host) ?? "unknown";
     return {
       transcript: JSON.stringify(document(db, row, key, version)),
       changedMs: changedMs(row),
     };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /** For the sweep: the sessions changed at or after `sinceMs`. */
 export function storedDevinSessions(host: CaptureHost, sinceMs: number): StoredSession[] {
   const path = devinDatabasePath(host);
   if (!existsSync(path)) return [];
-  const db = open(path);
-  let rows: SessionRow[];
-  try {
-    rows = db
-      .query<SessionRow, []>(`SELECT ${SESSION_COLUMNS} FROM sessions s`)
-      .all()
-      .filter((row) => changedMs(row) >= sinceMs);
-  } finally {
-    db.close();
-  }
-  const install = rows.length > 0 ? devinInstall(host) : "";
+  const rows = withDb(path, (db) =>
+    db
+      .query<SessionRow, [number]>(
+        `SELECT * FROM (${sessions("")}) WHERE max(last_activity_at, coalesce(newest, 0)) * 1000 >= ?`,
+      )
+      .all(sinceMs),
+  );
+  if (rows.length === 0) return [];
+  const install = devinInstall(host);
+  const version = devinVersion(host) ?? "unknown";
   return rows.map((row) => {
     const key = devinSessionKey(row.id, host, install);
     return {
@@ -376,19 +425,12 @@ export function storedDevinSessions(host: CaptureHost, sinceMs: number): StoredS
         started_at: new Date(row.created_at * 1000).toISOString(),
       },
       updatedMs: changedMs(row),
-      transcript: (copy?: string) => {
-        const fresh = open(path);
-        try {
-          const now = fresh
-            .query<SessionRow, [string]>(`SELECT ${SESSION_COLUMNS} FROM sessions s WHERE s.id = ?`)
-            .get(row.id);
-          const version = devinVersion(host) ?? "unknown";
-          const built = JSON.stringify(document(fresh, now ?? row, key, version));
-          return copy === built ? copy : built;
-        } finally {
-          fresh.close();
-        }
-      },
+      transcript: (copy?: string) =>
+        withDb(path, (db) => {
+          const now = sessionRow(db, row.id) ?? row;
+          if (copy !== undefined && current(now, copy)) return copy;
+          return JSON.stringify(document(db, now, key, version));
+        }),
     };
   });
 }

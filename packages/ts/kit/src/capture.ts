@@ -32,8 +32,9 @@ export interface HookCapture {
   /** For an agent whose hook names only the session (OpenCode 2.x, whose plugin cannot read a
    * whole session): reads the transcript from where the agent keeps it, only once the session is
    * captured, and seshi keeps it as it would `transcript`. `changedMs`, when the session last
-   * changed, dates seshi's copy, so a sweep can tell when the agent's store holds more. */
-  read?: () => Promise<{ transcript: string; changedMs?: number }>;
+   * changed, dates seshi's copy, so a sweep can tell when the agent's store holds more. Given the
+   * head of seshi's copy (`kept`), it may answer undefined: the copy is current. */
+  read?: (kept?: string) => Promise<{ transcript: string; changedMs?: number } | undefined>;
 }
 
 export interface HookResult {
@@ -334,4 +335,21 @@ export function payloadObject(payload: unknown, agent: string): Record<string, u
 export function stringField(object: Record<string, unknown>, key: string): string | undefined {
   const value = object[key];
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** A JSON string value that starts right after `key` in `text`, decoded: for a document's head,
+ * which is not whole JSON. */
+export function stringAfter(text: string, key: string): string | undefined {
+  const match = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
+  if (!match) return undefined;
+  try {
+    return JSON.parse(`"${match[1]}"`) as string;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The trace id of a W3C `traceparent` (`HookResult.traced`), or undefined for anything else. */
+export function traceparentId(traceparent: string | undefined): string | undefined {
+  return /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/.exec(traceparent ?? "")?.[1];
 }

@@ -267,6 +267,20 @@ describe("a Devin session rebuilt from its database", () => {
   });
 });
 
+describe("a Devin session read for a hook", () => {
+  it("needs no rebuild of a copy built from it as it is, and gets one for a turn in the same second", () => {
+    const built = readDevinSession(host(), KEY);
+    expect(JSON.parse(built.transcript).extra.devin_revision).toMatch(/^\d+:\d+$/);
+    expect(readDevinSession(host(), KEY, built.transcript)).toBeUndefined();
+    // Written within the second of the last message: the times alone cannot tell it.
+    const second = built.changedMs / 1000;
+    addDevinNodes(database(), "dawn-lilac", [devinMessage(100, 69, "user", "And divide?", second)]);
+    const again = readDevinSession(host(), KEY, built.transcript);
+    expect(again?.changedMs).toBe(built.changedMs);
+    expect(JSON.parse(again?.transcript ?? "{}").steps.at(-1).message).toBe("And divide?");
+  });
+});
+
 describe("Devin's stored sessions, for the sweep", () => {
   it("lists a session again once a resumed turn changes it, and keeps an unchanged copy", () => {
     const [first] = storedDevinSessions(host(), 0);

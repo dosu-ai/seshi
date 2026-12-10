@@ -22,6 +22,7 @@ import {
   type InstallStatus,
   installedCommandLines,
   installSkill,
+  isJsonObject as isObject,
   isSeshiHook,
   jsoncConfigText,
   legacyHookPrograms,
@@ -32,17 +33,16 @@ import {
   readJsoncConfig,
   removeSkill,
   skillStatus,
+  stringAfter,
   stringField,
   type TranscriptInfo,
+  traceparentId,
   writeJsoncConfig,
 } from "@seshi/kit";
 import { devinConfigDir, devinDataDir, devinSessionKey } from "./paths";
 import { redactDevinToolCalls } from "./tool-calls";
 
 export const AGENT = "devin";
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The events seshi hooks, in install's order. */
 export const DEVIN_EVENTS: readonly string[] = [
@@ -64,7 +64,8 @@ function which(payload: unknown, host: CaptureHost, event: string): HookCapture 
 /** The transcript is read from Devin's database only once the session is captured. */
 function captured(payload: unknown, host: CaptureHost, event: string, final = false): HookCapture {
   const session = which(payload, host, event);
-  const read = async () => (await import("./db")).readDevinSession(host, session.session_id);
+  const read = async (kept?: string) =>
+    (await import("./db")).readDevinSession(host, session.session_id, kept);
   return { ...session, read, ...(final ? { final } : {}) };
 }
 
@@ -78,7 +79,7 @@ export const DEVIN_HOOKS: readonly HookHandler[] = [
     event: "SessionStart",
     parse(payload, host) {
       const session = which(payload, host, "SessionStart");
-      const trace = /^[0-9a-f]{2}-([0-9a-f]{32})-/.exec(host.env.DEVIN_TRACEPARENT ?? "")?.[1];
+      const trace = traceparentId(host.env.DEVIN_TRACEPARENT);
       return {
         captures: [],
         ...(trace ? { traced: { trace, session_id: session.session_id } } : {}),
@@ -111,16 +112,6 @@ export const DEVIN_HOOKS: readonly HookHandler[] = [
     parse: (p, host) => ({ captures: [captured(p, host, "SessionEnd", true)] }),
   },
 ];
-
-function stringAfter(text: string, key: string): string | undefined {
-  const match = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
-  if (!match) return undefined;
-  try {
-    return JSON.parse(`"${match[1]}"`) as string;
-  } catch {
-    return undefined;
-  }
-}
 
 /** Reads only the document's head, which holds `extra`: it is written before the steps. */
 export function identifyDevinDocument(path: string, head: string): TranscriptInfo | null {

@@ -39,6 +39,7 @@ import {
   expandTilde,
   handedTranscriptDir,
   normalCommandLine,
+  traceparentId,
 } from "@seshi/kit";
 import { type Account, openAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
@@ -174,11 +175,6 @@ function accountOrNone(ctx: CommandContext): Account | undefined {
   }
 }
 
-/** The trace id in a W3C `traceparent` (Devin's `DEVIN_TRACEPARENT`). */
-function traceId(traceparent: string | undefined): string | undefined {
-  return /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/.exec(traceparent ?? "")?.[1];
-}
-
 /** The sessions an agent's hooks recorded for a run (`HookResult.traced`). */
 export type TracedSessions = (agent: string, trace: string) => string[];
 
@@ -197,7 +193,7 @@ export function resolveSession(
 ): { agent: string; id: string } | string {
   // Devin's commands inherit the run's trace id, which its SessionStart hook recorded. It names
   // the session only when one session recorded it.
-  const trace = traceId(env.DEVIN_TRACEPARENT);
+  const trace = traceparentId(env.DEVIN_TRACEPARENT);
   const devinRun = trace && traced ? traced("devin", trace) : [];
   const devin = devinRun.length === 1 ? devinRun[0] : undefined;
   // SESHI_SESSION_ID names a session of SESHI_AGENT. Another agent started from that agent's

@@ -66,6 +66,9 @@ describe("Devin's hooks", () => {
       traced: { trace: "0af7651916cd43dd8448eb211c80319c", session_id: "dawn-lilac.3fa2c1d0" },
     });
     expect(parse("SessionStart", { session_id: "dawn-lilac" }, project)).toEqual({ captures: [] });
+    // Only a whole traceparent, as the CLI reads it: one it never matches is not recorded.
+    const cut = { ...project, DEVIN_TRACEPARENT: "00-0af7651916cd43dd8448eb211c80319c-" };
+    expect(parse("SessionStart", { session_id: "dawn-lilac" }, cut)).toEqual({ captures: [] });
   });
 
   it("carry out /session-capture typed by the person, for the session the payload names", () => {

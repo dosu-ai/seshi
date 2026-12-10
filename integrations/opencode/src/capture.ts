@@ -45,6 +45,7 @@ import {
   planOwnedFiles,
   readTextFile,
   removeOwnedFiles,
+  stringAfter,
   stringField,
   type TranscriptInfo,
   writeJsonConfig,
@@ -149,17 +150,6 @@ export const OPENCODE_HOOKS: readonly HookHandler[] = [
     },
   },
 ];
-
-/** A JSON string value that starts right after `key` in `text`, decoded. */
-function stringAfter(text: string, key: string): string | undefined {
-  const match = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
-  if (!match) return undefined;
-  try {
-    return JSON.parse(`"${match[1]}"`) as string;
-  } catch {
-    return undefined;
-  }
-}
 
 /** Which session an export seshi wrote is: its file name, and, from the session's `info` (which
  * seshi writes first, before `messages`), where it ran, when it started and its parent. Whatever

@@ -2391,6 +2391,28 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     expect(JSON.parse(readFileSync(copy("ses_both"), "utf8")).messages).toHaveLength(4);
   });
 
+  it("keeps a session turned off after its upload, so later sweeps send it no more", async () => {
+    writeOpencodeDb(database(), [session("ses_gone", Date.now() - DAY)]);
+    expect(await upload()).toEqual([expect.objectContaining({ result: "uploaded" })]);
+    const off = await machine.seshi([
+      "capture",
+      "off",
+      "--session",
+      "ses_gone",
+      "--agent",
+      "opencode",
+    ]);
+    expect(off.code, off.err).toBe(0);
+    expect((await daemon()).summary).toMatchObject({ retracted: 1 });
+    expect((await storedOpencode("ses_gone"))?.status).toBe("redacted");
+    // A pass whose sweep would forget it, then a sweep of the database that would find it again.
+    expect((await daemon()).code).toBe(0);
+    expect(await upload()).toEqual([expect.objectContaining({ result: "skipped" })]);
+    expect((await storedOpencode("ses_gone"))?.status).toBe("redacted");
+    const state = JSON.parse(readFileSync(join(stateDir(), "state.json"), "utf8"));
+    expect(state.sessions["opencode:ses_gone"]).toMatchObject({ toggle: "off", retract: "done" });
+  });
+
   it("writes no copy of a session that is not captured", async () => {
     writeOpencodeDb(database(), [session("ses_off", Date.now() - DAY)]);
     await machine.seshi(["capture", "off", "--session", "ses_off", "--agent", "opencode"]);

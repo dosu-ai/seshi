@@ -43,7 +43,7 @@ function step(value: unknown): unknown {
 /** A subagent's step: every text goes. */
 const subagentStep = (value: unknown) => reshape(value, { keep: KEPT, walk: toolWalks });
 
-const agent = (value: unknown) => reshape(value, { keep: ["name", "model_name"] });
+const agent = (value: unknown) => reshape(value, { keep: ["name", "version", "model_name"] });
 
 function trajectory(value: unknown, eachStep: (value: unknown) => unknown): unknown {
   return reshape(value, {
@@ -52,7 +52,9 @@ function trajectory(value: unknown, eachStep: (value: unknown) => unknown): unkn
       agent,
       steps: list(eachStep),
       extra: (extra) =>
-        reshape(extra, { keep: ["devin_session", "cwd", "workspace_dirs", "started_at"] }),
+        reshape(extra, {
+          keep: ["devin_session", "cwd", "workspace_dirs", "started_at", "devin_revision"],
+        }),
       subagent_trajectories: list((sub) => trajectory(sub, subagentStep)),
     },
   });
