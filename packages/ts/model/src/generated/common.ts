@@ -7,7 +7,14 @@ export type Sha256 = string;
 export type Timestamp = string;
 
 /** How an envelope arrived (X4.1): an upload from the CLI, a capture hook, an OTLP push, or one of the pollers. */
-export type SourceKind = "upload" | "hook" | "otlp" | "datadog" | "s3" | "cursor-cloud";
+export type SourceKind =
+  | "upload"
+  | "hook"
+  | "otlp"
+  | "datadog"
+  | "s3"
+  | "cursor-cloud"
+  | "claude-compliance";
 
 /** A configured source's id, or `upload` for hooks and the CLI: words of lowercase letters and digits joined by single `-`. */
 export type SourceId = string;
@@ -33,6 +40,11 @@ export type LogEncoding = "jsonl" | "json";
 
 /** Who may read a session (X5.10): `org`, every member; `owner`, only its owner. Admins and services see everything. */
 export type Visibility = "org" | "owner";
+
+/** Small key/value strings attached to a session: from config (the CLI's `[labels]`, a repo's `.seshi/config.toml`, a server source's `labels`), or from an object's metadata in an `s3` source. seshi gives them no meaning. Keys `[a-z0-9][a-z0-9._-]{0,63}`, values 1 to 512 characters, at most 32. */
+export type Labels = {
+  [key: string]: string;
+};
 
 /** Identity the data asserts, copied from a fixed allowlist (X5.5). Never decides ownership (X5.4); with no raw stored, this is the only place it survives. */
 export interface Claims {
@@ -75,7 +87,7 @@ export interface Provenance {
 export interface Normalizer {
   name: string;
   version: string;
-  /** The format adapter's own normalizer version (`1+trajectory.0.3.0`): what the records a transcript normalizes to depend on, compared number by number. On a session's metadata it is the oldest that built any of its stored traces, so a session is stale when it is older than the format's current one (X4.9). Absent on what was written before it was recorded, which counts as stale. */
+  /** The format adapter's own normalizer version (`1+trajectory.0.4.4`): what the records a transcript normalizes to depend on, compared number by number. On a session's metadata it is the oldest that built any of its stored traces, so a session is stale when it is older than the format's current one (X4.9). Absent on what was written before it was recorded, which counts as stale. */
   format_version?: string;
 }
 
@@ -105,7 +117,7 @@ export const JSON_SCHEMA = {
     Timestamp: { type: "string", format: "date-time" },
     SourceKind: {
       type: "string",
-      enum: ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud"],
+      enum: ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"],
     },
     SourceId: { type: "string", pattern: "^[a-z0-9]+(-[a-z0-9]+)*$" },
     CallerKind: {
@@ -126,6 +138,12 @@ export const JSON_SCHEMA = {
     OwnerBasis: { type: "string", enum: ["verified", "claimed", "service"] },
     LogEncoding: { enum: ["jsonl", "json"] },
     Visibility: { type: "string", enum: ["org", "owner"] },
+    Labels: {
+      type: "object",
+      propertyNames: { pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" },
+      maxProperties: 32,
+      additionalProperties: { type: "string", minLength: 1, maxLength: 512 },
+    },
     Claims: {
       type: "object",
       properties: {

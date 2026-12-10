@@ -17,13 +17,10 @@ import {
 } from "@seshi/pipeline";
 import {
   archiveId,
-  encodeJson,
   FsStore,
   getBytes,
   keys,
   LAYOUT_KEY,
-  LayoutError,
-  LEGACY_LAYOUT_KEY,
   PreconditionFailed,
   readChanges,
 } from "@seshi/store";
@@ -49,13 +46,13 @@ let tick = 0;
 const now = () => new Date(Date.UTC(2026, 9, 21, 12, 0, tick++));
 const meta = {
   session_id: "sess1",
-  agent: "claude",
+  format: "claude",
   project: "github.com/acme/widget",
   branch: "main",
 };
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "sessionstorage-ingest-"));
+  dir = mkdtempSync(join(tmpdir(), "seshi-ingest-"));
   store = new FsStore(dir);
   tick = 0;
 });
@@ -101,7 +98,7 @@ describe("ingest", () => {
     expect(trace).toMatchObject({
       schema: "seshi/trace/1",
       content_hash: result.content_hash,
-      agent: "claude",
+      format: "claude",
       session_id: "sess1",
       project: "github.com/acme/widget",
     });
@@ -326,7 +323,12 @@ describe("tombstone", () => {
           const put = await target.put(key, body, options);
           if (!raced && key.includes("/trace.")) {
             raced = true;
-            await tombstone({ store: target, owner: "acme", agent: "claude", session_id: "sess1" });
+            await tombstone({
+              store: target,
+              owner: "acme",
+              format: "claude",
+              session_id: "sess1",
+            });
           }
           return put;
         };
@@ -371,7 +373,7 @@ describe("tombstone", () => {
       },
     });
     expect(
-      await tombstone({ store: lost, owner: "acme", agent: "claude", session_id: "sess1", now }),
+      await tombstone({ store: lost, owner: "acme", format: "claude", session_id: "sess1", now }),
     ).toEqual({ removed: 1 });
     expect(answered).toBe(true);
     expect(await getTrace(store, "acme", stored.archive_id, stored.content_hash)).toBeNull();
@@ -399,7 +401,7 @@ describe("tombstone", () => {
     const result = await tombstone({
       store,
       owner: "acme",
-      agent: "claude",
+      format: "claude",
       session_id: "sess1",
       now,
     });
@@ -424,7 +426,7 @@ describe("tombstone", () => {
       ingest({ store, owner: "acme", records: records("claude-basic"), metadata: meta, now }),
     ).rejects.toMatchObject({ code: "redacted" });
     expect(
-      await tombstone({ store, owner: "acme", agent: "claude", session_id: "never", now }),
+      await tombstone({ store, owner: "acme", format: "claude", session_id: "never", now }),
     ).toBeNull();
   });
 });
@@ -486,11 +488,11 @@ describe("who wrote what (X5.5)", () => {
       metadata: { ...meta, session_id: "sess2" },
       now,
     });
-    await tombstone({ store, owner: "acme", agent: "claude", session_id: "sess1", now });
+    await tombstone({ store, owner: "acme", format: "claude", session_id: "sess1", now });
     await tombstone({
       store,
       owner: "acme",
-      agent: "claude",
+      format: "claude",
       session_id: "sess2",
       now,
       reason: "retracted",
@@ -578,6 +580,7 @@ describe("the canonical trace (X6.2)", () => {
           usage: { input_tokens: 3, output_tokens: 4 },
           parameters: { temperature: 0, stop: null },
           cost_usd: 0.25,
+          price_tier: "batch",
         } as never,
       ],
     });
@@ -588,6 +591,7 @@ describe("the canonical trace (X6.2)", () => {
         model: "claude-opus",
         usage: { input_tokens: 3, output_tokens: 4 },
         parameters: { temperature: 0, stop: null },
+        cost_usd: 0.25,
       },
     ]);
     for (const [call, message] of [
@@ -596,6 +600,8 @@ describe("the canonical trace (X6.2)", () => {
       [{ id: "c1", usage: { input_tokens: 1.5 } }, "usage.input_tokens"],
       [{ id: "c1", usage: { cost: 1 } }, "usage.cost"],
       [{ id: "c1", duration_ms: -1 }, "duration_ms"],
+      [{ id: "c1", cost_usd: -1 }, "cost_usd"],
+      [{ id: "c1", cost_usd: "1" }, "cost_usd"],
       [{ model: "x" }, "needs an id"],
     ] as const) {
       await expect(
@@ -678,13 +684,5 @@ describe("conditional pointer writes (X6.5)", () => {
       new Set(results.map((r) => r.content_hash)),
     );
     expect((await readChanges(store, "acme")).entries).toHaveLength(5);
-  });
-
-  it("refuses a prefix that holds a sessiondb store, before writing anything", async () => {
-    await store.put(LEGACY_LAYOUT_KEY, encodeJson({ schema: "sessionstorage/layout/1" }));
-    await expect(
-      ingest({ store, owner: "acme", records: records("claude-basic"), metadata: meta, now }),
-    ).rejects.toBeInstanceOf(LayoutError);
-    expect((await store.list("owners/")).keys).toEqual([]);
   });
 });

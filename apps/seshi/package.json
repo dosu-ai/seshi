@@ -24,6 +24,9 @@
     },
     "./capture-runtime": {
       "bun": "./src/capture-runtime.ts"
+    },
+    "./doctor-sql": {
+      "bun": "./src/doctor/sql.ts"
     }
   },
   "scripts": {
@@ -31,6 +34,7 @@
     "dev": "bun --watch run src/main.ts serve"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@seshi/api": "workspace:*",
     "@seshi/auth": "workspace:*",
     "@seshi/capture": "workspace:*",
@@ -38,21 +42,25 @@
     "@seshi/config": "workspace:*",
     "@seshi/formats": "workspace:*",
     "@seshi/instance": "workspace:*",
+    "@seshi/integration-antigravity": "workspace:*",
     "@seshi/integration-claude-code": "workspace:*",
     "@seshi/integration-claude-platform": "workspace:*",
     "@seshi/integration-codex": "workspace:*",
+    "@seshi/integration-copilot-cli": "workspace:*",
     "@seshi/integration-cursor": "workspace:*",
     "@seshi/integration-datadog-trajectory": "workspace:*",
     "@seshi/integration-gemini-cli": "workspace:*",
     "@seshi/integration-opencode": "workspace:*",
     "@seshi/integration-pi": "workspace:*",
     "@seshi/kit": "workspace:*",
+    "@seshi/lance": "workspace:*",
     "@seshi/model": "workspace:*",
     "@seshi/pipeline": "workspace:*",
     "@seshi/redact": "workspace:*",
     "@seshi/review": "workspace:*",
     "@seshi/search": "workspace:*",
     "@seshi/sources": "workspace:*",
+    "@seshi/sql": "workspace:*",
     "@seshi/store": "workspace:*"
   }
 }

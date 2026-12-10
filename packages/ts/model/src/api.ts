@@ -1,4 +1,5 @@
 import type { ShippedPrefix } from "./generated/envelope";
+import type { Labels } from "./labels";
 import type { RenderedTrace, RenderFormat } from "./schemas/renders";
 import type {
   CallerKind,
@@ -21,23 +22,44 @@ export interface StorageView {
   url: string;
   region?: string;
   account_id?: string;
+  /** The Azure storage account, for `az://`. */
+  account_name?: string;
   endpoint?: string;
 }
 
 /** A session to store, as the pipeline takes it. */
 export interface SessionUpload {
   owner: string;
-  /** The transcript's format name (`claude-code`, `codex`, …): one the deployment's format
-   * registry knows. */
-  agent: string;
+  /** The format the session is filed under (`claude-code`, `codex`, …): one the deployment's
+   * format registry knows. */
+  format: string;
   session_id: string;
   transcript: string;
-  format: RawFormat;
+  /** How the log is encoded. */
+  encoding: RawFormat;
   /** The byte offset of `transcript` in the session's log: 0 (the default) when it is the whole
    * log, else where the last upload ended, the `bytes_total` it answered. */
   offset?: number;
   project?: string;
   branch?: string;
+  /** The repository's origin remote, normalized without credentials (`github.com/acme/app`).
+   * The session keeps the first one it is sent. */
+  repo?: string;
+  /** The commit `HEAD` named, recorded on this upload's trace. */
+  commit?: string;
+  /** The working folder relative to the repository's root (`packages/api`), recorded on this
+   * upload's trace; absent at the root. Never an absolute path. */
+  path_in_repo?: string;
+  /** The program that sent the upload and where (`seshi/0.15.0 darwin-arm64`), recorded on this
+   * upload's trace. */
+  client?: string;
+  /** Hints from the uploader, for a log that names neither (Cursor's): the harness's version and
+   * the session's model. The log's own values win. */
+  harness_version?: string;
+  model?: string;
+  /** The session's labels (`labelsProblems` gives the limits). The session keeps the first it is
+   * sent; later uploads with other labels leave them, a `replace` may change them. */
+  labels?: Labels;
   parent_session_id?: string;
   fork_of?: string;
   /** What the client stored from the last answer for this session, if it was stored before.
@@ -65,9 +87,22 @@ export interface SessionUpload {
   retract_hash?: string;
 }
 
-/** A session to store: `SessionUpload` without the owner, which the backend knows. `format`
+/** The upload's optional strings that say where and with what the session ran, carried as is
+ * to its envelope, then to its trace and session. */
+export const SCOPE_FIELDS = [
+  "repo",
+  "commit",
+  "path_in_repo",
+  "client",
+  "harness_version",
+  "model",
+] as const satisfies readonly (keyof SessionUpload)[];
+
+/** A session to store: `SessionUpload` without the owner, which the backend knows. `encoding`
  * defaults to `jsonl`. */
-export type Upload = Omit<SessionUpload, "owner" | "format"> & { format?: SessionUpload["format"] };
+export type Upload = Omit<SessionUpload, "owner" | "encoding"> & {
+  encoding?: SessionUpload["encoding"];
+};
 
 /** How an upload is sent, beside what it stores. */
 export interface IngestOptions {
@@ -179,7 +214,7 @@ export interface SessionsPage {
  * changed since, so the session should be sent again whole with `rebuild`. */
 export interface StaleSession {
   /** The format it is filed under. */
-  agent: string;
+  format: string;
   session_id: string;
   /** The format version that built it (`normalizer.format_version`); absent when not recorded. */
   built_with?: string;
@@ -214,28 +249,28 @@ export interface Identity {
   expires_at?: string;
 }
 
-export interface SessionDB {
+export interface Seshi {
   /** Store a session, whole or as a chunk from `offset`. Throws `SessionRejected` for a
    * transcript that cannot be stored, `OffsetMismatch` for a chunk that does not start where
    * the log ends, `Forbidden` for a `replace` the caller may not make, `StoreError` when the
    * store fails. */
   ingest(upload: Upload, options?: IngestOptions): Promise<StoreSessionResult>;
   /** The session's pointer, or null for one not stored. */
-  getSession(agent: string, sessionId: string): Promise<SessionMetadata | null>;
+  getSession(format: string, sessionId: string): Promise<SessionMetadata | null>;
   /** The head trace, or the one named by `hash`, as the canonical trace (`seshi`, the default)
    * or rendered as `letta`, `otlp` or `atif`; null for a session not stored, stored raw only,
    * or redacted. */
   getTrace(
-    agent: string,
+    format: string,
     sessionId: string,
     hash?: string,
-    format?: RenderFormat,
+    render?: RenderFormat,
   ): Promise<StoredTrace | null>;
   listSessions(options?: ListSessionsOptions): Promise<SessionsPage>;
   /** The caller's own sessions an older normalizer built (X4.9), a page at a time. */
   staleSessions(options?: { after?: string; limit?: number }): Promise<StaleSessionsPage>;
   /** Drop the session's objects and append a tombstone; null for one not stored. */
-  tombstone(agent: string, sessionId: string): Promise<{ removed: number } | null>;
+  tombstone(format: string, sessionId: string): Promise<{ removed: number } | null>;
   /** The change feed after a cursor. */
   changes(options?: ReadChangesOptions): Promise<ChangesPage>;
   /** Who this client is and where its sessions go. */

@@ -37,13 +37,24 @@ export interface SweepOptions {
   known?(sessionId: string): boolean;
 }
 
-/** The first `HEAD_BYTES` of a file as text; empty when it cannot be read. */
+/** The most `readHead` reads to finish a file's first line. */
+export const FIRST_LINE_BYTES = 1024 * 1024;
+
+/** The first `bytes` of a file as text, or more, up to `FIRST_LINE_BYTES`, to finish its first
+ * line: a log's opening record (a Codex `session_meta`, a Copilot `session.start`) can be longer
+ * than `bytes`, and cut short it does not parse. Empty when it cannot be read. */
 export function readHead(path: string, bytes = HEAD_BYTES): string {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
-    const buffer = Buffer.alloc(bytes);
-    const n = readSync(fd, buffer, 0, bytes, 0);
+    let buffer = Buffer.alloc(bytes);
+    let n = readSync(fd, buffer, 0, bytes, 0);
+    while (n === buffer.length && buffer.length < FIRST_LINE_BYTES && !buffer.includes(0x0a)) {
+      const longer = Buffer.alloc(Math.min(buffer.length * 2, FIRST_LINE_BYTES));
+      buffer.copy(longer);
+      buffer = longer;
+      n += readSync(fd, buffer, n, buffer.length - n, n);
+    }
     return buffer.subarray(0, n).toString("utf8");
   } catch {
     return "";

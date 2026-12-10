@@ -23,6 +23,9 @@ export function serverConfig(
     ? toml
     : `[store]\nurl = ${JSON.stringify(options.storeUrl ?? "file:///unused-test-store")}\n${toml}`;
   return loadConfig(serverConfigSchema, {
+    // A search before the index has caught up is refused at once unless the test's TOML or env
+    // sets `search.ready_wait`: a layer below the file, so either wins.
+    base: { path: "tests/tooling/instance.ts", tree: { search: { ready_wait: "0s" } } },
     file: "seshi.toml",
     // Each test's search index lives in memory unless the test says otherwise.
     env: { SESHI_SEARCH__PATH: ":memory:", ...options.env },
@@ -32,7 +35,7 @@ export function serverConfig(
 
 /** A store URL the config schema accepts for `store`: its own when it is one. */
 function urlOf(store: Store): string {
-  return /^(file|s3|r2):\/\//.test(store.url) ? store.url : "file:///unused-test-store";
+  return /^(file|s3|r2|az|gs):\/\//.test(store.url) ? store.url : "file:///unused-test-store";
 }
 
 /** What the old `createApp(options)` took, which most API suites still describe their server

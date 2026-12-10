@@ -2,7 +2,7 @@
  * with the credential `seshi login` stored (`--token` overriding it), the hits styled in the
  * search colour on a terminal and plain otherwise. */
 
-import { HttpSessionDB } from "@seshi/client";
+import { HttpSeshi } from "@seshi/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Machine, startServer, type TestServer } from "../tooling/cli";
 import { transcript } from "../tooling/testdata";
@@ -37,8 +37,8 @@ beforeEach(async () => {
     },
   });
   machine = new Machine();
-  await new HttpSessionDB({ server: server.url, token: TOKEN }).ingest({
-    agent: "claude-code",
+  await new HttpSeshi({ server: server.url, token: TOKEN }).ingest({
+    format: "claude-code",
     session_id: "sess1",
     transcript: CLAUDE,
     project: "github.com/acme/widget",
@@ -73,6 +73,18 @@ describe("seshi search with the stored credential", () => {
     expect(found.out).not.toContain("\x1b[");
     const json = JSON.parse((await machine.seshi(["search", word, "--json"])).out);
     expect(json.total).toBe(1);
+  });
+
+  it("filters by harness, its version and model, and shows the repo", async () => {
+    const run = (...args: string[]) =>
+      machine.seshi(["search", WORD, "--server", server.url, "--token", TOKEN, ...args]);
+    const found = await run("--harness", "claude-code", "--harness-version", "2.1.326");
+    expect(found.code, found.err).toBe(0);
+    expect(found.out).toContain("claude-code/sess1");
+    expect((await run("--model", "claude-x")).out).toContain("claude-code/sess1");
+    const none = await run("--model", "gpt-9", "--json");
+    expect(JSON.parse(none.out).total).toBe(0);
+    expect(JSON.parse((await run("--harness", "codex", "--json")).out).total).toBe(0);
   });
 
   it("takes --token over the stored credential", async () => {

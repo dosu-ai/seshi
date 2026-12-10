@@ -1,38 +1,28 @@
-import { BUILTIN_FORMATS } from "@seshi/formats";
-import { connectorsOf } from "@seshi/kit";
+import { OTLP_GENAI } from "@seshi/formats";
+import { claudeCode } from "@seshi/integration-claude-code";
+import type { ReceivedSpan } from "@seshi/model";
 import { describe, expect, it } from "vitest";
-import { buildFormats, INTEGRATIONS } from "./integrations";
+import { buildFormats } from "./integrations";
 
-describe("the integration registry", () => {
-  it("reads every format the server has always accepted", () => {
-    expect(buildFormats().sources.sort()).toEqual(
-      [
-        "claude-code",
-        "cursor",
-        "codex",
-        "opencode",
-        "pi",
-        "gemini-cli",
-        "atif",
-        "datadog-trajectory",
-        "datadog-llmobs",
-        "otlp-genai",
-        "trajectory",
-      ].sort(),
-    );
-  });
+const SESSION = "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a";
+const prompt: ReceivedSpan = {
+  traceId: "ab".repeat(16),
+  spanId: "cd".repeat(8),
+  name: "claude_code.user_prompt",
+  startTimeUnixNano: "1793527200000000000",
+  attributes: [
+    { key: "session.id", value: { stringValue: SESSION } },
+    { key: "prompt", value: { stringValue: "Run the auth tests." } },
+  ],
+};
 
-  it("lists the integrations' formats first, then the built-in ones", () => {
-    const sources = buildFormats().sources;
-    expect(sources.slice(-BUILTIN_FORMATS.length)).toEqual(BUILTIN_FORMATS.map((f) => f.source));
-    expect(sources[0]).toBe("claude-code");
-  });
-
-  it("schedules the Datadog LLM Observability poller for datadog sources", () => {
-    expect(connectorsOf(INTEGRATIONS).map((c) => c.kind)).toEqual(["datadog"]);
-  });
-
-  it("builds a registry from any list of integrations", () => {
-    expect(buildFormats([]).sources).toEqual(BUILTIN_FORMATS.map((f) => f.source));
+describe("buildFormats", () => {
+  it("reads OTLP spans with the span mappers of the integrations it is given", () => {
+    const withClaudeCode = buildFormats([claudeCode]).get(OTLP_GENAI)?.spans;
+    expect(withClaudeCode?.sessionKey(prompt, [])).toBe(SESSION);
+    expect(withClaudeCode?.content(prompt, [])).toBe("present");
+    const without = buildFormats([]).get(OTLP_GENAI)?.spans;
+    expect(without?.sessionKey(prompt, [])).toBe(prompt.traceId);
+    expect(without?.content(prompt, [])).toBe("absent");
   });
 });

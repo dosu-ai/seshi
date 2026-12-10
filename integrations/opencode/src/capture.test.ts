@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -48,6 +57,14 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
   delete process.env.FAKE_SESHI_LOG;
 });
+
+/** Every file under `dir` with its text, to tell what a call wrote. */
+const files = (dir: string) =>
+  Object.fromEntries(
+    (readdirSync(dir, { recursive: true }) as string[])
+      .filter((p) => statSync(join(dir, p)).isFile())
+      .map((p) => [p, readFileSync(join(dir, p), "utf8")]),
+  );
 
 describe("OpenCode's hooks, from seshi's plugin (F9.2)", () => {
   it("hands the whole session over as its transcript once a turn is over", () => {
@@ -101,6 +118,13 @@ describe("OpenCode's hooks, from seshi's plugin (F9.2)", () => {
     expect(command?.parse({ ...payload("Command"), arguments: "on" }, host)?.request?.action).toBe(
       "on",
     );
+    expect(command?.parse({ ...payload("Command"), arguments: "share" }, host)).toEqual({
+      captures: [],
+      request: { action: "share", session: which },
+    });
+    expect(
+      command?.parse({ ...payload("Command"), arguments: "unshare" }, host)?.request?.action,
+    ).toBe("unshare");
     expect(command?.parse({ ...payload("Command"), arguments: "pause 2h" }, host)).toEqual({
       captures: [],
       say: UNKNOWN_COMMAND,
@@ -186,9 +210,9 @@ describe("seshi capture install opencode", () => {
       command,
       config,
     ]);
-    expect(readFileSync(plugin, "utf8")).toContain(`// ${PLUGIN_MARKER} v5`);
+    expect(readFileSync(plugin, "utf8")).toContain(`// ${PLUGIN_MARKER} v6`);
     expect(readFileSync(plugin, "utf8")).toContain('const SESHI = ["/opt/seshi/bin/seshi"];');
-    expect(readFileSync(tui, "utf8")).toContain(`// ${TUI_PLUGIN_MARKER} v3`);
+    expect(readFileSync(tui, "utf8")).toContain(`// ${TUI_PLUGIN_MARKER} v4`);
     expect(readFileSync(tui, "utf8")).toContain('const SESHI = ["/opt/seshi/bin/seshi"];');
     expect(readFileSync(command, "utf8")).toContain(COMMAND_MARKER);
     expect(JSON.parse(readFileSync(config, "utf8"))).toEqual({
@@ -258,6 +282,29 @@ describe("seshi capture install opencode", () => {
     expect(readFileSync(config, "utf8")).toBe(JSON.stringify({ plugin: "one" }));
   });
 
+  it("refuses a tui.json or cli.json OpenCode could not read either, before writing anything", async () => {
+    const dir = join(home, ".config", "opencode");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(tuiConfigPath(host), '{ "plugin": [');
+    await expect(opencodeInstaller.plan?.(context())).rejects.toThrow(
+      /tui\.json is not valid JSON/,
+    );
+    await expect(opencodeInstaller.install(context())).rejects.toThrow(/not valid JSON/);
+    expect(readdirSync(dir)).toEqual(["tui.json"]);
+    expect((await opencodeInstaller.status(context())).notes).toEqual([
+      expect.stringContaining("is not valid JSON"),
+    ]);
+
+    rmSync(tuiConfigPath(host));
+    writeFileSync(cliConfigPath(host), "{ broken");
+    await expect(opencodeInstaller.plan?.(context())).rejects.toThrow(
+      /cli\.json is not valid JSON/,
+    );
+    await expect(opencodeInstaller.install(context())).rejects.toThrow(/not valid JSON/);
+    expect(readdirSync(dir)).toEqual(["cli.json"]);
+    expect(existsSync(join(home, ".local"))).toBe(false);
+  });
+
   it("replaces its command under the old name, seshi.md, and leaves someone else's", async () => {
     const old = join(commandPath(host), "..", "seshi.md");
     mkdirSync(join(old, ".."), { recursive: true });
@@ -297,6 +344,52 @@ describe("seshi capture install opencode", () => {
     expect((await opencodeInstaller.install(context())).notes[0]).toContain(
       `${tuiPluginPath(host)} is not seshi's`,
     );
+  });
+
+  it("plans what install writes and removes, writing nothing, not even OpenCode's lock", async () => {
+    const dir = join(home, ".config", "opencode");
+    const old = join(dir, "command", "seshi.md");
+    mkdirSync(join(dir, "command"), { recursive: true });
+    writeFileSync(old, `<!-- ${COMMAND_MARKER}: old -->\n`);
+    // OpenCode 2.x's cli.json, copied from tui.json with seshi's file in it.
+    writeFileSync(cliConfigPath(host), JSON.stringify({ plugins: [tuiPluginPath(host)] }));
+    const before = files(home);
+    const plan = await opencodeInstaller.plan?.(context());
+    expect(files(home)).toEqual(before);
+    expect(existsSync(join(home, ".local"))).toBe(false);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([
+      [pluginPath(host), "create"],
+      [tuiPluginPath(host), "create"],
+      [commandPath(host), "create"],
+      [old, "remove"],
+      [tuiConfigPath(host), "create"],
+      [cliConfigPath(host), "modify"],
+    ]);
+    expect(plan?.notes).toEqual(["OpenCode loads the plugin when it starts: restart OpenCode"]);
+
+    await opencodeInstaller.install(context());
+    expect(await opencodeInstaller.plan?.(context())).toEqual({
+      files: [pluginPath(host), tuiPluginPath(host), commandPath(host)].map((path) => ({
+        path,
+        action: "unchanged",
+        summary: expect.any(String),
+      })),
+      notes: [],
+    });
+  });
+
+  it("plans nothing over someone else's file, and says what it leaves to do by hand", async () => {
+    mkdirSync(join(commandPath(host), ".."), { recursive: true });
+    writeFileSync(commandPath(host), "my own command\n");
+    expect(await opencodeInstaller.plan?.(context())).toEqual({
+      files: [],
+      notes: [expect.stringContaining(`${commandPath(host)} is not seshi's`)],
+    });
+    rmSync(commandPath(host));
+    writeFileSync(tuiConfigPath(host), '{\n  // mine\n  "theme": "x"\n}\n');
+    const plan = await opencodeInstaller.plan?.(context());
+    expect(plan?.files.map((f) => f.path)).not.toContain(tuiConfigPath(host));
+    expect(plan?.notes[0]).toContain(`add "${tuiPluginPath(host)}" to its "plugin" list`);
   });
 
   it("follows XDG_CONFIG_HOME, and finds OpenCode by its data folder too", () => {
@@ -682,6 +775,22 @@ describe("the OpenCode TUI plugin", () => {
     expect(node.props.fg).toBe("warning");
   });
 
+  it("takes /session-capture share and unshare from the prompt too", async () => {
+    const tui = await load();
+    expect(tui.submit("/session-capture share")).toBe(true);
+    expect(tui.submit("/session-capture UNSHARE")).toBe(true);
+    await vi.waitFor(
+      () => expect(tui.calls().filter((c) => c.args[2] === "Command")).toHaveLength(2),
+      SPAWNED,
+    );
+    const asked = tui
+      .calls()
+      .filter((c) => c.args[2] === "Command")
+      .map((c) => JSON.parse(c.input ?? "").arguments)
+      .sort();
+    expect(asked).toEqual(["share", "unshare"]);
+  });
+
   it("shows the latest read when an earlier one answers late", async () => {
     const tui = await load();
     writeFileSync(join(home, "slow"), "");
@@ -850,7 +959,7 @@ describe("OpenCode 2.x", () => {
     const cleanup = await module.default.setup(old.ctx);
     expect(old.hooks["experimental.idle"]).toBeDefined();
     old.announce();
-    await vi.waitFor(() => expect(stops()).toHaveLength(2));
+    await vi.waitFor(() => expect(stops()).toHaveLength(2), SPAWNED);
     expect(stops()).toEqual([own, child]);
     cleanup();
 
@@ -859,7 +968,7 @@ describe("OpenCode 2.x", () => {
     const dropped = make(true);
     const undrop = await module.default.setup(dropped.ctx);
     dropped.announce();
-    await vi.waitFor(() => expect(stops()).toEqual([own, child]), { timeout: 5000 });
+    await vi.waitFor(() => expect(stops()).toEqual([own, child]), SPAWNED);
     expect(dropped.subscriptions()).toBeGreaterThanOrEqual(2);
     undrop();
 
@@ -871,7 +980,7 @@ describe("OpenCode 2.x", () => {
     await now.hooks["experimental.idle"]?.({ sessionID: ID, background: [] });
     expect(stops()).toEqual([own]);
     now.announce();
-    await vi.waitFor(() => expect(stops()).toEqual([own, child]));
+    await vi.waitFor(() => expect(stops()).toEqual([own, child]), SPAWNED);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(stops()).toEqual([own, child]);
 
@@ -951,7 +1060,7 @@ describe("OpenCode 2.x", () => {
     // Beside the prompt: the status of the session in view (a subagent's is its parent's).
     expect(slots.map((s) => s.append)).toEqual(["prompt.footer.status"]);
     const node = slots[0]?.render({ sessionID: "ses_child" }) as Node;
-    await vi.waitFor(() => expect(node.text()).toBe("Session Capture ◉"));
+    await vi.waitFor(() => expect(node.text()).toBe("Session Capture ◉"), SPAWNED);
     expect(node.props.fg).toBe("muted");
     expect(JSON.parse(seshiCalls()[0]?.input ?? "")).toEqual({ session_id: ID, cwd: "/repo/app" });
 
@@ -983,8 +1092,10 @@ describe("OpenCode 2.x", () => {
       data: { sessionID: "ses_new", location: { directory: "/x" } },
     });
     listeners["session.created"]?.({ data: { sessionID: "ses_sub", parentID: "ses_new" } });
-    await vi.waitFor(() =>
-      expect(toasts.map((t) => t.message)).toContain("Session Capture ◉ · uploaded as you work"),
+    await vi.waitFor(
+      () =>
+        expect(toasts.map((t) => t.message)).toContain("Session Capture ◉ · uploaded as you work"),
+      SPAWNED,
     );
     const started = seshiCalls().filter((c) => c.args[2] === "SessionStart");
     expect(started.map((c) => JSON.parse(c.input))).toEqual([{ session_id: "ses_new", cwd: "/x" }]);

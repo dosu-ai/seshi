@@ -18,6 +18,7 @@ import {
   decisionCheck,
   distinctiveTerm,
   gatherEvidence,
+  labelsCheck,
   offsetsCheck,
   prefixCheck,
   presenceCheck,
@@ -68,7 +69,7 @@ function metadata(over: Partial<SessionMetadata> = {}): SessionMetadata {
     owner: "me",
     archive_id: "c".repeat(64),
     session_id: SID,
-    agent: "claude-code",
+    format: "claude-code",
     status: "stored",
     head: T2,
     traces: [
@@ -140,7 +141,7 @@ function evidence(over: (ev: SessionEvidence) => void = () => {}): SessionEviden
       mode: "server",
       where: "https://seshi.test",
       sees_stubs: false,
-      agent: "claude-code",
+      format: "claude-code",
       upload_id: SID,
       metadata: metadata(),
       traces: [
@@ -197,8 +198,8 @@ function fakeServer(over: Partial<ServerView> = {}): ServerView {
   return {
     mode: "server",
     where: "https://seshi.test",
-    getSession: async (_agent, id) => (id === SID ? metadata() : null),
-    getTrace: async (_agent, _id, hash) =>
+    getSession: async (_format, id) => (id === SID ? metadata() : null),
+    getTrace: async (_format, _id, hash) =>
       traces[hash]
         ? ({ content_hash: hash, records: traces[hash] } as unknown as StoredTrace)
         : null,
@@ -207,7 +208,7 @@ function fakeServer(over: Partial<ServerView> = {}): ServerView {
     search: async (q) => ({
       query: q,
       total: 1,
-      results: [{ agent: "claude-code", session_id: SID } as never],
+      results: [{ format: "claude-code", session_id: SID } as never],
       index: { ready_at: NOW.toISOString(), caught_up_at: NOW.toISOString(), sessions: 1 },
     }),
     ...over,
@@ -246,6 +247,7 @@ function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
       rule_set: "rs1",
       origin: "the fake rules",
       transcript: (text) => text,
+      text: (value) => value.replace(/TOPSECRET\w*/g, "[redacted:fake-secret]"),
       records: (records) => [...records],
       residue: (records) =>
         records.flatMap((r, index) =>
@@ -260,12 +262,10 @@ const expectStatus = (check: CheckResult | undefined, status: string) =>
   expect(check?.status, `${check?.id}: ${check?.summary}`).toBe(status);
 
 describe("the upload id a retraction left behind", () => {
-  it("is the one before the last retraction, a continuation's suffix included", () => {
+  it("is the one before the last retraction", () => {
     expect(retractedUploadId({ session_id: "s" })).toBeUndefined();
     expect(retractedUploadId({ session_id: "s", generation: 1 })).toBe("s");
     expect(retractedUploadId({ session_id: "s", generation: 3 })).toBe("s~2");
-    expect(retractedUploadId({ session_id: "s", generation: 1, continuation: 1 })).toBe("s~r1");
-    expect(retractedUploadId({ session_id: "s", generation: 2, continuation: 1 })).toBe("s~r1~1");
   });
 });
 
@@ -286,6 +286,7 @@ describe("the checks on a captured session", () => {
       "residue",
       "staleness",
       "changes",
+      "labels",
     ]);
     expect(worst(checks.map((c) => c.status))).toBe("ok");
   });
@@ -301,6 +302,22 @@ describe("decision", () => {
     );
     expectStatus(off, "ok");
     expect(off.summary).toContain("stopped at 10 bytes");
+  });
+
+  it("says when the session's tool calls go redacted, and why", () => {
+    const check = decisionCheck(
+      evidence((ev) => {
+        ev.decision = {
+          capture: true,
+          level: "global",
+          reason: "capture is on",
+          redact_tool_calls: "the org redacts tool calls in acme/app (capture.redact_tool_calls)",
+        };
+      }),
+    );
+    expect(check.summary).toBe(
+      "capturing: capture is on (global); tool calls redacted: the org redacts tool calls in acme/app (capture.redact_tool_calls)",
+    );
   });
 
   it("fails when the state file cannot be read", () => {
@@ -551,16 +568,16 @@ describe("server presence", () => {
     );
   });
 
-  it("passes a filtered session with nothing stored, and fails one deleted on the server", () => {
-    expectStatus(
-      presenceCheck(
-        evidence((ev) => {
-          Object.assign(ev.local as SessionState, { stored: false, last_status: "filtered" });
-          ev.server.metadata = null;
-        }),
-      ),
-      "ok",
+  it("warns on a filtered session with nothing stored, and fails one deleted on the server", () => {
+    const short = presenceCheck(
+      evidence((ev) => {
+        Object.assign(ev.local as SessionState, { stored: false, last_status: "filtered" });
+        ev.server.metadata = null;
+      }),
     );
+    expectStatus(short, "warn");
+    expect(short.summary).toContain("not stored yet: the session filter keeps out");
+    expect(short.hint).toContain("min_chars");
     expectStatus(
       presenceCheck(
         evidence((ev) => {
@@ -705,6 +722,61 @@ describe("records and the prefix hash", () => {
       });
     });
     expectStatus(recordsCheck(stale, deps()), "warn");
+  });
+
+  describe("of a session whose tool calls the org redacts (capture.redact_tool_calls)", () => {
+    // The fake pass: the third line is a tool call's output.
+    const pass = (text: string) => text.replace("second", "[redacted:tool-call]");
+    const sent = toRecords(pass(TEXT));
+    const redacting = (listed: boolean) =>
+      evidence((ev) => {
+        ev.decision = {
+          capture: true,
+          level: "global",
+          reason: "capture is on",
+          ...(listed ? { redact_tool_calls: "the org redacts tool calls in acme/app" } : {}),
+        };
+        const bytes = Buffer.byteLength(pass(TEXT));
+        ev.local = {
+          ...(ev.local as NonNullable<SessionEvidence["local"]>),
+          server_offset: bytes,
+          aligned: false,
+        };
+        ev.server.metadata = metadata({
+          normalized: {
+            bytes,
+            records: 4,
+            prefix_sha256: prefixSha256(sent, 4),
+            hash_state: "x",
+          },
+        });
+        for (const trace of ev.server.traces) {
+          trace.records = trace.records?.map((r) =>
+            JSON.stringify(r).includes("second") ? (sent[2] as NormalizedRecord) : r,
+          );
+        }
+      });
+    const withPass = () => {
+      const base = deps();
+      return deps({
+        agent: (name) => {
+          const agent = base.agent(name);
+          return agent ? { ...agent, redactToolCalls: pass } : undefined;
+        },
+      });
+    };
+
+    it("compares what the uploader sent: the transcript through the agent's pass", () => {
+      expectStatus(recordsCheck(redacting(true), withPass()), "ok");
+      expectStatus(prefixCheck(redacting(true), withPass()), "ok");
+    });
+
+    it("skips, naming the list, once it no longer applies here", () => {
+      const check = prefixCheck(redacting(false), withPass());
+      expectStatus(check, "skip");
+      expect(check.summary).toContain("capture.redact_tool_calls");
+      expect(check.summary).not.toContain("earlier rule set");
+    });
   });
 
   it("skip the prefix under another rule set, saying why", () => {
@@ -1073,6 +1145,65 @@ describe("search", () => {
       "fail",
     );
   });
+
+  it("calls a miss a backlog only when the index caught up before the session's last change entry", () => {
+    const missed = (caughtUp: string, entryAt: string) =>
+      searchCheck(
+        evidence((ev) => {
+          // The uploader recorded progress later without storing a trace: no change entry.
+          ev.server.metadata = metadata({ updated_at: "2026-11-15T14:00:00.000Z" });
+          for (const c of ev.server.changes ?? []) c.entry.at = entryAt;
+          ev.server.search = {
+            upload_id: SID,
+            expect: "found",
+            term: "second",
+            term_from: "stored trace",
+            found: false,
+            index_caught_up_at: caughtUp,
+          };
+        }),
+      );
+    const caughtUp = "2026-11-15T13:00:00.000Z";
+    const after = missed(caughtUp, "2026-11-15T12:00:00.000Z");
+    expectStatus(after, "fail");
+    expect(after?.hint).toContain("check the change feed");
+    const before = missed(caughtUp, "2026-11-15T13:30:00.000Z");
+    expectStatus(before, "warn");
+    expect(before?.hint).toContain("has not caught up");
+  });
+
+  it("calls a miss a backlog when the session's newest change entry is past what the doctor read", async () => {
+    // The owner's feed holds more than the doctor reads: the session's first publish is among
+    // the entries read, its latest is not.
+    const caughtUp = "2026-11-15T13:00:00.000Z";
+    const first = change("published", T1);
+    const others = Array.from({ length: 4999 }, (_, n) => {
+      const c = change("published", `other-${n}`);
+      return { ...c, entry: { ...c.entry, archive_id: "d".repeat(64) } };
+    });
+    const ev = await gatherEvidence(
+      { agent: "claude-code", session_id: SID },
+      deps({
+        server: fakeServer({
+          getSession: async (_format, id) =>
+            id === SID ? metadata({ updated_at: "2026-11-15T13:30:00.000Z" }) : null,
+          changes: async (_since, limit) => [first, ...others].slice(0, limit),
+          search: async (q) => ({
+            query: q,
+            total: 0,
+            results: [],
+            index: { ready_at: NOW.toISOString(), caught_up_at: caughtUp, sessions: 1 },
+          }),
+        }),
+      }),
+      { deep: true },
+    );
+    expect(ev.server.changes).toEqual([first]);
+    expect(ev.server.changes_truncated).toBe(true);
+    const check = searchCheck(ev);
+    expectStatus(check, "warn");
+    expect(check?.hint).toContain("has not caught up");
+  });
 });
 
 describe("gatherEvidence", () => {
@@ -1132,6 +1263,32 @@ describe("gatherEvidence", () => {
     expect(runChecks(ev, deps()).filter((c) => c.status !== "ok")).toEqual([]);
   });
 
+  it("shows the pinned labels as the server stores them: redacted, and not a mismatch", async () => {
+    const labels = { team: "platform", token: "TOPSECRET123" };
+    const ev = await gatherEvidence(
+      { agent: "claude-code", session_id: SID },
+      deps({
+        state: () => state({ [KEY]: entry({ labels }) }),
+        server: fakeServer({
+          getSession: async (_agent, id) =>
+            id === SID
+              ? metadata({ labels: { team: "platform", token: "[redacted:fake-secret]" } })
+              : null,
+        }),
+      }),
+    );
+    expect(JSON.stringify(ev)).not.toContain("TOPSECRET123");
+    const check = labelsCheck(ev);
+    expect(check).toMatchObject({
+      status: "ok",
+      summary: "team=platform, token=[redacted:fake-secret]",
+    });
+    expect(check.detail).toEqual([
+      "pinned here: team=platform, token=[redacted:fake-secret]",
+      "on the server: team=platform, token=[redacted:fake-secret]",
+    ]);
+  });
+
   it("records what it could not fetch instead of throwing", async () => {
     const ev = await gatherEvidence(
       { agent: "claude-code", session_id: SID },
@@ -1179,5 +1336,32 @@ describe("helpers", () => {
         { role: "assistant", content: "[redacted:github-token] done reading" } as NormalizedRecord,
       ]),
     ).toBe("reading");
+  });
+});
+
+describe("the labels check", () => {
+  it("shows the session's labels, here and on the server, and warns of labels left out", () => {
+    const none = labelsCheck(evidence());
+    expect(none).toMatchObject({ status: "ok", summary: "none" });
+    const pinned = labelsCheck(
+      evidence((ev) => {
+        if (ev.local) ev.local.labels = { team: "platform", "dosu.project": "github.com/acme/app" };
+        if (ev.server.metadata) ev.server.metadata.labels = { team: "infra" };
+      }),
+    );
+    expect(pinned.status).toBe("ok");
+    expect(pinned.summary).toBe("team=infra");
+    expect(pinned.detail).toEqual([
+      "pinned here: dosu.project=github.com/acme/app, team=platform",
+      "on the server: team=infra",
+      expect.stringContaining("the server keeps the labels of the session's first upload"),
+    ]);
+    const problems = labelsCheck(
+      evidence((ev) => {
+        ev.machine.label_problems = ["[labels]: label key 'Team' must be lowercase…"];
+      }),
+    );
+    expect(problems).toMatchObject({ status: "warn", summary: "1 label left out" });
+    expect(problems.hint).toContain("seshi config check --cli");
   });
 });

@@ -1,3 +1,4 @@
+import type { PullRequestLink } from "./generated/trace";
 import type { LlmCall } from "./schemas/trace";
 import type { NormalizedRecord } from "./schemas/trajectory";
 import type { SpanAdapter } from "./spans";
@@ -35,10 +36,21 @@ export interface FormatDetection {
   record?: (row: JsonObject) => boolean;
 }
 
-/** A transcript's records with the LLM calls their `llm_call` fields name. */
+/** A transcript's records with the LLM calls their `llm_call` fields name, and the pull requests
+ * the agent recorded. */
 export interface NormalizedTranscript {
   records: NormalizedRecord[];
   llm_calls?: LlmCall[];
+  /** The pull requests the transcript says the agent opened, from what the agent recorded about
+   * them rather than from the records (Claude Code's `pr-link` rows). */
+  pull_requests?: PullRequestLink[];
+}
+
+/** A document that holds other sessions as well as its own (an ATIF document's embedded
+ * subagents): its own transcript without them, and each of them as a transcript of its own. */
+export interface FormatSplit {
+  transcript: string;
+  sessions: { session_key: string; parent_session_id: string; transcript: string }[];
 }
 
 /** One transcript format: native transcript text to trajectory-v1 records, before redaction.
@@ -55,12 +67,12 @@ export interface NormalizedTranscript {
  * (model, token usage, request id). Raw transcripts are not stored (X6.3), so what the adapter
  * leaves out here is gone for good (X6.2). */
 export interface FormatAdapter {
-  /** The format's name: the `agent` a client sends and what archive ids derive from. */
+  /** The format's name: the `format` a session is filed under and what archive ids derive from. */
   readonly source: string;
   /** Whether a log in this format can arrive in chunks. */
   readonly chunkable: boolean;
   /** The adapter's normalizer version: what the records a transcript normalizes to depend on,
-   * as dotted numbers compared one by one (`1+trajectory.0.3.0` is 1, 0, 3, 0). Raise it with
+   * as dotted numbers compared one by one (`1+trajectory.0.4.4` is 1, 0, 3, 0). Raise it with
    * any change that alters the records of a transcript already stored: sessions built by an
    * older one are `stale`, and the uploader sends them again to be rebuilt (X4.9). `1` when
    * omitted. */
@@ -70,4 +82,9 @@ export interface FormatAdapter {
   /** For a format that also arrives as span sets (OTLP, Datadog): how its spans are grouped,
    * normalized and assembled (X4.2). A format without it takes logs only. */
   readonly spans?: SpanAdapter;
+  /** For a whole-document format whose documents can embed other sessions: the document split
+   * into its own session and theirs, each stored as a session of its own with
+   * `parent_session_id`; `undefined` when it embeds none. Throws, as `normalize` does, for a
+   * document it refuses. */
+  split?(transcript: string, sessionKey: string): FormatSplit | undefined;
 }

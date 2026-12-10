@@ -18,7 +18,7 @@ import {
   TRACE_SCHEMA,
   type Trace,
 } from "@seshi/model";
-import { StoreSessionDB } from "@seshi/pipeline";
+import { StoreSeshi } from "@seshi/pipeline";
 import { FsStore, getBytes, gunzipJson, LAYOUT_KEY } from "@seshi/store";
 import { Ajv2020 } from "ajv/dist/2020";
 import addFormats from "ajv-formats";
@@ -74,7 +74,7 @@ describe("spec/testdata/objects", () => {
   it("a trace's records reproduce its events and content hash", () => {
     const trace = read(join(dir, "trace.claude-code.json")) as Trace;
     const again = parseTrace(trace.records, {
-      agent: trace.agent,
+      format: trace.format,
       session_id: trace.session_id ?? undefined,
       project: trace.project,
       branch: trace.branch,
@@ -83,6 +83,38 @@ describe("spec/testdata/objects", () => {
       provenance: trace.provenance,
     });
     expect(again).toEqual(trace);
+  });
+
+  it("keeps a call's input runs, and refuses runs that are not [start, end)", () => {
+    const trace = read(join(dir, "trace.claude-code.json")) as Trace;
+    const calls = trace.llm_calls ?? [];
+    expect(calls.length).toBeGreaterThan(0);
+    const parse = (input: unknown) =>
+      parseTrace(trace.records, {
+        format: trace.format,
+        llm_calls: calls.map((c, i) => (i === 0 ? { ...c, input } : c)) as Trace["llm_calls"],
+      });
+    const runs = [
+      [1, 2],
+      [3, 5],
+    ];
+    expect(parse(runs).llm_calls?.[0]?.input).toEqual(runs);
+    check("trace.schema.json", { ...trace, llm_calls: [{ ...calls[0], input: runs }] });
+    for (const bad of [[[2, 2]], [[-1, 1]], [[1]], [[1, 2, 3]], [["1", 2]], "1-2"]) {
+      expect(() => parse(bad)).toThrow(/input/);
+    }
+    const n = trace.records.length;
+    expect(parse([[0, n]]).llm_calls?.[0]?.input).toEqual([[0, n]]);
+    expect(() => parse([[0, n + 1]])).toThrow(/past the session/);
+    // A continuation's calls may name what earlier traces hold, up to its own last record.
+    const continued = (input: unknown) =>
+      parseTrace(trace.records, {
+        format: trace.format,
+        metadata: { continuation: { from_record: 100, prefix_sha256: "0".repeat(64) } },
+        llm_calls: calls.map((c, i) => (i === 0 ? { ...c, input } : c)) as Trace["llm_calls"],
+      });
+    expect(continued([[2, 99 + n]]).llm_calls?.[0]?.input).toEqual([[2, 99 + n]]);
+    expect(() => continued([[2, 100 + n]])).toThrow(/past the session/);
   });
 
   it("refuses objects that break the contract", () => {
@@ -169,7 +201,7 @@ describe("what the pipeline writes", () => {
 
   it("is the contract: marker, metadata, trace and change entries", async () => {
     const store = new FsStore(root);
-    const db = new StoreSessionDB({ store, owner: "acme", formats: buildFormats() });
+    const db = new StoreSeshi({ store, owner: "acme", formats: buildFormats() });
     const claude = transcript("claude-basic.claude-code.jsonl");
     const long = `${claude.trim()}\n${JSON.stringify({
       type: "assistant",
@@ -182,7 +214,11 @@ describe("what the pipeline writes", () => {
         content: [{ type: "text", text: "details ".repeat(400) }],
       },
     })}\n`;
-    const result = await db.ingest({ agent: "claude-code", session_id: "sess1", transcript: long });
+    const result = await db.ingest({
+      format: "claude-code",
+      session_id: "sess1",
+      transcript: long,
+    });
     if (!("content_hash" in result)) throw new Error("expected a trace");
     check(
       "layout.schema.json",

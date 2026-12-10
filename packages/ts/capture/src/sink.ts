@@ -1,5 +1,6 @@
-import { HttpSessionDB, ServerError } from "@seshi/client";
+import { HttpSeshi, ServerError } from "@seshi/client";
 import type { Fetch, IngestOptions, StaleSession, StoreSessionResult, Upload } from "@seshi/model";
+import type { CaptureRulesAnswer } from "./org-rules";
 
 /** Uploads wait until the person does something: sign in (the status line's "sign in",
  * B1.6), or, in serverless mode, set a review key, update seshi, or get a key the bucket
@@ -38,18 +39,21 @@ export type RetractOutcome = "retracted" | "gone" | "absent";
 export interface SessionSink {
   /** Where uploads go, for status: the server's URL, or `local: <bucket>`. */
   readonly target: string;
-  /** Store a session or a chunk of one. Throws what `SessionDB.ingest` throws, `SignInNeeded`
+  /** Store a session or a chunk of one. Throws what `Seshi.ingest` throws, `SignInNeeded`
    * for a missing or refused credential, and `StoreError` or `ServerError` otherwise. A
    * `replace` carries the session's retraction secret (`options`), which the org key needs. */
   ingest(upload: Upload, options?: IngestOptions): Promise<StoreSessionResult>;
   /** Retract a session this machine uploaded, with its secret (F9.7): `retracted` when the
    * server removed it, `gone` when it was already removed, `absent` when the server holds no
    * such session for this credential (never stored, or stored under another owner). */
-  retract(agent: string, sessionId: string, secret: string): Promise<RetractOutcome>;
+  retract(format: string, sessionId: string, secret: string): Promise<RetractOutcome>;
   /** The sessions of this credential's owner that an older normalizer built (X4.9), every
    * page of them: the uploader sends the ones it holds again whole with `rebuild`. A sink
    * without it is never asked. */
   stale?(): Promise<StaleSession[]>;
+  /** The server's capture rules (its exclude list), `etag` from the copy held. A sink without
+   * it has no server to ask (a bucket of one's own): its own config is the only list. */
+  captureRules?(etag?: string): Promise<CaptureRulesAnswer>;
   /** Whether there is a credential to send with now, without a request: throws
    * `SignInNeeded` when there is none. Lets the status line drop "sign in" once the person
    * signed in, before anything is uploaded. */
@@ -94,7 +98,7 @@ export async function allStale(
 export function httpSink(options: HttpSinkOptions): SessionSink {
   const client = async () => {
     const credential = await options.credential();
-    return new HttpSessionDB({
+    return new HttpSeshi({
       server: credential.server,
       token: credential.token,
       ...(credential.user ? { user: credential.user } : {}),
@@ -121,6 +125,34 @@ export function httpSink(options: HttpSinkOptions): SessionSink {
         return signIn(err);
       }
     },
+    async captureRules(etag) {
+      const db = await client();
+      let answer: Awaited<ReturnType<HttpSeshi["captureRulesSince"]>>;
+      try {
+        answer = await db.captureRulesSince(etag);
+      } catch (err) {
+        if (err instanceof ServerError && err.status === 404) return "none";
+        return signIn(err);
+      }
+      if (answer === null) return "unchanged";
+      const exclude = (answer.document as { exclude?: unknown } | null)?.exclude;
+      if (!Array.isArray(exclude) || !exclude.every((e) => typeof e === "string")) {
+        throw new Error(`${options.target} answered capture rules without an exclude list`);
+      }
+      // Absent from a server older than the list: it serves none.
+      const redact = (answer.document as { redact_tool_calls?: unknown }).redact_tool_calls;
+      if (
+        redact !== undefined &&
+        (!Array.isArray(redact) || !redact.every((e) => typeof e === "string"))
+      ) {
+        throw new Error(`${options.target} answered capture rules with a bad redact_tool_calls`);
+      }
+      return {
+        exclude,
+        ...(redact !== undefined ? { redact_tool_calls: redact as string[] } : {}),
+        ...(answer.etag ? { etag: answer.etag } : {}),
+      };
+    },
     async stale() {
       const db = await client();
       try {
@@ -131,10 +163,10 @@ export function httpSink(options: HttpSinkOptions): SessionSink {
         return signIn(err);
       }
     },
-    async retract(agent, sessionId, secret) {
+    async retract(format, sessionId, secret) {
       const db = await client();
       try {
-        const removed = await db.tombstone(agent, sessionId, { retractSecret: secret });
+        const removed = await db.tombstone(format, sessionId, { retractSecret: secret });
         return removed === null ? "absent" : "retracted";
       } catch (err) {
         if (err instanceof ServerError) {

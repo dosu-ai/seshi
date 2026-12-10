@@ -1,0 +1,40 @@
+---
+/** The header's title: the glyph, the wordmark in Manrope (the site loads it), and "docs". */
+import Glyph from "./Glyph.astro";
+
+const { siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a class="seshi-title" href={siteTitleHref}>
+  <Glyph class="seshi-title-glyph" size={26} />
+  <span class="seshi-title-name" translate="no">seshi</span>
+  <span class="seshi-title-docs">docs</span>
+</a>
+
+<style>
+  .seshi-title {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    color: var(--sl-color-white);
+    white-space: nowrap;
+    text-decoration: none;
+  }
+  .seshi-title :global(.seshi-title-glyph) {
+    flex-shrink: 0;
+    color: var(--seshi-thread);
+  }
+  .seshi-title-name {
+    font-size: 1.5rem;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: -0.02em;
+  }
+  .seshi-title-docs {
+    padding-inline-start: 0.625rem;
+    margin-inline-start: 0.125rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+    border-inline-start: 1px solid var(--seshi-rule);
+  }
+</style>

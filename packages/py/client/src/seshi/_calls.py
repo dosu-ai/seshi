@@ -19,8 +19,10 @@ from . import models as m
 from ._routes import ROUTES, Route
 from ._version import __version__
 from .errors import (
+    ConfigRejected,
     Forbidden,
     OffsetMismatch,
+    PreconditionFailed,
     ServerError,
     SessionConflict,
     SessionRejected,
@@ -38,7 +40,7 @@ DEFAULT_GZIP_FROM = 8 * 1024
 RETRACT_HEADER = "X-Seshi-Retract"
 """The header a retraction, or an org-key replace, carries the session's secret in (F9.7)."""
 
-QueryValue = str | int | bool | datetime | None
+QueryValue = str | int | bool | datetime | list[str] | None
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,8 @@ class Call(Generic[T]):
     query: Mapping[str, QueryValue] = field(default_factory=dict)
     body: Any = None
     headers: Mapping[str, str] = field(default_factory=dict)
+    content: bytes | None = None
+    """A body sent as it is (`application/octet-stream`), instead of `body` as JSON."""
 
     @property
     def route(self) -> Route:
@@ -74,7 +78,7 @@ class Settings:
     httpx client sends it."""
 
 
-def _query_value(value: QueryValue) -> str:
+def _query_value(value: str | int | bool | datetime) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, datetime):
@@ -114,14 +118,21 @@ def prepare(call: Call[Any], settings: Settings) -> httpx.Request:
         headers["authorization"] = f"Bearer {settings.token}"
         if settings.user is not None:
             headers["x-seshi-user"] = settings.user
-    content: bytes | None = None
-    if call.body is not None:
+    content: bytes | None = call.content
+    if call.content is not None:
+        headers["content-type"] = "application/octet-stream"
+    elif call.body is not None:
         headers["content-type"] = "application/json"
         content = json.dumps(call.body, separators=(",", ":"), ensure_ascii=False).encode()
         if len(content) >= settings.gzip_from:
             headers["content-encoding"] = "gzip"
             content = gzip.compress(content)
-    params = {k: _query_value(v) for k, v in call.query.items() if v is not None}
+    params: list[tuple[str, str | int | float | bool | None]] = [
+        (k, _query_value(item))
+        for k, v in call.query.items()
+        if v is not None
+        for item in (v if isinstance(v, list) else [v])
+    ]
     return httpx.Request(
         route.method,
         settings.server + path,
@@ -179,7 +190,8 @@ def refuse(answer: Answer, offset: int = 0) -> Exception:
         return SessionRejected(code, message)
     if status == 502:
         return StoreError(message)
-    return ServerError(status, code, message)
+    at = error.get("at")
+    return ServerError(status, code, message, at if isinstance(at, int) else None)
 
 
 # --- Reading answers ------------------------------------------------------------------------
@@ -216,8 +228,8 @@ def _dump(value: BaseModel | Mapping[str, Any], model: type[BaseModel]) -> dict[
     return checked.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
-def _session(agent: str, session_id: str) -> dict[str, str]:
-    return {"agent": agent, "session_id": session_id}
+def _session(format: str, session_id: str) -> dict[str, str]:
+    return {"format": format, "session_id": session_id}
 
 
 _INGEST_RESULT: TypeAdapter[m.Stored | m.NotWritten] = TypeAdapter(m.IngestResult)
@@ -272,27 +284,76 @@ def ingest(
     return Call("ingest", read_answer, body=body, headers=headers)
 
 
-def get_session(agent: str, session_id: str, owner: str | None) -> Call[m.SessionMetadata | None]:
+def get_session(format: str, session_id: str, owner: str | None) -> Call[m.SessionMetadata | None]:
     return Call(
         "getSession",
         _or_none(m.SessionMetadata, 404),
-        path_params=_session(agent, session_id),
+        path_params=_session(format, session_id),
         query={"owner": owner},
     )
 
 
 def get_trace(
-    agent: str,
+    format: str,
     session_id: str,
     hash: str | None,
-    format: m.RenderFormat | None,
+    render: m.RenderFormat | None,
     owner: str | None,
 ) -> Call[Any]:
     return Call(
         "getTrace",
-        _or_none(_TRACES[format], 404, 410),
-        path_params=_session(agent, session_id),
-        query={"owner": owner, "hash": hash, "format": format},
+        _or_none(_TRACES[render], 404, 410),
+        path_params=_session(format, session_id),
+        query={"owner": owner, "hash": hash, "render": render},
+    )
+
+
+def _events_query(request: m.SessionEventsRequest) -> dict[str, QueryValue]:
+    return dict(request.model_dump(by_alias=True, exclude_none=True))
+
+
+def session_events(
+    format: str, session_id: str, request: m.SessionEventsRequest, owner: str | None
+) -> Call[m.SessionEvents]:
+    return Call(
+        "getEvents",
+        _model(m.SessionEvents),
+        path_params=_session(format, session_id),
+        query={"owner": owner, **_events_query(request)},
+    )
+
+
+def _archive(owner: str, archive_id: str) -> dict[str, str]:
+    return {"owner": owner, "archive_id": archive_id}
+
+
+def get_session_by_archive(owner: str, archive_id: str) -> Call[m.SessionMetadata | None]:
+    return Call(
+        "getSessionByArchive",
+        _or_none(m.SessionMetadata, 404),
+        path_params=_archive(owner, archive_id),
+    )
+
+
+def get_trace_by_archive(
+    owner: str, archive_id: str, hash: str | None, render: m.RenderFormat | None
+) -> Call[Any]:
+    return Call(
+        "getTraceByArchive",
+        _or_none(_TRACES[render], 404, 410),
+        path_params=_archive(owner, archive_id),
+        query={"hash": hash, "render": render},
+    )
+
+
+def session_events_by_archive(
+    owner: str, archive_id: str, request: m.SessionEventsRequest
+) -> Call[m.SessionEvents]:
+    return Call(
+        "getEventsByArchive",
+        _model(m.SessionEvents),
+        path_params=_archive(owner, archive_id),
+        query=_events_query(request),
     )
 
 
@@ -311,30 +372,30 @@ def stale_sessions(after: str | None, limit: int | None) -> Call[m.StaleSessions
 
 
 def tombstone(
-    agent: str, session_id: str, owner: str | None, retract_secret: str | None
+    format: str, session_id: str, owner: str | None, retract_secret: str | None
 ) -> Call[m.Removed | None]:
     return Call(
         "tombstone",
         _or_none(m.Removed, 404),
-        path_params=_session(agent, session_id),
+        path_params=_session(format, session_id),
         query={"owner": owner},
         headers={RETRACT_HEADER: retract_secret} if retract_secret is not None else {},
     )
 
 
 def set_visibility(
-    agent: str, session_id: str, visibility: m.Visibility, owner: str | None
+    format: str, session_id: str, visibility: m.Visibility, owner: str | None
 ) -> Call[m.SessionMetadata | None]:
     return Call(
         "setVisibility",
         _or_none(m.SessionMetadata, 404),
-        path_params=_session(agent, session_id),
+        path_params=_session(format, session_id),
         query={"owner": owner},
         body=_dump({"visibility": visibility}, m.VisibilityChange),
     )
 
 
-def reviews(agent: str, session_id: str, owner: str | None) -> Call[list[m.ReviewDecision] | None]:
+def reviews(format: str, session_id: str, owner: str | None) -> Call[list[m.ReviewDecision] | None]:
     def read_answer(answer: Answer) -> list[m.ReviewDecision] | None:
         if answer.status == 404:
             return None
@@ -343,9 +404,18 @@ def reviews(agent: str, session_id: str, owner: str | None) -> Call[list[m.Revie
     return Call(
         "sessionReviews",
         read_answer,
-        path_params=_session(agent, session_id),
+        path_params=_session(format, session_id),
         query={"owner": owner},
     )
+
+
+def reviews_by_archive(owner: str, archive_id: str) -> Call[list[m.ReviewDecision] | None]:
+    def read_answer(answer: Answer) -> list[m.ReviewDecision] | None:
+        if answer.status == 404:
+            return None
+        return m.ReviewsPage.model_validate(_expect(answer, 200)).reviews
+
+    return Call("sessionReviewsByArchive", read_answer, path_params=_archive(owner, archive_id))
 
 
 def changes(
@@ -373,6 +443,28 @@ def search(request: m.SearchRequest) -> Call[m.SearchResults]:
     return Call("search", _model(m.SearchResults), query=query)
 
 
+def sql(request: m.SqlRequest) -> Call[m.SqlResult]:
+    body = request.model_dump(by_alias=True, exclude_none=True)
+    return Call("sql", _model(m.SqlResult), body=body)
+
+
+def sql_schema(
+    since: str | None, until: str | None, as_: str | None = None, own_only: bool = False
+) -> Call[m.SqlSchema]:
+    query: dict[str, QueryValue] = {
+        "since": since,
+        "until": until,
+        "as": as_,
+        "own_only": own_only or None,
+    }
+    return Call("sqlSchema", _model(m.SqlSchema), query=query)
+
+
+def search_sessions(request: m.SessionListRequest) -> Call[m.SessionList]:
+    query: dict[str, QueryValue] = dict(request.model_dump(exclude_none=True))
+    return Call("searchSessions", _model(m.SessionList), query=query)
+
+
 def redaction_rules() -> Call[m.RedactionRules]:
     return Call("redactionRules", _model(m.RedactionRules))
 
@@ -385,6 +477,20 @@ def redaction_rules_since(etag: str | None) -> Call[m.RedactionRulesAnswer | Non
         return m.RedactionRulesAnswer(document=document, etag=answer.headers.get("etag"))
 
     return Call("redactionRules", read_answer, headers={"If-None-Match": etag} if etag else {})
+
+
+def capture_rules() -> Call[m.CaptureRules]:
+    return Call("captureRules", _model(m.CaptureRules))
+
+
+def capture_rules_since(etag: str | None) -> Call[m.CaptureRulesAnswer | None]:
+    def read_answer(answer: Answer) -> m.CaptureRulesAnswer | None:
+        if answer.status == 304 and etag:
+            return None
+        document = m.CaptureRules.model_validate(_expect(answer, 200))
+        return m.CaptureRulesAnswer(document=document, etag=answer.headers.get("etag"))
+
+    return Call("captureRules", read_answer, headers={"If-None-Match": etag} if etag else {})
 
 
 def create_token(request: m.TokenRequest | Mapping[str, Any]) -> Call[m.CreatedToken]:
@@ -458,10 +564,10 @@ def _unknown_source_is_none(model: type[M]) -> Callable[[Answer], M | None]:
     return read_answer
 
 
-def source(id: str, days: int | None) -> Call[m.SourceStatus | None]:
+def source(id: str, days: int | None) -> Call[m.SourceDetail | None]:
     return Call(
         "adminSource",
-        _unknown_source_is_none(m.SourceStatus),
+        _unknown_source_is_none(m.SourceDetail),
         path_params={"id": id},
         query={"days": days},
     )
@@ -480,3 +586,138 @@ def records(
         path_params={"id": id, "kind": kind},
         query={"since": since, "after": after, "limit": limit},
     )
+
+
+# --- The runtime config (server.runtime_config = store) -------------------------------------
+
+
+def _condition(if_match: str | None, create: bool) -> dict[str, str]:
+    """The headers of a conditional write: `If-Match` the ETag read, or `If-None-Match: *` to
+    create only."""
+    if if_match is not None and create:
+        raise ValueError("pass if_match or create, not both")
+    if if_match is not None:
+        return {"If-Match": if_match if if_match.startswith('"') else f'"{if_match}"'}
+    return {"If-None-Match": "*"} if create else {}
+
+
+def _runtime_write(model: type[M], *statuses: int) -> Callable[[Answer], M]:
+    def read_answer(answer: Answer) -> M:
+        if answer.status in (statuses or (200,)):
+            return model.model_validate(answer.body)
+        error = _error(answer.body)
+        code = str(error.get("code") or "unknown")
+        message = str(error.get("message") or f"HTTP {answer.status}")
+        if answer.status == 412:
+            raise PreconditionFailed(message)
+        if answer.status == 422:
+            problems = error.get("problems")
+            raise ConfigRejected(
+                code, message, [str(p) for p in problems] if isinstance(problems, list) else []
+            )
+        raise refuse(answer)
+
+    return read_answer
+
+
+def runtime_config(wait: str | None) -> Call[m.RuntimeConfigStatus]:
+    return Call("adminConfig", _model(m.RuntimeConfigStatus), query={"wait": wait})
+
+
+def patch_runtime_config(
+    set: Mapping[str, Any] | None, unset: list[str] | None, if_match: str | None, create: bool
+) -> Call[m.RuntimeWrite]:
+    return Call(
+        "patchAdminConfig",
+        _runtime_write(m.RuntimeWrite),
+        body=_dump(
+            m.RuntimeConfigPatch(set=dict(set) if set else None, unset=unset), m.RuntimeConfigPatch
+        ),
+        headers=_condition(if_match, create),
+    )
+
+
+def put_config_file(
+    name: str, content: bytes, if_match: str | None, create: bool
+) -> Call[m.RuntimeFileWrite]:
+    return Call(
+        "putAdminConfigFile",
+        _runtime_write(m.RuntimeFileWrite),
+        path_params={"name": name},
+        content=content,
+        headers=_condition(if_match, create),
+    )
+
+
+def delete_config_file(name: str, if_match: str | None) -> Call[m.RuntimeFileWrite | None]:
+    def read_answer(answer: Answer) -> m.RuntimeFileWrite | None:
+        if answer.status == 404 and error_code(answer.body) == "no_such_file":
+            return None
+        return _runtime_write(m.RuntimeFileWrite)(answer)
+
+    return Call(
+        "deleteAdminConfigFile",
+        read_answer,
+        path_params={"name": name},
+        headers=_condition(if_match, False),
+    )
+
+
+def put_source(
+    id: str, source: Mapping[str, Any], if_match: str | None, create: bool
+) -> Call[m.StoredSourceWrite]:
+    return Call(
+        "putAdminSource",
+        _runtime_write(m.StoredSourceWrite, 200, 201),
+        path_params={"id": id},
+        body=dict(source),
+        headers=_condition(if_match, create),
+    )
+
+
+def delete_source(id: str, if_match: str | None) -> Call[m.SourceDeleted | None]:
+    def read_answer(answer: Answer) -> m.SourceDeleted | None:
+        if answer.status == 404 and error_code(answer.body) == "unknown_source":
+            return None
+        return _runtime_write(m.SourceDeleted)(answer)
+
+    return Call(
+        "deleteAdminSource",
+        read_answer,
+        path_params={"id": id},
+        headers=_condition(if_match, False),
+    )
+
+
+def review_keys() -> Call[m.ReviewKeys]:
+    return Call("adminReviewKeys", _runtime_write(m.ReviewKeys))
+
+
+def put_review_key(
+    name: str, value: str, if_match: str | None, create: bool
+) -> Call[m.ReviewKeyWrite]:
+    return Call(
+        "putAdminReviewKey",
+        _runtime_write(m.ReviewKeyWrite, 200, 201),
+        path_params={"name": name},
+        body={"value": value},
+        headers=_condition(if_match, create),
+    )
+
+
+def delete_review_key(name: str, if_match: str | None) -> Call[m.ReviewKeyDeleted | None]:
+    def read_answer(answer: Answer) -> m.ReviewKeyDeleted | None:
+        if answer.status == 404 and error_code(answer.body) == "no_such_key":
+            return None
+        return _runtime_write(m.ReviewKeyDeleted)(answer)
+
+    return Call(
+        "deleteAdminReviewKey",
+        read_answer,
+        path_params={"name": name},
+        headers=_condition(if_match, False),
+    )
+
+
+def reseal_secrets() -> Call[m.ResealResult]:
+    return Call("resealSecrets", _runtime_write(m.ResealResult))

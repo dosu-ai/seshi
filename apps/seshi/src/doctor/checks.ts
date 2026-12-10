@@ -16,6 +16,14 @@ const short = (hash: string | undefined) => (hash ? hash.slice(0, 12) : "none");
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const bytes = (n: number) => plural(n, "byte");
 
+/** What a short session's warning suggests. */
+const SHORT_HINT =
+  "a session needs a user turn and a reply, and at least the server's [filter] min_chars (in serverless mode, the bucket's shared config; 0 drops the minimum)";
+
+/** Why a filtered session is not stored: the client is not told which rule kept it out. */
+const SHORT_TEXT =
+  "not stored yet: the session filter keeps out a session without a user turn and a reply, or shorter than its minimum; sent again once it grows";
+
 function result(
   id: string,
   title: string,
@@ -76,7 +84,8 @@ export function decisionCheck(ev: SessionEvidence): CheckResult {
       `capture is paused${ev.machine.paused.until ? ` until ${ev.machine.paused.until}` : ""}`,
     );
   }
-  return result(id, title, "ok", `${word}: ${d.reason} (${d.level})`, { detail });
+  const redacted = d.redact_tool_calls ? `; tool calls redacted: ${d.redact_tool_calls}` : "";
+  return result(id, title, "ok", `${word}: ${d.reason} (${d.level})${redacted}`, { detail });
 }
 
 export function transcriptCheck(ev: SessionEvidence): CheckResult {
@@ -243,7 +252,8 @@ export function queueCheck(ev: SessionEvidence): CheckResult {
         ...(stuck ? { hint: "seshi daemon --once sends them now" } : {}),
       });
     } else if (!s.stored && s.last_status === "filtered") {
-      items.push({ status: "ok", text: "held: too small to store yet; sent again once it grows" });
+      // The presence check warns about it; here it is only waiting.
+      items.push({ status: "ok", text: "held: too short to store yet; sent again once it grows" });
     }
   }
   if (items.length === 0) return result(id, title, "ok", "nothing waiting");
@@ -405,7 +415,7 @@ function presenceNow(
   }
   if (s.last_status === "filtered") {
     if (!has(m)) {
-      return result(id, title, "ok", "filtered: nothing stored until the transcript grows");
+      return result(id, title, "warn", SHORT_TEXT, { hint: SHORT_HINT });
     }
     if (!filteredButResentAnswerLost(ev, s))
       return lost(`the session filter kept it out, yet ${where} holds ${uid}`);
@@ -573,7 +583,10 @@ function localRecords(ev: SessionEvidence, deps: DoctorDeps): LocalRecords {
     return { end, skip: `the transcript is shorter than the ${bytes(end)} the server holds` };
   }
   try {
-    const text = deps.files.read(file.path ?? ev.transcript.path, end);
+    const read = deps.files.read(file.path ?? ev.transcript.path, end);
+    // What the uploader sent: the tool-call pass first, for a session the org lists.
+    const pass = ev.decision?.redact_tool_calls ? deps.agent(ev.agent)?.redactToolCalls : undefined;
+    const text = pass ? pass(read) : read;
     const sent = deps.redaction.transcript(text, ev.capture.encoding);
     return { end, records: deps.normalizer.records(ev.capture.format, sent) };
   } catch (err) {
@@ -748,6 +761,15 @@ export function prefixCheck(
       : [...markersIn(ev.server.traces.flatMap((t) => t.records ?? []))].filter(
           (marker) => !markersIn(deps.redaction.records(local.records ?? [])).has(marker),
         );
+  if (markersFromRetiredRules.includes("tool-call")) {
+    return result(
+      id,
+      title,
+      "skip",
+      "the stored records keep [redacted:tool-call]: the session was uploaded while the org redacted tool calls where it ran (capture.redact_tool_calls), which no longer applies here; the hashes cannot agree",
+      { hint: "a whole upload (seshi capture resend) stores it as the rules stand now" },
+    );
+  }
   if (markersFromRetiredRules.length > 0) {
     return result(
       id,
@@ -938,7 +960,7 @@ export function stalenessCheck(ev: SessionEvidence, deps: DoctorDeps): CheckResu
   if (why) return result(id, title, "skip", why);
   const m = storedOf(ev);
   if (!m || m.status === "redacted") return result(id, title, "skip", "nothing stored");
-  const format = ev.server.agent ?? ev.agent;
+  const format = ev.server.format ?? ev.agent;
   const current = deps.normalizer.version(format);
   if (current === undefined)
     return result(id, title, "skip", `this binary does not read ${format}`);
@@ -1011,6 +1033,21 @@ export function changesCheck(ev: SessionEvidence): CheckResult {
   return result(id, title, "ok", summary);
 }
 
+/** When the session last changed in a way the search index reads, in epoch ms: its newest
+ * change entry, else its metadata's `updated_at`. That also moves when the uploader records
+ * how far it has read a log without storing a trace, which gives the index nothing to read; a
+ * LanceDB index then need not write `caught_up_at` again for 5 minutes. When the doctor read
+ * only the start of the owner's feed, the newest entry may be past what it read, so it uses
+ * `updated_at`, which is never before it. */
+function lastIndexedChange(ev: SessionEvidence): number | undefined {
+  const entries = ev.server.changes ?? [];
+  const m = ev.server.metadata;
+  if (entries.length > 0 && !(ev.server.changes_truncated && m)) {
+    return Math.max(...entries.map((c) => Date.parse(c.entry.at)));
+  }
+  return m ? Date.parse(m.updated_at) : undefined;
+}
+
 export function searchCheck(ev: SessionEvidence): CheckResult | undefined {
   const id = "search";
   const title = "Search";
@@ -1020,9 +1057,10 @@ export function searchCheck(ev: SessionEvidence): CheckResult | undefined {
   const term = `'${s.term}' (from the ${s.term_from})`;
   if (s.expect === "found") {
     if (s.found) return result(id, title, "ok", `found by ${term}`);
-    const m = ev.server.metadata;
+    const changed = lastIndexedChange(ev);
     const behind =
-      m && (!s.index_caught_up_at || Date.parse(s.index_caught_up_at) < Date.parse(m.updated_at));
+      changed !== undefined &&
+      (!s.index_caught_up_at || Date.parse(s.index_caught_up_at) < changed);
     return result(id, title, behind ? "warn" : "fail", `not found by ${term}`, {
       hint: behind
         ? "the search index has not caught up with the session's last change yet"
@@ -1035,6 +1073,41 @@ export function searchCheck(ev: SessionEvidence): CheckResult | undefined {
     });
   }
   return result(id, title, "ok", `deleted ${s.upload_id} is not found by ${term}`);
+}
+
+const labelText = (labels: Readonly<Record<string, string>>) =>
+  Object.entries(labels)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, value]) => `${key}=${value}`)
+    .join(", ");
+
+/** The session's labels: those pinned on this machine, those the server keeps, and any the
+ * config gives that are left out. */
+export function labelsCheck(ev: SessionEvidence): CheckResult {
+  const id = "labels";
+  const title = "Labels";
+  const local = ev.local?.labels;
+  const stored = storedOf(ev)?.labels;
+  const problems = ev.machine.label_problems ?? [];
+  const detail: string[] = [];
+  // Both as stored: the evidence redacts the pinned values with the rules the server uses.
+  if (local !== undefined) detail.push(`pinned here: ${labelText(local) || "none"}`);
+  if (stored !== undefined) detail.push(`on the server: ${labelText(stored)}`);
+  if (local && stored && labelText(local) !== labelText(stored)) {
+    detail.push(
+      "the server keeps the labels of the session's first upload that carried any; a replace may change them",
+    );
+  }
+  if (problems.length > 0) {
+    return result(id, title, "warn", `${plural(problems.length, "label")} left out`, {
+      detail: [...problems, ...detail],
+      hint: "fix [labels] in the CLI config (seshi config check --cli) or the repo's .seshi/config.toml",
+    });
+  }
+  const shown = stored ?? local;
+  return result(id, title, "ok", shown && labelText(shown) ? labelText(shown) : "none", {
+    detail,
+  });
 }
 
 export function runChecks(ev: SessionEvidence, deps: DoctorDeps): CheckResult[] {
@@ -1052,6 +1125,7 @@ export function runChecks(ev: SessionEvidence, deps: DoctorDeps): CheckResult[] 
     residueCheck(ev, deps),
     stalenessCheck(ev, deps),
     changesCheck(ev),
+    labelsCheck(ev),
   ];
   const search = searchCheck(ev);
   if (search) results.push(search);

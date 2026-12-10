@@ -29,12 +29,77 @@ describe("authSettings", () => {
         owner_claim: "sub",
         admin_group: "admins",
         groups_claim: "groups",
+        hosted_domains: [],
+        issuers: ["https://acme.okta.com"],
       },
       admins: ["ops@acme.com"],
       aliases: { alice: "alice@acme.com" },
       sessionKeys: { k1: "k".repeat(32) },
       signingKeyId: "k1",
+      memberSql: false,
     });
+  });
+
+  it("takes Google with its Workspace domains, and its issuer without the scheme", () => {
+    const google = authSettings(
+      config({
+        SESHI_AUTH__OIDC__ISSUER: "https://accounts.google.com/",
+        SESHI_AUTH__OIDC__CLIENT_ID: "123.apps.googleusercontent.com",
+        SESHI_AUTH__OIDC__CLIENT_SECRET: "GOCSPX-installed",
+        SESHI_AUTH__OIDC__HOSTED_DOMAINS: "Acme.com",
+        SESHI_AUTH__SESSION_KEYS__K1: "k".repeat(32),
+      }),
+    ).oidc;
+    expect(google).toMatchObject({
+      issuer: "https://accounts.google.com",
+      client_secret: "GOCSPX-installed",
+      hosted_domains: ["acme.com"],
+      issuers: ["https://accounts.google.com", "accounts.google.com"],
+    });
+  });
+
+  it("reads [auth.github]", () => {
+    const github = authSettings(
+      config({
+        SESHI_AUTH__GITHUB__CLIENT_ID: "Ov23li",
+        SESHI_AUTH__GITHUB__CLIENT_SECRET: "app-secret",
+        SESHI_AUTH__GITHUB__ORGS: "Acme",
+        SESHI_AUTH__GITHUB__ADMIN_TEAM: "Acme/Seshi-Admins",
+        SESHI_AUTH__SESSION_KEYS__K1: "k".repeat(32),
+      }),
+    ).github;
+    expect(github).toEqual({
+      client_id: "Ov23li",
+      client_secret: "app-secret",
+      orgs: ["acme"],
+      admin_team: "acme/seshi-admins",
+      owner: "login",
+      url: "https://github.com",
+      api_url: "https://api.github.com",
+    });
+    expect(
+      authSettings(
+        config({
+          SESHI_AUTH__GITHUB__CLIENT_ID: "x",
+          SESHI_AUTH__GITHUB__ORGS: "acme",
+          SESHI_AUTH__GITHUB__URL: "https://github.acme.internal/",
+          SESHI_AUTH__SESSION_KEYS__K1: "k".repeat(32),
+        }),
+      ).github?.api_url,
+    ).toBe("https://github.acme.internal/api/v3");
+  });
+
+  it("gives members sql from [search.sql] members on a LanceDB index", () => {
+    const lance = {
+      SESHI_STORE__URL: "s3://seshi/prod",
+      SESHI_SEARCH__BACKEND: "lance",
+      SESHI_SEARCH__SQL__STORAGE__ACCESS_KEY_ID: "reader",
+      SESHI_SEARCH__SQL__STORAGE__SECRET_ACCESS_KEY: "reader-secret",
+    };
+    expect(authSettings(config(lance)).memberSql).toBe(false);
+    expect(authSettings(config({ ...lance, SESHI_SEARCH__SQL__MEMBERS: "true" })).memberSql).toBe(
+      true,
+    );
   });
 
   it("names the setting that cannot work", () => {

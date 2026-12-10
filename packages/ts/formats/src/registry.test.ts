@@ -129,8 +129,8 @@ describe("FormatRegistry", () => {
 });
 
 describe("NORMALIZER", () => {
-  it("keeps the name traces have always recorded", () => {
-    expect(NORMALIZER.name).toBe("@dosu/sessiondb");
+  it("names seshi and its trajectory version", () => {
+    expect(NORMALIZER.name).toBe("@dosu/seshi");
     expect(NORMALIZER.version).toMatch(/^\d+\.\d+\.\d+.*\+trajectory\./);
   });
 });
@@ -165,7 +165,7 @@ describe("normalizer versions (X4.9)", () => {
 
   it("names the library a Letta-based adapter runs, so a new library makes sessions stale", () => {
     const atif = new FormatRegistry([...BUILTIN_FORMATS]);
-    expect(atif.versionOf("atif")).toBe(`1+trajectory.${TRAJECTORY_VERSION}`);
+    expect(atif.versionOf("atif")).toBe(`2+trajectory.${TRAJECTORY_VERSION}`);
     const revised = lettaAdapter({ source: "pi", revision: 2 });
     expect(revised.version).toBe(`2+trajectory.${TRAJECTORY_VERSION}`);
   });

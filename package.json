@@ -8,6 +8,8 @@
   "workspaces": [
     "apps/*",
     "packages/ts/*",
+    "packages/ts/search/lance",
+    "packages/ts/search/sql",
     "integrations/*"
   ],
   "scripts": {
@@ -24,6 +26,8 @@
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
     "test:laptop": "bun --bun vitest run --config vitest.laptop.config.ts",
+    "test:agent": "VERIFY_SESHI_AGENT=1 bun --bun vitest run tests/agent",
+    "test:sql-fuzz": "SESHI_SQL_FUZZ=1 bun --bun vitest run --no-file-parallelism packages/ts/search/src/sql/sql-fuzz.test.ts packages/ts/search/sql/src/sql-fuzz.test.ts",
     "scenarios:process": "bun run tests/tooling/scenario-proc/main.ts",
     "typecheck": "bunx tsc --noEmit && bunx tsc --noEmit -p integrations/cursor/extension",
     "lint": "bunx biome lint .",
@@ -38,6 +42,7 @@
     "types": "bun run scripts/model-types.ts",
     "packs": "bun run scripts/builtin-pack.ts",
     "brand": "bun run scripts/brand-tokens.ts",
+    "prices": "bun run scripts/prices.ts",
     "brand:outline": "bun run scripts/brand/outline-wordmark.ts",
     "fixtures": "bun run tests/tooling/fixtures.ts",
     "goldens": "bun run tests/tooling/write-goldens.ts",
@@ -47,6 +52,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@semantic-release/changelog": "^7.0.0",
     "@semantic-release/exec": "^7.1.0",
     "@semantic-release/git": "^11.0.1",
@@ -57,14 +63,17 @@
     "@seshi/config": "workspace:*",
     "@seshi/formats": "workspace:*",
     "@seshi/instance": "workspace:*",
+    "@seshi/integration-claude-code": "workspace:*",
     "@seshi/integration-opencode": "workspace:*",
     "@seshi/kit": "workspace:*",
+    "@seshi/lance": "workspace:*",
     "@seshi/model": "workspace:*",
     "@seshi/pipeline": "workspace:*",
     "@seshi/redact": "workspace:*",
     "@seshi/review": "workspace:*",
     "@seshi/search": "workspace:*",
     "@seshi/sources": "workspace:*",
+    "@seshi/sql": "workspace:*",
     "@seshi/store": "workspace:*",
     "@types/bun": "1.4.2",
     "@types/fontkit": "2.0.8",
@@ -79,6 +88,13 @@
     "vitest": "^4.1.9"
   },
   "engines": {
-    "bun": ">=1.3"
+    "bun": ">=1.4.2"
+  },
+  "overrides": {
+    "@huggingface/transformers": "file:./packages/ts/search/lance/no-embeddings",
+    "openai": "file:./packages/ts/search/lance/no-embeddings"
+  },
+  "patchedDependencies": {
+    "@guanmingchiu/sqlparser-ts@0.64.0": "patches/@guanmingchiu%2Fsqlparser-ts@0.64.0.patch"
   }
 }

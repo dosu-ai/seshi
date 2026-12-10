@@ -9,6 +9,12 @@ export interface Limits {
   max_otlp_bytes?: number;
   /** Bytes of a gzipped OTLP body once inflated; inflating stops there and answers 413. */
   max_otlp_inflated_bytes?: number;
+  /** Uploads and OTLP requests taken in at once; past it a request is answered 429 with
+   * `Retry-After`. 0 for no bound. `DEFAULT_LIMITS`' when absent. */
+  max_concurrent_ingest?: number;
+  /** Bytes of the bodies of those requests, as declared, taken in at once; past it, 429. One
+   * request is always let in when none is in flight. 0 for no bound. */
+  max_ingest_bytes?: number;
 }
 
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
@@ -17,4 +23,6 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   max_upload_bytes: 256 * 1024 * 1024,
   max_otlp_bytes: 64 * 1024 * 1024,
   max_otlp_inflated_bytes: 256 * 1024 * 1024,
+  max_concurrent_ingest: 8,
+  max_ingest_bytes: 512 * 1024 * 1024,
 });

@@ -29,11 +29,14 @@ function epochOf(value: string): number | null {
 }
 
 export interface ParseOptions {
-  /** The harness name; defaults to the meta record's `source`. */
-  agent?: string;
+  /** The format the session is filed under; defaults to the meta record's `source`. */
+  format?: string;
   session_id?: string;
-  /** Merged over the meta record's `cwd` / `git_branch` / `model`. */
+  /** Merged over the meta record's `cwd` / `git_branch` / `model` / `agent_version`. */
   metadata?: TraceMetadata;
+  /** What the uploader knows of the harness's version and the model, for a log that names
+   * neither: used only where the meta record has none. */
+  hints?: { agent_version?: string; model?: string };
   project?: string;
   branch?: string;
   /** The LLM calls the records' `llm_call` fields name. */
@@ -47,6 +50,7 @@ const USAGE_KEYS = [
   "output_tokens",
   "cache_read_input_tokens",
   "cache_creation_input_tokens",
+  "cache_creation_1h_input_tokens",
   "reasoning_tokens",
   "total_tokens",
 ] as const;
@@ -82,6 +86,17 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
     }
     out.duration_ms = ms as number;
   }
+  if (call.cost_usd !== undefined && call.cost_usd !== null) {
+    const usd = call.cost_usd;
+    if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) {
+      bad("cost_usd must be a number ≥ 0");
+    }
+    out.cost_usd = usd as number;
+  }
+  if (call.truncated !== undefined && call.truncated !== null) {
+    if (call.truncated !== true) bad("truncated must be true");
+    out.truncated = true;
+  }
   if (call.usage !== undefined && call.usage !== null) {
     if (typeof call.usage !== "object" || Array.isArray(call.usage)) bad("usage must be an object");
     const usage = call.usage as Record<string, unknown>;
@@ -112,11 +127,37 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
     }
     out.parameters = kept;
   }
+  if (call.input !== undefined && call.input !== null) {
+    if (!Array.isArray(call.input)) bad("input must be an array of [start, end) runs");
+    out.input = (call.input as unknown[]).map((run, i) => {
+      const [start, end] = Array.isArray(run) && run.length === 2 ? run : [];
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+        bad(`input[${i}] must be [start, end) with 0 ≤ start < end`);
+      }
+      return [start as number, end as number];
+    });
+  }
   return out;
 }
 
-function checkLlmCalls(input: readonly unknown[], records: readonly TraceRecord[]): LlmCall[] {
+function checkLlmCalls(
+  input: readonly unknown[],
+  records: readonly TraceRecord[],
+  continuation: Continuation | undefined,
+): LlmCall[] {
   const calls = input.map(checkLlmCall);
+  // Runs count in the session's whole list of records: a continuation's own records, past its
+  // meta record, start at `from_record`.
+  const extent = continuation ? continuation.from_record + records.length - 1 : records.length;
+  for (const call of calls) {
+    for (const [, end] of call.input ?? []) {
+      if ((end as number) > extent) {
+        throw new TrajectoryError(
+          `llm call ${call.id}: input names records up to ${end}, past the session's ${extent}`,
+        );
+      }
+    }
+  }
   const ids = new Set<string>();
   for (const call of calls) {
     if (ids.has(call.id)) throw new TrajectoryError(`llm call ${call.id} appears twice`);
@@ -177,6 +218,7 @@ function eventsOf(records: readonly TraceRecord[]): TraceEvent[] {
         const name = toolNames.get(record.tool_call_id);
         if (name !== undefined) event.tool_name = name;
         if (record.ok !== undefined) event.ok = record.ok;
+        if (record.size !== undefined) event.size = record.size;
         events.push(event);
         break;
       }
@@ -205,9 +247,9 @@ export function parseTrace(input: unknown, options: ParseOptions = {}): Trace {
   const meta: TraceMetaRecord = first;
   const given = options.llm_calls === undefined ? [] : stripNul(options.llm_calls);
   if (!Array.isArray(given)) throw new TrajectoryError("llm_calls must be an array");
-  const llmCalls = checkLlmCalls(given, records);
-  const events = eventsOf(records);
   const continuation = options.metadata?.continuation;
+  const llmCalls = checkLlmCalls(given, records, continuation);
+  const events = eventsOf(records);
   const problem = continuation ? null : conversationError(meta.source, events);
   if (problem) throw new TrajectoryError(problem);
 
@@ -223,13 +265,19 @@ export function parseTrace(input: unknown, options: ParseOptions = {}): Trace {
   if (meta.cwd !== undefined) metadata.cwd = meta.cwd;
   if (meta.git_branch !== undefined) metadata.git_branch = meta.git_branch;
   if (meta.model !== undefined) metadata.model = meta.model;
+  if (meta.agent_version !== undefined) metadata.agent_version = meta.agent_version;
+  const hints = options.hints ?? {};
+  if (metadata.model === undefined && hints.model) metadata.model = hints.model;
+  if (metadata.agent_version === undefined && hints.agent_version) {
+    metadata.agent_version = hints.agent_version;
+  }
   Object.assign(metadata, options.metadata ?? {});
 
   const trace: Trace = {
     schema: TRACE_SCHEMA,
     content_hash: contentHash(meta.source, events, continuation),
     source: meta.source,
-    agent: options.agent ?? meta.source,
+    format: options.format ?? meta.source,
     session_id: options.session_id ?? null,
     started_at: started?.timestamp ?? null,
     ended_at: ended?.timestamp ?? null,

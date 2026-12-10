@@ -1,7 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, hookHandler } from "@seshi/kit";
+import { type CaptureHost, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CODEX_CAPTURE,
@@ -10,6 +20,7 @@ import {
   identifyRollout,
   isSeshiNotify,
   locateRollout,
+  rolloutFolders,
   topLevelAssignment,
   withNotify,
 } from "./capture";
@@ -25,6 +36,18 @@ beforeEach(() => {
   host = { env: {}, home, platform: "linux" };
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+/** Every file and folder under `home`, each file with its text: what an uninstall that fails must
+ * leave as it was. */
+const everything = () =>
+  Object.fromEntries(
+    (readdirSync(home, { recursive: true }) as string[])
+      .sort()
+      .map((p) => [
+        p,
+        lstatSync(join(home, p)).isFile() ? readFileSync(join(home, p), "utf8") : "/",
+      ]),
+  );
 
 describe("Codex's notify (F9.2)", () => {
   const notify = hookHandler(CODEX_CAPTURE, "notify");
@@ -53,6 +76,17 @@ describe("Codex's rollouts", () => {
     });
     expect(identifyRollout("/s/other.jsonl", head)).toBeNull();
     expect(identifyRollout("/s/rollout-x.jsonl", '{"type":"response_item"}\n')).toBeNull();
+  });
+
+  it("name the folder each turn ran in, which a resume elsewhere changes", () => {
+    const usage = readFileSync(join(TRANSCRIPTS, "codex-usage.codex.jsonl"), "utf8");
+    expect(rolloutFolders(usage)).toEqual(["/repo/app", "/repo/app", "/repo/app"]);
+    const resumed = [
+      { type: "session_meta", payload: { id: "t1", cwd: "/repo/app" } },
+      { type: "response_item", payload: { type: "message", content: "cwd" } },
+      { type: "turn_context", payload: { cwd: "/repo/private", model: "m" } },
+    ].map((row) => JSON.stringify(row));
+    expect(rolloutFolders(resumed.join("\n"))).toEqual(["/repo/app", "/repo/private"]);
   });
 
   it("are found by thread id, newest day first, under CODEX_HOME when set", () => {
@@ -108,7 +142,7 @@ describe("the installer (F9.6)", () => {
       'model = "o3"\nnotify = ["notify-send", "Codex"]\n\n[profiles.x]\nmodel = "o4"\n',
     );
     const report = await codexInstaller.install({ ...host, ...context });
-    expect(report.notes[0]).toContain("notify-send Codex");
+    expect(report.notes[0]).toContain("still runs after seshi");
     const parsed = Bun.TOML.parse(readFileSync(config(), "utf8")) as Record<string, unknown>;
     expect(parsed.notify).toEqual([
       "seshi",
@@ -167,8 +201,37 @@ describe("the installer (F9.6)", () => {
     expect(notify()).toEqual(["npx", "seshi", "hook", "codex", "notify", "--", "say", "hi"]);
     await codexInstaller.uninstall({ ...host, ...context });
     expect(notify()).toEqual(["say", "hi"]);
+    // Another notifier can use the same arguments.
     expect(isSeshiNotify(["notseshi", "hook", "codex", "notify"])).toBe(false);
+    expect(isSeshiNotify(["notseshi", "hook", "codex"])).toBe(false);
     expect(isSeshiNotify(["hook", "codex", "notify"])).toBe(false);
+  });
+
+  it("chains and restores another notifier with the same hook arguments", async () => {
+    mkdirSync(join(home, ".codex"));
+    const other = ["audit", "hook", "codex", "notify", "--", "audit-log"];
+    writeFileSync(config(), `notify = ${JSON.stringify(other)}\n`);
+    const wrapped = { ...host, command: ["runner", "--", "capture"] };
+    await codexInstaller.install(wrapped);
+    await codexInstaller.install(wrapped);
+    const notify = () =>
+      (Bun.TOML.parse(readFileSync(config(), "utf8")) as { notify?: string[] }).notify;
+    expect(notify()).toEqual([...wrapped.command, "hook", "codex", "notify", "--", ...other]);
+    await codexInstaller.uninstall(wrapped);
+    expect(notify()).toEqual(other);
+  });
+
+  it("flags an unrecorded notify-only wrapper before clearing an old install", async () => {
+    mkdirSync(join(home, ".codex"));
+    const words = ["old-wrapper", "hook", "codex", "notify"];
+    writeFileSync(config(), `notify = ${JSON.stringify(words)}\n`);
+    expect(codexInstaller.legacyPrograms?.({ ...host, ...context })?.unresolved).toEqual([
+      "old-wrapper",
+    ]);
+    const explicit = { ...host, command: ["old-wrapper"] };
+    expect(codexInstaller.legacyPrograms?.(explicit)?.unresolved).toEqual([]);
+    await codexInstaller.uninstall(explicit);
+    expect(readFileSync(config(), "utf8")).toBe("");
   });
 
   it("creates the setting when there is none, and removes it all on uninstall", async () => {
@@ -186,6 +249,69 @@ describe("the installer (F9.6)", () => {
     expect((await codexInstaller.uninstall({ ...host, ...context })).changed).toEqual([]);
   });
 
+  it("keeps its skill when the uninstall stops at a config it cannot read", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    writeFileSync(config(), "notify = [");
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(
+      /not valid TOML/,
+    );
+    expect(existsSync(skill())).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps notify and its hooks when the uninstall stops at a skill it cannot remove",
+    async () => {
+      await codexInstaller.install({ ...host, ...context });
+      const folder = join(home, ".agents", "skills", "session-capture");
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, "not a folder");
+      const before = everything();
+      await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(/ENOTDIR/);
+      expect(everything()).toEqual(before);
+    },
+  );
+
+  it("changes nothing when the uninstall stops at a hook group it cannot read", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    const written = JSON.parse(readFileSync(hooks(), "utf8"));
+    written.hooks.SessionStart.push({ hooks: {} });
+    writeFileSync(hooks(), JSON.stringify(written));
+    const before = everything();
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow();
+    expect(everything()).toEqual(before);
+  });
+
+  it("changes nothing when the uninstall cannot edit notify", async () => {
+    await codexInstaller.install({ ...host, ...context });
+    // A quoted key is valid TOML, but not one seshi can edit in place.
+    writeFileSync(config(), readFileSync(config(), "utf8").replace(/^notify =/m, '"notify" ='));
+    const before = everything();
+    await expect(codexInstaller.uninstall({ ...host, ...context })).rejects.toThrow(
+      /could not edit notify/,
+    );
+    expect(everything()).toEqual(before);
+  });
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still shows its notify when the skills folder cannot be read",
+    async () => {
+      await codexInstaller.install({ ...host, ...context });
+      const skills = join(home, ".agents", "skills");
+      chmodSync(skills, 0o000);
+      try {
+        const status = await codexInstaller.status({ ...host, ...context });
+        expect(status.installed).toBe(true);
+        expect(status.files[2]).toMatchObject({ present: false, ours: false });
+        expect(status.notes).toEqual([
+          `${skills} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+        ]);
+      } finally {
+        chmodSync(skills, 0o755);
+      }
+    },
+  );
+
   it("adds a SessionStart hook for the notice to hooks.json, beside the hooks there", async () => {
     mkdirSync(join(home, ".codex"));
     const theirs = {
@@ -196,6 +322,10 @@ describe("the installer (F9.6)", () => {
     };
     writeFileSync(hooks(), JSON.stringify(theirs));
     await codexInstaller.install({ ...host, ...context });
+    // An install from before `$session-capture share` gave the prompt hook 5 s: raised again.
+    const before = JSON.parse(readFileSync(hooks(), "utf8"));
+    before.hooks.UserPromptSubmit[0].hooks[0].timeout = 5;
+    writeFileSync(hooks(), JSON.stringify(before));
     await codexInstaller.install({ ...host, ...context });
     expect(JSON.parse(readFileSync(hooks(), "utf8")).hooks).toEqual({
       ...theirs.hooks,
@@ -207,7 +337,7 @@ describe("the installer (F9.6)", () => {
         },
       ],
       UserPromptSubmit: [
-        { hooks: [{ type: "command", command: "seshi hook codex UserPromptSubmit", timeout: 5 }] },
+        { hooks: [{ type: "command", command: "seshi hook codex UserPromptSubmit", timeout: 20 }] },
       ],
     });
     expect((await codexInstaller.status({ ...host, ...context })).notes).toEqual([]);
@@ -236,6 +366,12 @@ describe("the installer (F9.6)", () => {
       captures: [],
       announce: { session_id: "t1", cwd: "/w" },
     });
+    // Sharing needs the network, which Codex's sandbox keeps from the model's commands.
+    expect(prompt("$session-capture share")).toEqual({
+      captures: [],
+      request: { action: "share", session: { session_id: "t1", cwd: "/w" } },
+    });
+    expect(prompt("$session-capture unshare")?.request?.action).toBe("unshare");
     expect(prompt("fix the build")).toEqual({ captures: [] });
   });
 
@@ -263,7 +399,42 @@ describe("the installer (F9.6)", () => {
     mkdirSync(join(home, ".codex"));
     writeFileSync(config(), "notify = = [");
     await expect(codexInstaller.install({ ...host, ...context })).rejects.toThrow(/not valid TOML/);
+    await expect(codexInstaller.plan?.({ ...host, ...context })).rejects.toThrow(/not valid TOML/);
     writeFileSync(config(), "notify = 3\n");
     await expect(codexInstaller.install({ ...host, ...context })).rejects.toThrow(/list of words/);
+    await expect(codexInstaller.plan?.({ ...host, ...context })).rejects.toThrow(/list of words/);
+    // A hooks.json it cannot read stops install before config.toml is touched.
+    writeFileSync(config(), "");
+    writeFileSync(hooks(), "{ broken");
+    await expect(codexInstaller.install({ ...host, ...context })).rejects.toThrow(/not valid JSON/);
+    await expect(codexInstaller.plan?.({ ...host, ...context })).rejects.toThrow(/not valid JSON/);
+    expect(readFileSync(config(), "utf8")).toBe("");
+  });
+
+  it("plans what install writes and removes, writing nothing", async () => {
+    mkdirSync(join(home, ".codex"));
+    writeFileSync(config(), 'notify = ["say", "hi"]\n');
+    const old = join(home, ".agents", "skills", "seshi", "SKILL.md");
+    mkdirSync(join(home, ".agents", "skills", "seshi"), { recursive: true });
+    writeFileSync(old, `${SKILL_MARKER}\n`);
+    writeFileSync(join(home, ".agents", "skills", "seshi", "notes.md"), "mine\n");
+    const before = everything();
+    const plan = await codexInstaller.plan?.({ ...host, ...context });
+    expect(everything()).toEqual(before);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([
+      [config(), "modify"],
+      [hooks(), "create"],
+      [skill(), "create"],
+      [old, "remove"],
+    ]);
+    expect(plan?.notes).toEqual(["Codex's existing notify program still runs after seshi's hook"]);
+
+    await codexInstaller.install({ ...host, ...context });
+    expect(readFileSync(join(home, ".agents", "skills", "seshi", "notes.md"), "utf8")).toBe(
+      "mine\n",
+    );
+    expect(
+      (await codexInstaller.plan?.({ ...host, ...context }))?.files.map((f) => f.action),
+    ).toEqual(["unchanged", "unchanged", "unchanged"]);
   });
 });

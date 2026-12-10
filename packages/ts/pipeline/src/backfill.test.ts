@@ -20,7 +20,7 @@ import { type BackfillOptions, backfillRedaction } from "./backfill";
 import { uploadEnvelope } from "./envelope";
 import { getTrace, ingest, tombstone } from "./ingest";
 import { Pipeline } from "./pipeline";
-import { StoreSessionDB } from "./session-db";
+import { StoreSeshi } from "./store-seshi";
 
 let dir: string;
 let store: FsStore;
@@ -73,10 +73,10 @@ async function store1(
     uploadEnvelope(
       {
         owner,
-        agent: "trajectory",
+        format: "trajectory",
         session_id: sessionId,
         transcript,
-        format: "jsonl",
+        encoding: "jsonl",
         offset,
         ...(replace ? { replace: true } : {}),
       },
@@ -147,6 +147,75 @@ describe("backfillRedaction (F2.5)", () => {
       entries.map(({ entry: e }) => [e.kind, e.content_hash, e.replace, e.reason, e.writer]),
     ).toEqual([["published", hash, true, "redacted", OPERATOR]]);
     expect(chunk.status).toBe("stored");
+  });
+
+  it("keeps every trace's PRs on the one trace, as the new rules leave them", async () => {
+    const shell = (id: string, command: string) =>
+      line({
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id, name: "Bash", args: JSON.stringify({ command }) }],
+        timestamp: ts,
+      });
+    const first = await store1(
+      "s1",
+      meta() +
+        user(`key ACME-1234 ${LONG}`) +
+        shell("c1", "gh pr view 7") +
+        result("c1", "https://github.com/acme/app/pull/7 ACME-9999") +
+        reply("ok"),
+    );
+    await store1(
+      "s1",
+      shell("c2", "gh pr create") +
+        result("c2", "https://github.com/acme/app/pull/9") +
+        reply("done"),
+      first.bytes_total,
+    );
+    expect((await run()).outcomes).toMatchObject({ rewritten: 1 });
+    const after = await metadata("s1");
+    const trace = await getTrace(
+      store,
+      "alice",
+      after?.archive_id as string,
+      after?.head as string,
+    );
+    expect(trace?.metadata.pull_requests?.map((l) => [l.number, l.relation])).toEqual([
+      [7, "referenced"],
+      [9, "created"],
+    ]);
+  });
+
+  it("finds a PR again in another result when the new rules withhold the one stored", async () => {
+    const shell = (id: string) =>
+      line({
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id, name: "Bash", args: JSON.stringify({ command: "gh pr view 9" }) }],
+        timestamp: ts,
+      });
+    const url = "https://github.com/acme/app/pull/9";
+    await store1(
+      "s1",
+      meta() +
+        user(`go ${LONG}`) +
+        call("c1", { file_path: "acme-vault.conf" }) +
+        result("c1", url) +
+        shell("c2") +
+        result("c2", url) +
+        reply("ok"),
+    );
+    expect((await run()).outcomes).toMatchObject({ rewritten: 1 });
+    const after = await metadata("s1");
+    const trace = await getTrace(
+      store,
+      "alice",
+      after?.archive_id as string,
+      after?.head as string,
+    );
+    expect(trace?.metadata.pull_requests?.map((l) => [l.number, l.tool_call_id])).toEqual([
+      [9, "c2"],
+    ]);
   });
 
   it("keeps the drops in applied, which explain records review left out", async () => {
@@ -354,7 +423,7 @@ describe("backfillRedaction (F2.5)", () => {
 
   it("skips a tombstoned session", async () => {
     await store1("s1", meta() + user(`ACME-1234 ${LONG}`) + reply("ok"));
-    await tombstone({ store, owner: "alice", agent: "trajectory", session_id: "s1" });
+    await tombstone({ store, owner: "alice", format: "trajectory", session_id: "s1" });
     expect((await run()).outcomes).toMatchObject({ skipped: 1, rewritten: 0 });
   });
 
@@ -406,7 +475,7 @@ describe("backfillRedaction (F2.5)", () => {
     expect((await metadata("s1"))?.head).not.toBe(old);
     // The object is left behind with what the new rules take out, but no reader is given it.
     expect(JSON.stringify(await getTrace(store, "alice", archive, old))).toContain("ACME-1234");
-    const db = new StoreSessionDB({ store, owner: "alice", formats });
+    const db = new StoreSeshi({ store, owner: "alice", formats });
     expect(await db.getTrace("trajectory", "s1", old)).toBeNull();
     expect(JSON.stringify(await db.getTrace("trajectory", "s1"))).not.toContain("ACME-1234");
   });
@@ -430,10 +499,10 @@ describe("backfillRedaction (F2.5)", () => {
       uploadEnvelope(
         {
           owner: "alice",
-          agent: "trajectory",
+          format: "trajectory",
           session_id: "s1",
           transcript: parent + user(`fork with ACME-1234 ${LONG}`) + reply("forked"),
-          format: "jsonl",
+          encoding: "jsonl",
           offset: 0,
           fork_of: "s0",
         },
@@ -507,10 +576,10 @@ describe("backfillRedaction (F2.5)", () => {
       uploadEnvelope(
         {
           owner: "alice",
-          agent: "trajectory",
+          format: "trajectory",
           session_id: "s1",
           transcript: user("more") + reply("yes"),
-          format: "jsonl",
+          encoding: "jsonl",
           offset: first.bytes_total,
         },
         { caller: { kind: "static", principal: "alice" }, owner_basis: "verified" },
@@ -536,7 +605,7 @@ describe("backfillRedaction (F2.5)", () => {
         { role: "user", content: LONG, timestamp: ts },
         { role: "assistant", content: "ok", timestamp: ts, llm_call: "c1" },
       ] as never,
-      metadata: { session_id: "s1", agent: "trajectory" },
+      metadata: { session_id: "s1", format: "trajectory" },
       llm_calls: [
         {
           id: "c1",
@@ -800,10 +869,10 @@ describe("backfillRedaction (F2.5)", () => {
       uploadEnvelope(
         {
           owner: "alice",
-          agent: "trajectory",
+          format: "trajectory",
           session_id: "s9",
           transcript: meta() + user(LONG) + reply("ok"),
-          format: "jsonl",
+          encoding: "jsonl",
           offset: 0,
         },
         { caller: { kind: "static", principal: "alice" }, owner_basis: "verified" },

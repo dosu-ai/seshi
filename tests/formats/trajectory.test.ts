@@ -13,9 +13,10 @@ const isChunkable = (source: string) => FORMATS.isChunkable(source);
 const SOURCES = FORMATS.sources;
 
 /** The golden's records as trajectory-v1, which has no `llm_call` (the calls are the canonical
- * trace's). */
+ * trace's), no `agent_version` (seshi's extension of the meta record) and no tool result
+ * `size` (another). */
 const RECORDS = golden<Record<string, unknown>[]>("claude-basic.records.json").map(
-  ({ llm_call: _, ...record }) => record,
+  ({ llm_call: _, agent_version: _version, size: _size, ...record }) => record,
 );
 const jsonl = (rows: unknown[]) => `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
 

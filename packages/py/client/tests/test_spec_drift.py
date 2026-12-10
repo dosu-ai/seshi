@@ -59,6 +59,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "ChangesPage": m.ChangesPage,
     "AllChangesPage": m.AllChangesPage,
     "RedactionRules": m.RedactionRules,
+    "CaptureRules": m.CaptureRules,
     "RulePack": m.RulePack,
     "RuleTests": m.RuleTests,
     "ReviewFinding": m.ReviewFinding,
@@ -66,17 +67,43 @@ MODELS: dict[str, type[BaseModel]] = {
     "ReviewsPage": m.ReviewsPage,
     "SearchResults": m.SearchResults,
     "SearchResult": m.SearchResult,
+    "SqlRequest": m.SqlRequest,
+    "SqlPoolStatus": m.SqlPoolStatus,
+    "SqlResult": m.SqlResult,
+    "SqlTimings": m.SqlTimings,
+    "SqlSchema": m.SqlSchema,
+    "SqlScope": m.SqlScope,
+    "SqlIndexInfo": m.SqlIndexInfo,
+    "SqlColumn": m.SqlColumn,
     "SearchMatch": m.SearchMatch,
+    "SessionSummary": m.SessionSummary,
+    "SessionList": m.SessionList,
+    "SessionEvents": m.SessionEvents,
+    "SessionEvent": m.SessionEvent,
+    "SessionHeader": m.SessionHeader,
     "SourceStatus": m.SourceStatus,
+    "SourceDetail": m.SourceDetail,
     "SourceRecord": m.SourceRecord,
+    "RuntimeHere": m.RuntimeHere,
+    "RuntimeInstance": m.RuntimeInstance,
+    "RuntimeConfigStatus": m.RuntimeConfigStatus,
+    "RuntimeWrite": m.RuntimeWrite,
+    "RuntimeFileWrite": m.RuntimeFileWrite,
+    "SecretView": m.SecretView,
+    "StoredSourceWrite": m.StoredSourceWrite,
+    "ResealResult": m.ResealResult,
+    "ReviewKeyView": m.ReviewKeyView,
+    "ReviewKeys": m.ReviewKeys,
+    "ReviewKeyWrite": m.ReviewKeyWrite,
     "RecordsPage": m.RecordsPage,
 }
 
 NOT_MODELLED: dict[str, str] = {
     **dict.fromkeys(
-        ["Agent", "Owner", "Visibility", "Scope", "TokenKind", "Sha256", "RenderFormat", "RuleId"],
+        ["Format", "Owner", "Visibility", "Scope", "TokenKind", "Sha256", "RenderFormat", "RuleId"],
         "a string: a Literal or str in the models",
     ),
+    "Labels": "a map of strings: dict[str, str] in the models",
     "Error": "an error answer: raised as seshi.errors",
     "OffsetMismatch": "an error answer: raised as seshi.errors.OffsetMismatch",
     "Conflict": "an error answer: raised as seshi.errors.SessionConflict",
@@ -84,8 +111,16 @@ NOT_MODELLED: dict[str, str] = {
     "IngestResult": "Stored | NotWritten",
     "Record": "its variants are trace.schema.json's records, which the models follow",
     "OtlpExportResponse": "otlpTraces is not a client call",
+    "RedeemRequest": "redeemInvite is not a client call (seshi join's)",
+    "RedeemResult": "redeemInvite is not a client call (seshi join's)",
     "OtlpStatus": "otlpTraces is not a client call",
 }
+
+OPTIONAL_HERE: dict[tuple[str, str], str] = {
+    ("SqlResult", "truncated_by"): "a server from before `truncated_by` does not send it",
+    ("SqlResult", "limits"): "a server from before `truncated_by` does not send it",
+}
+"""Properties the spec requires that a model takes as optional, and why."""
 
 # The records of a trace, in spec/schemas/trace.schema.json.
 TRACE_RECORDS: dict[str, type[BaseModel]] = {
@@ -104,7 +139,15 @@ REQUESTS: dict[str, type[BaseModel]] = {
     "setVisibility": m.VisibilityChange,
     "createToken": m.TokenRequest,
     "revokeOwnerTokens": m.OwnerRevocation,
+    "patchAdminConfig": m.RuntimeConfigPatch,
+    "sql": m.SqlRequest,
 }
+UNTYPED_REQUESTS: dict[str, str] = {
+    "putAdminSource": "a source's settings as in [[sources]], any type: a Mapping",
+    "putAdminConfigFile": "a file's bytes (application/octet-stream)",
+    "putAdminReviewKey": "{value}: one string, built by put_review_key",
+}
+"""Calls whose body has no model, and why."""
 Reads = type[BaseModel] | tuple[type[BaseModel], ...] | None
 RESPONSES: dict[str, dict[str, Reads]] = {
     "health": {"200": m.Health},
@@ -119,21 +162,40 @@ RESPONSES: dict[str, dict[str, Reads]] = {
     "setVisibility": {"200": m.SessionMetadata},
     "tombstone": {"200": m.Removed},
     "getTrace": {"200": (m.Trace, m.LettaTrace, m.OtlpTrace, m.AtifDocument)},
+    "getEvents": {"200": m.SessionEvents},
     "sessionReviews": {"200": m.ReviewsPage},
+    "getSessionByArchive": {"200": m.SessionMetadata},
+    "getTraceByArchive": {"200": (m.Trace, m.LettaTrace, m.OtlpTrace, m.AtifDocument)},
+    "getEventsByArchive": {"200": m.SessionEvents},
+    "sessionReviewsByArchive": {"200": m.ReviewsPage},
     "changes": {"200": m.ChangesPage},
     "allChanges": {"200": m.AllChangesPage},
     "search": {"200": m.SearchResults},
+    "sql": {"200": m.SqlResult},
+    "sqlSchema": {"200": m.SqlSchema},
+    "searchSessions": {"200": m.SessionList},
     "redactionRules": {"200": m.RedactionRules, "304": None},
+    "captureRules": {"200": m.CaptureRules, "304": None},
     "createToken": {"201": m.CreatedToken},
     "listTokens": {"200": m.TokenList},
     "revokeOwnerTokens": {"200": m.RevokedTokens},
     "revokeToken": {"200": m.RevokedToken},
     "adminJobs": {"200": m.JobsStatus},
     "adminSources": {"200": m.SourceList},
-    "adminSource": {"200": m.SourceStatus},
+    "adminSource": {"200": m.SourceDetail},
     "adminSourceRecords": {"200": m.RecordsPage},
     "adminReloadStatus": {"200": m.ConfigStatus},
     "adminReload": {"200": m.ReloadResult},
+    "adminConfig": {"200": m.RuntimeConfigStatus},
+    "patchAdminConfig": {"200": m.RuntimeWrite},
+    "putAdminConfigFile": {"200": m.RuntimeFileWrite},
+    "deleteAdminConfigFile": {"200": m.RuntimeFileWrite},
+    "putAdminSource": {"200": m.StoredSourceWrite, "201": m.StoredSourceWrite},
+    "deleteAdminSource": {"200": m.SourceDeleted},
+    "adminReviewKeys": {"200": m.ReviewKeys},
+    "putAdminReviewKey": {"200": m.ReviewKeyWrite, "201": m.ReviewKeyWrite},
+    "deleteAdminReviewKey": {"200": m.ReviewKeyDeleted},
+    "resealSecrets": {"200": m.ResealResult},
 }
 
 
@@ -215,6 +277,17 @@ def _item_schema(schema: Any, base: str) -> tuple[Any, str]:
 SCALARS: dict[str, type] = {"string": str, "integer": int, "number": float, "boolean": bool}
 
 
+def _takes_none(annotation: Any) -> bool:
+    """Whether a field's type, through Annotated, takes None."""
+    while get_origin(annotation) is typing.Annotated:
+        annotation = get_args(annotation)[0]
+    if annotation is type(None):
+        return True
+    if get_origin(annotation) in (Union, types.UnionType):
+        return any(_takes_none(a) for a in get_args(annotation))
+    return False
+
+
 def _strip(annotation: Any) -> Any:
     """A field's type through Optional and Annotated (`Open`)."""
     while True:
@@ -231,7 +304,7 @@ def _strip(annotation: Any) -> Any:
 
 
 def _literals(annotation: Any) -> set[Any] | None:
-    """The values a field's Literal allows (`Agent | str` allows Agent's), or None."""
+    """The values a field's Literal allows (`Format | str` allows Format's), or None."""
     annotation = _strip(annotation)
     origin = get_origin(annotation)
     if origin is Literal:
@@ -260,6 +333,12 @@ def _scalar(schema: Any, base: str, annotation: Any, where: str) -> list[str]:
         return []
     problems: list[str] = []
     allowed = set(schema["enum"]) if "enum" in schema else None
+    # A nullable enum lists null: the model must take None too, and then has the rest as its
+    # Literal.
+    if allowed is not None and None in allowed:
+        allowed.discard(None)
+        if not _takes_none(annotation):
+            problems.append(f"{where}: the spec allows null; the model does not")
     if "const" in schema:
         allowed = {schema["const"]}
     known = _literals(annotation)
@@ -297,6 +376,8 @@ def compare(schema: Any, base: str, model: type[BaseModel], where: str) -> list[
         if info is None:
             continue
         is_required = name in required
+        if is_required and (model.__name__, name) in OPTIONAL_HERE:
+            is_required = info.is_required()
         if info.is_required() != is_required:
             problems.append(
                 f"{where}.{name}: required in the {'spec' if is_required else 'model'} only"
@@ -346,11 +427,27 @@ def test_search_sends_every_filter_the_spec_takes() -> None:
     assert set(m.SearchRequest.model_fields) == set(ROUTES["search"].query)
 
 
+def _query_names(model: type[BaseModel]) -> set[str]:
+    return {info.alias or name for name, info in model.model_fields.items()}
+
+
+def test_search_sessions_sends_every_filter_the_spec_takes() -> None:
+    assert _query_names(m.SessionListRequest) == set(ROUTES["searchSessions"].query)
+
+
+def test_session_events_send_every_parameter_the_spec_takes() -> None:
+    assert _query_names(m.SessionEventsRequest) == set(ROUTES["getEventsByArchive"].query)
+    assert set(ROUTES["getEvents"].query) == {"owner", *ROUTES["getEventsByArchive"].query}
+
+
 @pytest.mark.parametrize("operation_id", sorted(ROUTES))
 def test_each_request_body_is_the_one_the_spec_takes(operation_id: str) -> None:
     operation = operations()[operation_id][2]
     body = operation.get("requestBody")
     if body is None:
+        assert operation_id not in REQUESTS
+        return
+    if operation_id in UNTYPED_REQUESTS:
         assert operation_id not in REQUESTS
         return
     schema = body["content"]["application/json"]["schema"]
@@ -427,10 +524,10 @@ def test_the_drift_check_looks_into_nested_objects() -> None:
 
 def test_the_drift_check_notices_an_enum_value_or_type_the_spec_changes() -> None:
     schema = copy.deepcopy(resolve({"$ref": "#/components/schemas/Upload"}, "openapi.yaml")[0])
-    schema["properties"]["agent"] = {"enum": ["claude-code", "amp"]}
+    schema["properties"]["format"] = {"enum": ["claude-code", "amp"]}
     schema["properties"]["offset"] = {"type": "string"}
     problems = compare(schema, "openapi.yaml", m.Upload, "Upload")
-    assert any(p.startswith("Upload.agent: the spec allows") for p in problems)
+    assert any(p.startswith("Upload.format: the spec allows") for p in problems)
     assert any(p.startswith("Upload.offset: the spec says string") for p in problems)
     identity = copy.deepcopy(resolve({"$ref": "#/components/schemas/Identity"}, "openapi.yaml")[0])
     identity["properties"]["scopes"]["items"] = {"enum": ["sessions:read"]}

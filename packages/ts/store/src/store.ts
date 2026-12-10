@@ -1,11 +1,12 @@
 import { StoreError } from "@seshi/model";
+import { BucketHttpError } from "./http-error";
 
 export interface ObjectStat {
   size: number;
-  /** The object's ETag, unquoted, as the backend reports it. For a single-part PUT on S3, R2
-   * and MinIO this is the MD5 of the body in hex, and the folder store uses the same MD5, which
-   * `publish` uses to verify without reading the object back. Absent only when a backend
-   * reports none. */
+  /** The object's ETag, unquoted, as the backend reports it. For a single-part PUT on S3 (unless
+   * the object is encrypted with SSE-KMS or SSE-C), R2 and MinIO this is the MD5 of the body in
+   * hex, and the folder store uses the same MD5: when it matches, `publish` verifies without
+   * reading the object back. Absent only when a backend reports none. */
   etag?: string;
   /** When the object was last written, ISO 8601 (S3's `Last-Modified`, the file's mtime).
    * Absent when the backend does not say. */
@@ -66,6 +67,30 @@ export interface ListResult {
   objects?: ListedKey[];
 }
 
+export interface ObjectVersion {
+  key: string;
+  versionId: string;
+  isLatest: boolean;
+  deleteMarker: boolean;
+}
+
+export interface ListVersionsOptions {
+  keyMarker?: string;
+  versionIdMarker?: string;
+  limit?: number;
+}
+
+export interface ListVersionsResult {
+  versions: ObjectVersion[];
+  truncated: boolean;
+  nextKeyMarker?: string;
+  nextVersionIdMarker?: string;
+}
+
+export type DeleteVersionOutcome = "deleted" | "not_found";
+
+export type StoreProvider = "aws-s3" | "s3-compatible";
+
 export interface Store {
   readonly url: string;
   /** The object and its ETag, or null when there is none. */
@@ -75,6 +100,14 @@ export interface Store {
   delete(key: string, options?: DeleteOptions): Promise<void>;
   /** Keys under `prefix`, in lexicographic order. */
   list(prefix: string, options?: ListOptions): Promise<ListResult>;
+  /** Object versions and delete markers under `prefix`, for stores with object versioning. */
+  listVersions?(prefix: string, options?: ListVersionsOptions): Promise<ListVersionsResult>;
+  /** Permanently remove a specific version or delete marker of `key`. Returns `"not_found"` when
+   * the store answered 404 so callers can verify via re-list before counting it as erased. */
+  deleteVersion?(key: string, versionId: string): Promise<DeleteVersionOutcome>;
+  /** Verify `key` round-trips to the exact request path this store will send; throws `StoreError`
+   * if not (for example an S3 key containing `.` or `..` segments). */
+  verifyVersionKey?(key: string): void;
 }
 
 export { StoreError };
@@ -98,21 +131,64 @@ export function isPreconditionFailed(err: unknown): err is PreconditionFailed {
 /** The bucket refused the request (S3's `403 AccessDenied`): the key in use may not do this
  * to this object. In serverless mode the bucket's permissions are the only roles (F11.4), so
  * this is how "not allowed" arrives. */
+export type StoreOperation =
+  | "read"
+  | "write"
+  | "stat"
+  | "delete"
+  | "list"
+  | "list_versions"
+  | "delete_version";
+
 export class AccessDenied extends StoreError {
   constructor(
-    readonly operation: "read" | "write" | "stat" | "delete" | "list",
+    readonly operation: StoreOperation,
     readonly key: string,
     cause?: unknown,
+    readonly provider?: StoreProvider,
   ) {
-    super(`${operation} ${key || "/"}: access denied`, cause);
+    // The service's reason, when it gave one: a key that is wrong (Azure's AuthenticationFailed,
+    // S3's SignatureDoesNotMatch) reads differently from one that may not do this.
+    const code = cause instanceof BucketHttpError ? cause.code : undefined;
+    super(`${operation} ${key || "/"}: access denied${code ? ` (${code})` : ""}`, cause);
     this.name = "AccessDenied";
   }
+}
+
+/** A store operation that failed for a reason other than a refusal, saying what failed and why
+ * (`read seshi.json: GET c/seshi.json: 404 ContainerNotFound: …`, `list owners/: Unable to
+ * connect`): callers print the message, not the cause. */
+export function storeFailure(what: string, cause: unknown): StoreError {
+  const why = cause instanceof Error ? cause.message : cause === undefined ? "" : String(cause);
+  return new StoreError(why ? `${what}: ${why}` : what, cause);
 }
 
 /** The `AccessDenied` behind `err`, following `cause`s; undefined when there is none. */
 export function accessDeniedIn(err: unknown): AccessDenied | undefined {
   for (let at: unknown = err, depth = 0; at instanceof Error && depth < 8; depth++) {
     if (at instanceof AccessDenied) return at;
+    at = (at as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/** The store does not support this operation (for example, Cloudflare R2 answering 501
+ * NotImplemented on ListObjectVersions). */
+export class StoreUnsupported extends StoreError {
+  constructor(
+    readonly operation: string,
+    message: string,
+    cause?: unknown,
+  ) {
+    super(message, cause);
+    this.name = "StoreUnsupported";
+  }
+}
+
+/** The `StoreUnsupported` behind `err`, following `cause`s; undefined when there is none. */
+export function storeUnsupportedIn(err: unknown): StoreUnsupported | undefined {
+  for (let at: unknown = err, depth = 0; at instanceof Error && depth < 8; depth++) {
+    if (at instanceof StoreUnsupported) return at;
     at = (at as { cause?: unknown }).cause;
   }
   return undefined;
@@ -169,5 +245,26 @@ export async function updateObject(
       if (!isPreconditionFailed(err) || attempt >= retries) throw err;
       await sleep(Math.min(200, 5 * 2 ** attempt) * (0.5 + Math.random()));
     }
+  }
+}
+
+/** Each object under `prefix`, by its name there, with its ETag when the listing says (S3,
+ * GCS and Azure do; the folder store does not, so callers `stat` for it). */
+export async function listNamed(
+  store: Store,
+  prefix: string,
+  keep: (name: string) => boolean = () => true,
+): Promise<{ name: string; etag?: string }[]> {
+  const out: { name: string; etag?: string }[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = await store.list(prefix, { startAfter: after, details: true });
+    const objects = page.objects ?? page.keys.map((key) => ({ key, etag: undefined }));
+    for (const { key, etag } of objects) {
+      const name = key.slice(prefix.length);
+      if (keep(name)) out.push({ name, ...(etag ? { etag } : {}) });
+    }
+    after = page.keys.at(-1);
+    if (!page.truncated || after === undefined) return out;
   }
 }

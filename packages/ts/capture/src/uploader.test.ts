@@ -1,15 +1,19 @@
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -20,16 +24,20 @@ import {
   type IngestOptions,
   OffsetMismatch,
   SessionConflict,
+  SessionExcluded,
   SessionRejected,
   type StaleSession,
   StoreError,
   type StoreSessionResult,
   type Upload,
+  VERSION,
 } from "@seshi/model";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withFound } from "./history";
+import { type CaptureRulesAnswer, readOrgRules } from "./org-rules";
 import { type CapturePaths, capturePaths } from "./paths";
-import { DEFAULT_RULES } from "./rules";
-import type { RulesSnapshot } from "./rules-cache";
+import { DEFAULT_RULES, decide } from "./rules";
+import { excludeRule, type RulesSnapshot, withServerLists } from "./rules-cache";
 import { type RetractOutcome, RetractRefused, type SessionSink, SignInNeeded } from "./sink";
 import { appendSpool } from "./spool";
 import {
@@ -43,6 +51,22 @@ import {
 import { sessionWord } from "./status";
 import { type PreRedactor, retractHash, Uploader, type UploaderOptions } from "./uploader";
 import { acquireUploaderLock, type HeldUploaderLock } from "./uploader-lock";
+
+/** Called after each read of a file, with where and how much it asked for, until it says it is
+ * done: to write over bytes the uploader has just read. */
+let afterRead: ((position: unknown, length: unknown) => boolean) | undefined;
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readSync: ((...args: unknown[]) => {
+      const n = (fs.readSync as (...all: unknown[]) => number)(...args);
+      if (afterRead?.(args[4], args[3])) afterRead = undefined;
+      return n;
+    }) as typeof fs.readSync,
+  };
+});
 
 /** A server in memory that keeps the upload protocol (X6.3, X4.6): a session's whole log until
  * it holds one with `minLines` lines, then chunks at its offset; a whole log that does not
@@ -197,10 +221,17 @@ const agent: CaptureAgent = {
   identify: (_path, head) => {
     const first = head.split("\n")[0];
     if (!first) return null;
-    const row = JSON.parse(first) as { id: string; cwd?: string; at?: string; parent?: string };
+    const row = JSON.parse(first) as {
+      id: string;
+      cwd?: string;
+      at?: string;
+      parent?: string;
+      folders?: string[];
+    };
     return {
       session_id: row.id,
       ...(row.cwd ? { cwd: row.cwd } : {}),
+      ...(row.folders ? { folders: row.folders } : {}),
       ...(row.at ? { started_at: row.at } : {}),
       ...(row.parent ? { parent_session_id: row.parent } : {}),
     };
@@ -290,16 +321,101 @@ describe("the upload protocol", () => {
     expect(server.uploads[0]).toMatchObject({ project: "dosu", branch: "wt" });
   });
 
+  it("says where the session ran: its remote without credentials, commit, folder and client", async () => {
+    const repo = join(dir, "app");
+    const folder = join(repo, "packages", "api");
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    mkdirSync(join(repo, ".git", "refs", "heads"), { recursive: true });
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(repo, ".git", "refs", "heads", "main"), `${sha}\n`);
+    writeFileSync(
+      join(repo, ".git", "config"),
+      '[remote "origin"]\n\turl = https://x-access-token:ghs_secret@github.com/acme/app.git\n',
+    );
+    writeFileSync(transcript(), line("one") + line("two"));
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: "s1",
+      transcript_path: transcript(),
+      cwd: folder,
+      harness_version: "2026.11.13-eacade1",
+      model: "auto-smart",
+    });
+    await uploader().pass();
+    expect(server.uploads[0]).toMatchObject({
+      project: "app",
+      branch: "main",
+      repo: "github.com/acme/app",
+      commit: sha,
+      path_in_repo: "packages/api",
+      client: `seshi/${VERSION} ${host.platform}-${process.arch}`,
+      harness_version: "2026.11.13-eacade1",
+      model: "auto-smart",
+    });
+    expect(JSON.stringify(server.uploads[0])).not.toContain("ghs_secret");
+    expect(JSON.stringify({ ...server.uploads[0], transcript: "" })).not.toContain(dir);
+
+    // At the repository's root: no folder. Outside any repository: no repo, commit or folder.
+    writeFileSync(transcript("s2"), line("one", "s2") + line("two", "s2"));
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: "s2",
+      transcript_path: transcript("s2"),
+      cwd: repo,
+    });
+    writeFileSync(transcript("s3"), line("one", "s3") + line("two", "s3"));
+    hooked("s3");
+    await uploader().pass();
+    const s2 = server.uploads.find((u) => u.session_id === "s2");
+    const s3 = server.uploads.find((u) => u.session_id === "s3");
+    expect(s2).toMatchObject({ repo: "github.com/acme/app", commit: sha });
+    expect(s2).not.toHaveProperty("path_in_repo");
+    expect(s2).not.toHaveProperty("harness_version");
+    for (const key of ["repo", "commit", "path_in_repo"]) expect(s3).not.toHaveProperty(key);
+    expect(s3?.client).toMatch(/^seshi\//);
+  });
+
+  it("names the commit the hook saw, not the one HEAD moved to before the upload", async () => {
+    const repo = join(dir, "app");
+    const later = "f".repeat(40);
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(repo, ".git", "HEAD"), `${later}\n`);
+    writeFileSync(transcript(), line("one") + line("two"));
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: "s1",
+      transcript_path: transcript(),
+      cwd: repo,
+      commit: "a".repeat(40),
+    });
+    await uploader().pass();
+    expect(server.uploads[0]?.commit).toBe("a".repeat(40));
+    expect(session().commit).toBe("a".repeat(40));
+  });
+
   it("sends the whole log first, then only new complete lines at the server's offset", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     hooked();
     const first = await uploader().pass();
     expect(first).toMatchObject({ taken: 1, uploaded: 1, queued: 0 });
     expect(server.uploads[0]).toMatchObject({
-      agent: "claude-code",
+      format: "claude-code",
       session_id: "s1",
       offset: 0,
-      format: "jsonl",
+      encoding: "jsonl",
       project: basename(dir),
       claims: { git_email: "me@acme.com", account_ids: { anthropic: "acct-1" } },
     });
@@ -431,6 +547,191 @@ describe("the upload protocol", () => {
     await uploader().pass();
     expect(server.uploads.map((u) => u.offset)).toEqual([0, Buffer.byteLength(first)]);
     expect(server.uploads[1]?.transcript).toBe(line("three"));
+  });
+
+  it("sends no further than an agent's log may be cut, whole or not", async () => {
+    // An agent whose pieces may end only after a line that says so.
+    const mark = '"text":"end"}\n';
+    const cutting: CaptureAgent = {
+      ...agent,
+      chunkOf: (text) => {
+        const at = text.lastIndexOf(mark);
+        return at === -1 ? "" : text.slice(0, at + mark.length);
+      },
+    };
+    writeFileSync(transcript(), line("one") + line("end") + line("two"));
+    hooked();
+    await uploader({ agents: [cutting] }).pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("end"));
+    appendFileSync(transcript(), line("end"));
+    hooked();
+    await uploader({ agents: [cutting] }).pass();
+    expect(server.uploads.at(-1)?.transcript).toBe(line("two") + line("end"));
+    expect(server.sessions.get("s1")?.text).toBe(
+      line("one") + line("end") + line("two") + line("end"),
+    );
+  });
+
+  it("goes past the cap when an agent's log may not be cut within it", async () => {
+    const mark = '"text":"end"}\n';
+    const cutting: CaptureAgent = {
+      ...agent,
+      chunkOf: (text, first) => {
+        const at = first ? text.indexOf(mark) : text.lastIndexOf(mark);
+        return at === -1 ? "" : text.slice(0, at + mark.length);
+      },
+    };
+    const long = line("x".repeat(250));
+    const options = { agents: [cutting], maxChunkBytes: Buffer.byteLength(long) - 10 };
+    writeFileSync(transcript(), line("one") + line("end"));
+    hooked();
+    await uploader(options).pass();
+    expect(session().stored).toBe(true);
+    // A piece the cap would end before its first line ends, where it may not be cut: it goes as
+    // far as the first place it may, not a later one close by.
+    const short = (text: string) => `${JSON.stringify({ text })}\n`;
+    appendFileSync(transcript(), long + short("end") + short("x") + short("end") + long);
+    hooked();
+    await uploader(options).pass();
+    expect(server.uploads[1]?.transcript).toBe(long + short("end"));
+  });
+
+  it.each([
+    ["any agent", agent],
+    [
+      "an agent that cuts its own pieces",
+      { ...agent, chunkOf: (text: string) => text.slice(0, text.lastIndexOf("\n") + 1) },
+    ],
+  ])("ends a piece at its bytes when a line isn't UTF-8, for %s", async (_, which) => {
+    // 0xff decodes to U+FFFD, three bytes for one: the next piece must still start after it.
+    const bad = Buffer.concat([
+      Buffer.from('{"text":"a'),
+      Buffer.from([0xff]),
+      Buffer.from('b"}\n'),
+    ]);
+    writeFileSync(transcript(), Buffer.concat([Buffer.from(line("one")), bad]));
+    hooked();
+    await uploader({ agents: [which] }).pass();
+    const size = Buffer.byteLength(line("one")) + bad.length;
+    expect(session().file_offset).toBe(size);
+    appendFileSync(transcript(), line("two"));
+    hooked();
+    await uploader({ agents: [which] }).pass();
+    expect(server.uploads.at(-1)?.transcript).toBe(line("two"));
+    expect(session().file_offset).toBe(size + Buffer.byteLength(line("two")));
+  });
+
+  it("sends a transcript whole again when another file takes its place at the same path", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    // Another file, longer, written in its place: not a continuation of what was sent.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    hooked();
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos") + line("tres"));
+    expect(server.uploads.at(-1)).toMatchObject({ offset: 0, replace: true });
+    // Growing after that is a continuation again.
+    appendFileSync(transcript(), line("cuatro"));
+    await uploader().pass();
+    expect(server.uploads.at(-1)?.offset).toBeGreaterThan(0);
+  });
+
+  it("sends a transcript whole again when a file of the same size takes its place", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    // As long as what was sent, so nothing looks new by its size.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos"));
+    expect(readFileSync(next).length).toBe(readFileSync(transcript()).length);
+    renameSync(next, transcript());
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos"));
+    // Untouched since, it is not read again.
+    const before = server.uploads.length;
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(before);
+  });
+
+  it("sends a transcript whole again when a copy that keeps the sent file's modified time takes its place", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    // A whole second, so the copy can be given the very same modified time.
+    const at = new Date("2026-10-31T00:00:00Z");
+    utimesSync(transcript(), at, at);
+    hooked();
+    await uploader().pass();
+    // Past the file system's clock tick, so the copy's changed time is its own.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // As `cp -p` or a restore from a backup leaves it: the same size and modified time.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos"));
+    utimesSync(next, at, at);
+    renameSync(next, transcript());
+    expect(statSync(transcript()).mtimeMs).toBe(at.getTime());
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("uno") + line("dos"));
+  });
+
+  it("sends nothing of bytes written over in place between reading them and checking them", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    const sent = Buffer.byteLength(line("one") + line("two"));
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    // Just after the new line is read, the same number of bytes is written over it.
+    const other = line("THREE");
+    afterRead = (position, length) => {
+      if (position !== sent || length !== Buffer.byteLength(line("three"))) return false;
+      const fd = openSync(transcript(), "r+");
+      try {
+        writeSync(fd, other, sent);
+      } finally {
+        closeSync(fd);
+      }
+      return true;
+    };
+    await uploader().pass();
+    expect(afterRead).toBeUndefined();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two"));
+    // The next pass sends what the file holds now.
+    await uploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two") + other);
+  });
+
+  it("appends nothing from a file that took the transcript's place after it was found pending", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    // Found pending as the same file; another takes its place just before its bytes are read:
+    // at the second look at its head, as the upload is prepared (the first is for its history,
+    // before it is found pending).
+    const replacement = line("uno") + line("dos") + line("tres") + line("cuatro");
+    let swap = true;
+    let looks = 0;
+    const swapping: CaptureAgent = {
+      ...agent,
+      identify: (path, head) => {
+        if (swap && ++looks === 2) {
+          swap = false;
+          const next = `${transcript()}.next`;
+          writeFileSync(next, replacement);
+          renameSync(next, transcript());
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await uploader({ agents: [swapping] }).pass();
+    expect(swap).toBe(false);
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two"));
+    await uploader({ agents: [swapping] }).pass();
+    expect(server.sessions.get("s1")?.text).toBe(replacement);
+    expect(server.uploads.at(-1)).toMatchObject({ offset: 0, replace: true });
   });
 
   it("forgets the last answer when offset_mismatch moves it to the end of the transcript", async () => {
@@ -599,6 +900,29 @@ describe("the upload protocol", () => {
     await uploader().pass();
     expect(server.sessions.has("s4")).toBe(true);
     expect(session("s4").error).toBeUndefined();
+  });
+
+  it("waits the server's Retry-After when it is busy, and sends no more that pass", async () => {
+    for (const id of ["b1", "b2", "b3"]) {
+      writeFileSync(transcript(id), line("one", id) + line("two", id));
+      hooked(id);
+    }
+    server.failNext = [new ServerError(429, "ingest_busy", "busy", undefined, 30_000)];
+    expect((await uploader().pass()).busyMs).toBe(30_000);
+    // One upload was sent and refused; the other two wait for the next pass.
+    expect(server.uploads).toHaveLength(1);
+    const refused = server.uploads[0]?.session_id as string;
+    expect(session(refused)).toMatchObject({ error: { code: "busy", permanent: false } });
+    // Busy is not a failure: the backoff does not grow.
+    expect(session(refused).failures).toBeUndefined();
+    // 30 s, not the 1 s backoff.
+    expect(session(refused).next_attempt_at).toBe(new Date(clock.getTime() + 30_000).toISOString());
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(3);
+    expect(server.sessions.has(refused)).toBe(false);
+    clock = new Date(clock.getTime() + 30_000);
+    await uploader().pass();
+    expect(server.sessions.has(refused)).toBe(true);
   });
 
   it("says upload failing after three failing passes in a row, and clears it on success", async () => {
@@ -812,12 +1136,15 @@ describe("the rules apply to the uploader too (F9.3)", () => {
         new Date(spooled++),
       );
 
+    // Lines as the agent writes them, saying the folder each was written in.
+    const lineIn = (cwd: string, text: string, id = "s1") =>
+      `${JSON.stringify({ id, cwd, text })}\n`;
     // Started in A and uploaded, then it works in B: the uploader stops sending its new bytes.
-    writeFileSync(transcript("s1"), line("one") + line("two"));
+    writeFileSync(transcript("s1"), lineIn(a, "one") + lineIn(a, "two"));
     entry("capture", "s1", a);
     await uploader().pass();
     expect(server.uploads).toHaveLength(1);
-    appendFileSync(transcript("s1"), line("secret B work"));
+    appendFileSync(transcript("s1"), lineIn(b, "secret B work"));
     entry("seen", "s1", b);
     const pass = await uploader().pass();
     expect(server.uploads).toHaveLength(1);
@@ -825,7 +1152,7 @@ describe("the rules apply to the uploader too (F9.3)", () => {
     expect(session("s1")).toMatchObject({ cwd: b, folders: [a, b] });
 
     // Started in B (skipped), then a hook in A: the whole log, B's work in it, is not sent.
-    writeFileSync(transcript("s2"), line("secret B work", "s2") + line("two", "s2"));
+    writeFileSync(transcript("s2"), lineIn(b, "secret B work", "s2") + lineIn(a, "two", "s2"));
     entry("seen", "s2", b);
     entry("capture", "s2", a);
     await uploader().pass();
@@ -911,6 +1238,1216 @@ describe("the rules apply to the uploader too (F9.3)", () => {
     expect(server.uploads).toHaveLength(0);
     expect(pass.queued).toBe(0);
     expect(Object.keys(readState(paths).sessions)).not.toContain("fake:agent-b");
+  });
+});
+
+/** A server that serves the org's capture rules (`GET /v1/capture/rules`). */
+class ListingServer extends FakeServer {
+  /** The list it serves; `null`: a server older than the route (404). */
+  list: string[] | null = [];
+  /** The tool-call redaction list it serves; undefined: a server older than that list. */
+  redact: string[] | undefined;
+  /** How many fetches fail first (the server unreachable). */
+  rulesFail = 0;
+  readonly rulesAsked: (string | undefined)[] = [];
+
+  async captureRules(etag?: string): Promise<CaptureRulesAnswer> {
+    this.rulesAsked.push(etag);
+    if (this.rulesFail > 0) {
+      this.rulesFail--;
+      throw new ServerError(503, "unavailable", "the server is down");
+    }
+    if (this.list === null) return "none";
+    const current = `"${createHash("sha256")
+      .update(JSON.stringify([this.list, this.redact]))
+      .digest("hex")}"`;
+    if (etag === current) return "unchanged";
+    return {
+      exclude: [...this.list],
+      ...(this.redact ? { redact_tool_calls: [...this.redact] } : {}),
+      etag: current,
+    };
+  }
+}
+
+describe("the server's exclude list (GET /v1/capture/rules)", () => {
+  let listing: ListingServer;
+  /** This machine's own capture.exclude. */
+  let local: string[];
+  beforeEach(() => {
+    listing = new ListingServer();
+    server = listing;
+    local = [];
+  });
+
+  /** An uploader whose rules are this machine's list and the server's copy, as `captureRules`
+   * gives them. */
+  const listed = (options: Partial<UploaderOptions> = {}) =>
+    uploader({
+      rules: async () =>
+        withServerLists(
+          {
+            rules: {
+              ...DEFAULT_RULES,
+              exclude: local.map((e) => excludeRule(e, dir)).filter((r) => r !== undefined),
+            },
+          },
+          paths,
+          dir,
+        ),
+      ...options,
+    });
+
+  /** A session `id` in folder `name` (made under the test's home), seen by a hook. */
+  function sessionIn(id: string, name: string, lines = ["one", "two"]): string {
+    const cwd = join(dir, name);
+    mkdirSync(cwd, { recursive: true });
+    writeFileSync(
+      transcript(id),
+      lines.map((text) => `${JSON.stringify({ id, cwd, text })}\n`).join(""),
+    );
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: id,
+      transcript_path: transcript(id),
+      cwd,
+    });
+    return cwd;
+  }
+
+  const uploaded = () => [...new Set(server.uploads.map((u) => u.session_id))].sort();
+
+  it("holds uploads to a server that serves a list until this machine has a copy of it", async () => {
+    sessionIn("s1", "app");
+    listing.rulesFail = 2;
+    const up = listed();
+    const first = await up.pass();
+    expect(server.uploads).toEqual([]);
+    expect(first.retrying).toBe(1);
+    expect(readOrgRules(paths)).toBeUndefined();
+    // Said at once: nothing goes until it clears.
+    expect(readState(paths).problems?.upload?.message).toContain("wait for its capture rules");
+    // Asked again only after a backoff, not on every pass.
+    await up.pass();
+    expect(listing.rulesAsked).toHaveLength(1);
+    clock = new Date(clock.getTime() + 1500);
+    await up.pass();
+    expect(server.uploads).toEqual([]);
+    clock = new Date(clock.getTime() + 5000);
+    const sent = await up.pass();
+    expect(sent.uploaded).toBe(1);
+    expect(readState(paths).problems?.upload).toBeUndefined();
+    expect(readOrgRules(paths)).toMatchObject({ server: "https://seshi.test", exclude: [] });
+  });
+
+  it("applies the server's list with this machine's own: either one keeps a session here", async () => {
+    // The server excludes a folder and a repository (named by its remote, in another form).
+    listing.list = [join(dir, "clients"), "github.com/Acme/Payroll"];
+    local = [join(dir, "mine")];
+    sessionIn("s-client", "clients/x");
+    sessionIn("s-mine", "mine");
+    sessionIn("s-app", "app");
+    const payroll = sessionIn("s-payroll", "payroll");
+    mkdirSync(join(payroll, ".git"));
+    writeFileSync(join(payroll, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(payroll, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme/payroll.git\n',
+    );
+    await listed().pass();
+    expect(uploaded()).toEqual(["s-app"]);
+    const copy = readOrgRules(paths);
+    expect(copy?.exclude).toEqual([join(dir, "clients"), "github.com/Acme/Payroll"]);
+    expect(copy?.etag).toMatch(/^"/);
+  });
+
+  it("keeps using its copy when a later fetch fails", async () => {
+    listing.list = [join(dir, "clients")];
+    sessionIn("s-app", "app");
+    const up = listed({ orgRulesRefreshMs: 60_000 });
+    await up.pass();
+    expect(uploaded()).toEqual(["s-app"]);
+
+    listing.rulesFail = 5;
+    clock = new Date(clock.getTime() + 120_000);
+    sessionIn("s-client", "clients/x");
+    sessionIn("s-other", "other");
+    await up.pass();
+    expect(listing.rulesAsked.length).toBeGreaterThan(1);
+    expect(uploaded()).toEqual(["s-app", "s-other"]);
+    // A new uploader (the next run) uses the copy on disk too.
+    clock = new Date(clock.getTime() + 120_000);
+    sessionIn("s-client2", "clients/y");
+    await listed().pass();
+    expect(uploaded()).toEqual(["s-app", "s-other"]);
+  });
+
+  it("asks with its copy's ETag, and takes a changed list at once", async () => {
+    sessionIn("s1", "clients/x", ["one", "two"]);
+    const up = listed({ orgRulesRefreshMs: 60_000 });
+    await up.pass();
+    expect(uploaded()).toEqual(["s1"]);
+    const etag = readOrgRules(paths)?.etag;
+
+    // Unchanged: asked with the ETag, nothing new written.
+    clock = new Date(clock.getTime() + 120_000);
+    appendFileSync(transcript("s1"), `${JSON.stringify({ id: "s1", text: "three" })}\n`);
+    hooked("s1", transcript("s1"));
+    await up.pass();
+    expect(listing.rulesAsked.at(-1)).toBe(etag);
+    expect(server.uploads).toHaveLength(2);
+
+    // The admin adds the folder: the next pass sends nothing more of the session.
+    listing.list = [join(dir, "clients")];
+    clock = new Date(clock.getTime() + 120_000);
+    appendFileSync(transcript("s1"), `${JSON.stringify({ id: "s1", text: "four" })}\n`);
+    hooked("s1", transcript("s1"));
+    await up.pass();
+    expect(server.uploads).toHaveLength(2);
+  });
+
+  it("fetches again at once when its copy is gone, rather than wait with no reason", async () => {
+    sessionIn("s1", "app");
+    const up = listed({ orgRulesRefreshMs: 60_000 });
+    await up.pass();
+    expect(uploaded()).toEqual(["s1"]);
+    rmSync(paths.orgRules);
+    sessionIn("s2", "app2");
+    await up.pass();
+    expect(listing.rulesAsked).toHaveLength(2);
+    expect(uploaded()).toEqual(["s1", "s2"]);
+  });
+
+  it("holds uploads, saying why, while its copy cannot be written", async () => {
+    sessionIn("s1", "app");
+    // A folder where the copy goes: the write fails.
+    mkdirSync(paths.orgRules, { recursive: true });
+    const lines: string[] = [];
+    const up = listed({ log: (l) => lines.push(l) });
+    const held = await up.pass();
+    expect(server.uploads).toEqual([]);
+    expect(held.retrying).toBe(1);
+    expect(lines.join("\n")).toContain(`cannot write ${paths.orgRules}`);
+    expect(readState(paths).uploader?.failures).toBe(1);
+    // Still held on the next pass, without asking again before the backoff.
+    await up.pass();
+    expect(listing.rulesAsked).toHaveLength(1);
+    expect(server.uploads).toEqual([]);
+
+    rmSync(paths.orgRules, { recursive: true });
+    clock = new Date(clock.getTime() + 60_000);
+    expect((await up.pass()).uploaded).toBe(1);
+  });
+
+  it("holds uploads while a changed list cannot replace the copy it has", async () => {
+    sessionIn("s1", "app");
+    const up = listed({ orgRulesRefreshMs: 60_000 });
+    await up.pass();
+    expect(uploaded()).toEqual(["s1"]);
+    // The admin lists a folder; this machine cannot write its copy over.
+    listing.list = [join(dir, "clients")];
+    const copy = readFileSync(paths.orgRules, "utf8");
+    rmSync(paths.orgRules);
+    mkdirSync(paths.orgRules);
+    clock = new Date(clock.getTime() + 120_000);
+    sessionIn("s-client", "clients/x");
+    await up.pass();
+    expect(uploaded()).toEqual(["s1"]);
+    // The old copy back on disk is not the server's list: still held.
+    rmSync(paths.orgRules, { recursive: true });
+    writeFileSync(paths.orgRules, copy);
+    await up.pass();
+    expect(uploaded()).toEqual(["s1"]);
+    // Once it can write, the new list applies.
+    clock = new Date(clock.getTime() + 120_000);
+    await up.pass();
+    expect(uploaded()).toEqual(["s1"]);
+    expect(readOrgRules(paths)?.exclude).toEqual([join(dir, "clients")]);
+    sessionIn("s-app", "app3");
+    await up.pass();
+    expect(uploaded()).toEqual(["s-app", "s1"]);
+  });
+
+  it("takes a 304 to a request with no copy as no answer, never as no list", async () => {
+    listing.list = [join(dir, "clients")];
+    listing.captureRules = async (etag?: string) => {
+      listing.rulesAsked.push(etag);
+      return "unchanged";
+    };
+    sessionIn("s-client", "clients/x");
+    const held = await listed().pass();
+    expect(held.retrying).toBe(1);
+    expect(server.uploads).toEqual([]);
+    expect(readOrgRules(paths)).toBeUndefined();
+  });
+
+  it("keeps the list read for this machine with its copy", async () => {
+    listing.list = ["~/clients", "acme/app"];
+    sessionIn("s1", "app");
+    await listed().pass();
+    expect(readOrgRules(paths)?.compiled).toEqual({
+      home: dir,
+      rules: [
+        { entry: "~/clients", path: join(dir, "clients") },
+        { entry: "acme/app", repo: "acme/app" },
+      ],
+      redact: [],
+    });
+  });
+
+  it("uploads as before to an older server without the route", async () => {
+    listing.list = null;
+    sessionIn("s1", "app");
+    await listed().pass();
+    expect(uploaded()).toEqual(["s1"]);
+    expect(readOrgRules(paths)).toMatchObject({ exclude: null });
+    // It has its answer for this server: a later failure holds nothing.
+    listing.rulesFail = 5;
+    clock = new Date(clock.getTime() + 10 * 60_000);
+    sessionIn("s2", "app2");
+    await listed().pass();
+    expect(uploaded()).toEqual(["s1", "s2"]);
+  });
+
+  it("does not take another server's copy as this server's", async () => {
+    listing.list = [];
+    sessionIn("s1", "app");
+    await listed().pass();
+    expect(uploaded()).toEqual(["s1"]);
+    // The machine signs in to another server, which cannot be reached yet.
+    const other = new ListingServer();
+    Object.defineProperty(other, "target", { value: "https://other.test" });
+    other.rulesFail = 1;
+    server = other;
+    sessionIn("s2", "app2");
+    await listed().pass();
+    expect(other.uploads).toEqual([]);
+  });
+
+  it("keeps a session an entry excluded off for good, when its folder or the list changes", async () => {
+    listing.list = ["acme/payroll"];
+    const app = sessionIn("s-pay", "app");
+    mkdirSync(join(app, ".git"));
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const remote = (url: string) =>
+      writeFileSync(join(app, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`);
+    remote("git@github.com:Acme/Payroll.git");
+    const up = listed({ orgRulesRefreshMs: 60_000 });
+    await up.pass();
+    expect(server.uploads).toEqual([]);
+    expect(session("s-pay").excluded).toMatchObject({
+      entry: "acme/payroll",
+      from: "server",
+      message: expect.stringContaining("the org excludes acme/payroll"),
+    });
+    expect(sessionWord(session("s-pay"))).toBe("excluded");
+
+    // The folder now points at another repository: the session stays off, a new one goes.
+    remote("https://github.com/acme/billing.git");
+    appendFileSync(transcript("s-pay"), `${JSON.stringify({ id: "s-pay", text: "more" })}\n`);
+    hooked("s-pay", transcript("s-pay"));
+    sessionIn("s-bill", "app");
+    await up.pass();
+    expect(uploaded()).toEqual(["s-bill"]);
+
+    // The entry goes from the list: still off.
+    listing.list = [];
+    clock = new Date(clock.getTime() + 120_000);
+    await up.pass();
+    expect(uploaded()).toEqual(["s-bill"]);
+  });
+
+  it("records the entry a hook found, from its spool entry", async () => {
+    writeFileSync(transcript("s1"), line("one") + line("two"));
+    appendSpool(paths, {
+      v: 1,
+      kind: "seen",
+      at: clock.toISOString(),
+      agent: "fake",
+      session_id: "s1",
+      cwd: dir,
+      transcript_path: transcript("s1"),
+      excluded: { entry: "~/x", from: "config", reason: "the org excludes ~/x (capture.exclude)" },
+    });
+    await listed().pass();
+    expect(session("s1").excluded).toEqual({
+      at: clock.toISOString(),
+      entry: "~/x",
+      from: "config",
+      message: "the org excludes ~/x (capture.exclude)",
+    });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("records a session only the sweep found in an excluded folder, and never sends it later", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    local = [join(dir, "clients")];
+    mkdirSync(join(dir, "clients"));
+    writeFileSync(
+      transcript("swept"),
+      `${JSON.stringify({ id: "swept", cwd: join(dir, "clients") })}\n${line("two", "swept")}`,
+    );
+    await listed().pass({ sweep: true });
+    expect(session("swept").excluded).toMatchObject({
+      entry: join(dir, "clients"),
+      from: "config",
+    });
+    local = [];
+    await listed().pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("judges a known session by the folder a sweep finds it in, a single one too", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      st.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        first_seen: "x",
+        path: transcript("s1"),
+        cwd: dir,
+      };
+    });
+    local = [join(dir, "clients")];
+    mkdirSync(join(dir, "clients"));
+    // Its find says it worked in clients alone (as one workspace in agy's summaries).
+    writeFileSync(
+      transcript("s1"),
+      `${JSON.stringify({ id: "s1", cwd: join(dir, "clients") })}\n${line("two")}`,
+    );
+    await listed().pass({ sweep: true });
+    expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("judges a session by the folder its log says it started in, beside the one it has", async () => {
+    local = [join(dir, "clients")];
+    mkdirSync(join(dir, "clients"));
+    // It started in clients; seshi first saw it somewhere else, after it moved.
+    writeFileSync(
+      transcript("s1"),
+      `${JSON.stringify({ id: "s1", cwd: join(dir, "clients") })}\n${line("two")}`,
+    );
+    await updateState(paths, (st) => {
+      st.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        first_seen: "x",
+        path: transcript("s1"),
+        cwd: dir,
+        parent_session_id: "none",
+      };
+    });
+    hooked("s1");
+    await listed().pass();
+    expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("judges a swept session by every folder its find names, and keeps them", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    local = [join(dir, "clients")];
+    for (const name of ["app", "clients", "other"]) mkdirSync(join(dir, name));
+    const write = (id: string, also: string) =>
+      writeFileSync(
+        transcript(id),
+        `${JSON.stringify({ id, cwd: join(dir, "app"), folders: [join(dir, "app"), join(dir, also)] })}\n${line("two", id)}`,
+      );
+    write("mounts-clients", "clients");
+    write("mounts-other", "other");
+    await listed().pass({ sweep: true });
+    expect(session("mounts-clients").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(uploaded()).toEqual(["mounts-other"]);
+    expect(session("mounts-other")).toMatchObject({
+      cwd: join(dir, "app"),
+      folders: [join(dir, "other"), join(dir, "app")],
+    });
+  });
+
+  it("takes the parent and folders a known session's find names over what a hook said", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // A hook named the root as its parent; the find names its own parent, and a second folder.
+      st.sessions["fake:kid"] = {
+        agent: "fake",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        parent_session_id: "root",
+      };
+    });
+    writeFileSync(
+      transcript("kid"),
+      `${JSON.stringify({ id: "kid", cwd: dir, parent: "mid", folders: [dir, join(dir, "b")] })}\n`,
+    );
+    await listed().pass({ sweep: true });
+    expect(session("kid")).toMatchObject({
+      parent_session_id: "mid",
+      cwd: dir,
+      folders: [dir, join(dir, "b")],
+    });
+  });
+
+  describe("the folders a transcript says its session moved to", () => {
+    // An agent whose lines say where the session moved (`{ moved }`), as Copilot CLI's do.
+    let onRead: (() => void) | undefined;
+    let onIdentify: ((path: string) => void) | undefined;
+    const moving: CaptureAgent = {
+      ...agent,
+      identify: (path, head) => {
+        onIdentify?.(path);
+        return agent.identify(path, head);
+      },
+      locate: (id) => (existsSync(transcript(id)) ? transcript(id) : undefined),
+      folders: (text) => {
+        onRead?.();
+        return text
+          .split("\n")
+          .filter((l) => l.includes('"moved"'))
+          .map((l) => (JSON.parse(l) as { moved: string }).moved);
+      },
+    };
+    const write = (path: string, rows: object[]) =>
+      writeFileSync(path, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const sent = () => server.uploads.map((u) => u.transcript).join("");
+    /** `path` with its line `n` written over in place, at the same length, by `row` (padded). */
+    const rewrite = (path: string, n: number, row: object) => {
+      const lines = readFileSync(path, "utf8").split("\n");
+      const was = lines[n] as string;
+      const bare = JSON.stringify({ ...row, pad: "" }).length;
+      lines[n] = JSON.stringify({ ...row, pad: "p".repeat(was.length - bare) });
+      expect(lines[n]?.length).toBe(was.length);
+      const ino = statSync(path).ino;
+      writeFileSync(path, lines.join("\n"));
+      expect(statSync(path).ino).toBe(ino);
+    };
+    /** A log longer than its first and last 4 KiB, with a line in the middle to write over. */
+    const long = (id: string, first: object) => [
+      first,
+      { id, text: "a".repeat(6000) },
+      { id, note: "n".repeat(300) },
+      { id, text: "b".repeat(6000) },
+    ];
+    const append = (path: string, row: object) => appendFileSync(path, `${JSON.stringify(row)}\n`);
+
+    beforeEach(async () => {
+      onRead = undefined;
+      onIdentify = undefined;
+      await updateState(paths, (st) => {
+        st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      });
+      local = [join(dir, "clients")];
+      for (const name of ["app", "clients", "other"]) mkdirSync(join(dir, name));
+    });
+
+    it("judges a session by each, before sending more of it", async () => {
+      for (const [id, to] of [
+        ["into-clients", "clients"],
+        ["into-other", "other"],
+      ] as const) {
+        write(transcript(id), [
+          { id, cwd: join(dir, "app") },
+          { id, text: "one" },
+          { id, moved: join(dir, to) },
+        ]);
+      }
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(session("into-clients").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(uploaded()).toEqual(["into-other"]);
+      expect(session("into-other")).toMatchObject({
+        cwd: join(dir, "other"),
+        folders: [join(dir, "app"), join(dir, "other")],
+      });
+    });
+
+    it("sends no line written after the transcript was read", async () => {
+      const path = transcript("live");
+      write(path, [
+        { id: "live", cwd: join(dir, "app") },
+        { id: "live", text: "one" },
+      ]);
+      // A hook found it (no sweep is due); the session moves while the uploader reads it.
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("live");
+      onRead = () => {
+        onRead = undefined;
+        appendFileSync(path, `${JSON.stringify({ id: "live", moved: join(dir, "clients") })}\n`);
+      };
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      expect(sent()).toContain('"one"');
+      expect(sent()).not.toContain("clients");
+      await up.pass();
+      expect(session("live").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(sent()).not.toContain("clients");
+    });
+
+    it("keeps a subagent out when its parent moved into an excluded folder in the same pass", async () => {
+      write(transcript("parent"), [
+        { id: "parent", cwd: join(dir, "app") },
+        { id: "parent", text: "one" },
+        { id: "parent", moved: join(dir, "clients") },
+      ]);
+      write(transcript("child"), [
+        { id: "child", cwd: join(dir, "app"), parent: "parent" },
+        { id: "child", text: "what the parent told it" },
+      ]);
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(uploaded()).toEqual([]);
+    });
+
+    it("judges a subagent by a parent seshi has no record of, from the parent's log", async () => {
+      write(transcript("old-parent"), [
+        { id: "old-parent", cwd: join(dir, "app") },
+        { id: "old-parent", moved: join(dir, "clients") },
+      ]);
+      // Older than the sweep looks back: never recorded.
+      const before = new Date("2026-09-01T00:00:00Z");
+      utimesSync(transcript("old-parent"), before, before);
+      write(transcript("child"), [
+        { id: "child", cwd: join(dir, "app"), parent: "old-parent" },
+        { id: "child", text: "what the parent told it" },
+      ]);
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(readState(paths).sessions["fake:old-parent"]).toBeUndefined();
+      expect(session("child").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(uploaded()).toEqual([]);
+    });
+
+    it("sends nothing from a file that replaced the one it read", async () => {
+      const path = transcript("swapped");
+      write(path, [
+        { id: "swapped", cwd: join(dir, "app") },
+        { id: "swapped", text: "one ".repeat(40) },
+      ]);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("swapped");
+      // Once the uploader has read it, another file takes its place before the upload reads it.
+      onRead = () => {
+        onRead = undefined;
+        onIdentify = () => {
+          onIdentify = undefined;
+          const next = `${path}.next`;
+          write(next, [
+            { id: "swapped", cwd: join(dir, "app") },
+            { id: "swapped", moved: join(dir, "clients") },
+            { id: "swapped", text: "secret" },
+          ]);
+          renameSync(next, path);
+        };
+      };
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      expect(sent()).not.toContain("clients");
+      await up.pass();
+      expect(session("swapped").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(sent()).not.toContain("secret");
+    });
+
+    it("sends nothing of a transcript rewritten in place, at the same length, once it was read", async () => {
+      const path = transcript("rewritten");
+      const clients = join(dir, "clients");
+      const was = { id: "rewritten", text: "x".repeat(200) };
+      const now = { id: "rewritten", moved: clients, text: "" };
+      now.text = "y".repeat(JSON.stringify(was).length - JSON.stringify(now).length);
+      write(path, [{ id: "rewritten", cwd: join(dir, "app") }, was]);
+      const { ino, size } = statSync(path);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("rewritten");
+      // Once the uploader has read it, the same file is written again before the upload reads
+      // it: as long as it was, with a line saying the session moved.
+      onRead = () => {
+        onRead = undefined;
+        onIdentify = () => {
+          onIdentify = undefined;
+          write(path, [{ id: "rewritten", cwd: join(dir, "app") }, now]);
+        };
+      };
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      expect(statSync(path)).toMatchObject({ ino, size });
+      expect(sent()).not.toContain("clients");
+      await up.pass();
+      expect(session("rewritten").excluded).toMatchObject({ entry: clients });
+      expect(sent()).not.toContain("clients");
+    });
+
+    it("keeps a session out when a grandparent turned capture off, through a parent known only on disk", async () => {
+      await updateState(paths, (st) => {
+        st.sessions["fake:gp"] = {
+          agent: "fake",
+          session_id: "gp",
+          first_seen: "x",
+          toggle: "off",
+        };
+      });
+      write(transcript("mid"), [{ id: "mid", cwd: join(dir, "app"), parent: "gp" }]);
+      const before = new Date("2026-09-01T00:00:00Z");
+      utimesSync(transcript("mid"), before, before);
+      write(transcript("kid"), [
+        { id: "kid", cwd: join(dir, "app"), parent: "mid" },
+        { id: "kid", text: "what came down from gp" },
+      ]);
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(readState(paths).sessions["fake:mid"]).toBeUndefined();
+      expect(uploaded()).toEqual([]);
+    });
+
+    it("finds a session that moved into a folder captured only by its own rule", async () => {
+      const rules: RulesSnapshot = {
+        rules: {
+          ...DEFAULT_RULES,
+          enabled: false,
+          paths: [{ path: join(dir, "other"), capture: true }],
+        },
+      };
+      write(transcript("opted"), [
+        { id: "opted", cwd: join(dir, "app") },
+        { id: "opted", moved: join(dir, "other") },
+        { id: "opted", text: "one" },
+      ]);
+      await uploader({ agents: [moving], rules: async () => rules }).pass({ sweep: true });
+      expect(uploaded()).toEqual(["opted"]);
+      expect(session("opted")).toMatchObject({ cwd: join(dir, "other") });
+    });
+
+    it("follows a known parent's own parent from its log, when nothing recorded it", async () => {
+      write(transcript("mid"), [{ id: "mid", cwd: join(dir, "app"), parent: "gp" }]);
+      const size = readFileSync(transcript("mid")).length;
+      await updateState(paths, (st) => {
+        st.sessions["fake:gp"] = {
+          agent: "fake",
+          session_id: "gp",
+          first_seen: "x",
+          toggle: "off",
+        };
+        // A hook saw the parent, all of it was sent, but not whose subagent it is: nothing of
+        // its own brings the uploader to read its log.
+        st.sessions["fake:mid"] = {
+          agent: "fake",
+          session_id: "mid",
+          first_seen: "x",
+          path: transcript("mid"),
+          sent_path: transcript("mid"),
+          stored: true,
+          file_offset: size,
+          server_offset: size,
+        };
+      });
+      write(transcript("kid"), [
+        { id: "kid", cwd: join(dir, "app"), parent: "mid" },
+        { id: "kid", text: "what came down from gp" },
+      ]);
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(uploaded()).toEqual([]);
+      expect(session("mid").parent_session_id).toBe("gp");
+    });
+
+    it("reads a line longer than a read at a time whole, not past it", async () => {
+      write(transcript("long"), [
+        { id: "long", cwd: join(dir, "app") },
+        { id: "long", moved: join(dir, "clients"), pad: "x".repeat(1_500_000) },
+        { id: "long", text: "one" },
+      ]);
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(session("long").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(uploaded()).toEqual([]);
+    });
+
+    it("reads a transcript rewritten in place from its start", async () => {
+      const path = transcript("rewritten");
+      write(path, [
+        { id: "rewritten", cwd: join(dir, "app") },
+        { id: "rewritten", text: "one" },
+      ]);
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true });
+      expect(uploaded()).toEqual(["rewritten"]);
+      // The same file, truncated and written again, longer, saying early on that it moved.
+      write(path, [
+        { id: "rewritten", cwd: join(dir, "app") },
+        { id: "rewritten", moved: join(dir, "clients") },
+        { id: "rewritten", text: "one, and more" },
+      ]);
+      await up.pass({ sweep: true });
+      expect(session("rewritten").excluded).toMatchObject({ entry: join(dir, "clients") });
+    });
+
+    it("sees a folder written into the middle of its log, before a piece that names none", async () => {
+      const path = transcript("own");
+      write(path, long("own", { id: "own", cwd: join(dir, "app") }));
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true });
+      expect(uploaded()).toEqual(["own"]);
+      // In place, between its first and last 4 KiB: it was in clients.
+      rewrite(path, 2, { id: "own", moved: join(dir, "clients") });
+      append(path, { id: "own", text: "two" });
+      await up.pass({ sweep: true });
+      expect(session("own").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(sent()).not.toContain('"two"');
+    });
+
+    it("sees a folder written into the middle of a parent's log", async () => {
+      write(transcript("mid"), long("mid", { id: "mid", cwd: join(dir, "app") }));
+      write(transcript("kid"), [
+        { id: "kid", cwd: join(dir, "app"), parent: "mid" },
+        { id: "kid", text: "one" },
+      ]);
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true });
+      expect(uploaded()).toContain("kid");
+      rewrite(transcript("mid"), 2, { id: "mid", moved: join(dir, "clients") });
+      append(transcript("kid"), { id: "kid", text: "two" });
+      await up.pass({ sweep: true });
+      expect(session("kid").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(sent()).not.toContain('"two"');
+    });
+
+    it("sends nothing when its log, or a parent's, is written over after it was read", async () => {
+      for (const over of ["own", "mid"] as const) {
+        const kid = `kid-${over}`;
+        const mid = `mid-${over}`;
+        write(transcript(mid), long(mid, { id: mid, cwd: join(dir, "app") }));
+        write(transcript(kid), long(kid, { id: kid, cwd: join(dir, "app"), parent: mid }));
+        await updateState(paths, (st) => {
+          st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+        });
+        hooked(kid);
+        const up = listed({ agents: [moving] });
+        await up.pass();
+        expect(uploaded()).toContain(kid);
+        append(transcript(kid), { id: kid, text: "two" });
+        hooked(kid);
+        // Once its history is read, just before its bytes are: a folder written in place into
+        // its own log or its parent's.
+        onRead = () => {
+          onRead = undefined;
+          onIdentify = (path) => {
+            if (path !== transcript(kid)) return;
+            onIdentify = undefined;
+            const log = over === "own" ? kid : mid;
+            rewrite(transcript(log), 2, { id: log, moved: join(dir, "clients") });
+          };
+        };
+        await up.pass();
+        expect(onIdentify, over).toBeUndefined();
+        expect(sent(), over).not.toContain('"two"');
+        hooked(kid);
+        await up.pass();
+        expect(session(kid).excluded, over).toMatchObject({ entry: join(dir, "clients") });
+        expect(sent(), over).not.toContain('"two"');
+      }
+    });
+
+    it("keeps to what its decision read, piece after piece, whatever is saved meanwhile", async () => {
+      const path = transcript("pieces");
+      write(path, [
+        { id: "pieces", cwd: join(dir, "app") },
+        { id: "pieces", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("pieces");
+      await listed({ agents: [moving] }).pass();
+      for (let i = 0; i < 6; i++) append(path, { id: "pieces", text: `more ${i}` });
+      hooked("pieces");
+      // Pieces of a line or two. After the first, another process (a `seshi upload` waiting for
+      // the uploader's lock) saves an older read of the log.
+      const sink: SessionSink = Object.create(server);
+      let calls = 0;
+      sink.ingest = async (upload, options) => {
+        if (calls++ === 0) {
+          await updateState(paths, (st) => {
+            const s = st.sessions["fake:pieces"];
+            if (s?.folders_read) s.folders_read = { ...s.folders_read, offset: 5, hash: "older" };
+          });
+        }
+        return server.ingest(upload, options);
+      };
+      await listed({ agents: [moving], maxChunkBytes: 120, sink: async () => sink }).pass();
+      expect(calls).toBeGreaterThan(1);
+      expect(sent()).toBe(readFileSync(path, "utf8"));
+    });
+
+    it("keeps to what its decision read before its first piece, too", async () => {
+      const path = transcript("first");
+      write(path, [
+        { id: "first", cwd: join(dir, "app") },
+        { id: "first", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("first");
+      const up = listed({ agents: [moving] });
+      // As its labels are saved, after it was judged: a line is written, and another process
+      // (a `seshi upload` waiting for the lock) saves its read of the log with that line in it.
+      type Save = (
+        key: string,
+        step: (s: SessionState) => void,
+      ) => Promise<SessionState | undefined>;
+      const holder = up as unknown as { save: Save };
+      const save = holder.save.bind(up);
+      let saved = false;
+      vi.spyOn(holder, "save").mockImplementation(async (key, step) => {
+        const probe = { agent: "fake", session_id: "first", first_seen: "x" } as SessionState;
+        step(probe);
+        if (!saved && probe.labels !== undefined) {
+          saved = true;
+          append(path, { id: "first", text: "late" });
+          const now = readFileSync(path);
+          await updateState(paths, (st) => {
+            const s = st.sessions[key];
+            if (!s?.folders_read) return;
+            const hash = createHash("sha256").update(now).digest("hex");
+            s.folders_read = { ...s.folders_read, offset: now.length, hash };
+          });
+        }
+        return save(key, step);
+      });
+      await up.pass();
+      expect(saved).toBe(true);
+      expect(sent()).toContain('"one"');
+      expect(sent()).not.toContain('"late"');
+    });
+
+    it("writes nothing to the state for a held session whose transcript says nothing new", async () => {
+      const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, enabled: false } };
+      write(transcript("held"), [
+        { id: "held", cwd: join(dir, "app") },
+        { id: "held", text: "one" },
+      ]);
+      // A hook reported it; the rules hold it, pass after pass.
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      });
+      hooked("held");
+      const up = uploader({ agents: [moving], rules: async () => rules });
+      await up.pass();
+      expect(session("held").folders_read).toBeDefined();
+      const saves = vi.spyOn(up as unknown as { save: () => unknown }, "save");
+      await up.pass();
+      expect(saves).not.toHaveBeenCalled();
+    });
+
+    it("reads a transcript that moved to another file from its start", async () => {
+      write(transcript("s1"), [
+        { id: "s1", cwd: join(dir, "app") },
+        { id: "s1", text: "one" },
+      ]);
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true });
+      expect(uploaded()).toEqual(["s1"]);
+      // The same session, now in another file that says early on that it moved.
+      rmSync(transcript("s1"));
+      write(transcript("s1-moved"), [
+        { id: "s1", cwd: join(dir, "app") },
+        { id: "s1", moved: join(dir, "clients") },
+        { id: "s1", text: "one" },
+        { id: "s1", text: "two" },
+      ]);
+      await up.pass({ sweep: true });
+      expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
+      expect(server.uploads).toHaveLength(1);
+    });
+  });
+
+  it("reads the parent a hook missed from the transcript before sending, with no sweep", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      st.sessions["fake:mom"] = {
+        agent: "fake",
+        session_id: "mom",
+        first_seen: "x",
+        toggle: "off",
+      };
+    });
+    writeFileSync(transcript("kid"), `${JSON.stringify({ id: "kid", cwd: dir, parent: "mom" })}\n`);
+    // A hook that could not read it said no parent.
+    hooked("kid");
+    await listed().pass();
+    expect(session("kid").parent_session_id).toBe("mom");
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("fills what a state entry lacks from a find with no log to read", () => {
+    const known: SessionState = { agent: "fake", session_id: "s1", first_seen: "x" };
+    expect(withFound(known, { cwd: "/w/app", parent_session_id: "p" })).toMatchObject({
+      cwd: "/w/app",
+      parent_session_id: "p",
+    });
+    expect(withFound({ ...known, cwd: "/w/other" }, { cwd: "/w/app" }).cwd).toBe("/w/other");
+  });
+
+  it("adds the parent a known session's transcript names", async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    writeFileSync(transcript("kid"), `${JSON.stringify({ id: "kid", cwd: dir, parent: "mom" })}\n`);
+    // A hook that could not read it said no parent.
+    hooked("kid");
+    await listed().pass({ sweep: true });
+    expect(session("kid").parent_session_id).toBe("mom");
+  });
+
+  it("settles a session the server refuses as excluded, and sends it no more", async () => {
+    sessionIn("s1", "app");
+    listing.failNext = [new SessionExcluded()];
+    const result = await listed().pass();
+    expect(result.uploaded).toBe(0);
+    expect(session("s1")).toMatchObject({
+      excluded: { message: expect.stringContaining("exclude list") },
+    });
+    expect(session("s1").error).toBeUndefined();
+    expect(session("s1").next_attempt_at).toBeUndefined();
+    expect(sessionWord(session("s1"))).toBe("excluded by the server");
+
+    appendFileSync(transcript("s1"), `${JSON.stringify({ id: "s1", text: "three" })}\n`);
+    hooked("s1", transcript("s1"));
+    const later = await listed().pass();
+    expect(server.uploads).toHaveLength(1);
+    expect(later).toMatchObject({ queued: 0, retrying: 0 });
+  });
+
+  it("removes what the hooks kept beside a session the server excluded", async () => {
+    const kept = join(paths.dir, "kept", "fake", "s1");
+    const composing: CaptureAgent = {
+      ...agent,
+      compose: {
+        current: () => false,
+        path: () => join(kept, "transcript.jsonl"),
+        update: (_id, path) => path,
+      },
+    };
+    sessionIn("s1", "app");
+    listing.failNext = [new SessionExcluded()];
+    const up = listed({ agents: [composing] });
+    await up.pass();
+    expect(session("s1").excluded).toBeDefined();
+    mkdirSync(join(kept, "results"), { recursive: true });
+    writeFileSync(join(kept, "results", "r1.json"), "{}");
+    await up.pass({ sweep: true });
+    expect(existsSync(kept)).toBe(false);
+  });
+
+  describe("and its tool-call redaction list", () => {
+    /** A stand-in for an agent's pass: every `text` field replaced. */
+    const pass = (text: string) => text.replace(/"text":"[^"]*"/g, '"text":"[redacted:tool-call]"');
+    const redacting: CaptureAgent = { ...agent, redactToolCalls: pass };
+    const transcriptOf = (id: string) =>
+      server.uploads
+        .filter((u) => u.session_id === id)
+        .map((u) => u.transcript)
+        .join("");
+
+    it("redacts a session in a place the server lists, joined with this machine's list", async () => {
+      listing.redact = ["~/labs"];
+      sessionIn("s1", "labs");
+      sessionIn("s2", "app");
+      const up = listed({ agents: [redacting] });
+      await up.pass();
+      expect(transcriptOf("s1")).toContain("[redacted:tool-call]");
+      expect(transcriptOf("s1")).not.toContain('"one"');
+      expect(transcriptOf("s2")).toContain('"one"');
+      expect(readOrgRules(paths)).toMatchObject({ redact_tool_calls: ["~/labs"] });
+      expect(readOrgRules(paths)?.compiled?.redact).toEqual([
+        { entry: "~/labs", path: join(dir, "labs") },
+      ]);
+    });
+
+    it("names the entry and the server it came from", async () => {
+      listing.redact = ["~/labs"];
+      sessionIn("s1", "labs");
+      await listed({ agents: [redacting] }).pass();
+      const snapshot = withServerLists({ rules: DEFAULT_RULES }, paths, dir);
+      const decision = decide(
+        { rules: snapshot.rules, place: { cwd: join(dir, "labs") } },
+        "linux",
+      );
+      expect(decision.redacted).toEqual({
+        entry: "~/labs",
+        from: "server",
+        server: "https://seshi.test",
+      });
+      expect(decision.redact_tool_calls).toBe(
+        "the org redacts tool calls in ~/labs (https://seshi.test's [capture] redact_tool_calls)",
+      );
+    });
+
+    it("excludes rather than redacts a place on both of the server's lists", async () => {
+      listing.list = ["~/labs"];
+      listing.redact = ["~/labs"];
+      sessionIn("s1", "labs");
+      await listed({ agents: [redacting] }).pass();
+      expect(server.uploads).toEqual([]);
+    });
+
+    it("uploads as before from a server older than the list", async () => {
+      sessionIn("s1", "labs");
+      await listed({ agents: [redacting] }).pass();
+      expect(transcriptOf("s1")).toContain('"one"');
+      expect(readOrgRules(paths)?.redact_tool_calls).toBeUndefined();
+    });
+
+    it("takes a changed list at the next fetch", async () => {
+      sessionIn("s1", "labs");
+      const up = listed({ agents: [redacting], orgRulesRefreshMs: 60_000 });
+      await up.pass();
+      expect(transcriptOf("s1")).toContain('"one"');
+      listing.redact = ["~/labs"];
+      clock = new Date(clock.getTime() + 120_000);
+      sessionIn("s2", "labs");
+      await up.pass();
+      expect(readOrgRules(paths)?.redact_tool_calls).toEqual(["~/labs"]);
+      expect(transcriptOf("s2")).not.toContain('"one"');
+    });
+  });
+});
+
+describe("a subagent whose root stands in for its parent", () => {
+  /** A hook's capture of subagent `id`, its root standing in for its parent unless `parent`. */
+  const hookedUnder = (id: string, parent?: string) =>
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: id,
+      transcript_path: transcript(id),
+      cwd: dir,
+      parent_session_id: parent ?? "root",
+      ...(parent ? {} : { parent_stand_in: true as const }),
+    });
+  beforeEach(async () => {
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+      st.sessions["fake:root"] = { agent: "fake", session_id: "root", first_seen: "x" };
+    });
+    writeFileSync(transcript("kid"), line("one", "kid") + line("two", "kid"));
+  });
+
+  it("waits for its own parent while another session under that root has capture off", async () => {
+    await updateState(paths, (st) => {
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+    expect(session("kid")).toMatchObject({ parent_session_id: "root", parent_stand_in: true });
+    // Its own parent, once known, is the one capture is off for.
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+    expect(session("kid").parent_session_id).toBe("mid");
+    expect(session("kid")).not.toHaveProperty("parent_stand_in");
+  });
+
+  it.each([
+    ["paused", { frozen: { at: "x", offset: 0 } }],
+    ["kept out", { excluded: { at: "x", message: "excluded", entry: "/secret" } }],
+    ["in a folder the root was not", { cwd: "/elsewhere" }],
+  ] as const)(
+    "waits for its own parent while another session under that root was %s",
+    async (_, more) => {
+      await updateState(paths, (st) => {
+        st.sessions["fake:mid"] = {
+          agent: "fake",
+          session_id: "mid",
+          first_seen: "x",
+          parent_session_id: "root",
+          ...more,
+        };
+      });
+      hookedUnder("kid");
+      await uploader().pass();
+      expect(server.uploads).toEqual([]);
+      expect(session("kid")).toMatchObject({ parent_stand_in: true });
+    },
+  );
+
+  it("waits while a parent further up stands in, and another under that root has capture off", async () => {
+    await updateState(paths, (st) => {
+      // Its own parent is known; that one's is the root standing in.
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        parent_stand_in: true,
+      };
+      st.sessions["fake:other"] = {
+        agent: "fake",
+        session_id: "other",
+        first_seen: "x",
+        parent_session_id: "root",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("does not wait on a session under the parent it knows", async () => {
+    await updateState(paths, (st) => {
+      // Its parent is known; that one's is the root standing in. Under that parent too, a
+      // session with capture off, which cannot be the parent's parent.
+      st.sessions["fake:mid"] = {
+        agent: "fake",
+        session_id: "mid",
+        first_seen: "x",
+        parent_session_id: "root",
+        parent_stand_in: true,
+      };
+      st.sessions["fake:sibling"] = {
+        agent: "fake",
+        session_id: "sibling",
+        first_seen: "x",
+        parent_session_id: "mid",
+        toggle: "off",
+      };
+    });
+    hookedUnder("kid", "mid");
+    await uploader().pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["kid"]);
+  });
+
+  it("is sent at once when nothing under that root has capture off", async () => {
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["kid"]);
+  });
+
+  it("keeps a parent it knows when a later hook has only the root", async () => {
+    hookedUnder("kid", "mid");
+    hookedUnder("kid");
+    await uploader().pass();
+    expect(session("kid").parent_session_id).toBe("mid");
+    expect(session("kid")).not.toHaveProperty("parent_stand_in");
   });
 });
 
@@ -1031,6 +2568,64 @@ describe("a pause stops sessions where they are (F9.5, revised 15 Nov 2026)", ()
       readFileSync(moved).subarray(0, cut).toString("utf8"),
     );
     expect(Buffer.byteLength(server.sessions.get("s1")?.text ?? "")).toBeLessThanOrEqual(cut);
+  });
+
+  it("keeps what the server has when another file takes a paused session's place", async () => {
+    writeFileSync(transcript(), head);
+    hooked();
+    await uploader().pass();
+    await pauseNow();
+    // Another file in its place, longer: its first lines are not the ones the server has.
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    hooked();
+    await uploader().pass({ sweep: true });
+    expect(server.uploads).toHaveLength(1);
+    expect(server.sessions.get("s1")?.text).toBe(head);
+  });
+
+  it("counts no work for a paused session whose file was replaced, a rebuild due or not", async () => {
+    writeFileSync(transcript(), head);
+    hooked();
+    await uploader().pass();
+    await pauseNow();
+    const next = `${transcript()}.next`;
+    writeFileSync(next, line("uno") + line("dos") + line("tres"));
+    renameSync(next, transcript());
+    await updateState(paths, (s) => {
+      (s.sessions["fake:s1"] as SessionState).rebuild = { at: clock.toISOString(), key: "k1" };
+    });
+    expect(await uploader().pass()).toMatchObject({ uploaded: 0, queued: 0 });
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it("rebuilds a paused session only from the file it was sent from", async () => {
+    writeFileSync(transcript(), head);
+    hooked();
+    await uploader().pass();
+    await pauseNow();
+    await updateState(paths, (s) => {
+      (s.sessions["fake:s1"] as SessionState).rebuild = { at: clock.toISOString(), key: "k1" };
+    });
+    // Found due as the same file; another takes its place just before the rebuild reads it.
+    let swap = true;
+    const swapping: CaptureAgent = {
+      ...agent,
+      identify: (path, text) => {
+        if (swap) {
+          swap = false;
+          const next = `${transcript()}.next`;
+          writeFileSync(next, line("uno") + line("dos") + line("tres"));
+          renameSync(next, transcript());
+        }
+        return agent.identify(path, text);
+      },
+    };
+    await uploader({ agents: [swapping] }).pass();
+    expect(swap).toBe(false);
+    expect(server.uploads).toHaveLength(1);
+    expect(server.sessions.get("s1")?.text).toBe(head);
   });
 
   it("keeps a session started during a pause off, by hook, by sweep or first seen after it", async () => {
@@ -1180,6 +2775,7 @@ describe("retraction (F9.7)", () => {
     hooked();
     await uploader().pass();
     const secret = session().secret;
+    expect(session().stored_at).toBeDefined();
     await turnOff();
     const pass = await uploader().pass();
     expect(pass.retracted).toBe(1);
@@ -1187,6 +2783,7 @@ describe("retraction (F9.7)", () => {
     expect(server.sessions.get("s1")?.gone).toBe(true);
     expect(session()).toMatchObject({ retract: "done", generation: 1, last_status: "retracted" });
     expect(session().secret).toBeUndefined();
+    expect(session().stored_at).toBeUndefined();
 
     await updateState(paths, (s) => {
       (s.sessions["fake:s1"] as SessionState).toggle = "on";
@@ -1295,6 +2892,154 @@ describe("retraction (F9.7)", () => {
     await turnOff("s2");
     await uploader().pass();
     expect(session("s2")).toMatchObject({ retract: "done", generation: 1 });
+  });
+});
+
+describe("labels", () => {
+  /** The uploader's own environment, changed as a test goes. */
+  let env: Record<string, string>;
+  beforeEach(() => {
+    env = {};
+    host = { ...host, env };
+  });
+  const labelSnapshot = (): RulesSnapshot => ({
+    rules: DEFAULT_RULES,
+    labels: { labels: { team: "platform", "dosu.project": { env: "DOSU_PROJECT" } }, paths: [] },
+  });
+
+  it("sends the labels a hook pinned at first sight with every upload, whatever came later", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    let spooled = 0;
+    const spool = (labels: Record<string, string>) =>
+      appendSpool(
+        paths,
+        {
+          v: 1,
+          kind: "capture",
+          at: clock.toISOString(),
+          agent: "fake",
+          event: "Stop",
+          session_id: "s1",
+          transcript_path: transcript(),
+          cwd: dir,
+          labels,
+        },
+        new Date(clock.getTime() + ++spooled),
+      );
+    // Two hooks ran before the uploader took the spool: the first one's labels stay.
+    spool({ "dosu.project": "first" });
+    spool({ "dosu.project": "second" });
+    const run = uploader({ rules: async () => labelSnapshot() });
+    await run.pass();
+    expect(session().labels).toEqual({ "dosu.project": "first" });
+    expect(server.uploads[0]?.labels).toEqual({ "dosu.project": "first" });
+    // Later the environment and the hooks say otherwise: the session's labels do not move.
+    writeFileSync(transcript(), line("one") + line("two") + line("three"));
+    spool({ "dosu.project": "third" });
+    env.DOSU_PROJECT = "env-now";
+    await run.pass();
+    expect(server.uploads).toHaveLength(2);
+    expect(server.uploads[1]?.labels).toEqual({ "dosu.project": "first" });
+    expect(session().labels).toEqual({ "dosu.project": "first" });
+  });
+
+  it("sends none for a session pinned with none", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: "s1",
+      transcript_path: transcript(),
+      cwd: dir,
+      labels: {},
+    });
+    await uploader({ rules: async () => labelSnapshot() }).pass();
+    expect(server.uploads[0]).not.toHaveProperty("labels");
+    expect(session().labels).toEqual({});
+  });
+
+  it("resolves a session the sweep found with its own environment and the session's folder", async () => {
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-15T00:00:00Z" };
+    });
+    writeFileSync(
+      transcript("swept"),
+      `${JSON.stringify({ id: "swept", cwd: dir, at: "2026-10-20T00:00:00Z" })}\n${JSON.stringify({ id: "swept" })}\n`,
+    );
+    env.DOSU_PROJECT = "github.com/acme/uploader-env";
+    await uploader({
+      rules: async () => ({
+        ...labelSnapshot(),
+        labels: {
+          labels: { team: "platform", "dosu.project": { env: "DOSU_PROJECT" } },
+          paths: [{ path: dir, labels: { folder: "yes" } }],
+        },
+      }),
+    }).pass({ sweep: true });
+    const expected = {
+      team: "platform",
+      "dosu.project": "github.com/acme/uploader-env",
+      folder: "yes",
+    };
+    expect(session("swept").labels).toEqual(expected);
+    expect(session("swept").labels_by).toBe("uploader");
+    expect(server.uploads.find((u) => u.session_id === "swept")?.labels).toEqual(expected);
+  });
+
+  it("lets a hook's labels replace those the uploader resolved, until the session is sent", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    writeFileSync(transcript("s2"), line("one", "s2") + line("two", "s2"));
+    // The sweep got to both before their hooks' entries reached the spool; s2 went up since.
+    await updateState(paths, (st) => {
+      for (const [id, sent] of [
+        ["s1", false],
+        ["s2", true],
+      ] as const) {
+        st.sessions[`fake:${id}`] = {
+          agent: "fake",
+          session_id: id,
+          path: transcript(id),
+          cwd: dir,
+          first_seen: clock.toISOString(),
+          labels: { "dosu.project": "from-uploader" },
+          labels_by: "uploader",
+          ...(sent ? { sent: true } : {}),
+        };
+      }
+    });
+    for (const id of ["s1", "s2"]) {
+      appendSpool(paths, {
+        v: 1,
+        kind: "capture",
+        at: clock.toISOString(),
+        agent: "fake",
+        event: "Stop",
+        session_id: id,
+        transcript_path: transcript(id),
+        cwd: dir,
+        labels: { "dosu.project": "from-hook" },
+      });
+    }
+    await uploader({ rules: async () => labelSnapshot() }).pass();
+    expect(session().labels).toEqual({ "dosu.project": "from-hook" });
+    expect(session()).not.toHaveProperty("labels_by");
+    expect(server.uploads.find((u) => u.session_id === "s1")?.labels).toEqual({
+      "dosu.project": "from-hook",
+    });
+    expect(session("s2").labels).toEqual({ "dosu.project": "from-uploader" });
+  });
+
+  it("resolves and pins labels for a session no hook resolved them for", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    env.DOSU_PROJECT = "github.com/acme/app";
+    await uploader({ rules: async () => labelSnapshot() }).pass();
+    const expected = { team: "platform", "dosu.project": "github.com/acme/app" };
+    expect(session().labels).toEqual(expected);
+    expect(server.uploads[0]?.labels).toEqual(expected);
   });
 });
 
@@ -1559,7 +3304,7 @@ describe("resending stale sessions (X4.9)", () => {
     clock = new Date(clock.getTime() + ms);
   };
   const staleAt = (current: string) => {
-    server.staleList = [{ agent: "claude-code", session_id: "s1", built_with: "1", current }];
+    server.staleList = [{ format: "claude-code", session_id: "s1", built_with: "1", current }];
   };
   const rebuilds = () => server.uploads.filter((u) => u.rebuild);
 
@@ -1624,8 +3369,8 @@ describe("resending stale sessions (X4.9)", () => {
     hooked("s2");
     await uploader().pass();
     server.staleList = [
-      { agent: "claude-code", session_id: "s1", current: "2" },
-      { agent: "claude-code", session_id: "s2", current: "2" },
+      { format: "claude-code", session_id: "s1", current: "2" },
+      { format: "claude-code", session_id: "s2", current: "2" },
     ];
     await updateState(paths, (s) => {
       (s.sessions["fake:s1"] as SessionState).toggle = "off";
@@ -1736,5 +3481,130 @@ describe("resending stale sessions (X4.9)", () => {
     });
     expect(session().rebuild).toBeUndefined();
     expect(session().rebuilt_for).toBeUndefined();
+  });
+});
+
+describe("redacting tool calls (capture.redact_tool_calls)", () => {
+  /** A stand-in for an agent's pass: every `text` field replaced, so nearly every line changes
+   * length, as a real pass changes every tool call's. */
+  const pass = (text: string) => text.replace(/"text":"[^"]*"/g, '"text":"[redacted:tool-call]"');
+  const redacting: CaptureAgent = { ...agent, redactToolCalls: pass };
+  const listed = (extra: Partial<RulesSnapshot["rules"]> = {}): RulesSnapshot => ({
+    rules: { ...DEFAULT_RULES, redactToolCalls: [{ entry: "~/labs", path: dir }], ...extra },
+  });
+  const redactingUploader = (options: Partial<UploaderOptions> = {}) =>
+    uploader({ agents: [redacting], rules: async () => listed(), ...options });
+  const texts = ["one", "a much longer line of tool output", "x", "and a fourth one", "five"];
+
+  it("runs the agent's pass on every piece of a long session, before pre-redaction, at the server's offsets", async () => {
+    const seen: string[] = [];
+    const preRedact: PreRedactor = {
+      redact: ({ text }) => {
+        seen.push(text);
+        return { text };
+      },
+    };
+    const whole = texts
+      .slice(0, 4)
+      .map((t) => line(t))
+      .join("");
+    writeFileSync(transcript(), whole);
+    hooked();
+    await redactingUploader({ preRedact, maxChunkBytes: 1 }).pass();
+    // Sent whole first; the rest goes in chunks once the server holds it.
+    appendFileSync(transcript(), line(texts[4] as string) + line("six") + line("seven"));
+    hooked();
+    await redactingUploader({ preRedact, maxChunkBytes: 1 }).pass();
+    const all = [...texts, "six", "seven"].map((t) => line(t)).join("");
+    expect(server.uploads.length).toBeGreaterThanOrEqual(4);
+    // Pre-redaction (the org's patterns, sensitive files) only ever saw what the pass left.
+    for (const text of seen) for (const t of texts) expect(text).not.toContain(`"${t}"`);
+    // Each chunk went at the end of what the server held, counted in redacted bytes.
+    let end = 0;
+    for (const upload of server.uploads) {
+      expect(upload.offset ?? 0).toBe(end);
+      end += Buffer.byteLength(upload.transcript);
+    }
+    expect(server.sessions.get("s1")?.text).toBe(pass(all));
+    expect(session()).toMatchObject({
+      aligned: false,
+      file_offset: Buffer.byteLength(all),
+      server_offset: Buffer.byteLength(pass(all)),
+    });
+  });
+
+  it("replaces whole, through the pass, when the transcript was rewritten", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await redactingUploader().pass();
+    writeFileSync(transcript(), line("uno"));
+    await redactingUploader().pass();
+    expect(server.uploads.at(-1)).toMatchObject({
+      offset: 0,
+      replace: true,
+      transcript: pass(line("uno")),
+    });
+    expect(server.sessions.get("s1")?.text).toBe(pass(line("uno")));
+  });
+
+  it("resends whole through the pass (seshi capture resend), extending nothing it did not send", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await redactingUploader().pass();
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    await redactingUploader().pass();
+    const stored = server.sessions.get("s1")?.text;
+    await updateState(paths, (s) => {
+      (s.sessions["fake:s1"] as SessionState).rebuild = { at: clock.toISOString(), key: "k1" };
+    });
+    await redactingUploader().pass();
+    const rebuild = server.uploads.filter((u) => u.rebuild);
+    expect(rebuild).toHaveLength(1);
+    // The pass gives a log what it gave its pieces: the rebuild is what the server held.
+    expect(rebuild[0]?.transcript).toBe(stored);
+    expect(stored).toBe(pass(line("one") + line("two") + line("three")));
+    expect(session().aligned).toBe(false);
+    expect(session().rebuild).toBeUndefined();
+  });
+
+  it("recovers from an offset the server disagrees with by sending the whole log again", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await redactingUploader().pass();
+    // The server lost the end of what it held.
+    const held = server.sessions.get("s1") as { text: string };
+    held.text = held.text.slice(0, held.text.indexOf("\n") + 1);
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    await redactingUploader().pass();
+    expect(server.sessions.get("s1")?.text).toBe(pass(line("one") + line("two") + line("three")));
+  });
+
+  it("sends nothing of such a session when the agent has no pass, and says why", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    const outcome = await uploader({ rules: async () => listed() }).pass();
+    expect(server.uploads).toHaveLength(0);
+    expect(outcome.failed).toBe(1);
+    expect(session().error).toMatchObject({ code: "tool_calls_not_redactable", permanent: true });
+  });
+
+  it("sends nothing of a place on both lists: exclusion wins", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    const both = listed({ exclude: [{ entry: "~/labs", path: dir }] });
+    await uploader({ agents: [redacting], rules: async () => both }).pass();
+    expect(server.uploads).toHaveLength(0);
+  });
+
+  it("leaves a session elsewhere as it is", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    const elsewhere: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, redactToolCalls: [{ entry: "/other", path: "/other" }] },
+    };
+    await uploader({ agents: [redacting], rules: async () => elsewhere }).pass();
+    expect(server.uploads[0]?.transcript).toBe(line("one") + line("two"));
   });
 });

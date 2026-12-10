@@ -15,11 +15,13 @@ import pytest
 from seshi import (
     AllChangesPage,
     AsyncSeshiClient,
+    ConfigRejected,
     Forbidden,
     LettaTrace,
     NotWritten,
     OffsetMismatch,
     OtlpTrace,
+    PreconditionFailed,
     ServerError,
     SeshiClient,
     SessionConflict,
@@ -110,22 +112,22 @@ def test_who_each_credential_is(live_server: LiveServer, alice: SeshiClient) -> 
 def test_a_session_from_upload_to_tombstone(alice: SeshiClient) -> None:
     sid = new_id()
     log = transcript(sid)
-    first = stored(alice.ingest(Upload(agent="claude-code", session_id=sid, transcript=log)))
+    first = stored(alice.ingest(Upload(format="claude-code", session_id=sid, transcript=log)))
     assert first.status == "stored"
     assert first.bytes_total == len(log.encode())
 
     # A resend gets the answer its idempotency key got; under another key, nothing is new.
-    again = alice.ingest(Upload(agent="claude-code", session_id=sid, transcript=log))
+    again = alice.ingest(Upload(format="claude-code", session_id=sid, transcript=log))
     assert again == first
     other_key = alice.ingest(
-        Upload(agent="claude-code", session_id=sid, transcript=log), idempotency_key=new_id()
+        Upload(format="claude-code", session_id=sid, transcript=log), idempotency_key=new_id()
     )
     assert other_key.status == "unchanged"
 
     tail = transcript(sid, turns=1, start=1)
     second = stored(
         alice.ingest(
-            Upload(agent="claude-code", session_id=sid, transcript=tail, offset=first.bytes_total)
+            Upload(format="claude-code", session_id=sid, transcript=tail, offset=first.bytes_total)
         )
     )
     assert second.records_total > first.records_total
@@ -145,11 +147,11 @@ def test_a_session_from_upload_to_tombstone(alice: SeshiClient) -> None:
     head = alice.get_trace("claude-code", sid, hash=first.content_hash)
     assert head is not None
     assert head.content_hash == first.content_hash
-    assert isinstance(alice.get_trace("claude-code", sid, format="letta"), LettaTrace)
-    otlp = alice.get_trace("claude-code", sid, format="otlp")
+    assert isinstance(alice.get_trace("claude-code", sid, render="letta"), LettaTrace)
+    otlp = alice.get_trace("claude-code", sid, render="otlp")
     assert isinstance(otlp, OtlpTrace)
     assert otlp.resource_spans[0].scope_spans[0].spans
-    assert isinstance(alice.get_trace("claude-code", sid, format="atif"), AtifDocument)
+    assert isinstance(alice.get_trace("claude-code", sid, render="atif"), AtifDocument)
 
     assert sid in {s.session_id for s in alice.iter_sessions(limit=1)}
     page = alice.list_sessions(limit=1000)
@@ -170,7 +172,7 @@ def test_a_session_from_upload_to_tombstone(alice: SeshiClient) -> None:
     assert gone.status == "redacted"
     assert alice.get_trace("claude-code", sid) is None
     with pytest.raises(SessionRejected) as raised:
-        alice.ingest(Upload(agent="claude-code", session_id=sid, transcript=log))
+        alice.ingest(Upload(format="claude-code", session_id=sid, transcript=log))
     assert raised.value.code == "redacted"
 
 
@@ -185,28 +187,28 @@ def test_what_is_not_there(alice: SeshiClient) -> None:
 def test_the_server_refuses_as_the_pipeline_would(alice: SeshiClient) -> None:
     sid = new_id()
     with pytest.raises(OffsetMismatch) as mismatch:
-        alice.ingest(Upload(agent="claude-code", session_id=sid, transcript="{}\n", offset=10))
+        alice.ingest(Upload(format="claude-code", session_id=sid, transcript="{}\n", offset=10))
     assert (mismatch.value.offset, mismatch.value.expected) == (10, 0)
 
     short = alice.ingest(
-        Upload(agent="claude-code", session_id=sid, transcript=record("user", sid, "u", 0, "hi"))
+        Upload(format="claude-code", session_id=sid, transcript=record("user", sid, "u", 0, "hi"))
     )
     assert isinstance(short, NotWritten)
     assert (short.status, short.bytes_total) == ("filtered", 0)
 
-    stored(alice.ingest(Upload(agent="claude-code", session_id=sid, transcript=transcript(sid))))
+    stored(alice.ingest(Upload(format="claude-code", session_id=sid, transcript=transcript(sid))))
     other = transcript(sid, topic="billing")
     with pytest.raises(SessionConflict):
-        alice.ingest(Upload(agent="claude-code", session_id=sid, transcript=other))
+        alice.ingest(Upload(format="claude-code", session_id=sid, transcript=other))
     replaced = alice.ingest(
-        Upload(agent="claude-code", session_id=sid, transcript=other, replace=True)
+        Upload(format="claude-code", session_id=sid, transcript=other, replace=True)
     )
     assert replaced.status == "stored"
 
     with pytest.raises(SessionRejected) as rejected:
         alice.ingest(
             Upload(
-                agent="claude-code",
+                format="claude-code",
                 session_id=sid,
                 transcript=transcript(sid, start=1),
                 offset=replaced.bytes_total,
@@ -221,14 +223,14 @@ def test_a_large_upload_is_sent_gzipped(live_server: LiveServer) -> None:
     log = transcript(sid, turns=6)
     assert len(log) > 8 * 1024
     with SeshiClient(live_server.url, live_server.alice, gzip_from=1024) as client:
-        answer = stored(client.ingest(Upload(agent="claude-code", session_id=sid, transcript=log)))
+        answer = stored(client.ingest(Upload(format="claude-code", session_id=sid, transcript=log)))
     assert answer.bytes_total == len(log.encode())
 
 
 def test_another_owners_sessions(live_server: LiveServer, admin: SeshiClient) -> None:
     sid = new_id()
     with SeshiClient(live_server.url, live_server.bob) as bob:
-        stored(bob.ingest(Upload(agent="claude-code", session_id=sid, transcript=transcript(sid))))
+        stored(bob.ingest(Upload(format="claude-code", session_id=sid, transcript=transcript(sid))))
         bob.set_visibility("claude-code", sid, "owner")
     meta = admin.get_session("claude-code", sid, owner="bob")
     assert meta is not None
@@ -252,7 +254,7 @@ def test_retraction_by_the_machine_that_uploaded(live_server: LiveServer) -> Non
         stored(
             frank.ingest(
                 Upload(
-                    agent="claude-code",
+                    format="claude-code",
                     session_id=sid,
                     transcript=transcript(sid),
                     retract_hash=hashlib.sha256(secret.encode()).hexdigest(),
@@ -278,8 +280,10 @@ def test_tokens(live_server: LiveServer, admin: SeshiClient, alice: SeshiClient)
 
     with SeshiClient(live_server.url, created.token) as dana:
         assert dana.me().kind == "device"
+        # A device token reads its owner's own sessions (none yet), and no one else's (X5.10).
+        assert dana.list_sessions().sessions == []
         with pytest.raises(Forbidden):
-            dana.list_sessions()  # a device token writes; it reads nothing
+            dana.list_sessions(owner="alice")
     with pytest.raises(Forbidden):
         alice.create_token({"kind": "device", "owner": "alice"})
 
@@ -300,7 +304,7 @@ def test_search_and_every_owners_feed(live_server: LiveServer, admin: SeshiClien
     with SeshiClient(live_server.url, live_server.alice) as alice:
         log = transcript(sid, topic=word)
         upload = Upload(
-            agent="claude-code", session_id=sid, transcript=log, project="github.com/acme/widget"
+            format="claude-code", session_id=sid, transcript=log, repo="github.com/acme/widget"
         )
         stored(alice.ingest(upload))
 
@@ -333,9 +337,36 @@ def test_search_and_every_owners_feed(live_server: LiveServer, admin: SeshiClien
     assert all(e.key.startswith(f"owners/{e.owner}/changes/") for e in entries)
     assert {e.owner for e in entries} <= set(admin.owners(limit=1000).owners)
     assert (entries[0].owner, entries[0].entry.session_id) == ("alice", live_server.seed_session)
+    # Every entry names its session's format, the one written before 0.16 too (filled in).
+    assert all(e.entry.format == "claude-code" for e in entries)
+    assert live_server.legacy_session in {e.entry.session_id for e in entries}
     if page.truncated:
         assert page.cursor is not None
         assert admin.all_changes(after=page.cursor, limit=1).entries[0] == entries[1]
+
+
+def test_a_session_stored_before_format_was_named_reads_back(
+    alice: SeshiClient, live_server: LiveServer
+) -> None:
+    sid = live_server.legacy_session
+    metadata = alice.get_session("claude-code", sid)
+    assert metadata is not None and metadata.format == "claude-code"
+    assert "agent" not in (metadata.model_extra or {})
+    # The archive id is what it was: the same owner, format and session hash to the same id.
+    archive = hashlib.sha256(f"alice\nclaude-code\n{sid}".encode()).hexdigest()
+    assert metadata.archive_id == archive
+    trace = alice.get_trace("claude-code", sid)
+    assert isinstance(trace, Trace) and trace.format == "claude-code"
+    assert "agent" not in (trace.model_extra or {})
+    entries = [c.entry for c in alice.iter_changes() if c.entry.session_id == sid]
+    assert entries and all(e.format == "claude-code" for e in entries)
+    # By the owner and archive id an entry names, the same session.
+    assert alice.get_session_by_archive("alice", archive) == metadata
+    by_archive = alice.get_trace_by_archive("alice", archive)
+    assert isinstance(by_archive, Trace) and by_archive.content_hash == trace.content_hash
+    assert isinstance(alice.get_trace_by_archive("alice", archive, render="otlp"), OtlpTrace)
+    assert alice.reviews_by_archive("alice", archive) == []
+    assert alice.get_session_by_archive("alice", "0" * 64) is None
 
 
 def test_redaction_rules(alice: SeshiClient) -> None:
@@ -347,6 +378,15 @@ def test_redaction_rules(alice: SeshiClient) -> None:
     assert first.etag is not None
     assert first.document.rule_set == rules.rule_set
     assert alice.redaction_rules_since(first.etag) is None
+
+
+def test_capture_rules(alice: SeshiClient) -> None:
+    rules = alice.capture_rules()
+    assert rules.exclude == []
+    first = alice.capture_rules_since()
+    assert first is not None
+    assert first.etag is not None
+    assert alice.capture_rules_since(first.etag) is None
 
 
 def test_admin_status(admin: SeshiClient, alice: SeshiClient) -> None:
@@ -389,6 +429,67 @@ def test_reload(live_server: LiveServer, admin: SeshiClient) -> None:
     assert last.trigger == "api"
 
 
+def test_runtime_config(admin: SeshiClient, alice: SeshiClient) -> None:
+    status = admin.runtime_config()
+    assert status.runtime_config == "store"
+    assert status.doc is not None
+
+    # A member's Cursor key: sealed in the bucket, never shown again.
+    created = admin.put_source(
+        "cursor-py",
+        {"type": "cursor-cloud", "enabled": False, "api_key": "key_py_cursor_secret"},
+        create=True,
+    )
+    assert created.source["api_key"]["set"] is True
+    assert "key_py_cursor_secret" not in created.model_dump_json()
+    with pytest.raises(PreconditionFailed):
+        admin.put_source("cursor-py", {"type": "otlp"}, create=True)
+    detail = admin.source("cursor-py")
+    assert detail is not None
+    assert (detail.managed, detail.running, detail.etag) == ("store", True, created.etag)
+    kept = admin.put_source("cursor-py", {"type": "cursor-cloud"}, if_match=created.etag)
+    assert kept.source["api_key"]["fingerprint"] == created.source["api_key"]["fingerprint"]
+    with pytest.raises(ConfigRejected) as rejected:
+        admin.put_source("bad-py", {"type": "nope"})
+    assert rejected.value.problems
+
+    # The org's lists, and a pack the doc names.
+    doc_etag = status.doc.etag
+    written = admin.patch_runtime_config(
+        set={"capture.exclude": ["acme/py-secret"]},
+        **({"if_match": doc_etag} if doc_etag else {"create": True}),
+    )
+    assert "acme/py-secret" in alice.capture_rules().exclude
+    with pytest.raises(PreconditionFailed):
+        admin.patch_runtime_config(set={"filter.min_chars": 3}, if_match="stale")
+    assert admin.put_config_file("packs/py.json", '{"patterns": ["PYRT-[0-9]{4}"]}').name
+    admin.patch_runtime_config(set={"redaction.packs": ["packs/py.json"]}, if_match=written.etag)
+    with pytest.raises(ServerError) as in_use:
+        admin.delete_config_file("packs/py.json")
+    assert in_use.value.code == "in_use"
+    admin.patch_runtime_config(unset=["redaction.packs", "capture.exclude"])
+    assert admin.delete_config_file("packs/py.json") is not None
+    assert admin.delete_config_file("packs/py.json") is None
+
+    # A review key, stored sealed for a policy to name.
+    key = admin.put_review_key("py-review", "py_review_secret", create=True)
+    assert key.key.name == "py-review" and key.key.used_by == []
+    assert "py_review_secret" not in admin.review_keys().model_dump_json()
+    assert [k.name for k in admin.review_keys().keys] == ["py-review"]
+    with pytest.raises(PreconditionFailed):
+        admin.delete_review_key("py-review", if_match="stale")
+    assert admin.delete_review_key("py-review", if_match=key.key.etag) is not None
+    assert admin.delete_review_key("py-review") is None
+
+    assert admin.reseal_secrets().current == ["cursor-py"]
+    assert admin.runtime_config(wait="5s").converged
+    deleted = admin.delete_source("cursor-py")
+    assert deleted is not None and deleted.deleted
+    assert admin.delete_source("cursor-py") is None
+    with pytest.raises(Forbidden):
+        alice.runtime_config()
+
+
 @pytest.mark.anyio
 async def test_the_async_client(live_server: LiveServer) -> None:
     sid = new_id()
@@ -397,10 +498,10 @@ async def test_the_async_client(live_server: LiveServer) -> None:
         assert (await db.me()).owner == "alice"
         log = transcript(sid)
         answer = stored(
-            await db.ingest(Upload(agent="claude-code", session_id=sid, transcript=log))
+            await db.ingest(Upload(format="claude-code", session_id=sid, transcript=log))
         )
         with pytest.raises(OffsetMismatch) as raised:
-            await db.ingest(Upload(agent="claude-code", session_id=sid, transcript=log, offset=3))
+            await db.ingest(Upload(format="claude-code", session_id=sid, transcript=log, offset=3))
         assert raised.value.expected == answer.bytes_total
         trace = await db.get_trace("claude-code", sid)
         assert trace is not None

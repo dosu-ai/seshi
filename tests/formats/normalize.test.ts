@@ -54,6 +54,7 @@ describe("normalizeTranscript for Claude Code", () => {
 describe("normalizeTranscript in chunks", () => {
   const LOGS: [string, "claude-code" | "codex" | "datadog-trajectory" | "pi"][] = [
     ["claude-basic.claude-code.jsonl", "claude-code"],
+    ["claude-compaction.claude-code.jsonl", "claude-code"],
     ["claude-queued-input.claude-code.jsonl", "claude-code"],
     ["claude-task-notification.claude-code.jsonl", "claude-code"],
     ["claude-usage.claude-code.jsonl", "claude-code"],
@@ -175,7 +176,7 @@ describe("normalizeTranscript in chunks", () => {
       }
       // Cut between a call's tool call and its count: the head cannot know the call yet.
       if (i === 6) {
-        expect(calls(whole.records).slice(2, 4)).toEqual(["call@845", "call@845"]);
+        expect(calls(whole.records).slice(2, 4)).toEqual(["call@897", "call@897"]);
         expect(calls(first.records).slice(2, 4)).toEqual([null, null]);
       }
     }

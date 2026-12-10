@@ -1,8 +1,8 @@
 /** Runs only against a real S3-compatible endpoint, given by environment:
  *
- *   SESSIONDB_TEST_S3_ENDPOINT=http://127.0.0.1:9000
- *   SESSIONDB_TEST_S3_BUCKET=sessionstorage-test
- *   SESSIONDB_TEST_S3_ACCESS_KEY / SESSIONDB_TEST_S3_SECRET_KEY
+ *   SESHI_TEST_S3_ENDPOINT=http://127.0.0.1:9000
+ *   SESHI_TEST_S3_BUCKET=seshi-test
+ *   SESHI_TEST_S3_ACCESS_KEY / SESHI_TEST_S3_SECRET_KEY
  *
  * The bucket must exist. MinIO, RustFS, Garage, R2 and AWS all qualify. It crosses packages (the
  * store and the pipeline over it), so it lives in tests/ (X3.6). */
@@ -20,10 +20,10 @@ import {
 import { describe, expect, it } from "vitest";
 import { golden } from "../tooling/testdata";
 
-const endpoint = process.env.SESSIONDB_TEST_S3_ENDPOINT;
-const bucket = process.env.SESSIONDB_TEST_S3_BUCKET;
-const accessKeyId = process.env.SESSIONDB_TEST_S3_ACCESS_KEY;
-const secretAccessKey = process.env.SESSIONDB_TEST_S3_SECRET_KEY;
+const endpoint = process.env.SESHI_TEST_S3_ENDPOINT;
+const bucket = process.env.SESHI_TEST_S3_BUCKET;
+const accessKeyId = process.env.SESHI_TEST_S3_ACCESS_KEY;
+const secretAccessKey = process.env.SESHI_TEST_S3_SECRET_KEY;
 const configured = Boolean(endpoint && bucket && accessKeyId && secretAccessKey);
 // `S3Store` signs its own requests over `fetch` on every runtime (Bun.S3Client cannot send
 // If-Match / If-None-Match); the global fetch and an explicit one should agree.
@@ -100,7 +100,7 @@ describe.skipIf(!configured).each(clients)(
 
     it("ingests, dedupes, tails the change feed and tombstones", async () => {
       const s = store();
-      const meta = { session_id: "s3-sess", agent: "claude", project: "github.com/acme/widget" };
+      const meta = { session_id: "s3-sess", format: "claude", project: "github.com/acme/widget" };
       const first = await ingest({ store: s, owner: "acme", records, metadata: meta });
       expect(first.status).toBe("stored");
       const again = await ingest({ store: s, owner: "acme", records, metadata: meta });
@@ -112,7 +112,7 @@ describe.skipIf(!configured).each(clients)(
         "published",
       ]);
       expect(
-        await tombstone({ store: s, owner: "acme", agent: "claude", session_id: "s3-sess" }),
+        await tombstone({ store: s, owner: "acme", format: "claude", session_id: "s3-sess" }),
       ).toEqual({
         removed: 1,
       });

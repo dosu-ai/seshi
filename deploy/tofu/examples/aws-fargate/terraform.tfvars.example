@@ -1,0 +1,7 @@
+region             = "us-east-1"
+bucket_name        = "acme-seshi"
+vpc_id             = "vpc-0123456789abcdef0"
+public_subnet_ids  = ["subnet-0aaa", "subnet-0bbb"]
+private_subnet_ids = ["subnet-0ccc", "subnet-0ddd"]
+domain_name        = "seshi.acme.com"
+route53_zone_id    = "Z0123456789ABCDEFGHIJ"

@@ -24,7 +24,23 @@ export interface CommandModule {
 export interface CommandSpec {
   summary: string;
   load(): Promise<CommandModule>;
+  /** Left out of `seshi --help`: a command seshi runs itself. */
+  hidden?: boolean;
 }
+
+/** The sections of `seshi --help`, in order. A command not named here is listed under
+ * "advanced". */
+export const HELP_GROUPS: readonly { title: string; commands: readonly string[] }[] = [
+  {
+    title: "getting started",
+    commands: ["local", "login", "capture", "search", "sessions", "explore", "doctor", "whoami"],
+  },
+  {
+    title: "team",
+    commands: ["share", "unshare", "init", "logout", "tokens", "mcp", "statusline"],
+  },
+  { title: "admin", commands: ["admin", "serve", "config", "managed", "store", "workers"] },
+];
 
 export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   admin: {
@@ -67,6 +83,20 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     summary: "set this machine up to write a shared bucket directly, with no server (--serverless)",
     load: () => import("./init"),
   },
+  invite: {
+    summary:
+      "make a single-use invite link: one command installs seshi, signs a teammate in and hooks up their agents",
+    load: () => import("./invite"),
+  },
+  join: {
+    summary: "join your team's seshi server with an invite link (sign in, then capture install)",
+    load: () => import("./join"),
+  },
+  local: {
+    summary:
+      "start a private local sandbox with a redacted sample session (or: local <cmd>, local capture, local reset)",
+    load: () => import("./local"),
+  },
   login: {
     summary: "sign in to a seshi server",
     load: () => import("./login"),
@@ -74,6 +104,16 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   logout: {
     summary: "forget the stored credentials",
     load: () => import("./logout"),
+  },
+  managed: {
+    summary:
+      "fleet rollout: an admin installs the managed config (install|uninstall); each user's agents follow it (reconcile|status)",
+    load: () => import("./managed"),
+  },
+  mcp: {
+    summary:
+      "an MCP server for coding agents: list, search and read the sessions you may read (stdio)",
+    load: () => import("./mcp"),
   },
   normalize: {
     summary: "print a transcript as canonical, redacted records (any format this binary reads)",
@@ -106,6 +146,20 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
       "list, show, export and delete sessions, set who sees them (ls|show|export|rm|visibility)",
     load: () => import("./sessions"),
   },
+  share: {
+    summary:
+      "share a session with the org: this agent's session, or the one named (unshare takes it back)",
+    load: () => import("./share").then((m) => ({ run: (ctx) => m.run(ctx, "share") })),
+  },
+  sql: {
+    summary: "one read-only SELECT over sessions, events and llm_calls (sql --schema)",
+    load: () => import("./sql"),
+  },
+  "sql-worker": {
+    summary: "internal: a sql worker process, started by the server or seshi sql",
+    load: () => import("./sql-worker"),
+    hidden: true,
+  },
   statusline: {
     summary: "one short line for an agent's status bar",
     load: () => import("./statusline"),
@@ -123,6 +177,10 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   tokens: {
     summary: "manage seshi tokens",
     load: () => import("./tokens"),
+  },
+  unshare: {
+    summary: "make a shared session its owner's alone again (the reverse of share)",
+    load: () => import("./share").then((m) => ({ run: (ctx) => m.run(ctx, "unshare") })),
   },
   upload: {
     summary: "send transcripts or folders of them by hand",

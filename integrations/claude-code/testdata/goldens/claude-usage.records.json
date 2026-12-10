@@ -34,7 +34,10 @@
     "role": "tool",
     "tool_call_id": "toolu_01Usage0001",
     "content": "a.txt",
-    "timestamp": "2026-09-02T00:00:03.000Z"
+    "timestamp": "2026-09-02T00:00:03.000Z",
+    "size": {
+      "chars": 5
+    }
   },
   {
     "role": "assistant",

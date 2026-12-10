@@ -7,9 +7,9 @@ import {
   captureRules,
   decide,
   endPause,
-  findRepo,
   forgetHandedTranscript,
   freeze,
+  installedCommand,
   isPaused,
   otherFolders,
   placeOf,
@@ -31,9 +31,14 @@ import {
   within,
 } from "@seshi/capture";
 import { parseDuration } from "@seshi/config";
-import type { CaptureAgent, InstallStatus } from "@seshi/kit";
-import { expandTilde, handedTranscriptDir } from "@seshi/kit";
-import { VERSION } from "@seshi/model";
+import type { CaptureAgent, InstallContext, InstallStatus, PlannedFile } from "@seshi/kit";
+import {
+  commandLine,
+  commandWords,
+  expandTilde,
+  handedTranscriptDir,
+  normalCommandLine,
+} from "@seshi/kit";
 import { type Account, openAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
 import {
@@ -46,11 +51,12 @@ import {
 import {
   installService,
   exec as realExec,
+  serviceEntry,
   serviceInstalled,
   uninstallService,
 } from "../capture-service";
 import { EXIT, type ExitCode } from "../cli/exit";
-import { failWith, Refused } from "../cli/failures";
+import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { hookCommand, inNpxCache, isCompiled } from "../cli/spawn";
 import { printable, type Style, styleFor } from "../cli/style";
@@ -59,11 +65,11 @@ import { hostOf, pathsOf, startUploader } from "./capture-host";
 import type { CommandContext } from "./index";
 
 const USAGE = [
-  "usage: seshi capture install [<agent>…] [--service] [--command <program>]",
-  "       seshi capture install cursor --project [<dir>] | --cloud",
-  "       seshi capture uninstall [<agent>…] [--service] [--command <program>]",
-  "       seshi capture uninstall cursor --project [<dir>] | --cloud",
-  "       seshi capture status [--session [<id>]] [--agent <agent>] [--project [<dir>]]",
+  "usage: seshi capture install [<agent>…] [--service] [--command <program>] [--dry-run]",
+  "       seshi capture install claude-code --cloud [--server <url>] [--repo <folder>] [--dry-run]",
+  "       seshi capture uninstall [<agent>…] [--service] [--command <program>] [--keep-command <program>…]",
+  "       seshi capture uninstall claude-code --cloud [--repo <folder>]",
+  "       seshi capture status [--session [<id>]] [--agent <agent>]",
   "       seshi capture pause [<duration>]",
   "       seshi capture resume",
   "       seshi capture off|on [--session [<id>]] [--agent <agent>]",
@@ -78,10 +84,13 @@ interface Args {
   path?: string;
   service?: boolean;
   command?: string;
+  keepCommands?: string[];
   all?: boolean;
-  /** The repository whose committed hooks to work on; true: the one around this folder. */
-  project?: string | true;
+  "dry-run"?: boolean;
+  /** Install in a repository, for its Claude Code cloud sessions (`capture-cloud.ts`). */
   cloud?: boolean;
+  server?: string;
+  repo?: string;
 }
 
 /** The flags, by hand: `--session` takes an optional value, which `parseArgs` cannot. */
@@ -117,17 +126,36 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
         args.command = v;
         break;
       }
+      case "--keep-command": {
+        const v = value();
+        if (!v) return "--keep-command needs a program";
+        args.keepCommands ??= [];
+        args.keepCommands.push(v);
+        break;
+      }
       case "--service":
         args.service = true;
-        break;
-      case "--project":
-        args.project = value() ?? true;
         break;
       case "--cloud":
         args.cloud = true;
         break;
+      case "--server": {
+        const v = value();
+        if (!v) return "--server needs a URL";
+        args.server = v;
+        break;
+      }
+      case "--repo": {
+        const v = value();
+        if (!v) return "--repo needs a folder";
+        args.repo = v;
+        break;
+      }
       case "--all":
         args.all = true;
+        break;
+      case "--dry-run":
+        args["dry-run"] = true;
         break;
       default:
         if (word.startsWith("--")) return `unknown option ${word}`;
@@ -135,10 +163,6 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
     }
   }
   return args;
-}
-
-export function splitWords(text: string): string[] {
-  return [...text.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => (m[1] ?? m[2]) as string);
 }
 
 function accountOrNone(ctx: CommandContext): Account | undefined {
@@ -156,11 +180,43 @@ export function resolveSession(
   cwd: string,
   now: Date,
 ): { agent: string; id: string } | string {
-  let id = args.session === true ? env.SESHI_SESSION_ID || undefined : args.session;
+  // SESHI_SESSION_ID names a session of SESHI_AGENT. Another agent started from that agent's
+  // shell (Copilot or Codex run from Claude Code) inherits both: asked about itself, it skips them.
+  // Which of two agents runs inside the other can't be told from the environment: asked about
+  // "this session" with both in sight, it asks which.
+  if (args.session === true && !args.agent) {
+    const seen = [
+      ...(env.SESHI_SESSION_ID && env.SESHI_AGENT ? [env.SESHI_AGENT] : []),
+      ...(env.CODEX_THREAD_ID ? ["codex"] : []),
+      ...(env.COPILOT_AGENT_SESSION_ID ? ["copilot-cli"] : []),
+    ];
+    const agents = [...new Set(seen)];
+    if (agents.length > 1) {
+      return `this shell sees sessions of ${agents.join(" and ")} (one runs inside the other): pass --agent ${agents.join(" or --agent ")}`;
+    }
+  }
+  const own = !args.agent || !env.SESHI_AGENT || args.agent === env.SESHI_AGENT;
+  let id = args.session === true ? (own && env.SESHI_SESSION_ID) || undefined : args.session;
   let agent = args.agent ?? (args.session === true ? env.SESHI_AGENT || undefined : undefined);
   if (args.session === true && !id && env.CODEX_THREAD_ID && (!agent || agent === "codex")) {
     id = env.CODEX_THREAD_ID;
     agent = "codex";
+  }
+  const copilot = env.COPILOT_AGENT_SESSION_ID;
+  if (args.session === true && !id && copilot && (!agent || agent === "copilot-cli")) {
+    id = copilot;
+    agent = "copilot-cli";
+  }
+  // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
+  const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;
+  if (id && slash > 0) {
+    const prefix = id.slice(0, slash);
+    const bare = id.slice(slash + 1);
+    const known = Object.values(state.sessions).some((s) => s.session_id === id);
+    if (bare && !known && Object.hasOwn(CAPTURE_AGENTS, prefix) && (!agent || agent === prefix)) {
+      id = bare;
+      agent = prefix;
+    }
   }
   if (id && !agent) {
     const agents = new Set(
@@ -207,7 +263,36 @@ export async function run(ctx: CommandContext): Promise<number> {
   const [sub, ...argv] = rest;
   const parsed = parseCaptureArgs(argv);
   if (typeof parsed === "string") return helpOrUsageError(ctx, json, parsed, USAGE);
+  if (parsed["dry-run"] && sub !== "install") {
+    return helpOrUsageError(ctx, json, "--dry-run goes only with install", USAGE);
+  }
+  if ((parsed.server !== undefined || parsed.repo !== undefined) && !parsed.cloud) {
+    return helpOrUsageError(ctx, json, "--server and --repo go only with --cloud", USAGE);
+  }
+  if (parsed.keepCommands && (sub !== "uninstall" || parsed.cloud)) {
+    return helpOrUsageError(
+      ctx,
+      json,
+      "--keep-command applies only to local capture uninstall",
+      USAGE,
+    );
+  }
+  if (parsed.cloud && sub !== "install" && sub !== "uninstall") {
+    return helpOrUsageError(ctx, json, "--cloud goes only with install and uninstall", USAGE);
+  }
+  if (parsed.cloud && (parsed.service || parsed.command !== undefined || parsed.all)) {
+    return helpOrUsageError(ctx, json, "--cloud takes no --service, --command or --all", USAGE);
+  }
+  if (parsed.cloud && sub === "uninstall" && parsed.server !== undefined) {
+    return helpOrUsageError(ctx, json, "--server goes only with install --cloud", USAGE);
+  }
   try {
+    if (parsed.cloud) {
+      const cloud = await import("./capture-cloud");
+      return sub === "install"
+        ? await cloud.installCloud(ctx, json, parsed)
+        : await cloud.uninstallCloud(ctx, json, parsed);
+    }
     switch (sub) {
       case "install":
         return await install(ctx, json, parsed);
@@ -256,7 +341,7 @@ async function namedAgents(
   return names.length > 0 ? agents.filter((a) => names.includes(a.name)) : agents;
 }
 
-function serviceContext(ctx: CommandContext, command: readonly string[]) {
+export function serviceContext(ctx: CommandContext, command: readonly string[]) {
   const { host, paths } = pathsOf(ctx);
   return {
     home: host.home,
@@ -270,56 +355,328 @@ function serviceContext(ctx: CommandContext, command: readonly string[]) {
 
 /** The program a service entry runs: an absolute path, since service managers have a bare
  * PATH. */
-function serviceCommand(hook: readonly string[]): string[] {
+export function serviceCommand(hook: readonly string[]): string[] {
   if (hook.length === 1 && hook[0] === "seshi" && !isCompiled()) {
     return [Bun.which("seshi") ?? "seshi"];
   }
   return [...hook];
 }
 
-async function install(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
-  if (args.project !== undefined || args.cloud) return projectOrCloud(ctx, json, args, "install");
-  const agents = await namedAgents(ctx, json, args.positionals);
-  if (typeof agents === "number") return agents;
+export interface CaptureAgentPlan {
+  agent: string;
+  detected: boolean;
+  files: PlannedFile[];
+  notes: string[];
+  /** Why the agent would not be installed: its config cannot be read, say. */
+  error?: string;
+  /** Every file install would write is someone else's: install leaves the agent out, and `notes`
+   * say whose. */
+  blocked?: boolean;
+  /** Another command an earlier install recorded: install moves seshi's entries from it. */
+  recorded?: string[];
+  legacyPrograms?: string[];
+}
+
+/** A plan as a preview prints it. A launcher's arguments can hold credentials, so only its
+ * program shows, and the agents' recorded commands not at all. */
+export function publicPlan(plan: CaptureInstallPlan) {
+  return {
+    ...plan,
+    agents: plan.agents.map(({ agent, detected, files, notes, error, blocked }) => ({
+      agent,
+      detected,
+      files,
+      notes,
+      error,
+      blocked,
+    })),
+    command: plan.command.map((word, i) => (i === 0 && !word.includes("=") ? word : "<redacted>")),
+  };
+}
+
+/** The agents of a plan install would leave out: those it cannot read, and those blocked. */
+function notInstallable(plan: Pick<CaptureInstallPlan, "agents">): CaptureAgentPlan[] {
+  return plan.agents.filter((a) => a.error !== undefined || a.blocked);
+}
+
+export interface CaptureInstallPlan {
+  agents: CaptureAgentPlan[];
+  /** The agents not found here, which install leaves out unless named. */
+  skipped: string[];
+  /** seshi's capture state, where install records the agents it installed. */
+  stateFile: string;
+  stateExists: boolean;
+  /** What install would do to the state: record agents it has not recorded yet, or nothing. */
+  stateAction: "create" | "modify" | "unchanged";
+  /** Why the state cannot be read: install would then stop before writing anything. */
+  stateError?: string;
+  /** The command the hooks would run. */
+  command: string[];
+}
+
+/** What `seshi capture install` would do, read without writing anything: for the agents named,
+ * or else for every agent found here. An agent whose config cannot be read gets an `error`
+ * instead of stopping the others; a state that cannot be read, a `stateError`. */
+export async function planCaptureInstall(
+  ctx: CommandContext,
+  options: { agents?: readonly string[]; command?: readonly string[] } = {},
+): Promise<CaptureInstallPlan> {
+  const all = await allCaptureAgents();
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
-  const command = args.command ? splitWords(args.command) : hookCommand();
-  const targets =
-    args.positionals.length > 0 ? agents : agents.filter((a) => a.installer?.detect(host));
-  if (targets.length === 0) {
-    return fail(
-      ctx,
-      json,
-      EXIT.notFound,
-      "no_agent",
-      `found no agent to install for (looked for ${agents.map((a) => a.name).join(", ")}); name one: seshi capture install claude-code`,
+  const command = options.command ? [...options.command] : hookCommand();
+  const named = options.agents ?? [];
+  const unknown = named.filter((n) => !all.some((a) => a.name === n));
+  if (unknown.length > 0) {
+    throw new Error(
+      `seshi does not capture ${unknown.map((n) => `'${n}'`).join(", ")} (one of ${all.map((a) => a.name).join(", ")})`,
     );
   }
+  let recorded: CaptureState["agents"] = {};
+  let stateError: string | undefined;
+  try {
+    recorded = readState(paths).agents;
+  } catch (err) {
+    if (!(err instanceof StateUnreadable)) throw err;
+    stateError = err.message;
+  }
+  // The command an earlier install recorded for an agent, when it was another.
+  const formerly = (agent: string) => {
+    const former = installedCommand({ agents: recorded }, agent);
+    return former && !sameWords(former, command) ? former : undefined;
+  };
+  const agents: CaptureAgentPlan[] = [];
+  const skipped: string[] = [];
+  for (const agent of all) {
+    const installer = agent.installer;
+    if (!installer) continue;
+    const detected = installer.detect(host);
+    if (named.length > 0 ? !named.includes(agent.name) : !detected) {
+      if (named.length === 0) skipped.push(agent.name);
+      continue;
+    }
+    const former = formerly(agent.name);
+    const plan: CaptureAgentPlan = {
+      agent: agent.name,
+      detected,
+      files: [],
+      notes: [],
+      ...(former ? { recorded: former } : {}),
+    };
+    try {
+      if (!installer.plan) throw new Error(`seshi cannot preview its install for ${agent.name}`);
+      const found = configuredHookPrograms(agent, { ...host, command, recorded: former }, recorded);
+      if (found?.unresolved.length)
+        throw new Error(legacyCommandNote(agent.name, found.unresolved, true));
+      if (found?.programs.length) plan.legacyPrograms = found.programs;
+      const { files, notes } = await installer.plan({
+        legacyPrograms: plan.legacyPrograms,
+        ...host,
+        command,
+        ...(former ? { recorded: former } : {}),
+      });
+      plan.files = files;
+      plan.notes = [...(former ? [movedNote(former, command)] : []), ...notes];
+      if (files.length === 0) plan.blocked = true;
+    } catch (err) {
+      plan.error = (err as Error).message;
+    }
+    agents.push(plan);
+  }
+  const stateExists = existsSync(paths.state);
+  const left = notInstallable({ agents });
+  const adds = agents.some(
+    (a) =>
+      !left.includes(a) && (!recorded[a.agent] || !sameWords(recorded[a.agent]?.command, command)),
+  );
+  const stateAction =
+    stateError !== undefined || !adds ? "unchanged" : stateExists ? "modify" : "create";
+  return {
+    agents,
+    skipped,
+    stateFile: paths.state,
+    stateExists,
+    stateAction,
+    ...(stateError !== undefined ? { stateError } : {}),
+    command,
+  };
+}
+
+function noAgent(ctx: CommandContext, json: boolean, agents: readonly CaptureAgent[]): ExitCode {
+  return fail(
+    ctx,
+    json,
+    EXIT.notFound,
+    "no_agent",
+    `found no agent to install for (looked for ${agents.map((a) => a.name).join(", ")}); name one: seshi capture install claude-code`,
+  );
+}
+
+function warnNpxCache(ctx: CommandContext, command: readonly string[]): void {
   if (command[0] !== undefined && inNpxCache(command[0])) {
     ctx.stderr(
       `seshi: warning: this seshi runs from npx's cache (${command[0]}), which npx may delete; hooks would stop working. Install seshi (npm install -g @dosu/seshi, or the install script) and run seshi capture install again`,
     );
   }
+}
+
+const SERVICE_PREVIEW =
+  "--service would add the uploader's service entry (seshi daemon --keep-alive) to the OS's service manager";
+
+/** `seshi capture install --dry-run`: what install would change, with nothing written. */
+async function installPreview(
+  ctx: CommandContext,
+  json: boolean,
+  args: Args,
+  agents: readonly CaptureAgent[],
+  command: readonly string[],
+): Promise<number> {
+  const plan = await planCaptureInstall(ctx, { agents: args.positionals, command });
+  if (plan.agents.length === 0) return noAgent(ctx, json, agents);
+  warnNpxCache(ctx, command);
+  const failed = notInstallable(plan);
+  const shown = publicPlan(plan);
+  const { host } = pathsOf(ctx);
+  const entry = args.service ? serviceEntry(host) : undefined;
+  const style = await styleFor(ctx, { json });
+  const tone = (action: string) =>
+    action === "remove" ? "warn" : action === "unchanged" ? "progress" : "success";
+  const agentLines = (a: CaptureAgentPlan) =>
+    a.error !== undefined
+      ? [`${style.status("not install", "error")} ${a.agent}: ${a.error}`]
+      : a.blocked
+        ? [
+            `${style.status("blocked", "error")} ${a.agent}: would not be installed`,
+            ...a.notes.map((n) => `  ${style.warn("note")}: ${n}`),
+          ]
+        : [
+            `${style.status("install", "success")} ${a.agent}${a.detected ? "" : " (not found here)"}`,
+            ...a.files.map(
+              (f) =>
+                `  ${style.status(f.action.padEnd(9), tone(f.action))} ${printable(f.path)} (${f.summary})`,
+            ),
+            ...a.notes.map((n) => `  ${style.warn("note")}: ${n}`),
+          ];
+  emit(
+    ctx,
+    json,
+    {
+      dry_run: true,
+      agents: shown.agents,
+      skipped: plan.skipped,
+      state: {
+        path: plan.stateFile,
+        action: plan.stateAction,
+        ...(plan.stateError !== undefined ? { error: plan.stateError } : {}),
+      },
+      command: shown.command,
+      ...(entry !== undefined ? { service: { planned: true, entry, note: SERVICE_PREVIEW } } : {}),
+    },
+    () =>
+      plan.stateError !== undefined
+        ? [
+            `${style.status("dry run", "warn")}: nothing was changed; seshi capture install would stop before changing anything:`,
+            `${style.status("state unreadable", "error")}: ${printable(plan.stateError)}`,
+            ...failed.flatMap(agentLines),
+          ]
+        : [
+            `${style.status("dry run", "warn")}: nothing was changed; seshi capture install would:`,
+            ...plan.agents.flatMap(agentLines),
+            ...(plan.skipped.length > 0
+              ? [`skip (not found here): ${plan.skipped.join(", ")}`]
+              : []),
+            `${style.status(plan.stateAction, tone(plan.stateAction))} ${printable(plan.stateFile)} (the agents seshi captures)`,
+            ...(entry !== undefined
+              ? [`${style.warn("note")}: ${SERVICE_PREVIEW} (${printable(entry)}); none was added`]
+              : []),
+          ],
+  );
+  if (plan.stateError !== undefined) return EXIT.config;
+  return failed.length > 0 ? EXIT.failure : EXIT.ok;
+}
+
+export interface InstallOutcome {
+  results: { agent: string; changed: string[]; notes: string[] }[];
+  failed: { agent: string; error: string; blocked?: true }[];
+}
+
+/** Install the agents of `plan` (read by `planCaptureInstall`, its state readable): those it
+ * cannot read or that are blocked are reported as failed and left alone; the agents installed
+ * are recorded in the state. */
+export async function applyInstallPlan(
+  ctx: CommandContext,
+  plan: CaptureInstallPlan,
+  agents: readonly CaptureAgent[],
+): Promise<InstallOutcome> {
+  const host = hostOf(ctx);
+  const { paths } = pathsOf(ctx);
+  const command = plan.command;
   const results: { agent: string; changed: string[]; notes: string[] }[] = [];
-  const failed: { agent: string; error: string }[] = [];
-  for (const agent of targets) {
-    if (!agent.installer) continue;
+  const left = notInstallable(plan);
+  const failed: { agent: string; error: string; blocked?: true }[] = left.map((a) =>
+    a.error !== undefined
+      ? { agent: a.agent, error: a.error }
+      : {
+          agent: a.agent,
+          error: a.notes.join("; ") || "someone else's files block install",
+          blocked: true,
+        },
+  );
+  for (const planned of plan.agents) {
+    const agent = agents.find((a) => a.name === planned.agent);
+    if (left.includes(planned) || !agent?.installer) continue;
     try {
-      const report = await agent.installer.install({ ...host, command });
-      results.push({ agent: agent.name, ...report });
+      const former = planned.recorded;
+      const report = await agent.installer.install({
+        legacyPrograms: planned.legacyPrograms,
+        ...host,
+        command,
+        ...(former ? { recorded: former } : {}),
+      });
+      const moved = former ? [movedNote(former, command)] : [];
+      results.push({ agent: agent.name, ...report, notes: [...moved, ...report.notes] });
     } catch (err) {
       failed.push({ agent: agent.name, error: (err as Error).message });
     }
   }
-  const now = new Date().toISOString();
-  await updateState(paths, (state) => {
-    for (const r of results) state.agents[r.agent] ??= { installed_at: now };
-  });
+  if (results.length > 0) {
+    const now = new Date().toISOString();
+    await updateState(paths, (state) => {
+      // Record the command, for status and uninstall.
+      const changed = results.filter((r) => !sameWords(state.agents[r.agent]?.command, command));
+      for (const r of changed) {
+        state.agents[r.agent] = {
+          installed_at: state.agents[r.agent]?.installed_at ?? now,
+          command: [...command],
+        };
+      }
+      return changed.length > 0;
+    });
+  }
+  return { results, failed };
+}
+
+async function install(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
+  const agents = await namedAgents(ctx, json, args.positionals);
+  if (typeof agents === "number") return agents;
+  const command = args.command ? commandWords(args.command) : hookCommand();
+  if (args["dry-run"]) return installPreview(ctx, json, args, agents, command);
+  // Every agent's config and the state are read before anything is written, as a dry run reads
+  // them: an agent that cannot be read, or is blocked, is reported and left as it is, and the
+  // others install; a state that cannot be read stops install here.
+  const plan = await planCaptureInstall(ctx, { agents: args.positionals, command });
+  if (plan.agents.length === 0) return noAgent(ctx, json, agents);
+  if (plan.stateError !== undefined) return fail(ctx, json, EXIT.config, "state", plan.stateError);
+  warnNpxCache(ctx, command);
+  const { results, failed } = await applyInstallPlan(ctx, plan, agents);
   const service = args.service
     ? await installService(serviceContext(ctx, serviceCommand(command)))
     : undefined;
   const account = accountOrNone(ctx);
   const target = account && isServerless(account.cli) ? "serverless" : account?.cli.server;
+  // A file:// bucket (`seshi local capture`'s, say) is a folder on this machine: no team reads it.
+  const solo =
+    target === "serverless" && account?.cli.serverless?.url?.startsWith("file://") === true;
   const style = await styleFor(ctx, { json, ...(account ? { theme: account.cli.theme } : {}) });
   emit(
     ctx,
@@ -332,10 +689,13 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
     },
     () => [
       ...results.flatMap((r) => [
-        `${style.status("installed", "success")} ${r.agent}: ${r.changed.join(", ")}`,
+        `${style.status("installed", "success")} ${r.agent}${r.changed.length > 0 ? `: ${r.changed.join(", ")}` : " (already up to date)"}`,
         ...r.notes.map((n) => `  ${style.warn("note")}: ${n}`),
       ]),
-      ...failed.map((f) => `${style.status("not installed", "error")} ${f.agent}: ${f.error}`),
+      ...failed.map(
+        (f) =>
+          `${style.status(f.blocked ? "blocked" : "not installed", "error")} ${f.agent}: ${f.error}`,
+      ),
       ...(service
         ? [
             `${style.status(service.problems.length > 0 ? "service failed" : "service installed", service.problems.length > 0 ? "error" : "success")}: ${service.entry}`,
@@ -346,37 +706,162 @@ async function install(ctx: CommandContext, json: boolean, args: Args): Promise<
       target
         ? `Sessions from now on are uploaded to ${target === "serverless" ? "the bucket in [serverless], directly" : target}.`
         : `Not signed in yet: run ${style.bold("seshi login --server <url>")}; sessions wait until then.`,
+      ...(target && !solo ? [style.muted(TEAM_VISIBILITY_NOTE)] : []),
     ],
   );
   return failed.length > 0 || (service && service.problems.length > 0) ? EXIT.failure : EXIT.ok;
 }
 
+/** What `capture install` says about who reads new sessions (X5.10: org unless changed). */
+export const TEAM_VISIBILITY_NOTE =
+  'Your team can read new sessions unless your admin changed default_visibility. To keep one private: /session-capture unshare in the session, or visibility = "owner" in a repo\'s .seshi/config.toml.';
+
+function configuredHookPrograms(
+  agent: CaptureAgent,
+  context: InstallContext,
+  agents: CaptureState["agents"] | undefined,
+) {
+  const found = agent.installer?.legacyPrograms?.(context);
+  const kind = installKind(agents, agent.name);
+  if (!found || kind === "older") return found;
+  // With no record, only hooks beside a recognized install are in question: after an uninstall
+  // that kept another program, the next install leaves it alone.
+  if (kind === "none" && !found.recognized) return undefined;
+  // A program another seshi setting names stays seshi's; any other in place of a capture hook
+  // needs the person's answer.
+  const unresolved = (found.possibleReplacements ?? []).filter((p) => !found.programs.includes(p));
+  return { ...found, unresolved };
+}
+
+/** What the state says of an agent's install: none, one from before the state recorded its
+ * command ("older"), or one with its command recorded. */
+function installKind(
+  agents: CaptureState["agents"] | undefined,
+  name: string,
+): "none" | "older" | "recorded" {
+  if (agents?.[name] === undefined) return "none";
+  return installedCommand({ agents }, name) ? "recorded" : "older";
+}
+
+/** A hook's program as a note names it: as written when it is one word, else its first word.
+ * Arguments, and a leading `NAME=value`, can hold credentials. */
+function hookProgramLabel(program: string): string {
+  const [first, ...rest] = commandWords(program);
+  const name = first !== undefined && !first.includes("=") ? first : undefined;
+  if (name !== undefined && rest.length === 0) return program;
+  return `${name ?? "command"} (see settings for the full command)`;
+}
+
+/** Why install or uninstall stopped on programs it can't place, and uninstall's two answers. */
+function legacyCommandNote(agent: string, programs: string[], installing = false): string {
+  return `cannot tell whether ${programs.map(hookProgramLabel).join(", ")} in ${agent}'s settings runs seshi: for one that does, run seshi capture uninstall ${agent} --command <program>; for another tool's, seshi capture uninstall ${agent} --keep-command <program>${installing ? `; then seshi capture install ${agent} again` : ""}`;
+}
+
 async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
-  if (args.project !== undefined || args.cloud) {
-    return projectOrCloud(ctx, json, args, "uninstall");
-  }
   const agents = await namedAgents(ctx, json, args.positionals);
   if (typeof agents === "number") return agents;
   const host = hostOf(ctx);
   const { paths } = pathsOf(ctx);
-  const command = args.command ? splitWords(args.command) : hookCommand();
-  const results: { agent: string; changed: string[]; notes: string[] }[] = [];
-  const failed: { agent: string; error: string }[] = [];
-  for (const agent of agents) {
-    if (!agent.installer) continue;
-    try {
-      const report = await agent.installer.uninstall({ ...host, command });
-      if (report.changed.length > 0 || args.positionals.length > 0)
-        results.push({ agent: agent.name, ...report });
-    } catch (err) {
-      failed.push({ agent: agent.name, error: (err as Error).message });
+  const command = args.command ? commandWords(args.command) : hookCommand();
+  const keep = new Set(args.keepCommands?.map(normalCommandLine));
+  if (args.command && keep.has(normalCommandLine(args.command))) {
+    return helpOrUsageError(ctx, json, "--command and --keep-command name the same program", USAGE);
+  }
+  let recorded: CaptureState | undefined;
+  try {
+    recorded = readState(paths);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (!(err instanceof StateUnreadable) && code !== "EACCES" && code !== "EPERM") throw err;
+  }
+  // Each agent's entries are found by its recorded command, and by --command when given.
+  const contextOf = (agent: string) => {
+    const former = recorded && installedCommand(recorded, agent);
+    const use = (!args.command && former) || command;
+    return {
+      ...host,
+      command: use,
+      ...(former && !sameWords(former, use) ? { recorded: former } : {}),
+    };
+  };
+  const programsFor = (agent: CaptureAgent) =>
+    configuredHookPrograms(agent, contextOf(agent.name), recorded?.agents);
+  if (keep.size > 0) {
+    // Applies where listed; a program no agent lists is refused before anything changes.
+    const listed = agents.flatMap((agent) => {
+      try {
+        return programsFor(agent)?.unresolved ?? [];
+      } catch {
+        return [];
+      }
+    });
+    const listedLines = new Set(listed.map(normalCommandLine));
+    const unlisted = [...keep].filter((program) => !listedLines.has(program));
+    if (unlisted.length > 0) {
+      return fail(
+        ctx,
+        json,
+        EXIT.usage,
+        "keep_command",
+        `no agent's settings run ${unlisted.map(hookProgramLabel).join(", ")} where seshi cannot tell whose it is: --keep-command names a program a previous uninstall or install listed`,
+      );
     }
   }
-  await updateState(paths, (state) => {
-    for (const agent of agents) {
-      if (!failed.some((f) => f.agent === agent.name)) delete state.agents[agent.name];
+  const results: { agent: string; changed: string[]; notes: string[] }[] = [];
+  const failed: { agent: string; error: string; removed?: string[] }[] = [];
+  for (const agent of agents) {
+    if (!agent.installer) continue;
+    let removed: string[] = [];
+    try {
+      const context = contextOf(agent.name);
+      const legacy = programsFor(agent);
+      const kept = (program: string) => keep.has(normalCommandLine(program));
+      const unresolved = legacy?.unresolved.filter((program) => !kept(program)) ?? [];
+      if (unresolved.length && !args.command)
+        throw new Error(legacyCommandNote(agent.name, unresolved));
+      const report = await agent.installer.uninstall({
+        ...context,
+        legacyPrograms: legacy?.programs,
+      });
+      removed = report.changed;
+      if (legacy && (legacy.unresolved.length || legacy.nested?.length)) {
+        const after = programsFor(agent);
+        if (after?.nested?.some((program) => !after.unresolved.includes(program))) {
+          throw new Error(
+            `seshi still runs chained under a ${agent.name} notifier seshi cannot place: take it out of that notifier's settings, or name the outer program with --command if it runs seshi`,
+          );
+        }
+        // Removing our hooks can expose a foreign neighbor in another event. It was already
+        // alongside a recognized hook, so it needs no ownership decision.
+        const recordedInstall = installKind(recorded?.agents, agent.name) === "recorded";
+        const remaining =
+          after?.unresolved.filter((p) => !recordedInstall || legacy.unresolved.includes(p)) ?? [];
+        const unidentified = remaining.filter((p) => !kept(p));
+        if (unidentified.length) throw new Error(legacyCommandNote(agent.name, unidentified));
+        if (remaining.length)
+          report.notes.push(
+            `left the other configured hooks in place: ${remaining.map(hookProgramLabel).join(", ")}`,
+          );
+      }
+      if (report.changed.length > 0 || report.notes.length > 0 || args.positionals.length > 0)
+        results.push({ agent: agent.name, ...report });
+    } catch (err) {
+      // What was already removed is said too; the agent stays recorded until it is resolved.
+      failed.push({
+        agent: agent.name,
+        error: (err as Error).message,
+        ...(removed.length > 0 ? { removed } : {}),
+      });
     }
-  });
+  }
+  // The agent files can be cleaned up even when a damaged state file must be left alone.
+  if (recorded) {
+    await updateState(paths, (state) => {
+      for (const agent of agents) {
+        if (!failed.some((f) => f.agent === agent.name)) delete state.agents[agent.name];
+      }
+    });
+  }
   // seshi's own copies of sessions an agent handed it whole (OpenCode's) go with the agent.
   for (const agent of agents) {
     if (failed.some((f) => f.agent === agent.name)) continue;
@@ -398,11 +883,19 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
       ...(results.length === 0 && failed.length === 0
         ? ["seshi was not installed in any agent's config"]
         : []),
-      ...results.map(
-        (r) =>
-          `${style.status("removed", "success")} ${r.agent}${r.changed.length > 0 ? `: ${r.changed.join(", ")}` : " (nothing of seshi's was there)"}`,
+      ...results.flatMap((r) => [
+        r.changed.length > 0
+          ? `${style.status("removed", "success")} ${r.agent}: ${r.changed.join(", ")}`
+          : r.notes.length > 0
+            ? `${style.status("nothing removed", "warn")} ${r.agent}`
+            : `${style.status("removed", "success")} ${r.agent} (nothing of seshi's was there)`,
+        ...r.notes.map((n) => `  ${style.warn("note")}: ${n}`),
+      ]),
+      ...failed.map((f) =>
+        f.removed
+          ? `${style.status("partly removed", "error")} ${f.agent}: ${f.removed.join(", ")}; ${f.error}`
+          : `${style.status("not removed", "error")} ${f.agent}: ${f.error}`,
       ),
-      ...failed.map((f) => `${style.status("not removed", "error")} ${f.agent}: ${f.error}`),
       ...(service
         ? [`${service.changed ? "service removed" : "no service entry"}: ${service.entry}`]
         : []),
@@ -412,109 +905,23 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   return failed.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
-/** The repository `--project` names: the folder given, else the repository around this one.
- * Never the home folder, whose `.cursor` is the user-level config. */
-function projectDir(ctx: CommandContext, args: Args): string {
-  const dir =
-    args.project === true || args.project === undefined
-      ? findRepo(process.cwd())?.root
-      : resolve(expandTilde(args.project, hostOf(ctx).home));
-  if (!dir) {
-    throw new Refused(
-      EXIT.usage,
-      "usage",
-      "this folder is not in a git repository; name it: --project <dir>",
-    );
-  }
-  if (resolve(dir) === resolve(hostOf(ctx).home)) {
-    throw new Refused(
-      EXIT.usage,
-      "usage",
-      "--project is a repository, not the home folder (whose .cursor is the user-level config: seshi capture install cursor)",
-    );
-  }
-  return dir;
+/** A session's upload state, as `sessionWord` says it, except that one the rules keep on this
+ * machine (not a pause, which keeps what was sent) is never "waiting": nothing of it goes. */
+function stateWord(state: SessionState, decision: { capture: boolean; frozen?: number }): string {
+  const word = sessionWord(state);
+  return word === "waiting" && !decision.capture && decision.frozen === undefined
+    ? "not sent"
+    : word;
 }
 
-/** `install|uninstall <agent> --project` (the hooks committed to a repository, for the agent's
- * cloud VMs) and `--cloud` (marking this machine as one). */
-async function projectOrCloud(
-  ctx: CommandContext,
-  json: boolean,
-  args: Args,
-  which: "install" | "uninstall",
-): Promise<number> {
-  if (args.project !== undefined && args.cloud) {
-    return helpOrUsageError(ctx, json, "--project and --cloud cannot go together", USAGE);
-  }
-  if (args.service || args.command !== undefined) {
-    return helpOrUsageError(
-      ctx,
-      json,
-      `${args.cloud ? "--cloud" : "--project"} takes no --service or --command`,
-      USAGE,
-    );
-  }
-  const flag = args.cloud ? "--cloud" : "--project";
-  const [name, ...extra] = args.positionals;
-  if (!name || extra.length > 0) {
-    return helpOrUsageError(
-      ctx,
-      json,
-      `${flag} needs one agent: seshi capture ${which} cursor ${flag}`,
-      USAGE,
-    );
-  }
-  const agent = await captureAgent(name);
-  const installer = agent?.installer;
-  if (!agent || !installer)
-    return helpOrUsageError(ctx, json, `seshi does not capture '${name}'`, USAGE);
-  const style = await styleFor(ctx, { json });
-  if (args.cloud) {
-    if (!installer.cloud) {
-      return helpOrUsageError(
-        ctx,
-        json,
-        `${name} has no cloud agents seshi captures (only cursor)`,
-        USAGE,
-      );
-    }
-    const host = hostOf(ctx);
-    const report = which === "install" ? installer.cloud.mark(host) : installer.cloud.unmark(host);
-    emit(ctx, json, { agent: name, cloud: which === "install", ...report }, () => [
-      which === "install"
-        ? `${style.status("marked", "success")}: this machine is a ${name} cloud VM: the hooks committed to its repositories capture here, and seshi's user-level ${name} hooks stand aside`
-        : `${style.status("unmarked", "success")}: this machine is not a ${name} cloud VM`,
-    ]);
-    return EXIT.ok;
-  }
-  if (!installer.project) {
-    return helpOrUsageError(
-      ctx,
-      json,
-      `${name} takes no hooks committed to a repository (only cursor)`,
-      USAGE,
-    );
-  }
-  const dir = projectDir(ctx, args);
-  const report =
-    which === "install"
-      ? await installer.project.install({ dir, version: VERSION })
-      : await installer.project.uninstall({ dir, version: VERSION });
-  emit(ctx, json, { agent: name, project: dir, ...report }, () => [
-    report.changed.length > 0
-      ? `${style.status(which === "install" ? "installed" : "removed", "success")} ${name} (repository ${printable(dir)}): ${report.changed.map(printable).join(", ")}`
-      : `${name} (repository ${printable(dir)}): ${which === "install" ? "already installed" : "nothing of seshi's was there"}`,
-    ...report.notes.map((n) => `  ${style.warn("note")}: ${n}`),
-    ...(which === "install" && report.changed.length > 0
-      ? ["Commit the changed files. They hold no token or server URL."]
-      : []),
-  ]);
-  return EXIT.ok;
+/** What to say about a session kept off for good that no rule keeps off any more. */
+function excludedHint(state: SessionState | undefined, decision: { capture: boolean }): string {
+  return state?.excluded !== undefined && decision.capture
+    ? " (no entry names it now; seshi capture resend --session <id> sends it)"
+    : "";
 }
 
 async function status(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
-  if (args.project !== undefined) return projectStatus(ctx, json, args);
   const { host, paths } = pathsOf(ctx);
   const now = new Date();
   const state = readState(paths);
@@ -558,13 +965,20 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const installs: { agent: string; installed: boolean; since?: string; status?: InstallStatus }[] =
     [];
   for (const agent of agents) {
-    const status = agent.installer
-      ? await agent.installer.status({ ...host, command: hookCommand() }).catch(() => undefined)
-      : undefined;
-    if (status && agent.installer?.cloud?.is(host)) {
-      status.notes.push(
-        `this machine is a ${agent.name} cloud VM: the hooks committed to its repositories capture here`,
-      );
+    const installer = agent.installer;
+    const command = installedCommand(state, agent.name);
+    const context = { ...host, command: command ?? hookCommand() };
+    let status: InstallStatus | undefined;
+    if (installer) {
+      try {
+        const legacyPrograms =
+          state.agents[agent.name] && !command
+            ? installer.legacyPrograms?.(context)?.programs
+            : undefined;
+        status = await installer.status({ ...context, legacyPrograms });
+      } catch {
+        // An unreadable agent config leaves the status of the other agents available.
+      }
     }
     installs.push({
       agent: agent.name,
@@ -590,6 +1004,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const style = await styleFor(ctx, { json, ...(account ? { theme: account.cli.theme } : {}) });
   const word = (capture: boolean) =>
     capture ? style.status("capturing", "success") : style.status("not capturing", "warn");
+  const redacting = (session ? session.decision : here).redact_tool_calls;
   emit(
     ctx,
     json,
@@ -602,7 +1017,10 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
               session_id: session.id,
               ...session.decision,
               ...(session.state
-                ? { state: sessionWord(session.state), upload_id: uploadId(session.state) }
+                ? {
+                    state: stateWord(session.state, session.decision),
+                    upload_id: uploadId(session.state),
+                  }
                 : {}),
             },
           }
@@ -623,10 +1041,15 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       `Session Capture: ${word(session ? session.decision.capture : here.capture)}`,
       ...(session
         ? [
-            `  session ${printable(session.agent)} ${printable(session.id)}: ${session.decision.reason} (${session.decision.level})${session.state ? `; ${sessionWord(session.state)}` : ""}`,
+            `  session ${printable(session.agent)} ${printable(session.id)}: ${session.decision.reason} (${session.decision.level})${session.state ? `; ${stateWord(session.state, session.decision)}${excludedHint(session.state, session.decision)}` : ""}`,
           ]
         : []),
       ...(session ? [] : [`  here (${printable(cwd)}): ${here.reason} (${here.level})`]),
+      ...(redacting
+        ? [
+            `  tool calls: redacted, ${printable(redacting)}; the session is uploaded with every tool call's input and output replaced by [redacted:tool-call]`,
+          ]
+        : []),
       ...(paused && state.paused
         ? [
             `  ${style.warn("paused")} ${state.paused.until ? `until ${state.paused.until}` : "until seshi capture resume"}: sessions stop where they are; new ones are not captured`,
@@ -669,38 +1092,6 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     ],
   );
   return attention ? EXIT.attention : EXIT.ok;
-}
-
-/** `status --project`: whether the repository's committed hooks are in, for each agent that
- * takes them, and whether this machine is marked as that agent's cloud VM. */
-async function projectStatus(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
-  const dir = projectDir(ctx, args);
-  const host = hostOf(ctx);
-  const agents = (await allCaptureAgents()).filter(
-    (a) => a.installer?.project && (args.agent === undefined || a.name === args.agent),
-  );
-  const rows: { agent: string; cloud_vm: boolean; status: InstallStatus }[] = [];
-  for (const agent of agents) {
-    const installer = agent.installer as NonNullable<CaptureAgent["installer"]>;
-    const status = await (installer.project as NonNullable<typeof installer.project>).status({
-      dir,
-      version: VERSION,
-    });
-    rows.push({ agent: agent.name, cloud_vm: installer.cloud?.is(host) ?? false, status });
-  }
-  const style = await styleFor(ctx, { json });
-  emit(ctx, json, { project: dir, agents: rows }, () => [
-    `repository ${printable(dir)}:`,
-    ...rows.flatMap((r) => [
-      `  ${r.agent.padEnd(12)} ${r.status.installed ? style.status("installed", "success") : "not installed"}${r.cloud_vm ? ` · this machine is a ${r.agent} cloud VM` : ""}`,
-      ...r.status.files.map(
-        (f) =>
-          `    ${printable(f.path)}: ${f.present ? (f.ours ? "seshi's" : "not seshi's") : "missing"}`,
-      ),
-      ...r.status.notes.map((n) => `    ${style.warn("note")}: ${printable(n)}`),
-    ]),
-  ]);
-  return EXIT.ok;
 }
 
 async function pause(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
@@ -1014,6 +1405,30 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
     for (const key of keys) {
       const session = st.sessions[key];
       if (!session) continue;
+      // Excluded for good: sent again only when asked for by name (the org's list may have
+      // changed since); judged again then, and kept again if an entry still names it.
+      if (session.excluded !== undefined && args.all) {
+        skipped.push({
+          key,
+          reason:
+            session.excluded.entry !== undefined
+              ? `excluded (${session.excluded.entry})`
+              : "excluded by the server",
+        });
+        continue;
+      }
+      // Kept off before anything of it was sent: released by name, its first upload goes as any
+      // other's (judged again, and kept off again if an entry still names it).
+      if (session.excluded !== undefined && !session.sent) {
+        const reason = notResendable(st, { ...session, sent: true });
+        if (reason) {
+          skipped.push({ key, reason });
+          continue;
+        }
+        delete session.excluded;
+        marked.push(key);
+        continue;
+      }
       const reason = notResendable(st, session);
       if (reason) {
         skipped.push({ key, reason });
@@ -1021,6 +1436,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       }
       session.rebuild = { at: now.toISOString(), key: rebuildKey() };
       if (session.error?.permanent) delete session.error;
+      delete session.excluded;
       marked.push(key);
     }
     return marked.length > 0;
@@ -1038,4 +1454,14 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   ]);
   if (!args.all && marked.length === 0) return EXIT.conflict;
   return EXIT.ok;
+}
+
+/** Whether two commands are the same words; none recorded is never the same. */
+function sameWords(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  return a !== undefined && a.length === b.length && a.every((word, i) => word === b[i]);
+}
+
+/** What install says when it moves seshi's entries to another command. */
+function movedNote(former: readonly string[], command: readonly string[]): string {
+  return `seshi's entries move from ${hookProgramLabel(commandLine(former))} to ${hookProgramLabel(commandLine(command))}`;
 }

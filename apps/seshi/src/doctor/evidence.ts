@@ -29,30 +29,34 @@ export interface GatherOptions {
 
 const MAX_CHANGES = 5000;
 
-export function localEntry(entry: SessionState): SecretlessStateEntry {
-  const { secret, ...rest } = entry;
+/** The session's state entry as evidence: its retraction secret as a hash, and its labels as the
+ * server stores them (`redact`): the state keeps what the hook resolved, which may hold a secret
+ * an `env` label read. */
+export function localEntry(
+  entry: SessionState,
+  redact: (value: string) => string = (value) => value,
+): SecretlessStateEntry {
+  const { secret, labels, ...rest } = entry;
+  const redacted = labels
+    ? { labels: Object.fromEntries(Object.entries(labels).map(([k, v]) => [k, redact(v)])) }
+    : {};
   return secret
     ? {
         ...rest,
+        ...redacted,
         secret: {
           present: true,
           sha256: createHash("sha256").update(secret, "utf8").digest("hex"),
         },
       }
-    : rest;
+    : { ...rest, ...redacted };
 }
 
-/** The id the session uploaded to before its last retraction (continuation included). */
-export function retractedUploadId(
-  entry: Pick<SessionState, "session_id" | "generation" | "continuation">,
-) {
+/** The id the session uploaded to before its last retraction. */
+export function retractedUploadId(entry: Pick<SessionState, "session_id" | "generation">) {
   const generation = entry.generation ?? 0;
   if (generation === 0) return undefined;
-  return uploadId({
-    session_id: entry.session_id,
-    generation: generation - 1,
-    ...(entry.continuation ? { continuation: entry.continuation } : {}),
-  });
+  return uploadId({ session_id: entry.session_id, generation: generation - 1 });
 }
 
 function transcriptFacts(
@@ -177,13 +181,15 @@ export async function gatherEvidence(
       evidence.machine.problems = state.problems;
     }
     evidence.machine.uploader = { ...(state.uploader ?? {}), running: deps.uploaderRunning() };
-    if (entry) evidence.local = localEntry(entry);
+    if (entry) evidence.local = localEntry(entry, deps.redaction.text);
     if (entry?.parent_session_id) {
       evidence.parent = {
         session_id: entry.parent_session_id,
         known: state.sessions[sessionKey(target.agent, entry.parent_session_id)] !== undefined,
       };
     }
+    const labelProblems = deps.labelProblems?.(entry) ?? [];
+    if (labelProblems.length > 0) evidence.machine.label_problems = labelProblems;
     try {
       evidence.decision = deps.judge(state, target.agent, entry);
     } catch (err) {
@@ -240,7 +246,7 @@ export async function gatherEvidence(
   }
   const format = info?.format ?? target.agent;
   const id = entry ? uploadId(entry) : target.session_id;
-  evidence.server.agent = format;
+  evidence.server.format = format;
   evidence.server.upload_id = id;
   const metadata = await attempt(() => server.getSession(format, id));
   if (metadata.error) evidence.server.metadata_error = metadata.error;
@@ -273,9 +279,10 @@ export async function gatherEvidence(
     const changes = await attempt(() => server.changes?.(since, MAX_CHANGES) ?? []);
     if (changes.error) evidence.server.changes_error = changes.error;
     else {
-      evidence.server.changes = (changes.value ?? []).filter(
-        (c) => c.entry.archive_id === archive.archive_id,
-      );
+      const read = changes.value ?? [];
+      evidence.server.changes = read.filter((c) => c.entry.archive_id === archive.archive_id);
+      // The owner's feed went on past what was read: the session may have newer entries.
+      if (read.length >= MAX_CHANGES) evidence.server.changes_truncated = true;
     }
   }
   if (options.deep) {
@@ -334,7 +341,7 @@ async function searchEvidence(
   const results = got.value;
   return {
     ...search,
-    found: results.results.some((r) => r.session_id === search.upload_id && r.agent === format),
+    found: results.results.some((r) => r.session_id === search.upload_id && r.format === format),
     results: results.results.length,
     ...(results.index.caught_up_at ? { index_caught_up_at: results.index.caught_up_at } : {}),
   };

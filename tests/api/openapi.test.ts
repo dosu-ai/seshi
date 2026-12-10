@@ -5,15 +5,31 @@
  * document describes that the server never gives. */
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type App, createApp as appOver } from "@seshi/api";
 import { Auth, CREDENTIAL_SCOPES } from "@seshi/auth";
 import { FakeIdp } from "@seshi/auth/testing";
+import {
+  Keyring,
+  loadConfig,
+  type RuntimeLayer,
+  runtimeLoadOptions,
+  serverConfigSchema,
+} from "@seshi/config";
+import { RuntimeConfig } from "@seshi/instance";
 import { storeSession } from "@seshi/pipeline";
 import { compileRuleSet, validatePack } from "@seshi/redact";
-import { FsStore, type Store, StoreError, writeDropped, writeFailed } from "@seshi/store";
+import { SearchService } from "@seshi/search";
+import {
+  archiveId,
+  FsStore,
+  type Store,
+  StoreError,
+  writeDropped,
+  writeFailed,
+} from "@seshi/store";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import { buildFormats } from "seshi/integrations";
@@ -138,7 +154,7 @@ let store: FsStore;
 let app: App;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "sessiondb-openapi-"));
+  dir = mkdtempSync(join(tmpdir(), "seshi-openapi-"));
   store = new FsStore(join(dir, "bucket"));
   app = createApp({
     store,
@@ -166,7 +182,7 @@ async function call(
     headers?: Record<string, string>;
   } = {},
 ): Promise<{ status: number; body: unknown; headers: Headers }> {
-  const url = new URL(`http://sessiondb.test${path}`);
+  const url = new URL(`http://seshi.test${path}`);
   const op = operationFor(method, url.pathname);
   const headers: Record<string, string> = { ...options.headers };
   if (options.encoding) headers["content-encoding"] = options.encoding;
@@ -243,11 +259,14 @@ describe("the document itself", () => {
     expect(routes).toEqual(
       [
         "GET /healthz",
+        "GET /readyz",
         "GET /v1/auth/config",
         "POST /v1/auth/exchange",
+        "POST /v1/auth/invites/redeem",
+        "GET /join",
         "GET /v1/me",
         "GET /v1/owners",
-        "PATCH /v1/sessions/{agent}/{session_id}",
+        "PATCH /v1/sessions/{format}/{session_id}",
         "POST /v1/tokens",
         "GET /v1/tokens",
         "POST /v1/tokens/revoke",
@@ -255,22 +274,44 @@ describe("the document itself", () => {
         "POST /v1/sessions",
         "GET /v1/sessions",
         "GET /v1/sessions/stale",
-        "GET /v1/sessions/{agent}/{session_id}",
-        "DELETE /v1/sessions/{agent}/{session_id}",
-        "GET /v1/sessions/{agent}/{session_id}/trace",
-        "GET /v1/sessions/{agent}/{session_id}/export",
+        "GET /v1/sessions/{format}/{session_id}",
+        "DELETE /v1/sessions/{format}/{session_id}",
+        "GET /v1/sessions/{format}/{session_id}/events",
+        "GET /v1/sessions/{format}/{session_id}/trace",
+        "GET /v1/sessions/{format}/{session_id}/export",
         "GET /v1/changes",
         "GET /v1/changes/all",
         "GET /v1/admin/jobs",
         "GET /v1/redaction/rules",
-        "GET /v1/sessions/{agent}/{session_id}/reviews",
+        "GET /v1/capture/rules",
+        "GET /v1/sessions/{format}/{session_id}/reviews",
+        "GET /v1/owners/{owner}/sessions/{archive_id}",
+        "GET /v1/owners/{owner}/sessions/{archive_id}/events",
+        "GET /v1/owners/{owner}/sessions/{archive_id}/trace",
+        "GET /v1/owners/{owner}/sessions/{archive_id}/export",
+        "GET /v1/owners/{owner}/sessions/{archive_id}/reviews",
         "POST /otlp/v1/traces",
+        "POST /otlp/v1/logs",
+        "POST /otlp/v1/metrics",
         "GET /v1/search",
+        "POST /v1/sql",
+        "GET /v1/sql/schema",
+        "GET /v1/search/sessions",
         "GET /v1/admin/sources",
         "GET /v1/admin/sources/{id}",
         "GET /v1/admin/sources/{id}/{kind}",
         "GET /v1/admin/reload",
         "POST /v1/admin/reload",
+        "GET /v1/admin/config",
+        "PATCH /v1/admin/config",
+        "PUT /v1/admin/config/files/{name}",
+        "DELETE /v1/admin/config/files/{name}",
+        "POST /v1/admin/secrets/reseal",
+        "PUT /v1/admin/sources/{id}",
+        "DELETE /v1/admin/sources/{id}",
+        "GET /v1/admin/review/keys",
+        "PUT /v1/admin/review/keys/{name}",
+        "DELETE /v1/admin/review/keys/{name}",
       ].sort(),
     );
   });
@@ -316,6 +357,72 @@ describe("the server honours it", () => {
     expect(plain.body).toMatchObject({ rule_set: compileRuleSet().hash, packs: [] });
   });
 
+  it("the org's capture rules, which laptops apply before upload", async () => {
+    const withList = (toml: string) =>
+      createApp({
+        store,
+        storage: { url: store.url },
+        tokens: [{ token: TOKEN, owner: "acme" }],
+        config: toml,
+      });
+    const listed = withList(
+      '[capture]\nexclude = ["acme/payroll", "", "# reviewed", "~/clients/**"]\n',
+    );
+    expect((await call("GET", "/v1/capture/rules", { app: listed, token: null })).status).toBe(401);
+    const got = await call("GET", "/v1/capture/rules", { app: listed });
+    expect(got.status).toBe(200);
+    expect(got.body).toEqual({
+      schema: "seshi/capture-rules/1",
+      exclude: ["acme/payroll", "~/clients/**"],
+      redact_tool_calls: [],
+    });
+    const etag = got.headers.get("etag") as string;
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+    const cached = await call("GET", "/v1/capture/rules", {
+      app: listed,
+      headers: { "if-none-match": etag },
+    });
+    expect(cached.status).toBe(304);
+    // A changed list gets a new ETag, and the list again.
+    const changed = await call("GET", "/v1/capture/rules", {
+      app: withList('[capture]\nexclude = ["acme/payroll"]\n'),
+      headers: { "if-none-match": etag },
+    });
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get("etag")).not.toBe(etag);
+    // No list: an empty one.
+    const plain = await call("GET", "/v1/capture/rules");
+    expect(plain.body).toEqual({
+      schema: "seshi/capture-rules/1",
+      exclude: [],
+      redact_tool_calls: [],
+    });
+  });
+
+  it("refuses an upload whose repo the org's exclude list names (403 excluded)", async () => {
+    const listed = createApp({
+      store,
+      storage: { url: store.url },
+      tokens: [{ token: TOKEN, owner: "acme" }],
+      config: '[capture]\nexclude = ["acme/payroll"]\n',
+    });
+    const body = {
+      format: "claude-code",
+      session_id: "excluded-1",
+      transcript: CLAUDE,
+      repo: "github.com/acme/payroll",
+    };
+    const refused = await call("POST", "/v1/sessions", { app: listed, body });
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ error: { code: "excluded" } });
+    expect(JSON.stringify(refused.body)).not.toContain("acme/payroll");
+    const elsewhere = await call("POST", "/v1/sessions", {
+      app: listed,
+      body: { ...body, repo: "github.com/acme/web" },
+    });
+    expect(elsewhere.status).toBe(201);
+  });
+
   it("health and identity", async () => {
     expect((await call("GET", "/healthz", { token: null })).status).toBe(200);
     expect((await call("GET", "/v1/me")).status).toBe(200);
@@ -325,7 +432,7 @@ describe("the server honours it", () => {
   it("a session's life", async () => {
     const stored = await call("POST", "/v1/sessions", {
       body: {
-        agent: "claude-code",
+        format: "claude-code",
         session_id: "sess1",
         transcript: CLAUDE,
         project: "github.com/acme/widget",
@@ -343,12 +450,12 @@ describe("the server honours it", () => {
     // A resend; the log again with nothing new in it; a chunk with nothing in it; a wrong
     // offset.
     const again = await call("POST", "/v1/sessions", {
-      body: { agent: "claude-code", session_id: "sess1", transcript: CLAUDE },
+      body: { format: "claude-code", session_id: "sess1", transcript: CLAUDE },
     });
     expect(again).toEqual(stored);
     const unchanged = await call("POST", "/v1/sessions", {
       body: {
-        agent: "claude-code",
+        format: "claude-code",
         session_id: "sess1",
         transcript: CLAUDE,
         shipped: { records: records_total, prefix_sha256 },
@@ -359,7 +466,7 @@ describe("the server honours it", () => {
     expect(unchanged.body).toMatchObject({ status: "unchanged" });
     const chunk = await call("POST", "/v1/sessions", {
       body: {
-        agent: "claude-code",
+        format: "claude-code",
         session_id: "sess1",
         transcript: PROGRESS,
         offset: bytes_total,
@@ -367,7 +474,7 @@ describe("the server honours it", () => {
     });
     expect(chunk.body).toMatchObject({ status: "unchanged" });
     const wrong = await call("POST", "/v1/sessions", {
-      body: { agent: "claude-code", session_id: "sess1", transcript: PROGRESS, offset: 5 },
+      body: { format: "claude-code", session_id: "sess1", transcript: PROGRESS, offset: 5 },
     });
     expect(wrong.status).toBe(409);
     expect(wrong.body).toMatchObject({ error: { expected: bytes_total + PROGRESS.length } });
@@ -375,17 +482,17 @@ describe("the server honours it", () => {
     // A whole upload that does not extend the session; its replace, by its writer only.
     const rewritten = CLAUDE.replace("The auth flow:", "Another answer:");
     const conflict = await call("POST", "/v1/sessions", {
-      body: { agent: "claude-code", session_id: "sess1", transcript: rewritten },
+      body: { format: "claude-code", session_id: "sess1", transcript: rewritten },
     });
     expect(conflict.status).toBe(409);
     expect(conflict.body).toMatchObject({ error: { code: "conflict" } });
     await storeSession(
       {
         owner: "acme",
-        agent: "claude-code",
+        format: "claude-code",
         session_id: "theirs",
         transcript: CLAUDE,
-        format: "jsonl",
+        encoding: "jsonl",
       },
       {
         store,
@@ -394,17 +501,17 @@ describe("the server honours it", () => {
       },
     );
     const forbidden = await call("POST", "/v1/sessions", {
-      body: { agent: "claude-code", session_id: "theirs", transcript: rewritten, replace: true },
+      body: { format: "claude-code", session_id: "theirs", transcript: rewritten, replace: true },
     });
     expect(forbidden.status).toBe(403);
     // A rebuild is a replace (X4.9): the same writer only, and never a chunk.
     const rebuildOthers = await call("POST", "/v1/sessions", {
-      body: { agent: "claude-code", session_id: "theirs", transcript: CLAUDE, rebuild: true },
+      body: { format: "claude-code", session_id: "theirs", transcript: CLAUDE, rebuild: true },
     });
     expect(rebuildOthers.status).toBe(403);
     const rebuildChunk = await call("POST", "/v1/sessions", {
       body: {
-        agent: "claude-code",
+        format: "claude-code",
         session_id: "sess1",
         transcript: PROGRESS,
         offset: bytes_total,
@@ -426,18 +533,39 @@ describe("the server honours it", () => {
     expect(
       (await call("GET", `/v1/sessions/claude-code/sess1/trace?hash=${content_hash}`)).status,
     ).toBe(200);
+    const events = "/v1/sessions/claude-code/sess1/events";
+    expect((await call("GET", events)).status).toBe(200);
+    expect(
+      (await call("GET", `${events}?from=0&to=3&mode=full&roles=user,assistant&max_chars=1000`))
+        .status,
+    ).toBe(200);
+    expect((await call("GET", `${events}?event=1&offset=2`)).status).toBe(200);
+    expect((await call("GET", `${events}?around=1&context=1`)).status).toBe(200);
+    for (const bad of [
+      "from=x",
+      "bogus=1",
+      "trace=1a2b3c4d",
+      "from=1&around=2",
+      "mode=short",
+      "max_chars=10",
+    ]) {
+      expect((await call("GET", `${events}?${bad}`)).status, bad).toBe(400);
+    }
+    expect((await call("GET", `${events}?head=${"0".repeat(64)}`)).status).toBe(409);
+    expect((await call("GET", `${events}?head=${content_hash}`)).status).toBe(200);
+    expect((await call("GET", events, { token: null })).status).toBe(401);
     const exported = await app.fetch(
-      new Request("http://sessiondb.test/v1/sessions/claude-code/sess1/export?format=letta", {
+      new Request("http://seshi.test/v1/sessions/claude-code/sess1/export?render=letta", {
         headers: { authorization: `Bearer ${TOKEN}` },
       }),
     );
     expect(exported.headers.get("content-disposition")).toBe(
       `attachment; filename="claude-code-sess1-${content_hash.slice(0, 12)}.letta.json"`,
     );
-    expect((await call("GET", "/v1/sessions/claude-code/sess1/export?format=atif")).status).toBe(
+    expect((await call("GET", "/v1/sessions/claude-code/sess1/export?render=atif")).status).toBe(
       200,
     );
-    expect((await call("GET", "/v1/sessions/claude-code/sess1/export?format=nope")).status).toBe(
+    expect((await call("GET", "/v1/sessions/claude-code/sess1/export?render=nope")).status).toBe(
       400,
     );
     expect(
@@ -447,6 +575,24 @@ describe("the server honours it", () => {
     expect(
       (await call("GET", "/v1/sessions/claude-code/sess1/reviews", { token: null })).status,
     ).toBe(401);
+    // The same session by its owner and archive id, as change entries and search results name it.
+    const byArchive = `/v1/owners/acme/sessions/${archiveId("acme", "claude-code", "sess1")}`;
+    const missing = `/v1/owners/acme/sessions/${"0".repeat(64)}`;
+    expect((await call("GET", byArchive)).body).toMatchObject({ format: "claude-code" });
+    expect((await call("GET", `${byArchive}/trace?render=otlp`)).status).toBe(200);
+    expect((await call("GET", `${byArchive}/trace?render=nope`)).status).toBe(400);
+    expect((await call("GET", `${byArchive}/export`)).status).toBe(200);
+    expect((await call("GET", `${byArchive}/reviews`)).status).toBe(200);
+    expect((await call("GET", `${byArchive}/events?around=0`)).status).toBe(200);
+    expect((await call("GET", `${byArchive}/events?head=${"0".repeat(64)}`)).status).toBe(409);
+    for (const sub of ["", "/trace", "/export", "/reviews", "/events"]) {
+      expect((await call("GET", `/v1/owners/acme/sessions/nope${sub}`)).status, sub).toBe(400);
+      expect((await call("GET", `/v1/owners/a%2Fb/sessions/${"0".repeat(64)}${sub}`)).status).toBe(
+        400,
+      );
+      expect((await call("GET", `${byArchive}${sub}`, { token: null })).status, sub).toBe(401);
+      expect((await call("GET", `${missing}${sub}`)).status, sub).toBe(404);
+    }
     expect((await call("GET", "/v1/changes")).status).toBe(200);
     expect((await call("GET", "/v1/changes?since=2020-01-01T00:00:00Z&limit=10")).status).toBe(200);
     expect((await call("GET", "/v1/changes?limit=nope")).status).toBe(400);
@@ -456,19 +602,24 @@ describe("the server honours it", () => {
     expect((await call("GET", "/v1/sessions/claude-code/nope/trace")).status).toBe(404);
     expect((await call("GET", "/v1/sessions/claude-code/nope/export")).status).toBe(404);
     expect((await call("GET", "/v1/sessions/claude-code/nope/reviews")).status).toBe(404);
+    expect((await call("GET", "/v1/sessions/claude-code/nope/events")).status).toBe(404);
     expect((await call("DELETE", "/v1/sessions/claude-code/nope")).status).toBe(404);
     const tiny = await call("POST", "/v1/sessions", {
-      body: { agent: "claude-code", session_id: "tiny", transcript: SMALL },
+      body: { format: "claude-code", session_id: "tiny", transcript: SMALL },
     });
     expect(tiny.body).toMatchObject({ status: "filtered" });
     expect((await call("GET", "/v1/sessions/claude-code/tiny/trace")).status).toBe(404);
     expect((await call("DELETE", "/v1/sessions/claude-code/sess1")).status).toBe(200);
     expect((await call("GET", "/v1/sessions/claude-code/sess1/trace")).status).toBe(410);
     expect((await call("GET", "/v1/sessions/claude-code/sess1/export")).status).toBe(410);
+    expect((await call("GET", `${byArchive}/trace`)).status).toBe(410);
+    expect((await call("GET", `${byArchive}/export`)).status).toBe(410);
+    expect((await call("GET", "/v1/sessions/claude-code/sess1/events")).status).toBe(410);
+    expect((await call("GET", `${byArchive}/events`)).status).toBe(410);
     expect(
       (
         await call("POST", "/v1/sessions", {
-          body: { agent: "claude-code", session_id: "sess1", transcript: CLAUDE },
+          body: { format: "claude-code", session_id: "sess1", transcript: CLAUDE },
         })
       ).status,
     ).toBe(422);
@@ -479,7 +630,7 @@ describe("the server honours it", () => {
       (
         await call("POST", "/v1/sessions", {
           token: null,
-          body: { agent: "codex", session_id: "x", transcript: "x" },
+          body: { format: "codex", session_id: "x", transcript: "x" },
         })
       ).status,
     ).toBe(401);
@@ -498,7 +649,7 @@ describe("the server honours it", () => {
     expect(
       (
         await call("POST", "/v1/sessions", {
-          body: { agent: "claude-code", session_id: "blank", transcript: "  " },
+          body: { format: "claude-code", session_id: "blank", transcript: "  " },
         })
       ).status,
     ).toBe(422);
@@ -513,24 +664,61 @@ describe("the server honours it", () => {
     expect((await call("DELETE", "/v1/sessions/claude-code/x", { token: null })).status).toBe(401);
   });
 
+  it("an ATIF document's subagents: stored apart, embedded again in its ATIF rendering", async () => {
+    const doc = JSON.parse(
+      readFileSync(
+        join(
+          import.meta.dirname,
+          "../../packages/ts/formats/testdata/transcripts/atif-claude-session.atif.json",
+        ),
+        "utf8",
+      ),
+    );
+    // Long enough for the default filter to keep the subagent's session.
+    doc.subagent_trajectories[0].steps[0].message += ` ${"x".repeat(2100)}`;
+    const body = {
+      format: "atif",
+      session_id: "atif-sess1",
+      transcript: JSON.stringify(doc),
+      encoding: "json",
+    };
+    expect((await call("POST", "/v1/sessions", { body })).status).toBe(201);
+    const child = await call("GET", "/v1/sessions/atif/atif-sess1%3Aagent-7f3a");
+    expect(child.body).toMatchObject({ parent_session_id: "atif-sess1" });
+    const atif = (await call("GET", "/v1/sessions/atif/atif-sess1/trace?render=atif")).body as {
+      steps: { observation?: { results: Record<string, unknown>[] } }[];
+      subagent_trajectories?: { trajectory_id: string; steps: unknown[] }[];
+    };
+    const results = atif.steps.flatMap((s) => s.observation?.results ?? []);
+    expect(results.at(-1)).toEqual({
+      source_call_id: "toolu_01AtifSubagentTask",
+      subagent_trajectory_ref: [
+        { session_id: "atif-sess1:agent-7f3a", trajectory_id: "atif-sess1:agent-7f3a" },
+      ],
+    });
+    expect(atif.subagent_trajectories?.map((d) => [d.trajectory_id, d.steps.length])).toEqual([
+      ["atif-sess1:agent-7f3a", 2],
+    ]);
+  });
+
   it("every render format", async () => {
-    const body = { agent: "claude-code", session_id: "render", transcript: CLAUDE };
+    const body = { format: "claude-code", session_id: "render", transcript: CLAUDE };
     expect((await call("POST", "/v1/sessions", { body })).status).toBe(201);
     const path = "/v1/sessions/claude-code/render/trace";
     const seshi = await call("GET", path);
     expect(seshi.body).toMatchObject({ schema: "seshi/trace/1" });
-    expect((await call("GET", `${path}?format=seshi`)).body).toEqual(seshi.body);
-    const letta = await call("GET", `${path}?format=letta`);
+    expect((await call("GET", `${path}?render=seshi`)).body).toEqual(seshi.body);
+    const letta = await call("GET", `${path}?render=letta`);
     expect(letta.body).toMatchObject({
       schema: "sessionstorage/trace/1",
       content_hash: (seshi.body as { content_hash: string }).content_hash,
     });
-    expect((await call("GET", `${path}?format=otlp`)).body).toHaveProperty("resourceSpans");
-    expect((await call("GET", `${path}?format=atif`)).body).toMatchObject({
+    expect((await call("GET", `${path}?render=otlp`)).body).toHaveProperty("resourceSpans");
+    expect((await call("GET", `${path}?render=atif`)).body).toMatchObject({
       schema_version: "ATIF-v1.7",
       agent: { name: "claude-code" },
     });
-    const bad = await call("GET", `${path}?format=xml`);
+    const bad = await call("GET", `${path}?render=xml`);
     expect(bad.status).toBe(400);
     expect(JSON.stringify(bad.body)).toContain("seshi, letta, otlp, atif");
   });
@@ -579,13 +767,20 @@ describe("the server honours it", () => {
       (await call("POST", "/v1/tokens/revoke", { ...admin, body: { owner: "x" } })).status,
     ).toBe(502);
     expect((await call("DELETE", `/v1/tokens/${"0".repeat(20)}`, admin)).status).toBe(502);
-    const body = { agent: "claude-code", session_id: "x", transcript: CLAUDE };
+    const body = { format: "claude-code", session_id: "x", transcript: CLAUDE };
     // Who the token is needs no bucket.
     expect((await call("GET", "/v1/me", { app: down })).status).toBe(200);
     expect((await call("POST", "/v1/sessions", { body, app: down })).status).toBe(502);
     expect((await call("GET", "/v1/sessions", { app: down })).status).toBe(502);
     expect((await call("GET", "/v1/sessions/stale", { app: down })).status).toBe(502);
     expect((await call("GET", "/v1/sessions/claude-code/x", { app: down })).status).toBe(502);
+    for (const sub of ["", "/trace", "/export", "/reviews", "/events"]) {
+      const path = `/v1/owners/acme/sessions/${"0".repeat(64)}${sub}`;
+      expect((await call("GET", path, { app: down })).status, sub).toBe(502);
+    }
+    expect((await call("GET", "/v1/sessions/claude-code/x/events", { app: down })).status).toBe(
+      502,
+    );
     expect((await call("GET", "/v1/sessions/claude-code/x/trace", { app: down })).status).toBe(502);
     expect((await call("GET", "/v1/sessions/claude-code/x/export", { app: down })).status).toBe(
       502,
@@ -659,6 +854,52 @@ describe("identity and access (X5)", () => {
     ).toBe(404);
   });
 
+  it("invites", async () => {
+    const { admin: first } = await auth.initAdmin({ owner: "ops" });
+    const admin = { app: x5, token: first?.token };
+    const mint = async (body: Record<string, unknown>) => {
+      const made = await call("POST", "/v1/tokens", {
+        ...admin,
+        body: { kind: "invite", ...body },
+      });
+      expect(made.status).toBe(201);
+      return (made.body as { token: string }).token;
+    };
+    const redeem = (body: Record<string, unknown>) =>
+      call("POST", "/v1/auth/invites/redeem", { token: null, app: x5, body });
+    const machine = { id: "mbp" };
+    const forBob = await mint({ email: "bob@acme.com" });
+    const wrong = await redeem({
+      invite: forBob,
+      machine,
+      id_token: await idp.idToken({ email: "a@acme.com" }),
+    });
+    expect(wrong.status).toBe(403);
+    const ok = await redeem({
+      invite: forBob,
+      machine,
+      id_token: await idp.idToken({ sub: "00uBob", email: "bob@acme.com" }),
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toHaveProperty("session_token");
+    expect((await redeem({ invite: forBob, machine, id_token: "x" })).status).toBe(401);
+    expect((await redeem({ invite: await mint({}), machine })).status).toBe(400);
+    expect(
+      (await call("POST", "/v1/auth/invites/redeem", { token: null, app: x5, raw: "{}" })).status,
+    ).toBe(400);
+    expect(
+      (await call("GET", "/v1/tokens?kind=invite&all=true", admin)).body as { tokens: unknown[] },
+    ).toMatchObject({
+      tokens: expect.arrayContaining([expect.objectContaining({ redeemed: expect.anything() })]),
+    });
+
+    // The page an invite link opens is HTML, outside call()'s JSON checks.
+    const page = await x5.fetch(new Request("http://seshi.test/join"));
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    seen.add("joinPage 200");
+  });
+
   it("owners, visibility and scopes", async () => {
     const { admin: first, org_key } = await auth.initAdmin({ owner: "ops" });
     const admin = { app: x5, token: first?.token };
@@ -669,23 +910,36 @@ describe("identity and access (X5)", () => {
     });
     expect(created.status).toBe(201);
     const device = { app: x5, token: (created.body as { token: string }).token };
-    const body = { agent: "claude-code", session_id: "s1", transcript: CLAUDE };
+    const body = { format: "claude-code", session_id: "s1", transcript: CLAUDE };
     expect((await call("POST", "/v1/sessions", { ...device, body })).status).toBe(201);
 
     expect((await call("GET", "/v1/owners", alice)).status).toBe(200);
     expect((await call("GET", "/v1/owners?after=a/b", alice)).status).toBe(400);
     expect((await call("GET", "/v1/owners", { app: x5, token: null })).status).toBe(401);
-    // A device token writes and reads nothing.
+    // A device token reads its owner's own sessions, and finds no one else's (X5.10).
+    const other = await call("POST", "/v1/tokens", {
+      ...admin,
+      body: { kind: "device", owner: "bob" },
+    });
+    const bob = { app: x5, token: (other.body as { token: string }).token };
     expect((await call("GET", "/v1/owners", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions/claude-code/s1", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions/claude-code/s1/trace", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions/claude-code/s1/export", device)).status).toBe(403);
-    expect((await call("GET", "/v1/sessions/claude-code/s1/reviews", device)).status).toBe(403);
+    expect((await call("GET", "/v1/sessions", device)).status).toBe(200);
+    expect((await call("GET", "/v1/sessions?owner=alice", bob)).status).toBe(403);
+    for (const sub of ["", "/trace", "/export", "/reviews"]) {
+      const path = `/v1/sessions/claude-code/s1${sub}`;
+      expect((await call("GET", path, device)).status, sub).toBe(200);
+      expect((await call("GET", `${path}?owner=alice`, bob)).status, sub).toBe(404);
+    }
+    const s1 = `/v1/owners/alice/sessions/${archiveId("alice", "claude-code", "s1")}`;
+    for (const sub of ["", "/trace", "/export", "/reviews"]) {
+      expect((await call("GET", `${s1}${sub}`, device)).status, sub).toBe(200);
+      expect((await call("GET", `${s1}${sub}`, bob)).status, sub).toBe(404);
+    }
     expect((await call("GET", "/v1/admin/jobs", admin)).status).toBe(200);
     expect((await call("GET", "/v1/admin/jobs", alice)).status).toBe(403);
     expect((await call("GET", "/v1/admin/jobs", { app: x5, token: null })).status).toBe(401);
-    expect((await call("GET", "/v1/changes", device)).status).toBe(403);
+    expect((await call("GET", "/v1/changes", device)).status).toBe(200);
+    expect((await call("GET", "/v1/changes?owner=alice", bob)).status).toBe(403);
     expect((await call("DELETE", "/v1/sessions/claude-code/s1", alice)).status).toBe(403);
 
     const patch = (as: object, visibility: unknown, path = "/v1/sessions/claude-code/s1") =>
@@ -713,7 +967,8 @@ describe("identity and access (X5)", () => {
         })
       ).status,
     ).toBe(401);
-    expect((await patch(device, "org")).status).toBe(403);
+    // The owner's device token reads nothing, but shares the owner's own session.
+    expect((await patch(device, "org")).status).toBe(200);
     expect((await patch(alice, "org", "/v1/sessions/claude-code/nope")).status).toBe(404);
     expect((await call("DELETE", "/v1/sessions/claude-code/s1?owner=alice", admin)).status).toBe(
       200,
@@ -728,7 +983,7 @@ describe("identity and access (X5)", () => {
     const alice = { app: x5, token: org_key?.token, user: "alice" };
     const secret = "s".repeat(43);
     const retract_hash = createHash("sha256").update(secret).digest("hex");
-    const body = { agent: "claude-code", session_id: "r1", transcript: CLAUDE, retract_hash };
+    const body = { format: "claude-code", session_id: "r1", transcript: CLAUDE, retract_hash };
     expect((await call("POST", "/v1/sessions", { ...alice, body })).status).toBe(201);
     const retract = (as: object, value: string, path = "/v1/sessions/claude-code/r1") =>
       call("DELETE", path, { ...as, headers: { "x-seshi-retract": value } });
@@ -878,6 +1133,260 @@ describe("identity and access (X5)", () => {
     expect((await call("GET", "/v1/admin/sources/upload/failed", nobody)).status).toBe(401);
   });
 
+  it("the runtime config routes (runtime_config = store)", async () => {
+    const { admin: first, org_key } = await auth.initAdmin({ owner: "ops" });
+    const SEAL = "s".repeat(32);
+    const storeUrl = store.url.startsWith("file://") ? store.url : `file://${store.url}`;
+    const text = `default_visibility = "owner"
+[store]
+url = ${JSON.stringify(storeUrl)}
+[server]
+runtime_config = "store"
+[secrets]
+keys = { k1 = "${SEAL}" }
+[[sources]]
+id = "adx-ingest"
+type = "otlp"
+`;
+    const load = (layer?: RuntimeLayer) => {
+      const layered = layer ? runtimeLoadOptions(layer) : undefined;
+      return loadConfig(serverConfigSchema, {
+        file: "seshi.toml",
+        fs: { readFile: () => text, mode: () => 0o100600 },
+        env: { SESHI_SEARCH__PATH: ":memory:" },
+        ...(layered?.base ? { base: layered.base } : {}),
+        ...(layered
+          ? {
+              additions: layered.additions,
+              storedSecrets: layered.storedSecrets,
+              storedProblems: layered.storedProblems,
+            }
+          : {}),
+      });
+    };
+    let down = false;
+    const fail = () => Promise.reject(new StoreError("down"));
+    const switchable: Store = {
+      url: store.url,
+      get: (k) => (down ? fail() : store.get(k)),
+      put: (k, b, o) => (down ? fail() : store.put(k, b, o)),
+      stat: (k) => (down ? fail() : store.stat(k)),
+      delete: (k, o) => (down ? fail() : store.delete(k, o)),
+      list: (p, o) => (down ? fail() : store.list(p, o)),
+    };
+    const runtimeApp = (keyring: Keyring) =>
+      createApp({
+        store: switchable,
+        storage: { url: store.url },
+        auth,
+        config: text,
+        runtime: new RuntimeConfig({
+          store: switchable,
+          keyring,
+          load,
+          cacheDir: join(dir, `runtime-${Math.random().toString(36).slice(2)}`),
+          pollMs: 60_000,
+        }),
+      });
+    const rt = runtimeApp(new Keyring({ k1: SEAL }));
+    const admin = { app: rt, token: first?.token };
+    const alice = { app: rt, token: org_key?.token, user: "alice" };
+    const nobody = { app: rt, token: null };
+    const fileOnly = { app: x5, token: first?.token };
+
+    // Reading it.
+    const status = await call("GET", "/v1/admin/config", admin);
+    expect(status.body).toMatchObject({ runtime_config: "store", locked: ["default_visibility"] });
+    expect((await call("GET", "/v1/admin/config", fileOnly)).body).toMatchObject({
+      runtime_config: "file",
+    });
+    expect((await call("GET", "/v1/admin/config?wait=soon", admin)).status).toBe(400);
+    expect((await call("GET", "/v1/admin/config", alice)).status).toBe(403);
+    expect((await call("GET", "/v1/admin/config", nobody)).status).toBe(401);
+
+    // The data policy.
+    const patched = await call("PATCH", "/v1/admin/config", {
+      ...admin,
+      body: { set: { "capture.exclude": ["acme/hr"] } },
+      headers: { "if-none-match": "*" },
+    });
+    expect(patched.status).toBe(200);
+    const etag = patched.headers.get("etag") as string;
+    const p = (body: unknown, extra: object = {}) =>
+      call("PATCH", "/v1/admin/config", { ...admin, body, ...extra });
+    expect((await call("PATCH", "/v1/admin/config", { ...admin, raw: '{"set":5}' })).status).toBe(
+      400,
+    );
+    expect((await p({ set: { default_visibility: "org" } })).status).toBe(409);
+    expect(
+      (await p({ set: { "filter.min_chars": 1 } }, { headers: { "if-match": '"old"' } })).status,
+    ).toBe(412);
+    expect((await p({ set: { "search.enabled": false } })).status).toBe(422);
+    expect(
+      (await p({ set: { "filter.min_chars": 1 } }, { headers: { "if-match": etag } })).status,
+    ).toBe(200);
+    expect(
+      (await call("PATCH", "/v1/admin/config", { ...fileOnly, body: { set: {} } })).status,
+    ).toBe(409);
+    expect((await call("PATCH", "/v1/admin/config", { ...alice, body: { set: {} } })).status).toBe(
+      403,
+    );
+    expect((await call("PATCH", "/v1/admin/config", { ...nobody, body: { set: {} } })).status).toBe(
+      401,
+    );
+
+    // Files under config/.
+    const file = (method: string, name: string, extra: object = {}) =>
+      call(method, `/v1/admin/config/files/${encodeURIComponent(name)}`, {
+        ...admin,
+        ...(method === "PUT"
+          ? {
+              raw: JSON.stringify({ patterns: ["ACME-[0-9]{6}"] }),
+              contentType: "application/octet-stream",
+            }
+          : {}),
+        ...extra,
+      });
+    expect((await file("PUT", "packs/org.json")).status).toBe(200);
+    expect(
+      (await file("PUT", "packs/org.json", { headers: { "if-none-match": "*" } })).status,
+    ).toBe(412);
+    expect((await file("PUT", "seshi.toml")).status).toBe(422);
+    expect((await file("PUT", "packs/org.json", { app: x5 })).status).toBe(409);
+    expect(
+      (await file("PUT", "packs/org.json", { token: org_key?.token, user: "alice" })).status,
+    ).toBe(403);
+    expect((await file("PUT", "packs/org.json", { token: null })).status).toBe(401);
+    expect((await p({ set: { "redaction.packs": ["packs/org.json"] } })).status).toBe(200);
+    expect((await file("DELETE", "packs/org.json")).status).toBe(409);
+    expect((await file("DELETE", "packs/none.json")).status).toBe(404);
+    expect((await file("PUT", "prompts/p.md")).status).toBe(200);
+    expect(
+      (await file("DELETE", "prompts/p.md", { headers: { "if-match": '"old"' } })).status,
+    ).toBe(412);
+    expect((await file("DELETE", "prompts/p.md")).status).toBe(200);
+    expect(
+      (await file("DELETE", "prompts/p.md", { token: org_key?.token, user: "alice" })).status,
+    ).toBe(403);
+    expect((await file("DELETE", "prompts/p.md", { token: null })).status).toBe(401);
+
+    // Sources.
+    const src = (method: string, id: string, extra: object = {}) =>
+      call(method, `/v1/admin/sources/${id}`, { ...admin, ...extra });
+    const cursor = { type: "cursor-cloud", enabled: false, api_key: "key_cursor_secret" };
+    const created = await src("PUT", "cursor-a", { body: cursor });
+    expect(created.status).toBe(201);
+    expect(JSON.stringify(created.body)).not.toContain("key_cursor_secret");
+    expect(
+      (await src("PUT", "cursor-a", { body: { type: "cursor-cloud", enabled: true } })).status,
+    ).toBe(200);
+    expect(
+      (await src("PUT", "cursor-a", { body: cursor, headers: { "if-none-match": "*" } })).status,
+    ).toBe(412);
+    expect((await src("PUT", "Bad_Id", { body: cursor })).status).toBe(400);
+    expect((await src("PUT", "adx-ingest", { body: { type: "otlp" } })).status).toBe(409);
+    expect((await src("PUT", "other", { body: { type: "nope" } })).status).toBe(422);
+    expect(
+      (await src("PUT", "other", { body: { type: "otlp" }, token: org_key?.token, user: "alice" }))
+        .status,
+    ).toBe(403);
+    expect((await src("PUT", "other", { body: { type: "otlp" }, token: null })).status).toBe(401);
+    const one = await src("GET", "cursor-a");
+    expect(one.body).toMatchObject({
+      managed: "store",
+      running: true,
+      config: { api_key: { set: true } },
+    });
+
+    // Sealing keys.
+    expect((await call("POST", "/v1/admin/secrets/reseal", admin)).body).toMatchObject({
+      key_id: "k1",
+      current: ["cursor-a"],
+    });
+    const noCurrent = runtimeApp(new Keyring({ k1: SEAL, k2: "t".repeat(32) }));
+    expect(
+      (await call("POST", "/v1/admin/secrets/reseal", { ...admin, app: noCurrent })).status,
+    ).toBe(422);
+    expect((await call("POST", "/v1/admin/secrets/reseal", fileOnly)).status).toBe(409);
+    expect((await call("POST", "/v1/admin/secrets/reseal", alice)).status).toBe(403);
+    expect((await call("POST", "/v1/admin/secrets/reseal", nobody)).status).toBe(401);
+
+    expect((await src("DELETE", "nope")).status).toBe(404);
+    expect((await src("DELETE", "adx-ingest")).status).toBe(409);
+    expect((await src("DELETE", "cursor-a", { headers: { "if-match": '"old"' } })).status).toBe(
+      412,
+    );
+    expect((await src("DELETE", "Bad_Id")).status).toBe(400);
+    expect((await src("DELETE", "cursor-a", { token: org_key?.token, user: "alice" })).status).toBe(
+      403,
+    );
+    expect((await src("DELETE", "cursor-a", { token: null })).status).toBe(401);
+    expect((await src("DELETE", "cursor-a")).status).toBe(200);
+
+    // Review keys, stored sealed for review policies to name.
+    const rk = (method: string, name: string, extra: object = {}) =>
+      call(method, `/v1/admin/review/keys/${name}`, { ...admin, ...extra });
+    const putKey = await rk("PUT", "typesafe", { body: { value: "ts_review_secret" } });
+    expect(putKey.status).toBe(201);
+    expect(JSON.stringify(putKey.body)).not.toContain("ts_review_secret");
+    expect(putKey.body).toMatchObject({ key: { name: "typesafe", set: true, key_id: "k1" } });
+    expect((await rk("PUT", "typesafe", { body: { value: "ts_review_secret2" } })).status).toBe(
+      200,
+    );
+    expect(
+      (await rk("PUT", "typesafe", { body: { value: "x" }, headers: { "if-none-match": "*" } }))
+        .status,
+    ).toBe(412);
+    expect((await rk("PUT", "Bad_Name", { body: { value: "x" } })).status).toBe(400);
+    expect((await rk("PUT", "other", { raw: '{"value":5}' })).status).toBe(400);
+    expect((await rk("PUT", "other", { body: { value: " " } })).status).toBe(422);
+    expect((await rk("PUT", "other", { body: { value: "x" }, app: x5 })).status).toBe(409);
+    expect(
+      (await rk("PUT", "other", { body: { value: "x" }, token: org_key?.token, user: "alice" }))
+        .status,
+    ).toBe(403);
+    expect((await rk("PUT", "other", { body: { value: "x" }, token: null })).status).toBe(401);
+    const reviewPolicy = {
+      "review.policies": [
+        {
+          id: "default",
+          decision: { provider: "typesafe", api_key: { stored: "typesafe" } },
+          redactor: { provider: "anthropic", api_key: { stored: "typesafe" } },
+        },
+      ],
+    };
+    const setPolicy = await p({ set: reviewPolicy });
+    expect(setPolicy.status, JSON.stringify(setPolicy.body)).toBe(200);
+    const keys = await call("GET", "/v1/admin/review/keys", admin);
+    expect(keys.body).toMatchObject({ keys: [{ name: "typesafe", used_by: ["default"] }] });
+    expect(JSON.stringify(keys.body)).not.toContain("ts_review_secret");
+    expect((await call("GET", "/v1/admin/review/keys", alice)).status).toBe(403);
+    expect((await call("GET", "/v1/admin/review/keys", nobody)).status).toBe(401);
+    expect((await call("GET", "/v1/admin/review/keys", fileOnly)).status).toBe(409);
+    expect((await rk("DELETE", "typesafe")).status).toBe(409);
+    expect((await rk("DELETE", "nope")).status).toBe(404);
+    expect((await rk("DELETE", "typesafe", { token: org_key?.token, user: "alice" })).status).toBe(
+      403,
+    );
+    expect((await rk("DELETE", "Bad_Name")).status).toBe(400);
+    expect((await rk("DELETE", "typesafe", { token: null })).status).toBe(401);
+    expect((await p({ unset: ["review.policies"] })).status).toBe(200);
+    expect((await rk("DELETE", "typesafe", { headers: { "if-match": '"old"' } })).status).toBe(412);
+    expect((await rk("DELETE", "typesafe")).status).toBe(200);
+
+    // The bucket down.
+    down = true;
+    expect((await call("GET", "/v1/admin/config", admin)).status).toBe(502);
+    expect((await p({ set: { "filter.min_chars": 2 } })).status).toBe(502);
+    expect((await file("PUT", "packs/org.json")).status).toBe(502);
+    expect((await file("DELETE", "packs/org.json")).status).toBe(502);
+    expect((await src("PUT", "cursor-b", { body: cursor })).status).toBe(502);
+    expect((await src("DELETE", "cursor-b")).status).toBe(502);
+    expect((await call("POST", "/v1/admin/secrets/reseal", admin)).status).toBe(502);
+    expect((await rk("PUT", "typesafe", { body: { value: "x" } })).status).toBe(502);
+    expect((await rk("DELETE", "typesafe")).status).toBe(502);
+  });
+
   it("the token routes", async () => {
     const { admin: first } = await auth.initAdmin({ owner: "ops" });
     const admin = { app: x5, token: first?.token };
@@ -988,6 +1497,90 @@ describe("identity and access (X5)", () => {
     expect((await send(console, "{not json")).status).toBe(400);
     expect((await send(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
 
+    // Claude Code's events, as log records: the same answers.
+    // A redacted reply is how Claude Code says no content is exported.
+    const log = (
+      text: string,
+      event = text === "<REDACTED>" ? "assistant_response" : "user_prompt",
+    ) =>
+      JSON.stringify({
+        resourceLogs: [
+          {
+            scopeLogs: [
+              {
+                logRecords: [
+                  {
+                    timeUnixNano: "1790000000000000000",
+                    body: { stringValue: `claude_code.${event}` },
+                    attributes: [
+                      { key: "session.id", value: { stringValue: "s-1" } },
+                      {
+                        key: event === "user_prompt" ? "prompt" : "response",
+                        value: { stringValue: text },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    const logs = (token: string | null | undefined, raw: string, contentType?: string) =>
+      call("POST", "/otlp/v1/logs", {
+        app: otlp,
+        token,
+        raw,
+        ...(contentType ? { contentType } : {}),
+      });
+    const prompt = log("Run the auth tests.");
+    expect((await logs(console, prompt)).body).toEqual({});
+    expect((await logs(console, log("<REDACTED>"))).body).toMatchObject({
+      partialSuccess: { rejectedLogRecords: "1" },
+    });
+    expect((await logs(null, prompt)).status).toBe(401);
+    expect((await logs(idle, prompt)).status).toBe(403);
+    expect((await logs(console, prompt, "text/plain")).status).toBe(415);
+    expect((await logs(console, "[1]")).status).toBe(400);
+    expect((await logs(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
+
+    // Metrics: acknowledged unread, behind the same credential.
+    const metrics = (token: string | null | undefined, contentType?: string) =>
+      call("POST", "/otlp/v1/metrics", {
+        app: otlp,
+        token,
+        raw: '{"resourceMetrics":[]}',
+        ...(contentType ? { contentType } : {}),
+      });
+    expect((await metrics(console)).body).toEqual({});
+    expect((await metrics(null)).status).toBe(401);
+    expect((await metrics(idle)).status).toBe(403);
+    expect((await metrics(console, "text/plain")).status).toBe(415);
+
+    // Past [limits] max_concurrent_ingest, uploads and OTLP requests are refused with 429.
+    const gated = createApp({
+      store,
+      auth: otlpAuth,
+      config: `${sources}[limits]\nmax_concurrent_ingest = 1\n`,
+    });
+    const burst = await Promise.all([
+      ...[1, 2, 3, 4].map(() =>
+        call("POST", "/otlp/v1/traces", { app: gated, token: console, raw: content }),
+      ),
+      ...[1, 2, 3, 4].map(() =>
+        call("POST", "/otlp/v1/logs", { app: gated, token: console, raw: prompt }),
+      ),
+      ...[1, 2, 3, 4].map((n) =>
+        call("POST", "/v1/sessions", {
+          app: gated,
+          body: { format: "claude-code", session_id: `gated${n}`, transcript: CLAUDE },
+        }),
+      ),
+    ]);
+    const refused = burst.filter((r) => r.status === 429);
+    expect(refused.length).toBeGreaterThan(0);
+    for (const r of refused) expect(r.headers.get("retry-after")).toMatch(/^[1-4]$/);
+
     const broken: Store = {
       url: store.url,
       get: () => Promise.resolve(null),
@@ -1009,6 +1602,9 @@ describe("identity and access (X5)", () => {
     expect(
       (await call("POST", "/otlp/v1/traces", { app: down, token: issued.token, raw: content }))
         .status,
+    ).toBe(503);
+    expect(
+      (await call("POST", "/otlp/v1/logs", { app: down, token: issued.token, raw: prompt })).status,
     ).toBe(503);
   });
 });
@@ -1039,11 +1635,16 @@ describe("search (F10)", () => {
     const as = { app: searching };
 
     // Until the index has caught up once, it says so (F10.3).
+    const notReady = await call("GET", "/readyz", { ...as, token: null });
+    expect(notReady.status).toBe(503);
+    expect(notReady.headers.get("retry-after")).toBeTruthy();
     expect((await call("GET", "/v1/search?q=auth", as)).status).toBe(503);
-    const body = { agent: "claude-code", session_id: "sess1", transcript: CLAUDE };
+    expect((await call("GET", "/v1/search/sessions", as)).status).toBe(503);
+    const body = { format: "claude-code", session_id: "sess1", transcript: CLAUDE };
     expect((await call("POST", "/v1/sessions", { ...as, body })).status).toBe(201);
     await instance.search?.catchUp();
 
+    expect((await call("GET", "/readyz", { ...as, token: null })).status).toBe(200);
     const found = await call("GET", "/v1/search?q=auth%20flow&limit=5&matches=2&sort=recent", as);
     expect(found.status).toBe(200);
     expect(found.body).toMatchObject({
@@ -1053,15 +1654,41 @@ describe("search (F10)", () => {
     for (const bad of ["q=", "q=x&limit=two", "q=x&q=y", "q=x&page=2", "q=x&owner=a/b", "q=--"]) {
       expect((await call("GET", `/v1/search?${bad}`, as)).status, bad).toBe(400);
     }
+    const listed = await call(
+      "GET",
+      "/v1/search/sessions?since=30d&limit=5&agent=claude-code&label=team=core",
+      as,
+    );
+    expect(listed.status).toBe(200);
+    const recent = await call("GET", "/v1/search/sessions?since=3650d&until=2099-01-01", as);
+    expect(recent.body).toMatchObject({ sessions: [{ owner: "acme", session_id: "sess1" }] });
+    for (const bad of [
+      "limit=two",
+      "since=soon",
+      "after=%21",
+      "owner=a/b",
+      "q=x",
+      "since=1d&since=2d",
+    ]) {
+      expect((await call("GET", `/v1/search/sessions?${bad}`, as)).status, bad).toBe(400);
+    }
+    expect((await call("GET", "/v1/search/sessions", { ...as, token: null })).status).toBe(401);
     expect((await call("GET", "/v1/search?q=auth", { ...as, token: null })).status).toBe(401);
     const reader = await auth.sessions?.sign({
       owner: "acme",
       role: "member",
       scopes: ["sessions:read"],
     });
+    // Without the search scope it searches only its own owner's sessions.
     expect((await call("GET", "/v1/search?q=auth", { ...as, token: reader?.token })).status).toBe(
-      403,
+      200,
     );
+    expect(
+      (await call("GET", "/v1/search?q=auth&owner=bob", { ...as, token: reader?.token })).status,
+    ).toBe(403);
+    expect(
+      (await call("GET", "/v1/search/sessions?owner=bob", { ...as, token: reader?.token })).status,
+    ).toBe(403);
     const off = appOver(
       testInstance({
         store,
@@ -1071,9 +1698,176 @@ describe("search (F10)", () => {
       }),
     );
     expect((await call("GET", "/v1/search?q=auth", { app: off })).status).toBe(404);
+    expect((await call("GET", "/v1/search/sessions", { app: off })).status).toBe(404);
     down = true;
     expect((await call("GET", "/v1/search?q=auth", as)).status).toBe(502);
+    expect((await call("GET", "/v1/search/sessions?since=3650d", as)).status).toBe(502);
     await instance.close();
+  });
+});
+
+describe("sql (docs/seshi/session-tools.md)", () => {
+  /** An instance whose search index is a file, which sql reads; `config` as TOML. */
+  function sqlInstance(auth: Auth, config = "", sqlWorker?: string[]) {
+    const search = new SearchService({
+      store,
+      deployment: "test",
+      settings: { path: join(dir, `index-${Math.random()}.sqlite`), events: ["user", "assistant"] },
+      feed: true,
+    });
+    return testInstance({
+      store,
+      storage: { url: store.url },
+      auth,
+      search,
+      config,
+      ...(sqlWorker ? { sqlWorker } : {}),
+    });
+  }
+
+  it("answers, refuses and waits as documented", async () => {
+    const auth = new Auth(
+      {
+        staticTokens: [{ token: TOKEN, owner: "acme" }],
+        orgKey: true,
+        admins: [],
+        aliases: {},
+        sessionKeys: { k1: "k".repeat(32) },
+      },
+      { store, deployment: "test" },
+    );
+    const { admin } = await auth.initAdmin({ owner: "ops" });
+    const instance = sqlInstance(auth, '[search.sql]\ntimeout = "1s"\n');
+    const as = { app: appOver(instance), token: admin?.token };
+    const statement = { sql: "SELECT owner, agent FROM sessions", since: "400d" };
+
+    // Until the index has caught up once, it says so.
+    expect((await call("POST", "/v1/sql", { ...as, body: statement })).status).toBe(503);
+    expect((await call("GET", "/v1/sql/schema", as)).status).toBe(503);
+    const body = { format: "claude-code", session_id: "sql1", transcript: CLAUDE };
+    expect((await call("POST", "/v1/sessions", { ...as, token: TOKEN, body })).status).toBe(201);
+    await instance.search?.catchUp();
+
+    const answer = await call("POST", "/v1/sql", { ...as, body: statement });
+    expect(answer.status).toBe(200);
+    expect(answer.body).toMatchObject({
+      scope: { as: "ops", role: "admin" },
+      index: { backend: "sqlite", dialect: "sqlite" },
+      columns: [{ name: "owner" }, { name: "agent" }],
+      rows: [["acme", "claude-code"]],
+      truncated: false,
+    });
+    const schema = await call("GET", "/v1/sql/schema?since=7d", as);
+    expect(schema.status).toBe(200);
+    expect(schema.body).toMatchObject({ dialect: "sqlite", limits: { timeout_ms: 1000 } });
+
+    const refused = await call("POST", "/v1/sql", { ...as, body: { sql: "SELECT * FROM meta" } });
+    expect(refused).toMatchObject({
+      status: 400,
+      body: { error: { code: "sql_refused", at: 14 } },
+    });
+    expect(
+      (await call("POST", "/v1/sql", { ...as, body: { sql: "SELECT 1", since: "500d" } })).body,
+    ).toMatchObject({ error: { code: "bad_field" } });
+    expect((await call("GET", "/v1/sql/schema?nope=1", as)).status).toBe(400);
+
+    expect((await call("POST", "/v1/sql", { ...as, token: null, body: statement })).status).toBe(
+      401,
+    );
+    expect((await call("GET", "/v1/sql/schema", { ...as, token: null })).status).toBe(401);
+    // A static token, as a member's session, has no sql scope.
+    expect((await call("POST", "/v1/sql", { ...as, token: TOKEN, body: statement })).status).toBe(
+      403,
+    );
+    expect((await call("GET", "/v1/sql/schema", { ...as, token: TOKEN })).status).toBe(403);
+
+    // `as` is a service's: an admin sending it is refused, own_only needs it, and a service's
+    // answers 501 on SQLite, where the statement check is the only wall (T11).
+    expect(
+      await call("POST", "/v1/sql", { ...as, body: { ...statement, as: "alice" } }),
+    ).toMatchObject({ status: 403, body: { error: { code: "forbidden" } } });
+    expect((await call("GET", "/v1/sql/schema?as=alice", as)).status).toBe(403);
+    expect(
+      await call("POST", "/v1/sql", { ...as, body: { ...statement, own_only: true } }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_field" } } });
+    expect((await call("GET", "/v1/sql/schema?own_only=true", as)).status).toBe(400);
+    const adx = await auth.issue(
+      { kind: "service", service: "adx", scopes: ["sql"] },
+      await auth.authenticate(admin?.token as string),
+    );
+    const service = { ...as, token: adx.token };
+    expect(
+      await call("POST", "/v1/sql", { ...service, body: { ...statement, as: "alice" } }),
+    ).toMatchObject({ status: 501, body: { error: { code: "sql_unavailable" } } });
+    expect(
+      await call("POST", "/v1/sql", { ...service, body: { ...statement, as: "not an owner" } }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_field" } } });
+    expect((await call("GET", "/v1/sql/schema?as=alice&own_only=true", service)).status).toBe(501);
+
+    // Two statements in flight per principal; the third waits for neither.
+    const forever = {
+      sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n",
+    };
+    const running = [
+      call("POST", "/v1/sql", { ...as, body: forever }),
+      call("POST", "/v1/sql", { ...as, body: forever }),
+    ];
+    await Bun.sleep(50);
+    const busy = await call("POST", "/v1/sql", { ...as, body: forever });
+    expect(busy.status).toBe(429);
+    expect(busy.headers.get("retry-after")).toBe("1");
+    expect(busy.body).toMatchObject({
+      error: { code: "sql_busy", message: expect.stringContaining("search.sql.per_caller = 2") },
+    });
+    for (const timedOut of await Promise.all(running)) {
+      expect(timedOut).toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: "sql_timeout",
+            message:
+              "the query was stopped after 1 s (search.sql.timeout): narrow it, or add LIMIT",
+          },
+        },
+      });
+    }
+    await instance.close();
+
+    // A worker that dies running the statement: 500.
+    const script = join(dir, "dying-worker.ts");
+    writeFileSync(
+      script,
+      'process.stdout.write(JSON.stringify({ ready: true, pid: process.pid }) + "\\n");\nfor await (const _ of process.stdin) process.exit(3);\n',
+    );
+    const dying = sqlInstance(auth, "", [process.execPath, script]);
+    await dying.search?.catchUp();
+    expect(
+      (await call("POST", "/v1/sql", { app: appOver(dying), token: admin?.token, body: statement }))
+        .status,
+    ).toBe(500);
+    await dying.close();
+
+    // An index kept in memory has no file for the workers to read: 501.
+    const memory = testInstance({ store, storage: { url: store.url }, auth });
+    const inMemory = { app: appOver(memory), token: admin?.token };
+    expect((await call("POST", "/v1/sql", { ...inMemory, body: statement })).status).toBe(501);
+    expect((await call("GET", "/v1/sql/schema", inMemory)).status).toBe(501);
+    await memory.close();
+
+    const off = appOver(
+      testInstance({
+        store,
+        storage: { url: store.url },
+        auth,
+        config: "[search]\nenabled = false\n",
+      }),
+    );
+    expect(
+      (await call("POST", "/v1/sql", { app: off, token: admin?.token, body: statement })).status,
+    ).toBe(404);
+    expect((await call("GET", "/v1/sql/schema", { app: off, token: admin?.token })).status).toBe(
+      404,
+    );
   });
 });
 
@@ -1094,7 +1888,7 @@ describe("every owner's change feed", () => {
     const as = { app: appOver(instance), token: admin?.token };
 
     expect((await call("GET", "/v1/changes/all", as)).status).toBe(503);
-    const body = { agent: "claude-code", session_id: "feed1", transcript: CLAUDE };
+    const body = { format: "claude-code", session_id: "feed1", transcript: CLAUDE };
     expect((await call("POST", "/v1/sessions", { ...as, token: TOKEN, body })).status).toBe(201);
     await instance.search?.catchUp();
     const first = await call("GET", "/v1/changes/all?limit=1", as);

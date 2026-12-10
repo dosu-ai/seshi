@@ -63,6 +63,73 @@ describe("the credential for a purpose", () => {
     expect((await credentialFor(options(), SERVER, "upload")).token).toBe("seshi_d");
   });
 
+  it("shares with the device token, never renewing through the IdP while it lasts", async () => {
+    // The sign-in has expired and the IdP no longer renews it.
+    await logins.save(oidcProfile({ session: { issued_at: at(-70), expires_at: at(-10) } }), {
+      session: "old",
+      device: "seshi_d",
+      refresh: "rt",
+    });
+    const fetch = async () => Response.json({ error: "invalid_grant" }, { status: 400 });
+    expect((await credentialFor(options({ fetch }), SERVER, "share")).token).toBe("seshi_d");
+    await expect(credentialFor(options({ fetch }), SERVER, "delete")).rejects.toThrow(
+      /no longer renews the session/,
+    );
+    // Without a usable device token it falls back to the sign-in.
+    await logins.save(oidcProfile({ device: { id: "d1", expires_at: at(-1) } }), {
+      session: "jwt",
+      device: "seshi_d",
+    });
+    expect((await credentialFor(options(), SERVER, "share")).token).toBe("jwt");
+  });
+
+  it("reads with the device token when the sign-in has run out and cannot be renewed", async () => {
+    // The device token reads its owner's own sessions (X5.10).
+    await logins.save(oidcProfile({ session: { issued_at: at(-70), expires_at: at(-10) } }), {
+      session: "old",
+      device: "seshi_d",
+      refresh: "rt",
+    });
+    let asked = 0;
+    const fetch = async () => {
+      asked++;
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    };
+    const read = await credentialFor(options({ fetch }), SERVER, "read");
+    expect(read.token).toBe("seshi_d");
+    expect(read.fallback).toMatch(
+      /sign-in for https:\/\/seshi.acme.com has run out .* device token, which sees only your own sessions: run seshi login/,
+    );
+    // The refused refresh token is forgotten, so the next read does not ask the IdP again.
+    expect(await logins.secret(SERVER, "refresh")).toBeNull();
+    expect((await credentialFor(options({ fetch }), SERVER, "read")).token).toBe("seshi_d");
+    expect(asked).toBe(1);
+    // Reading another owner's sessions never falls back: the device token finds none of theirs.
+    await expect(credentialFor(options({ fetch }), SERVER, "read_others")).rejects.toThrow(
+      /has expired/,
+    );
+    // An IdP that cannot be reached is no reason to stop reading one's own, nor to forget it.
+    await logins.update(SERVER, {}, { refresh: "rt" });
+    const down = async (): Promise<Response> => {
+      throw new TypeError("fetch failed");
+    };
+    const offline = await credentialFor(options({ fetch: down }), SERVER, "read");
+    expect(offline.token).toBe("seshi_d");
+    expect(offline.fallback).toContain("cannot reach the IdP");
+    expect(await logins.secret(SERVER, "refresh")).toBe("rt");
+    // Only a device token: no sign-in at all.
+    await logins.save(oidcProfile({ session: undefined }), { device: "seshi_d" });
+    expect((await credentialFor(options(), SERVER, "read")).token).toBe("seshi_d");
+    // A delete still needs a fresh sign-in.
+    await expect(credentialFor(options(), SERVER, "delete")).rejects.toThrow(/has expired/);
+    // An expired device token is no fallback.
+    await logins.save(
+      oidcProfile({ session: undefined, device: { id: "d1", expires_at: at(-1) } }),
+      { device: "seshi_d" },
+    );
+    await expect(credentialFor(options(), SERVER, "read")).rejects.toThrow(/has expired/);
+  });
+
   it("refuses an expired device token: signing in renews it", async () => {
     await logins.save(oidcProfile({ device: { id: "d1", expires_at: at(-1) } }), {
       device: "seshi_d",
@@ -115,6 +182,42 @@ describe("the credential for a purpose", () => {
     });
   });
 
+  it("renews a GitHub sign-in by exchanging the GitHub token again, and forgets one refused", async () => {
+    const { oidc: _, ...base } = oidcProfile({
+      session: { issued_at: at(-70), expires_at: at(-10) },
+    });
+    await logins.save(
+      { ...base, github: { url: "https://github.com", client_id: "Ov23li" } },
+      { session: "old", refresh: "gho_1", device: "seshi_d" },
+    );
+    let member = true;
+    const fetch = async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+      if (url !== `${SERVER}/v1/auth/exchange` || body.github_token !== "gho_1" || !member) {
+        return Response.json(
+          { error: { code: "unauthorized", message: "not an active member of acme" } },
+          { status: 401 },
+        );
+      }
+      return Response.json({
+        session_token: "new",
+        expires_at: at(60),
+        owner: "alice",
+        role: "member",
+        scopes: ["sessions:read"],
+      });
+    };
+    expect((await credentialFor(options({ fetch }), SERVER, "delete")).token).toBe("new");
+    expect(await logins.secret(SERVER, "refresh")).toBe("gho_1");
+    // Out of the org: the next renewal is refused, and the token is not tried again.
+    member = false;
+    await logins.update(SERVER, { session: { issued_at: at(-70), expires_at: at(-10) } }, {});
+    await expect(credentialFor(options({ fetch }), SERVER, "delete")).rejects.toThrow(
+      /refused the renewed sign-in/,
+    );
+    expect(await logins.secret(SERVER, "refresh")).toBeNull();
+  });
+
   it("asks for a sign-in when there is nothing to renew with, or the server refuses", async () => {
     await logins.save(oidcProfile({ session: { issued_at: at(-70), expires_at: at(-10) } }), {
       session: "old",
@@ -157,5 +260,55 @@ describe("the credential for a purpose", () => {
     await expect(credentialFor(options(), SERVER, "read")).rejects.toBeInstanceOf(NotSignedIn);
     await logins.save({ server: SERVER, mode: "token", signed_in_at: at(0) }, {});
     await expect(credentialFor(options(), SERVER, "read")).rejects.toThrow(/stored credential/);
+  });
+});
+
+describe("the managed org key (fleet rollout)", () => {
+  const managed = (read: () => string, server = SERVER) => ({
+    managedOrgKey: { server, file: "/etc/seshi/org-key", read },
+  });
+  const user = { configuredUser: { user: "alice@acme.com", from: "config" as const } };
+
+  it("uploads with the org key when the user has not signed in", async () => {
+    const credential = await credentialFor(
+      options({ ...managed(() => "org-key\n"), ...user }),
+      SERVER,
+      "upload",
+    );
+    expect(credential.token).toBe("org-key");
+    expect(credential.user).toBe("alice@acme.com");
+    expect(credential.profile.mode).toBe("org_key");
+  });
+
+  it("is never sent to another server", async () => {
+    await expect(
+      credentialFor(
+        options({ ...managed(() => "k", "https://other.example"), ...user }),
+        SERVER,
+        "upload",
+      ),
+    ).rejects.toBeInstanceOf(NotSignedIn);
+  });
+
+  it("gives way to the user's own sign-in", async () => {
+    await logins.save(oidcProfile(), { session: "jwt", device: "seshi_d", refresh: "rt" });
+    const credential = await credentialFor(
+      options({ ...managed(() => "k"), ...user }),
+      SERVER,
+      "upload",
+    );
+    expect(credential.token).toBe("seshi_d");
+  });
+
+  it("says why a key file cannot be used", async () => {
+    const unreadable = managed(() => {
+      throw new Error("can be written by its group or others");
+    });
+    await expect(
+      credentialFor(options({ ...unreadable, ...user }), SERVER, "upload"),
+    ).rejects.toThrow(/managed org key \(\/etc\/seshi\/org-key\) cannot be used: can be written/);
+    await expect(
+      credentialFor(options({ ...managed(() => " \n"), ...user }), SERVER, "upload"),
+    ).rejects.toThrow(/is empty/);
   });
 });

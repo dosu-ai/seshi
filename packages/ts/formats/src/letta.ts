@@ -10,9 +10,11 @@ import type {
   FormatDetection,
   NormalizedRecord,
   NormalizedTranscript,
+  PullRequestLink,
 } from "@seshi/model";
 import { attachCalls, type SourceCalls } from "./calls";
 import type { Injected, RecordLabels } from "./injected";
+import { type SourceToolSizes, withToolSizes } from "./sizes";
 
 export { NORMALIZER_VERSION as TRAJECTORY_VERSION } from "@letta-ai/trajectory";
 
@@ -26,11 +28,23 @@ export interface LettaAdapterOptions {
   prepare?: (transcript: string) => string;
   /** Content an agent or a plugin added to a user turn, run on the transcript after `prepare`: the
    * transcript with flagged items' text gone, and labels for the user records the items
-   * normalize to (`synthetic`, `omitted`), which the library has no field for. A record labelled
+   * normalize to (`synthetic`, `omitted`, `compaction`), which the library has no field for. A record labelled
    * `omitted` has its content emptied. Applied to user records only. */
   inject?: (transcript: string) => Injected;
   finish?: (records: NormalizedRecord[], transcript: string) => NormalizedRecord[];
+  /** The version of the harness that wrote the transcript, which the library leaves out of the
+   * meta record: set as its `agent_version`. Read from the whole transcript only (a chunk has no
+   * meta record), so the first version the log names, which stays as the log grows. */
+  agentVersion?: (transcript: string) => string | undefined;
   calls?: (transcript: string, chunk?: Chunk) => SourceCalls;
+  /** What the original transcript says of each tool result that normalization cannot see: its
+   * binary parts' bytes, and what a capture hook cut from it first. Every tool result gets its
+   * `size` (its length before the library's cut) either way; this adds `bytes` and the hook's
+   * cut. */
+  toolSizes?: (transcript: string, chunk?: Chunk) => SourceToolSizes | undefined;
+  /** The pull requests the transcript (or chunk) records the agent opening, from rows the
+   * library does not read (Claude Code's `pr-link`). */
+  pullRequests?: (transcript: string) => PullRequestLink[];
 }
 
 interface Canonical {
@@ -93,6 +107,7 @@ function applyLabels(
     if (!label || record.role !== "user" || id === undefined) return record;
     const out: Record<string, unknown> = { ...record };
     if (label.synthetic) out.synthetic = true;
+    if (label.compaction) out.compaction = true;
     if (label.omitted && !counted.has(id)) {
       counted.add(id);
       out.content = "";
@@ -102,8 +117,41 @@ function applyLabels(
   });
 }
 
+/** `records` with the meta record's `agent_version` set to `version`, when both are there. */
+export function withAgentVersion(
+  records: NormalizedRecord[],
+  version: string | undefined,
+): NormalizedRecord[] {
+  const meta = records[0];
+  if (!version || meta?.role !== "meta") return records;
+  return [{ ...meta, agent_version: version } as NormalizedRecord, ...records.slice(1)];
+}
+
+/** The first value of a top-level string field across a JSONL log's lines, reading at most
+ * `limit` lines: `pick` takes each parsed line and says the field's value. */
+export function firstJsonlField(
+  transcript: string,
+  pick: (row: Record<string, unknown>) => unknown,
+  limit = 200,
+): string | undefined {
+  let start = 0;
+  for (let n = 0; n < limit && start < transcript.length; n++) {
+    const end = transcript.indexOf("\n", start);
+    const line = transcript.slice(start, end === -1 ? undefined : end).trim();
+    start = end === -1 ? transcript.length : end + 1;
+    if (line === "") continue;
+    try {
+      const row = JSON.parse(line) as unknown;
+      if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
+      const value = pick(row as Record<string, unknown>);
+      if (typeof value === "string" && value !== "") return value;
+    } catch {}
+  }
+  return undefined;
+}
+
 export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
-  const { source, prepare, inject, finish, calls } = options;
+  const { source, prepare, inject, finish, calls, toolSizes } = options;
   return {
     source,
     chunkable: options.chunkable ?? true,
@@ -126,8 +174,15 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
       } else {
         records = letta({ source, transcript: prepared }).records;
       }
-      const finished = finish ? finish(records, transcript) : records;
-      return calls ? attachCalls(finished, calls(transcript, chunk)) : finished;
+      records = withToolSizes(records, toolSizes?.(transcript, chunk));
+      const finished = withAgentVersion(
+        finish ? finish(records, transcript) : records,
+        chunk ? undefined : options.agentVersion?.(transcript),
+      );
+      const out = calls ? attachCalls(finished, calls(transcript, chunk)) : finished;
+      const pull_requests = options.pullRequests?.(transcript);
+      if (!pull_requests || pull_requests.length === 0) return out;
+      return Array.isArray(out) ? { records: out, pull_requests } : { ...out, pull_requests };
     },
   };
 }

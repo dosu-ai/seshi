@@ -9,7 +9,20 @@ import {
   parseConfigToml,
   shapeOf,
 } from "./load";
-import { cliConfigPath, findServerConfig, NOT_SETTINGS_ENV, serverDropInDir } from "./paths";
+import {
+  type ManagedFs,
+  type ManagedLayer,
+  type ManagedSettings,
+  readManagedConfig,
+} from "./managed";
+import {
+  cliConfigPath,
+  findServerConfig,
+  managedConfigPath,
+  NOT_SETTINGS_ENV,
+  serverDropInDir,
+} from "./paths";
+import { type RuntimeLayer, runtimeLoadOptions } from "./runtime";
 import { type ServerConfig, serverConfigSchema } from "./server/index";
 
 export interface ServerLoadOptions extends Omit<LoadOptions, "file" | "foreign" | "ignoreEnv"> {
@@ -17,11 +30,19 @@ export interface ServerLoadOptions extends Omit<LoadOptions, "file" | "foreign" 
   cwd?: string;
   systemPath?: string;
   trustCwdConfig?: boolean;
+  /** The bucket's runtime config (`server.runtime_config = store`), under the file. */
+  runtime?: RuntimeLayer;
 }
 
-/** What a drop-in in `seshi.d/` may add to: sources and rule packs. Everything else is the
- * main file's. */
-export const DROP_IN_LISTS: readonly (readonly string[])[] = [["sources"], ["redaction", "packs"]];
+/** What a drop-in in `seshi.d/` may add to: sources, rule packs and the org's exclude and
+ * tool-call redaction lists (ADX writes its lists as a drop-in). Everything else is the main
+ * file's. */
+export const DROP_IN_LISTS: readonly (readonly string[])[] = [
+  ["sources"],
+  ["redaction", "packs"],
+  ["capture", "exclude"],
+  ["capture", "redact_tool_calls"],
+];
 
 export function loadServerConfig(options: ServerLoadOptions = {}): Loaded<ServerConfig> {
   const fs: ConfigFs = options.fs ?? nodeFs;
@@ -34,8 +55,15 @@ export function loadServerConfig(options: ServerLoadOptions = {}): Loaded<Server
     systemPath: options.systemPath,
     trustCwdConfig: options.trustCwdConfig,
   });
-  return loadConfig(serverConfigSchema, {
-    ...options,
+  const { runtime, ...rest } = options;
+  const layered = runtime ? runtimeLoadOptions(runtime) : undefined;
+  const loaded = loadConfig(serverConfigSchema, {
+    ...rest,
+    ...(layered?.base ? { base: layered.base } : {}),
+    ...(layered ? { additions: layered.additions } : {}),
+    ...(layered
+      ? { storedSecrets: layered.storedSecrets, storedProblems: layered.storedProblems }
+      : {}),
     fs,
     env,
     file: found.path,
@@ -45,16 +73,49 @@ export function loadServerConfig(options: ServerLoadOptions = {}): Loaded<Server
     ignoreEnv: [...NOT_SETTINGS_ENV],
     foreign: [shapeOf(cliConfigSchema)],
   });
+  if (layered) loaded.warnings.push(...layered.ignored);
+  return loaded;
 }
 
-export interface CliLoadOptions extends Omit<LoadOptions, "file" | "foreign" | "ignoreEnv"> {
+export interface CliLoadOptions
+  extends Omit<LoadOptions, "file" | "foreign" | "ignoreEnv" | "base" | "override" | "additions"> {
   file?: string;
   home?: string;
+  /** The managed config (fleet rollout): a path, or false for none, or one already read (to
+   * check one before it is put in place). By default the platform's (`managedConfigPath`) when
+   * `home` is given, as the user's own file is looked for; else none. */
+  managed?: string | false | ManagedLayer;
+  managedFs?: ManagedFs;
 }
 
-export function loadCliConfig(options: CliLoadOptions = {}): Loaded<CliConfig> {
+/** The managed config a CLI config was loaded with. */
+export interface ManagedInfo {
+  file: string;
+  settings: ManagedSettings;
+  /** The server it names, if any: the one its org key is for. */
+  server?: string;
+}
+
+export function loadCliConfig(
+  options: CliLoadOptions = {},
+): Loaded<CliConfig> & { managed?: ManagedInfo } {
   const fs: ConfigFs = options.fs ?? nodeFs;
   const env = options.env ?? {};
+  const platform = options.platform ?? process.platform;
+  const managedFile =
+    options.managed === false || typeof options.managed === "object"
+      ? undefined
+      : (options.managed ??
+        (options.home !== undefined ? managedConfigPath({ env, platform }) : undefined));
+  const managed =
+    typeof options.managed === "object"
+      ? options.managed
+      : managedFile === undefined
+        ? undefined
+        : readManagedConfig(managedFile, {
+            platform,
+            ...(options.managedFs ? { fs: options.managedFs } : {}),
+          });
   let file = options.file;
   if (file === undefined && options.home !== undefined) {
     const path = cliConfigPath({
@@ -64,20 +125,33 @@ export function loadCliConfig(options: CliLoadOptions = {}): Loaded<CliConfig> {
     });
     if (fs.mode(path) !== undefined) file = path;
   }
-  return loadConfig(cliConfigSchema, {
+  const loaded = loadConfig(cliConfigSchema, {
     ...options,
     fs,
     env,
     file,
+    ...(managed
+      ? { base: managed.base, override: managed.override, additions: managed.additions }
+      : {}),
     ignoreEnv: [...NOT_SETTINGS_ENV],
     foreign: [shapeOf(serverConfigSchema)],
-  });
+  }) as Loaded<CliConfig>;
+  if (!managed) return loaded;
+  const server = managed.override.tree.server;
+  return {
+    ...loaded,
+    managed: {
+      file: managed.file,
+      settings: managed.settings,
+      ...(typeof server === "string" ? { server } : {}),
+    },
+  };
 }
 
 /** The sections a serverless laptop ignores (F11.3): they configure what only a server runs
  * (OTLP intake is a source, so `[[sources]]` covers it).
  * A bucket that switches modes may keep them in its shared config. */
-export const SERVER_ONLY_SECTIONS = ["sources", "auth", "server", "worker"] as const;
+export const SERVER_ONLY_SECTIONS = ["sources", "auth", "server", "worker", "secrets"] as const;
 
 export interface ServerlessLoadOptions extends Omit<LoadOptions, "foreign" | "ignoreEnv"> {
   /** The local server config (`serverless.config`); none when unset. Unlike
@@ -109,9 +183,35 @@ export function loadServerlessConfig(
     ? { path: options.base.path, tree: drop(options.base.tree, options.base.path, true) }
     : undefined;
   const search = base?.tree.search;
-  if (search && typeof search === "object" && "path" in search) {
-    ignored.push(`search.path in ${base?.path}: a path on each laptop is the laptop's to set`);
-    const { path: _path, ...rest } = search as Record<string, unknown>;
+  if (search && typeof search === "object") {
+    const rest = { ...(search as Record<string, unknown>) };
+    if ("path" in rest) {
+      ignored.push(`search.path in ${base?.path}: a path on each laptop is the laptop's to set`);
+      delete rest.path;
+    }
+    // The server's index backend (F10.6): a laptop keeps its own SQLite index, limited to its
+    // scope, and never opens the server's shared one, nor needs its keys.
+    for (const key of ["backend", "lance"]) {
+      if (key in rest) {
+        ignored.push(
+          `search.${key} in ${base?.path}: a server setting; this machine keeps its own SQLite index`,
+        );
+        delete rest[key];
+      }
+    }
+    // Members' sql and bucket credentials are the server's (LanceDB only); a laptop's own SQLite
+    // index answers its own user.
+    const sql = rest.sql;
+    if (sql && typeof sql === "object") {
+      const kept = { ...(sql as Record<string, unknown>) };
+      for (const key of ["members", "storage"]) {
+        if (key in kept) {
+          ignored.push(`search.sql.${key} in ${base?.path}: a server setting`);
+          delete kept[key];
+        }
+      }
+      rest.sql = kept;
+    }
     (base as { tree: Record<string, unknown> }).tree.search = rest;
   }
   const file = options.file;

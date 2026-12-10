@@ -102,12 +102,19 @@ export async function serverlessSink(ctx: CommandContext, account: Account): Pro
           return refusedIngest(err, opened.owner);
         }
       }),
+    // The team's exclude list is the server config's, here the bucket's shared settings and this
+    // machine's serverless.config: the uploader keeps a copy for hooks as it does a server's.
+    captureRules: () =>
+      bucket.use(async (opened) => ({
+        exclude: opened.instance.captureExclude,
+        redact_tool_calls: opened.instance.captureRedactToolCalls,
+      })),
     stale: () =>
       bucket.use((opened) => {
         const sessions = opened.instance.localSessions(opened.owner, SERVERLESS_BASIS);
         return allStale((after) => sessions.staleSessions(after !== undefined ? { after } : {}));
       }),
-    async retract(agent, sessionId, secret) {
+    async retract(format, sessionId, secret) {
       // Retraction does not wait on a review key or a newer seshi: open the bucket for it alone.
       let opened: ServerlessBucket;
       try {
@@ -124,7 +131,7 @@ export async function serverlessSink(ctx: CommandContext, account: Account): Pro
         throw holdOf(err);
       }
       try {
-        return await retractIn(opened, agent, sessionId, secret);
+        return await retractIn(opened, format, sessionId, secret);
       } catch (err) {
         const refused = refusalOf(err, opened.owner);
         if (refused instanceof Refused) throw new SignInNeeded(refused.message, "bucket refused");
@@ -136,7 +143,7 @@ export async function serverlessSink(ctx: CommandContext, account: Account): Pro
   };
   async function retractIn(
     opened: ServerlessBucket,
-    agent: string,
+    format: string,
     sessionId: string,
     secret: string,
   ): Promise<"retracted" | "gone" | "absent"> {
@@ -148,10 +155,10 @@ export async function serverlessSink(ctx: CommandContext, account: Account): Pro
       );
     }
     const { finishTombstone, getSession, tombstone } = await import("@seshi/pipeline");
-    const metadata = await getSession(instance.store, owner, agent, sessionId);
+    const metadata = await getSession(instance.store, owner, format, sessionId);
     if (!metadata) return "absent";
     if (metadata.status === "redacted") {
-      await finishTombstone({ store: instance.store, owner, agent, session_id: sessionId });
+      await finishTombstone({ store: instance.store, owner, format, session_id: sessionId });
       return "gone";
     }
     if (metadata.retract_hash !== retractHash(secret)) {
@@ -163,7 +170,7 @@ export async function serverlessSink(ctx: CommandContext, account: Account): Pro
     await tombstone({
       store: instance.store,
       owner,
-      agent,
+      format,
       session_id: sessionId,
       now: instance.now,
       reason: "retracted",
@@ -263,7 +270,7 @@ export function preRedactor(account: Account, options: PreRedactorOptions = {}):
     const { redactionRules, redactTranscript, RulePackError, ruleSetFromDocument } = await import(
       "@seshi/redact"
     );
-    const { HttpSessionDB, ServerError } = await import("@seshi/client");
+    const { HttpSeshi, ServerError } = await import("@seshi/client");
     const builtin = () => ({ rules: redactionRules(), redact: redactTranscript });
     const server = serverOf(account);
     if (server === undefined)
@@ -275,7 +282,7 @@ export function preRedactor(account: Account, options: PreRedactorOptions = {}):
       if (err instanceof NotSignedIn) throw new SignInNeeded(err.message);
       throw err;
     }
-    const db = new HttpSessionDB({
+    const db = new HttpSeshi({
       server: credential.server,
       token: credential.token,
       userAgent: USER_AGENT,

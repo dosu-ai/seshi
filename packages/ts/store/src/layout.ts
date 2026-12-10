@@ -63,12 +63,19 @@ function assertSpanKey(traceId: string, spanId: string): string {
   return `${traceId}-${spanId}`;
 }
 
-export function archiveId(owner: string, agent: string, sessionId: string): string {
-  return createHash("sha256").update(`${owner}\n${agent}\n${sessionId}`, "utf8").digest("hex");
+/** `sha256(owner + "\n" + format + "\n" + session_id)`, `format` being the format the session
+ * is filed under. */
+export function archiveId(owner: string, format: string, sessionId: string): string {
+  return createHash("sha256").update(`${owner}\n${format}\n${sessionId}`, "utf8").digest("hex");
+}
+
+/** Non-identifying `session_id` value written on a purged tombstone so `seshi/metadata/1`
+ * keeps its required `session_id` string without preserving the user-supplied session id. */
+export function redactedSessionId(archive: string): string {
+  return `redacted-${assertHash(archive, "archive id")}`;
 }
 
 export const LAYOUT_KEY = "seshi.json";
-export const LEGACY_LAYOUT_KEY = "sessionstorage.json";
 
 export const PAST_FOLDER = "\u{10FFFF}";
 

@@ -98,7 +98,7 @@ session cheaply; nothing in the evidence is derived from another field except `d
 | `decision` | Always, with the level and reason (capturing, off, paused, stopped at N, excluded by which rule) | | The state file cannot be read |
 | `transcript` | There, readable, the agent says it is this session's, offsets and a pause's stop within its size | Shrank below what was sent or held, a pause's stop past its end, moved from where offsets were taken, gone after it was stored, no path named yet | Another session's (or not recognised: the uploader refuses it), unreadable, gone before anything was stored |
 | `queue` | Nothing waiting; bytes waiting on a running uploader; a rebuild due or waiting (with `not_before`); held as too small | Hook entries older than 10 minutes with no uploader; bytes unsent 30 minutes after the last change with no uploader; a retry in backoff; a retraction pending; machine problems (sign in, uploads failing); a permanent refusal for an older size | A permanent refusal for this size; a refused retraction |
-| `presence` | Sent and stored → head present; turned off or retracted → absent or tombstoned (the previous upload id); filtered → nothing; review-dropped first envelope → a stub (seen in local mode, inferred from a server, which serves none); nothing sent → nothing stored | The server holds a session this machine never sent, or one no answer reported | Stored here but absent there; turned off or retracted but a trace still there; tombstoned there but not retracted here; filtered here yet stored; no stub where local mode should see one |
+| `presence` | Sent and stored → head present; turned off or retracted → absent or tombstoned (the previous upload id); review-dropped first envelope → a stub (seen in local mode, inferred from a server, which serves none); nothing sent → nothing stored | Filtered → nothing stored yet (the session filter kept it out: no user turn and reply, or under `[filter] min_chars`); The server holds a session this machine never sent, or one no answer reported | Stored here but absent there; turned off or retracted but a trace still there; tombstoned there but not retracted here; filtered here yet stored; no stub where local mode should see one |
 | `secret` | The local secret's hash is the stored `retract_hash` | Stored without a retraction hash | Another hash (a retraction would be refused); sent with no secret kept |
 | `offsets` | `normalized.bytes` = the laptop's `server_offset`; aligned offsets equal; nothing sent past the pause's stop | | Any of those disagree; `dropped_prefix` longer than the log; the last answer's records or prefix differ from the stored ones |
 | `records` | The transcript up to the server's offset (mapped back through the laptop's offsets when pre-redaction changed lengths), pre-redacted and normalized by the current adapter, has `normalized.records` records (the meta record and any dropped prefix count on both sides) | The counts differ and the session is stale | The counts differ under the current adapter; the adapter cannot read the transcript; a dropped prefix longer than the log |
@@ -121,7 +121,7 @@ the index builds.
    built with, all of which live in the app; a package would have needed them passed in from
    above anyway, and `seshi explore` will be a command of the same app. No layer changes.
 2. **`Backend` is unchanged.** `serverView` reaches past it where a `Backend` hides what the
-   doctor needs: the change feed (`HttpSessionDB.changes`, `readChanges` on the bucket) and,
+   doctor needs: the change feed (`HttpSeshi.changes`, `readChanges` on the bucket) and,
    in local mode, the raw pointer.
 3. **A stub cannot be seen through a server.** `GET /v1/sessions/:agent/:id` answers 404 for a
    stub (20), and the only routes that find one change something. Against a server, presence
@@ -166,7 +166,9 @@ the index builds.
   grew and for a stub's first trace); a fork's first trace was not exercised.
 - Cost: the doctor reads each transcript up to the server's offset, fetches every trace, and
   reads up to 5000 change entries since the session's creation. Fine for a day's sessions;
-  `--since 30d` over many large sessions is slow.
+  `--since 30d` over many large sessions is slow. When the owner's feed holds more than that,
+  `search` compares the index's `caught_up_at` with the session's `updated_at`, since its newest
+  entry may not have been read.
 - Not checked yet: visibility against a repo's `.seshi/config.toml`, review decisions against
   `applied`, subagents against their parent's toggle beyond what `decide` says, and the
   status line's words against the doctor's.

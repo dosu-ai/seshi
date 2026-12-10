@@ -10,14 +10,23 @@ import { loadConfig, serverConfigSchema } from "@seshi/config";
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import { Instance } from "@seshi/instance";
 import type { SearchResults } from "@seshi/model";
-import { StoreSessionDB } from "@seshi/pipeline";
+import { StoreSeshi } from "@seshi/pipeline";
 import { ensureLayout, FsStore } from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../cli/exit";
 import { Style, stripStyle } from "../cli/style";
 import { INTEGRATIONS } from "../integrations";
 import { main } from "../main";
-import { highlighted, searchLines, timeArg } from "./search";
+import {
+  freshnessFor,
+  highlighted,
+  lastUploadOf,
+  scrubFailedLine,
+  searchLines,
+  statusLines,
+  timeArg,
+  waitForRebuild,
+} from "./search";
 
 const formats = new FormatRegistry(BUILTIN_FORMATS);
 const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
@@ -59,12 +68,19 @@ beforeEach(async () => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-async function write(owner: string, id: string, prompt: string, project?: string) {
-  await new StoreSessionDB({ store: new FsStore(bucket), owner, formats }).ingest({
-    agent: "trajectory",
+async function write(
+  owner: string,
+  id: string,
+  prompt: string,
+  repo?: string,
+  labels?: Record<string, string>,
+) {
+  await new StoreSeshi({ store: new FsStore(bucket), owner, formats }).ingest({
+    format: "trajectory",
     session_id: id,
     transcript: log(prompt),
-    ...(project ? { project } : {}),
+    ...(repo ? { repo } : {}),
+    ...(labels ? { labels } : {}),
   });
 }
 
@@ -88,7 +104,7 @@ describe("seshi search, in-process", () => {
     expect(first.code).toBe(EXIT.ok);
     expect(first.err).toContain("building the search index");
     expect(first.out).toContain("trajectory/s1  alice  github.com/acme/payments  2026-11-01 10:00");
-    expect(first.out).toContain("  user: restart the payments deployment context");
+    expect(first.out).toMatch(/ {2}#\d+ user: restart the payments deployment context/);
     expect(first.out).toContain("1 session match.");
     // Whoever holds the bucket keys reads everything, and tool calls are searchable.
     const again = await seshi(["kubectl", "rollout", "--config", toml]);
@@ -109,7 +125,7 @@ describe("seshi search, in-process", () => {
       "s2",
     ]);
     const old = await seshi(["topic", "--until", "2026-10-01", "--config", toml]);
-    expect(old.out).toBe("Exploring: no sessions match.");
+    expect(old.out).toMatch(/^No sessions match.\nIndex caught up \d{4}-\d\d-\d\d \d\d:\d\d\.$/);
     const paged = await seshi(["topic", "--limit", "1", "--config", toml]);
     expect(paged.out).toContain("1 of 2 sessions shown; more with --cursor 1");
     const bare = await seshi([
@@ -127,6 +143,28 @@ describe("seshi search, in-process", () => {
     expect(sessions.results.map((r) => r.matches)).toEqual([[], []]);
   });
 
+  it("filters by --label key=value, each one a session must carry", async () => {
+    await write("alice", "s1", "label topic", undefined, { team: "platform", "dosu.project": "a" });
+    await write("alice", "s2", "label topic", undefined, { team: "platform" });
+    await write("alice", "s3", "label topic");
+    const ids = async (...args: string[]) =>
+      (
+        JSON.parse(
+          (await seshi(["topic", ...args, "--config", toml, "--json"])).out,
+        ) as SearchResults
+      ).results
+        .map((r) => r.session_id)
+        .sort();
+    expect(await ids("--label", "team=platform")).toEqual(["s1", "s2"]);
+    expect(await ids("--label", "team=platform", "--label", "dosu.project=a")).toEqual(["s1"]);
+    const bad = await seshi(["topic", "--label", "team", "--config", toml]);
+    expect(bad.code).toBe(EXIT.usage);
+    expect(bad.err).toContain("--label: 'team' is not key=value");
+    const twice = await seshi(["topic", "--label", "t=a", "--label", "t=b", "--config", toml]);
+    expect(twice.code).toBe(EXIT.usage);
+    expect(twice.err).toContain("--label: t is given twice");
+  });
+
   it("shows and rebuilds the local index", async () => {
     await write("alice", "s1", "anything at all");
     const before = await seshi(["--status", "--config", toml]);
@@ -137,6 +175,19 @@ describe("seshi search, in-process", () => {
     expect(JSON.parse(rebuilt.out)).toMatchObject({ ready: true, sessions: 1 });
     const after = await seshi(["--status", "--config", toml]);
     expect(after.out).toContain("1 sessions, 2 records indexed");
+    expect(JSON.parse((await seshi(["--status", "--config", toml, "--json"])).out)).toMatchObject({
+      backend: "sqlite",
+    });
+    // SQLite deletes text when it commits: there is nothing for --scrub to ask for.
+    const scrub = await seshi(["--scrub", "--config", toml, "--json"]);
+    expect(scrub.code).toBe(EXIT.ok);
+    expect(JSON.parse(scrub.out)).toEqual({ scrub: "not_needed" });
+  });
+
+  it("refuses backend = lance in a binary built without LanceDB, naming the one with it", async () => {
+    const result = await seshi(["--status", "--config", toml, "--set", "search.backend=lance"]);
+    expect(result.code).toBe(EXIT.config);
+    expect(result.err).toContain("needs the server build of seshi");
   });
 
   it("finds the server's config where serve would, and says when search is off", async () => {
@@ -157,6 +208,8 @@ describe("seshi search, in-process", () => {
     expect((await seshi(["x", "--nope"])).code).toBe(EXIT.usage);
     expect((await seshi(["x", "--status"])).code).toBe(EXIT.usage);
     expect((await seshi(["--status", "--rebuild"])).code).toBe(EXIT.usage);
+    expect((await seshi(["--rebuild", "--scrub"])).code).toBe(EXIT.usage);
+    expect((await seshi(["--status", "--wait"])).err).toContain("--wait goes with --rebuild");
     const json = await seshi(["--json"]);
     expect(JSON.parse(json.err)).toMatchObject({ error: { code: "usage" } });
   });
@@ -189,6 +242,8 @@ describe("seshi search, against a server", () => {
       env: {
         SESHI_STORE__URL: bucket,
         SESHI_SEARCH__PATH: ":memory:",
+        // The refusal while the index builds, at once rather than after the default wait.
+        SESHI_SEARCH__READY_WAIT: "0s",
         SESHI_AUTH__TOKENS__ACME: TOKEN,
       },
     }).config;
@@ -278,7 +333,7 @@ describe("the command's pieces", () => {
       results: [
         {
           owner: "alice",
-          agent: "claude-code",
+          format: "claude-code",
           session_id: "a\x1b]0;pwned\x07",
           archive_id: "0".repeat(64),
           project: "p\x1b[2J",
@@ -290,6 +345,7 @@ describe("the command's pieces", () => {
             {
               content_hash: "0".repeat(64),
               event_index: 0,
+              seq: 0,
               role: "user",
               snippet: "see \x1b]52;c;Zm9v\x07 here",
               highlights: [[0, 3]],
@@ -318,7 +374,7 @@ describe("the command's pieces", () => {
       results: [
         {
           owner: "alice",
-          agent: "claude-code",
+          format: "claude-code",
           session_id: "abc",
           archive_id: "0".repeat(64),
           project: "acme/widget",
@@ -331,6 +387,7 @@ describe("the command's pieces", () => {
             {
               content_hash: "0".repeat(64),
               event_index: 2,
+              seq: 7,
               role: "tool_call",
               tool_name: "Bash",
               snippet: "git push\n--force",
@@ -342,7 +399,7 @@ describe("the command's pieces", () => {
     });
     expect(lines).toEqual([
       "claude-code/abc  alice  acme/widget @ main  2026-11-14 09:05  1 match",
-      "  tool_call Bash: git push --force",
+      "  #7 tool_call Bash: git push --force",
       "",
       "1 of 3 sessions shown; more with --cursor 1",
     ]);
@@ -353,6 +410,238 @@ describe("the command's pieces", () => {
         results: [],
         index: { ready_at: "", sessions: 0 },
       }),
-    ).toEqual(["Exploring: no more sessions match."]);
+    ).toEqual(["No more sessions match."]);
+  });
+
+  it("says how fresh the index is, and when this machine's latest upload is newer", () => {
+    const index = {
+      ready_at: "2026-11-14T00:00:00.000Z",
+      caught_up_at: "2026-11-14T12:00:00.000Z",
+      sessions: 1,
+    };
+    expect(searchLines({ query: "x", total: 0, results: [], index })).toEqual([
+      "No sessions match.",
+      "Index caught up 2026-11-14 12:00.",
+    ]);
+    // The sandbox's redaction proof: a secret is never found, and the answer says why.
+    expect(searchLines({ query: "AKIAIOSFODNN7EXAMPLE", total: 0, results: [], index })).toEqual([
+      "No sessions match.",
+      "The query looks like a secret (aws-access-key): seshi's built-in redaction removes those before a session is written, so a search for one finds nothing unless your redaction rules turn that kind off.",
+      "Index caught up 2026-11-14 12:00.",
+    ]);
+    // A long id is not a secret, though the entropy rule would redact it.
+    expect(
+      searchLines({ query: "Xk9fQ2mZ7pL4wR8vT1nB6cY3hJ5dG0sA", total: 0, results: [], index })[1],
+    ).toBe("Index caught up 2026-11-14 12:00.");
+    const behind = searchLines({ query: "x", total: 0, results: [], index }, undefined, {
+      lastUploadAt: "2026-11-14T12:00:40.000Z",
+    });
+    expect(behind[2]).toBe(
+      "This machine's latest upload (2026-11-14 12:00:40) came after the index caught up (2026-11-14 12:00:00), so it may not be searchable yet; the index usually catches up within a minute.",
+    );
+    expect(
+      searchLines({ query: "x", total: 0, results: [], index }, undefined, {
+        lastUploadAt: "2026-11-14T11:59:00.000Z",
+      }),
+    ).toHaveLength(2);
+    expect(
+      lastUploadOf({
+        sessions: {
+          bad: { stored: true, last_status: "stored", uploaded_at: "garbage" },
+          a: { stored: true, last_status: "stored", uploaded_at: "2026-11-14T10:00:00.000Z" },
+          b: { stored: true, last_status: "stored", uploaded_at: "2026-11-14T11:00:00.000Z" },
+          c: { stored: false, last_status: "filtered", uploaded_at: "2026-11-14T12:00:00.000Z" },
+          d: { stored: true, last_status: "unchanged", uploaded_at: "2026-11-14T12:00:00.000Z" },
+        },
+      }),
+    ).toBe("2026-11-14T11:00:00.000Z");
+    // A later unchanged answer keeps the time of the last real store.
+    expect(
+      lastUploadOf({
+        sessions: {
+          e: {
+            stored_at: "2026-11-14T11:30:00.000Z",
+            last_status: "unchanged",
+            uploaded_at: "2026-11-14T11:40:00.000Z",
+          },
+        },
+      }),
+    ).toBe("2026-11-14T11:30:00.000Z");
+  });
+
+  it("only notes an upload to the store being searched, and only a recent one", () => {
+    const state = {
+      sessions: {
+        a: { stored: true, last_status: "stored", uploaded_at: "2026-11-14T12:00:40.000Z" },
+      },
+      uploader: { target: "https://seshi.example" },
+    };
+    const soon = Date.parse("2026-11-14T12:01:00.000Z");
+    expect(freshnessFor(state, "https://seshi.example", soon)).toEqual({
+      lastUploadAt: "2026-11-14T12:00:40.000Z",
+    });
+    expect(freshnessFor(state, "https://other.example", soon)).toEqual({});
+    expect(freshnessFor(state, undefined, soon)).toEqual({});
+    expect(freshnessFor(state, "https://seshi.example", soon + 20 * 60_000)).toEqual({});
+  });
+
+  it("says when the last scrub failed, and that deleted text is still in the files", () => {
+    const lines = statusLines({
+      backend: "lance",
+      location: "gs://b/search/d/",
+      ready: true,
+      ready_at: "2026-11-14T00:00:00.000Z",
+      caught_up_at: "2026-11-14T12:00:00.000Z",
+      sessions: 9,
+      events: 90,
+      generation: "g1",
+      scrub_failed: {
+        at: "2026-11-14T11:00:00.000Z",
+        error: "Resources exhausted",
+        failures: 2,
+        retry_at: "2026-11-14T13:00:00.000Z",
+        due_since: "2026-11-14T09:30:00.000Z",
+      },
+    });
+    expect(lines.at(-1)).toBe(
+      "scrub failed 2026-11-14 11:00 (2 times in a row): Resources exhausted. Text deleted, retracted or redacted since 2026-11-14 09:30 is still in the index's files. The worker tries again at 2026-11-14 13:00, or on its next pass after seshi search --scrub",
+    );
+  });
+
+  it("claims no deleted text when the scrub that failed was only asked for", () => {
+    expect(
+      scrubFailedLine({
+        at: "2026-11-14T11:00:00.000Z",
+        error: "Resources exhausted",
+        failures: 1,
+        retry_at: "2026-11-14T12:00:00.000Z",
+      }),
+    ).toBe(
+      "scrub failed 2026-11-14 11:00: Resources exhausted. The worker tries again at 2026-11-14 12:00, or on its next pass after seshi search --scrub",
+    );
+  });
+
+  it("says at least N when the index stopped counting at its cap, and what a partial answer may be missing", () => {
+    const result = (session_id: string) => ({
+      owner: "alice",
+      format: "codex",
+      session_id,
+      archive_id: "0".repeat(64),
+      visibility: "org" as const,
+      updated_at: "2026-11-14T09:05:00.000Z",
+      score: 1,
+      hits: 1,
+      matches: [],
+    });
+    const index = { ready_at: "2026-11-14T00:00:00.000Z", sessions: 9 };
+    const paged = searchLines({
+      query: "x",
+      total: 40,
+      capped: true,
+      cursor: "1",
+      results: [result("a")],
+      index,
+    });
+    expect(paged.at(-1)).toBe("1 of at least 40 sessions shown; more with --cursor 1");
+    const one = searchLines({ query: "x", total: 1, capped: true, results: [result("a")], index });
+    expect(one.at(-1)).toBe("At least 1 sessions match.");
+    // A partial answer says what it may be missing, and names no cause for it.
+    const partial = searchLines({
+      query: "x",
+      total: 2,
+      partial: true,
+      cursor: "1",
+      results: [result("a")],
+      index,
+    });
+    expect(partial.at(-1)).toBe(
+      "1 of 2 sessions shown; more with --cursor 1 Some recent records are not indexed yet, so sessions uploaded in the last minutes may be missing.",
+    );
+    expect(searchLines({ query: "x", total: 0, partial: true, results: [], index })).toEqual([
+      "No sessions match.",
+      "Some recent records are not indexed yet, so sessions uploaded in the last minutes may be missing.",
+    ]);
+  });
+
+  describe("waitForRebuild", () => {
+    const base = {
+      backend: "lance" as const,
+      location: "/i",
+      ready: true,
+      sessions: 1,
+      events: 1,
+    };
+    /** A clock and a status that walk through `steps`, one per poll (the last repeats). */
+    function fake(steps: Record<string, unknown>[]) {
+      let t = 0;
+      let i = 0;
+      return {
+        search: {
+          status: async () => ({ ...base, ...steps[Math.min(i++, steps.length - 1)] }) as never,
+        },
+        now: () => t,
+        sleep: async (ms: number) => {
+          t += ms;
+        },
+      };
+    }
+
+    it("follows the request, the build and the switch", async () => {
+      const f = fake([
+        { generation: "g1", requested: { rebuild: "t" } },
+        { generation: "g1", building: { generation: "g2" } },
+        { generation: "g1", building: { generation: "g2", read_through: "2026-11-01T00:00:00Z" } },
+        { generation: "g2" },
+      ]);
+      const lines: string[] = [];
+      const done = await waitForRebuild(f.search, "g1", {
+        pollMs: 1_000,
+        stallMs: 60_000,
+        workerAlive: async () => true,
+        progress: (l) => lines.push(l),
+        now: f.now,
+        sleep: f.sleep,
+      });
+      expect(done).toMatchObject({ status: { generation: "g2" } });
+      expect(lines).toEqual([
+        "building generation g2, read through the start",
+        "building generation g2, read through 2026-11-01 00:00",
+      ]);
+    });
+
+    it("gives up when nothing moves and no worker is running, and only says so while one is", async () => {
+      const stuck = () => fake([{ generation: "g1", requested: { rebuild: "t" } }]);
+      const lines: string[] = [];
+      const options = (alive: boolean, f: ReturnType<typeof stuck>) => ({
+        pollMs: 1_000,
+        stallMs: 5_000,
+        workerAlive: async () => alive,
+        progress: (l: string) => lines.push(l),
+        now: f.now,
+        sleep: f.sleep,
+      });
+      const none = stuck();
+      const gaveUp = await waitForRebuild(none.search, "g1", options(false, none));
+      expect(gaveUp).toEqual({
+        stalled: expect.stringContaining("no worker is running to carry out the rebuild"),
+      });
+      expect(lines[0]).toMatch(/^warning: no worker is running/);
+      expect((gaveUp as { stalled: string }).stalled).toContain("seshi sync search");
+      // With a worker, it waits on, saying once that nothing has moved.
+      lines.length = 0;
+      const running = stuck();
+      let polls = 0;
+      const status = running.search.status;
+      running.search.status = async () => {
+        if (++polls > 20) return { ...base, generation: "g2" } as never;
+        return status();
+      };
+      expect(await waitForRebuild(running.search, "g1", options(true, running))).toMatchObject({
+        status: { generation: "g2" },
+      });
+      expect(lines).toEqual([
+        "the rebuild has not moved for a while; the worker is running (building a large generation's indexes takes minutes)",
+      ]);
+    });
   });
 });

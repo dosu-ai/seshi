@@ -1,26 +1,53 @@
 /** The app's capture wiring: the lazy agent registry, CLI config edits, service entries, how
  * the binary starts itself, and `seshi capture`'s argument handling. */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { acquireUploaderLock, capturePaths } from "@seshi/capture";
-import { capturesOf } from "@seshi/kit";
+import { capturesOf, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MemorySecrets } from "./account/secrets";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "./capture-agents";
 import { rulePath, setCapturePath, setTableKey } from "./capture-config";
 import {
   installService,
   launchdPlist,
+  serviceEntry,
   serviceInstalled,
   systemdUnit,
   uninstallService,
   windowsTaskCommand,
 } from "./capture-service";
+import { EXIT } from "./cli/exit";
 import { hookCommand, inNpxCache, isCompiled, selfCommand } from "./cli/spawn";
-import { parseCaptureArgs, resolveSession, splitWords } from "./commands/capture";
-import { waitForLock } from "./commands/daemon";
+import {
+  type CaptureAgentPlan,
+  type CaptureInstallPlan,
+  parseCaptureArgs,
+  planCaptureInstall,
+  resolveSession,
+} from "./commands/capture";
+import { pathsOf } from "./commands/capture-host";
+import {
+  accountFiles,
+  accountFingerprint,
+  reopened,
+  waitForLock,
+  watchAccount,
+} from "./commands/daemon";
+import type { CommandContext } from "./commands/index";
 import { INTEGRATIONS } from "./integrations";
+import { main } from "./main";
 
 describe("the capture agents", () => {
   it("are the integration registry's, loaded one at a time", async () => {
@@ -209,6 +236,93 @@ describe("service entries", () => {
   });
 });
 
+describe("a running uploader", () => {
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 400 && !done(); i++) await new Promise((r) => setTimeout(r, 5));
+  };
+
+  it("notices a sign-in, init or capture install that changes the account's files", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-account-"));
+    try {
+      const account = { cliFile: join(dir, "config.toml"), dir };
+      const files = accountFiles(account);
+      expect(files).toEqual([
+        join(dir, "config.toml"),
+        join(dir, "logins.json"),
+        join(dir, "credentials.json"),
+      ]);
+      const seen = accountFingerprint(files);
+      let changed: string | undefined;
+      const watch = watchAccount(account, 5, seen, (now) => {
+        changed = now;
+      });
+      writeFileSync(join(dir, "logins.json"), "{}\n");
+      await until(() => changed !== undefined);
+      watch.stop();
+      expect(changed).toBe(accountFingerprint(files));
+      expect(changed).not.toBe(seen);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not count the uploader's own session renewal as a change", () => {
+    const dir = mkdtempSync(join(tmpdir(), "seshi-account-"));
+    try {
+      const files = accountFiles({ cliFile: join(dir, "config.toml"), dir });
+      const logins = (expires: string) =>
+        JSON.stringify({
+          schema: "seshi/logins/1",
+          logins: {
+            "https://s.example": {
+              server: "https://s.example",
+              mode: "oidc",
+              session: { issued_at: expires, expires_at: expires },
+              signed_in_at: "2026-12-01T00:00:00Z",
+            },
+          },
+        });
+      const secrets = (session: string) =>
+        JSON.stringify({ schema: "seshi/secrets/1", secrets: { "s:session": session } });
+      writeFileSync(join(dir, "logins.json"), logins("2026-12-01T01:00:00Z"));
+      writeFileSync(join(dir, "credentials.json"), secrets("old"));
+      const before = accountFingerprint(files);
+      writeFileSync(join(dir, "logins.json"), logins("2026-12-01T02:00:00Z"));
+      writeFileSync(join(dir, "credentials.json"), secrets("renewed"));
+      expect(accountFingerprint(files)).toBe(before);
+      writeFileSync(join(dir, "config.toml"), 'server = "https://other.example"\n');
+      expect(accountFingerprint(files)).not.toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps its settings when the new ones cannot be opened", async () => {
+    const lines: string[] = [];
+    let closed = 0;
+    const current = { name: "old", close: async () => void closed++ };
+    const kept = await reopened(
+      current,
+      async () => {
+        throw new Error("config.toml: bad TOML");
+      },
+      (line) => lines.push(line),
+    );
+    expect(kept).toBe(current);
+    expect(closed).toBe(0);
+    expect(lines[0]).toContain("could not use it (config.toml: bad TOML)");
+    const next = { name: "new", close: async () => {} };
+    expect(
+      await reopened(
+        current,
+        async () => next,
+        (line) => lines.push(line),
+      ),
+    ).toBe(next);
+    expect(closed).toBe(1);
+  });
+});
+
 describe("starting seshi again", () => {
   it("tells the compiled binary from bun running the source", () => {
     expect(isCompiled(["/usr/local/bin/seshi", "/$bunfs/root/seshi"], "/usr/local/bin/seshi")).toBe(
@@ -247,7 +361,457 @@ describe("starting seshi again", () => {
   });
 });
 
+describe("seshi capture install --dry-run", () => {
+  let home: string;
+  let executed: string[][];
+  // Every folder seshi and the agents use, under the home folder on every platform.
+  const env = () => ({
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: at("config"),
+    XDG_STATE_HOME: at(".local", "state"),
+    APPDATA: at("config"),
+    LOCALAPPDATA: at("AppData", "Local"),
+    GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    SESHI_NO_UPLOADER: "1",
+  });
+  const seshi = async (argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await main(argv, {
+      env: env(),
+      stdout: (line) => out.push(line),
+      stderr: (line) => err.push(line),
+      integrations: async () => INTEGRATIONS,
+      secrets: new MemorySecrets(),
+      spawn: async () => {},
+      exec: async (words) => {
+        executed.push(words);
+        return { code: 0, output: "" };
+      },
+    });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  const context = (): CommandContext => ({
+    argv: [],
+    env: env(),
+    stdout: () => {},
+    stderr: () => {},
+    integrations: async () => INTEGRATIONS,
+  });
+  const at = (...parts: string[]) => join(home, ...parts);
+  const COMMAND = ["/opt/seshi"];
+  const statePath = () => pathsOf(context()).paths.state;
+  const rulesPath = () => pathsOf(context()).paths.rules;
+  const legacy = () => at(".claude", "skills", "seshi");
+
+  /** Every folder and file under the home folder, a file with its text. */
+  const tree = (): Record<string, string> =>
+    Object.fromEntries(
+      (readdirSync(home, { recursive: true }) as string[]).map((p) => {
+        const path = join(home, p);
+        return [path, statSync(path).isDirectory() ? "<folder>" : readFileSync(path, "utf8")];
+      }),
+    );
+
+  /** The files that differ between two trees, as a plan names what it does to them. */
+  const changes = (before: Record<string, string>, after: Record<string, string>) =>
+    [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter((p) => before[p] !== "<folder>" && after[p] !== "<folder>")
+      .filter((p) => before[p] !== after[p])
+      .map((p) => [
+        p,
+        before[p] === undefined ? "create" : after[p] === undefined ? "remove" : "modify",
+      ])
+      .sort();
+
+  const planned = (plan: CaptureInstallPlan) =>
+    plan.agents
+      .flatMap((a) => a.files)
+      .filter((f) => f.action !== "unchanged")
+      .map((f) => [f.path, f.action])
+      .sort();
+
+  /** A machine with every agent, each with something of its own seshi must keep. */
+  function everyAgent(): void {
+    mkdirSync(legacy(), { recursive: true });
+    writeFileSync(
+      at(".claude", "settings.json"),
+      JSON.stringify({ statusLine: { type: "command", command: "my-line" } }),
+    );
+    writeFileSync(join(legacy(), "SKILL.md"), `${SKILL_MARKER}\n`);
+    writeFileSync(join(legacy(), "notes.md"), "mine\n");
+    mkdirSync(at(".codex"));
+    mkdirSync(at(".copilot"));
+    mkdirSync(at(".gemini", "antigravity-cli"), { recursive: true });
+    writeFileSync(at(".codex", "config.toml"), 'model = "o3"\nnotify = ["say", "hi"]\n');
+    mkdirSync(at(".cursor"));
+    writeFileSync(
+      at(".cursor", "cli-config.json"),
+      JSON.stringify({ statusLine: { type: "command", command: "cursor-line" } }),
+    );
+    mkdirSync(at("config", "opencode"), { recursive: true });
+    writeFileSync(at("config", "opencode", "cli.json"), JSON.stringify({ plugins: [] }));
+    mkdirSync(at(".pi", "agent"), { recursive: true });
+  }
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "seshi-dry-run-"));
+    executed = [];
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  it("says what install would change, writing nothing: no agent file, state, rules or service", async () => {
+    everyAgent();
+    const before = tree();
+    const run = await seshi([
+      "capture",
+      "install",
+      "--dry-run",
+      "--service",
+      "--json",
+      "--command",
+      COMMAND.join(" "),
+    ]);
+    expect(run.code, run.err).toBe(0);
+    expect(tree()).toEqual(before);
+    expect(existsSync(statePath())).toBe(false);
+    expect(existsSync(rulesPath())).toBe(false);
+    expect(executed).toEqual([]);
+    const report = JSON.parse(run.out);
+    expect(report).toMatchObject({
+      dry_run: true,
+      skipped: [],
+      state: { path: statePath(), action: "create" },
+      command: COMMAND,
+      service: { planned: true },
+    });
+    expect(report.agents.map((a: CaptureAgentPlan) => a.agent)).toEqual([
+      "antigravity",
+      "claude-code",
+      "codex",
+      "copilot-cli",
+      "cursor",
+      "opencode",
+      "pi",
+    ]);
+
+    const human = await seshi(["capture", "install", "--dry-run", "--command", COMMAND.join(" ")]);
+    expect(human.code).toBe(0);
+    expect(human.out).toContain("nothing was changed");
+    expect(human.out).toContain(`remove    ${join(legacy(), "SKILL.md")}`);
+    expect(tree()).toEqual(before);
+  });
+
+  it("plans every file install writes or removes, across every agent", async () => {
+    everyAgent();
+    const before = tree();
+    const plan = await planCaptureInstall(context(), { command: COMMAND });
+    expect(tree()).toEqual(before);
+    expect(plan.agents.filter((a) => a.error !== undefined)).toEqual([]);
+    expect(plan.stateExists).toBe(false);
+
+    const run = await seshi(["capture", "install", "--command", COMMAND.join(" ")]);
+    expect(run.code, run.err).toBe(0);
+    const written = changes(before, tree()).filter(([p]) => p !== statePath());
+    expect(written).toEqual(planned(plan));
+    for (const path of [
+      at(".claude", "seshi-statusline.json"),
+      at(".codex", "hooks.json"),
+      at(".cursor", "cli-config.json"),
+      at(".cursor", "seshi-statusline.json"),
+      at("config", "opencode", "cli.json"),
+      at(".pi", "agent", "extensions", "seshi.ts"),
+    ]) {
+      expect(written.map(([p]) => p)).toContain(path);
+    }
+    expect(existsSync(statePath())).toBe(true);
+    expect(existsSync(rulesPath())).toBe(false);
+
+    // Installed: a plan now changes nothing, and the state is there to modify.
+    const again = await planCaptureInstall(context(), { command: COMMAND });
+    expect(planned(again)).toEqual([]);
+    expect(again.stateExists).toBe(true);
+  });
+
+  it("keeps a file someone put in the old skill folder, on install and on uninstall", async () => {
+    everyAgent();
+    expect((await seshi(["capture", "install", "claude-code"])).code).toBe(0);
+    expect(existsSync(join(legacy(), "SKILL.md"))).toBe(false);
+    expect(readFileSync(join(legacy(), "notes.md"), "utf8")).toBe("mine\n");
+    writeFileSync(join(legacy(), "SKILL.md"), `${SKILL_MARKER}\n`);
+    expect((await seshi(["capture", "uninstall", "claude-code"])).code).toBe(0);
+    expect(existsSync(join(legacy(), "SKILL.md"))).toBe(false);
+    expect(readFileSync(join(legacy(), "notes.md"), "utf8")).toBe("mine\n");
+  });
+
+  it("reports an agent whose config it cannot read, and plans the others", async () => {
+    everyAgent();
+    writeFileSync(at(".cursor", "hooks.json"), "{ broken");
+    const plan = await planCaptureInstall(context(), { command: COMMAND });
+    const cursor = plan.agents.find((a) => a.agent === "cursor");
+    expect(cursor?.error).toContain("not valid JSON");
+    expect(cursor?.files).toEqual([]);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(6);
+
+    const before = tree();
+    const run = await seshi(["capture", "install", "--dry-run", "--json"]);
+    expect(run.code).toBe(EXIT.failure);
+    expect(tree()).toEqual(before);
+    const report = JSON.parse(run.out);
+    expect(report.agents.find((a: CaptureAgentPlan) => a.agent === "cursor").error).toContain(
+      "not valid JSON",
+    );
+    expect((await seshi(["capture", "install", "--dry-run"])).out).toContain("not install cursor");
+  });
+
+  it("stops at a state it cannot read, in a plan, a dry run and install, writing nothing", async () => {
+    everyAgent();
+    mkdirSync(join(statePath(), ".."), { recursive: true });
+    writeFileSync(statePath(), "{ broken");
+    const before = tree();
+    const plan = await planCaptureInstall(context(), { command: COMMAND });
+    expect(plan.stateError).toContain(statePath());
+    expect(plan.stateAction).toBe("unchanged");
+    expect(plan.agents.filter((a) => a.error !== undefined)).toEqual([]);
+
+    const preview = await seshi(["capture", "install", "--dry-run", "--json"]);
+    expect(preview.code).toBe(EXIT.config);
+    expect(JSON.parse(preview.out).state).toMatchObject({
+      action: "unchanged",
+      error: expect.stringContaining("cannot be read"),
+    });
+    const human = await seshi(["capture", "install", "--dry-run"]);
+    expect(human.code).toBe(EXIT.config);
+    expect(human.out).toContain("would stop before changing anything");
+    expect(human.out).toContain("state unreadable");
+    expect(tree()).toEqual(before);
+
+    const run = await seshi(["capture", "install", "--command", COMMAND.join(" ")]);
+    expect(run.code).toBe(EXIT.config);
+    expect(tree()).toEqual(before);
+    expect(executed).toEqual([]);
+  });
+
+  it("rewrites no file a reinstall would leave as it is, the state included", async () => {
+    everyAgent();
+    expect((await seshi(["capture", "install", "--command", COMMAND.join(" ")])).code).toBe(0);
+    const stamps = () =>
+      Object.fromEntries(
+        (readdirSync(home, { recursive: true }) as string[])
+          .map((p) => join(home, p))
+          .filter((p) => statSync(p).isFile())
+          .map((p) => [p, [statSync(p).ino, statSync(p).mtimeMs]]),
+      );
+    const before = stamps();
+    expect(Object.keys(before)).toContain(statePath());
+    expect((await planCaptureInstall(context(), { command: COMMAND })).stateAction).toBe(
+      "unchanged",
+    );
+    const again = await seshi(["capture", "install", "--json", "--command", COMMAND.join(" ")]);
+    expect(again.code, again.err).toBe(0);
+    expect(stamps()).toEqual(before);
+    for (const r of JSON.parse(again.out).installed) expect(r.changed).toEqual([]);
+    const human = await seshi(["capture", "install", "pi", "--command", COMMAND.join(" ")]);
+    expect(human.out).toContain("installed pi (already up to date)");
+  });
+
+  it("leaves the state alone when no agent was installed", async () => {
+    mkdirSync(at(".cursor"));
+    writeFileSync(at(".cursor", "hooks.json"), "{ broken");
+    const plan = await planCaptureInstall(context(), { command: COMMAND });
+    expect(plan.stateAction).toBe("unchanged");
+    const run = await seshi(["capture", "install", "--json", "--command", COMMAND.join(" ")]);
+    expect(run.code).toBe(EXIT.failure);
+    expect(JSON.parse(run.out).failed).toEqual([
+      { agent: "cursor", error: expect.stringContaining("not valid JSON") },
+    ]);
+    expect(existsSync(statePath())).toBe(false);
+  });
+
+  it("reports an OpenCode TUI config that is not JSON, in a plan and in install, writing nothing for it", async () => {
+    mkdirSync(at("config", "opencode"), { recursive: true });
+    mkdirSync(at(".pi", "agent"), { recursive: true });
+    writeFileSync(at("config", "opencode", "tui.json"), '{ "plugin": [');
+    const plan = await planCaptureInstall(context(), { command: COMMAND });
+    expect(plan.agents.find((a) => a.agent === "opencode")?.error).toContain("not valid JSON");
+    const preview = await seshi([
+      "capture",
+      "install",
+      "--dry-run",
+      "--command",
+      COMMAND.join(" "),
+    ]);
+    expect(preview.code).toBe(EXIT.failure);
+    expect(preview.out).toContain("not install opencode");
+
+    const run = await seshi(["capture", "install", "--json", "--command", COMMAND.join(" ")]);
+    expect(run.code).toBe(EXIT.failure);
+    const report = JSON.parse(run.out);
+    expect(report.installed.map((r: { agent: string }) => r.agent)).toEqual(["pi"]);
+    expect(report.failed).toEqual([
+      { agent: "opencode", error: expect.stringContaining("not valid JSON") },
+    ]);
+    expect(readdirSync(at("config", "opencode"))).toEqual(["tui.json"]);
+  });
+
+  it("names the service entry --service would add, running nothing", async () => {
+    mkdirSync(at(".pi", "agent"), { recursive: true });
+    const entry = serviceEntry({ home, platform: process.platform });
+    const run = await seshi(["capture", "install", "--dry-run", "--service", "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).service).toEqual({
+      planned: true,
+      entry,
+      note: expect.stringContaining("service entry"),
+    });
+    const human = await seshi(["capture", "install", "--dry-run", "--service"]);
+    expect(human.out).toContain(`(${entry}); none was added`);
+    expect(executed).toEqual([]);
+    expect(existsSync(entry)).toBe(false);
+
+    expect(serviceEntry({ home: "/h", platform: "darwin" })).toBe(
+      join("/h", "Library", "LaunchAgents", "dev.seshi.uploader.plist"),
+    );
+    expect(serviceEntry({ home: "/h", platform: "linux" })).toBe(
+      join("/h", ".config", "systemd", "user", "seshi-uploader.service"),
+    );
+    expect(serviceEntry({ home: "/h", platform: "win32" })).toBe("seshi-uploader");
+  });
+
+  it("plans only the agents named, and says when it finds none", async () => {
+    mkdirSync(at(".pi", "agent"), { recursive: true });
+    const plan = await planCaptureInstall(context(), { agents: ["codex"], command: COMMAND });
+    expect(plan.agents.map((a) => [a.agent, a.detected])).toEqual([["codex", false]]);
+    expect(plan.skipped).toEqual([]);
+    const found = await planCaptureInstall(context(), { command: COMMAND });
+    expect(found.agents.map((a) => a.agent)).toEqual(["pi"]);
+    expect(found.skipped).toEqual([
+      "antigravity",
+      "claude-code",
+      "codex",
+      "copilot-cli",
+      "cursor",
+      "opencode",
+    ]);
+    await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(
+      "does not capture 'vim'",
+    );
+
+    rmSync(at(".pi"), { recursive: true });
+    expect((await seshi(["capture", "install", "--dry-run"])).code).toBe(EXIT.notFound);
+    expect((await seshi(["capture", "install", "vim", "--dry-run"])).code).toBe(EXIT.usage);
+    expect((await seshi(["capture", "uninstall", "--dry-run"])).code).toBe(EXIT.usage);
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it("stops at an unreadable state before an agent's unreadable config, in a dry run and install", async () => {
+    mkdirSync(at("config", "opencode"), { recursive: true });
+    writeFileSync(at("config", "opencode", "tui.json"), "{broken");
+    mkdirSync(dirname(statePath()), { recursive: true });
+    writeFileSync(statePath(), "{corrupt");
+    const before = tree();
+    expect((await seshi(["capture", "install", "--dry-run"])).code).toBe(EXIT.config);
+    expect((await seshi(["capture", "install"])).code).toBe(EXIT.config);
+    expect(tree()).toEqual(before);
+  });
+
+  it("stops at a state whose agents are not a table, in a dry run and install, writing nothing", async () => {
+    everyAgent();
+    mkdirSync(dirname(statePath()), { recursive: true });
+    for (const agents of [[], "bad"]) {
+      writeFileSync(
+        statePath(),
+        JSON.stringify({ schema: "seshi/capture-state/1", agents, sessions: {} }),
+      );
+      const before = tree();
+      const preview = await seshi(["capture", "install", "--dry-run", "--json"]);
+      expect(preview.code).toBe(EXIT.config);
+      expect(JSON.parse(preview.out).state.error).toContain("cannot be read");
+      const run = await seshi(["capture", "install", "--command", COMMAND.join(" ")]);
+      expect(run.code).toBe(EXIT.config);
+      expect(tree()).toEqual(before);
+    }
+    expect(executed).toEqual([]);
+  });
+
+  const foreignPi = () => {
+    mkdirSync(at(".pi", "agent", "extensions"), { recursive: true });
+    writeFileSync(at(".pi", "agent", "extensions", "seshi.ts"), "// someone else's extension\n");
+  };
+  const piNote = () => `${at(".pi", "agent", "extensions", "seshi.ts")} is not seshi's`;
+
+  it("previews a blocked agent as blocked and fails, as install does, writing nothing", async () => {
+    foreignPi();
+    const before = tree();
+    const plan = await planCaptureInstall(context(), { command: COMMAND });
+    expect(plan.agents).toEqual([
+      expect.objectContaining({ agent: "pi", blocked: true, files: [] }),
+    ]);
+    expect(plan.agents[0]?.notes).toEqual([expect.stringContaining(piNote())]);
+    expect(plan.stateAction).toBe("unchanged");
+
+    const preview = await seshi(["capture", "install", "--dry-run", "--json"]);
+    expect(preview.code).toBe(EXIT.failure);
+    expect(JSON.parse(preview.out).agents).toEqual([
+      expect.objectContaining({ agent: "pi", blocked: true }),
+    ]);
+    const human = await seshi(["capture", "install", "--dry-run"]);
+    expect(human.code).toBe(EXIT.failure);
+    expect(human.out).toContain("blocked pi");
+    expect(human.out).toContain(piNote());
+    expect(human.out).not.toMatch(/^install pi/m);
+
+    const run = await seshi(["capture", "install", "--json", "--command", COMMAND.join(" ")]);
+    expect(run.code).toBe(EXIT.failure);
+    expect(JSON.parse(run.out)).toMatchObject({
+      installed: [],
+      failed: [{ agent: "pi", error: expect.stringContaining(piNote()), blocked: true }],
+    });
+    expect((await seshi(["capture", "install", "pi"])).out).toContain(`blocked pi: ${piNote()}`);
+    expect(tree()).toEqual(before);
+    expect(existsSync(statePath())).toBe(false);
+  });
+
+  it("installs the others beside a blocked agent, records only them, and fails as its preview does", async () => {
+    foreignPi();
+    mkdirSync(at(".claude"));
+    const preview = await seshi(["capture", "install", "--dry-run", "--json"]);
+    expect(preview.code).toBe(EXIT.failure);
+    const planned = JSON.parse(preview.out);
+    expect(planned.agents.map((a: CaptureAgentPlan) => [a.agent, a.blocked ?? false])).toEqual([
+      ["claude-code", false],
+      ["pi", true],
+    ]);
+    expect(planned.state.action).toBe("create");
+    const human = await seshi(["capture", "install", "--dry-run"]);
+    expect(human.out).toMatch(/^install claude-code$/m);
+    expect(human.out).toContain("blocked pi");
+
+    const run = await seshi(["capture", "install", "--json", "--command", COMMAND.join(" ")]);
+    expect(run.code).toBe(EXIT.failure);
+    const report = JSON.parse(run.out);
+    expect(report.installed.map((r: { agent: string }) => r.agent)).toEqual(["claude-code"]);
+    expect(report.failed).toEqual([
+      { agent: "pi", error: expect.stringContaining(piNote()), blocked: true },
+    ]);
+    const state = JSON.parse(readFileSync(statePath(), "utf8"));
+    expect(Object.keys(state.agents)).toEqual(["claude-code"]);
+    expect(readFileSync(at(".pi", "agent", "extensions", "seshi.ts"), "utf8")).toBe(
+      "// someone else's extension\n",
+    );
+  });
+});
+
 describe("seshi capture's arguments", () => {
+  it("takes --dry-run", () => {
+    expect(parseCaptureArgs(["codex", "--dry-run"])).toEqual({
+      positionals: ["codex"],
+      "dry-run": true,
+    });
+  });
+
   it("takes --session with or without an id", () => {
     expect(parseCaptureArgs(["--session"])).toEqual({ positionals: [], session: true });
     expect(parseCaptureArgs(["--session", "s1", "--agent", "codex"])).toEqual({
@@ -262,10 +826,6 @@ describe("seshi capture's arguments", () => {
     });
     expect(parseCaptureArgs(["--agent"])).toBe("--agent needs an agent name");
     expect(parseCaptureArgs(["--bogus"])).toBe("unknown option --bogus");
-    expect(splitWords('"/Applications/Se shi/seshi" --x')).toEqual([
-      "/Applications/Se shi/seshi",
-      "--x",
-    ]);
   });
 
   it("finds the session from the env, the state, or the folder", () => {
@@ -306,6 +866,20 @@ describe("seshi capture's arguments", () => {
       agent: "codex",
       id: "t1",
     });
+    // As `sessions ls` prints it: the agent and the id, not an id with a slash in it.
+    expect(resolveSession({ positionals: [], session: "codex/t1" }, state, {}, "/", now)).toEqual({
+      agent: "codex",
+      id: "t1",
+    });
+    expect(
+      resolveSession(
+        { positionals: [], session: "codex/t1", agent: "cursor" },
+        state,
+        {},
+        "/",
+        now,
+      ),
+    ).toEqual({ agent: "cursor", id: "codex/t1" });
     // Inside Codex, its own thread is this session, wherever it runs.
     const inCodex = { CODEX_THREAD_ID: "thread-7" };
     expect(resolveSession({ positionals: [], session: true }, state, inCodex, "/", now)).toEqual({
@@ -324,6 +898,41 @@ describe("seshi capture's arguments", () => {
         now,
       ),
     ).toEqual({ agent: "claude-code", id: "s9" });
+    // Copilot gives the agent's shell commands its session's id.
+    const inCopilot = { COPILOT_AGENT_SESSION_ID: "cp-3" };
+    expect(resolveSession({ positionals: [], session: true }, state, inCopilot, "/", now)).toEqual({
+      agent: "copilot-cli",
+      id: "cp-3",
+    });
+    expect(
+      resolveSession(
+        { positionals: [], session: true, agent: "codex" },
+        state,
+        inCopilot,
+        "/",
+        now,
+      ),
+    ).not.toEqual({ agent: "copilot-cli", id: "cp-3" });
+    // Copilot started from Claude Code's shell inherits its SESHI_SESSION_ID, which is Claude
+    // Code's session, not Copilot's.
+    const fromClaude = { ...inCopilot, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" };
+    const asked = (agent: string) =>
+      resolveSession({ positionals: [], session: true, agent }, state, fromClaude, "/", now);
+    expect(asked("copilot-cli")).toEqual({ agent: "copilot-cli", id: "cp-3" });
+    expect(asked("claude-code")).toEqual({ agent: "claude-code", id: "s9" });
+    // Asked about "this session" with no agent named, it asks which rather than guess.
+    expect(resolveSession({ positionals: [], session: true }, state, fromClaude, "/", now)).toBe(
+      "this shell sees sessions of claude-code and copilot-cli (one runs inside the other): pass --agent claude-code or --agent copilot-cli",
+    );
+    expect(
+      resolveSession(
+        { positionals: [], session: true },
+        state,
+        { ...inCodex, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" },
+        "/",
+        now,
+      ),
+    ).toContain("pass --agent");
     expect(resolveSession({ positionals: [], session: "zz" }, state, {}, "/", now)).toEqual({
       agent: "claude-code",
       id: "zz",

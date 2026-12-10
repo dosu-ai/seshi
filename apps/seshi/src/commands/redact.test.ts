@@ -72,7 +72,7 @@ describe("seshi redact test", () => {
     const result = await seshi(["redact", "test", "--pack", pack]);
     expect(result.code).toBe(EXIT.ok);
     expect(result.out).toMatch(
-      /^rule set [0-9a-f]{12}: built-in seshi\/rules\/3, packs acme; \d+ rules on, off: entropy$/m,
+      /^rule set [0-9a-f]{12}: built-in seshi\/rules\/4, packs acme; \d+ rules on, off: entropy$/m,
     );
     expect(result.out).toMatch(/tests: \d+ passed, 0 failed/);
   });
@@ -220,7 +220,7 @@ describe("seshi redact backfill (F2.5)", () => {
     const dry = await seshi(["redact", "backfill", "--since", "30d", "--dry-run"], env);
     expect(dry.code).toBe(EXIT.ok);
     expect(dry.out).toMatch(
-      /^dry run: applying rule set [0-9a-f]{12} \(built-in seshi\/rules\/3, packs acme\)/,
+      /^dry run: applying rule set [0-9a-f]{12} \(built-in seshi\/rules\/4, packs acme\)/,
     );
     expect(dry.out).toContain("alice/trajectory/s1: would rewrite (acme-key 1)");
     expect(dry.out).toContain("would rewrite 1, 1 unchanged, 0 already current, 0 skipped");
@@ -276,7 +276,7 @@ async function storeSession(sessionId: string, content: string) {
   const instance = await buildInstance(config, { formats: buildFormats(), env: {} });
   try {
     await instance.localSessions("alice").ingest({
-      agent: "trajectory",
+      format: "trajectory",
       session_id: sessionId,
       transcript: jsonl(
         { role: "meta", source: "trajectory" },

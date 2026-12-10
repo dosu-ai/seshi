@@ -6,9 +6,10 @@ export type Scope =
   | "sessions:delete"
   | "search"
   | "sources:admin"
-  | "tokens:admin";
+  | "tokens:admin"
+  | "sql";
 
-export type TokenKind = "org" | "admin" | "device" | "service";
+export type TokenKind = "org" | "admin" | "device" | "service" | "invite";
 
 /** `GET /v1/auth/config`: which ways in the server takes (X5.7). */
 export interface AuthConfig {
@@ -16,15 +17,26 @@ export interface AuthConfig {
   /** The org key is accepted (X5.12). */
   org_key: boolean;
   /** The IdP to sign in through, or null without one. */
-  oidc: { issuer: string; client_id: string; audience: string; scopes: string[] } | null;
+  oidc: {
+    issuer: string;
+    client_id: string;
+    /** An installed app's secret the IdP wants from the CLI too (Google); not confidential. */
+    client_secret?: string;
+    audience: string;
+    scopes: string[];
+  } | null;
+  /** Sign-in with GitHub's device flow, or null (absent from servers before it). */
+  github?: { client_id: string; url: string; scopes: string[] } | null;
   session_token_seconds: number;
   /** How recent a session token must be to delete (X5.3). */
   delete_fresh_seconds: number;
 }
 
-/** `POST /v1/auth/exchange`'s body. */
+/** `POST /v1/auth/exchange`'s body: an IdP's `id_token`, or a `github_token` on a server that
+ * signs in with GitHub. */
 export interface ExchangeRequest {
-  id_token: string;
+  id_token?: string;
+  github_token?: string;
   nonce?: string;
   /** The first sign-in from this machine, or a renewal of its device token (X5.2). */
   machine?: { id: string; name?: string };
@@ -41,11 +53,36 @@ export interface ExchangeResult {
   device_token?: { token: string; id: string; expires_at: string };
 }
 
+/** `POST /v1/auth/invites/redeem`'s body. */
+export interface RedeemRequest {
+  invite: string;
+  machine: { id: string; name?: string };
+  /** On a server with a sign-in: the sign-in, as an exchange takes it. */
+  id_token?: string;
+  github_token?: string;
+  nonce?: string;
+  visibility?: Visibility;
+}
+
+/** An exchange's answer with an IdP; without one, a device token that also reads and searches
+ * and does not expire. */
+export interface RedeemResult {
+  owner: string;
+  role: "member" | "admin";
+  scopes: Scope[];
+  session_token?: string;
+  expires_at?: string;
+  device_token: { token: string; id: string; expires_at: string | null };
+}
+
 /** `POST /v1/tokens`' body (X5.9). */
 export interface TokenRequest {
   kind: TokenKind;
-  /** A person's owner id, for `admin` and `device`. */
+  /** A person's owner id, for `admin` and `device`, and for an `invite` the one owner who may
+   * redeem it (needed on a server without an IdP). */
   owner?: string;
+  /** For an `invite` on a server with an IdP: the only email that may redeem it. */
+  email?: string;
   /** For `service`: its name, or the configured source it writes for. */
   service?: string;
   scopes?: Scope[];
@@ -69,6 +106,8 @@ export interface TokenInfo {
   expires_at: string | null;
   revoked: boolean;
   revoked_at?: string;
+  /** An invite's redemption. */
+  redeemed?: { at: string; owner: string; machine?: { id: string; name?: string } };
   label?: string;
   created_by?: { kind: string; principal: string; credential_id?: string };
   machine?: { id: string; name?: string };
@@ -82,6 +121,16 @@ export interface OwnersPage {
 }
 
 /** A source's state (`GET /v1/admin/sources`). */
+/** `GET /v1/admin/sources/{id}`: a source's status, and where it is set. */
+export interface SourceDetail extends SourceStatus {
+  managed: "file" | "store" | "builtin";
+  /** A stored source's settings, each sealed secret as a `SecretView`. */
+  config?: Record<string, unknown>;
+  etag?: string;
+  updated_at?: string;
+  running?: boolean;
+}
+
 export interface SourceStatus {
   id: string;
   type: string;
@@ -118,6 +167,8 @@ export interface SourceRecord {
   policy?: string;
   policy_hash?: string;
   decision_model?: string;
+  /** A decision model's scores for each part, up to the part that dropped or failed. */
+  scores?: { flag: number; drop: number }[];
 }
 
 export interface RecordsPage {
@@ -138,7 +189,23 @@ export interface JobsStatus {
   worker: { state: "running" | "stopped" | "never" | "several"; [key: string]: unknown };
   jobs: Array<{ name: string; kind: string; [key: string]: unknown }>;
   sources: SourceStatus[];
+  /** The answering process's sql workers; null before its first statement, absent when it
+   * does not answer sql. */
+  sql?: SqlPoolStatus | null;
   warnings: string[];
+}
+
+/** A server process's sql workers (`JobsStatus.sql`). */
+export interface SqlPoolStatus {
+  workers: number;
+  /** Workers running at least one statement. */
+  busy: number;
+  /** Statements running, across the workers; a worker on a LanceDB index can run several
+   * (`[search.sql] queries_per_worker`). Absent from older servers. */
+  queries?: number;
+  queued: number;
+  /** Workers killed by the watchdog or that exited, since the pool started. */
+  restarts: number;
 }
 
 /** One config reload (`POST /v1/admin/reload`); `spec/openapi.yaml`'s `ReloadReport`. */
@@ -171,9 +238,75 @@ export interface ConfigStatus {
   last_reload: ReloadReport | null;
   live_sections: string[];
   restart_only_sections: string[];
+  /** With `server.runtime_config = store`: the bucket's version and the one running here. */
+  runtime?: RuntimeHere;
 }
 
-/** One stored write's model review (`GET /v1/sessions/{agent}/{id}/reviews`, F3.8). Callers
+/** The bucket's runtime config version, the one this instance runs, and why they differ. */
+export interface RuntimeHere {
+  version: string;
+  applied: string;
+  applied_at: string;
+  last_sync: string | null;
+  problem?: string;
+}
+
+/** What one instance last said about the runtime config it runs. */
+export interface RuntimeInstance {
+  schema: "seshi/runtime-instance/1";
+  instance: string;
+  process: string;
+  seshi: string;
+  version: string;
+  applied_at: string;
+  at: string;
+  problem?: string;
+  /** It runs the bucket's current version. */
+  current: boolean;
+}
+
+/** `GET /v1/admin/config`: the runtime config in the bucket and which instances run it. On a
+ * file-only server `runtime_config` is `file` and only `effective` is given. */
+export interface RuntimeConfigStatus {
+  runtime_config: "file" | "store";
+  version?: string;
+  here?: RuntimeHere;
+  converged?: boolean;
+  instances?: RuntimeInstance[];
+  doc?: {
+    etag?: string;
+    settings: Record<string, unknown>;
+    files: { name: string; etag: string }[];
+  };
+  /** Settings the server's files set, which cannot be changed through the API. */
+  locked?: string[];
+  effective: Record<string, unknown>;
+}
+
+/** What may be said of a stored secret; never its value. */
+export interface SecretView {
+  set: true;
+  fingerprint: string;
+  key_id: string;
+  updated_at: string;
+}
+
+/** A review key stored in the bucket, for a policy's `api_key = { stored = "<name>" }`. */
+export interface ReviewKeyView extends SecretView {
+  name: string;
+  /** For `ifMatch` when replacing or removing it. */
+  etag: string;
+  /** The review policies of the running config that read it. */
+  used_by: string[];
+}
+
+/** The condition a runtime config write is made under: the ETag read, or create only. */
+export interface WriteCondition {
+  ifMatch?: string;
+  create?: boolean;
+}
+
+/** One stored write's model review (`GET /v1/sessions/{format}/{id}/reviews`, F3.8). Callers
  * who are not admins get `schema`, `n`, `at`, `content_hash` and `decision` only. */
 export interface ReviewDecision {
   schema: "seshi/review/1";
@@ -189,5 +322,7 @@ export interface ReviewDecision {
   findings?: { record: number; field: string; category: string; action: "redact" | "withhold" }[];
   unmatched?: number;
   parts?: number;
+  /** A decision model's scores for each part, up to the part that decided; absent for an LLM. */
+  scores?: { flag: number; drop: number }[];
   failure?: { step: "decision" | "redactor"; code: string; attempts: number };
 }

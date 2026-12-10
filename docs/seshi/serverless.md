@@ -1,7 +1,7 @@
 # Serverless mode (F11): spec
 
-Status: built on `seshi-39-serverless` and merged into `seshi-mvp` (dosu-ai/sessiondb#21, on
-dosu-ai/sessiondb#20); the build note is
+Status: built on `seshi-39-serverless` and merged into `seshi-mvp` (dosu-ai/seshi#21, on
+dosu-ai/seshi#20); the build note is
 [`build/39-serverless.md`](build/39-serverless.md), which lists where the build differs from this
 page and what is still open. The design sketch it came from is the "Serverless mode" artifact.
 
@@ -56,7 +56,7 @@ A new `[serverless]` table replaces `[local]`. `server` and `serverless` are exc
 ```toml
 # ~/.config/seshi/config.toml
 [serverless]
-url = "s3://acme-seshi/seshi"        # SESHI_SERVERLESS__URL. s3://, r2:// or file://
+url = "s3://acme-seshi/seshi"        # SESHI_SERVERLESS__URL. s3://, r2://, az://, gs:// or file://
 region = "us-east-1"                 # as [store]: region, endpoint, account_id
 owner = "alice"                      # SESHI_SERVERLESS__OWNER; else user, else the OS user
 config = "~/.config/seshi/seshi.toml"  # optional: a local server config layered on top
@@ -165,8 +165,8 @@ Every command that opens the bucket in serverless mode:
 - **The visibility rule.** List, show, export, search, explore and the change feed use the
   server's read rule (`viewerFor` with a member principal for the owner) instead of
   `LOCAL_VIEWER`: your own sessions and those visible to the org.
-- **`--include-private`** on `sessions`, `search` and `explore` uses `LOCAL_VIEWER` instead. It
-  isn't a permission: the docs say a key that can read the bucket can read every session.
+- **`--include-private`** on `sessions`, `search`, `sql`, `mcp` and `explore` includes owner-only
+  sessions the key can read. Indexed queries require `[search] scope = "all"` to use the flag.
 - **Default visibility** stays `default_visibility = "org"`; a repo config's
   `visibility = "owner"` still narrows it.
 - **Retraction** in serverless mode checks the session's retraction secret and tombstones it
@@ -218,8 +218,12 @@ folder.
   file, no downloads, no catch-up; `seshi search` exits 3 with "search is off on this machine:
   set [search] enabled = true in <path>". Turning it off deletes the index file.
 - `[search] scope`: `"mine"` (only your sessions are downloaded and indexed), `"visible"` (the
-  default: yours and the org's), `"all"` (also others' owner-only sessions; the same as
-  `--include-private` on every search).
+  default: yours and the org's), `"all"` (also others' owner-only sessions). To include those
+  sessions in `search`, `sql` or `sessions recent`, set `scope = "all"` and pass `--include-private`.
+  At `"visible"` or `"mine"`, those commands reject the flag before opening the bucket.
+- MCP starts at all three scopes. Its `search` and `sql` tools apply the indexed query rule.
+  `list_sessions` uses the configured index and `read_session` reads the bucket directly.
+  Neither listing tools nor `sql --schema` catches up the index.
 - The daemon catches up the index every `search.interval` while it runs. `seshi search` uses the
   index as it is when the last catch-up is within twice the interval, and catches up first
   otherwise. Results show how fresh the index is.
@@ -269,7 +273,7 @@ folder.
 | `seshi admin mode server\|serverless` | New |
 | `seshi admin layout --min-version <v>` | New. Sets or clears `min_version` |
 | `seshi review key set <provider>` | New |
-| `seshi sessions …`, `search`, `explore` | Apply the visibility rule; `--include-private` |
+| `seshi sessions …`, `search`, `sql`, `mcp`, `explore` | Apply the visibility rule; `--include-private` |
 | `seshi whoami` | Prints mode `serverless`, the owner, the bucket |
 | `seshi doctor` | New checks (below) |
 | `seshi capture status`, status line, desktop chip | New states: `needs review key`, `needs update`, `bucket refused` |

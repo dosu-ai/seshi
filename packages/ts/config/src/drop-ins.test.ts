@@ -79,8 +79,81 @@ describe("drop-ins in seshi.d/", () => {
       });
     expect(run).toThrow(ConfigError);
     expect(run).toThrow(
-      "/etc/seshi/seshi.d/adx.toml: a drop-in may only add to sources and redaction.packs; server.listen belongs in the main config file",
+      "/etc/seshi/seshi.d/adx.toml: a drop-in may only add to sources, redaction.packs, capture.exclude and capture.redact_tool_calls; server.listen belongs in the main config file",
     );
+  });
+
+  it("add to the org's exclude list: every file's entries, in one list", () => {
+    const loaded = load({
+      "/etc/seshi/seshi.toml": `${MAIN}\n[capture]\nexclude = ["acme/payroll"]\n`,
+      "/etc/seshi/seshi.d/50-adx.toml": `[capture]\nexclude = ["github.com/acme/hr-*", "~/clients/**"]\n`,
+      "/etc/seshi/seshi.d/60-more.toml": `[capture]\nexclude = ["# reviewed 2026-11", "acme/legal"]\n`,
+    });
+    expect(loaded.config.capture.exclude).toEqual([
+      "acme/payroll",
+      "github.com/acme/hr-*",
+      "~/clients/**",
+      "# reviewed 2026-11",
+      "acme/legal",
+    ]);
+  });
+
+  it("a drop-in's exclude list alone, with no list in the main file", () => {
+    const loaded = load({
+      "/etc/seshi/seshi.toml": MAIN,
+      "/etc/seshi/seshi.d/adx.toml": `[capture]\nexclude = ["acme/app"]\n`,
+    });
+    expect(loaded.config.capture).toEqual({
+      allow_retract: true,
+      exclude: ["acme/app"],
+      redact_tool_calls: [],
+    });
+  });
+
+  it("a drop-in's tool-call redaction list, added to the main file's", () => {
+    const loaded = load({
+      "/etc/seshi/seshi.toml": `${MAIN}\n[capture]\nredact_tool_calls = ["acme/research"]\n`,
+      "/etc/seshi/seshi.d/adx.toml": `[capture]\nredact_tool_calls = ["acme/labs", "~/labs"]\n`,
+    });
+    expect(loaded.config.capture.redact_tool_calls).toEqual([
+      "acme/research",
+      "acme/labs",
+      "~/labs",
+    ]);
+  });
+
+  it("refuse a tool-call redaction entry that could never match", () => {
+    expect(() =>
+      load({
+        "/etc/seshi/seshi.toml": MAIN,
+        "/etc/seshi/seshi.d/adx.toml": `[capture]\nredact_tool_calls = ["https://bot:tok@github.com/acme/x"]\n`,
+      }),
+    ).toThrow(/names a credential/);
+  });
+
+  it("a drop-in may not set the capture section's other keys", () => {
+    expect(() =>
+      load({
+        "/etc/seshi/seshi.toml": MAIN,
+        "/etc/seshi/seshi.d/adx.toml": `[capture]\nexclude = []\nallow_retract = false\n`,
+      }),
+    ).toThrow(/capture\.allow_retract belongs in the main config file/);
+  });
+
+  it("refuse an exclude entry that could never match", () => {
+    const run = () =>
+      load({
+        "/etc/seshi/seshi.toml": MAIN,
+        "/etc/seshi/seshi.d/adx.toml": `[capture]\nexclude = ["https://bot:tok@github.com/acme/app", "acme/my app"]\n`,
+      });
+    expect(run).toThrow(ConfigError);
+    expect(run).toThrow(/capture\.exclude\[0\].*names a credential/);
+    expect(run).toThrow(
+      /capture\.exclude\[1\]: "acme\/my app" has a space, which no repository name has/,
+    );
+    // The refusal names where the entry is, never what it says: it may hold a token.
+    expect(run).not.toThrow(/tok/);
+    expect(run).toThrow(/"https:\/\/\*\*\*@github\.com\/acme\/app" names a credential/);
   });
 
   it("are checked with the rest: a drop-in source's id must be unique", () => {

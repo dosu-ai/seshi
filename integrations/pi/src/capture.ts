@@ -9,7 +9,8 @@
  * the file once the session has its first message. It runs no shell hooks, so seshi installs an
  * extension (`extensions/seshi.ts`, `./extension.ts`) that runs `seshi hook pi <event>` with
  * `{session_id, transcript_path, cwd, parent_session?}` on stdin: `Stop` after each agent run,
- * `SessionEnd` when the session ends, and `Command` for `/session-capture`. */
+ * `SessionEnd` when the session ends, and `Command` for `/session-capture` (off, on, status, share,
+ * unshare). */
 
 import { existsSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -23,6 +24,7 @@ import {
   type HookHandler,
   type InstallContext,
   type Installer,
+  type InstallPlan,
   type InstallReport,
   type InstallStatus,
   installOwnedFiles,
@@ -30,12 +32,14 @@ import {
   ownedFileNotes,
   ownedFileState,
   payloadObject,
+  planOwnedFiles,
   readTextFile,
   removeOwnedFiles,
   stringField,
   type TranscriptInfo,
 } from "@seshi/kit";
 import { EXTENSION_MARKER, piExtension } from "./extension";
+import { redactPiToolCalls } from "./tool-calls";
 
 export const AGENT = "pi";
 
@@ -90,7 +94,7 @@ function capture(payload: unknown, final: boolean): HookCapture {
   };
 }
 
-export const UNKNOWN_COMMAND = `Session Capture: /${CAPTURE_COMMAND} takes off, on or status; nothing was changed. For a pause, run seshi capture pause in a terminal.`;
+export const UNKNOWN_COMMAND = `Session Capture: /${CAPTURE_COMMAND} takes off, on, status, share or unshare; nothing was changed. For a pause, run seshi capture pause in a terminal.`;
 
 /** What the extension prints for a message seshi has for the person: it shows `message`. */
 const reply = (message: string) => ({ message });
@@ -99,7 +103,8 @@ export const PI_HOOKS: readonly HookHandler[] = [
   { event: "Stop", reply, parse: (payload) => ({ captures: [capture(payload, false)] }) },
   { event: "SessionEnd", reply, parse: (payload) => ({ captures: [capture(payload, true)] }) },
   {
-    // `/session-capture off|on|status`, a command the extension registers: pi never sends it to the model.
+    // `/session-capture off|on|status|share|unshare`, a command the extension registers: pi never
+    // sends it to the model.
     event: "Command",
     reply,
     parse(payload) {
@@ -166,19 +171,30 @@ export function extensionPath(host: CaptureHost): string {
 
 function owned(context: InstallContext): OwnedFile[] {
   return [
-    { path: extensionPath(context), text: piExtension(context.command), marker: EXTENSION_MARKER },
+    {
+      path: extensionPath(context),
+      text: piExtension(context.command),
+      marker: EXTENSION_MARKER,
+      summary: `seshi's extension: its hooks and /${CAPTURE_COMMAND}`,
+    },
   ];
 }
+
+const RELOAD = "pi loads it when it starts: restart pi, or run /reload in a running session";
 
 export const piInstaller: Installer = {
   detect: (host) => existsSync(piAgentDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
     const { changed, notes } = installOwnedFiles(owned(context), AGENT);
-    if (changed.length > 0) {
-      notes.push("pi loads it when it starts: restart pi, or run /reload in a running session");
-    }
+    if (changed.length > 0) notes.push(RELOAD);
     return { changed, notes };
+  },
+
+  async plan(context: InstallContext): Promise<InstallPlan> {
+    const { files, notes } = planOwnedFiles(owned(context), AGENT);
+    if (files.some((f) => f.action !== "unchanged")) notes.push(RELOAD);
+    return { files, notes };
   },
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
@@ -213,4 +229,5 @@ export const PI_CAPTURE: CaptureAgent = {
   identify: identifyPiSession,
   locate: locatePiSession,
   installer: piInstaller,
+  redactToolCalls: redactPiToolCalls,
 };

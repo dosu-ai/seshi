@@ -1,10 +1,26 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { type CliConfig, cliConfigPath, type Loaded, loadCliConfig } from "@seshi/config";
+import {
+  type CliConfig,
+  cliConfigPath,
+  type Loaded,
+  loadCliConfig,
+  type ManagedInfo,
+  managedOrgKeyPath,
+  untrustedFile,
+} from "@seshi/config";
 import type { CommandContext } from "../commands/index";
-import { type Credential, credentialFor, type Purpose } from "./credential";
-import { Logins, normalizeServer, SECRETS_FILE } from "./logins";
-import { FallbackSecrets, FileSecrets, keychainSecrets, type SecretBackend } from "./secrets";
+import { type Credential, credentialFor, type ManagedOrgKey, type Purpose } from "./credential";
+import { LOGINS_FILE, Logins, normalizeServer, SECRETS_FILE } from "./logins";
+import {
+  FallbackSecrets,
+  FileSecrets,
+  fileStamp,
+  keychainSecrets,
+  rememberedSecrets,
+  type SecretBackend,
+} from "./secrets";
 import type { ConfiguredUser } from "./user";
 
 export interface Account {
@@ -18,15 +34,24 @@ export interface Account {
   env: Record<string, string | undefined>;
   logins: Logins;
   secrets: SecretBackend;
+  /** The managed config (fleet rollout) the CLI config was loaded with. */
+  managed?: ManagedInfo;
 }
 
 export function homeOf(env: Record<string, string | undefined>): string {
   return env.HOME || env.USERPROFILE || homedir();
 }
 
-/** The OS keychain, falling back to `credentials.json` (0600) in `dir` (F8.2). */
+/** The OS keychain, falling back to `credentials.json` (0600) in `dir` (F8.2). Keychain reads
+ * are remembered for the process until the logins file changes (a sign-in or a renewal by
+ * another process), so a long-running uploader does not ask the keychain, and on macOS the
+ * person, for every upload. */
 export function defaultSecrets(dir: string): FallbackSecrets {
-  return new FallbackSecrets(keychainSecrets(), new FileSecrets(join(dir, SECRETS_FILE)));
+  const logins = join(dir, LOGINS_FILE);
+  return new FallbackSecrets(
+    rememberedSecrets(keychainSecrets(), { stamp: () => fileStamp(logins) }),
+    new FileSecrets(join(dir, SECRETS_FILE)),
+  );
 }
 
 /** Load the CLI config and open the logins. Throws the loader's `ConfigError` for a CLI config
@@ -53,6 +78,26 @@ export function openAccount(ctx: CommandContext): Account {
     env,
     logins,
     secrets,
+    ...(loaded.managed ? { managed: loaded.managed } : {}),
+  };
+}
+
+/** The org key beside the managed config (`managedOrgKeyPath`), for the server the managed
+ * config names, when the file is there; read only when used. */
+export function managedOrgKey(account: Pick<Account, "managed">): ManagedOrgKey | undefined {
+  const managed = account.managed;
+  if (!managed?.server) return undefined;
+  const file = managedOrgKeyPath(managed.file);
+  if (!existsSync(file)) return undefined;
+  return {
+    server: normalizeServer(managed.server),
+    file,
+    read() {
+      const stat = statSync(file);
+      const why = untrustedFile(file, { mode: stat.mode, uid: stat.uid }, process.platform);
+      if (why !== undefined) throw new Error(why);
+      return readFileSync(file, "utf8");
+    },
   };
 }
 
@@ -71,7 +116,8 @@ function warnKeychainLogins(ctx: CommandContext, logins: Logins): void {
     return;
   }
   for (const profile of profiles) {
-    if (profile.stored_in !== "keychain") continue;
+    // A proxy login keeps no secret anywhere.
+    if (profile.stored_in !== "keychain" || profile.mode === "proxy") continue;
     ctx.stderr(
       `seshi: warning: keychain = false, but the login for ${profile.server} keeps its secrets in the OS keychain; run \`seshi logout\` with keychain = true to remove them, then sign in again`,
     );
@@ -91,11 +137,13 @@ export function accountCredential(
   server: string,
   purpose: Purpose,
 ): Promise<Credential> {
+  const orgKey = managedOrgKey(account);
   return credentialFor(
     {
       logins: account.logins,
       env: account.env,
       ...(account.user ? { configuredUser: account.user } : {}),
+      ...(orgKey ? { managedOrgKey: orgKey } : {}),
     },
     server,
     purpose,

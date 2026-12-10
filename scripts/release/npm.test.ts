@@ -16,6 +16,7 @@ import { tarGz } from "./archive";
 import { buildRelease, repositoryVersion } from "./build";
 import {
   addDeclarationExtensions,
+  BARE_LAUNCHER,
   badgeUrl,
   buildNpm,
   LAUNCHER,
@@ -27,7 +28,7 @@ import {
   readme,
 } from "./npm";
 import { CHECKSUMS, hostTarget, REPOSITORY, TARGETS, targetById } from "./targets";
-import { exec, installPackages, standInCompile } from "./testing";
+import { exec, installPackages, standInCompile, standInDuckdb } from "./testing";
 
 const VERSION = repositoryVersion();
 const posix = process.platform !== "win32";
@@ -149,7 +150,11 @@ describe.skipIf(!posix)("buildNpm", () => {
       `if [ "$1" = "--stdin" ]; then cat; fi`,
       `exit "\${EXIT:-0}"`,
     ].join("\n");
-    await buildRelease({ out: release, compile: standInCompile(VERSION, body).compile });
+    await buildRelease({
+      out: release,
+      compile: standInCompile(VERSION, body).compile,
+      duckdb: standInDuckdb().duckdb,
+    });
     packages = await buildNpm({ version: VERSION, from: release, out });
   }, 120_000);
   afterAll(() => {
@@ -157,8 +162,13 @@ describe.skipIf(!posix)("buildNpm", () => {
     rmSync(out, { recursive: true, force: true });
   });
 
-  it("builds every package in publish order, the launcher last", () => {
-    const names = [...TARGETS.map((t) => t.npm), ...LIBRARIES.map((l) => l.name), LAUNCHER];
+  it("builds every package in publish order, the launchers last", () => {
+    const names = [
+      ...TARGETS.map((t) => t.npm),
+      ...LIBRARIES.map((l) => l.name),
+      LAUNCHER,
+      BARE_LAUNCHER,
+    ];
     expect(packages.map((p) => p.name)).toEqual(names);
     const listed = JSON.parse(readFileSync(join(out, "packages.json"), "utf8"));
     expect(listed.map((p: { name: string }) => p.name)).toEqual(names);
@@ -181,7 +191,9 @@ describe.skipIf(!posix)("buildNpm", () => {
   });
 
   it("publishes under @dosu, with no import of an unpublished workspace name left", () => {
-    for (const p of packages) expect(p.name.startsWith("@dosu/seshi")).toBe(true);
+    for (const p of packages) {
+      if (p.name !== BARE_LAUNCHER) expect(p.name.startsWith("@dosu/seshi")).toBe(true);
+    }
     const client = join(out, "client");
     const manifest = JSON.parse(readFileSync(join(client, "package.json"), "utf8"));
     expect(manifest.dependencies).toMatchObject({ "@dosu/seshi-model": VERSION });
@@ -207,10 +219,27 @@ describe.skipIf(!posix)("buildNpm", () => {
     expect(statSync(launcher).mode & 0o111).not.toBe(0);
   });
 
+  it("publishes the same launcher as `seshi`, last and optional", () => {
+    const listed = JSON.parse(readFileSync(join(out, "packages.json"), "utf8"));
+    expect(listed.at(-1)).toEqual({ name: BARE_LAUNCHER, dir: "launcher-seshi", optional: true });
+    expect(listed.filter((p: { optional?: boolean }) => p.optional)).toHaveLength(1);
+    const scoped = JSON.parse(readFileSync(join(out, "seshi/package.json"), "utf8"));
+    const bare = JSON.parse(readFileSync(join(out, "launcher-seshi/package.json"), "utf8"));
+    expect(bare).toEqual({ ...scoped, name: BARE_LAUNCHER });
+    expect(readFileSync(join(out, "launcher-seshi/bin/seshi.js"))).toEqual(
+      readFileSync(join(out, "seshi/bin/seshi.js")),
+    );
+    expect(readFileSync(join(out, "launcher-seshi/README.md"), "utf8")).toContain("npm i -g seshi");
+  });
+
   it("refuses archives that do not match SHA256SUMS, or a missing line", async () => {
     const bad = mkdtempSync(join(tmpdir(), "seshi-npm-bad-"));
     try {
-      await buildRelease({ out: bad, compile: standInCompile(VERSION).compile });
+      await buildRelease({
+        out: bad,
+        compile: standInCompile(VERSION).compile,
+        duckdb: standInDuckdb().duckdb,
+      });
       const target = TARGETS[2];
       if (!target) throw new Error("no target");
       writeFileSync(join(bad, target.asset), tarGz([{ name: "seshi", data: new Uint8Array(3) }]));
@@ -289,9 +318,9 @@ describe.skipIf(!posix)("buildNpm", () => {
       writeFileSync(
         script,
         [
-          'import { HttpSessionDB, SessionRejected, authConfig } from "@dosu/seshi-client";',
+          'import { HttpSeshi, SessionRejected, authConfig } from "@dosu/seshi-client";',
           'import { VERSION, canonicalText, parseTrace } from "@dosu/seshi-model";',
-          "const db = new HttpSessionDB({ server: 'http://127.0.0.1:1', token: 't' });",
+          "const db = new HttpSeshi({ server: 'http://127.0.0.1:1', token: 't' });",
           "console.log(JSON.stringify({ VERSION, db: typeof db.getSession, fns: [typeof authConfig, typeof canonicalText, typeof parseTrace], err: new SessionRejected('x', 'y') instanceof Error }));",
         ].join("\n"),
       );
@@ -310,9 +339,9 @@ describe.skipIf(!posix)("buildNpm", () => {
       writeFileSync(
         file,
         [
-          'import { HttpSessionDB, type StoredTrace } from "@dosu/seshi-client";',
+          'import { HttpSeshi, type StoredTrace } from "@dosu/seshi-client";',
           'import type { Visibility } from "@dosu/seshi-model";',
-          "const db: HttpSessionDB = new HttpSessionDB({ server: 'http://x', token: 't' });",
+          "const db: HttpSeshi = new HttpSeshi({ server: 'http://x', token: 't' });",
           "const v: Visibility = 'org';",
           // Proves the types are real: an unresolved declaration import makes them `any`, and
           // then this line is no error and the directive itself fails.

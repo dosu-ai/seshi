@@ -72,9 +72,34 @@ export interface DropIns {
   lists: readonly (readonly string[])[];
 }
 
+/** Items appended to a list after the file and its drop-ins, as a drop-in adds them: the
+ * bucket's runtime config (its lists, and the sources stored one object each). */
+export interface ListAddition {
+  /** Where they came from, for origins and messages. */
+  origin: string;
+  list: readonly string[];
+  items: unknown[];
+  /** Leave out an item whose `id` is already in the list (a file's source wins), with a
+   * warning. */
+  skipKnownIds?: boolean;
+}
+
+/** A config document above the file, that the file cannot change: a managed CLI config's
+ * enforced settings. Its tables are merged over the file's, value by value; a list in it
+ * replaces the file's. Env and flags still go over it. */
+export interface OverrideLayer extends BaseLayer {
+  /** Top-level keys of the file left out because this layer decides them (a managed `server`
+   * leaves out the file's `serverless`), each with a warning. */
+  drop?: readonly string[];
+}
+
 export interface LoadOptions {
   /** Lowest layer above the built-in defaults. */
   base?: BaseLayer;
+  /** Over the file and its drop-ins, under the additions, env and flags. */
+  override?: OverrideLayer;
+  /** Added to lists after the drop-ins, before env and flags. */
+  additions?: readonly ListAddition[];
   file?: string;
   dropIns?: DropIns;
   /** Top-level tables the file's own settings are read without. */
@@ -84,6 +109,14 @@ export interface LoadOptions {
   ignoreEnv?: readonly string[];
   foreign?: readonly JsonSchema[];
   resolveSecrets?: boolean;
+  /** The review keys stored in the bucket, unsealed, by name: what `{ stored = "name" }` reads.
+   * Absent where there is no runtime config, which makes such a reference an error. */
+  storedSecrets?: Readonly<Record<string, string>>;
+  /** Leave `{ stored }` keys unread: the first load of a server, before it opens the bucket
+   * they are kept in. */
+  deferStoredSecrets?: boolean;
+  /** Stored review keys that could not be unsealed, by name: why, for the error. */
+  storedProblems?: Readonly<Record<string, string>>;
   platform?: NodeJS.Platform;
   fs?: ConfigFs;
 }
@@ -261,7 +294,9 @@ function readDropIns(
     .filter((name) => name.endsWith(".toml") && !name.startsWith("."))
     .sort()
     .map((name) => join(dir, name));
-  const allowed = lists.map((list) => list.join(".")).join(" and ");
+  const names = lists.map((list) => list.join("."));
+  const allowed =
+    names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
   for (const file of files) {
     let text: string;
     try {
@@ -364,10 +399,60 @@ function load<S extends z.ZodType>(schema: S, options: LoadOptions): Loaded<z.ou
     }
     const own = parseToml(options.file, text);
     for (const key of options.omit ?? []) delete own[key];
+    const over = options.override;
+    if (over !== undefined) {
+      for (const key of over.drop ?? []) {
+        if (!(key in own)) continue;
+        const same = JSON.stringify(own[key]) === JSON.stringify(over.tree[key]);
+        delete own[key];
+        if (!same) warnings.push(`${options.file}: ${key} is not used: ${over.path} decides it`);
+      }
+      for (const path of leafPaths(over.tree)) {
+        const segments = path.split(".");
+        const mine = valueAt(own, segments);
+        if (mine === undefined) continue;
+        if (JSON.stringify(mine) === JSON.stringify(valueAt(over.tree, segments))) continue;
+        warnings.push(`${options.file}: ${path} is not used: ${over.path} sets it`);
+      }
+    }
     recordFile(shape, own, { source: "file", path: options.file }, origins);
     tree = mergeTables(tree, own);
   }
   const dropIns = options.dropIns ? readDropIns(fs, options.dropIns, shape, tree, origins) : [];
+  if (options.override !== undefined) {
+    const over = structuredClone(options.override.tree) as PlainObject;
+    recordFile(shape, over, { source: "file", path: options.override.path }, origins);
+    tree = mergeTables(tree, over);
+  }
+  for (const addition of options.additions ?? []) {
+    const before = valueAt(tree, addition.list);
+    const existing = Array.isArray(before) ? before : [];
+    const known = new Set(
+      existing.flatMap((item) =>
+        isPlainObject(item) && typeof item.id === "string" ? [item.id] : [],
+      ),
+    );
+    const items = addition.items.filter((item) => {
+      const id = isPlainObject(item) && typeof item.id === "string" ? item.id : undefined;
+      if (addition.skipKnownIds && id !== undefined && known.has(id)) {
+        warnings.push(
+          `${addition.origin}: ${addition.list.join(".")} '${id}' is also in a config file, which wins; this one is not used`,
+        );
+        return false;
+      }
+      if (id !== undefined) known.add(id);
+      return true;
+    });
+    if (items.length === 0) continue;
+    const shifted = new Array(existing.length).concat(items);
+    recordFile(
+      shape,
+      nest(addition.list, shifted),
+      { source: "file", path: addition.origin },
+      origins,
+    );
+    setNested(tree, addition.list, [...existing, ...items]);
+  }
 
   const ignore = new Set([...(options.ignoreEnv ?? []), ...referencedEnv(shape, tree, env)]);
   const assignments: Assignment[] = [
@@ -414,8 +499,14 @@ function load<S extends z.ZodType>(schema: S, options: LoadOptions): Loaded<z.ou
   const secrets = secretsIn(config);
   if (options.resolveSecrets ?? true) {
     for (const { path, secret } of secrets) {
+      if (secret.ref.kind === "stored" && options.deferStoredSecrets) continue;
       try {
-        secret.resolve({ env, readFile: fs.readFile });
+        secret.resolve({
+          env,
+          readFile: fs.readFile,
+          ...(options.storedSecrets ? { stored: options.storedSecrets } : {}),
+          ...(options.storedProblems ? { storedProblems: options.storedProblems } : {}),
+        });
       } catch (err) {
         issues.push(
           `${formatPath(path, ids)}: ${err instanceof Error ? err.message : err}${suffix(origins.get(path))}`,

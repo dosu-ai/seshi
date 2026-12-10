@@ -178,6 +178,7 @@ function deps(f: Fake, over: Partial<DoctorDeps> = {}): DoctorDeps {
       origin: "the fake rules",
       // As the uploader pre-redacts before sending.
       transcript: (text) => redactText(text),
+      text: (value) => value,
       records: (records) => redactRecords(records),
       residue: () => [],
     },
@@ -545,5 +546,27 @@ describe("helpers", () => {
         c("e", "fail"),
       ]).map((x) => x.id),
     ).toEqual(["b", "e", "d", "a", "c"]);
+  });
+
+  it("refuses a second listener on the same explicit port (reusePort: false)", async () => {
+    const fakeApi = {
+      list: () => ({
+        since: NOW.toISOString(),
+        server: { mode: "none" as const },
+        sessions: [],
+        pending: 0,
+      }),
+      detail: async () => undefined,
+      records: async () => undefined,
+    };
+    const fakeAssets: Assets = { index: "<html></html>", files: new Map() };
+    const first = startExploreServer({ api: fakeApi, assets: fakeAssets, port: 0 });
+    try {
+      expect(() =>
+        startExploreServer({ api: fakeApi, assets: fakeAssets, port: first.port }),
+      ).toThrow(/EADDRINUSE|in use/i);
+    } finally {
+      await first.stop();
+    }
   });
 });

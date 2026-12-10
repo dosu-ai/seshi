@@ -2,8 +2,8 @@
 
 ## Setup
 
-[Bun](https://bun.sh) 1.3 or later (`.bun-version` pins what CI uses). No build step: Bun runs
-the TypeScript directly.
+[Bun](https://bun.sh) 1.4.2 or later (`.bun-version` pins what CI uses; the tests refuse an older
+one). No build step: Bun runs the TypeScript directly.
 
 ```sh
 bun install
@@ -12,6 +12,7 @@ bun run typecheck
 bun run check
 bun run seshi -- <command>     # the binary, from source
 bun run build                  # the compiled binary, dist/seshi
+bun run build --server         # the server build, with LanceDB (what the image ships)
 ```
 
 The Python client (`packages/py/client`) needs [uv](https://docs.astral.sh/uv/); its tests
@@ -42,7 +43,9 @@ A Bun workspace, laid out as in the design decisions (X3,
 | `spec/` | The cross-language contract: `layout.md` (the object layout), `openapi.yaml` (the HTTP API), `schemas/` (the trace, the envelope, the stored objects), the config schemas, and `testdata/` (the record sets and goldens every language must pass) |
 | `tests/` | Tests that cross packages, and the fixture and golden tooling (`tests/tooling/`) |
 | `scripts/` | Repository scripts: the layer check, the generators below, the hook timing check, the release build, npm packages and smoke test (`scripts/release/`), the install scripts (`scripts/install/`), the brand outliner (`scripts/brand/`) |
+| `deploy/compose/` | The Docker kit: Compose files that run the published image, with its `.env.example` and README. `scripts/docker-kit-smoke.sh` boots it |
 | `docs/` | The user docs; [`docs/README.md`](docs/README.md) is the index. `docs/seshi/` holds the design decisions and the build notes |
+| `site/` | The documentation site, published to GitHub Pages: Astro and Starlight, built from `docs/`, `spec/openapi.yaml` and `brand/`. The home page is `site/src/home.mdx`; every other page comes from `docs/`. It has its own `package.json` and lockfile, outside the workspace. `cd site && bun install && bun run dev` serves it |
 | `brand/` | The brand files and colour tokens ([`brand/README.md`](brand/README.md)) |
 
 Packages are layered, and `bun run check` runs the layer check (`scripts/check-layers.ts`)
@@ -71,8 +74,29 @@ fails when one is stale, so run the generator in the same change as its source:
 Tests sit beside the code (`*.test.ts`). They never call external services: use recorded
 fixtures or local fakes. The S3 store test is the exception CI runs against a live
 S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run it locally, point
-`SESSIONDB_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
+`SESHI_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
 service. Without them it skips.
+
+## Benchmarks
+
+`scripts/bench/ingest.ts` measures a backfill against a real `seshi serve` (the server build,
+LanceDB search by default): it uploads many sessions at once, waits for the search index to
+hold them, samples the server's CPU and resident memory from `/proc` the whole time (Linux), and
+prints a JSON summary. Run it before and after a change to ingest, the worker or the index, and
+again with `--toml` to compare settings:
+
+```sh
+bun scripts/bench/ingest.ts --sessions 1000 --turns 40 --concurrency 32
+bun scripts/bench/ingest.ts --sessions 48 --turns 4000 --concurrency 16 \
+  --toml $'[limits]\nmax_concurrent_ingest = 0'
+# Long sessions with large tool results, the worker started on all of them at once
+bun scripts/bench/ingest.ts --backlog --sessions 60 --turns 1500 --result-chars 1000 \
+  --toml $'[search.lance]\nbatch_bytes = "64MiB"'
+```
+
+`--backlog` uploads every session to an API-only server first, then starts the worker on them,
+so the samples are the worker catching up alone. `--result-chars` adds that many characters to
+each tool result. The summary counts the LanceDB compactions the server logged, by trigger.
 
 ## Scenarios
 
@@ -100,6 +124,13 @@ runs [tests/scenarios-proc](tests/scenarios/README.md#process-mode) with a real 
 uploaders and hooks behind a TCP fault proxy, in about a minute. It is not part of `bun run
 test`; CI runs it nightly.
 
+`sql`'s statement check and views have a fuzzer too: `bun run test:sql-fuzz` mutates the hostile
+corpus and generates scope probes on SQLite and on DuckDB over a Lance index, and fails on any
+answer that shows something the caller may not see (docs/seshi/session-tools.md, "The fuzzer").
+It is not part of `bun run test`; CI runs it nightly with a fresh seed, which it prints. A finding
+is fixed in the check or the views, or written down as a corpus case with a `why` and listed in
+`FUZZ_KNOWN`.
+
 ## Verifying a change end to end
 
 Unit and integration tests run seshi in-process. To show a change working the way a user meets
@@ -119,7 +150,9 @@ for each user-facing feature; keep it up to date when a feature's behaviour chan
   `seshi.example.toml` or `.env.example` where it is one most people set); a command or flag in
   `docs/cli.md` and the command's usage text; a route in `docs/server.md` and
   `spec/openapi.yaml`; the object layout in `spec/layout.md`. A change to any of those is
-  incomplete without the matching doc edit. New pages go in the index, `docs/README.md`.
+  incomplete without the matching doc edit. New pages go in the index, `docs/README.md`: its
+  tables are the site's sidebar, and the site's build (the `docs` workflow) fails on a page
+  they leave out, a page without a `# Title`, or a link to a page or heading that does not exist.
 - A route change is a `spec/openapi.yaml` change. `tests/api/openapi.test.ts` validates every
   response the server gives against the document and fails on a documented status it never
   observed, so a new status, field or route needs the document and a request in that test.
@@ -159,12 +192,12 @@ One change per pull request, described in terms of what a user or a reader of th
 A commit message says what changed and why; the diff already says how.
 
 Releases are cut by [semantic-release](https://github.com/semantic-release/semantic-release)
-from the commits that land on `main` (`release.config.js`, [docs/releasing.md](docs/releasing.md)),
+from the commits that land on `main` (`release.config.js`, [RELEASING.md](RELEASING.md)),
 so the subject line follows [Conventional Commits](https://www.conventionalcommits.org/):
 `fix(redact): …` releases a patch, `feat(capture): …` a minor, a `BREAKING CHANGE:` footer a
 major. A commit with another shape is not seen by the release pipeline at all; it ships with the
 next one that is. Each release writes the version into `packages/ts/model/package.json`, the
-Python client's `src/seshi/_version.py` and `CHANGELOG.md`, tags `vX.Y.Z`, attaches the
+Python client's `src/seshi/_version.py`, the Docker kit's image tag and `CHANGELOG.md`, tags `vX.Y.Z`, attaches the
 binaries, install scripts and `SHA256SUMS` to the GitHub release, publishes the npm packages,
 and pushes `ghcr.io/dosu-ai/seshi`. Nobody edits
 a version field by hand.

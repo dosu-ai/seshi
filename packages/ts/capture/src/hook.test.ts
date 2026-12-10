@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -6,15 +7,16 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runHook, shellWord } from "./hook";
 import { type CapturePaths, capturePaths } from "./paths";
-import { captureRules } from "./rules-cache";
+import { captureRules, excludeRule } from "./rules-cache";
 import { readSpool, spoolCount } from "./spool";
 import { updateState } from "./state";
 import { statusLine } from "./status";
@@ -51,11 +53,21 @@ const agent: CaptureAgent = {
     {
       event: "Stop",
       parse: (p) => {
-        const { id, cwd, path } = p as { id: string; cwd?: string; path?: string };
+        const { id, cwd, path, folders } = p as {
+          id: string;
+          cwd?: string;
+          path?: string;
+          folders?: string[];
+        };
         if (!id) throw new Error("no id");
         return {
           captures: [
-            { session_id: id, ...(cwd ? { cwd } : {}), ...(path ? { transcript_path: path } : {}) },
+            {
+              session_id: id,
+              ...(cwd ? { cwd } : {}),
+              ...(path ? { transcript_path: path } : {}),
+              ...(folders ? { folders } : {}),
+            },
           ],
         };
       },
@@ -109,8 +121,58 @@ describe("runHook (F9.1)", () => {
         session_id: "s1",
         transcript_path: "/t/s1.jsonl",
         cwd: dir,
+        // Resolved at first sight: none configured, so none, pinned.
+        labels: {},
       },
     ]);
+  });
+
+  it("records the commit HEAD names as the hook fires", async () => {
+    const sha = "c".repeat(40);
+    mkdirSync(join(dir, "repo", ".git"), { recursive: true });
+    writeFileSync(join(dir, "repo", ".git", "HEAD"), `${sha}\n`);
+    await runHook({
+      agent,
+      event: "Stop",
+      payload: { id: "s1", cwd: join(dir, "repo"), path: "/t/s1.jsonl" },
+      host,
+      paths,
+      now: new Date("2026-11-01T00:00:00Z"),
+    });
+    expect(readSpool(paths).items[0]?.entry).toMatchObject({ session_id: "s1", commit: sha });
+  });
+
+  it("resolves labels in the agent's environment at first sight, and only then", async () => {
+    cliConfig(
+      `[labels]\n"dosu.project" = { env = "DOSU_PROJECT" }\nteam = "platform"\nBad = "x"\n[[labels.paths]]\npath = ${JSON.stringify(dir)}\nfolder = "here"\n`,
+    );
+    const stop = (env: Record<string, string>) =>
+      runHook({
+        agent,
+        event: "Stop",
+        payload: { id: "s1", cwd: dir, path: "/t/s1.jsonl" },
+        host: { ...host, env: { ...host.env, ...env } },
+        paths,
+      });
+    const first = await stop({ DOSU_PROJECT: "github.com/acme/app" });
+    expect(readSpool(paths).items[0]?.entry).toMatchObject({
+      labels: { "dosu.project": "github.com/acme/app", team: "platform", folder: "here" },
+    });
+    // A label out of the limits is left out and said, never a failure.
+    expect(first.problems).toEqual([expect.stringContaining("labels: left out label key 'Bad'")]);
+    // Once the session's labels are in its state, a later hook resolves none.
+    await updateState(paths, (st) => {
+      st.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        cwd: dir,
+        first_seen: "2026-11-01T00:00:00Z",
+        labels: { "dosu.project": "github.com/acme/app" },
+      };
+    });
+    const later = await stop({ DOSU_PROJECT: "github.com/acme/other" });
+    expect(readSpool(paths).items[1]?.entry).not.toHaveProperty("labels");
+    expect(later.problems).toBeUndefined();
   });
 
   it("writes a transcript the hook was handed whole, for a captured session only", async () => {
@@ -311,6 +373,18 @@ describe("runHook (F9.1)", () => {
     expect(moved.spooled).toEqual([]);
   });
 
+  it("judges a session by every folder its hook says it works in at once", async () => {
+    mkdirSync(join(dir, "repo", ".git"), { recursive: true });
+    mkdirSync(join(dir, "repo", ".seshi"));
+    writeFileSync(join(dir, "repo", ".seshi", "config.toml"), "capture = false\n");
+    const run = (folders: string[]) =>
+      runHook({ agent, event: "Stop", payload: { id: "w", cwd: dir, folders }, host, paths });
+    const two = await run([dir, join(dir, "repo")]);
+    expect(two.skipped[0]?.decision).toMatchObject({ capture: false, level: "repo" });
+    const one = await run([dir]);
+    expect(one.spooled[0]).toMatchObject({ session_id: "w", folders: [dir] });
+  });
+
   it("skips a subagent whose parent worked in an excluded repo, wherever the subagent runs", async () => {
     // The parent visited excluded repo A, then cd'd to B and started a subagent there.
     mkdirSync(join(dir, "a", ".git"), { recursive: true });
@@ -333,6 +407,59 @@ describe("runHook (F9.1)", () => {
       ["main1", "repo"],
       ["agent-abc", "repo"],
     ]);
+  });
+
+  it("skips a subagent whose parent worked in a repo the org excludes, wherever it runs", async () => {
+    cliConfig(`[capture]\nexclude = ["acme/payments"]\n`);
+    mkdirSync(join(dir, "payments", ".git"), { recursive: true });
+    writeFileSync(
+      join(dir, "payments", ".git", "config"),
+      `[remote "origin"]\n\turl = git@github.com:Acme/Payments.git\n`,
+    );
+    mkdirSync(join(dir, "b", ".git"), { recursive: true });
+    await updateState(paths, (s) => {
+      s.sessions["fake:main1"] = {
+        agent: "fake",
+        session_id: "main1",
+        first_seen: "x",
+        cwd: join(dir, "b"),
+        folders: [join(dir, "payments"), join(dir, "b")],
+      };
+    });
+    const payload = { id: "main1", cwd: join(dir, "b"), sub: "agent-abc" };
+    const outcome = await runHook({ agent, event: "SubagentStop", payload, host, paths });
+    expect(outcome.spooled).toEqual([]);
+    expect(outcome.skipped.map((s) => [s.session_id, s.decision.level])).toEqual([
+      ["main1", "org"],
+      ["agent-abc", "org"],
+    ]);
+    expect(outcome.skipped[1]?.decision.reason).toContain("acme/payments (capture.exclude)");
+  });
+
+  it("skips a folder the org excludes, and a session that moved from it, turned on or not", async () => {
+    cliConfig(`[capture]\nexclude = ["~/clients"]\n`);
+    for (const folder of ["clients", "clients-old", "app"]) mkdirSync(join(dir, folder));
+    const stop = (id: string, cwd: string) =>
+      runHook({ agent, event: "Stop", payload: { id, cwd }, host, paths });
+    expect((await stop("a", join(dir, "clients"))).skipped[0]?.decision).toMatchObject({
+      level: "org",
+      reason: "the org excludes ~/clients (capture.exclude)",
+    });
+    expect((await stop("b", join(dir, "clients-old"))).spooled).toHaveLength(1);
+    // Session a, seen in ~/clients and turned on, moves on into a captured folder: still off.
+    await updateState(paths, (s) => {
+      s.sessions["fake:a"] = {
+        agent: "fake",
+        session_id: "a",
+        first_seen: "x",
+        cwd: join(dir, "clients"),
+        folders: [join(dir, "clients")],
+        toggle: "on",
+      };
+    });
+    const moved = await stop("a", join(dir, "app"));
+    expect(moved.spooled).toEqual([]);
+    expect(moved.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
   });
 
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
@@ -454,8 +581,161 @@ describe("the rules cache", () => {
         enabled: true,
         paths: [{ path: join(dir, "x"), capture: true }],
         remotes: ["github.com/acme"],
+        exclude: [],
+        redactToolCalls: [],
       },
       theme: "light",
+      labels: { labels: {}, paths: [] },
+    });
+  });
+
+  it("reads the org's exclude list from the file or SESHI_CAPTURE__EXCLUDE", async () => {
+    cliConfig(`[capture]\nexclude = ["", "# the payments team", "acme/payments", "~/clients"]\n`);
+    expect((await captureRules(host, paths)).rules.exclude).toEqual([
+      { entry: "acme/payments", repo: "acme/payments" },
+      { entry: "~/clients", path: join(dir, "clients") },
+    ]);
+    const env = { ...host.env, SESHI_CAPTURE__EXCLUDE: "github.com/Acme/*,/srv/secret" };
+    expect((await captureRules({ ...host, env }, paths)).rules.exclude).toEqual([
+      { entry: "github.com/Acme/*", repo: "github.com/acme/*" },
+      { entry: "/srv/secret", path: "/srv/secret" },
+    ]);
+  });
+
+  it("puts the server's list (the uploader's copy) ahead of this machine's, for hooks too", async () => {
+    cliConfig(`[capture]\nexclude = ["acme/payments"]\n`);
+    mkdirSync(dirname(paths.orgRules), { recursive: true });
+    writeFileSync(
+      paths.orgRules,
+      JSON.stringify({
+        schema: "seshi/server-capture-rules/1",
+        server: "https://seshi.test",
+        etag: '"e"',
+        exclude: ["~/clients", "github.com/acme/hr-*"],
+        fetched_at: "2026-11-01T00:00:00Z",
+      }),
+    );
+    expect((await captureRules(host, paths)).rules.exclude).toEqual([
+      {
+        entry: "~/clients",
+        path: join(dir, "clients"),
+        from: "server",
+        server: "https://seshi.test",
+      },
+      {
+        entry: "github.com/acme/hr-*",
+        repo: "github.com/acme/hr-*",
+        from: "server",
+        server: "https://seshi.test",
+      },
+      { entry: "acme/payments", repo: "acme/payments" },
+    ]);
+    const outcome = await runHook({
+      agent,
+      event: "Stop",
+      payload: { id: "c1", cwd: join(dir, "clients", "x") },
+      host,
+      paths,
+    });
+    expect(outcome.spooled).toEqual([]);
+    expect(outcome.skipped[0]?.decision).toMatchObject({
+      level: "org",
+      reason: "the org excludes ~/clients (https://seshi.test's [capture] exclude)",
+      excluded: { entry: "~/clients", from: "server", server: "https://seshi.test" },
+    });
+    // The hook hands the uploader the entry, which records the session as excluded for good.
+    expect(readSpool(paths).items.map((i) => i.entry)).toContainEqual(
+      expect.objectContaining({
+        kind: "seen",
+        session_id: "c1",
+        excluded: {
+          entry: "~/clients",
+          from: "server",
+          reason: "the org excludes ~/clients (https://seshi.test's [capture] exclude)",
+        },
+      }),
+    );
+    // The rules the uploader read for this machine when it fetched the copy are used as they
+    // are; another home's are read again.
+    const copy = JSON.parse(readFileSync(paths.orgRules, "utf8"));
+    writeFileSync(
+      paths.orgRules,
+      JSON.stringify({
+        ...copy,
+        compiled: { home: dir, rules: [{ entry: "~/clients", path: "/kept/as/compiled" }] },
+      }),
+    );
+    expect((await captureRules(host, paths)).rules.exclude[0]).toMatchObject({
+      path: "/kept/as/compiled",
+    });
+    writeFileSync(
+      paths.orgRules,
+      JSON.stringify({ ...copy, compiled: { home: "/elsewhere", rules: [] } }),
+    );
+    expect((await captureRules(host, paths)).rules.exclude[0]).toMatchObject({
+      path: join(dir, "clients"),
+    });
+    // A server with no list (an older one) adds nothing.
+    writeFileSync(
+      paths.orgRules,
+      JSON.stringify({
+        schema: "seshi/server-capture-rules/1",
+        server: "https://seshi.test",
+        exclude: null,
+        fetched_at: "2026-11-01T00:00:00Z",
+      }),
+    );
+    expect((await captureRules(host, paths)).rules.exclude).toEqual([
+      { entry: "acme/payments", repo: "acme/payments" },
+    ]);
+  });
+
+  it("reads the org's redact_tool_calls list from the file or SESHI_CAPTURE__REDACT_TOOL_CALLS", async () => {
+    cliConfig(`[capture]\nredact_tool_calls = ["# research", "acme/research", "~/labs"]\n`);
+    expect((await captureRules(host, paths)).rules.redactToolCalls).toEqual([
+      { entry: "acme/research", repo: "acme/research" },
+      { entry: "~/labs", path: join(dir, "labs") },
+    ]);
+    const env = { ...host.env, SESHI_CAPTURE__REDACT_TOOL_CALLS: "github.com/Acme/*,/srv/lab" };
+    expect((await captureRules({ ...host, env }, paths)).rules.redactToolCalls).toEqual([
+      { entry: "github.com/Acme/*", repo: "github.com/acme/*" },
+      { entry: "/srv/lab", path: "/srv/lab" },
+    ]);
+  });
+
+  it("reads an exclude entry as a repository, or a folder from /, ~, a drive or a share", () => {
+    expect(excludeRule("  acme/app ", "/h")).toEqual({ entry: "acme/app", repo: "acme/app" });
+    expect(excludeRule("git@github.com:Acme/app.git", "/h")).toEqual({
+      entry: "git@github.com:Acme/app.git",
+      repo: "github.com/acme/app",
+    });
+    expect(excludeRule("~", "/h")).toMatchObject({ entry: "~", path: "/h" });
+    expect(excludeRule("~/x/*", "/h")).toEqual({ entry: "~/x/*", path: join("/h", "x/*") });
+    expect(excludeRule("C:\\work", "/h")).toEqual({ entry: "C:\\work", path: "C:\\work" });
+    expect(excludeRule("\\\\fs01\\projects", "/h")).toEqual({
+      entry: "\\\\fs01\\projects",
+      path: "\\\\fs01\\projects",
+    });
+    expect(excludeRule("", "/h")).toBeUndefined();
+    expect(excludeRule("  # note", "/h")).toBeUndefined();
+  });
+
+  it("keeps control characters of an entry out of the messages that name it", () => {
+    expect(excludeRule("acme/\x1b[2Japp", "/h")?.entry).toBe("acme/\uFFFD[2Japp");
+  });
+
+  it("resolves a folder entry's symbolic links up to its first wildcard", () => {
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    expect(excludeRule("~/link", dir)).toEqual({
+      entry: "~/link",
+      path: join(dir, "link"),
+      real: join(dir, "real"),
+    });
+    expect(excludeRule("~/link/*/secret", dir)).toEqual({
+      entry: "~/link/*/secret",
+      path: join(dir, "link", "*", "secret"),
+      real: join(dir, "real", "*", "secret"),
     });
   });
 
@@ -467,6 +747,23 @@ describe("the rules cache", () => {
       SESHI_NO_UPLOADER: "1",
     };
     expect((await captureRules({ ...host, env }, paths)).error).toBeUndefined();
+  });
+
+  it("does not take a managed config it cannot look at for an absent one", async () => {
+    if (process.getuid?.() === 0 || process.platform === "win32") return;
+    cliConfig("[capture]\nenabled = true\n");
+    const locked = join(dir, "locked");
+    const env = { ...host.env, SESHI_MANAGED_CONFIG: join(locked, "managed.toml") };
+    // Cached while the managed file is absent.
+    expect((await captureRules({ ...host, env }, paths)).error).toBeUndefined();
+    mkdirSync(locked);
+    writeFileSync(join(locked, "managed.toml"), "[capture]\nenabled = false\n");
+    chmodSync(locked, 0o000);
+    try {
+      expect((await captureRules({ ...host, env }, paths)).error).toBeDefined();
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   it("never serves one environment's config error to another", async () => {

@@ -144,6 +144,29 @@ describe("applyFindings", () => {
     ]);
   });
 
+  it("drops a withheld result's size and counts a redacted one's from its new text", () => {
+    const sized = RECORDS.map((r) =>
+      r.role === "tool" ? { ...r, size: { chars: 9_000, bytes: 12 } } : r,
+    ) as NormalizedRecord[];
+    const run = (action: "withhold" | "redact") =>
+      applyFindings(
+        sized,
+        [
+          {
+            findings: [finding({ record: 2, text: "Ana Pereira", category: "personal", action })],
+            shown: entriesOf(sized),
+          },
+        ],
+        CATEGORIES,
+        1,
+      ).records[2] as { content: string; size?: unknown };
+    expect(run("withhold")).not.toHaveProperty("size");
+    // "Ana Pereira" (11) became "[redacted:personal]" (19): the size moves by the same 8.
+    const redacted = run("redact");
+    expect(redacted.content).toContain("[redacted:personal]");
+    expect(redacted.size).toEqual({ chars: 9_008, bytes: 12 });
+  });
+
   it("takes withhold outside a tool result as removing the text it names", () => {
     const applied = applyFindings(
       RECORDS,

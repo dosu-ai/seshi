@@ -1,15 +1,15 @@
-import { OTLP_GENAI, otlpGenAiFormat } from "@seshi/formats";
-import { defineIntegration, type FormatAdapter } from "@seshi/kit";
+import { defineIntegration } from "@seshi/kit";
 import { anthropicAttributes } from "./anthropic";
+import { CLAUDE_COMPLIANCE_FORMAT, claudeComplianceConnector } from "./compliance";
 
+/** The `anthropic.*` span attributes of Claude Console destinations, for the `otlp-genai`
+ * format. */
 export { anthropicAttributes } from "./anthropic";
-
-export const OTLP_GENAI_FORMAT: FormatAdapter = otlpGenAiFormat({
-  name: OTLP_GENAI,
-  mappers: [anthropicAttributes],
-});
+export * from "./compliance";
 
 export const claudePlatform = defineIntegration({
   name: "claude-platform",
-  formats: [OTLP_GENAI_FORMAT],
+  formats: [CLAUDE_COMPLIANCE_FORMAT],
+  connectors: [claudeComplianceConnector()],
+  spanMappers: [anthropicAttributes],
 });

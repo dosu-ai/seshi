@@ -4,7 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HttpSessionDB } from "@seshi/client";
+import { HttpSeshi } from "@seshi/client";
 import { credentialFor } from "seshi/account";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fakeTerminal, IdpServer, Machine, startServer, type TestServer } from "../tooling/cli";
@@ -134,8 +134,8 @@ describe("signing in through the IdP (X5.7)", () => {
       server.url,
       "upload",
     );
-    await new HttpSessionDB({ server: server.url, token: upload.token }).ingest({
-      agent: "claude-code",
+    await new HttpSeshi({ server: server.url, token: upload.token }).ingest({
+      format: "claude-code",
       session_id: "s1",
       transcript: CLAUDE,
     });
@@ -177,16 +177,23 @@ describe("signing in through the IdP (X5.7)", () => {
     expect(idp.calls.filter((c) => c.grant === "refresh_token")).toHaveLength(2);
   });
 
-  it("asks for a new sign-in once the IdP stops renewing", async () => {
+  it("reads with the device token once the IdP stops renewing, and asks for a sign-in to delete", async () => {
     expect((await machine.seshi(["login", "--server", server.url])).code).toBe(0);
     idp.refreshTokens.clear();
     await machine.logins.update(server.url, {
       session: { issued_at: "2026-01-01T00:00:00.000Z", expires_at: "2026-01-01T01:00:00.000Z" },
     });
+    // A read goes on with the device token, which reads the person's own sessions (X5.10).
     const who = await machine.seshi(["whoami"]);
-    expect(who.code).toBe(5);
-    expect(who.err).toContain("the IdP no longer renews the session");
-    expect(who.err).toContain(`seshi login --server ${server.url}`);
+    expect(who.code, who.err).toBe(0);
+    expect(who.out).toContain("credential  device (an IdP sign-in)");
+    expect(who.err).toContain("has run out and could not be renewed");
+    expect(who.err).toContain("sees only your own sessions");
+    // A delete needs the sign-in, so it asks for a new one; the refused refresh token is gone.
+    const rm = await machine.seshi(["sessions", "rm", "claude-code/s1", "--yes"]);
+    expect(rm.code).toBe(5);
+    expect(rm.err).toContain("has expired");
+    expect(rm.err).toContain(`seshi login --server ${server.url}`);
   });
 
   it("refuses an ID token the server does not accept", async () => {
@@ -303,6 +310,75 @@ describe("signing in without an IdP (X5.12)", () => {
     expect(result.code, result.err).toBe(0);
     expect(JSON.parse(result.out)).toMatchObject({ mode: "token", owner: "ops", role: "admin" });
     expect((await machine.seshi(["tokens", "ls"])).code).toBe(0);
+  });
+});
+
+describe("signing in through a proxy that adds the token (--proxy-auth)", () => {
+  let plain: TestServer;
+  let proxy: ReturnType<typeof Bun.serve>;
+  /** What seshi sent the proxy: never a credential of its own. */
+  let sent: (string | null)[];
+
+  beforeEach(async () => {
+    plain = await startServer();
+    sent = [];
+  });
+  afterEach(async () => {
+    proxy?.stop(true);
+    await plain.stop();
+  });
+
+  /** A stand-in for a Claude Code cloud environment's proxy: every request gets `token`. */
+  function startProxy(token: string | undefined): string {
+    proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        sent.push(request.headers.get("authorization"));
+        const url = new URL(request.url);
+        const headers = new Headers(request.headers);
+        if (token !== undefined) headers.set("authorization", `Bearer ${token}`);
+        headers.delete("host");
+        return fetch(`${plain.url}${url.pathname}${url.search}`, {
+          method: request.method,
+          headers,
+          ...(request.method === "GET" || request.method === "HEAD"
+            ? {}
+            : { body: await request.arrayBuffer() }),
+        });
+      },
+    });
+    return `http://127.0.0.1:${proxy.port}`;
+  }
+
+  it("keeps no secret, sends none, and is who the proxy's token says", async () => {
+    const { admin } = await plain.auth.initAdmin({ owner: "ops" });
+    const url = startProxy(admin?.token);
+    const result = await machine.seshi(["login", "--server", url, "--proxy-auth", "--json"]);
+    expect(result.code, result.err).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ mode: "proxy", owner: "ops", role: "admin" });
+    expect(machine.logins.get(url)).toMatchObject({ mode: "proxy", owner: "ops" });
+    expect([...machine.secrets.values.keys()]).toEqual([]);
+
+    const who = await machine.seshi(["whoami"]);
+    expect(who.code, who.err).toBe(0);
+    expect(who.out).toContain("a token the network's proxy adds");
+    expect(who.out).toContain("never kept on this machine");
+    expect((await machine.seshi(["tokens", "ls"])).code).toBe(0);
+    expect(sent.length).toBeGreaterThan(2);
+    expect(sent.every((header) => header === null)).toBe(true);
+  });
+
+  it("says what to check when the proxy adds no token, and takes no other credential", async () => {
+    const url = startProxy(undefined);
+    const result = await machine.seshi(["login", "--server", url, "--proxy-auth"]);
+    expect(result.code).toBe(5);
+    expect(result.err).toContain("network secret");
+    expect(machine.logins.get(url)).toBeUndefined();
+    const both = await machine.seshi(["login", "--server", url, "--proxy-auth", "--token", "x"]);
+    expect(both.code).toBe(2);
+    const browser = await machine.seshi(["login", "--server", url, "--proxy-auth", "--browser"]);
+    expect(browser.code).toBe(2);
   });
 });
 

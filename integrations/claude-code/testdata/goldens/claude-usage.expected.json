@@ -36,7 +36,10 @@
       "text": "a.txt",
       "timestamp": "2026-09-02T00:00:03.000Z",
       "tool_call_id": "toolu_01Usage0001",
-      "tool_name": "Bash"
+      "tool_name": "Bash",
+      "size": {
+        "chars": 5
+      }
     },
     {
       "index": 4,
@@ -55,6 +58,7 @@
     {
       "id": "req_011CUsage0001",
       "model": "claude-opus-9",
+      "ended_at": "2026-09-02T00:00:02.000Z",
       "stop_reason": "tool_use",
       "request_id": "req_011CUsage0001",
       "usage": {
@@ -67,6 +71,7 @@
     {
       "id": "req_011CUsage0002",
       "model": "claude-haiku-9",
+      "ended_at": "2026-09-02T00:00:04.000Z",
       "stop_reason": "end_turn",
       "request_id": "req_011CUsage0002",
       "usage": {

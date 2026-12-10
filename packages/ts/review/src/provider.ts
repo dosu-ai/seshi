@@ -13,6 +13,24 @@ export interface ModelProvider {
   readonly model: string;
   readonly endpoint: string;
   complete(request: CompletionRequest): Promise<unknown>;
+  /** The input tokens `complete` would send for this request, prompt and schema included.
+   * Only providers that can count exactly have it. */
+  countTokens?(request: CompletionRequest): Promise<number>;
+}
+
+const BOUND_SLACK = 3_000;
+
+/** Bytes of what a request sends, plus room for the message framing and the structured-output
+ * instructions the API adds. Each token covers at least one byte, so a request within this many
+ * tokens needs no count. */
+export function tokenBound(request: CompletionRequest): number {
+  const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+  return (
+    bytes(request.system) +
+    bytes(request.user) +
+    bytes(JSON.stringify(request.schema)) +
+    BOUND_SLACK
+  );
 }
 
 export class ProviderError extends Error {
@@ -78,4 +96,34 @@ export function originOf(url: string): string {
   } catch {
     return "invalid-url";
   }
+}
+
+/** One part for the decision step (F3.1). The provider already holds the policy's text: an LLM
+ * its prompt, a decision model its instructions and questions. */
+export interface DecisionRequest {
+  records: readonly unknown[];
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+/** What every question shape a decision model may ask reduces to. The shape itself never
+ * leaves the provider, so thresholds, the review record and eval read only these. */
+export interface DecisionScores {
+  /** The chance that something in the part must be removed (redact or drop). */
+  flag: number;
+  /** The chance that the part must not be stored at all. */
+  drop: number;
+}
+
+/** A decision step's answer: an LLM's own label, or a decision model's scores, which the
+ * reviewer turns into a label with the policy's thresholds. */
+export type DecisionAnswer =
+  | { label: "allow" | "redact" | "drop"; scores?: undefined; model?: string }
+  | { scores: DecisionScores; label?: undefined; model?: string };
+
+export interface DecisionProvider {
+  readonly kind: string;
+  readonly model: string;
+  readonly endpoint: string;
+  decide(request: DecisionRequest): Promise<DecisionAnswer>;
 }

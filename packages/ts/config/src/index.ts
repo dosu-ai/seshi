@@ -3,6 +3,10 @@ export {
   type CapturePath,
   type CliConfig,
   cliConfigSchema,
+  cliLabelProblems,
+  type LabelsConfig,
+  type LabelValue,
+  labelEntries,
   SEARCH_SCOPES,
   type SearchScope,
   THEMES,
@@ -13,6 +17,7 @@ export {
   loadCliConfig,
   loadServerConfig,
   loadServerlessConfig,
+  type ManagedInfo,
   SERVER_ONLY_SECTIONS,
   type ServerLoadOptions,
   type ServerlessLoadOptions,
@@ -24,14 +29,29 @@ export {
   type ConfigFs,
   type DropIns,
   type FlagValue,
+  type ListAddition,
   type Loaded,
   type LoadOptions,
   loadConfig,
   nodeFs,
+  type OverrideLayer,
   parseConfigToml,
   secretsIn,
   shapeOf,
 } from "./load";
+export {
+  changeableByOthers,
+  MANAGED_CONFIG_NAME,
+  type ManagedFs,
+  type ManagedLayer,
+  type ManagedSettings,
+  managedConfigPath,
+  managedLayer,
+  managedOrgKeyPath,
+  managedSettingsSchema,
+  readManagedConfig,
+  untrustedFile,
+} from "./managed";
 export { describeOrigin, formatPath, type Origin, Origins, type PathSegment } from "./origins";
 export {
   CONFIG_ENV,
@@ -43,10 +63,38 @@ export {
   SYSTEM_CONFIG_PATH,
   serverDropInDir,
 } from "./paths";
-export { describeSecret, Secret, type SecretRef, type SecretSources, secret } from "./secret";
+export {
+  RUNTIME_INSTANCES_PREFIX,
+  RUNTIME_LISTS,
+  RUNTIME_REVIEW_KEYS_PREFIX,
+  RUNTIME_SOURCES_PREFIX,
+  type RuntimeLayer,
+  runtimeLoadOptions,
+} from "./runtime";
+export {
+  getField,
+  isSealed,
+  Keyring,
+  type SealedValue,
+  SealingError,
+  type SecretView,
+  sealContext,
+  secretFields,
+  setField,
+} from "./sealed";
+export {
+  describeSecret,
+  Secret,
+  type SecretRef,
+  type SecretSources,
+  STORED_KEY_NAME,
+  secret,
+} from "./secret";
 export * from "./server/index";
 export type { JsonSchema } from "./shape";
+export { baseLayerIn, baseLayerOf, SHARED_CONFIG, SHARED_PREFIX, safeSharedName } from "./shared";
 export { type ConfigEntry, configEntries, displayTree } from "./show";
+export { stringifyToml, tomlKey, tomlString } from "./toml";
 export { bytes, duration, formatBytes, formatDuration, parseBytes, parseDuration } from "./units";
 
 import { toJSONSchema } from "zod";

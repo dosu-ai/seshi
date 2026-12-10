@@ -8,17 +8,41 @@
     "schema": { "const": "seshi/metadata/1" },
     "owner": { "type": "string", "minLength": 1 },
     "archive_id": {
-      "description": "sha256(owner + \"\\n\" + agent + \"\\n\" + session_id).",
+      "description": "sha256(owner + \"\\n\" + format + \"\\n\" + session_id).",
       "$ref": "common.schema.json#/$defs/Sha256"
     },
     "session_id": { "type": "string" },
-    "agent": { "description": "The format the session is filed under.", "type": "string" },
-    "source": {
-      "description": "What the trace's meta record says it came from; absent until a trace is stored.",
+    "format": {
+      "description": "The format the session is filed under: the format adapter its envelopes named (`claude-code`, `codex`, `cursor-cloud-api`, …), which reads it. Metadata written before 0.16 calls it `agent`; readers take `format ?? agent`.",
       "type": "string"
     },
-    "project": { "type": "string" },
+    "source": {
+      "description": "The harness: what the trace's meta record says it came from (`claude-code`, `codex`, `cursor`); absent until a trace is stored.",
+      "type": "string"
+    },
+    "project": {
+      "description": "seshi's own label for the session: the repository's folder name for a laptop upload, the repository's name for Cursor Cloud. Independent of `repo`.",
+      "type": "string"
+    },
     "branch": { "type": "string" },
+    "repo": {
+      "description": "The repository the session ran in, as its origin remote normalized to lowercase without credentials (`github.com/acme/app`; the first remote when there is no `origin`). Fixed by the first write that names one: a later remote change does not move the session.",
+      "type": "string"
+    },
+    "agent_version": {
+      "description": "The version of the harness (`source`), as the latest trace names it: the log's own, else the uploader's hint (`harness_version`). A log that names it (Claude Code, Codex) gives the version the session started on, kept as the session grows, so a session resumed under a newer version keeps the older one; a hint (Cursor's) is the version at the latest upload.",
+      "type": "string"
+    },
+    "models": {
+      "description": "Every model the session used, deduplicated in the order first seen: each LLM call's `model`, and the meta record's `model` (or the uploader's hint) when no call names one. Summed over every write; a replace starts it over.",
+      "type": "array",
+      "items": { "type": "string" }
+
+    },
+    "labels": {
+      "description": "The session's labels: set by the first write that carries any; later writes with other labels leave them, a replace may change them.",
+      "$ref": "common.schema.json#/$defs/Labels"
+    },
     "parent_session_id": { "type": "string" },
     "status": {
       "description": "`stored`, or `redacted` once tombstoned: a redacted session is never stored again.",
@@ -84,7 +108,7 @@
     "owner",
     "archive_id",
     "session_id",
-    "agent",
+    "format",
     "status",
     "traces",
     "writer",

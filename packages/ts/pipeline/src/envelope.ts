@@ -5,8 +5,10 @@ import {
   ENVELOPE_SCHEMA,
   type Envelope,
   type LogPayload,
+  labelsProblems,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   type OwnerBasis,
+  SCOPE_FIELDS,
   SessionRejected,
   type SessionUpload,
   type SourceKind,
@@ -26,6 +28,7 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>([
   "datadog",
   "s3",
   "cursor-cloud",
+  "claude-compliance",
 ]);
 const CALLER_KINDS: ReadonlySet<string> = new Set([
   "person",
@@ -101,6 +104,10 @@ export function checkEnvelope(envelope: Envelope): void {
   ) {
     refuse("retract_hash must be a sha256 in lowercase hex");
   }
+  if (envelope.labels !== undefined) {
+    const problems = labelsProblems(envelope.labels);
+    if (problems.length > 0) refuse(problems.join("; "));
+  }
   const payload = envelope.payload as LogPayload | SpanPayload | undefined;
   if (payload?.kind === "log") {
     if (typeof payload.text !== "string") refuse("payload.text must be a string");
@@ -115,6 +122,32 @@ export function checkEnvelope(envelope: Envelope): void {
   } else {
     refuse("payload.kind must be log or spans");
   }
+}
+
+const MAX_SCOPE_LENGTH = 1024;
+
+/** The envelope's scope fields that are fit to keep. They are labels, never a reason to refuse
+ * a session: one that is not a short string is left out, as is a `repo` with user info or a
+ * scheme (it may carry a credential), a `commit` that is not a sha and a `path_in_repo` that is
+ * absolute or leaves the repository (a machine's path). */
+export function validScope(
+  envelope: Pick<Envelope, (typeof SCOPE_FIELDS)[number]>,
+): Partial<Record<(typeof SCOPE_FIELDS)[number], string>> {
+  const out: Partial<Record<(typeof SCOPE_FIELDS)[number], string>> = {};
+  for (const key of SCOPE_FIELDS) {
+    const value: unknown = envelope[key];
+    if (typeof value !== "string" || value === "" || value.length > MAX_SCOPE_LENGTH) continue;
+    if (key === "repo" && /[@\s\\]|:\/\//.test(value)) continue;
+    if (key === "commit" && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) continue;
+    if (
+      key === "path_in_repo" &&
+      (/^(?:[\\/]|[A-Za-z]:[\\/])/.test(value) || value.split(/[\\/]/).includes(".."))
+    ) {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
 }
 
 export function uploadIdempotencyKey(sessionKey: string, offset: number, text: string): string {
@@ -143,9 +176,9 @@ export function uploadEnvelope(upload: SessionUpload, options: UploadEnvelopeOpt
     schema: ENVELOPE_SCHEMA,
     source: options.source ?? "upload",
     source_id: options.source_id ?? UPLOAD_SOURCE,
-    format: upload.agent,
+    format: upload.format,
     session_key: upload.session_id,
-    payload: { kind: "log", encoding: upload.format, text: upload.transcript, offset },
+    payload: { kind: "log", encoding: upload.encoding, text: upload.transcript, offset },
     caller: options.caller,
     owner: upload.owner,
     owner_basis: options.owner_basis,
@@ -161,6 +194,13 @@ export function uploadEnvelope(upload: SessionUpload, options: UploadEnvelopeOpt
   if (upload.shipped) envelope.shipped = upload.shipped;
   if (upload.project !== undefined) envelope.project = upload.project;
   if (upload.branch !== undefined) envelope.branch = upload.branch;
+  for (const key of SCOPE_FIELDS) {
+    const value = upload[key];
+    if (value !== undefined) envelope[key] = value;
+  }
+  if (upload.labels !== undefined && Object.keys(upload.labels).length > 0) {
+    envelope.labels = upload.labels;
+  }
   if (upload.parent_session_id !== undefined) envelope.parent_session_id = upload.parent_session_id;
   if (upload.fork_of !== undefined) envelope.fork_of = upload.fork_of;
   if (upload.retract_hash !== undefined) envelope.retract_hash = upload.retract_hash;

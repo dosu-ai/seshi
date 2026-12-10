@@ -1,11 +1,12 @@
-import { appendLog, runHook, sessionKey } from "@seshi/capture/fast";
-import { CAPTURE_COMMAND, CLOUD_FLAG, hookHandler } from "@seshi/kit";
+import { appendLog, runHook } from "@seshi/capture/fast";
+import { CAPTURE_COMMAND, type CaptureRequest, hookHandler } from "@seshi/kit";
 import { captureAgent } from "../capture-agents";
 import { EXIT } from "../cli/exit";
-import { hostOf, NO_UPLOADER_ENV, pathsOf, startUploader } from "./capture-host";
+import { pathsOf, startUploader } from "./capture-host";
 import type { CommandContext } from "./index";
 
 const STDIN_TIMEOUT_MS = 5000;
+const STALE_CLOUD_FLAG = "--cloud";
 
 async function readInput(ctx: CommandContext): Promise<string> {
   if (ctx.tty?.stdin || !ctx.stdin) return "";
@@ -22,16 +23,19 @@ async function readInput(ctx: CommandContext): Promise<string> {
 
 export async function run(ctx: CommandContext): Promise<number> {
   const { paths } = pathsOf(ctx);
-  const [agentName, event, ...argv] = ctx.argv;
-  // `--cloud` comes before any `--`, after which Codex's own program and payload follow.
-  const dash = argv.indexOf("--");
-  const flag = argv.indexOf(CLOUD_FLAG);
-  const cloud = flag !== -1 && (dash === -1 || flag < dash);
-  const rest = cloud ? argv.filter((_, i) => i !== flag) : argv;
+  const [agentName, event, ...rest] = ctx.argv;
   const log = (line: string) =>
     appendLog(paths.log, `hook ${agentName ?? "?"} ${event ?? "?"}: ${line}`);
+  // A Cursor hook an earlier seshi committed to a repository for Cursor Cloud passes `--cloud`.
+  // seshi no longer captures Cursor Cloud through hooks, so such a hook does nothing.
+  if (agentName === "cursor" && rest.includes(STALE_CLOUD_FLAG)) {
+    log(
+      "a Cursor Cloud hook committed to a repository; seshi no longer captures through it (remove it: docs/capture.md#cursor-cloud-agents)",
+    );
+    return EXIT.ok;
+  }
   try {
-    await hook(ctx, agentName, event, rest, log, cloud);
+    await hook(ctx, agentName, event, rest, log);
   } catch (err) {
     log(err instanceof Error ? err.message : String(err));
   }
@@ -44,18 +48,12 @@ async function hook(
   event: string | undefined,
   rest: string[],
   log: (line: string) => void,
-  cloud: boolean,
 ): Promise<void> {
   if (!agentName || !event) {
     log("usage: seshi hook <agent> <event>");
     return;
   }
   const load = captureAgent(agentName);
-  // A hook committed to a repository acts only on the agent's cloud VM, and a user-level one
-  // stands aside there: on every other machine the committed one does nothing at all, so a
-  // conversation is never captured by both.
-  const marker = load ? (await load).installer?.cloud : undefined;
-  if (cloud !== (marker?.is(hostOf(ctx)) ?? false)) return;
   // After `--`, the program Codex's `notify` named before seshi, run with the same payload:
   // Codex runs only one `notify` program.
   const dash = rest.indexOf("--");
@@ -103,21 +101,7 @@ async function hook(
     );
   if (outcome.said) reply(outcome.said);
   if (outcome.announced) reply(notice(outcome.announced, agentName));
-  // On a cloud VM nothing is left to a background uploader: the VM can be gone once the run
-  // ends, so the hook uploads (or retracts) before it returns.
-  const toggled = cloud ? { ...ctx, env: { ...ctx.env, [NO_UPLOADER_ENV]: "1" } } : ctx;
-  if (outcome.requested) reply(await carryOut(toggled, agentName, outcome.requested));
-  if (cloud && marker) {
-    const keys = [
-      ...outcome.spooled.map((c) => sessionKey(agent.name, c.session_id)),
-      ...(outcome.requested ? [sessionKey(agent.name, outcome.requested.session.session_id)] : []),
-    ];
-    if (keys.length > 0) {
-      const { uploadNow } = await import("./upload-now");
-      await uploadNow(ctx, paths, keys, { deadlineMs: marker.budgetMs(event) });
-    }
-    return;
-  }
+  if (outcome.requested) reply(await carryOut(ctx, agentName, outcome.requested));
   if (outcome.spooled.length > 0) await startUploader(ctx, paths);
 }
 
@@ -133,38 +117,73 @@ export function notice(
     : `Session Capture ⏸ · ${decision.reason}`;
 }
 
+/** What a command seshi runs on the person's behalf printed, and its exit code. */
+export interface Ran {
+  code: number;
+  /** Its `--json` answer: on stdout, or on stderr when it refused. */
+  said: Record<string, unknown>;
+}
+
+/** Run one of seshi's commands in this process with `--json`, as the person would have from a
+ * terminal; an error it does not classify counts as a failure, with its message. */
+async function runQuietly(
+  ctx: CommandContext,
+  run: (ctx: CommandContext) => Promise<number>,
+  argv: string[],
+): Promise<Ran> {
+  let out = "";
+  let err = "";
+  let code: number;
+  try {
+    code = await run({
+      ...ctx,
+      argv: [...argv, "--json"],
+      stdout: (line) => {
+        out += line;
+      },
+      stderr: (line) => {
+        err += line;
+      },
+    });
+  } catch (error) {
+    return {
+      code: EXIT.failure,
+      said: { error: { message: error instanceof Error ? error.message : String(error) } },
+    };
+  }
+  try {
+    return { code, said: JSON.parse(out || err) };
+  } catch {
+    return { code, said: err.trim() ? { error: { message: err.trim() } } : {} };
+  }
+}
+
+/** Why a command refused, from its `--json` answer: a usage error's message without the usage
+ * that follows it. */
+function refusal({ code, said }: Ran): string {
+  const error = said.error as { code?: string; message?: string } | undefined;
+  const message = error?.message?.trim();
+  if (!message) return `exit ${code}`;
+  return error?.code === "usage" ? (message.split("\n")[0] ?? message) : message;
+}
+
 /** Turn capture off or on for the session the person asked about, as `seshi capture off|on
- * --session <id>` would, and say what happened. */
+ * --session <id>` would, or share or unshare it, as `seshi share|unshare --session <id>` would,
+ * and say what happened. */
 async function carryOut(
   ctx: CommandContext,
   agent: string,
-  { action, session }: { action: "off" | "on"; session: { session_id: string } },
+  { action, session }: { action: CaptureRequest; session: { session_id: string } },
 ): Promise<string> {
-  const { run } = await import("./capture");
-  let out = "";
-  let err = "";
-  const code = await run({
-    ...ctx,
-    argv: [action, "--session", session.session_id, "--agent", agent, "--json"],
-    stdout: (line) => {
-      out += line;
-    },
-    stderr: (line) => {
-      err += line;
-    },
-  });
-  let said: {
-    retracting?: boolean;
-    fresh?: boolean;
-    unfrozen?: boolean;
-    error?: { message?: string };
-  } = {};
-  try {
-    said = JSON.parse(out || err);
-  } catch {}
-  if (code !== 0) {
-    return `Session Capture could not be turned ${action}: ${said.error?.message ?? (err.trim() || `exit ${code}`)}`;
+  const which = ["--session", session.session_id, "--agent", agent];
+  if (action === "share" || action === "unshare") {
+    const { run } = await import("./share");
+    return shared(action, await runQuietly(ctx, (c) => run(c, action), which));
   }
+  const { run } = await import("./capture");
+  const ran = await runQuietly(ctx, run, [action, ...which]);
+  if (ran.code !== 0) return `Session Capture could not be turned ${action}: ${refusal(ran)}`;
+  const said = ran.said as { retracting?: boolean; fresh?: boolean; unfrozen?: boolean };
   if (action === "off") {
     return `Session Capture ⏸ · turned off for this session; ${said.retracting ? "what it uploaded is being retracted" : "nothing of it was uploaded"}`;
   }
@@ -173,4 +192,28 @@ async function carryOut(
     ...(said.unfrozen ? ["a pause had stopped it, so all of it is uploaded now"] : []),
   ];
   return `Session Capture ◉ · turned on for this session${more.length > 0 ? `; ${more.join("; ")}` : ""}`;
+}
+
+/** What `seshi share|unshare` did, said for the session the person is in. Marked ✓, not ◉:
+ * who may read a session says nothing about whether it is captured, and an agent's plugin reads
+ * ◉ and ⏸ as that. A subagent's session it could not change, or a refusal, is unmarked. */
+export function shared(action: "share" | "unshare", ran: Ran): string {
+  if (ran.code !== EXIT.ok && ran.code !== EXIT.attention) {
+    return `Session Capture · could not ${action} this session: ${refusal(ran)}`;
+  }
+  const said = ran.said as {
+    visibility?: string;
+    readers?: string;
+    subagents?: string[];
+    failed?: { session_id: string; error: string }[];
+  };
+  const count = said.subagents?.length ?? 0;
+  const also = count > 0 ? `, with its ${count} subagent session${count === 1 ? "" : "s"}` : "";
+  const done = `${action === "share" ? "shared" : "unshared"} this session${also}: visibility is ${said.visibility ?? (action === "share" ? "org" : "owner")}${said.readers ? `, so ${said.readers}` : ""}`;
+  const failed = (said.failed ?? []).map(
+    (f) => `subagent session ${f.session_id} not changed: ${f.error}`,
+  );
+  return failed.length > 0
+    ? `Session Capture · ${done}; ${failed.join("; ")}`
+    : `Session Capture ✓ · ${done}`;
 }

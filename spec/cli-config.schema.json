@@ -33,9 +33,9 @@
       "type": "object",
       "properties": {
         "url": {
-          "description": "The bucket and prefix sessions are written to: s3://bucket/prefix, r2://bucket/prefix or file:///path. Required unless config names a server config with a [store].",
+          "description": "The bucket and prefix sessions are written to: s3://bucket/prefix, r2://bucket/prefix, az://container/prefix, gs://bucket/prefix or file:///path. Required unless config names a server config with a [store].",
           "type": "string",
-          "pattern": "^(s3|r2|file):\\/\\/"
+          "pattern": "^(s3|r2|az|gs|file):\\/\\/"
         },
         "region": {
           "description": "The bucket's region, as [store] region.",
@@ -43,12 +43,17 @@
           "minLength": 1
         },
         "endpoint": {
-          "description": "An S3-compatible endpoint, as [store] endpoint.",
+          "description": "An S3-compatible endpoint, the Azure blob endpoint, or the GCS JSON API root, as [store] endpoint.",
           "type": "string",
           "format": "uri"
         },
         "account_id": {
           "description": "Cloudflare account id for r2://, as [store] account_id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "account_name": {
+          "description": "Azure storage account for az://, as [store] account_name.",
           "type": "string",
           "minLength": 1
         },
@@ -150,9 +155,99 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "exclude": {
+          "default": [],
+          "description": "An exclude list of this machine's, added to the server's (the org's list, [capture] exclude, which the uploader downloads): sessions in these repositories (owner/name on any host, host/owner/name on one) or folders (starting with /, ~, a drive or \\\\server, and everything under them) are never captured. * matches within a path segment, ** across any number of them; blank entries and # comments are skipped. It can only turn capture off.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "redact_tool_calls": {
+          "default": [],
+          "description": "A list of this machine's, added to the server's ([capture] redact_tool_calls, which the uploader downloads), of places whose sessions are uploaded with every tool call's input and output replaced by [redacted:tool-call]: prompts, replies, reasoning, tool names, call ids, their order and whether each failed are kept. Entries are written and matched as in capture.exclude, which wins for a place on both lists.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
+    },
+    "labels": {
+      "description": "Labels attached to each session when it is first seen (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32): every key but paths is a label, a string or { env = \"NAME\" }. Per key, a [[labels.paths]] entry wins, then these, then the repo's .seshi/config.toml.",
+      "default": {},
+      "type": "object",
+      "properties": {
+        "paths": {
+          "default": [],
+          "description": "Labels by folder; they win over the labels set here.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A folder; ~ is the home folder. Matched as [[capture.paths]] is."
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "description": "A fixed value."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "env": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "An environment variable of the agent the session runs in; the label is absent when it is unset or empty."
+                    }
+                  },
+                  "required": [
+                    "env"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A value read from the agent's environment when the session is first seen."
+                }
+              ],
+              "description": "A label's value: a string, or { env = \"NAME\" }."
+            },
+            "description": "Labels for sessions in a folder: every other key is a label. The longest matching folder wins, key by key."
+          }
+        }
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "description": "A fixed value."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "env": {
+                "type": "string",
+                "minLength": 1,
+                "description": "An environment variable of the agent the session runs in; the label is absent when it is unset or empty."
+              }
+            },
+            "required": [
+              "env"
+            ],
+            "additionalProperties": false,
+            "description": "A value read from the agent's environment when the session is first seen."
+          }
+        ],
+        "description": "A label's value: a string, or { env = \"NAME\" }."
+      }
     }
   },
   "additionalProperties": false,

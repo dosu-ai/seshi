@@ -4,7 +4,8 @@
     "source": "claude-code",
     "cwd": "/repo/app",
     "git_branch": "main",
-    "model": "claude-x"
+    "model": "claude-x",
+    "agent_version": "2.1.326"
   },
   {
     "role": "user",
@@ -34,6 +35,9 @@
     "role": "tool",
     "tool_call_id": "toolu_01AbCdEfGhJkLmNpQr",
     "content": "export const KEY = 1;  \r\n",
-    "timestamp": "2026-09-01T00:00:07.000Z"
+    "timestamp": "2026-09-01T00:00:07.000Z",
+    "size": {
+      "chars": 25
+    }
   }
 ]

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runScenario } from "../tooling/scenario/runner";
 import { loadScenario, type Scenario, ScenarioError } from "../tooling/scenario/schema";
+import { loadProcessScenario } from "../tooling/scenario-proc/schema";
 
 const DIR = import.meta.dirname;
 const yamls = (dir: string) => {
@@ -47,4 +48,17 @@ describe("capture scenarios", () => {
       await runScenario(scenario as Scenario);
     });
   }
+
+  it("parses every nightly process-mode scenario in tests/scenarios-proc", () => {
+    const procDir = join(DIR, "../scenarios-proc");
+    const files = [
+      ...readdirSync(procDir).filter((n) => n.endsWith(".yaml")),
+      ...readdirSync(join(procDir, "cleanup")).map((n) => `cleanup/${n}`),
+    ];
+    expect(files.length).toBeGreaterThan(0);
+    for (const name of files) {
+      const scenario = loadProcessScenario(name, readFileSync(join(procDir, name), "utf8"));
+      expect(scenario.setup.mode).toBe("process");
+    }
+  });
 });

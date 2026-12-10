@@ -1,20 +1,25 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, CLOUD_FLAG, commandLine, hookHandler } from "@seshi/kit";
+import { type CaptureHost, commandLine, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CURSOR_CAPTURE,
-  cloudMarkerPath,
-  cursorCloud,
   cursorInstaller,
-  cursorProjectInstaller,
   identifyCursorTranscript,
   locateCursorTranscript,
-  PROJECT_TIMEOUTS,
-  projectHookCommand,
-  SETUP_SCRIPT,
-  setupScript,
 } from "./capture";
 
 const HOOKS = join(import.meta.dirname, "../../testdata/hooks");
@@ -28,6 +33,18 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
+/** Every file and folder under `home`, each file with its text: what an uninstall that fails must
+ * leave as it was. */
+const everything = () =>
+  Object.fromEntries(
+    (readdirSync(home, { recursive: true }) as string[])
+      .sort()
+      .map((p) => [
+        p,
+        lstatSync(join(home, p)).isFile() ? readFileSync(join(home, p), "utf8") : "/",
+      ]),
+  );
+
 describe("Cursor's hooks (F9.2)", () => {
   it("keys a session by its conversation, in the first workspace root", () => {
     expect(hookHandler(CURSOR_CAPTURE, "stop")?.parse(payload("stop"), host)).toEqual({
@@ -37,6 +54,9 @@ describe("Cursor's hooks (F9.2)", () => {
           transcript_path:
             "/Users/dev/.cursor/projects/Users-dev-code-app/agent-transcripts/c0ffee00-1111-4222-8333-444455556666/c0ffee00-1111-4222-8333-444455556666.jsonl",
           cwd: "/Users/dev/code/app",
+          // The transcript names neither; every hook payload does.
+          harness_version: "2026.11.13-eacade1",
+          model: "auto-smart",
         },
       ],
     });
@@ -66,6 +86,12 @@ describe("/session-capture typed in Cursor", () => {
       request: { action: "off", session: which },
     });
     expect(prompt("/session-capture")).toEqual({ captures: [], active: which, announce: which });
+    expect(prompt("/session-capture share")).toEqual({
+      captures: [],
+      active: which,
+      request: { action: "share", session: which },
+    });
+    expect(prompt("/session-capture unshare")?.request?.action).toBe("unshare");
     // Every prompt marks its conversation as the folder's current one, for the editor.
     expect(prompt("/session-capture off and then fix the tests")).toEqual({
       captures: [],
@@ -189,11 +215,94 @@ describe("the installer (F9.6)", () => {
     const cli = join(home, ".cursor", "cli-config.json");
     const report = await cursorInstaller.install(context());
     expect(report.changed).toEqual([file(), cli, skill]);
-    expect(readFileSync(skill, "utf8")).toContain("`cursor` in Cursor");
+    expect(readFileSync(skill, "utf8")).toContain("`cursor` in Grok Build");
     expect((await cursorInstaller.status(context())).files[1]).toMatchObject({ ours: true });
     expect((await cursorInstaller.uninstall(context())).changed).toEqual([file(), cli, skill]);
     expect(existsSync(skill)).toBe(false);
   });
+
+  it("keeps its skill when the uninstall stops at a hooks.json it cannot read", async () => {
+    await cursorInstaller.install(context());
+    writeFileSync(file(), "{ not json");
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/not valid JSON/);
+    expect(existsSync(join(home, ".cursor", "skills", "session-capture", "SKILL.md"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps its hooks when the uninstall stops at a skill it cannot remove",
+    async () => {
+      await cursorInstaller.install(context());
+      const folder = join(home, ".cursor", "skills", "session-capture");
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, "not a folder");
+      const before = everything();
+      expect(Object.keys(before)).toContain(join(".cursor", "cli-config.json"));
+      await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/ENOTDIR/);
+      expect(everything()).toEqual(before);
+    },
+  );
+
+  it("changes nothing when the uninstall stops at a hook it cannot read", async () => {
+    await cursorInstaller.install(context());
+    const written = JSON.parse(readFileSync(file(), "utf8"));
+    written.hooks.stop.push(null);
+    writeFileSync(file(), JSON.stringify(written));
+    const before = everything();
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow();
+    expect(everything()).toEqual(before);
+  });
+
+  it("changes nothing when the status line it kept is not a file", async () => {
+    mkdirSync(join(home, ".cursor"));
+    const cli = join(home, ".cursor", "cli-config.json");
+    writeFileSync(cli, JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    await cursorInstaller.install(context());
+    const chain = join(home, ".cursor", "seshi-statusline.json");
+    rmSync(chain);
+    mkdirSync(chain);
+    const before = everything();
+    await expect(cursorInstaller.uninstall(context())).rejects.toThrow(/is not a file/);
+    expect(everything()).toEqual(before);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "puts back a status line it kept behind a symlink, removing only the link",
+    async () => {
+      mkdirSync(join(home, ".cursor"));
+      const cli = join(home, ".cursor", "cli-config.json");
+      const theirs = { type: "command", command: "mine" };
+      writeFileSync(cli, JSON.stringify({ statusLine: theirs }));
+      await cursorInstaller.install(context());
+      const chain = join(home, ".cursor", "seshi-statusline.json");
+      const target = join(home, "dotfiles-statusline.json");
+      renameSync(chain, target);
+      symlinkSync(target, chain);
+      await cursorInstaller.uninstall(context());
+      expect(JSON.parse(readFileSync(cli, "utf8")).statusLine).toEqual(theirs);
+      expect(existsSync(chain)).toBe(false);
+      expect(existsSync(target)).toBe(true);
+    },
+  );
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still shows its hooks when the skills folder cannot be read",
+    async () => {
+      await cursorInstaller.install(context());
+      const skills = join(home, ".cursor", "skills");
+      chmodSync(skills, 0o000);
+      try {
+        const status = await cursorInstaller.status(context());
+        expect(status.installed).toBe(true);
+        expect(status.files[1]).toMatchObject({ present: false, ours: false });
+        expect(status.notes).toContain(
+          `${skills} cannot be read (EACCES), so whether the session-capture skill is there is not known`,
+        );
+      } finally {
+        chmodSync(skills, 0o755);
+      }
+    },
+  );
 
   it("sets the Cursor CLI's status line, running one someone else set up first", async () => {
     const cli = join(home, ".cursor", "cli-config.json");
@@ -228,6 +337,52 @@ describe("the installer (F9.6)", () => {
     expect((await cursorInstaller.install(context())).notes).toEqual([]);
   });
 
+  it("plans what install writes and removes, writing nothing", async () => {
+    const cli = join(home, ".cursor", "cli-config.json");
+    const chain = join(home, ".cursor", "seshi-statusline.json");
+    const skills = join(home, ".cursor", "skills");
+    const old = join(skills, "seshi", "SKILL.md");
+    mkdirSync(join(skills, "seshi"), { recursive: true });
+    writeFileSync(cli, JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    writeFileSync(old, `${SKILL_MARKER}\n`);
+    writeFileSync(join(skills, "seshi", "notes.md"), "mine\n");
+    const before = everything();
+    const plan = await cursorInstaller.plan?.(context());
+    expect(everything()).toEqual(before);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([
+      [file(), "create"],
+      [cli, "modify"],
+      [chain, "create"],
+      [join(skills, "session-capture", "SKILL.md"), "create"],
+      [old, "remove"],
+    ]);
+    expect(plan?.notes).toEqual([
+      expect.stringContaining(`yours is kept in ${chain}`),
+      expect.stringContaining("dosu.seshi-cursor"),
+    ]);
+
+    await cursorInstaller.install(context());
+    expect(readFileSync(join(skills, "seshi", "notes.md"), "utf8")).toBe("mine\n");
+    expect((await cursorInstaller.plan?.(context()))?.files.map((f) => f.action)).toEqual([
+      "unchanged",
+      "unchanged",
+      "unchanged",
+    ]);
+  });
+
+  it("refuses a hooks.json or CLI config it cannot read, in a plan as in install", async () => {
+    mkdirSync(join(home, ".cursor"));
+    writeFileSync(file(), "{ broken");
+    await expect(cursorInstaller.plan?.(context())).rejects.toThrow(/not valid JSON/);
+    writeFileSync(file(), "{}");
+    const cli = join(home, ".cursor", "cli-config.json");
+    writeFileSync(cli, "[1]");
+    await expect(cursorInstaller.plan?.(context())).rejects.toThrow(/does not hold a JSON object/);
+    await expect(cursorInstaller.install(context())).rejects.toThrow(/does not hold a JSON object/);
+    // Nothing was written before install found the CLI config unreadable.
+    expect(readFileSync(file(), "utf8")).toBe("{}");
+  });
+
   it("gives the Cursor CLI seshi's own status line when it has none", async () => {
     await cursorInstaller.install(context());
     const cli = join(home, ".cursor", "cli-config.json");
@@ -238,146 +393,5 @@ describe("the installer (F9.6)", () => {
     });
     await cursorInstaller.uninstall(context());
     expect(JSON.parse(readFileSync(cli, "utf8"))).toEqual({});
-  });
-});
-
-describe("the hooks committed to a repository, for Cursor Cloud", () => {
-  let repo: string;
-  beforeEach(() => {
-    repo = join(home, "repo");
-    mkdirSync(repo);
-  });
-  const file = () => join(repo, ".cursor", "hooks.json");
-  const script = () => join(repo, ".cursor", SETUP_SCRIPT);
-  const context = () => ({ dir: repo, version: "1.2.3" });
-  const ours = (event: keyof typeof PROJECT_TIMEOUTS) => ({
-    command: projectHookCommand(event),
-    timeout: PROJECT_TIMEOUTS[event],
-  });
-
-  it("merge into an existing file, keeping everyone's hooks, and come out again", async () => {
-    mkdirSync(join(repo, ".cursor"));
-    writeFileSync(
-      file(),
-      JSON.stringify({
-        version: 1,
-        hooks: {
-          stop: [{ command: "./audit.sh" }],
-          afterFileEdit: [{ command: "npx prettier --write" }],
-        },
-      }),
-    );
-    const report = await cursorProjectInstaller.install(context());
-    expect(report.changed).toEqual([file(), script()]);
-    expect(report.notes.at(-1)).toContain(`"start": "sh .cursor/${SETUP_SCRIPT} start"`);
-    expect(JSON.parse(readFileSync(file(), "utf8"))).toEqual({
-      version: 1,
-      hooks: {
-        stop: [{ command: "./audit.sh" }, ours("stop")],
-        afterFileEdit: [{ command: "npx prettier --write" }],
-        sessionEnd: [ours("sessionEnd")],
-        beforeSubmitPrompt: [ours("beforeSubmitPrompt")],
-        postToolUse: [ours("postToolUse")],
-        postToolUseFailure: [ours("postToolUseFailure")],
-        beforeReadFile: [ours("beforeReadFile")],
-      },
-    });
-    expect((await cursorProjectInstaller.status(context())).installed).toBe(true);
-
-    expect((await cursorProjectInstaller.uninstall(context())).changed).toEqual([file(), script()]);
-    expect(JSON.parse(readFileSync(file(), "utf8"))).toEqual({
-      version: 1,
-      hooks: {
-        stop: [{ command: "./audit.sh" }],
-        afterFileEdit: [{ command: "npx prettier --write" }],
-      },
-    });
-    expect(existsSync(script())).toBe(false);
-    expect((await cursorProjectInstaller.uninstall(context())).changed).toEqual([]);
-  });
-
-  it("write a new file when there is none, and change nothing on a second install", async () => {
-    await cursorProjectInstaller.install(context());
-    const first = readFileSync(file(), "utf8");
-    expect(JSON.parse(first).version).toBe(1);
-    expect((await cursorProjectInstaller.install(context())).changed).toEqual([]);
-    expect(readFileSync(file(), "utf8")).toBe(first);
-    // A new version rewrites only the setup script; an edited hook entry is put back once.
-    expect((await cursorProjectInstaller.install({ dir: repo, version: "1.2.4" })).changed).toEqual(
-      [script()],
-    );
-    const edited = JSON.parse(first);
-    edited.hooks.stop = [{ command: "seshi hook cursor stop --cloud" }, ours("stop")];
-    writeFileSync(file(), JSON.stringify(edited));
-    await cursorProjectInstaller.install(context());
-    expect(JSON.parse(readFileSync(file(), "utf8")).hooks.stop).toEqual([ours("stop")]);
-  });
-
-  it("run seshi from the PATH with --cloud, and hold no token, server or machine path", async () => {
-    await cursorProjectInstaller.install(context());
-    const text = `${readFileSync(file(), "utf8")}${readFileSync(script(), "utf8")}`;
-    expect(projectHookCommand("stop")).toContain(`exec "$s" hook cursor stop ${CLOUD_FLAG}`);
-    expect(text).not.toContain(home.replace(/[/\\]repo$/, ""));
-    expect(text).not.toMatch(/https?:\/\/(?!github\.com\/dosu-ai\/seshi)/);
-    // The setup script reads the secrets from Cursor's environment only, and pins the release.
-    const setup = setupScript("1.2.3");
-    expect(setup).toContain('version="1.2.3"');
-    // The installer of the pinned release, never whichever is latest.
-    expect(setup).toContain('releases/download/v$version/install.sh"');
-    expect(setup).not.toContain("latest");
-    expect(setup).toContain(
-      'printf %s "$SESHI_TOKEN" | seshi login --server "$SESHI_SERVER" --token -',
-    );
-    expect(setup).toContain("seshi capture install cursor --cloud");
-  });
-
-  it("leave a setup script that is not seshi's alone", async () => {
-    mkdirSync(join(repo, ".cursor"));
-    writeFileSync(script(), "#!/bin/sh\necho mine\n");
-    const report = await cursorProjectInstaller.install(context());
-    expect(report.changed).toEqual([file()]);
-    expect(report.notes[0]).toContain("is not seshi's");
-    expect(readFileSync(script(), "utf8")).toBe("#!/bin/sh\necho mine\n");
-    expect((await cursorProjectInstaller.status(context())).installed).toBe(false);
-  });
-});
-
-describe("the Cursor Cloud marker", () => {
-  it("is seshi's own file, and the user-level installer offers it", () => {
-    expect(cursorInstaller.cloud).toBe(cursorCloud);
-    expect(cursorCloud.is(host)).toBe(false);
-    expect(cursorCloud.mark(host).changed).toEqual([cloudMarkerPath(host)]);
-    expect(cursorCloud.is(host)).toBe(true);
-    expect(cursorCloud.mark(host).changed).toEqual([]);
-    expect(cursorCloud.unmark(host).changed).toEqual([cloudMarkerPath(host)]);
-    expect(cursorCloud.is(host)).toBe(false);
-  });
-
-  it("is checked by the committed hook's shell where seshi keeps it, before seshi starts", () => {
-    expect(cloudMarkerPath(host)).toBe(join(home, ".local", "state", "seshi", "cursor-cloud"));
-    expect(projectHookCommand("stop")).toMatch(
-      /^\[ -e "\$\{XDG_STATE_HOME:-\$HOME\/\.local\/state\}\/seshi\/cursor-cloud" \] \|\| exit 0; /,
-    );
-  });
-
-  it("leaves each hook time to answer inside its timeout", () => {
-    expect(cursorCloud.budgetMs("stop")).toBe(45_000);
-    expect(cursorCloud.budgetMs("beforeSubmitPrompt")).toBe(15_000);
-    for (const [event, seconds] of Object.entries(PROJECT_TIMEOUTS)) {
-      expect(cursorCloud.budgetMs(event)).toBeLessThan(seconds * 1000);
-    }
-  });
-
-  it("goes with a transcript Cursor names only in the hook's environment", () => {
-    const cloud = { ...host, env: { CURSOR_TRANSCRIPT_PATH: "/home/ubuntu/t.jsonl" } };
-    const parsed = hookHandler(CURSOR_CAPTURE, "stop")?.parse(
-      { conversation_id: "c1", workspace_roots: ["/workspace"], transcript_path: null },
-      cloud,
-    );
-    expect(parsed?.captures[0]).toEqual({
-      session_id: "c1",
-      transcript_path: "/home/ubuntu/t.jsonl",
-      cwd: "/workspace",
-    });
   });
 });

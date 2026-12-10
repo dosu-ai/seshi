@@ -1,6 +1,6 @@
 /** Generated from spec/schemas/trace.schema.json by scripts/model-types.ts (`bun run types`). Do not edit: change the schema and regenerate. */
 
-import type { Continuation, Normalizer, Provenance, Sha256 } from "./common";
+import type { Continuation, Labels, Normalizer, Provenance, Sha256 } from "./common";
 
 /** The `schema` value of every Trace object. */
 export const SCHEMA_ID = "seshi/trace/1" as const;
@@ -12,8 +12,8 @@ export interface Trace {
   content_hash: Sha256;
   /** The meta record's `source` (`claude-code`, `codex`, an ATIF document's harness, …). */
   source: string;
-  /** The format the session was filed under (the archive id derives from it). */
-  agent: string;
+  /** The format the session was filed under (the archive id derives from it). Traces written before 0.16 call it `agent`; readers take `format ?? agent`. */
+  format: string;
   project?: string;
   branch?: string;
   session_id: string | null;
@@ -60,6 +60,8 @@ export interface TraceTextRecord {
   synthetic?: true;
   /** User records only: how many injected items the integrator that added them asked seshi to leave out (`session_capture.omit`), here. Their text is not stored: the record's content is empty. */
   omitted?: number;
+  /** User records only: the summary the agent put in place of the conversation before it when it compacted its context (Claude Code's `/compact`, or its automatic compaction). From here on the model was sent this summary and what follows it, not the records before it. */
+  compaction?: true;
 }
 
 /** What the assistant said, or the tools it called (or both). */
@@ -93,6 +95,15 @@ export interface TraceToolResultRecord {
   withheld?: "sensitive-file" | "secret-output" | "review";
   /** How long the call ran, when the source says. */
   duration_ms?: number;
+  size?: ToolResultSize;
+}
+
+/** How big the tool's result was before normalization cut it to fit (`content` keeps about 2,500 characters, its start and end): what the agent's context took in. Absent on traces normalized before seshi recorded it, and on a withheld result. Where redaction replaced text in the result, the size counts the replacement, not what it replaced. */
+export interface ToolResultSize {
+  /** The result's text length in Unicode code points before every cut: normalization's, and a capture hook's before it (Cursor's, at 32,000 characters). A binary part, such as an image, counts as its placeholder, like `[image]`. */
+  chars: number;
+  /** The decoded size of the result's binary parts (images, documents), when it had any and the source says. */
+  bytes?: number;
 }
 
 /** The record's id in its source (a message uuid, a span id), for provenance. */
@@ -123,7 +134,16 @@ export interface LlmCall {
   };
   /** The error the call ended with, if it failed. */
   error?: string;
+  /** Set when the source cut what it sent of this call's content (a Claude Console span over its size limit, `anthropic.content.truncated`): the call's input or output records may be missing their end. */
+  truncated?: true;
+  /** What the call cost in USD as its source reports it (an ATIF step's `cost_usd`). Without it, the cost is worked out from the call's model and tokens. */
+  cost_usd?: number;
+  /** The records the model was sent, in the order it was sent them, as half-open `[start, end)` runs of record indexes: positions in the session's whole list of records, the meta record being 0 (the numbering `continuation.from_record` counts in), so a continuation's calls can name records an earlier trace holds. A record the call was sent again (a chat request repeats the conversation so far) is named, not copied. Absent when the source does not say what each call was sent. */
+  input?: RecordRun[];
 }
+
+/** Consecutive records, `[start, end)`: from record index `start` up to but not including `end`, so `end` > `start`. */
+export type RecordRun = number[];
 
 /** Token counts as the provider reports them. */
 export interface TokenUsage {
@@ -131,6 +151,8 @@ export interface TokenUsage {
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  /** The part of `cache_creation_input_tokens` written to the cache for an hour (Anthropic's 1-hour TTL), billed at a higher rate than the 5-minute writes that make up the rest. */
+  cache_creation_1h_input_tokens?: number;
   reasoning_tokens?: number;
   total_tokens?: number;
 }
@@ -154,18 +176,48 @@ export interface TraceEvent {
   tool_name?: string;
   tool_call_id?: string;
   ok?: boolean;
+  /** On a tool result: its record's `size`, the result's size before it was cut. */
+  size?: ToolResultSize;
 }
 
-/** Lineage and scope attached at ingest, plus the meta record's `cwd`, `git_branch` and `model`. */
+/** Lineage and scope attached at ingest, plus the meta record's `cwd`, `git_branch`, `model` and `agent_version` (the uploader's hints fill `model` and `agent_version` when the meta record has none). */
 export interface TraceMetadata {
   cwd?: string;
   git_branch?: string;
   model?: string;
+  /** The version of the harness that wrote the transcript. */
+  agent_version?: string;
+  /** The commit `HEAD` named when this trace was uploaded. */
+  commit?: string;
+  /** The working folder relative to the repository's root; absent at the root. */
+  path_in_repo?: string;
+  /** The program that uploaded this trace (`seshi/0.15.0 darwin-arm64`). */
+  client?: string;
   /** The session this one was spawned by (a subagent, a fork). */
   parent_session_id?: string;
   continuation?: Continuation;
   normalizer?: Normalizer;
+  /** The labels the write that stored this trace carried. */
+  labels?: Labels;
+  /** The pull requests (merge requests) the upload that wrote this trace showed, found before redaction: what the agent recorded itself, and the URLs its tool results print. One entry per repository and number. */
+  pull_requests?: PullRequestLink[];
   [key: string]: unknown;
+}
+
+/** A pull request (merge request) a session showed. */
+export interface PullRequestLink {
+  /** The repository, normalized as a session's `repo` is (`github.com/acme/app`). */
+  repo: string;
+  number: number;
+  url: string;
+  /** `created`: the session opened it (the agent says so, or a create command or tool printed it). `referenced`: it appeared in a tool result. */
+  relation: "created" | "referenced";
+  /** How it was found: `agent`, a record the agent wrote about it (Claude Code's `pr-link`); `tool_output`, a tool call and its result. */
+  source: "agent" | "tool_output";
+  /** The tool call whose result showed it, when one did: joins the `events` view's `tool_call_id`. */
+  tool_call_id?: string;
+  /** When the session showed it, when known (RFC 3339). */
+  at?: string;
 }
 
 /** trace.schema.json as data, without its annotations: what `schemaProblems` checks against. */
@@ -176,7 +228,7 @@ export const JSON_SCHEMA = {
     schema: { const: "seshi/trace/1" },
     content_hash: { $ref: "common.schema.json#/$defs/Sha256" },
     source: { type: "string", minLength: 1 },
-    agent: { type: "string", minLength: 1 },
+    format: { type: "string", minLength: 1 },
     project: { type: "string" },
     branch: { type: "string" },
     session_id: { type: ["string", "null"] },
@@ -192,7 +244,7 @@ export const JSON_SCHEMA = {
     "schema",
     "content_hash",
     "source",
-    "agent",
+    "format",
     "session_id",
     "started_at",
     "ended_at",
@@ -233,6 +285,7 @@ export const JSON_SCHEMA = {
         llm_call: { $ref: "#/$defs/LlmCallRef" },
         synthetic: { const: true },
         omitted: { type: "integer", minimum: 1 },
+        compaction: { const: true },
       },
       required: ["role", "content", "timestamp"],
       additionalProperties: false,
@@ -271,8 +324,18 @@ export const JSON_SCHEMA = {
         id: { $ref: "#/$defs/RecordId" },
         withheld: { enum: ["sensitive-file", "secret-output", "review"] },
         duration_ms: { type: "number", minimum: 0 },
+        size: { $ref: "#/$defs/ToolResultSize" },
       },
       required: ["role", "tool_call_id", "content", "timestamp"],
+      additionalProperties: false,
+    },
+    ToolResultSize: {
+      type: "object",
+      properties: {
+        chars: { type: "integer", minimum: 0 },
+        bytes: { type: "integer", minimum: 0 },
+      },
+      required: ["chars"],
       additionalProperties: false,
     },
     RecordId: { type: "string", minLength: 1 },
@@ -294,10 +357,14 @@ export const JSON_SCHEMA = {
           additionalProperties: { type: ["string", "number", "boolean", "null"] },
         },
         error: { type: "string" },
+        truncated: { const: true },
+        cost_usd: { type: "number", minimum: 0 },
+        input: { type: "array", items: { $ref: "#/$defs/RecordRun" } },
       },
       required: ["id"],
       additionalProperties: false,
     },
+    RecordRun: { type: "array", items: { type: "integer", minimum: 0 }, minItems: 2, maxItems: 2 },
     TokenUsage: {
       type: "object",
       properties: {
@@ -305,6 +372,7 @@ export const JSON_SCHEMA = {
         output_tokens: { type: "integer", minimum: 0 },
         cache_read_input_tokens: { type: "integer", minimum: 0 },
         cache_creation_input_tokens: { type: "integer", minimum: 0 },
+        cache_creation_1h_input_tokens: { type: "integer", minimum: 0 },
         reasoning_tokens: { type: "integer", minimum: 0 },
         total_tokens: { type: "integer", minimum: 0 },
       },
@@ -323,6 +391,7 @@ export const JSON_SCHEMA = {
         tool_name: { type: "string" },
         tool_call_id: { type: "string" },
         ok: { type: "boolean" },
+        size: { $ref: "#/$defs/ToolResultSize" },
       },
       required: ["index", "role", "text", "timestamp"],
       additionalProperties: false,
@@ -333,11 +402,31 @@ export const JSON_SCHEMA = {
         cwd: { type: "string" },
         git_branch: { type: "string" },
         model: { type: "string" },
+        agent_version: { type: "string" },
+        commit: { type: "string" },
+        path_in_repo: { type: "string" },
+        client: { type: "string" },
         parent_session_id: { type: "string" },
         continuation: { $ref: "common.schema.json#/$defs/Continuation" },
         normalizer: { $ref: "common.schema.json#/$defs/Normalizer" },
+        labels: { $ref: "common.schema.json#/$defs/Labels" },
+        pull_requests: { type: "array", items: { $ref: "#/$defs/PullRequestLink" } },
       },
       additionalProperties: true,
+    },
+    PullRequestLink: {
+      type: "object",
+      properties: {
+        repo: { type: "string", minLength: 1 },
+        number: { type: "integer", minimum: 1 },
+        url: { type: "string", minLength: 1 },
+        relation: { enum: ["created", "referenced"] },
+        source: { enum: ["agent", "tool_output"] },
+        tool_call_id: { type: "string" },
+        at: { type: "string" },
+      },
+      required: ["repo", "number", "url", "relation", "source"],
+      additionalProperties: false,
     },
   },
 };

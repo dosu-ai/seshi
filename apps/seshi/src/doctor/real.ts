@@ -9,6 +9,7 @@ import {
   readHead,
   readSpool,
   readState,
+  resolveLabels,
   stateFacts,
   uploaderRunning,
 } from "@seshi/capture";
@@ -77,6 +78,7 @@ function agentInfo(agent: CaptureAgent, host: CaptureHost): AgentInfo {
     identify: (path) => identifySafely(agent, path, readHead(path))?.session_id,
     ...(agent.locate ? { locate: (id: string) => agent.locate?.(id, host) } : {}),
     ...(agent.compose ? { uploaded: (id: string) => agent.compose?.path(id, host) } : {}),
+    ...(agent.redactToolCalls ? { redactToolCalls: agent.redactToolCalls } : {}),
   };
 }
 
@@ -111,6 +113,7 @@ export function ruleRedaction(rules: RuleSet, origin: string, point: RedactionPo
       point === "pre-redact" ? redactTranscript(rules, text, encoding).text : text,
     records: (records) => redactor.redact(records).records,
     residue: (records) => residueOf(rules, records),
+    text: (value) => redactor.redactText?.(value).text ?? value,
   };
 }
 
@@ -164,6 +167,12 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
         },
         host.platform,
       );
+    },
+    // What a hook would leave out for the session, resolved as a hook does (with this
+    // environment): the CLI config's labels and the repo's, limits included.
+    labelProblems: (entry) => {
+      const folder = entry?.cwd ?? (entry ? undefined : cwd);
+      return resolveLabels(snapshot.labels, placeOf(folder), host.env, host.platform).problems;
     },
     agent: (name) => agents.get(name),
     files: { stat: statFile, read: readFile },

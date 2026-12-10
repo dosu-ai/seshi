@@ -8,7 +8,13 @@ import {
   type Cursor,
   type SubmitOutcome,
 } from "@seshi/kit";
-import { type Envelope, type SourceKind, UPLOAD_SOURCE } from "@seshi/model";
+import {
+  type Envelope,
+  excludingEntry,
+  type RepoExcludes,
+  type SourceKind,
+  UPLOAD_SOURCE,
+} from "@seshi/model";
 import {
   countRecords,
   deleteCheckpoint,
@@ -22,8 +28,11 @@ import {
 } from "@seshi/store";
 
 export interface Submitter {
-  submit(envelope: Envelope, options?: { onFailure?: "throw" | "record" }): Promise<SubmitOutcome>;
-  readonly health?: { count(sourceId: string, outcome: "failed"): void };
+  submit(
+    envelope: Envelope,
+    options?: { onFailure?: "throw" | "record"; redactToolCalls?: string },
+  ): Promise<SubmitOutcome>;
+  readonly health?: { count(sourceId: string, outcome: "failed" | "excluded"): void };
 }
 
 const FAILURE_MESSAGE_LENGTH = 300;
@@ -35,6 +44,7 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>([
   "datadog",
   "s3",
   "cursor-cloud",
+  "claude-compliance",
 ]);
 
 export const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
@@ -98,6 +108,10 @@ export interface SourcesOptions {
   fetch?: typeof fetch;
   log?: ConnectorLogger;
   now?: () => Date;
+  /** The org's exclude list as it runs now (it changes on reload); none when omitted. */
+  excludes?: () => RepoExcludes;
+  /** The org's tool-call redaction list as it runs now; none when omitted. */
+  toolCallRedactions?: () => RepoExcludes;
 }
 
 const quietLog: ConnectorLogger = { info() {}, warn() {}, error() {} };
@@ -115,6 +129,8 @@ export class Sources {
   private readonly fetchImpl: typeof fetch;
   private readonly log: ConnectorLogger;
   private readonly now: () => Date;
+  private readonly excludes: (() => RepoExcludes) | undefined;
+  private readonly toolCallRedactions: (() => RepoExcludes) | undefined;
   private readonly running = new Set<string>();
 
   constructor(options: SourcesOptions) {
@@ -129,6 +145,8 @@ export class Sources {
       connectors.set(connector.kind, connector);
     }
     this.connectors = connectors;
+    this.excludes = options.excludes;
+    this.toolCallRedactions = options.toolCallRedactions;
     this.fetchImpl = options.fetch ?? fetch;
     this.log = options.log ?? quietLog;
     this.now = options.now ?? (() => new Date());
@@ -264,9 +282,14 @@ export class Sources {
     let etag: string | null = current?.etag ?? null;
 
     const prefix = `source ${id}: `;
+    const excludes = this.excludes;
+    const redactions = this.toolCallRedactions;
     const context: ConnectorContext = {
       source: { id, type: config.type, config: config as unknown as Record<string, unknown> },
-      submit: async (envelope: Envelope): Promise<SubmitOutcome> => {
+      submit: async (
+        envelope: Envelope,
+        options: { redactToolCalls?: string } = {},
+      ): Promise<SubmitOutcome> => {
         if (envelope.source_id !== id) {
           throw new Error(
             `a connector for source '${id}' submitted an envelope for '${envelope.source_id}'`,
@@ -277,7 +300,12 @@ export class Sources {
         submitted++;
         let result: SubmitOutcome;
         try {
-          result = await this.pipeline.submit(envelope, { onFailure: "record" });
+          result = await this.pipeline.submit(envelope, {
+            onFailure: "record",
+            ...(options.redactToolCalls !== undefined
+              ? { redactToolCalls: options.redactToolCalls }
+              : {}),
+          });
         } catch (err) {
           checkpointBlockedBy ??= message(err);
           throw err;
@@ -345,6 +373,21 @@ export class Sources {
         this.pipeline.health?.count(id, "failed");
         return record;
       },
+      ...(excludes
+        ? {
+            excludedBy: (repos: readonly string[]) => excludingEntry(excludes(), repos),
+            excluded: () => {
+              assertRunOpen();
+              outcomes.excluded = (outcomes.excluded ?? 0) + 1;
+              this.pipeline.health?.count(id, "excluded");
+            },
+          }
+        : {}),
+      ...(redactions
+        ? {
+            toolCallsRedactedBy: (repos: readonly string[]) => excludingEntry(redactions(), repos),
+          }
+        : {}),
     };
 
     try {

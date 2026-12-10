@@ -3,7 +3,7 @@
   <img src="brand/lockup/seshi-lockup-light-outlined.svg" alt="seshi" width="272" height="80">
 </picture>
 
-**Seshi is an open-source toolkit for capturing, redacting, storing, and analyzing coding agent sessions.** It works across agents and environments within your infrastructure.
+**Seshi is an open source toolkit for capturing, redacting, storing, and analyzing coding agent sessions.** It works across agents and environments within your infrastructure.
 
 ## Who is Seshi for?
 
@@ -19,7 +19,7 @@ Seshi is the easiest way for teams to create a secure shared session store for b
 
 ## Why Seshi?
 
-- **One format for every coding agent.** Capture sessions from Claude Code, Codex, Cursor,
+- **One format for every coding agent.** Capture sessions from Claude Code, Codex, Grok Build,
   OpenCode, pi, Gemini CLI, and Datadog Trajectory ([supported agents](#supported-agents)). Normalize everything into a common format and
   export as OpenTelemetry spans or ATIF. Extend support with
   [your own integrations](integrations).
@@ -61,23 +61,59 @@ npm i -g @dosu/seshi                                                            
 ```
 
 On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex`.
-[docs/install.md](docs/install.md) has the platforms, options and checksums.
+[docs/install.md](docs/install.md) has the platforms, options and checksums. Rolling it out to a
+whole team's machines with an MDM (Jamf, Iru, Intune, Workspace ONE)? See
+[docs/fleet.md](docs/fleet.md).
+
+### Let your coding agent set it up
+
+Ask your agent to do it. It asks a few questions (just you or a team, server or serverless, where
+sessions are stored, how people sign in), runs the commands, and keeps you in the loop for
+sign-in and for every change to your agents' settings, without secrets passing through it.
+
+- **Claude Code**: `/plugin install seshi --marketplace dosu-ai/seshi`, then `/seshi:setup`.
+- **Codex, Grok Build or any other agent**: *"Follow
+  https://github.com/dosu-ai/seshi/blob/main/docs/agent-setup.md to set up seshi."*
+
+### Try it in under a minute (private local sandbox)
+
+Start a private, loopback-only sandbox with a synthetic session that runs through the real
+normalization, redaction, local storage, and SQLite search pipeline. Nothing outside
+`~/.local/share/seshi/local` is changed (no agent hooks, no keychain, no `~/.config/seshi` edits):
+
+```sh
+seshi local                                                          # source checkout: bun run seshi -- local
+seshi local sessions read claude-code/00000000-5e51-4000-8000-000000000001
+seshi local search "pool timeout"
+seshi local capture                                                  # preview real capture before changing anything
+```
 
 ### Run it locally
 
-With no server, the CLI writes your own bucket directly:
+When you are ready to capture real sessions into a local folder or your own bucket without a server,
+run `seshi local capture --yes` (which writes a separate local store at `~/.local/share/seshi/store`,
+or keeps the bucket you already configured once it checks seshi can write there). It then offers
+to make your past sessions searchable at once: it counts the last 30 days on your machine, sends
+nothing unless you say yes, stores them private to you, and shows them with a search when done
+(`--backfill 30d` in scripts, `--backfill all` for every past session, `--no-backfill` to skip). Or configure a bucket explicitly:
 
 ```sh
-seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id)
+seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id), az://container/prefix (with --account-name), gs://bucket/prefix
+seshi capture install --dry-run    # preview agent hook changes first
 seshi capture install              # hooks into every agent found on this machine
-seshi upload --since 30d           # the last 30 days of those agents' sessions
+seshi upload --since 30d --dry-run # count the last 30 days of those agents' sessions, then drop --dry-run
+seshi upload --all --dry-run       # or every past session, however old
 seshi sessions ls
 seshi search flaky checkout test
 ```
 
 From then on each session is uploaded as it goes. Claude Code's status line says
 `Session Capture ◉` while a session is captured; `/session-capture` (`$session-capture` in Codex) turns it off or on
-for the session you are in.
+for the session you are in, and `/session-capture share` (or `unshare`) shares it with the team, in
+every agent below that captures live.
+
+To let a coding agent list, search, read and query those sessions itself, add seshi as an MCP server
+([docs/agents.md](docs/agents.md)): `claude mcp add seshi -- seshi mcp`.
 
 ### Run it for a team
 
@@ -88,19 +124,28 @@ Seshi credential. It adds identity-provider sign-in, redaction a laptop cannot s
 search index, and the OpenTelemetry, Datadog and S3 sources.
 
 ```sh
-# on the server, with a seshi.toml naming the bucket ([store] url = "s3://acme-sessions/seshi")
+# on the server: writes a starter seshi.toml naming the bucket, then prints the first admin
+# token, the org key (once each) and the commands for you and each member
+seshi admin init --store s3://acme-sessions/seshi --region us-east-1
 seshi config check --config seshi.toml   # every problem at once, with where each value came from
-seshi admin init --config seshi.toml     # prints the first admin token and the org key, once each
 seshi serve                              # listens on :7200; put TLS in front
 ```
 
 ```sh
-# on each laptop
-seshi login --server https://seshi.acme.com   # the org key, or sign in through your IdP
-seshi capture install
+# an admin, for each teammate: prints a single-use link and the one command to send them
+seshi invite alice
 ```
 
-The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)).
+```sh
+# each teammate runs the command they were sent: it installs seshi, signs them in and hooks
+# up their agents; past sessions are uploaded only if they say yes
+curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh -s -- --join 'https://seshi.acme.com/join#seshi_…'
+```
+
+The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
+[deploy/compose/](deploy/compose/README.md) runs it with Docker Compose, and the Helm chart
+[`oci://ghcr.io/dosu-ai/charts/seshi`](deploy/helm/seshi)
+runs it on Kubernetes.
 
 **2. Serverless.** Nothing to run: each laptop runs the pipeline and writes its own folder of a
 shared bucket with its own key. Use it when the team trusts its laptops
@@ -108,7 +153,7 @@ shared bucket with its own key. Use it when the team trusts its laptops
 
 ```sh
 seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --admin   # an admin, once
-seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1           # each member
+seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --owner alice   # each member, with their own key
 seshi capture install
 ```
 
@@ -120,39 +165,43 @@ Everything else is in [docs/](docs/README.md).
 
 ## Supported agents
 
-| Client | Live capture | Capture state shown in | Turn off or on in the session | Upload its session files |
+| Client | Live capture | Capture state shown in | Turn off or on, or share, in the session | Upload its session files |
 |---|:-:|---|---|:-:|
 | Claude Code, including the Claude desktop app | ✓ | Status line; a chip in the desktop app | `/session-capture` | ✓ |
 | Codex CLI | ✓ | A notice when the session starts | `$session-capture` | ✓ |
-| Cursor (editor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
-| Cursor CLI | ✓ | Status line | `/session-capture` | ✓ |
+| Copilot CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
+| Antigravity CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
+| Grok Build editor (formerly Cursor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
+| Grok Build CLI (formerly Cursor CLI) | ✓ | Status line | `/session-capture` | ✓ |
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
-| Gemini CLI | — | — | — | ✓ |
+| Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
 | Devin | — | — | — | — |
 | Factory Droid | — | — | — | — |
+
+Grok Build is Cursor's new name. Its editor and CLI keep their settings in `~/.cursor`, which is
+where seshi installs its hooks. seshi does not capture Grok Build's `grok` terminal app yet.
 
 ### Cloud and managed agents
 
 | Agent | Supported | How |
 |---|:-:|---|
 | Claude Managed Agents, and Messages API calls | ✓ | A Claude Console [OpenTelemetry destination](docs/otlp.md) |
-| Claude Code, Codex or Cursor CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
+| Claude Code, Codex or Grok Build CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
-| Cursor Cloud Agents | ✓ | Hooks committed to the repository, and seshi installed and signed in by its environment setup: `seshi capture install cursor --project` ([capture.md](docs/capture.md#cursor-cloud-agents)). Tool results are not captured yet |
+| Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
 | Codex cloud, GitHub Copilot coding agent | — | |
 
 A new agent is an [integration](integrations).
 
 ## Roadmap
 
-- [x] Cursor Cloud Agents through hooks committed to the repository
-- [ ] Cursor Cloud Agents through Cursor's API, for runs whose repository has no hooks (F7)
-- [ ] Tool results in Cursor transcripts (from `postToolUse`)
+- [x] Cursor Cloud Agents through Cursor's API (F7, [docs](docs/cursor-cloud.md))
+- [x] Tool results in Grok Build transcripts (from `postToolUse`)
 - [ ] Devin Cloud sync: a source that pulls Devin cloud sessions through Devin's API
 - [x] A Python SDK for the seshi API ([`packages/py/client`](packages/py/client), [docs](docs/client.md#python-seshi))
-- [ ] Publishing the Cursor status bar extension on Open VSX (it is built and attached to each
+- [ ] Publishing the Grok Build status bar extension on Open VSX (it is built and attached to each
       release)
 
 ## Development
@@ -166,7 +215,7 @@ bun run seshi -- --help     # the binary, from source
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the repository layout and what a change needs, and
-[docs/releasing.md](docs/releasing.md) how releases are cut. The decisions behind the design are
+[RELEASING.md](RELEASING.md) how releases are cut. The decisions behind the design are
 in [docs/seshi/design-decisions.html](docs/seshi/design-decisions.html).
 
 ## License

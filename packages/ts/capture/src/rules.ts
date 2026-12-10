@@ -1,4 +1,7 @@
+import { cachedRegExp, globSource, remoteMatches, repoExcluded } from "@seshi/model/exclude";
 import type { Toggle } from "./state";
+
+export { excludePattern, normalizeRemote, remoteMatches, repoExcluded } from "@seshi/model/exclude";
 
 export interface PathRule {
   /** An absolute folder (`~` already expanded). */
@@ -14,21 +17,69 @@ export interface CaptureRules {
   /** The org rule: when not empty, only repos with a remote matching one of these patterns are
    * captured (`github.com/acme`, `github.com/acme/*`). */
   remotes: string[];
+  /** The org's exclude list: sessions in these repositories or folders are never captured. */
+  exclude: ExcludeRule[];
+  /** The org's list of places whose sessions are uploaded with their tool calls redacted
+   * (`capture.redact_tool_calls`); entries as in `exclude`. Absent in a rules cache written before
+   * it. */
+  redactToolCalls?: ExcludeRule[];
 }
 
-export const DEFAULT_RULES: CaptureRules = { enabled: true, paths: [], remotes: [] };
+/** One entry of `capture.exclude` (or `capture.redact_tool_calls`, written the same way): a
+ * repository when `repo` is set, else a folder. */
+export interface ExcludeRule {
+  /** As the admin wrote it (control characters replaced), for messages. */
+  entry: string;
+  /** A repository entry as `excludePattern` gives it (`acme/app`, `github.com/acme/*`). */
+  repo?: string;
+  /** A folder entry, `~` expanded. */
+  path?: string;
+  /** That folder with symbolic links resolved (up to its first wildcard), when it differs. */
+  real?: string;
+  /** Where the entry came from: the server's list (`[capture] exclude`, fetched by the
+   * uploader), or this machine's CLI config (`capture.exclude`) when unset. */
+  from?: "server";
+  /** For an entry of the server's list: the server the copy came from. */
+  server?: string;
+}
+
+export const DEFAULT_RULES: CaptureRules = {
+  enabled: true,
+  paths: [],
+  remotes: [],
+  exclude: [],
+  redactToolCalls: [],
+};
 
 export interface RepoConfig {
   capture?: boolean;
   visibility?: "org" | "owner";
+  /** `[labels]`: plain strings only, the fallback under the CLI config's (`resolveLabels`). */
+  labels?: Record<string, string>;
+  /** Why labels of the file were left out (an `env` reference, not a string): they never turn
+   * capture off. */
+  labelProblems?: string[];
   /** The file could not be read: capture is off there until it is fixed (fail closed). */
   invalid?: string;
+}
+
+/** A worktree folder as a session in its main checkout would have it: its path there and that
+ * path with the checkout's links resolved. A folder reached through a link has one per name;
+ * `worktree` groups them. */
+export interface CheckoutFolder {
+  checkout: string;
+  worktree: string;
+  cwd: string;
+  real?: string;
 }
 
 export interface Place {
   cwd?: string;
   /** `cwd` with symbolic links resolved, when it differs. */
   real?: string;
+  /** For a folder in a git worktree outside its main checkout (such as the GitHub Copilot app's),
+   * or in a submodule of one: the same folder in each main checkout, nearest first. */
+  checkoutFolders?: CheckoutFolder[];
   repo?: {
     root: string;
     /** The repository's name: its main checkout's folder, also for a worktree of it. */
@@ -37,6 +88,12 @@ export interface Place {
     /** Its remotes, as `host/path` (`github.com/acme/app`). */
     remotes: string[];
     branch?: string;
+    /** Its `origin` remote, else its first, as `host/path`; none when that remote is a local
+     * folder. What the uploader sends as the session's `repo`. */
+    remote?: string;
+    /** The working folder relative to the root (`packages/api`, `/`-separated); none at the
+     * root. */
+    path?: string;
   };
 }
 
@@ -66,11 +123,19 @@ export interface Decision {
   capture: boolean;
   level: Level;
   reason: string;
+  /** Set when an entry of the exclude list decided: the entry, and whether it is the server's
+   * list or this machine's CLI config. */
+  excluded?: { entry: string; from: "server" | "config"; server?: string };
   /** Set when a pause stops the session (`level: "pause"`): the transcript offset it stops at.
    * What lies before it may still be sent again (a whole-log resend after a 409, a moved
    * transcript, a replace); nothing past it ever is. A caller that keeps state records it as the
    * session's `frozen` offset, so the session stays stopped after the pause ends. */
   frozen?: number;
+  /** Set when what is sent of the session goes with its tool calls redacted
+   * (`capture.redact_tool_calls`): why, naming the entry. */
+  redact_tool_calls?: string;
+  /** With it: the entry, and whether it is the server's list or this machine's CLI config. */
+  redacted?: { entry: string; from: "server" | "config"; server?: string };
 }
 
 /** A pause, from `seshi capture pause` to its end (`until`; none while it is open-ended). */
@@ -100,45 +165,8 @@ export interface DecideInput {
   /** The other folders the session was seen in: a shared rule that turns any of them off turns
    * the session off (a session that left an excluded repo carries what it did there). */
   seen?: Place[];
-}
-
-/** `remote` (`https://github.com/acme/app.git`, `git@github.com:acme/app`, `ssh://…`) as
- * `host/path`: lowercase host, no user, no port, no `.git`, no trailing slash. */
-export function normalizeRemote(remote: string): string {
-  let text = remote.trim();
-  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.exec(text);
-  if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    text = `${(scp[1] as string).toLowerCase()}/${scp[2]}`;
-  } else {
-    const url = tryParseUrl(text);
-    if (url) text = `${url.hostname.toLowerCase()}${url.pathname}`;
-  }
-  return text.replace(/\/+$/, "").replace(/\.git$/, "");
-}
-
-function tryParseUrl(text: string): URL | undefined {
-  try {
-    return new URL(text);
-  } catch {
-    return undefined;
-  }
-}
-
-/** Whether a normalized remote matches a pattern: `*` stands for one path segment (or part of
- * one), `**` for any number; a pattern with no wildcard also matches everything under it. */
-export function remoteMatches(remote: string, pattern: string): boolean {
-  const target = normalizeRemote(pattern);
-  if (!target.includes("*")) return remote === target || remote.startsWith(`${target}/`);
-  const source = target
-    .split("**")
-    .map((part) =>
-      part
-        .split("*")
-        .map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-        .join("[^/]*"),
-    )
-    .join(".*");
-  return new RegExp(`^${source}$`).test(remote);
+  /** The session is a subagent's (it has a parent session). */
+  subagent?: boolean;
 }
 
 /** Whether `folder` is `base` or inside it (whole path segments only). Folders are compared as
@@ -155,25 +183,170 @@ export function within(folder: string, base: string, platform: NodeJS.Platform):
   return f.startsWith(b.endsWith(sep) ? b : `${b}${sep}`);
 }
 
-/** The folder rule for `place`: the longest one it is in. */
+/** Whether `folder` is in a folder entry of `capture.exclude` (`~` already expanded): `base` and
+ * everything under it, `*` matching within one path segment and `**` across any number. */
+export function folderExcluded(folder: string, base: string, platform: NodeJS.Platform): boolean {
+  if (!base.includes("*")) return within(folder, base, platform);
+  const norm = (p: string) => {
+    const slashed = platform === "win32" ? p.replace(/\\/g, "/") : p;
+    return slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
+  };
+  const flags = platform === "win32" ? "i" : "";
+  return cachedRegExp(`^${globSource(norm(base))}(?:/.*)?$`, flags).test(norm(folder));
+}
+
+/** The longer of a rule's folders (its path, its real path) that `place`'s folder or real
+ * folder is in, by `inside`. */
+function longestBase(
+  place: Place,
+  rule: { path?: string; real?: string },
+  inside: (folder: string, base: string) => boolean,
+): string | undefined {
+  let best: string | undefined;
+  for (const base of [rule.path, rule.real]) {
+    if (base === undefined || (best !== undefined && base.length <= best.length)) continue;
+    if ([place.cwd, place.real].some((f) => f !== undefined && inside(f, base))) best = base;
+  }
+  return best;
+}
+
+/** The entry of `capture.exclude` that `place` is in, if any: its folder (or that folder with
+ * symbolic links resolved) is under a folder entry, or one of its repo's remotes matches a
+ * repository entry. */
+export function excludedBy(
+  rules: CaptureRules,
+  place: Place,
+  platform: NodeJS.Platform,
+): ExcludeRule | undefined {
+  return listedIn(rules.exclude, place, platform);
+}
+
+/** The entry of `capture.redact_tool_calls` that `place` is in, if any, matched as
+ * `excludedBy` matches. */
+export function toolCallsRedactedBy(
+  rules: CaptureRules,
+  place: Place,
+  platform: NodeJS.Platform,
+): ExcludeRule | undefined {
+  return listedIn(rules.redactToolCalls ?? [], place, platform);
+}
+
+/** A worktree's folders in its main checkouts, grouped by worktree. They keep sessions out and give
+ * folder labels, but never turn capture on: a `.git` file can name any checkout. */
+export function inCheckouts(
+  place: Place,
+): { worktree: string; checkout: string; folders: Place[] }[] {
+  const byWorktree = new Map<string, { worktree: string; checkout: string; folders: Place[] }>();
+  for (const { worktree, checkout, cwd, real } of place.checkoutFolders ?? []) {
+    const group = byWorktree.get(worktree) ?? { worktree, checkout, folders: [] };
+    group.folders.push({ cwd, ...(real ? { real } : {}) });
+    byWorktree.set(worktree, group);
+  }
+  return [...byWorktree.values()];
+}
+
+function listedIn(
+  entries: readonly ExcludeRule[],
+  place: Place,
+  platform: NodeJS.Platform,
+): ExcludeRule | undefined {
+  const remotes = place.repo?.remotes ?? [];
+  const mirrors = inCheckouts(place).flatMap((c) => c.folders);
+  return entries.find((rule) => {
+    const repo = rule.repo;
+    if (repo !== undefined) return remotes.some((r) => repoExcluded(r, repo));
+    const inside = (f: string, b: string) => folderExcluded(f, b, platform);
+    return [place, ...mirrors].some((p) => longestBase(p, rule, inside) !== undefined);
+  });
+}
+
+/** How long the folder of `rule` (its path, or its real path) that `place` is in is, as
+ * `[[capture.paths]]` matches; undefined when `place` is in neither. */
+export function folderMatch(
+  place: Place,
+  rule: { path: string; real?: string },
+  platform: NodeJS.Platform,
+): number | undefined {
+  return longestBase(place, rule, (f, b) => within(f, b, platform))?.length;
+}
+
+/** The folder rule for `place`: the longest one it is in. A worktree is also off where its main
+ * checkout's longest rule turns capture off, unless a rule in the worktree turns it on as deep
+ * below the worktree as that one is below the checkout, or deeper. */
 export function folderRule(
   rules: CaptureRules,
   place: Place,
   platform: NodeJS.Platform,
 ): PathRule | undefined {
-  const candidates = [place.cwd, place.real].filter((p): p is string => p !== undefined);
+  const own = longestRule(rules, [place], platform);
+  if (own?.capture === false) return own;
+  for (const { worktree, checkout, folders } of inCheckouts(place)) {
+    const there = longestRule(rules, folders, platform);
+    if (there?.capture !== false) continue;
+    const depth = own ? ruleDepth(own, worktree, platform) : -1;
+    if (depth < 0 || depth < ruleDepth(there, checkout, platform)) return there;
+  }
+  return own;
+}
+
+/** How many folders below `root` `rule`'s folder (its path or real path) is, 0 at `root`; -1
+ * when it is not in `root`. */
+export function ruleDepth(
+  rule: { path?: string; real?: string },
+  root: string,
+  platform: NodeJS.Platform,
+): number {
+  const segments = (path: string) => path.split(/[\\/]+/).filter(Boolean).length;
+  let depth = -1;
+  for (const base of [rule.path, rule.real]) {
+    if (base !== undefined && within(base, root, platform)) {
+      depth = Math.max(depth, segments(base) - segments(root));
+    }
+  }
+  return depth;
+}
+
+/** The longest folder rule any of `places` is in. */
+function longestRule(
+  rules: CaptureRules,
+  places: readonly Place[],
+  platform: NodeJS.Platform,
+): PathRule | undefined {
   let best: { rule: PathRule; length: number } | undefined;
   for (const rule of rules.paths) {
-    for (const base of [rule.path, rule.real].filter((p): p is string => p !== undefined)) {
-      if (candidates.some((c) => within(c, base, platform))) {
-        if (!best || base.length > best.length) best = { rule, length: base.length };
+    for (const place of places) {
+      const base = longestBase(place, rule, (f, b) => within(f, b, platform));
+      if (base !== undefined && (!best || base.length > best.length)) {
+        best = { rule, length: base.length };
       }
     }
   }
   return best?.rule;
 }
 
-function sharedExclusion(rules: CaptureRules, place: Place): Decision | undefined {
+function sharedExclusion(
+  rules: CaptureRules,
+  place: Place,
+  platform: NodeJS.Platform,
+): Decision | undefined {
+  const excluded = excludedBy(rules, place, platform);
+  if (excluded) {
+    const from = excluded.from ?? "config";
+    const where =
+      from === "config"
+        ? "capture.exclude"
+        : `${excluded.server ?? "the server"}'s [capture] exclude`;
+    return {
+      capture: false,
+      level: "org",
+      reason: `the org excludes ${excluded.entry} (${where})`,
+      excluded: {
+        entry: excluded.entry,
+        from,
+        ...(excluded.server !== undefined ? { server: excluded.server } : {}),
+      },
+    };
+  }
   if (rules.remotes.length > 0) {
     const remotes = place.repo?.remotes ?? [];
     if (!remotes.some((r) => rules.remotes.some((p) => remoteMatches(r, p)))) {
@@ -236,20 +409,28 @@ const unknownFolder: LevelRule = (input) =>
         reason: "where the session ran is not known, so its repo's rules cannot be checked",
       };
 
-const sharedRulesHere: LevelRule = (input) => sharedExclusion(input.rules, input.place);
+const sharedRulesHere: LevelRule = (input, platform) =>
+  sharedExclusion(input.rules, input.place, platform);
 
-const sharedRulesSeen: LevelRule = (input) => {
+/** The first other folder the session was seen in where `check` finds something, as what it
+ * found and that folder's name (its repo's root, else the folder). */
+function firstSeenWhere<T>(
+  input: DecideInput,
+  check: (place: Place) => T | undefined,
+): { found: T; where: string } | undefined {
   for (const other of input.seen ?? []) {
     if (other.cwd === undefined || other.cwd === input.place.cwd) continue;
-    const excluded = sharedExclusion(input.rules, other);
-    if (excluded) {
-      return {
-        ...excluded,
-        reason: `it also ran in ${other.repo?.root ?? other.cwd}, where ${excluded.reason}`,
-      };
-    }
+    const found = check(other);
+    if (found !== undefined) return { found, where: other.repo?.root ?? other.cwd };
   }
   return undefined;
+}
+
+const sharedRulesSeen: LevelRule = (input, platform) => {
+  const seen = firstSeenWhere(input, (other) => sharedExclusion(input.rules, other, platform));
+  return seen
+    ? { ...seen.found, reason: `it also ran in ${seen.where}, where ${seen.found.reason}` }
+    : undefined;
 };
 
 const sessionOff: LevelRule = (input) =>
@@ -336,9 +517,54 @@ const PRECEDENCE: readonly LevelRule[] = [
 ];
 
 export function decide(input: DecideInput, platform: NodeJS.Platform = process.platform): Decision {
+  let decision: Decision | undefined;
   for (const level of PRECEDENCE) {
-    const decision = level(input, platform);
-    if (decision) return decision;
+    decision = level(input, platform);
+    if (decision) break;
   }
-  return globalLevel(input.rules);
+  decision ??= globalLevel(input.rules);
+  const sends = decision.capture || decision.frozen !== undefined;
+  const redacting = sends ? toolCallsRedacted(input, platform) : undefined;
+  if (redacting && input.subagent) {
+    // A subagent's whole session is its parent's tool call: its prompt is the call's input and
+    // its last reply the call's result. The parent's log keeps the call's name, id and failure.
+    return {
+      capture: false,
+      level: "org",
+      reason: `a subagent's session is its parent's tool call, and ${redacting.reason}`,
+    };
+  }
+  return redacting
+    ? { ...decision, redact_tool_calls: redacting.reason, redacted: redacting.redacted }
+    : decision;
+}
+
+/** Why the session's tool calls are redacted, when they are: it ran in a place the org lists in
+ * `capture.redact_tool_calls`, here or in any other folder it was seen in (what it did there
+ * stays in it wherever it goes next). Exclusion is decided first, so it wins. */
+function toolCallsRedacted(
+  input: DecideInput,
+  platform: NodeJS.Platform,
+): { reason: string; redacted: NonNullable<Decision["redacted"]> } | undefined {
+  const found = (entry: ExcludeRule) => {
+    const from: "server" | "config" = entry.from ?? "config";
+    const where =
+      from === "config"
+        ? "capture.redact_tool_calls"
+        : `${entry.server ?? "the server"}'s [capture] redact_tool_calls`;
+    return {
+      reason: `the org redacts tool calls in ${entry.entry} (${where})`,
+      redacted: {
+        entry: entry.entry,
+        from,
+        ...(entry.server !== undefined ? { server: entry.server } : {}),
+      },
+    };
+  };
+  const here = toolCallsRedactedBy(input.rules, input.place, platform);
+  if (here) return found(here);
+  const seen = firstSeenWhere(input, (other) => toolCallsRedactedBy(input.rules, other, platform));
+  if (!seen) return undefined;
+  const there = found(seen.found);
+  return { ...there, reason: `it also ran in ${seen.where}, where ${there.reason}` };
 }

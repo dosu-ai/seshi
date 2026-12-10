@@ -72,7 +72,12 @@ afterEach(async () => {
   await vi.waitFor(() => {
     expect(pids.filter((pid) => pid !== undefined && running(pid))).toEqual([]);
   }, 10_000);
-  rmSync(home, { recursive: true, force: true });
+  // Windows can hold the folder for a moment after pi's last process exits: removing it then
+  // throws EBUSY, so try again for a few seconds.
+  await vi.waitFor(() => rmSync(home, { recursive: true, force: true }), {
+    timeout: 5_000,
+    interval: 100,
+  });
 });
 
 describe("pi's hooks, from seshi's extension (F9.2)", () => {
@@ -104,6 +109,11 @@ describe("pi's hooks, from seshi's extension (F9.2)", () => {
       request: { action: "off", session: which },
     });
     expect(command("/session-capture on")?.request?.action).toBe("on");
+    expect(command("/session-capture share")).toEqual({
+      captures: [],
+      request: { action: "share", session: which },
+    });
+    expect(command("/session-capture unshare")?.request?.action).toBe("unshare");
     expect(command("/session-capture")).toEqual({ captures: [], announce: which });
     // An argument it does not know changes nothing, and says so.
     expect(command("/session-capture pause 2h")).toEqual({ captures: [], say: UNKNOWN_COMMAND });
@@ -181,7 +191,7 @@ describe("seshi capture install pi", () => {
     const path = extensionPath(host);
     expect(await piInstaller.install(context())).toMatchObject({ changed: [path] });
     const text = readFileSync(path, "utf8");
-    expect(text.startsWith(`// ${EXTENSION_MARKER} v3`)).toBe(true);
+    expect(text.startsWith(`// ${EXTENSION_MARKER} v4`)).toBe(true);
     expect(text).toContain('const SESHI = ["/opt/seshi/bin/seshi"];');
     expect(await piInstaller.install(context())).toEqual({ changed: [], notes: [] });
     expect(await piInstaller.status(context())).toMatchObject({ installed: true, notes: [] });
@@ -205,6 +215,26 @@ describe("seshi capture install pi", () => {
     expect(await piInstaller.uninstall(context())).toEqual({ changed: [], notes: [] });
     expect(readFileSync(path, "utf8")).toBe("export default function () {}\n");
     expect(piInstaller.detect({ ...host, home: join(home, "nobody") })).toBe(false);
+    expect(await piInstaller.plan?.(context())).toEqual({
+      files: [],
+      notes: [expect.stringContaining(`${path} is not seshi's`)],
+    });
+  });
+
+  it("plans what install writes, writing nothing", async () => {
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    const path = extensionPath(host);
+    const plan = await piInstaller.plan?.(context());
+    expect(existsSync(path)).toBe(false);
+    expect(plan?.files.map((f) => [f.path, f.action])).toEqual([[path, "create"]]);
+    expect(plan?.notes).toEqual([expect.stringContaining("restart pi")]);
+    await piInstaller.install(context());
+    expect(await piInstaller.plan?.(context())).toMatchObject({
+      files: [{ path, action: "unchanged" }],
+      notes: [],
+    });
+    const moved = { ...context(), command: ["/usr/local/bin/seshi"] };
+    expect((await piInstaller.plan?.(moved))?.files[0]?.action).toBe("modify");
   });
 });
 

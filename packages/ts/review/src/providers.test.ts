@@ -75,6 +75,20 @@ describe("AnthropicProvider", () => {
     expect(auth).toContain("sk-ant-test");
   });
 
+  it("counts a request's tokens with the same prompt, records and output format", async () => {
+    const server = fakeProviderServer({ countTokens: () => 1234 });
+    servers.push(server);
+    expect(await provider(server, { effort: "low" }).countTokens(REQUEST)).toBe(1234);
+    const [request] = server.requests;
+    expect(request?.path).toBe("/v1/messages/count_tokens");
+    expect(request?.body).toEqual({
+      model: "claude-haiku-5-5",
+      system: "judge these",
+      messages: [{ role: "user", content: '{"records":[]}' }],
+      output_config: { format: { type: "json_schema", schema: DECISION_SCHEMA }, effort: "low" },
+    });
+  });
+
   it("sends no effort unless the step sets one", async () => {
     const server = serve(() => ({ answer: { label: "allow" } }));
     await provider(server).complete(REQUEST);

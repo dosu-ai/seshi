@@ -1,7 +1,7 @@
 # Installing seshi
 
-seshi is one binary (X2.2): the CLI, the hooks agents call and the server. Every channel ships
-the same compiled file, built once per release (F8.4):
+seshi is one binary: the CLI, the hooks agents call and the server. Every channel ships
+the same compiled file, built once per release:
 
 | Channel | Command | Updates |
 |---|---|---|
@@ -9,7 +9,7 @@ the same compiled file, built once per release (F8.4):
 | Install script (Windows) | `irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 \| iex` | Run it again |
 | npm | `npm i -g @dosu/seshi`, or `npx @dosu/seshi …` | `npm i -g @dosu/seshi@latest` |
 | GitHub release | Download the archive for your platform and `SHA256SUMS` | By hand |
-| Docker (the server) | `docker run ghcr.io/dosu-ai/seshi` ([server.md](server.md)) | New tag |
+| Docker (the server) | `docker run ghcr.io/dosu-ai/seshi`, or the Compose kit in [`deploy/compose/`](../deploy/compose/README.md) ([server.md](server.md)) | New tag |
 
 Homebrew, and signed or notarized binaries, come later.
 
@@ -27,6 +27,13 @@ Homebrew, and signed or notarized binaries, come later.
 Each archive holds `seshi` (`seshi.exe` on Windows) and `LICENSE`. The x64 builds run on any
 x64 CPU, including older ones without AVX2 and Intel builds under Rosetta 2, though the install
 script picks the native build on Apple silicon.
+
+A server that keeps its search index in object storage (`search.backend = "lance"`,
+[search.md](search.md#a-shared-index-lancedb)) needs the **server build**, which carries
+LanceDB's native library: the container image, or `seshi-server-linux-x64.tar.gz` and
+`seshi-server-linux-arm64.tar.gz` from the release (about 340 MB and 550 MB unpacked, against
+about 120 MB). Everything else, the server with SQLite search included, runs on the archives
+above.
 
 Linux binaries need glibc. Alpine and other musl systems are not supported yet: the install
 script and the npm launcher say so rather than install a binary that cannot start. Run the
@@ -56,6 +63,7 @@ curl -fsSL …/install.sh | sh -s -- --version 1.2.3 --dir /usr/local/bin --no-m
 | `--version <X.Y.Z>` | A release; the latest by default |
 | `--dir <folder>` | Where to put `seshi` |
 | `--no-modify-path` | Never edit a startup file; just say when the folder is not on `PATH` |
+| `--join <link>` | Then join a team with the invite link an admin sent: runs `seshi join <link>` ([cli.md](cli.md#joining-with-an-invite)) |
 | `--base-url <url>` | Where releases are, for a mirror: `<url>/latest/download/<asset>` and `<url>/download/v<X.Y.Z>/<asset>`. `https://github.com/dosu-ai/seshi/releases` by default |
 
 It needs `curl` (or `wget`), `tar`, and one of `sha256sum`, `shasum` or `openssl`.
@@ -84,7 +92,8 @@ With options:
 & ([scriptblock]::Create((irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1))) -Version 1.2.3 -NoModifyPath
 ```
 
-Parameters: `-Version`, `-InstallDir`, `-NoModifyPath`, `-BaseUrl` (as the shell script's).
+Parameters: `-Version`, `-InstallDir`, `-NoModifyPath`, `-BaseUrl`, `-Join` (as the shell
+script's).
 
 ## npm
 
@@ -123,11 +132,19 @@ tar -xzf seshi-linux-x64.tar.gz
 
 On Windows: `(Get-FileHash seshi-windows-x64.zip -Algorithm SHA256).Hash` against its line.
 
+## Every machine in a fleet
+
+To install seshi on every developer machine with an MDM (Jamf, Iru, Intune, Workspace ONE),
+run the install script as root with `--dir /opt/seshi/bin --no-modify-path` (Windows:
+`-InstallDir "$env:ProgramFiles\seshi" -NoModifyPath`), then `seshi managed install`, which sets
+it up for every user: [fleet.md](fleet.md), with ready scripts in
+[`deploy/mdm/`](../deploy/mdm/README.md).
+
 ## Credentials on headless machines
 
 `seshi login` keeps credentials in the OS keychain (macOS Keychain, Windows Credential
 Manager, the Secret Service on Linux), falling back to `credentials.json` (mode 0600) where
-there is none ([cli.md](cli.md#signing-in-f82)). On a CI runner or a container whose keychain
+there is none ([cli.md](cli.md#signing-in)). On a CI runner or a container whose keychain
 prompts or hangs instead of refusing, set `keychain = false` in the CLI config, or
 `SESHI_KEYCHAIN=false`, to use the file directly.
 

@@ -6,7 +6,10 @@ import { parseJsonFile, type SecretBackend, writePrivateFile } from "./secrets";
 export const LOGINS_FILE = "logins.json";
 export const SECRETS_FILE = "credentials.json";
 
-export type LoginMode = "oidc" | "org_key" | "token";
+/** How a login proves who it is. `proxy` keeps no secret: the network's egress proxy adds the
+ * credential to every request to the server (a Claude Code cloud environment's network secret),
+ * so seshi sends none. */
+export type LoginMode = "oidc" | "org_key" | "token" | "proxy";
 export type SecretName = "org_key" | "token" | "session" | "refresh" | "device";
 const SECRET_NAMES: readonly SecretName[] = ["org_key", "token", "session", "refresh", "device"];
 
@@ -23,7 +26,16 @@ export interface LoginProfile {
   /** The credential's id, never its secret. */
   credential_id?: string;
   /** With an IdP: where to renew the session token. */
-  oidc?: { issuer: string; client_id: string; token_endpoint: string; flow: "device" | "browser" };
+  oidc?: {
+    issuer: string;
+    client_id: string;
+    /** An installed app's secret the IdP wants (Google); the server hands it to anyone. */
+    client_secret?: string;
+    token_endpoint: string;
+    flow: "device" | "browser";
+  };
+  /** Signed in with GitHub: the GitHub token, kept as `refresh`, is exchanged again to renew. */
+  github?: { url: string; client_id: string };
   /** The session token's times (X5.3: a delete needs one issued in the last 10 minutes). */
   session?: { issued_at: string; expires_at: string };
   delete_fresh_seconds?: number;
@@ -138,17 +150,18 @@ export class Logins {
     return saved;
   }
 
-  /** Change a server's profile; the secrets given are written, the rest kept. */
+  /** Change a server's profile; the secrets given are written (deleted when null), the rest
+   * kept. */
   async update(
     server: string,
     patch: Partial<Omit<LoginProfile, "server">>,
-    secrets: Partial<Record<SecretName, string>> = {},
+    secrets: Partial<Record<SecretName, string | null>> = {},
   ): Promise<LoginProfile | undefined> {
     const key = normalizeServer(server);
     for (const [name, value] of Object.entries(secrets)) {
-      if (value !== undefined) {
-        await this.secrets.set(Logins.secretName(key, name as SecretName), value);
-      }
+      const secretName = Logins.secretName(key, name as SecretName);
+      if (value === null) await this.secrets.delete(secretName);
+      else if (value !== undefined) await this.secrets.set(secretName, value);
     }
     const file = this.read();
     const current = file.logins[key];

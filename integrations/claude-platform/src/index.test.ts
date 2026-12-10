@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readExportRequest } from "@seshi/formats";
+import { OTLP_GENAI, otlpGenAiFormat, readExportRequest } from "@seshi/formats";
 import type { ReceivedSpan, SpanAttribute } from "@seshi/model";
 import { describe, expect, it } from "vitest";
-import { OTLP_GENAI_FORMAT } from "./index";
+import { anthropicAttributes } from "./index";
+
+const OTLP_GENAI_FORMAT = otlpGenAiFormat({ name: OTLP_GENAI, mappers: [anthropicAttributes] });
 
 const FIXTURES = join(import.meta.dirname, "..", "testdata", "otlp");
 const text = (name: string) => readFileSync(join(FIXTURES, `${name}.otlp.json`), "utf8");
@@ -79,12 +81,12 @@ describe("the Claude Platform integration", () => {
   it("finds no content in a metadata-only destination's spans (F4.5)", () => {
     const groups = spansOf("managed-agents-metadata-only");
     expect(groups.flatMap((g) => g.spans).length).toBe(10);
-    expect(groups.some((g) => g.spans.some((sp) => adapter.hasContent(sp, g.resource)))).toBe(
-      false,
-    );
+    expect(
+      groups.some((g) => g.spans.some((sp) => adapter.content(sp, g.resource) === "present")),
+    ).toBe(false);
     expect(
       spansOf("managed-agents-session").some((g) =>
-        g.spans.some((sp) => adapter.hasContent(sp, g.resource)),
+        g.spans.some((sp) => adapter.content(sp, g.resource) === "present"),
       ),
     ).toBe(true);
   });
@@ -155,7 +157,11 @@ describe("anthropicAttributes", () => {
     expect(part.llm_call).toMatchObject({
       stop_reason: "max_tokens",
       request_id: "req_1",
-      usage: { input_tokens: 10, cache_creation_input_tokens: 7 },
+      usage: {
+        input_tokens: 10,
+        cache_creation_input_tokens: 7,
+        cache_creation_1h_input_tokens: 4,
+      },
       parameters: {
         thinking: "enabled",
         thinking_budget_tokens: 2048,
@@ -163,6 +169,30 @@ describe("anthropicAttributes", () => {
         served_tier: "standard",
       },
     });
+  });
+
+  it("marks a request whose content the destination cut as truncated", () => {
+    const request = (id: string, truncated: boolean) =>
+      span(
+        "anthropic.messages.create",
+        [
+          s("gen_ai.operation.name", "chat"),
+          s("gen_ai.request.model", "claude-x"),
+          s("gen_ai.response.id", id),
+          s(
+            "gen_ai.output.messages",
+            JSON.stringify([{ role: "assistant", parts: [{ type: "text", content: id }] }]),
+          ),
+          { key: "gen_ai.usage.input_tokens", value: { intValue: 10 } },
+          { key: "anthropic.content.truncated", value: { boolValue: truncated } },
+        ],
+        { spanId: id.padStart(16, "0") },
+      );
+    const parts = [request("a1", true), request("b2", false)].map((sp) =>
+      adapter.normalize(sp, []),
+    );
+    const { llm_calls } = adapter.assemble(parts, { source: OTLP_GENAI });
+    expect(llm_calls.map((c) => c.truncated)).toEqual([true, undefined]);
   });
 
   it("writes an outcome evaluation's explanation as an observation", () => {

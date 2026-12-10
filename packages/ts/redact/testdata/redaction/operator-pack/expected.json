@@ -62,7 +62,7 @@
     "c3": "secret-output"
   },
   "summary": {
-    "rule_set": "e8e035986c6910ee7ecd005efa775cf9ebf94ad9c63f23737e2f5c4d473f015e",
+    "rule_set": "6d7bd5fbd0126a8cb841f4ee604b289107f772332133e227c94e482110ceb8d3",
     "counts": {
       "acme-key": 2,
       "acme-master-key": 1,

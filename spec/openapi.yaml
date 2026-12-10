@@ -14,17 +14,18 @@ info:
     the JSON Schemas in `schemas/`, which these components reference. A reader can read the
     bucket, or ask for a trace rendered as Letta, OTLP or ATIF (`GET …/trace?format=`).
 
-    Every request but `/healthz`, `/v1/auth/config` and `/v1/auth/exchange` carries
+    Every request but `/healthz`, `/readyz`, `/join`, `/v1/auth/config`, `/v1/auth/exchange` and
+    `/v1/auth/invites/redeem` carries
     `Authorization: Bearer <token>` (X5): the org key with the caller's username in
     `X-Seshi-User`, a session, device, admin or service token, or a static token from config.
     The credential names the caller's owner ID and carries scopes (`sessions:write`,
-    `sessions:read`, `sessions:delete`, `search`, `sources:admin`, `tokens:admin`). A caller
+    `sessions:read`, `sessions:delete`, `search`, `sources:admin`, `tokens:admin`, `sql`). A caller
     writes only its own sessions; it reads its own and those whose visibility is `org`, or
     everything as an admin or a service reader. Reads take `?owner=` to read another owner's
     sessions; a session the caller may not read answers `404`. Request bodies may be sent
     `Content-Encoding: gzip`.
 
-    The TypeScript SDK's `HttpSessionDB` maps the error responses back to the errors its store
+    The TypeScript SDK's `HttpSeshi` maps the error responses back to the errors its store
     backend throws: `409 offset_mismatch` to `OffsetMismatch`, `409 conflict` to
     `SessionConflict`, `403 forbidden` to `Forbidden`, `422` to `SessionRejected`, `502` to
     `StoreError`; everything else is a `ServerError`. A server implementing this
@@ -50,8 +51,10 @@ tags:
   - name: tokens
   - name: admin
   - name: redaction
+  - name: capture
   - name: otlp
   - name: search
+  - name: sql
 
 paths:
   /healthz:
@@ -75,6 +78,46 @@ paths:
                     description: The server's release.
               example: { ok: true, version: "0.1.1" }
 
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness.
+      operationId: ready
+      security: []
+      responses:
+        "200":
+          description: The server is ready to serve requests (and its search index is ready, when search is enabled on an API instance).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, version]
+                properties:
+                  ok: { const: true }
+                  version:
+                    type: string
+                    description: The server's release.
+              example: { ok: true, version: "0.32.0" }
+        "503":
+          description: The search index is still building or unavailable.
+          headers:
+            Retry-After:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, version, reason]
+                properties:
+                  ok: { const: false }
+                  version:
+                    type: string
+                    description: The server's release.
+                  reason:
+                    type: string
+                    description: Why the instance is not ready (e.g. index_building or index_unavailable).
+              example: { ok: false, version: "0.32.0", reason: "index_building" }
+
   /v1/auth/config:
     get:
       tags: [auth]
@@ -94,15 +137,19 @@ paths:
   /v1/auth/exchange:
     post:
       tags: [auth]
-      summary: Exchange an IdP ID token for seshi tokens.
+      summary: Exchange an IdP ID token, or a GitHub token, for seshi tokens.
       operationId: exchange
       description: |
-        Checks the ID token against the IdP's published keys: signature, issuer, audience
-        (`auth.oidc.audience`, else the client id), expiry, and `nonce` when either side has
-        one (X5.2). Answers a session token (one hour) and, when the request names a
-        `machine`, a device token for it (90 days); a device token earlier issued for that
-        machine is revoked. The owner ID is the ID token's `owner_claim` (X5.8); the role is
-        admin for members of `admin_group` or emails on `admins` (X5.3).
+        With `auth.oidc`, takes `id_token` and checks it against the IdP's published keys:
+        signature, issuer, audience (`auth.oidc.audience`, else the client id), expiry,
+        `nonce` when either side has one (X5.2), and with `hosted_domains` the `hd` claim
+        (Google Workspace). With `auth.github`, takes `github_token` and asks GitHub whose it is,
+        that they are an active member of one of `orgs`, and, with the app's client secret,
+        that the token was issued to the server's app. Answers a session token (one hour) and,
+        when the request names a `machine`, a device token for it (90 days); a device token
+        earlier issued for that machine is revoked. The owner ID is the ID token's
+        `owner_claim`, or the GitHub login lowercased (or user id) (X5.8); the role is admin for
+        members of `admin_group` or `admin_team`, or emails on `admins` (X5.3).
       security: []
       requestBody:
         required: true
@@ -126,6 +173,60 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/auth/invites/redeem:
+    post:
+      tags: [auth]
+      summary: Use up an invite and sign in on one machine.
+      operationId: redeemInvite
+      description: |
+        An invite (`POST /v1/tokens {kind: invite}`) is single-use and expires (7 days unless
+        the admin says otherwise, at most 30); it is never a credential itself. On a server
+        without an IdP the invite names its owner, and the answer is a device token for them
+        that uploads, reads and searches and does not expire (revoke it to take it back). On a
+        server with an IdP the request carries the same sign-in as `/v1/auth/exchange`, the
+        answer is the same, and an invite that names an owner or an email takes only that
+        person; the wrong person does not use it up. Two redemptions at once: one wins.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RedeemRequest" }
+      responses:
+        "200":
+          description: The seshi tokens, each shown once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RedeemResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: "`unauthorized`: the invite was used, revoked or expired, or the ID token does not check out."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: "`forbidden`: the invite is for someone else than who signed in."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /join:
+    get:
+      tags: [auth]
+      summary: The page an invite link opens.
+      operationId: joinPage
+      description: |
+        An invite link is `<server>/join#<invite>`. The invite is in the fragment, which a
+        browser never sends, so this page is the same for everyone: it shows the one command
+        that installs seshi and runs `seshi join` with the link.
+      security: []
+      responses:
+        "200":
+          description: The page.
+          content:
+            text/html:
+              schema: { type: string }
 
   /v1/me:
     get:
@@ -171,6 +272,260 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "502": { $ref: "#/components/responses/StorageError" }
 
+  /v1/owners/{owner}/sessions/{archive_id}:
+    parameters:
+      - $ref: "#/components/parameters/owner_folder"
+      - $ref: "#/components/parameters/archive_id"
+    get:
+      tags: [sessions]
+      summary: The session's pointer, by owner and archive id.
+      operationId: getSessionByArchive
+      description: |
+        The session `GET /v1/sessions/{format}/{session_id}` answers, addressed as the store
+        files it: for a reader that holds the owner and archive id a change entry, a search
+        result or a listing names. The owner is that folder exactly, no aliases folded in, and
+        there is no default. `404` for a stub (F3.4: no trace yet, its first upload dropped by
+        model review), as for its trace, export and reviews, and for a session the caller may
+        not read.
+
+        Any credential reads its own owner's sessions, being their owner, without
+        `sessions:read`: a device token reads the sessions it uploaded (X5.10). Another
+        owner's need `sessions:read`; a credential without it finds none of them, shared or
+        not, so they are `404` (never `403`), as for a session that is not there.
+      responses:
+        "200":
+          description: The session's `metadata.json`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionMetadata" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/owners/{owner}/sessions/{archive_id}/events:
+    parameters:
+      - $ref: "#/components/parameters/owner_folder"
+      - $ref: "#/components/parameters/archive_id"
+    get:
+      tags: [sessions]
+      summary: Part of the session's events, by owner and archive id.
+      operationId: getEventsByArchive
+      description: |
+        Part of the session's events, read from its stored traces (`read_session`). Events are
+        numbered by `seq`: their place in the session's current trace chain (its last whole
+        upload and the continuations after it), from 0 across its traces. A replace starts a
+        new chain, so `seq`s hold while the head does: every answer names it
+        (`session.head`), and `head` refuses a changed session. The session's header gives
+        its agent, repository, times, number of events, models and token totals. Read as the
+        trace routes are: anyone who may read the session.
+      parameters:
+        - name: from
+          in: query
+          description: The first `seq` of the range `[from, to)`; 0 by default.
+          schema: { type: integer, minimum: 0 }
+        - name: to
+          in: query
+          description: The `seq` after the range's last; the session's end by default.
+          schema: { type: integer, minimum: 0 }
+        - name: around
+          in: query
+          description: Or, instead of `from` and `to`, `context` events either side of this one.
+          schema: { type: integer, minimum: 0 }
+        - name: context
+          in: query
+          description: Events either side of `around`; larger values are capped at 50.
+          schema: { type: integer, minimum: 0, default: 5 }
+        - name: mode
+          in: query
+          description: "`condensed` cuts each tool result to its first 200 characters; `full` gives it as stored."
+          schema: { type: string, enum: [condensed, full], default: condensed }
+        - name: roles
+          in: query
+          description: Only events of these roles, comma-separated; the others are skipped.
+          schema: { type: string }
+        - name: max_chars
+          in: query
+          description: |
+            Characters of event text to give at most; larger values are capped at 30000. The
+            answer stops at an event boundary and gives `next`, or cuts an event that does not
+            fit when nothing is given yet or much room is left (`cut` says how much was left
+            out).
+          schema: { type: integer, minimum: 1000, default: 30000 }
+        - name: event
+          in: query
+          description: Read this one event's text in pieces, from `offset` (with `next_offset`).
+          schema: { type: integer, minimum: 0 }
+        - name: offset
+          in: query
+          description: With `event`, where in its text to start.
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: head
+          in: query
+          description: Refuse with `409 head_changed` when the session's head is no longer this one.
+          schema: { $ref: "#/components/schemas/Sha256" }
+      responses:
+        "200":
+          description: The session's header and the events read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionEvents" }
+        "400":
+          description: |
+            `bad_query`: an unknown or repeated parameter, a value that is not one, `around`
+            with `from` or `to`, `event` with a range, a position past the session's events, a
+            `trace` that names more than one of its traces.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: |
+            `not_found`: no such session, or one the caller may not read. `no_trace`: the
+            session has no head, or a trace of its chain is missing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`head_changed`: the session's head is no longer `head`; its events may be numbered again."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The session was tombstoned; it has no events and will not again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/owners/{owner}/sessions/{archive_id}/trace:
+    parameters:
+      - $ref: "#/components/parameters/owner_folder"
+      - $ref: "#/components/parameters/archive_id"
+    get:
+      tags: [sessions]
+      summary: The session's trace, by owner and archive id.
+      operationId: getTraceByArchive
+      parameters:
+        - name: hash
+          in: query
+          description: One of the session's traces (a `traces[].content_hash`); the head by default. Any other hash is 404, even when an object a stopped backfill or replace left behind is under it.
+          schema: { type: string }
+        - name: render
+          in: query
+          description: |
+            How to render the stored trace; `seshi`, the stored canonical trace, by default.
+            Until seshi 0.17 the server also reads it as `format`, its name before 0.16.
+          schema: { $ref: "#/components/schemas/RenderFormat" }
+      responses:
+        "200":
+          description: The trace, as `render` renders it.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/Trace" }
+                  - { $ref: "#/components/schemas/LettaTrace" }
+                  - { $ref: "#/components/schemas/OtlpTrace" }
+                  - { $ref: "#/components/schemas/AtifDocument" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: |
+            `not_found`: no such session (a filtered session is not stored), or no trace with
+            that hash. `no_trace`: the session has no head.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The session was tombstoned; it has no trace and will not again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/owners/{owner}/sessions/{archive_id}/export:
+    parameters:
+      - $ref: "#/components/parameters/owner_folder"
+      - $ref: "#/components/parameters/archive_id"
+    get:
+      tags: [sessions]
+      summary: The session's trace as a download, by owner and archive id.
+      operationId: exportTraceByArchive
+      description: |
+        The same trace `…/trace` answers, with `Content-Disposition: attachment` and a file
+        name naming the session's format, the session, the trace's hash and the render format
+        (`claude-code-sess1-0123456789ab.letta.json`).
+      parameters:
+        - name: hash
+          in: query
+          description: One of the session's traces (a `traces[].content_hash`); the head by default. Any other hash is 404, even when an object a stopped backfill or replace left behind is under it.
+          schema: { type: string }
+        - name: render
+          in: query
+          description: |
+            How to render the stored trace; `seshi`, the stored canonical trace, by default.
+            Until seshi 0.17 the server also reads it as `format`, its name before 0.16.
+          schema: { $ref: "#/components/schemas/RenderFormat" }
+      responses:
+        "200":
+          description: The trace, as `render` renders it.
+          headers:
+            Content-Disposition:
+              description: '`attachment; filename="<format>-<session>-<hash12>.<render>.json"`'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/Trace" }
+                  - { $ref: "#/components/schemas/LettaTrace" }
+                  - { $ref: "#/components/schemas/OtlpTrace" }
+                  - { $ref: "#/components/schemas/AtifDocument" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: |
+            `not_found`: no such session, or no trace with that hash. `no_trace`: the session
+            has no head.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The session was tombstoned; it has no trace and will not again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/owners/{owner}/sessions/{archive_id}/reviews:
+    parameters:
+      - $ref: "#/components/parameters/owner_folder"
+      - $ref: "#/components/parameters/archive_id"
+    get:
+      tags: [sessions]
+      summary: What model review decided for each stored write of the session (F3.8), by owner and archive id.
+      operationId: sessionReviewsByArchive
+      description: |
+        One entry per write that model review saw and that was stored, in order
+        (`review/<n>.json`). Admins get the whole audit record: the policy and its hash, both
+        models, the findings by record, field and category (never the text), and why review
+        was skipped. Anyone else who may read the session gets only `n`, `at`, `content_hash`
+        and `decision` (`allow`, `redact` or `skipped`). Writes no policy covered have no
+        entry. Envelopes review dropped left nothing in the session (a dropped first upload
+        only a stub, which is `404` here); they are drop records (`seshi sync dropped`). Its
+        own sessions' any credential reads; another owner's need `sessions:read` (X5.10).
+      responses:
+        "200":
+          description: The decisions, oldest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewsPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
   /v1/sessions:
     post:
       tags: [sessions]
@@ -180,7 +535,7 @@ paths:
         The transcript is normalized, redacted and judged in memory; only the trace is
         written, never the transcript (X6.3).
 
-        - The session's first trace is judged by the session filter: under 2000 characters of
+        - The session's first trace is judged by the session filter: under 500 characters (the default `[filter] min_chars`) of
           conversation, or no user turn, or nothing answering it, is `filtered`. Nothing is
           stored, and the answer's `bytes_total` is 0: send the whole log again once it grows.
         - Until the session has a trace, the server takes only the whole log (`offset` 0). A
@@ -267,6 +622,11 @@ paths:
             never writes to, or replaces, a session whose owner was verified, and replaces one
             the org key wrote only with its retraction secret (`X-Seshi-Retract`). Nothing is
             stored.
+
+            `excluded`: the org's exclude list (`[capture] exclude`, `GET /v1/capture/rules`)
+            names the session's `repo`. Nothing is stored, and the same session is refused
+            whenever it is sent; the message names no entry. A laptop's uploader settles such a
+            session as excluded and sends it no more.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -291,6 +651,18 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: |
+            `ingest_busy`: the server is taking in as many uploads and OTLP requests as
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow, refused before
+            its body is read or while it is read; send it again after `Retry-After` (1 to 4 s).
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "502": { $ref: "#/components/responses/StorageError" }
 
     get:
@@ -303,6 +675,10 @@ paths:
         caller may read them (X5.10). A full listing; a reader that wants an index builds its
         own from the change feed. A stub (a session whose first upload model review dropped,
         with no trace yet, F3.4) is not listed.
+
+        Any credential lists its own owner's sessions, being their owner: a device token, which
+        has no `sessions:read`, lists the sessions it uploaded, private ones too. Another
+        owner's need `sessions:read`: a credential without it naming another owner is `403`.
       parameters:
         - $ref: "#/components/parameters/owner"
         - name: after
@@ -357,9 +733,9 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "502": { $ref: "#/components/responses/StorageError" }
 
-  /v1/sessions/{agent}/{session_id}:
+  /v1/sessions/{format}/{session_id}:
     parameters:
-      - $ref: "#/components/parameters/agent"
+      - $ref: "#/components/parameters/format"
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
@@ -369,6 +745,11 @@ paths:
       description: |
         `404` for a stub (F3.4: no trace yet, its first upload dropped by model review), as for
         its trace, export and reviews.
+
+        Any credential reads its own owner's sessions, being their owner, without
+        `sessions:read`: a device token reads the sessions it uploaded (X5.10). Another
+        owner's need `sessions:read`; a credential without it finds none of them, shared or
+        not, so they are `404` (never `403`), as for a session that is not there.
       responses:
         "200":
           description: The session's `metadata.json`.
@@ -376,7 +757,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SessionMetadata" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "502": { $ref: "#/components/responses/StorageError" }
     patch:
@@ -385,8 +765,13 @@ paths:
       operationId: setVisibility
       description: |
         The session's owner or an admin changes its visibility (X5.10), with a credential
-        that can read (not a write-only device token). An org-key caller cannot change a
-        session whose owner was verified (X5.12). A change appends a
+        that writes sessions or reads them: the owner's device token (`sessions:write`) shares
+        and unshares the owner's own sessions. A credential that cannot read finds only its
+        own owner's sessions here (404 for anyone else's), so it learns nothing of others';
+        its answer is that session's metadata, as for every caller. A service token that only
+        writes may not change visibility (403): its source's setting decides it. An org-key
+        caller cannot change a session whose owner was verified (X5.12). A change
+        appends a
         `visibility_changed` entry to the change feed; setting what it already is writes
         nothing. It works on a stub (F3.4) too, for its owner or an admin: the session's
         first trace then has that visibility.
@@ -468,9 +853,105 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "502": { $ref: "#/components/responses/StorageError" }
 
-  /v1/sessions/{agent}/{session_id}/trace:
+  /v1/sessions/{format}/{session_id}/events:
     parameters:
-      - $ref: "#/components/parameters/agent"
+      - $ref: "#/components/parameters/format"
+      - $ref: "#/components/parameters/session_id"
+      - $ref: "#/components/parameters/owner"
+    get:
+      tags: [sessions]
+      summary: Part of the session's events, numbered across its traces.
+      operationId: getEvents
+      description: |
+        Part of the session's events, read from its stored traces (`read_session`). Events are
+        numbered by `seq`: their place in the session's current trace chain (its last whole
+        upload and the continuations after it), from 0 across its traces. A replace starts a
+        new chain, so `seq`s hold while the head does: every answer names it
+        (`session.head`), and `head` refuses a changed session. The session's header gives
+        its agent, repository, times, number of events, models and token totals. Read as the
+        trace routes are: anyone who may read the session.
+      parameters:
+        - name: from
+          in: query
+          description: The first `seq` of the range `[from, to)`; 0 by default.
+          schema: { type: integer, minimum: 0 }
+        - name: to
+          in: query
+          description: The `seq` after the range's last; the session's end by default.
+          schema: { type: integer, minimum: 0 }
+        - name: around
+          in: query
+          description: Or, instead of `from` and `to`, `context` events either side of this one.
+          schema: { type: integer, minimum: 0 }
+        - name: context
+          in: query
+          description: Events either side of `around`; larger values are capped at 50.
+          schema: { type: integer, minimum: 0, default: 5 }
+        - name: mode
+          in: query
+          description: "`condensed` cuts each tool result to its first 200 characters; `full` gives it as stored."
+          schema: { type: string, enum: [condensed, full], default: condensed }
+        - name: roles
+          in: query
+          description: Only events of these roles, comma-separated; the others are skipped.
+          schema: { type: string }
+        - name: max_chars
+          in: query
+          description: |
+            Characters of event text to give at most; larger values are capped at 30000. The
+            answer stops at an event boundary and gives `next`, or cuts an event that does not
+            fit when nothing is given yet or much room is left (`cut` says how much was left
+            out).
+          schema: { type: integer, minimum: 1000, default: 30000 }
+        - name: event
+          in: query
+          description: Read this one event's text in pieces, from `offset` (with `next_offset`).
+          schema: { type: integer, minimum: 0 }
+        - name: offset
+          in: query
+          description: With `event`, where in its text to start.
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: head
+          in: query
+          description: Refuse with `409 head_changed` when the session's head is no longer this one.
+          schema: { $ref: "#/components/schemas/Sha256" }
+      responses:
+        "200":
+          description: The session's header and the events read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionEvents" }
+        "400":
+          description: |
+            `bad_query`: an unknown or repeated parameter, a value that is not one, `around`
+            with `from` or `to`, `event` with a range, a position past the session's events, a
+            `trace` that names more than one of its traces.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: |
+            `not_found`: no such session, or one the caller may not read. `no_trace`: the
+            session has no head, or a trace of its chain is missing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`head_changed`: the session's head is no longer `head`; its events may be numbered again."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The session was tombstoned; it has no events and will not again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/sessions/{format}/{session_id}/trace:
+    parameters:
+      - $ref: "#/components/parameters/format"
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
@@ -482,13 +963,15 @@ paths:
           in: query
           description: One of the session's traces (a `traces[].content_hash`); the head by default. Any other hash is 404, even when an object a stopped backfill or replace left behind is under it.
           schema: { type: string }
-        - name: format
+        - name: render
           in: query
-          description: How to render the stored trace; `seshi`, the stored canonical trace, by default.
+          description: |
+            How to render the stored trace; `seshi`, the stored canonical trace, by default.
+            Until seshi 0.17 the server also reads it as `format`, its name before 0.16.
           schema: { $ref: "#/components/schemas/RenderFormat" }
       responses:
         "200":
-          description: The trace, as `format` renders it.
+          description: The trace, as `render` renders it.
           content:
             application/json:
               schema:
@@ -499,7 +982,6 @@ paths:
                   - { $ref: "#/components/schemas/AtifDocument" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: |
             `not_found`: no such session (a filtered session is not stored), or no trace with
@@ -514,9 +996,9 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "502": { $ref: "#/components/responses/StorageError" }
 
-  /v1/sessions/{agent}/{session_id}/export:
+  /v1/sessions/{format}/{session_id}/export:
     parameters:
-      - $ref: "#/components/parameters/agent"
+      - $ref: "#/components/parameters/format"
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
@@ -525,23 +1007,25 @@ paths:
       operationId: exportTrace
       description: |
         The same trace `…/trace` answers, with `Content-Disposition: attachment` and a file
-        name naming the agent, the session, the trace's hash and the format
+        name naming the session's format, the session, the trace's hash and the render format
         (`claude-code-sess1-0123456789ab.letta.json`).
       parameters:
         - name: hash
           in: query
           description: One of the session's traces (a `traces[].content_hash`); the head by default. Any other hash is 404, even when an object a stopped backfill or replace left behind is under it.
           schema: { type: string }
-        - name: format
+        - name: render
           in: query
-          description: How to render the stored trace; `seshi`, the stored canonical trace, by default.
+          description: |
+            How to render the stored trace; `seshi`, the stored canonical trace, by default.
+            Until seshi 0.17 the server also reads it as `format`, its name before 0.16.
           schema: { $ref: "#/components/schemas/RenderFormat" }
       responses:
         "200":
-          description: The trace, as `format` renders it.
+          description: The trace, as `render` renders it.
           headers:
             Content-Disposition:
-              description: '`attachment; filename="<agent>-<session>-<hash12>.<format>.json"`'
+              description: '`attachment; filename="<format>-<session>-<hash12>.<render>.json"`'
               schema: { type: string }
           content:
             application/json:
@@ -553,7 +1037,6 @@ paths:
                   - { $ref: "#/components/schemas/AtifDocument" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: |
             `not_found`: no such session, or no trace with that hash. `no_trace`: the session
@@ -581,6 +1064,9 @@ paths:
         name a change not made yet, or one that failed: read the session for what it is now.
         Another owner's feed shows the entries of sessions the caller may read now (X5.10), and
         none of a stub's (F3.4). A stub's first trace is its first `published` entry.
+
+        Any credential reads its own owner's feed; another owner's needs `sessions:read`, and a
+        credential without it naming another owner is `403` (X5.10).
       parameters:
         - $ref: "#/components/parameters/owner"
         - name: after
@@ -668,7 +1154,9 @@ paths:
         "503":
           description: |
             `index_building`: this instance's index has not read every owner's feed yet (it was
-            just started, or wiped). `Retry-After` says when to ask again.
+            just started, or wiped), and did not within `search.ready_wait` (30 s), which the
+            request waited first, or 16 requests were already waiting. `Retry-After` says when
+            to ask again.
           headers:
             Retry-After:
               description: Seconds to wait.
@@ -866,9 +1354,52 @@ paths:
           description: The packs are the ones the `If-None-Match` ETag names.
         "401": { $ref: "#/components/responses/Unauthorized" }
 
-  /v1/sessions/{agent}/{session_id}/reviews:
+  /v1/capture/rules:
+    get:
+      tags: [capture]
+      summary: The org's capture rules, which laptops apply before upload.
+      operationId: captureRules
+      description: |
+        The org's exclude list (`[capture] exclude` in the server's config, every file's
+        entries, drop-ins in `seshi.d/` included), as written, with blank entries and `#`
+        comments left out. A laptop's uploader fetches it, keeps it with its `ETag`, and applies
+        it together with its own `capture.exclude`: a session in a listed repository or folder
+        is never uploaded. Until a laptop holds a copy from this server, its uploads to this
+        server wait; a later fetch that fails keeps the copy in use. The server applies the
+        repository entries itself to its own sources (a Cursor Cloud agent in a listed
+        repository is never read). A reload (`POST /v1/admin/reload`) changes the list at once.
+        Any signed-in caller, a write-only device token included. The `ETag` is a hash of the
+        document: sent back as `If-None-Match`, it gets 304 until the list changes. A server
+        older than this route answers 404: a laptop then applies only its own list.
+
+        With it, the org's tool-call redaction list (`[capture] redact_tool_calls`), the same
+        way: a laptop uploads a session in a listed repository or folder with every tool call's
+        input and output replaced by `[redacted:tool-call]`, and the server redacts the records
+        of its own sources' sessions and of any upload whose `repo` an entry names. A server
+        older than that list leaves it out.
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          description: The `ETag` of an earlier answer.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The rules.
+          headers:
+            ETag:
+              description: A hash of the document, quoted.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CaptureRules" }
+        "304":
+          description: The rules are the ones the `If-None-Match` ETag names.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/sessions/{format}/{session_id}/reviews:
     parameters:
-      - $ref: "#/components/parameters/agent"
+      - $ref: "#/components/parameters/format"
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
@@ -882,8 +1413,8 @@ paths:
         was skipped. Anyone else who may read the session gets only `n`, `at`, `content_hash`
         and `decision` (`allow`, `redact` or `skipped`). Writes no policy covered have no
         entry. Envelopes review dropped left nothing in the session (a dropped first upload
-        only a stub, which is `404` here); they are drop records (`seshi sync dropped`). Needs
-        `sessions:read`.
+        only a stub, which is `404` here); they are drop records (`seshi sync dropped`). Its
+        own sessions' any credential reads; another owner's need `sessions:read` (X5.10).
       responses:
         "200":
           description: The decisions, oldest first.
@@ -891,7 +1422,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ReviewsPage" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "502": { $ref: "#/components/responses/StorageError" }
 
@@ -978,8 +1508,156 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "429":
+          description: |
+            The server is taking in as many uploads and OTLP requests as
+            `limits.max_concurrent_ingest` and `limits.max_ingest_bytes` allow (`code` 14,
+            unavailable), refused before the body is read or while it is read; exporters retry
+            after `Retry-After` (1 to 4 s).
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
         "503":
           description: The bucket failed. Exporters retry; spans already stored are kept once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+
+  /otlp/v1/logs:
+    post:
+      tags: [otlp]
+      summary: OTLP/HTTP log ingest, for Claude Code's events (F4).
+      operationId: otlpLogs
+      description: |
+        Where an OTLP exporter sends log records, such as Claude Code's events
+        (`OTEL_LOGS_EXPORTER=otlp`): its endpoint is `https://<seshi>/otlp` and it appends
+        `/v1/logs`. The body is an `ExportLogsServiceRequest`, as protobuf or in OTLP's JSON
+        mapping, optionally gzipped; the answer is in the same encoding. Credential, source,
+        caps and busy answers are those of `POST /otlp/v1/traces`.
+
+        Each log record is read as a span with no duration, named by its event name
+        (`eventName`, else a string body, else the `event.name` attribute), at its time, and then
+        takes the same road as spans: grouped into sessions (Claude Code's `session.id` for its
+        `claude_code.*` events), normalized, redacted and stored, and published once quiet. A
+        record joined to a trace becomes a child of that span, so Claude Code's events and its
+        traces are one session. A record sent twice is kept once.
+
+        A batch with no prompt or response content is refused as metadata-only (F4.5) when one
+        of its records says its content was withheld (Claude Code's `<REDACTED>` prompt or
+        reply); a batch of Claude Code events with no content otherwise (its API requests and
+        tool results, whose prompt came in an earlier batch) is taken. Records with no time are
+        rejected while the rest are stored.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              description: An `ExportLogsServiceRequest` in OTLP's JSON mapping.
+              type: object
+              properties:
+                resourceLogs: { type: array, items: { type: object } }
+          application/x-protobuf:
+            schema:
+              description: An `ExportLogsServiceRequest`, protobuf-encoded.
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: |
+            Accepted. `partialSuccess` is present when records were rejected: how many
+            (`rejectedLogRecords`), and why.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpExportResponse" }
+            application/x-protobuf:
+              schema: { type: string, format: binary }
+        "400":
+          description: The body is not an `ExportLogsServiceRequest`, or not valid gzip.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "401":
+          description: No credential, or not one the server accepts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "403":
+          description: The credential is not a writing service token for an enabled `otlp` source.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "413":
+          description: The request body is over an OTLP cap, as for `POST /otlp/v1/traces`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "415":
+          description: A `Content-Type` other than `application/x-protobuf` or `application/json`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "429":
+          description: The server is taking in as many requests as `[limits]` allows; retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "503":
+          description: The bucket failed. Exporters retry; records already stored are kept once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+
+  /otlp/v1/metrics:
+    post:
+      tags: [otlp]
+      summary: OTLP/HTTP metrics, acknowledged and dropped (F4).
+      operationId: otlpMetrics
+      description: |
+        Answers an exporter that sends every signal to `https://<seshi>/otlp`, such as Claude
+        Code with `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_METRICS_EXPORTER=otlp`, so it neither
+        retries nor reports failures. The body is not read and nothing is stored: seshi keeps
+        sessions, and what Claude Code's counters count (tokens, cost, sessions, lines) its
+        events report per request. The credential and source are checked as for
+        `POST /otlp/v1/traces`.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { description: An `ExportMetricsServiceRequest` in OTLP's JSON mapping., type: object }
+          application/x-protobuf:
+            schema: { description: An `ExportMetricsServiceRequest`, protobuf-encoded., type: string, format: binary }
+      responses:
+        "200":
+          description: Acknowledged; an empty `ExportMetricsServiceResponse`.
+          content:
+            application/json:
+              schema: { type: object }
+            application/x-protobuf:
+              schema: { type: string, format: binary }
+        "401":
+          description: No credential, or not one the server accepts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "403":
+          description: The credential is not a writing service token for an enabled `otlp` source.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtlpStatus" }
+        "415":
+          description: A `Content-Type` other than `application/x-protobuf` or `application/json`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OtlpStatus" }
@@ -996,14 +1674,20 @@ paths:
         event it is in (`GET …/trace?hash=` holds it at `events[event_index]`) and a short
         snippet with the matched words' offsets.
 
-        Needs the `search` scope. A member finds their own sessions and those visible to the
-        org; admins and services find everything (X5.10). The server adds that filter from
-        the credential; no parameter widens it (F10.4), and every result is checked against
-        the session's current visibility before it is returned.
+        With the `search` scope, a member finds their own sessions and those visible to the
+        org; admins and services that read find everything (X5.10). Without it (a device token,
+        a service that only writes), a credential finds only its own owner's sessions: the
+        server sets `owner` to the credential's own, and `owner` naming anyone else is `403`.
+        The server adds that filter from the credential; no parameter widens it (F10.4), and
+        every result is checked against the session's current visibility before it is
+        returned.
 
         Every instance that serves search keeps its own index, built from the change feed
         (F10.2, F10.3), so a session appears within the indexer's interval of being stored.
-        A new or wiped instance answers `503` until its index has caught up.
+        On a new or wiped instance a search waits for the index to catch up, up to
+        `search.ready_wait` (30 s by default, at most 1 minute), and is answered then. It is
+        answered `503 index_building` if the index has not caught up by its deadline, or at
+        once if 16 requests are already waiting.
 
         `q` takes words (all must appear in one record), `"a phrase"`, `word*` (a prefix), `a OR b`, and
         `-word` or `NOT word` (excluded). Case and accents are ignored; punctuation separates
@@ -1016,7 +1700,9 @@ paths:
           schema: { type: string, minLength: 1, maxLength: 1000 }
         - name: owner
           in: query
-          description: Only this owner's sessions (`[auth.owner_aliases]` folded in).
+          description: |
+            Only this owner's sessions (`[auth.owner_aliases]` folded in). Without the
+            `search` scope, only the caller's own owner (the default); any other is `403`.
           schema: { $ref: "#/components/schemas/Owner" }
         - name: agent
           in: query
@@ -1025,16 +1711,47 @@ paths:
         - name: repo
           in: query
           description: |
-            Only sessions of this repository: the session's `project`, exactly (ignoring case) or
-            as its last path segments (`widget` matches `github.com/acme/widget`).
+            Only sessions of this repository: the session's `repo` (its normalized remote),
+            exactly (ignoring case) or as its last path segments (`widget` and `acme/widget`
+            match `github.com/acme/widget`). A session without a `repo` (no remote) never
+            matches.
           schema: { type: string, maxLength: 512 }
         - name: branch
           in: query
           schema: { type: string, maxLength: 512 }
+        - name: harness
+          in: query
+          description: Only sessions run by this harness, the meta record's `source` (`claude-code`, `codex`, `cursor`).
+          schema: { type: string, maxLength: 512 }
+        - name: agent_version
+          in: query
+          description: Only sessions with this `agent_version`, the version of their harness they started on (for a hinted harness such as Cursor, the version at their latest upload).
+          schema: { type: string, maxLength: 512 }
+        - name: model
+          in: query
+          description: Only sessions that used this model, among every model they used.
+          schema: { type: string, maxLength: 512 }
+        - name: label
+          in: query
+          description: |
+            Only sessions carrying this label, as `key=value` (`label=dosu.project=github.com/acme/app`):
+            the key and the value exactly. Repeat it for more; a session must carry every one.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 32
+            items: { type: string, maxLength: 1024 }
         - name: source
           in: query
           description: Only sessions written through this source (`upload`, or a configured source id).
           schema: { type: string, maxLength: 512 }
+        - name: role
+          in: query
+          description: |
+            Only records of these roles, comma-separated: `tool_result` for tool output, `user`
+            for prompts. One the server does not know is refused (400 `bad_query`).
+          schema: { type: string, maxLength: 512, example: "tool_result,observation" }
         - name: since
           in: query
           description: |
@@ -1086,7 +1803,279 @@ paths:
         "503":
           description: |
             `index_building`: this instance's index has not caught up with the change feed yet
-            (it was just started, or wiped). `Retry-After` says when to ask again.
+            (it was just started, or wiped), and did not within `search.ready_wait` (30 s), which
+            the request waited first, or 16 requests were already waiting. `Retry-After` says
+            when to ask again.
+
+            `index_unavailable`: the index cannot be read. With the LanceDB backend that
+            includes a full-text index the query needs that is missing from a table of more
+            than `search.lance.scan_rows` records, which `seshi search --rebuild` repairs.
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/search/sessions:
+    get:
+      tags: [search]
+      summary: Sessions by who, where and when, with no search words (`list_sessions`).
+      operationId: searchSessions
+      description: |
+        The sessions the caller may read that overlap a window (the last 7 days by default),
+        newest first by `updated_at`, from the search index's sessions. Who may see what is as
+        for `GET /v1/search`, and each session is checked against its current metadata before
+        it is returned. A session overlaps the window when it started (its earliest event, or
+        its last update) at or before `until` and ended (its latest event, or its last update)
+        at or after `since`.
+      parameters:
+        - name: owner
+          in: query
+          description: |
+            Only this owner's sessions (`[auth.owner_aliases]` folded in). Without the
+            `search` scope, only the caller's own owner (the default); any other is `403`.
+          schema: { $ref: "#/components/schemas/Owner" }
+        - name: agent
+          in: query
+          description: Only sessions filed under this format or run by this agent (`origin_agent`).
+          schema: { type: string, maxLength: 512 }
+        - name: repo
+          in: query
+          description: As for `GET /v1/search`.
+          schema: { type: string, maxLength: 512 }
+        - name: branch
+          in: query
+          schema: { type: string, maxLength: 512 }
+        - name: harness
+          in: query
+          schema: { type: string, maxLength: 512 }
+        - name: agent_version
+          in: query
+          schema: { type: string, maxLength: 512 }
+        - name: model
+          in: query
+          schema: { type: string, maxLength: 512 }
+        - name: label
+          in: query
+          description: A label as `key=value`; repeat it for more. A session must carry every one.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 32
+            items: { type: string, maxLength: 1024 }
+        - name: source
+          in: query
+          schema: { type: string, maxLength: 512 }
+        - name: since
+          in: query
+          description: The window's start, as a time or an age back from now (`7d`, `24h`); 7 days ago by default.
+          schema: { type: string }
+        - name: until
+          in: query
+          description: The window's end, as a time or an age; now by default.
+          schema: { type: string }
+        - name: limit
+          in: query
+          description: Sessions per page; larger values are capped at 100.
+          schema: { type: integer, minimum: 1, default: 20 }
+        - name: after
+          in: query
+          description: The previous page's `cursor`.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The sessions, newest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionList" }
+        "400":
+          description: |
+            `bad_query`: an unknown or repeated parameter, a value that is not one (an owner id,
+            a time or age, a number), `since` after `until`, a cursor this server did not give.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "`search_disabled`: this server has `search.enabled = false`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/StorageError" }
+        "503":
+          description: "`index_building`: as for `GET /v1/search`."
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/sql:
+    post:
+      tags: [sql]
+      summary: One read-only SELECT over sessions, events and llm_calls.
+      operationId: sql
+      description: |
+        Runs one statement over three views of the search index: `sessions`, `events` and
+        `llm_calls` (`GET /v1/sql/schema` gives their columns), in a worker process. On a
+        SQLite index it runs in SQLite itself, in the SQLite dialect, over the index file; on a
+        LanceDB index it runs in DuckDB, in DuckDB's dialect, over the Lance tables, on the
+        `seshi-server-sql` build only. Needs the `sql` scope: admins have it and service tokens
+        can be given it; members do not get it (on SQLite, never).
+
+        The views are built for each statement from the caller and the window, never from the
+        statement: sessions overlapping `[since, until)` (the last 30 days by default, at most
+        400), not removed, and for a member their own and the org's. The statement must be one
+        `SELECT` (set operations, CTEs, subqueries and `VALUES` too) that reads only the three
+        views and CTEs, calls only allowed functions and is at most 16 KiB; everything else is
+        refused before it runs, with where (`at`). A statement runs at most 15 s and returns at
+        most 1,000 rows and 1 MB of them (`truncated`, and which cut it in `truncated_by`).
+
+        A service token may send `as`, an owner (resolved through `auth.owner_aliases`): the
+        views then hold what that owner may read, their own sessions and the org's, never
+        another owner's private ones, or with `own_only` their own only. The answer's `scope`
+        says `as`, `by` (the service) and `own_only`, and each owner `as` names has their own
+        `per_caller` allowance. Any other credential sending `as` is refused (403). `as` needs a
+        LanceDB index whose sql workers hold a read-only credential (`[search.sql.storage]`), or
+        a folder index; elsewhere it answers 501.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SqlRequest" }
+      responses:
+        "200":
+          description: The rows, with who it was answered as and the index it read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SqlResult" }
+        "400":
+          description: |
+            `sql_refused`: the statement check refused it (`message` says what, `at` where).
+            `sql_error`: SQLite could not compile it (an unknown column, a syntax it does not
+            take). `sql_timeout`, `sql_memory`: a limit stopped it. `sql_runtime`: it failed
+            while running (a member gets no message, which could quote a row). `bad_json`,
+            `missing_field`, `bad_field`: the body (an unknown field, a window that is not one,
+            or longer than 400 days, an `as` that is not an owner id, `own_only` without `as`).
+            `sql_timeout`, `sql_memory` name the limit and its value (`search.sql.timeout`,
+            `search.sql.memory`, `search.sql.worker_memory`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: |
+            `forbidden`: the credential lacks the `sql` scope, or is not a service token and
+            sent `as`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "`search_disabled`: this server has `search.enabled = false`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: |
+            `sql_busy`: the caller (a service's `as` owner counts as their own caller) has its
+            allowance of statements running or waiting already (`[search.sql] per_caller`, 2, or
+            its own in `[search.sql.callers]`), or the queue is full. The message names the
+            limit and its value. `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: "`internal`: the worker running the statement failed; the next one runs on a new worker."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: |
+            `sql_unavailable`: this index cannot answer `sql`: a LanceDB index on a server
+            without DuckDB (not the `seshi-server-sql` build, or its `lance` extension
+            missing), or a SQLite index kept in memory. Or it cannot answer `as`: a SQLite
+            index, or a LanceDB bucket without `[search.sql.storage]`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: |
+            `index_unavailable`: the index has not caught up with the change feed yet.
+            `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/sql/schema:
+    get:
+      tags: [sql]
+      summary: What a sql statement may read here, in this server's dialect.
+      operationId: sqlSchema
+      description: |
+        The dialect, a line on how to write it, the three views' DDL with each column's type
+        and comment, examples, the limits, and the scope and window a statement would be
+        answered under. Needs the `sql` scope; a client can call it to learn whether this
+        server answers `sql` for this credential. `as` and `own_only` are as for `POST /v1/sql`.
+      parameters:
+        - name: since
+          in: query
+          description: The window's start, an RFC 3339 time or an age (`30d`); 30 days ago by default.
+          schema: { type: string }
+        - name: until
+          in: query
+          description: The window's end; now by default.
+          schema: { type: string }
+        - name: as
+          in: query
+          description: An owner to answer as (a service token only).
+          schema: { type: string }
+        - name: own_only
+          in: query
+          description: With `as`, that owner's own sessions only.
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: The schema.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SqlSchema" }
+        "400":
+          description: "`bad_query`: an unknown parameter, a window that is not one, an `as` that is not an owner id, or `own_only` without `as`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: "`forbidden`: the credential lacks the `sql` scope, or is not a service token and sent `as`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "`search_disabled`: this server has `search.enabled = false`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: "`sql_unavailable`: this index cannot answer `sql` (as for `POST /v1/sql`)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: "`index_unavailable`: the index has not caught up with the change feed yet."
           headers:
             Retry-After:
               description: Seconds to wait.
@@ -1128,16 +2117,23 @@ paths:
       tags: [admin]
       summary: One source's checkpoint, record counts and health.
       operationId: adminSource
-      description: Needs `sources:admin`. `upload` is the source of hooks and `seshi upload`.
+      description: |
+        Needs `sources:admin`. `upload` is the source of hooks and `seshi upload`. `managed`
+        says where the source is set; a source stored in the bucket also gives its settings
+        (each secret as a `SecretView`) and its `ETag`, in the header and the body.
       parameters:
         - $ref: "#/components/parameters/source_id"
         - $ref: "#/components/parameters/days"
       responses:
         "200":
           description: The source, read now.
+          headers:
+            ETag:
+              description: A stored source's ETag.
+              schema: { type: string }
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/SourceStatus" }
+              schema: { $ref: "#/components/schemas/SourceDetail" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1146,6 +2142,85 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/StorageError" }
+    put:
+      tags: [admin]
+      summary: Store a source in the bucket (runtime_config = store).
+      operationId: putAdminSource
+      description: |
+        The body is the source's settings as in `[[sources]]` (`id` may be left out). Secrets
+        sent as values are sealed under `secrets.key_id` and never returned; one left out
+        keeps its sealed value when the type stays the same; `{ env = … }` and `{ file = … }`
+        are refused, since they would read the server's own environment and files. The source is merged under the files
+        and checked as a reload would check it before it is written (422 with
+        `error.problems`), then applied here at once and on the other instances within
+        `server.config_poll`. A source in the server's files cannot be written here (409
+        `file_owned`). 201 when it was created. Needs `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/source_id"
+        - $ref: "#/components/parameters/if_match"
+        - $ref: "#/components/parameters/if_none_match"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Replaced.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StoredSourceWrite" }
+        "201":
+          description: Created.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StoredSourceWrite" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/RuntimeInvalid" }
+        "502": { $ref: "#/components/responses/StorageError" }
+    delete:
+      tags: [admin]
+      summary: Remove a source stored in the bucket.
+      operationId: deleteAdminSource
+      description: |
+        Stops it here at once and on the other instances within `server.config_poll`. Its
+        sessions, checkpoint and records stay. Refused while a review policy names it (409
+        `in_use`), and for a source in the server's files (409 `file_owned`). Needs
+        `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/source_id"
+        - $ref: "#/components/parameters/if_match"
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, deleted, version]
+                properties:
+                  id: { type: string }
+                  deleted: { type: boolean }
+                  version: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "`unknown_source`: no stored source has this id."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
         "502": { $ref: "#/components/responses/StorageError" }
 
   /v1/admin/sources/{id}/{kind}:
@@ -1193,6 +2268,275 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/admin/config:
+    get:
+      tags: [admin]
+      summary: The runtime config in the bucket, and which instances run it.
+      operationId: adminConfig
+      description: |
+        With `server.runtime_config = store` (docs/config.md, "Runtime config in the bucket"):
+        the bucket's runtime config version, the one this instance runs, each live instance
+        and whether it runs the bucket's version, `config/seshi.toml` as stored (its `ETag` in
+        the header) and the other files under `config/`, the settings the server's files set
+        (locked against changes here), and the data policy now in effect. On a file-only
+        server, `runtime_config` is `file` and only `effective` is given. Needs
+        `sources:admin`.
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          description: |
+            Wait up to this long (a duration such as `10s`, at most 60s) for every live
+            instance to run the bucket's version; `converged` says whether they do.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The runtime config, read now.
+          headers:
+            ETag:
+              description: "`config/seshi.toml`'s ETag; absent when the bucket has none."
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuntimeConfigStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/StorageError" }
+    patch:
+      tags: [admin]
+      summary: Change data-policy settings in the bucket's config/seshi.toml.
+      operationId: patchAdminConfig
+      description: |
+        `set` maps dotted paths under the runtime sections (`default_visibility`, `filter`,
+        `redaction`, `review`, `records`, `capture`) to values; `unset` removes paths. A
+        setting the server's files set is locked (409 `locked`); a list adds to the files'
+        entries. The result is merged under the files and checked as a reload would check it
+        before it is written (422 with `error.problems`), then written with the condition
+        given and applied on this instance at once; the others apply it within
+        `server.config_poll`. Review keys must be `{ env = "NAME" }` references. The file is
+        rewritten, so comments in it are not kept. Needs `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/if_match"
+        - $ref: "#/components/parameters/if_none_match"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                set:
+                  type: object
+                  additionalProperties: true
+                  description: Dotted path = value.
+                unset:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Written and applied here.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuntimeWrite" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/RuntimeInvalid" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/admin/config/files/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: A file under `config/` (`packs/org.json`), percent-encoded; not `seshi.toml`.
+        schema: { type: string, minLength: 1 }
+    put:
+      tags: [admin]
+      summary: Write a file under config/ (a rule pack, a review prompt).
+      operationId: putAdminConfigFile
+      description: |
+        The body is the file. A pack under `packs/` is compiled and its test strings run;
+        when `config/seshi.toml` names the file, the result is also checked as a reload would
+        check it. Both before it is written; then applied here at once. Needs `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/if_match"
+        - $ref: "#/components/parameters/if_none_match"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Written and applied here.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuntimeFileWrite" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/RuntimeInvalid" }
+        "502": { $ref: "#/components/responses/StorageError" }
+    delete:
+      tags: [admin]
+      summary: Remove a file under config/.
+      operationId: deleteAdminConfigFile
+      description: |
+        Refused (409 `in_use`, with `error.problems`) while the config needs it: the config
+        without it is checked as a reload would check it. Needs `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/if_match"
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuntimeFileWrite" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "`no_such_file`: no such file under `config/`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/admin/review/keys:
+    get:
+      tags: [admin]
+      summary: The review keys stored in the bucket (runtime_config = store), never their values.
+      operationId: adminReviewKeys
+      description: |
+        Each key a review policy can name with `api_key = { stored = "<name>" }`: its
+        fingerprint, the sealing key it was sealed with, when it was set, and the policies of
+        the running config that read it. Needs `sources:admin`.
+      responses:
+        "200":
+          description: The stored keys, by name.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewKeys" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+
+  /v1/admin/review/keys/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: Lowercase letters, digits and dashes, up to 63 characters.
+        schema: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
+    put:
+      tags: [admin]
+      summary: Store a review key in the bucket, sealed (runtime_config = store).
+      operationId: putAdminReviewKey
+      description: |
+        A provider key for model review, for a server whose admin cannot set its environment:
+        a policy in the bucket's `config/seshi.toml` names it with
+        `api_key = { stored = "<name>" }`. The value is sealed under `secrets.key_id`, bound to
+        the name, and never returned. Replacing one is checked as a reload would check it, so
+        the policies that read it must still load (422 with `error.problems`). 201 when it was
+        created. Needs `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/if_match"
+        - $ref: "#/components/parameters/if_none_match"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: string, minLength: 1, description: The key itself. }
+      responses:
+        "200":
+          description: Replaced, and applied here.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewKeyWrite" }
+        "201":
+          description: Stored, and applied here.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReviewKeyWrite" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/RuntimeInvalid" }
+        "502": { $ref: "#/components/responses/StorageError" }
+    delete:
+      tags: [admin]
+      summary: Remove a stored review key.
+      operationId: deleteAdminReviewKey
+      description: |
+        Refused (409 `in_use`) while a review policy names it. Needs `sources:admin`.
+      parameters:
+        - $ref: "#/components/parameters/if_match"
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, deleted, version]
+                properties:
+                  name: { type: string }
+                  deleted: { type: boolean, const: true }
+                  version: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "`no_such_key`: no stored review key has this name."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
+  /v1/admin/secrets/reseal:
+    post:
+      tags: [admin]
+      summary: Seal every stored source's secrets again with the current key.
+      operationId: resealSecrets
+      description: |
+        After `secrets.key_id` names a new key: each stored source and review key sealed with
+        another key is rewritten (each with `If-Match`; one changed meanwhile is skipped and named in
+        `changed`). Run it, then remove the old key. Needs `sources:admin`.
+      responses:
+        "200":
+          description: What was resealed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResealResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/RuntimeConflict" }
+        "422": { $ref: "#/components/responses/RuntimeInvalid" }
         "502": { $ref: "#/components/responses/StorageError" }
 
   /v1/admin/reload:
@@ -1275,12 +2619,43 @@ components:
         caller (X5.12). There are no shared-secret tokens (X5.2).
 
   parameters:
-    agent:
-      name: agent
+    if_match:
+      name: If-Match
+      in: header
+      required: false
+      description: The `ETag` read; the write is refused (412) when the object changed since.
+      schema: { type: string }
+    if_none_match:
+      name: If-None-Match
+      in: header
+      required: false
+      description: "`*`: create only; refused (412) when it exists."
+      schema: { type: string, enum: ["*"] }
+    format:
+      name: format
       in: path
       required: true
-      description: The transcript format the session was posted as.
-      schema: { $ref: "#/components/schemas/Agent" }
+      description: |
+        The format the session is filed under, as its metadata's `format` and its change
+        entries name it: a format `POST /v1/sessions` takes (`claude-code`, `codex`, …) or
+        one another route files sessions under (`otlp-genai`, `cursor-cloud-api`, …).
+      schema: { type: string, minLength: 1 }
+    owner_folder:
+      name: owner
+      in: path
+      required: true
+      description: |
+        The owner whose folder holds the session, as change entries, search results and
+        session listings name it: that folder exactly, with no `[auth.owner_aliases]` folded in.
+      schema: { $ref: "#/components/schemas/Owner" }
+    archive_id:
+      name: archive_id
+      in: path
+      required: true
+      description: |
+        The session's archive id, `sha256(owner + "\n" + format + "\n" + session_id)`, as its
+        metadata, change entries and search results name it.
+      schema: { $ref: "#/components/schemas/Sha256" }
     session_id:
       name: session_id
       in: path
@@ -1307,6 +2682,28 @@ components:
       schema: { type: integer, minimum: 1, default: 7 }
 
   responses:
+    RuntimeConflict:
+      description: |
+        `runtime_config_off` (the server's config is file-only), `locked` (the server's files
+        set it), `file_owned` (a source in the server's files) or `in_use` (something still
+        names it).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RuntimeInvalid:
+      description: |
+        `invalid`: the change would not load or check; nothing was written. `error.problems`
+        lists each problem. `sealing`: a secret cannot be sealed (no key in `[secrets]`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PreconditionFailed:
+      description: |
+        `precondition_failed`: it changed since the `If-Match` ETag was read, or exists despite
+        `If-None-Match: *`. Read it again and redo the change.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     BadRequest:
       description: |
         The request is malformed: not JSON, a missing or mistyped field, a bad query value,
@@ -1325,7 +2722,8 @@ components:
     Unauthorized:
       description: |
         No credential, or not one the server accepts: unknown, expired or revoked, or the
-        org key without `X-Seshi-User`. `code` is `unauthorized`.
+        org key without `X-Seshi-User` on a route the org key may use (elsewhere it is 403).
+        `code` is `unauthorized`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1352,7 +2750,7 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
-    Agent:
+    Format:
       type: string
       description: |
         A transcript format, by its trajectory source name: one spelling, since the archive id
@@ -1361,7 +2759,18 @@ components:
         Agent Trajectory Interchange Format), whichever harness exported it; it is sent whole,
         as `json`, and its trace's `source` is the document's `agent.name`. `trajectory` is
         JSONL of records already in Letta trajectory-v1, checked and redacted, not normalized.
-      enum: [claude-code, codex, cursor, opencode, pi, gemini-cli, atif, datadog-trajectory, trajectory]
+      enum: [antigravity, claude-code, codex, copilot-cli, cursor, opencode, pi, gemini-cli, atif, datadog-trajectory, trajectory]
+
+    Labels:
+      type: object
+      description: |
+        Small key/value strings attached to a session from config (the CLI's `[labels]`, a
+        repo's `.seshi/config.toml`, a source's `labels`) or from an object's metadata in an
+        `s3` source; seshi gives them no meaning. Keys `[a-z0-9][a-z0-9._-]{0,63}`, values 1
+        to 512 characters, at most 32.
+      propertyNames: { pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" }
+      maxProperties: 32
+      additionalProperties: { type: string, minLength: 1, maxLength: 512 }
 
     Owner:
       type: string
@@ -1377,11 +2786,11 @@ components:
 
     Scope:
       type: string
-      enum: [sessions:write, sessions:read, sessions:delete, search, sources:admin, tokens:admin]
+      enum: [sessions:write, sessions:read, sessions:delete, search, sources:admin, tokens:admin, sql]
 
     TokenKind:
       type: string
-      enum: [org, admin, device, service]
+      enum: [org, admin, device, service, invite]
 
     AuthConfig:
       type: object
@@ -1400,7 +2809,26 @@ components:
               properties:
                 issuer: { type: string }
                 client_id: { type: string }
+                client_secret:
+                  type: string
+                  description: >-
+                    An installed app's secret that the IdP wants from the CLI too (Google). Not
+                    confidential: anyone may read it here.
                 audience: { type: string }
+                scopes:
+                  type: array
+                  items: { type: string }
+        github:
+          description: Sign-in with GitHub's device flow, or null without it (absent from servers before it).
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [client_id, url, scopes]
+              properties:
+                client_id: { type: string }
+                url:
+                  type: string
+                  description: Where to sign in, https://github.com or a GitHub Enterprise Server.
                 scopes:
                   type: array
                   items: { type: string }
@@ -1411,11 +2839,14 @@ components:
 
     ExchangeRequest:
       type: object
-      required: [id_token]
+      description: One of `id_token` or `github_token`, whichever way the server signs in.
       properties:
         id_token:
           type: string
           description: The IdP's ID token, fresh from sign-in.
+        github_token:
+          type: string
+          description: A GitHub access token from the device flow with the server's app.
         nonce:
           type: string
           description: The nonce the CLI put in its sign-in request.
@@ -1449,6 +2880,50 @@ components:
             id: { type: string }
             expires_at: { type: string, format: date-time }
 
+    RedeemRequest:
+      type: object
+      required: [invite, machine]
+      properties:
+        invite: { type: string, description: "The invite, from the link's fragment." }
+        machine:
+          type: object
+          required: [id]
+          properties:
+            id: { type: string, pattern: "^[A-Za-z0-9._:-]{1,128}$" }
+            name: { type: string }
+        id_token:
+          type: string
+          description: With an IdP, the ID token from signing in, as for `/v1/auth/exchange`.
+        github_token:
+          type: string
+          description: With GitHub sign-in, the GitHub token, as for `/v1/auth/exchange`.
+        nonce: { type: string }
+        visibility: { $ref: "#/components/schemas/Visibility" }
+
+    RedeemResult:
+      type: object
+      required: [owner, role, scopes, device_token]
+      properties:
+        owner: { $ref: "#/components/schemas/Owner" }
+        role: { type: string, enum: [member, admin] }
+        scopes:
+          type: array
+          items: { $ref: "#/components/schemas/Scope" }
+        session_token:
+          type: string
+          description: With an IdP, as from `/v1/auth/exchange`.
+        expires_at: { type: string, format: date-time }
+        device_token:
+          type: object
+          required: [token, id, expires_at]
+          properties:
+            token: { type: string, description: Shown once. }
+            id: { type: string }
+            expires_at:
+              type: [string, "null"]
+              format: date-time
+              description: Null without an IdP.
+
     TokenRequest:
       type: object
       required: [kind]
@@ -1456,7 +2931,12 @@ components:
         kind: { $ref: "#/components/schemas/TokenKind" }
         owner:
           type: string
-          description: The person, for `admin` and `device`.
+          description: |
+            The person, for `admin` and `device`; for `invite`, the only owner who may redeem
+            it (needed without an IdP).
+        email:
+          type: string
+          description: For `invite` on a server with an IdP, the only email that may redeem it.
         service:
           type: string
           description: For `service`, the account `svc:<service>`; a configured source's id to write.
@@ -1487,6 +2967,9 @@ components:
         expires_at: { type: [string, "null"], format: date-time }
         revoked: { type: boolean }
         revoked_at: { type: string, format: date-time }
+        redeemed:
+          type: object
+          description: An invite's redemption (who, on which machine, when).
         label: { type: string }
         created_by: { type: object }
         machine: { type: object }
@@ -1601,6 +3084,155 @@ components:
             - type: "null"
         live_sections: { type: array, items: { type: string } }
         restart_only_sections: { type: array, items: { type: string } }
+        runtime: { $ref: "#/components/schemas/RuntimeHere" }
+    RuntimeHere:
+      type: object
+      description: |
+        With `server.runtime_config = store`: the bucket's runtime config version, the one this
+        instance runs, and why they differ when they do.
+      required: [version, applied, applied_at, last_sync]
+      properties:
+        version: { type: string }
+        applied: { type: string }
+        applied_at: { type: string, format: date-time }
+        last_sync: { type: [string, "null"], format: date-time }
+        problem: { type: string }
+    RuntimeInstance:
+      type: object
+      required: [schema, instance, process, seshi, version, applied_at, at, current]
+      properties:
+        schema: { type: string, const: seshi/runtime-instance/1 }
+        instance:
+          type: string
+          description: |
+            `server.instance_id`, else the host name: stable across restarts, and shared by
+            processes on one host.
+        process:
+          type: string
+          description: |
+            This run of the server (`instance` and a random suffix), one record each; count
+            these for "applied on N of M".
+        seshi: { type: string }
+        version: { type: string }
+        applied_at: { type: string, format: date-time }
+        at: { type: string, format: date-time }
+        problem: { type: string }
+        current:
+          type: boolean
+          description: It runs the bucket's current version.
+    RuntimeConfigStatus:
+      type: object
+      required: [runtime_config, effective]
+      properties:
+        runtime_config: { type: string, enum: [file, store] }
+        version: { type: string }
+        here: { $ref: "#/components/schemas/RuntimeHere" }
+        converged: { type: boolean }
+        instances:
+          type: array
+          items: { $ref: "#/components/schemas/RuntimeInstance" }
+        doc:
+          type: object
+          required: [settings, files]
+          properties:
+            etag: { type: string }
+            settings:
+              type: object
+              additionalProperties: true
+              description: "`config/seshi.toml` as stored, its paths as written."
+            files:
+              type: array
+              items:
+                type: object
+                required: [name, etag]
+                properties:
+                  name: { type: string }
+                  etag: { type: string }
+        locked:
+          type: array
+          items: { type: string }
+          description: Settings the server's files set, which cannot be changed here.
+        effective:
+          type: object
+          additionalProperties: true
+          description: The data policy in effect on this instance (secrets masked).
+    RuntimeWrite:
+      type: object
+      required: [etag, version]
+      properties:
+        etag: { type: string }
+        version: { type: string }
+    RuntimeFileWrite:
+      type: object
+      required: [name, version]
+      properties:
+        name: { type: string }
+        etag: { type: string }
+        deleted: { type: boolean }
+        version: { type: string }
+    SecretView:
+      type: object
+      description: What may be said of a stored secret; never its value.
+      required: [set, fingerprint, key_id, updated_at]
+      properties:
+        set: { type: boolean, const: true }
+        fingerprint:
+          type: string
+          description: |
+            An HMAC of the value under the sealing key it was set with, 12 hex digits; a
+            reseal keeps it, so it changes only with the value. Sent back in a PUT, this view
+            keeps the sealed value.
+        key_id: { type: string }
+        updated_at: { type: string, format: date-time }
+    StoredSourceWrite:
+      type: object
+      required: [id, etag, source, version]
+      properties:
+        id: { type: string }
+        etag: { type: string }
+        source:
+          type: object
+          additionalProperties: true
+          description: Its settings, each sealed secret as a `SecretView`.
+        version: { type: string }
+    ReviewKeyView:
+      type: object
+      required: [name, etag, set, fingerprint, key_id, updated_at, used_by]
+      properties:
+        name: { type: string }
+        etag:
+          type: string
+          description: The stored key's ETag, for If-Match when replacing or removing it.
+        set: { type: boolean, const: true }
+        fingerprint:
+          type: string
+          description: An HMAC of the value under the sealing key, 12 hex digits.
+        key_id: { type: string }
+        updated_at: { type: string, format: date-time }
+        used_by:
+          type: array
+          items: { type: string }
+          description: The review policies of the running config that read it.
+    ReviewKeys:
+      type: object
+      required: [keys, version]
+      properties:
+        keys: { type: array, items: { $ref: "#/components/schemas/ReviewKeyView" } }
+        version: { type: string }
+    ReviewKeyWrite:
+      type: object
+      required: [key, version]
+      properties:
+        key: { $ref: "#/components/schemas/ReviewKeyView" }
+        version: { type: string }
+    ResealResult:
+      type: object
+      required: [key_id, resealed, changed, current]
+      properties:
+        key_id: { type: [string, "null"] }
+        resealed: { type: array, items: { type: string } }
+        changed: { type: array, items: { type: string } }
+        current: { type: array, items: { type: string } }
     JobsStatus:
       type: object
       required: [at, deployment, instance, worker, jobs, sources, warnings]
@@ -1681,7 +3313,30 @@ components:
                 type: object
                 description: Outcome counts over the last 7 days (X4.8).
                 additionalProperties: { type: integer }
+        sql:
+          description: >-
+            The sql workers of the process that answered, when it answers sql (the api role,
+            with search on); null until its first statement starts them. Each api process keeps
+            its own pool, so behind a load balancer this is the one that took the request.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/SqlPoolStatus"
         warnings: { type: array, items: { type: string } }
+    SqlPoolStatus:
+      type: object
+      required: [workers, busy, queued, restarts]
+      properties:
+        workers: { type: integer, minimum: 0, description: Workers started. }
+        busy: { type: integer, minimum: 0, description: Workers answering at least one statement. }
+        queries:
+          type: integer
+          minimum: 0
+          description: Statements running across the workers, including any being stopped; a DuckDB worker can run several.
+        queued: { type: integer, minimum: 0, description: Statements waiting for a worker. }
+        restarts:
+          type: integer
+          minimum: 0
+          description: Workers killed by the watchdog or that exited, since the pool started.
     Error:
       type: object
       required: [error]
@@ -1694,6 +3349,14 @@ components:
               type: string
               description: Stable, machine-readable; the message is for people.
             message: { type: string }
+            problems:
+              type: array
+              items: { type: string }
+              description: Each thing wrong, one a line, when there are several.
+            at:
+              type: integer
+              minimum: 0
+              description: Where a refused `sql` statement goes wrong, as an offset into it (`sql_refused`).
       example:
         error: { code: "unauthorized", message: "a valid token is required" }
 
@@ -1736,16 +3399,21 @@ components:
 
     Upload:
       type: object
-      required: [agent, session_id, transcript]
+      description: |
+        Until seshi 0.16 the format was sent as `agent` and the encoding as `format`; the
+        server still takes that shape (a body with `agent`), so older uploaders keep working.
+      required: [format, session_id, transcript]
       properties:
-        agent: { $ref: "#/components/schemas/Agent" }
+        format:
+          $ref: "#/components/schemas/Format"
+          description: The format the session is filed under, as its metadata and change entries name it.
         session_id: { type: string, minLength: 1 }
         transcript:
           type: string
           description: |
             The native log, verbatim: the whole of it (`offset` 0), or the bytes from `offset`
             on, whole lines. Not blank.
-        format:
+        encoding:
           type: string
           enum: [jsonl, json]
           default: jsonl
@@ -1759,10 +3427,45 @@ components:
             `bytes_total` of the last answer, and the session must have a trace.
         project:
           type: string
-          description: The repository, as the client names it (`github.com/acme/widget`).
+          description: The client's own label for the session (seshi's uploader sends the repository's folder name). Independent of `repo`.
         branch:
           type: string
           description: The client's best guess; the branch the transcript recorded as it began wins.
+        repo:
+          type: string
+          maxLength: 1024
+          description: |
+            The repository's origin remote (the first remote when there is no `origin`),
+            normalized to lowercase without credentials or port: `github.com/acme/widget`. The session keeps
+            the first one it is sent, so a later remote change does not move it. A value with
+            user info (`@`) or a scheme is left out; the session is stored all the same, as for
+            any of these labels that is not fit to keep.
+        commit:
+          type: string
+          pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
+          description: The commit `HEAD` named when the session's lines were written (seshi's hook records it); recorded on this upload's trace.
+        path_in_repo:
+          type: string
+          maxLength: 1024
+          description: The working folder relative to the repository's root (`packages/api`), recorded on this upload's trace; absent at the root. Never absolute, never `..`.
+        client:
+          type: string
+          maxLength: 1024
+          description: The program that sent the upload and where it ran (`seshi/0.15.0 darwin-arm64`); recorded on this upload's trace.
+        harness_version:
+          type: string
+          maxLength: 1024
+          description: "A hint, for a log that names none (Cursor's): the harness's version as the client knows it. The log's own `agent_version` wins."
+        model:
+          type: string
+          maxLength: 1024
+          description: "A hint, for a log that names none (Cursor's): the session's model as the client knows it. The log's own `model` wins."
+        labels:
+          $ref: "#/components/schemas/Labels"
+          description: |
+            The session's labels, from the uploader's config. The session keeps the first it is
+            sent; later uploads with other labels leave them, a `replace` may change them. A
+            source's own `labels` win over them. Out of the limits is `400 bad_field`.
         parent_session_id:
           type: string
           description: The session this one was resumed or spawned from.
@@ -1803,11 +3506,15 @@ components:
             a later upload never sets one. That machine can later retract the session with
             `DELETE` and `X-Seshi-Retract`.
       example:
-        agent: claude-code
+        format: claude-code
         session_id: 8f1c2d3e-…
         transcript: "{\"type\":\"user\",…}\n{\"type\":\"assistant\",…}\n"
-        project: github.com/acme/widget
+        project: widget
         branch: main
+        repo: github.com/acme/widget
+        commit: 4f2c1d0e9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e
+        path_in_repo: packages/api
+        client: seshi/0.15.0 darwin-arm64
 
     Whole:
       type: object
@@ -1885,7 +3592,7 @@ components:
       enum: [seshi, letta, otlp, atif]
       description: |
         How a trace is returned: `seshi` (`Trace`, the stored canonical trace), `letta`
-        (`LettaTrace`, trajectory-v1 records as sessiondb stored them), `otlp` (`OtlpTrace`,
+        (`LettaTrace`, plain Letta trajectory-v1 records), `otlp` (`OtlpTrace`,
         OTLP/HTTP JSON GenAI spans) or `atif` (`AtifDocument`, an ATIF-v1.7 document).
 
     StorageView:
@@ -1895,10 +3602,13 @@ components:
       properties:
         url:
           type: string
-          description: "`s3://bucket/prefix`, `r2://bucket/prefix` or `file:///path`."
+          description: "`s3://bucket/prefix`, `r2://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix` or `file:///path`."
         region: { type: string }
         account_id: { type: string, description: Cloudflare account, for `r2://`. }
-        endpoint: { type: string, description: An S3-compatible endpoint, when not AWS. }
+        account_name: { type: string, description: Azure storage account, for `az://`. }
+        endpoint:
+          type: string
+          description: An S3-compatible endpoint when not AWS, or the Azure blob endpoint when not Azure's own.
 
     Continuation:
       type: object
@@ -1937,10 +3647,10 @@ components:
           type: array
           items:
             type: object
-            required: [agent, session_id, current]
+            required: [format, session_id, current]
             additionalProperties: false
             properties:
-              agent: { type: string, description: The format the session is filed under. }
+              format: { type: string, description: The format the session is filed under. }
               session_id: { type: string }
               built_with:
                 type: string
@@ -1973,6 +3683,7 @@ components:
             cwd: { type: string }
             git_branch: { type: string }
             model: { type: string }
+            agent_version: { type: string }
         - type: object
           title: text
           required: [role, content, timestamp]
@@ -2016,6 +3727,13 @@ components:
         tool_name: { type: string }
         tool_call_id: { type: string }
         ok: { type: boolean }
+        size:
+          description: On a tool result, its size before normalization cut it (`trace.schema.json#/$defs/ToolResultSize`).
+          type: object
+          required: [chars]
+          properties:
+            chars: { type: integer, minimum: 0, description: Its length in Unicode code points. }
+            bytes: { type: integer, minimum: 0, description: The decoded bytes of its binary parts, when it had any. }
 
     Trace:
       description: "`trace.<content_hash>.json.gz`, decoded: the stored canonical trace, immutable and content-addressed, as in `layout.md`."
@@ -2023,7 +3741,7 @@ components:
 
     LettaTrace:
       type: object
-      description: "A trace rendered as Letta trajectory-v1 (`?format=letta`): the `sessionstorage/trace/1` object sessiondb stored, with the same events and hash as the canonical trace."
+      description: "A trace rendered as Letta trajectory-v1 (`?format=letta`): plain trajectory-v1 records without `llm_calls` or `provenance`, with the same events and hash as the canonical trace."
       required: [schema, content_hash, source, agent, session_id, started_at, ended_at, records, events, metadata]
       properties:
         schema: { const: sessionstorage/trace/1 }
@@ -2047,8 +3765,28 @@ components:
             cwd: { type: string }
             git_branch: { type: string }
             model: { type: string }
+            agent_version: { type: string }
+            commit: { type: string }
+            path_in_repo: { type: string }
+            client: { type: string }
             parent_session_id: { type: string }
             continuation: { $ref: "#/components/schemas/Continuation" }
+            labels: { $ref: "#/components/schemas/Labels" }
+            pull_requests:
+              type: array
+              description: The pull requests (merge requests) the upload that wrote this trace showed, read before redaction (spec/layout.md).
+              items:
+                type: object
+                required: [repo, number, url, relation, source]
+                properties:
+                  repo: { type: string, description: "The repository, normalized as a session's `repo` is." }
+                  number: { type: integer, minimum: 1 }
+                  url: { type: string }
+                  relation: { type: string, enum: [created, referenced] }
+                  source: { type: string, enum: [agent, tool_output] }
+                  tool_call_id: { type: string, description: The tool call whose result showed it. }
+                  at: { type: string, description: When the session showed it (RFC 3339). }
+                additionalProperties: false
             normalizer:
               type: object
               required: [name, version]
@@ -2060,11 +3798,16 @@ components:
 
     AtifDocument:
       type: object
-      description: A trace rendered as an ATIF-v1.7 document (`?format=atif`), token usage as step metrics.
+      description: |
+        A trace rendered as an ATIF-v1.7 document (`?format=atif`), token usage and cost as step
+        metrics. The subagent sessions its tool results name (`subagent_trajectory_ref`) are
+        embedded in `subagent_trajectories` when the caller may read them, each with its session
+        id as its `trajectory_id`.
       required: [schema_version, agent, steps]
       properties:
         schema_version: { const: ATIF-v1.7 }
         session_id: { type: string }
+        trajectory_id: { type: string, description: "Set on an embedded subagent: its session id." }
         agent:
           type: object
           required: [name, version]
@@ -2082,6 +3825,10 @@ components:
               source: { type: string, enum: [system, user, agent] }
               message: { type: string }
         final_metrics: { type: object }
+        subagent_trajectories:
+          type: array
+          description: Embedded subagent sessions, each an `AtifDocument` (not referenced here, as the schema would refer to itself).
+          items: { type: object }
         extra: { type: object }
 
     OtlpTrace:
@@ -2205,6 +3952,28 @@ components:
             Every owner's feed had been read up to this time; entries stamped later wait until
             it moves past them.
 
+    CaptureRules:
+      description: |
+        `seshi/capture-rules/1`: the org's capture rules, as `GET /v1/capture/rules` serves them.
+      type: object
+      required: [schema, exclude]
+      properties:
+        schema: { const: "seshi/capture-rules/1" }
+        exclude:
+          type: array
+          description: |
+            The org's exclude list, as `capture.exclude` reads it: a repository (`owner/name` on
+            any host, `host/owner/name` on one, or a remote URL), or a folder (starting with `/`,
+            `~`, a drive or `\\server`; a laptop's own paths, never matched by the server). `*`
+            matches within a path segment, `**` across any number.
+          items: { type: string }
+        redact_tool_calls:
+          type: array
+          description: |
+            The org's tool-call redaction list, written and matched as `exclude` is, which wins
+            for a place on both. Absent from a server older than the list.
+          items: { type: string }
+
     RedactionRules:
       description: |
         `seshi/redaction-rules/1`: the operator's rule packs, as `GET /v1/redaction/rules`
@@ -2220,7 +3989,7 @@ components:
           description: The server's rule-set hash, as `metadata.redaction.rule_set` records it.
         builtin:
           type: string
-          description: The server's built-in pack version (`seshi/rules/3`).
+          description: The server's built-in pack version (`seshi/rules/4`).
         packs:
           type: array
           items: { $ref: "#/components/schemas/RulePack" }
@@ -2332,6 +4101,18 @@ components:
           type: integer
           minimum: 0
           description: How many parts the write was split into for the models (F3.7).
+        scores:
+          type: array
+          description: >-
+            A decision model's scores for each part, in part order, up to the part that decided:
+            the chance something must be removed (`flag`) and the chance the part must not be
+            stored (`drop`). Absent when the decision step is an LLM. Numbers only, never text.
+          items:
+            type: object
+            required: [flag, drop]
+            properties:
+              flag: { type: number, minimum: 0, maximum: 1 }
+              drop: { type: number, minimum: 0, maximum: 1 }
         failure:
           type: object
           description: Why review was skipped (`on_failure = "skip"`, F3.4).
@@ -2350,7 +4131,9 @@ components:
           items: { $ref: "#/components/schemas/ReviewDecision" }
 
     OtlpExportResponse:
-      description: An `ExportTraceServiceResponse` in OTLP's JSON mapping (F4.1).
+      description: |
+        An `ExportTraceServiceResponse` or `ExportLogsServiceResponse` in OTLP's JSON mapping
+        (F4.1).
       type: object
       properties:
         partialSuccess:
@@ -2358,6 +4141,10 @@ components:
           properties:
             rejectedSpans:
               description: How many spans were not accepted (an int64, written as a string).
+              type: string
+              pattern: "^[0-9]+$"
+            rejectedLogRecords:
+              description: How many log records were not accepted (an int64, as a string).
               type: string
               pattern: "^[0-9]+$"
             errorMessage: { type: string }
@@ -2370,6 +4157,140 @@ components:
         code: { type: integer, description: "A google.rpc.Code (3 invalid argument, 7 permission denied, 14 unavailable, 16 unauthenticated)." }
         message: { type: string }
 
+    SqlRequest:
+      type: object
+      additionalProperties: false
+      required: [sql]
+      properties:
+        sql:
+          type: string
+          minLength: 1
+          description: One SELECT over sessions, events and llm_calls, at most 16 KiB.
+        since:
+          type: [string, "null"]
+          description: The window's start, an RFC 3339 time or an age (`30d`); 30 days before `until` by default.
+        until:
+          type: [string, "null"]
+          description: The window's end; now by default. A window is at most 400 days.
+        max_rows:
+          type: integer
+          minimum: 1
+          description: Rows to return at most; the server's `search.sql.max_rows` (1,000) caps it.
+        as:
+          type: string
+          description: |
+            Answer as this owner, with what they may read: their own sessions and the org's. A
+            service token only.
+        own_only:
+          type: boolean
+          description: With `as`, that owner's own sessions only, not the org's.
+
+    SqlScope:
+      type: object
+      required: [as, role, since, until]
+      properties:
+        as: { type: string, description: The owner the statement was answered as. }
+        role:
+          type: string
+          description: "`admin`, `service` or `member`; `local` on a serverless laptop's own index. A service that sent `as` is answered as a `member`."
+        by: { type: string, description: "The service that sent `as`, when it did." }
+        own_only: { type: boolean, description: "Only `as`'s own sessions (`own_only`), not the org's." }
+        since: { type: string, format: date-time }
+        until: { type: string, format: date-time }
+
+    SqlIndexInfo:
+      type: object
+      required: [backend, dialect]
+      properties:
+        backend: { type: string, enum: [sqlite, lance] }
+        dialect: { type: string, enum: [sqlite, duckdb] }
+        generation: { type: string }
+        updated_at:
+          type: string
+          format: date-time
+          description: When the index last caught up with the change feed.
+
+    SqlColumn:
+      type: object
+      required: [name, type]
+      properties:
+        name: { type: string }
+        type: { type: string, description: "The engine's type: `TEXT`, `INTEGER`, `REAL`, `BLOB` or `NULL` on SQLite." }
+
+    SqlResult:
+      type: object
+      required: [now, scope, index, columns, rows, truncated, truncated_by, limits, elapsed_ms]
+      properties:
+        now: { type: string, format: date-time, description: When it was answered. }
+        scope: { $ref: "#/components/schemas/SqlScope" }
+        index: { $ref: "#/components/schemas/SqlIndexInfo" }
+        columns:
+          type: array
+          items: { $ref: "#/components/schemas/SqlColumn" }
+        rows:
+          type: array
+          description: One array per row, its values in the order of `columns`; a blob as hex.
+          items: { type: array, items: {} }
+        truncated:
+          type: boolean
+          description: It stopped at `max_rows` or 1 MB of rows; add LIMIT or aggregate.
+        truncated_by:
+          type: [string, "null"]
+          enum: [rows, bytes, null]
+          description: The limit that cut it, `rows` (`limits.max_rows`) or `bytes` (`limits.max_bytes`); null when nothing did.
+        limits:
+          type: object
+          description: The limits it ran under; `max_rows` is the request's, at most the server's.
+          required: [max_rows, max_bytes, timeout_ms]
+          properties:
+            max_rows: { type: integer }
+            max_bytes: { type: integer }
+            timeout_ms: { type: integer }
+        elapsed_ms:
+          type: integer
+          minimum: 0
+          description: The worker's own time, without `timings.server_ms` or `timings.queue_ms`.
+        timings: { $ref: "#/components/schemas/SqlTimings" }
+
+    SqlTimings:
+      type: object
+      description: |
+        Where a statement's time went, in ms. `server_ms`: the server's work before a worker
+        has it (finding the index's tables, minting the workers' credential, writing the views).
+        `queue_ms`: waiting until a worker takes it. On a LanceDB index, the worker's phases: `setup_ms`
+        (the warm database, credential, limits, views and lock-down), `check_ms` (the statement
+        check), `prepare_ms` (binding, which opens the Lance tables) and `execute_ms` (running
+        it and reading its rows).
+      required: [server_ms]
+      properties:
+        server_ms: { type: integer, minimum: 0 }
+        queue_ms: { type: integer, minimum: 0 }
+        setup_ms: { type: integer, minimum: 0 }
+        check_ms: { type: integer, minimum: 0 }
+        prepare_ms: { type: integer, minimum: 0 }
+        execute_ms: { type: integer, minimum: 0 }
+
+    SqlSchema:
+      type: object
+      required: [dialect, hint, ddl, examples, scope, index, limits]
+      properties:
+        dialect: { type: string, enum: [sqlite, duckdb] }
+        hint: { type: string, description: How to write the dialect, in one line. }
+        ddl: { type: string, description: "The views' `CREATE VIEW`, with each column's type and comment." }
+        examples:
+          type: array
+          items: { type: string }
+        scope: { $ref: "#/components/schemas/SqlScope" }
+        index: { $ref: "#/components/schemas/SqlIndexInfo" }
+        limits:
+          type: object
+          required: [max_rows, max_bytes, timeout_ms, max_sql_bytes]
+          properties:
+            max_rows: { type: integer }
+            max_bytes: { type: integer }
+            timeout_ms: { type: integer }
+            max_sql_bytes: { type: integer }
+
     SearchResults:
       type: object
       required: [query, total, results, index]
@@ -2381,12 +4302,32 @@ components:
           description: |
             Sessions that match, as the index holds them. A page can hold fewer than it
             promises: a session deleted or made private since it was indexed is left out.
+        capped:
+          type: boolean
+          enum: [true]
+          description: |
+            The index stopped counting at its cap (the LanceDB backend's
+            `search.lance.max_scored_rows`): at least `total` sessions match. Absent when
+            `total` is exact.
+        partial:
+          type: boolean
+          enum: [true]
+          description: |
+            This page left out the records committed since the index last indexed, instead of
+            scanning them (the LanceDB backend past `search.lance.scan_rows`). Sessions
+            uploaded or replaced in the last minutes may be missing, and `total` does not count
+            them. It is said for each page alone: one page of a search can have it and the next
+            not. Absent when nothing was left out.
         results:
           type: array
           items: { $ref: "#/components/schemas/SearchResult" }
         cursor:
           type: string
-          description: Pass as `cursor` for the next page; absent on the last.
+          description: |
+            Pass as `cursor` for the next page; absent on the last. It is an offset into the
+            matches as they are when that page is read. A page can repeat or skip a session
+            when the matches change between two pages: new uploads, a compaction, or a page
+            read another way than the one before (`partial` on one and not the other).
         index:
           type: object
           required: [ready_at, sessions]
@@ -2401,35 +4342,175 @@ components:
               description: When it last finished reading the change feed.
             sessions: { type: integer, minimum: 0 }
 
-    SearchResult:
+    SessionSummary:
       type: object
-      description: A session with records that match.
-      required:
-        [owner, agent, session_id, archive_id, visibility, updated_at, score, hits, matches]
+      description: A session as the search index holds it.
+      required: [owner, format, session_id, archive_id, visibility, updated_at]
       properties:
         owner: { $ref: "#/components/schemas/Owner" }
-        agent: { type: string }
+        format: { type: string, description: The format the session is filed under. }
         session_id: { type: string }
         archive_id: { type: string, pattern: "^[0-9a-f]{64}$" }
         origin_agent: { type: string }
         native_session_id: { type: string }
         project: { type: string }
         branch: { type: string }
+        repo: { type: string, description: "The repository's normalized remote (`github.com/acme/widget`)." }
+        harness: { type: string, description: "What ran the session: its meta record's `source`." }
+        agent_version: { type: string, description: "The session's `agent_version`: the version of its harness it started on (for Cursor, the version at its latest upload)." }
+        models:
+          type: array
+          items: { type: string }
+          description: Every model the session used.
+        labels: { $ref: "#/components/schemas/Labels" }
         source_id: { type: string }
         visibility: { type: string, enum: [org, owner] }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
-        score:
-          type: number
-          description: How well it matched; higher is better, comparable within one answer only.
-        hits:
-          type: integer
-          minimum: 1
-          description: How many of its records matched.
-        matches:
+
+    SearchResult:
+      description: A session with records that match.
+      allOf:
+        - { $ref: "#/components/schemas/SessionSummary" }
+        - type: object
+          required: [score, hits, matches]
+          properties:
+            score:
+              type: number
+              description: How well it matched; higher is better, comparable within one answer only.
+            hits:
+              type: integer
+              minimum: 1
+              description: How many of its records matched.
+            matches:
+              type: array
+              items: { $ref: "#/components/schemas/SearchMatch" }
+
+    SessionList:
+      type: object
+      required: [sessions, window, index]
+      properties:
+        sessions:
           type: array
-          items: { $ref: "#/components/schemas/SearchMatch" }
+          items: { $ref: "#/components/schemas/SessionSummary" }
+        window:
+          type: object
+          description: The window the sessions overlap, as the server read it.
+          required: [since]
+          properties:
+            since: { type: string, format: date-time }
+            until: { type: string, format: date-time }
+        cursor:
+          type: string
+          description: Pass as `after` for the next page; absent on the last.
+        index:
+          type: object
+          required: [ready_at, sessions]
+          properties:
+            ready_at: { type: string, format: date-time }
+            caught_up_at: { type: string, format: date-time }
+            sessions: { type: integer, minimum: 0 }
+
+    SessionEvents:
+      type: object
+      required: [session, mode, from, to, events]
+      properties:
+        session: { $ref: "#/components/schemas/SessionHeader" }
+        mode: { type: string, enum: [condensed, full] }
+        from: { type: integer, minimum: 0, description: "The range read, `[from, to)`." }
+        to: { type: integer, minimum: 0 }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/SessionEvent" }
+        next:
+          type: integer
+          minimum: 0
+          description: The `seq` to read on from; absent at the session's end.
+        next_offset:
+          type: integer
+          minimum: 0
+          description: For a read of one event in pieces, the `offset` to read on from; absent at its end.
+
+    SessionEvent:
+      type: object
+      required: [seq, role, content_hash, event_index, text, chars]
+      properties:
+        seq: { type: integer, minimum: 0, description: Its place in the session's current trace chain. }
+        role:
+          type: string
+          enum: [user, assistant, tool_call, tool_result, system, observation, reasoning]
+        content_hash: { type: string, pattern: "^[0-9a-f]{64}$", description: The trace it is in. }
+        event_index: { type: integer, minimum: 0, description: Its index in that trace's events. }
+        timestamp: { type: string, format: date-time }
+        tool_name: { type: string }
+        tool_call_id: { type: string }
+        ok: { type: boolean, description: Tool results that record whether the call succeeded. }
+        text: { type: string }
+        chars: { type: integer, minimum: 0, description: "The text's full length, in UTF-16 code units." }
+        offset: { type: integer, minimum: 0, description: "Where `text` starts: only on a read of one event in pieces." }
+        cut: { type: integer, minimum: 1, description: Characters after `text` left out. }
+
+    SessionHeader:
+      type: object
+      required:
+        [owner, archive_id, format, session_id, visibility, updated_at, head, traces, events, models, llm_calls, tokens, cost_usd, unpriced_calls]
+      properties:
+        owner: { $ref: "#/components/schemas/Owner" }
+        archive_id: { type: string, pattern: "^[0-9a-f]{64}$" }
+        format: { type: string }
+        session_id: { type: string }
+        origin_agent: { type: string }
+        harness: { type: string }
+        project: { type: string }
+        repo: { type: string }
+        branch: { type: string }
+        labels: { $ref: "#/components/schemas/Labels" }
+        visibility: { type: string, enum: [org, owner] }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        head: { type: string, pattern: "^[0-9a-f]{64}$" }
+        traces: { type: integer, minimum: 1, description: Traces in the current chain. }
+        events: { type: integer, minimum: 0, description: Events across them. }
+        models: { type: array, items: { type: string } }
+        llm_calls: { type: integer, minimum: 0 }
+        tokens:
+          type: object
+          description: Token counts summed over the chain's model calls.
+          required:
+            [
+              input_tokens,
+              output_tokens,
+              cache_read_input_tokens,
+              cache_creation_input_tokens,
+              reasoning_tokens,
+              total_tokens,
+            ]
+          properties:
+            input_tokens: { type: integer, minimum: 0 }
+            output_tokens: { type: integer, minimum: 0 }
+            cache_read_input_tokens: { type: integer, minimum: 0 }
+            cache_creation_input_tokens: { type: integer, minimum: 0 }
+            cache_creation_1h_input_tokens:
+              type: integer
+              minimum: 0
+              description: >-
+                The part of cache_creation_input_tokens written to the cache for an hour. Servers
+                before this field leave it out; read it as 0.
+            reasoning_tokens: { type: integer, minimum: 0 }
+            total_tokens: { type: integer, minimum: 0 }
+        cost_usd:
+          type: number
+          minimum: 0
+          description: |
+            What the chain's priced model calls cost, in USD, at the prices in effect when each
+            call started. Derived when read from seshi's price table (from Artificial Analysis's
+            Tokedex catalogue), never stored: a newer seshi may price the same calls differently.
+        unpriced_calls:
+          type: integer
+          minimum: 0
+          description: Calls that record tokens but whose model has no price; `cost_usd` leaves them out.
 
     SearchMatch:
       type: object
@@ -2437,10 +4518,16 @@ components:
         One matching record: the trace and event it is in, and a snippet. For what the assistant
         said alongside tool calls (which the trace's events leave out), `event_index` is the
         record's first `tool_call` event.
-      required: [content_hash, event_index, role, snippet, highlights]
+      required: [content_hash, event_index, seq, role, snippet, highlights]
       properties:
         content_hash: { type: string, pattern: "^[0-9a-f]{64}$" }
         event_index: { type: integer, minimum: 0 }
+        seq:
+          type: integer
+          minimum: 0
+          description: |
+            The record's place in the session, from 0 across its traces: the `seq` that reads
+            around it in the session's events.
         role:
           type: string
           enum: [user, assistant, tool_call, tool_result, system, observation, reasoning]
@@ -2462,6 +4549,52 @@ components:
       type: object
       required: [id, type, enabled, polled, checkpoint, dropped, failed, health]
       properties:
+        id: { type: string }
+        type:
+          type: string
+          description: The source's `type` (`otlp`, `datadog`, `s3`), or `upload`.
+        enabled: { type: boolean }
+        polled:
+          type: boolean
+          description: The worker polls it (enabled, with a connector in this binary).
+        connector: { type: string }
+        interval_ms: { type: integer }
+        note:
+          type: string
+          description: Why it is not polled, when it is not.
+        checkpoint:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [updated_at, cursor]
+              properties:
+                updated_at: { type: string, format: date-time }
+                cursor: { type: object }
+        dropped: { type: integer, minimum: 0 }
+        failed: { type: integer, minimum: 0 }
+        health:
+          type: object
+          description: Outcome counts over the days asked for (X4.8).
+          additionalProperties: { type: integer }
+
+    SourceDetail:
+      type: object
+      description: "`GET /v1/admin/sources/{id}`: a source's status, and where it is set."
+      required: [id, type, enabled, polled, checkpoint, dropped, failed, health, managed]
+      properties:
+        managed:
+          type: string
+          enum: [file, store, builtin]
+          description: Set in the server's files, stored in the bucket, or built in (`upload`).
+        config:
+          type: object
+          additionalProperties: true
+          description: A stored source's settings, each sealed secret as a `SecretView`.
+        etag: { type: string }
+        updated_at: { type: string, format: date-time }
+        running:
+          type: boolean
+          description: A stored source this instance runs.
         id: { type: string }
         type:
           type: string
@@ -2515,6 +4648,17 @@ components:
         policy: { type: string }
         policy_hash: { type: string }
         decision_model: { type: string }
+        scores:
+          type: array
+          description: >-
+            A decision model's scores for each part, up to the part that dropped or failed
+            (`flag`, `drop`). Absent when the decision step is an LLM. Numbers only.
+          items:
+            type: object
+            required: [flag, drop]
+            properties:
+              flag: { type: number, minimum: 0, maximum: 1 }
+              drop: { type: number, minimum: 0, maximum: 1 }
 
     RecordsPage:
       type: object

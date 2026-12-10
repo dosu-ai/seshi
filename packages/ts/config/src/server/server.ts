@@ -1,7 +1,12 @@
 import * as z from "zod";
+import { duration } from "../units";
 import { httpUrl } from "./common";
 
 export const ROLES = ["api", "worker"] as const;
+
+/** `server.shutdown_grace` at most (10m): longer than any upload should take, and within a
+ * timer's range. */
+const MAX_SHUTDOWN_GRACE_MS = 10 * 60_000;
 
 const LISTEN = /^(?:(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]*):)?(\d{1,5})$/;
 
@@ -45,6 +50,24 @@ export const serverSection = z
       .default(false)
       .describe(
         "Reload when the config file, a drop-in in seshi.d/, a redaction pack or a review prompt file changes, a second after the last change. Off by default: SIGHUP and POST /v1/admin/reload apply changes when you say so and report the result.",
+      ),
+    runtime_config: z
+      .enum(["file", "store"])
+      .default("file")
+      .describe(
+        'Where the settings that change at runtime live (docs/config.md, "Runtime config"). file: this file and its drop-ins hold everything, and a reload reaches this process only. store: the bucket also holds them (config/seshi.toml and config/packs/ for the data policy, runtime/sources/ for sources), every instance applies them within config_poll, and the admin API writes them.',
+      ),
+    config_poll: duration()
+      .refine((ms) => ms > 0, "must be above 0")
+      .prefault("10s")
+      .describe(
+        "With runtime_config = store: how often each instance looks for a change in the bucket.",
+      ),
+    shutdown_grace: duration()
+      .refine((ms) => ms > 0 && ms <= MAX_SHUTDOWN_GRACE_MS, "must be above 0 and at most 10m")
+      .prefault("5s")
+      .describe(
+        "On SIGTERM or SIGINT, how long an API instance lets in-flight requests finish before it closes their connections; at most 10m. It then takes up to 10s more to stop its jobs and close the index, so on Kubernetes keep terminationGracePeriodSeconds above both. A second signal exits at once.",
       ),
   })
   .prefault({})

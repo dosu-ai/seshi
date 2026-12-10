@@ -1,3 +1,4 @@
+import { accessSync, constants, statSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
 export interface CaptureHost {
   env: Readonly<Record<string, string | undefined>>;
@@ -11,8 +12,19 @@ export interface HookCapture {
    * session (Cursor's first prompt); the uploader then finds it with `locate`. */
   transcript_path?: string;
   cwd?: string;
+  /** Other folders the session works in at once (Antigravity's workspaces): judged as folders
+   * it was seen in, so one in an excluded repo keeps it out. */
+  folders?: string[];
   parent_session_id?: string;
+  /** `parent_session_id` is the root of the session's tree, standing in for its own parent,
+   * which the agent has not said yet (an Antigravity subagent's, until its summaries do). */
+  parent_stand_in?: boolean;
   final?: boolean;
+  /** What the hook payload says of the harness's version and the session's model, for an agent
+   * whose transcript says neither (Cursor's): kept for the session and sent with its uploads as
+   * hints, which the server uses only when the log names none. */
+  harness_version?: string;
+  model?: string;
   /** The whole transcript, for an agent that keeps none in a file of its own (OpenCode keeps
    * its sessions in a database): seshi writes it to `<capture dir>/transcripts/<agent>/` only
    * when the session is captured, and uploads it from there. */
@@ -30,9 +42,9 @@ export interface HookResult {
   /** A session that just started: the hook tells the agent whether it is captured, and spools
    * nothing (Codex shows it as a notice). */
   announce?: HookCapture;
-  /** The person asked, in their own prompt, to turn capture off or on for this session: the
-   * hook does it, outside any sandbox the agent's commands run in. */
-  request?: { action: "off" | "on"; session: HookCapture };
+  /** The person asked, in their own prompt, to turn capture off or on for this session, or to
+   * share or unshare it: the hook does it, outside any sandbox the agent's commands run in. */
+  request?: { action: CaptureRequest; session: HookCapture };
   /** The person just prompted this session: recorded as the folder's current conversation, for
    * an editor that cannot say which one it shows. */
   active?: HookCapture;
@@ -42,6 +54,9 @@ export interface HookResult {
    * never its result). Kept beside the session, only while the session is captured, and added to
    * what is uploaded by the agent's `compose`. Nothing is spooled and no uploader starts. */
   toolResult?: HookToolResult;
+  /** Why the hook does nothing: the call came from another agent that runs this agent's hooks
+   * (Devin and Cursor run Claude Code's). Logged; nothing is spooled, written or announced. */
+  ignored?: string;
 }
 
 export interface HookToolResult {
@@ -79,17 +94,22 @@ export interface HookHandler {
  * name, so any product can install the same hooks under it. */
 export const CAPTURE_COMMAND = "session-capture";
 
-/** What a prompt that is only `$session-capture` or `/session-capture`, with `off`, `on` or
- * `status` after it, asks for (bare: status); undefined for any other prompt. The old name,
- * `seshi`, is still read: until `seshi capture install` runs again, the skill it wrote under that
- * name tells the agent the hook has already done `$seshi off`. */
-export function captureCommandPrompt(prompt: string): "off" | "on" | "status" | undefined {
+/** What a `/session-capture` the hook carries out does to the session: turn capture off or on,
+ * or share it with the org or unshare it (`seshi share|unshare --session`). */
+export type CaptureRequest = "off" | "on" | "share" | "unshare";
+
+/** What a prompt that is only `$session-capture` or `/session-capture`, with `off`, `on`,
+ * `status`, `share` or `unshare` after it, asks for (bare: status); undefined for any other
+ * prompt. The old name, `seshi`, is still read: until `seshi capture install` runs again, the
+ * skill it wrote under that name tells the agent the hook has already done `$seshi off`. */
+export function captureCommandPrompt(prompt: string): CaptureRequest | "status" | undefined {
   const match =
-    /^\s*[$/](?:session-capture|seshi)(?:\s+(?:capture\s+)?(off|on|status))?\s*[.!]?\s*$/i.exec(
+    /^\s*[$/](?:session-capture|seshi)(?:\s+(?:(?:capture\s+)?(off|on|status)|(share|unshare)))?\s*[.!]?\s*$/i.exec(
       prompt,
     );
   if (!match) return undefined;
-  return (match[1]?.toLowerCase() as "off" | "on" | "status" | undefined) ?? "status";
+  const word = (match[1] ?? match[2])?.toLowerCase() as CaptureRequest | "status" | undefined;
+  return word ?? "status";
 }
 
 export interface SweepPath {
@@ -103,6 +123,8 @@ export interface TranscriptInfo {
   session_id: string;
   /** Where the agent ran; unknown for agents whose transcript does not say (Cursor). */
   cwd?: string;
+  /** Other folders it worked in at once, as `HookCapture.folders`. */
+  folders?: string[];
   started_at?: string;
   parent_session_id?: string;
 }
@@ -132,46 +154,44 @@ export interface InstallStatus {
 
 export interface InstallContext extends CaptureHost {
   command: readonly string[];
+  /** The command an earlier install recorded, if different: its entries move to `command`. */
+  recorded?: readonly string[];
+  /** Wrappers an install from before the recorded command used (`legacyPrograms`). */
+  legacyPrograms?: readonly string[];
+}
+
+/** What `install` would do to one file, as `plan` reports it. */
+export type PlannedFileAction = "create" | "modify" | "remove" | "unchanged";
+
+export interface PlannedFile {
+  path: string;
+  action: PlannedFileAction;
+  summary: string;
+}
+
+export interface InstallPlan {
+  files: PlannedFile[];
+  notes: string[];
 }
 
 export interface Installer {
+  /** Identify older wrappers and possible hand edits in an existing install. */
+  legacyPrograms?(context: InstallContext): {
+    programs: string[];
+    unresolved: string[];
+    nested?: string[];
+    /** Unknown programs in hook position for an event with no recognized capture hook. */
+    possibleReplacements?: string[];
+    /** Whether some hook in seshi's form is seshi's, by its program or another seshi setting. */
+    recognized?: boolean;
+  };
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
+  /** What `install` would write and remove, read without writing anything; throws as `install`
+   * would on a config it cannot read. */
+  plan?(context: InstallContext): Promise<InstallPlan>;
   uninstall(context: InstallContext): Promise<InstallReport>;
   status(context: InstallContext): Promise<InstallStatus>;
-  /** Hooks committed to a repository, for an agent that runs in a cloud VM built from it and
-   * reads only the repository's config there (Cursor Cloud). */
-  readonly project?: ProjectInstaller;
-  /** Mark or unmark this machine as the agent's cloud VM: its repository hooks act only on a
-   * marked machine, and its user-level hooks there stand aside. */
-  readonly cloud?: CloudMarker;
-}
-
-export interface ProjectContext {
-  /** The repository's root folder. */
-  dir: string;
-  /** The seshi release the VM installs. */
-  version: string;
-}
-
-export interface ProjectInstaller {
-  install(context: ProjectContext): Promise<InstallReport>;
-  uninstall(context: ProjectContext): Promise<InstallReport>;
-  status(context: ProjectContext): Promise<InstallStatus>;
-}
-
-/** The flag the hooks committed to a repository pass to `seshi hook`: act only on the agent's
- * cloud VM, and upload there before returning. */
-export const CLOUD_FLAG = "--cloud";
-
-export interface CloudMarker {
-  /** Whether this machine is the agent's cloud VM. */
-  is(host: CaptureHost): boolean;
-  /** How long a committed hook for `event` may spend uploading: inside the timeout the
-   * committed hook gives it, with room to answer and exit. */
-  budgetMs(event: string): number;
-  mark(host: CaptureHost): InstallReport;
-  unmark(host: CaptureHost): InstallReport;
 }
 
 export interface CaptureAgent {
@@ -179,9 +199,19 @@ export interface CaptureAgent {
   readonly format: string;
   readonly encoding: "jsonl" | "json";
   readonly chunkable: boolean;
+  /** For an agent whose log may not be cut at any line (Antigravity's, whose calls and results
+   * are paired by position): the part of `text`, whole lines of the log past what was sent,
+   * that one upload may take, the longest; with `first`, the shortest. Empty to send nothing
+   * yet. */
+  chunkOf?(text: string, first?: boolean): string;
   readonly hooks: readonly HookHandler[];
   readonly sweep: readonly SweepPath[];
   identify(path: string, head: string): TranscriptInfo | null;
+  /** For an agent whose transcript records the session working in another folder (a resume
+   * elsewhere, Codex's `turn_context`): the folders `text`, whole lines of it, names, in order.
+   * The uploader judges the session by each before it sends more of it, as it does the folders
+   * its hooks report, so one the sweep found is judged by more than where it started. */
+  folders?(text: string): string[];
   locate?(sessionId: string, host: CaptureHost): string | undefined;
   /** For an agent whose hook hands seshi the transcript whole (`HookCapture.transcript`): its
    * sessions that changed at or after `sinceMs`, read from where the agent keeps them, so a
@@ -192,6 +222,12 @@ export interface CaptureAgent {
   readonly installer?: Installer;
   /** For an agent whose hooks keep what its transcript leaves out: the file uploaded instead. */
   readonly compose?: TranscriptComposer;
+  /** What is uploaded of a session the org lists in `capture.redact_tool_calls`: `text` (a piece
+   * of the upload, cut at line boundaries) with every string in each tool call's input and
+   * result replaced by `TOOL_CALL_MARKER`, and any record or field the pass does not know
+   * blanked too. One line out per line in, so a log redacts as its chunks do. An agent without
+   * it uploads nothing from such a session. */
+  redactToolCalls?(text: string): string;
 }
 
 /** seshi's own folder for capture state: `$XDG_STATE_HOME/seshi` (`~/.local/state/seshi`), or
@@ -241,6 +277,34 @@ export function keptSessionDir(
 export function keptAgentDir(host: CaptureHost, agent: string): string {
   const at = host.platform === "win32" ? win32.join : posix.join;
   return at(captureDir(host), "kept", agent);
+}
+
+/** Whether a program named `name` is on the host's PATH (with Windows' PATHEXT): an agent that
+ * is installed but has never run has no settings folder yet, and is still found. */
+export function onPath(host: CaptureHost, name: string): boolean {
+  const windows = host.platform === "win32";
+  const path = host.env.PATH ?? host.env.Path ?? "";
+  const exts = windows ? (host.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean) : [""];
+  const at = windows ? win32.join : posix.join;
+  // WSL puts Windows folders on the PATH (/mnt/c/…): a program there is the Windows one, which
+  // keeps its settings on the Windows side, not in this Linux home.
+  const wsl = !windows && Boolean(host.env.WSL_DISTRO_NAME || host.env.WSL_INTEROP);
+  for (const raw of path.split(windows ? ";" : ":")) {
+    // Windows allows a PATH folder in double quotes.
+    const dir = windows ? raw.replace(/^"(.*)"$/, "$1") : raw;
+    if (!dir) continue;
+    if (wsl && /^\/mnt\/[a-z]\//i.test(dir)) continue;
+    for (const ext of exts) {
+      const file = at(dir, name + ext);
+      try {
+        if (!statSync(file).isFile()) continue;
+        // On POSIX a program must be executable; Windows goes by PATHEXT.
+        if (!windows) accessSync(file, constants.X_OK);
+        return true;
+      } catch {}
+    }
+  }
+  return false;
 }
 
 export function expandTilde(path: string, home: string): string {

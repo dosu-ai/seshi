@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { CliConfig } from "@seshi/config";
 import {
   type BaseLayer,
+  type CliConfig,
   ConfigError,
   DEFAULT_BASE_URLS,
   type FlagValue,
   formatPath,
   loadServerlessConfig,
   resolveSteps,
+  revealBucketCredentials,
+  type SearchScope,
   type ServerConfig,
   secretsIn,
 } from "@seshi/config";
@@ -16,8 +18,13 @@ import { buildInstance, type Instance, readRedactionPacks } from "@seshi/instanc
 import type { Integration } from "@seshi/kit";
 import { type LayoutMarker, type OwnerBasis, type StorageView, VERSION } from "@seshi/model";
 import { noHealth, type Reviewer } from "@seshi/pipeline";
-import { ProviderError, providerFactory, reviewerFromConfig } from "@seshi/review";
-import { SearchService } from "@seshi/search";
+import {
+  decisionModelFactory,
+  ProviderError,
+  providerFactory,
+  reviewerFromConfig,
+} from "@seshi/review";
+import { defaultIndexPath, SearchService } from "@seshi/search";
 import {
   FsStore,
   NoLayout,
@@ -32,8 +39,9 @@ import type { SecretBackend } from "../account/secrets";
 import { writePrivateFile } from "../account/secrets";
 import { EXIT } from "../cli/exit";
 import { Refused } from "../cli/failures";
+import { sqlWorkerCommand } from "../cli/spawn";
 import { buildFormats } from "../integrations";
-import { readBucketKey, readReviewKey } from "./keys";
+import { bucketKeyCredentials, readBucketKey, readReviewKey } from "./keys";
 import { refusalOf } from "./refusal";
 import {
   expandHome,
@@ -77,6 +85,8 @@ export interface ServerlessOpenOptions {
   flags?: readonly FlagValue[];
   /** Keep a search index (`[search] enabled`, else the shared config's). */
   search?: boolean;
+  /** Include other owners' private sessions on this read. */
+  includePrivate?: boolean;
   /** Run the storage test now when the cached result is older than a day (writes only). */
   storageTest?: boolean;
   /** Refresh the shared settings even when the cache is fresh. */
@@ -88,6 +98,8 @@ export interface ServerlessOpenOptions {
 }
 
 export interface ServerlessBucket {
+  searchScope: SearchScope;
+  includePrivate: boolean;
   instance: Instance;
   owner: string;
   marker: LayoutMarker;
@@ -128,6 +140,7 @@ function storeFlags(settings: ServerlessSettings): FlagValue[] {
   add("serverless.region", "store.region", settings.region);
   add("serverless.endpoint", "store.endpoint", settings.endpoint);
   add("serverless.account_id", "store.account_id", settings.account_id);
+  add("serverless.account_name", "store.account_name", settings.account_name);
   return flags;
 }
 
@@ -156,11 +169,21 @@ async function resolveConfig(
     resolveSecrets: false,
   });
   const env = { ...options.env };
+  // A key the server stores for the bucket's policies (`{ stored = "name" }`) is never on a
+  // laptop: the laptop's own key for the step's provider stands in for it, as for `{ env }`.
+  const storedKeys: Record<string, string> = {};
   const policies = first.config.review.policies;
   for (const policy of policies) {
     const steps = resolveSteps(policy);
     for (const step of [steps.decision, steps.redactor]) {
       const ref = step.api_key?.ref;
+      if (ref?.kind === "stored") {
+        if (storedKeys[ref.name]) continue;
+        if (step.base_url !== DEFAULT_BASE_URLS[step.provider]) continue;
+        const own = options.secrets ? await readReviewKey(options.secrets, step.provider) : null;
+        if (own) storedKeys[ref.name] = own;
+        continue;
+      }
       if (ref?.kind !== "env" || env[ref.name]) continue;
       // A stored key goes only to the provider's own endpoint, never to one a shared config
       // names.
@@ -174,7 +197,7 @@ async function resolveConfig(
   const readFile = (path: string) => readFileSync(path, "utf8");
   for (const { path, secret } of secretsIn(first.config)) {
     try {
-      secret.resolve({ env, readFile });
+      secret.resolve({ env, readFile, stored: storedKeys });
     } catch (err) {
       if (path[0] === "review" && path[1] === "policies" && typeof path[2] === "number") {
         const policy = policies[path[2]];
@@ -234,6 +257,9 @@ async function reviewerFor(
     keyless.has(p.id) ? { ...p, on_failure: "skip" as const, retries: 0 } : p,
   );
   const real = providerFactory();
+  const realDecisionModels = decisionModelFactory();
+  const noKey = (provider: string) =>
+    new ProviderError("no_key", false, `no ${provider} key on this machine`);
   return reviewerFromConfig(
     { review: { policies } },
     {
@@ -244,7 +270,18 @@ async function reviewerFor(
           model: step.model,
           endpoint: step.base_url ?? "",
           complete: async () => {
-            throw new ProviderError("no_key", false, `no ${step.provider} key on this machine`);
+            throw noKey(step.provider);
+          },
+        };
+      },
+      decisionModels: (step, instructions, policy) => {
+        if (!keyless.has(policy)) return realDecisionModels(step, instructions, policy);
+        return {
+          kind: step.provider,
+          model: step.model,
+          endpoint: step.base_url ?? "",
+          decide: async () => {
+            throw noKey(step.provider);
           },
         };
       },
@@ -335,23 +372,16 @@ export async function openBucketStore(
   const key = secrets ? await readBucketKey(secrets, url) : undefined;
   const fromConfig = config.store.credentials;
   const credentials = fromConfig
-    ? {
-        accessKeyId: fromConfig.access_key_id.reveal(),
-        secretAccessKey: fromConfig.secret_access_key.reveal(),
-        ...(fromConfig.session_token ? { sessionToken: fromConfig.session_token.reveal() } : {}),
-      }
+    ? revealBucketCredentials(fromConfig)
     : key
-      ? {
-          accessKeyId: key.access_key_id,
-          secretAccessKey: key.secret_access_key,
-          ...(key.session_token ? { sessionToken: key.session_token } : {}),
-        }
+      ? bucketKeyCredentials(key)
       : undefined;
   try {
     return openStore(url, {
       ...(config.store.region ? { region: config.store.region } : {}),
       ...(config.store.endpoint ? { endpoint: config.store.endpoint } : {}),
       ...(config.store.account_id ? { accountId: config.store.account_id } : {}),
+      ...(config.store.account_name ? { accountName: config.store.account_name } : {}),
       ...(credentials ? { credentials } : {}),
       env,
     });
@@ -497,14 +527,23 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
       createLayout: false,
       reviewer: reviewer ?? { review: async () => ({ action: "allow" }) },
       ...(options.now ? { now: options.now } : {}),
+      sqlWorker: sqlWorkerCommand(),
+      sqlWorkers: 1,
       search: searchOn
         ? new SearchService({
             store,
             deployment: marker.deployment_id,
             scope: scope === "all" ? "all" : `${scope}:${owner}`,
             settings: {
-              ...(config.search.path ? { path: config.search.path } : {}),
+              path:
+                config.search.path ??
+                defaultIndexPath({
+                  deployment: marker.deployment_id,
+                  env: options.env,
+                  home: homeFor(options.env, options.home),
+                }),
               events: config.search.events,
+              maxChars: config.search.max_chars,
             },
             ...(options.now ? { now: options.now } : {}),
             indexer: {
@@ -545,6 +584,8 @@ export async function openServerless(options: ServerlessOpenOptions): Promise<Se
 
   return {
     instance,
+    includePrivate: options.includePrivate ?? false,
+    searchScope: scope,
     owner,
     marker,
     settings,

@@ -17,6 +17,9 @@ export const FORBIDDEN: readonly (string | RegExp)[] = [
   "@seshi/instance",
   "@seshi/sources",
   "@seshi/search",
+  "@seshi/lance",
+  /^@lancedb\//,
+  "apache-arrow",
   "@seshi/pipeline",
   "@seshi/auth",
   "@seshi/store",
@@ -36,8 +39,10 @@ export const HOOK_ENTRIES = [
   "apps/seshi/src/main.ts",
   "apps/seshi/src/commands/hook.ts",
   "apps/seshi/src/commands/statusline.ts",
+  "integrations/antigravity/src/capture.ts",
   "integrations/claude-code/src/capture.ts",
   "integrations/codex/src/capture.ts",
+  "integrations/copilot-cli/src/capture.ts",
   "integrations/cursor/src/local/capture.ts",
   "integrations/opencode/src/capture.ts",
   "integrations/pi/src/capture.ts",
@@ -78,6 +83,8 @@ function workspacePackages(root: string): Map<string, { dir: string; exports: un
   };
   scan(join(root, "apps"));
   scan(join(root, "packages", "ts"));
+  // Packages nested in another's folder (ts/search/lance).
+  scan(join(root, "packages", "ts", "search"));
   scan(join(root, "integrations"));
   return found;
 }

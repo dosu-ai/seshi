@@ -1,7 +1,6 @@
 import {
   chmodSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -53,11 +52,53 @@ async function boot(
   return { code: exited, out };
 }
 
+/** An upload to `port` that sends half its body now and the rest on `finish()`: a request in
+ * flight for as long as the test wants. */
+function slowUpload(port: string): { response: Promise<Response>; finish(): void } {
+  const line = (r: Record<string, unknown>) => `${JSON.stringify(r)}\n`;
+  const body = new TextEncoder().encode(
+    JSON.stringify({
+      format: "trajectory",
+      session_id: "slow",
+      transcript:
+        line({ role: "meta", source: "trajectory" }) +
+        line({
+          role: "user",
+          content: `a long upload ${"context ".repeat(260)}`,
+          timestamp: "2026-11-01T10:00:00Z",
+        }) +
+        line({ role: "assistant", content: "stored at last", timestamp: "2026-11-01T10:00:01Z" }),
+    }),
+  );
+  let finish = () => {};
+  const rest = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(body.slice(0, 20));
+      await rest;
+      controller.enqueue(body.slice(20));
+      controller.close();
+    },
+  });
+  const response = fetch(`http://127.0.0.1:${port}/v1/sessions`, {
+    method: "POST",
+    body: stream,
+    duplex: "half",
+    headers: {
+      authorization: "Bearer sdb_test-token-0123456789abcdef",
+      "content-type": "application/json",
+    },
+  } as RequestInit);
+  return { response, finish };
+}
+
 /** Start the server and wait until it says where it listens. */
 async function listening(
   env: Record<string, string>,
   args: string[] = [],
-): Promise<{ port: string; out: string; stop(): Promise<void> }> {
+): Promise<{ port: string; out: string; proc: ReturnType<typeof spawn>; stop(): Promise<void> }> {
   const proc = spawn(env, args);
   const reader = proc.stdout.getReader();
   let out = "";
@@ -73,6 +114,7 @@ async function listening(
   return {
     port: match[1] as string,
     out,
+    proc,
     async stop() {
       proc.kill();
       await proc.exited;
@@ -98,7 +140,7 @@ describe("redaction packs", () => {
     const server = await listening({ SESHI_REDACTION__PACKS: `${a},${b}` });
     try {
       expect(server.out).toMatch(
-        /redaction: packs legacy \(from .*a\.json, .*b\.json\) on top of the built-in rules seshi\/rules\/3; rule set [0-9a-f]{12}/,
+        /redaction: packs legacy \(from .*a\.json, .*b\.json\) on top of the built-in rules seshi\/rules\/4; rule set [0-9a-f]{12}/,
       );
     } finally {
       await server.stop();
@@ -124,6 +166,87 @@ describe("seshi serve", () => {
     }
   });
 
+  it("serves /readyz 200 once the search index is ready, with search disabled, and on worker-only", async () => {
+    const worker = await listening({}, ["--roles", "worker"]);
+    try {
+      const res = await fetch(`http://127.0.0.1:${worker.port}/readyz`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, version: VERSION });
+    } finally {
+      await worker.stop();
+    }
+
+    const noSearch = await listening({ SESHI_SEARCH__ENABLED: "false" });
+    try {
+      const res = await fetch(`http://127.0.0.1:${noSearch.port}/readyz`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, version: VERSION });
+    } finally {
+      await noSearch.stop();
+    }
+
+    const api = await listening({ SESHI_SEARCH__INTERVAL: "50" });
+    try {
+      let res: Response | undefined;
+      for (let i = 0; i < 100; i++) {
+        res = await fetch(`http://127.0.0.1:${api.port}/readyz`);
+        if (res.status === 200) break;
+        await Bun.sleep(20);
+      }
+      expect(res?.status).toBe(200);
+      expect(await res?.json()).toEqual({ ok: true, version: VERSION });
+    } finally {
+      await api.stop();
+    }
+  });
+
+  it("lets a request in flight finish within server.shutdown_grace on SIGTERM, then exits 0", async () => {
+    const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "10s" });
+    const upload = slowUpload(server.port);
+    await Bun.sleep(200);
+    server.proc.kill("SIGTERM");
+    await Bun.sleep(200);
+    upload.finish();
+    expect((await upload.response).status).toBe(201);
+    expect(await server.proc.exited).toBe(0);
+  });
+
+  it("closes a request that overruns server.shutdown_grace and exits 0 just after it", async () => {
+    const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "300ms" });
+    const upload = slowUpload(server.port);
+    const outcome = upload.response.then(
+      (r) => r.status,
+      () => "closed",
+    );
+    await Bun.sleep(200);
+    const signalled = Date.now();
+    server.proc.kill("SIGTERM");
+    expect(await server.proc.exited).toBe(0);
+    const took = Date.now() - signalled;
+    expect(took).toBeGreaterThanOrEqual(300);
+    expect(took).toBeLessThan(3000);
+    expect(await outcome).toBe("closed");
+    upload.finish();
+  });
+
+  it("exits at once on a second SIGTERM", async () => {
+    const server = await listening({ SESHI_SERVER__SHUTDOWN_GRACE: "1m" });
+    const upload = slowUpload(server.port);
+    const outcome = upload.response.then(
+      (r) => r.status,
+      () => "closed",
+    );
+    await Bun.sleep(200);
+    server.proc.kill("SIGTERM");
+    await Bun.sleep(200);
+    const again = Date.now();
+    server.proc.kill("SIGTERM");
+    expect(await server.proc.exited).toBe(1);
+    expect(Date.now() - again).toBeLessThan(2000);
+    expect(await outcome).toBe("closed");
+    upload.finish();
+  });
+
   it("runs the worker's jobs in the same process by default (X7.1, X7.2)", async () => {
     const server = await listening({ SESHI_WORKER__HEARTBEAT_INTERVAL: "50" });
     try {
@@ -141,10 +264,10 @@ describe("seshi serve", () => {
     }
   });
 
-  it("serves /healthz only with --roles worker, and runs only the indexer with --roles api", async () => {
+  it("serves /healthz and /readyz only with --roles worker, and runs only the indexer with --roles api", async () => {
     const worker = await listening({}, ["--roles", "worker"]);
     try {
-      expect(worker.out).toContain("worker only: /healthz and nothing else");
+      expect(worker.out).toContain("worker only: /healthz, /readyz and nothing else");
       expect((await fetch(`http://127.0.0.1:${worker.port}/healthz`)).status).toBe(200);
       const me = await fetch(`http://127.0.0.1:${worker.port}/v1/me`, {
         headers: { authorization: "Bearer sdb_test-token-0123456789abcdef" },
@@ -250,18 +373,6 @@ describe("seshi serve", () => {
     expect(globex.out).toContain('belongs to org "acme", not "globex"');
   });
 
-  it("refuses a bucket a sessiondb server wrote", async () => {
-    mkdirSync(join(dir, "bucket"), { recursive: true });
-    writeFileSync(
-      join(dir, "bucket", "sessionstorage.json"),
-      JSON.stringify({ schema: "sessionstorage/layout/1", created_at: "x", created_by: "y" }),
-    );
-    const { code, out } = await boot({});
-    expect(code).toBe(3);
-    expect(out).toContain("seshi: cannot use file://");
-    expect(out).toContain("holds a sessiondb store");
-  });
-
   it("exits 3 (config) with a message when its address is taken", async () => {
     const taken = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
     try {
@@ -282,11 +393,8 @@ describe("seshi serve", () => {
     expect(out).toContain("seshi: Unknown option '--port'");
   });
 
-  it("does not read the old SESSIONDB_* names, and says when no token can call it", async () => {
-    const { out } = await boot({
-      SESHI_AUTH__TOKENS__DEFAULT: "",
-      SESSIONDB_TOKEN: "sdb_test-token-0123456789abcdef",
-    });
+  it("says when no token can call it", async () => {
+    const { out } = await boot({ SESHI_AUTH__TOKENS__DEFAULT: "" });
     expect(out).toContain("no token can call this server yet: run `seshi admin init`");
     expect(out).not.toContain("static tokens for");
   });
@@ -345,6 +453,7 @@ describe("serveSettings", () => {
         aliases: {},
         sessionKeys: { k1: "s".repeat(32) },
         signingKeyId: "k1",
+        memberSql: false,
       },
       owners: ["alice", "bob"],
       url: "file:///tmp/x",
@@ -355,6 +464,7 @@ describe("serveSettings", () => {
       hostname: "::1",
       port: 8080,
       roles: ["api", "worker"],
+      shutdownGraceMs: 5_000,
       filter: { enabled: true, min_chars: 10, require_user: true, require_reply: true },
       limits: {
         max_records: 50_000,
@@ -362,6 +472,8 @@ describe("serveSettings", () => {
         max_upload_bytes: 1024 * 1024,
         max_otlp_bytes: 64 * 1024 * 1024,
         max_otlp_inflated_bytes: 256 * 1024 * 1024,
+        max_concurrent_ingest: 8,
+        max_ingest_bytes: 512 * 1024 * 1024,
       },
     });
   });

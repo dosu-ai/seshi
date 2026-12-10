@@ -17,7 +17,7 @@
     "SourceKind": {
       "description": "How an envelope arrived (X4.1): an upload from the CLI, a capture hook, an OTLP push, or one of the pollers.",
       "type": "string",
-      "enum": ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud"]
+      "enum": ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
     },
     "SourceId": {
       "description": "A configured source's id, or `upload` for hooks and the CLI: words of lowercase letters and digits joined by single `-`.",
@@ -62,6 +62,13 @@
       "description": "Who may read a session (X5.10): `org`, every member; `owner`, only its owner. Admins and services see everything.",
       "type": "string",
       "enum": ["org", "owner"]
+    },
+    "Labels": {
+      "description": "Small key/value strings attached to a session: from config (the CLI's `[labels]`, a repo's `.seshi/config.toml`, a server source's `labels`), or from an object's metadata in an `s3` source. seshi gives them no meaning. Keys `[a-z0-9][a-z0-9._-]{0,63}`, values 1 to 512 characters, at most 32.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+      "maxProperties": 32,
+      "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 512 }
     },
     "Claims": {
       "description": "Identity the data asserts, copied from a fixed allowlist (X5.5). Never decides ownership (X5.4); with no raw stored, this is the only place it survives.",
@@ -113,7 +120,7 @@
         "name": { "type": "string", "minLength": 1 },
         "version": { "type": "string", "minLength": 1 },
         "format_version": {
-          "description": "The format adapter's own normalizer version (`1+trajectory.0.3.0`): what the records a transcript normalizes to depend on, compared number by number. On a session's metadata it is the oldest that built any of its stored traces, so a session is stale when it is older than the format's current one (X4.9). Absent on what was written before it was recorded, which counts as stale.",
+          "description": "The format adapter's own normalizer version (`1+trajectory.0.4.4`): what the records a transcript normalizes to depend on, compared number by number. On a session's metadata it is the oldest that built any of its stored traces, so a session is stale when it is older than the format's current one (X4.9). Absent on what was written before it was recorded, which counts as stale.",
           "type": "string",
           "minLength": 1
         }

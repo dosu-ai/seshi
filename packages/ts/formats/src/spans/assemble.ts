@@ -34,10 +34,52 @@ export function newInput(
   history: readonly NormalizedRecord[],
   input: readonly NormalizedRecord[],
 ): NormalizedRecord[] {
-  return freshInput(history.filter(compared).map(keyOf), input);
+  const past: History = { keys: [], records: [], skipped: [], pending: [] };
+  remember(past, history);
+  return matchInput(past, input).fresh;
 }
 
-function freshInput(h: readonly string[], input: readonly NormalizedRecord[]): NormalizedRecord[] {
+/** What a thread's spans have said so far, in order: each compared record's key, and the record
+ * itself as it will be published; `skipped[i]` holds the records left out of the comparison
+ * (reasoning) said just before `records[i]`, and `pending` those said since the last one. */
+interface History {
+  keys: string[];
+  records: NormalizedRecord[];
+  skipped: NormalizedRecord[][];
+  pending: NormalizedRecord[];
+}
+
+/** The index of the first record of `said` not in `used` with `record`'s text, or -1; a match
+ * is added to `used`, so each held record stands for one resent record. In any order: what was
+ * held in one order may be resent in another. */
+function findText(
+  said: readonly NormalizedRecord[],
+  used: Set<number>,
+  record: NormalizedRecord,
+): number {
+  for (let i = 0; i < said.length; i++) {
+    if (!used.has(i) && sameText(said[i] as NormalizedRecord, record)) {
+      used.add(i);
+      return i;
+    }
+  }
+  return -1;
+}
+
+const sameText = (a: NormalizedRecord, b: NormalizedRecord) =>
+  a.role === b.role &&
+  (a as { content?: unknown }).content === (b as { content?: unknown }).content;
+
+/** An input matched against the history: the records past the longest tail of the history the
+ * input starts with (`fresh`), and, for each record of the input, the published record it is
+ * (the history's for the part matched, reasoning included where the history holds the same
+ * text at that place, and the input's own for the fresh part; undefined for a record of the
+ * matched part the history does not hold). */
+function matchInput(
+  history: History,
+  input: readonly NormalizedRecord[],
+): { fresh: NormalizedRecord[]; seen: (NormalizedRecord | undefined)[] } {
+  const h = history.keys;
   const positions: number[] = [];
   input.forEach((record, i) => {
     if (compared(record)) positions.push(i);
@@ -53,33 +95,162 @@ function freshInput(h: readonly string[], input: readonly NormalizedRecord[]): N
     }
     if (match) {
       const from = (positions[j - 1] as number) + 1;
-      return input.slice(from);
+      const seen: (NormalizedRecord | undefined)[] = new Array(from).fill(undefined);
+      for (let k = 0; k < j; k++) {
+        const at = h.length - j + k;
+        const position = positions[k] as number;
+        seen[position] = history.records[at];
+        // Records the comparison skipped, between the previous compared record and this one,
+        // are the ones the history holds at the same place, matched in order by their text.
+        const said = history.skipped[at] ?? [];
+        const used = new Set<number>();
+        for (let i = k === 0 ? 0 : (positions[k - 1] as number) + 1; i < position; i++) {
+          const found = findText(said, used, input[i] as NormalizedRecord);
+          if (found >= 0) seen[i] = said[found];
+        }
+      }
+      // Skipped records right after the match are the ones the history holds since its last
+      // compared record (reasoning a reply ended with): the same records, not new ones.
+      let after = from;
+      const used = new Set<number>();
+      const fresh: NormalizedRecord[] = [];
+      for (; after < input.length && !compared(input[after] as NormalizedRecord); after++) {
+        const record = input[after] as NormalizedRecord;
+        const found = findText(history.pending, used, record);
+        if (found < 0) {
+          // Not held: new, published as said.
+          seen[after] = record;
+          fresh.push(record);
+          continue;
+        }
+        seen[after] = history.pending[found];
+      }
+      const rest = input.slice(after);
+      fresh.push(...rest);
+      return { fresh, seen: [...seen, ...rest] };
     }
   }
-  return [...input];
+  return { fresh: [...input], seen: [...input] };
 }
 
-function remember(history: string[], records: readonly NormalizedRecord[]): void {
-  for (const record of records) if (compared(record)) history.push(keyOf(record));
+function remember(history: History, records: readonly NormalizedRecord[]): void {
+  for (const record of records) {
+    if (record.role === "meta") continue;
+    if (!compared(record)) {
+      history.pending.push(record);
+      continue;
+    }
+    history.keys.push(keyOf(record));
+    history.records.push(record);
+    history.skipped.push(history.pending);
+    history.pending = [];
+  }
+}
+
+/** Record indexes, in the order given, as half-open `[start, end)` runs of consecutive ones. */
+function runsOf(indexes: readonly number[]): [number, number][] {
+  const runs: [number, number][] = [];
+  for (const i of indexes) {
+    const last = runs[runs.length - 1];
+    if (last && last[1] === i) last[1] = i + 1;
+    else runs.push([i, i + 1]);
+  }
+  return runs;
+}
+
+/** How much of a response a part's output holds: the fuller of two reports wins. */
+const fullness = (records: readonly NormalizedRecord[] | undefined) =>
+  records
+    ? JSON.stringify(records, (key, value) => (key === "timestamp" ? undefined : value)).length
+    : -1;
+
+/** Two reports of one response (an SDK's client span and the API's server span; Claude Code's
+ * request span, its `api_request` event and its `assistant_response` event): `keep`, with what
+ * only `other` says filled in. */
+function mergeResponse(keep: SpanPart, other: SpanPart): SpanPart {
+  const out: SpanPart = { ...keep, content: keep.content || other.content };
+  if (!out.input && other.input) out.input = other.input;
+  if (fullness(other.output) > fullness(out.output)) out.output = other.output;
+  if (other.llm_call) {
+    out.llm_call = out.llm_call
+      ? {
+          ...other.llm_call,
+          ...out.llm_call,
+          ...(other.llm_call.parameters || out.llm_call.parameters
+            ? { parameters: { ...other.llm_call.parameters, ...out.llm_call.parameters } }
+            : {}),
+        }
+      : other.llm_call;
+  }
+  if (!out.meta && other.meta) out.meta = other.meta;
+  if (!out.thread && other.thread) out.thread = other.thread;
+  return out;
+}
+
+/** Two reports of one tool call (a tool span and its execution span; Claude Code's tool span
+ * and its `tool_result` event): `keep` (its identity and timing), with the tool's name from
+ * whichever has one and what only `other` says filled in. */
+function mergeTool(keep: SpanPart, other: SpanPart): SpanPart {
+  const tool = { ...(other.tool ?? { name: "" }), ...(keep.tool ?? { name: "" }) };
+  if (tool.name === "") tool.name = other.tool?.name ?? "";
+  // The fuller of two reports of the arguments or the result (a serialized input over the
+  // command alone).
+  for (const key of ["args", "result"] as const) {
+    const theirs = other.tool?.[key];
+    if (theirs !== undefined && theirs.length > (tool[key]?.length ?? -1)) tool[key] = theirs;
+  }
+  if (other.tool?.ok === false || keep.tool?.ok === false) tool.ok = false;
+  const out: SpanPart = { ...keep, tool, content: keep.content || other.content };
+  if (other.status === "error") out.status = "error";
+  if (!out.thread && other.thread) out.thread = other.thread;
+  return out;
 }
 
 function distinct(parts: readonly SpanPart[]): SpanPart[] {
   const bySpan = new Map<string, SpanPart>();
   for (const part of parts) bySpan.set(`${part.trace_id}-${part.span_id}`, part);
+  const ordered = [...bySpan.values()].sort(byStart);
   const byResponse = new Map<string, SpanPart>();
   const dropped = new Set<SpanPart>();
-  for (const part of bySpan.values()) {
+  const merged = new Map<SpanPart, SpanPart>();
+  const current = (part: SpanPart) => merged.get(part) ?? part;
+  for (const part of ordered) {
     if (!part.response_id || !(part.input || part.output || part.llm_call)) continue;
     const seen = byResponse.get(part.response_id);
     if (!seen) {
       byResponse.set(part.response_id, part);
       continue;
     }
-    const keep = kindRank(part.kind) < kindRank(seen.kind) ? part : seen;
-    dropped.add(keep === part ? seen : part);
+    const [keep, other] = kindRank(part.kind) < kindRank(seen.kind) ? [part, seen] : [seen, part];
+    dropped.add(other);
+    merged.set(keep, mergeResponse(current(keep), current(other)));
     byResponse.set(part.response_id, keep);
   }
-  return [...bySpan.values()].filter((part) => !dropped.has(part)).sort(byStart);
+  // Parts that only report a tool call, by its id, while they overlap in time: one tool
+  // record, with all they say. (A producer that reuses call ids across turns keeps them apart.)
+  const keyOf = (part: SpanPart) => `${part.trace_id}-${part.span_id}`;
+  const parents = new Set<string>();
+  for (const part of ordered)
+    if (part.parent_span_id) parents.add(`${part.trace_id}-${part.parent_span_id}`);
+  const byCall = new Map<string, SpanPart>();
+  for (const part of ordered) {
+    if (dropped.has(part)) continue;
+    const id = part.tool?.call_id;
+    if (!id || part.input || part.output || part.llm_call) continue;
+    const seen = byCall.get(id);
+    if (!seen || compareNanos(startOf(part), endOf(current(seen))) > 0) {
+      byCall.set(id, part);
+      continue;
+    }
+    // Keep the part other spans hang under, else the first seen.
+    const [keep, other] =
+      parents.has(keyOf(part)) && !parents.has(keyOf(seen)) ? [part, seen] : [seen, part];
+    dropped.add(other);
+    merged.set(keep, mergeTool(current(keep), current(other)));
+    byCall.set(id, keep);
+  }
+  // Still in order: a merged part keeps its own start.
+  return ordered.filter((part) => !dropped.has(part)).map(current);
 }
 
 interface Segment {
@@ -115,11 +286,19 @@ export function assembleSpanParts(
     return out;
   };
 
+  // Tool calls a message already names (by when it is placed), and those whose result one
+  // holds.
+  const called = new Map<string, string>();
   const covered = new Set<string>();
   for (const part of parts) {
-    for (const record of [...(part.input ?? []), ...(part.output ?? [])]) {
+    const placed = [
+      ...(part.input ?? []).map((record) => [record, startOf(part)] as const),
+      ...(part.output ?? []).map((record) => [record, endOf(part)] as const),
+    ];
+    for (const [record, at] of placed) {
       if (record.role === "assistant" && "tool_calls" in record) {
-        for (const call of record.tool_calls ?? []) covered.add(call.id);
+        for (const call of record.tool_calls ?? [])
+          if (!called.has(call.id)) called.set(call.id, at);
       }
       if (record.role === "tool") covered.add(record.tool_call_id);
     }
@@ -132,8 +311,10 @@ export function assembleSpanParts(
     if (!nested) calls.set(part, part.llm_call);
   }
 
-  const histories = new Map<string, string[]>();
-  const systems = new Map<string, string>();
+  const histories = new Map<string, History>();
+  const systems = new Map<string, NormalizedRecord & { role: "system" }>();
+  // Each span's input as the published records it is, in the order the model was sent them.
+  const inputs = new Map<SpanPart, NormalizedRecord[]>();
   const segments: Segment[] = [];
   let seq = 0;
   const outputs = new Map<SpanPart, NormalizedRecord[]>();
@@ -141,24 +322,34 @@ export function assembleSpanParts(
 
   for (const part of parts) {
     const thread = part.thread ?? "";
-    const history = histories.get(thread) ?? [];
+    const history = histories.get(thread) ?? { keys: [], records: [], skipped: [], pending: [] };
     histories.set(thread, history);
     if (part.input) {
       const kept: NormalizedRecord[] = [];
       const messages: NormalizedRecord[] = [];
+      const sent: (NormalizedRecord | undefined)[] = [];
       for (const record of part.input) {
         if (record.role === "system" && messages.length === 0) {
-          if (systems.get(thread) !== record.content) {
-            systems.set(thread, record.content);
+          const before = systems.get(thread);
+          if (before?.content !== record.content) {
+            systems.set(thread, record);
             kept.push(record);
+            sent.push(record);
+          } else {
+            sent.push(before);
           }
         } else {
           messages.push(record);
         }
       }
-      const fresh = freshInput(history, messages);
+      const { fresh, seen } = matchInput(history, messages);
       remember(history, fresh);
       kept.push(...fresh);
+      sent.push(...seen);
+      inputs.set(
+        part,
+        sent.filter((r) => r !== undefined),
+      );
       if (kept.length > 0)
         segments.push({ at: startOf(part), phase: 0, seq: seq++, records: kept });
     }
@@ -183,21 +374,31 @@ export function assembleSpanParts(
       } else if (part.content && (tool.args !== undefined || tool.result !== undefined)) {
         const id = tool.call_id ?? `span:${part.span_id}`;
         covered.add(id);
+        // A response that named the call (Claude Code's response bodies, with no request that
+        // sends the result back) says the call already; the result is placed after it, even
+        // when the tool span ends first.
+        const declared = called.get(id);
+        let at = endOf(part);
+        if (declared === undefined) {
+          segments.push({
+            at: startOf(part),
+            phase: 0,
+            seq: seq++,
+            records: [
+              {
+                role: "assistant",
+                content: null,
+                tool_calls: [{ id, name: tool.name, args: tool.args ?? "{}" }],
+                timestamp: part.started_at,
+              },
+            ],
+          });
+        } else {
+          const after = (BigInt(declared) + 1n).toString();
+          if (compareNanos(at, after) < 0) at = after;
+        }
         segments.push({
-          at: startOf(part),
-          phase: 0,
-          seq: seq++,
-          records: [
-            {
-              role: "assistant",
-              content: null,
-              tool_calls: [{ id, name: tool.name, args: tool.args ?? "{}" }],
-              timestamp: part.started_at,
-            },
-          ],
-        });
-        segments.push({
-          at: endOf(part),
+          at,
           phase: 1,
           seq: seq++,
           records: [
@@ -232,8 +433,21 @@ export function assembleSpanParts(
       }
     }
   };
+  segments.sort((a, b) => compareNanos(a.at, b.at) || a.phase - b.phase || a.seq - b.seq);
+  const records = segments.flatMap((s) => s.records);
+  // A record's index in the published records, the meta record being 0.
+  const indexOf = new Map<NormalizedRecord, number>();
+  records.forEach((record, i) => {
+    if (!indexOf.has(record)) indexOf.set(record, i + 1);
+  });
+  const withInput = (call: LlmCall, part: SpanPart): LlmCall => {
+    const sent = inputs.get(part);
+    if (!sent) return call;
+    const indexes = sent.map((r) => indexOf.get(r)).filter((i) => i !== undefined);
+    return indexes.length > 0 ? { ...call, input: runsOf(indexes) } : call;
+  };
   const fixed = new Map<SpanPart, LlmCall>();
-  for (const [part, call] of calls) fixed.set(part, unique(call, part));
+  for (const [part, call] of calls) fixed.set(part, withInput(unique(call, part), part));
   for (const [part, records] of outputs) {
     const own = fixed.get(part);
     if (own) {
@@ -249,7 +463,9 @@ export function assembleSpanParts(
     const extra = turnCalls.slice(assistant.length);
     if (extra.length > 0) {
       const last = shares[shares.length - 1] as LlmCall;
-      let merged: LlmCall = { ...last };
+      // Several calls stand as one here, so no one call's input is theirs.
+      const { input: _input, ...single } = last;
+      let merged: LlmCall = single;
       for (const call of extra) {
         merged = {
           ...merged,
@@ -259,6 +475,8 @@ export function assembleSpanParts(
           ...(call.ended_at && (!merged.ended_at || call.ended_at > merged.ended_at)
             ? { ended_at: call.ended_at }
             : {}),
+          // The turn's content is cut if any of its calls' was.
+          ...(call.truncated ? { truncated: true as const } : {}),
         };
       }
       shares[shares.length - 1] = merged;
@@ -277,8 +495,6 @@ export function assembleSpanParts(
     return ancestors(child).find((p) => outputs.has(p));
   }
 
-  segments.sort((a, b) => compareNanos(a.at, b.at) || a.phase - b.phase || a.seq - b.seq);
-  const records = segments.flatMap((s) => s.records);
   for (const record of records) {
     if (record.role !== "tool") continue;
     const info = toolInfo.get(record.tool_call_id);

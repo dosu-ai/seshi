@@ -40,6 +40,7 @@ export {
 } from "./filter";
 export {
   APPLIED_KEPT,
+  assertPurgeStoreUrl,
   finishTombstone,
   getSession,
   getTrace,
@@ -48,6 +49,12 @@ export {
   type IngestResult,
   ingest,
   listSessions,
+  type PurgeFailureReason,
+  PurgeIncompleteError,
+  type PurgePartialResult,
+  type PurgeSessionInput,
+  type PurgeSessionResult,
+  purgeSession,
   recordProgress,
   type SetVisibilityInput,
   type StoredTrace,
@@ -74,7 +81,6 @@ export {
   type StoreSessionResult,
   storeSession,
 } from "./session";
-export { type StoreClientOptions, StoreSessionDB } from "./session-db";
 export {
   ASSEMBLE_BATCH,
   type AssembleOptions,
@@ -106,3 +112,4 @@ export {
   StoreHealthCounters,
 } from "./stages";
 export { staleSession, staleSessions } from "./stale";
+export { type StoreClientOptions, StoreSeshi } from "./store-seshi";

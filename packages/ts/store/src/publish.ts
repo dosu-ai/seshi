@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
-import { CHANGE_SCHEMA, type ChangeEntry, type SessionMetadata } from "@seshi/model";
-import { decodeJson, encodeJson, type JsonUpdate, updateJson } from "./json";
+import {
+  CHANGE_SCHEMA,
+  type ChangeEntry,
+  type SessionMetadata,
+  type Trace,
+  upgradeMetadata,
+  upgradeTrace,
+} from "@seshi/model";
+import { decodeJson, encodeJson, gunzipJson, type JsonUpdate, updateJson } from "./json";
 import { changeSuffix, keys } from "./layout";
 import {
   getBytes,
@@ -23,6 +30,14 @@ export function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/** How old an unnamed trace object must be before the orphan sweep deletes it (F2.5): a
+ * publish may be in flight. Here, not in `sweep.ts`, so publish can use it without a cycle. */
+export const SWEEP_MIN_AGE_MS = 60 * 60 * 1000;
+
+/** A reused object younger than this is left as it is: it stays under the sweep's age for at
+ * least as long again, time enough for the publish to name it. Older, it is written again. */
+const REFRESH_AFTER_MS = SWEEP_MIN_AGE_MS / 2;
+
 export type PublishOutcome = "written" | "exists";
 
 /** How an occupied key is treated. `immutable` is for content-addressed keys (a trace): the first
@@ -31,9 +46,9 @@ export type PublishOutcome = "written" | "exists";
  * record sent again): the same bytes are a no-op and different bytes replace. */
 export type PublishMode = "immutable" | "replace";
 
-/** Write `body` at `key` unless it is already there, and verify what landed: by ETag when the
- * backend reports a plain MD5 (single-part PUT on S3, R2, MinIO, and `fs`), else by reading the
- * object back and hashing it. */
+/** Write `body` at `key` unless it is already there, and verify what landed: by ETag when it is
+ * the body's MD5 (a single-part PUT on S3 without SSE-KMS or SSE-C, R2, MinIO, and `fs`), else
+ * by reading the object back and hashing it. */
 export async function publishObject(
   store: Store,
   key: string,
@@ -47,7 +62,12 @@ export async function publishObject(
     const kept =
       mode === "immutable" ||
       (before.size === body.length && (await matches(store, key, before.etag, want, body)));
-    if (kept && (await makeYoungEnoughToKeep(store, key, contentType))) return "exists";
+    if (
+      kept &&
+      (youngEnough(before.modified) || (await makeYoungEnoughToKeep(store, key, contentType)))
+    ) {
+      return "exists";
+    }
   }
   if (mode === "immutable") {
     try {
@@ -70,6 +90,13 @@ export async function publishObject(
   return "written";
 }
 
+/** Whether an object written at `modified` needs no refresh for the sweep to skip it. An
+ * unknown time is refreshed. */
+function youngEnough(modified: string | undefined): boolean {
+  const at = modified === undefined ? Number.NaN : Date.parse(modified);
+  return Number.isFinite(at) && Date.now() - at < REFRESH_AFTER_MS;
+}
+
 async function makeYoungEnoughToKeep(
   store: Store,
   key: string,
@@ -86,6 +113,9 @@ async function makeYoungEnoughToKeep(
   return true;
 }
 
+/** Whether the object at `key` holds `body`. An ETag equal to the body's MD5 says so; any other
+ * ETag says nothing, since an ETag that looks like an MD5 need not be one (S3's under SSE-KMS
+ * or SSE-C is 32 hex digits of something else), so the object is read back and compared. */
 async function matches(
   store: Store,
   key: string,
@@ -93,9 +123,23 @@ async function matches(
   wantMd5: string,
   body: Uint8Array,
 ): Promise<boolean> {
-  if (etag && /^[0-9a-f]{32}$/.test(etag)) return etag === wantMd5;
+  if (etag === wantMd5) return true;
   const got = await getBytes(store, key);
   return got !== null && sha256(got) === sha256(body);
+}
+
+/** A `metadata.json` as stored, decoded; one written before seshi 0.16 has its `agent` read
+ * as `format`. Every reader of metadata decodes it with this. Throws for bytes that are not
+ * JSON; does not check the shape. */
+export function decodeMetadata(bytes: Uint8Array): SessionMetadata {
+  return upgradeMetadata(decodeJson<SessionMetadata>(bytes));
+}
+
+/** A stored trace (gzipped JSON), decoded; one written before seshi 0.16 has its `agent` read
+ * as `format`. Every reader of traces decodes them with this. Throws for bytes that are not
+ * gzipped JSON; does not check the shape. */
+export function decodeTrace(bytes: Uint8Array): Trace {
+  return upgradeTrace(gunzipJson<Trace>(bytes));
 }
 
 export async function readMetadata(
@@ -104,20 +148,27 @@ export async function readMetadata(
   archive: string,
 ): Promise<SessionMetadata | null> {
   const bytes = await getBytes(store, keys.metadata(owner, archive));
-  return bytes === null ? null : decodeJson<SessionMetadata>(bytes);
+  return bytes === null ? null : decodeMetadata(bytes);
 }
 
 /** Update a session's pointer with If-Match and retry on 412: `step` gets the pointer as it is
- * (null for a new session) and returns the next one, or null to leave it alone. `step` may run
- * more than once and must depend only on what it is given. */
-export function updateMetadata(
+ * (null for a new session; one written before 0.16 with its `agent` read as `format`) and
+ * returns the next one, or null to leave it alone. `step` may run more than once and must
+ * depend only on what it is given. */
+export async function updateMetadata(
   store: Store,
   owner: string,
   archive: string,
   step: (current: SessionMetadata | null) => SessionMetadata | null,
   options?: Omit<UpdateOptions, "contentType">,
 ): Promise<JsonUpdate<SessionMetadata>> {
-  return updateJson(store, keys.metadata(owner, archive), step, options);
+  const result = await updateJson<SessionMetadata>(
+    store,
+    keys.metadata(owner, archive),
+    (current) => step(current === null ? null : upgradeMetadata(current)),
+    options,
+  );
+  return { ...result, value: result.value === null ? null : upgradeMetadata(result.value) };
 }
 
 /** Append one entry to the owner's change feed. The key is the entry's stamp, its session's

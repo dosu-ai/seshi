@@ -27,6 +27,10 @@ const USAGE =
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/** How long a stop gives the jobs, and each part of the instance, to close; twice this bounds
+ * closing the instance as a whole. */
+const CLOSE_MS = 5_000;
+
 async function start(ctx: CommandContext, argv: string[]): Promise<number | undefined> {
   let values: { config?: string; listen?: string; roles?: string; set?: string[] };
   try {
@@ -52,7 +56,7 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
   for (const warning of checkServerConfig(loaded.config).warnings) log.warn(warning);
   const { owners, url } = settings;
 
-  if (instance.api && owners.length === 0 && !settings.auth.oidc) {
+  if (instance.api && owners.length === 0 && !settings.auth.oidc && !settings.auth.github) {
     const live = await instance.auth.tokens.list().catch(() => []);
     if (live.length === 0) {
       log.warn(
@@ -87,6 +91,38 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
       `cannot listen on ${loaded.config.server.listen}: ${why}; set server.listen or --listen`,
     );
   }
+  // Shutdown is in place before the instance starts anything: a SIGINT or SIGTERM from here on
+  // closes the instance, and with it the sql workers it starts in the background.
+  let watcher: ReturnType<typeof watchConfig> | undefined;
+  /** Stop listening and let in-flight requests finish for `graceMs`, then close the
+   * connections still open, so none is mid-request when the index and pools close. */
+  async function drain(graceMs: number): Promise<void> {
+    const drained = await Promise.race([
+      server.stop().then(() => true),
+      Bun.sleep(graceMs).then(() => false),
+    ]);
+    if (!drained) await server.stop(true);
+  }
+  let stopping = false;
+  async function shutdown(signal: NodeJS.Signals): Promise<void> {
+    if (stopping) {
+      log.warn(`${signal} again: exiting without waiting`);
+      process.exit(EXIT.failure);
+    }
+    stopping = true;
+    watcher?.close();
+    // The jobs stop at once; requests get server.shutdown_grace, and a worker-only instance,
+    // which answers only probes, none.
+    await Promise.all([
+      drain(instance.api ? settings.shutdownGraceMs : 0),
+      instance.jobs.stop(CLOSE_MS),
+    ]);
+    await Promise.race([instance.close(CLOSE_MS), Bun.sleep(2 * CLOSE_MS)]);
+    process.exit(EXIT.ok);
+  }
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
   instance.start();
   const marker = await readLayout(instance.store).catch(() => null);
   if (marker?.mode === "serverless") log.warn(SERVERLESS_BUCKET_WARNING);
@@ -95,10 +131,15 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
   const who = [
     ...(settings.auth.orgKey ? ["the org key"] : []),
     ...(settings.auth.oidc ? [`sign-in through ${settings.auth.oidc.issuer}`] : []),
+    ...(settings.auth.github
+      ? [`sign-in with GitHub (${settings.auth.github.orgs.join(", ")})`]
+      : []),
     ...(owners.length > 0 ? [`static tokens for ${owners.join(", ")}`] : []),
     "seshi tokens",
   ].join(", ");
-  const serving = instance.api ? `accepting ${who}` : "worker only: /healthz and nothing else";
+  const serving = instance.api
+    ? `accepting ${who}`
+    : "worker only: /healthz, /readyz and nothing else";
   const jobs = instance.jobs
     .list()
     .filter((job) => instance.jobs.runsHere(job))
@@ -118,7 +159,6 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
   // Config reload (F1.5, revised): SIGHUP, POST /v1/admin/reload and, with
   // server.watch_config, a change to the files all run instance.reload, one at a time.
   const configFile = loaded.file;
-  let watcher: ReturnType<typeof watchConfig> | undefined;
   async function reload(trigger: ReloadTrigger): Promise<void> {
     const report = await instance.reload(trigger);
     if (report.outcome === "unchanged") {
@@ -145,20 +185,6 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
       log.warn("config reload: this server was started without a config file; nothing to read"),
     );
   }
-
-  function stopWithin(graceMs: number): Promise<unknown> {
-    return Promise.race([server.stop(), Bun.sleep(graceMs)]);
-  }
-  let stopping = false;
-  async function shutdown(): Promise<void> {
-    if (stopping) return;
-    stopping = true;
-    watcher?.close();
-    await Promise.all([stopWithin(5000), instance.close(5000)]);
-    process.exit(0);
-  }
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
 
   function announceListening(): void {
     ctx.stdout(

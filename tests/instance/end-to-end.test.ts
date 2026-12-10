@@ -3,7 +3,7 @@
  * pipeline to the bucket and back. */
 
 import { createApp } from "@seshi/api";
-import { HttpSessionDB } from "@seshi/client";
+import { HttpSeshi } from "@seshi/client";
 import type { Instance } from "@seshi/instance";
 import { type StoreSessionResult, type Trace, VERSION } from "@seshi/model";
 import { readMetadata } from "@seshi/store";
@@ -50,7 +50,7 @@ afterEach(async () => {
   await booted.cleanup();
 });
 
-const client = (token = TOKEN) => new HttpSessionDB({ server: base, token });
+const client = (token = TOKEN) => new HttpSeshi({ server: base, token });
 
 describe("a team setup end to end", () => {
   it("stores, reads, lists, renders, feeds changes and deletes through the client", async () => {
@@ -61,7 +61,7 @@ describe("a team setup end to end", () => {
       storage: { url: booted.store.url },
     });
     const result = stored(
-      await db.ingest({ agent: "claude-code", session_id: "sess1", transcript: CLAUDE }),
+      await db.ingest({ format: "claude-code", session_id: "sess1", transcript: CLAUDE }),
     );
     expect(result.status).toBe("stored");
 
@@ -90,7 +90,7 @@ describe("a team setup end to end", () => {
   });
 
   it("keeps each owner to their own folder", async () => {
-    await client().ingest({ agent: "claude-code", session_id: "mine", transcript: CLAUDE });
+    await client().ingest({ format: "claude-code", session_id: "mine", transcript: CLAUDE });
     expect(await client(OTHER).getSession("claude-code", "mine")).toBeNull();
     expect((await client(OTHER).listSessions()).sessions).toEqual([]);
   });
@@ -148,7 +148,11 @@ describe("many instances in one process (X1.2)", () => {
               authorization: `Bearer token-${i}-0123456789abcdef`,
               "content-type": "application/json",
             },
-            body: JSON.stringify({ agent: "claude-code", session_id: `s${i}`, transcript: CLAUDE }),
+            body: JSON.stringify({
+              format: "claude-code",
+              session_id: `s${i}`,
+              transcript: CLAUDE,
+            }),
           }),
         );
         expect(res.status).toBe(201);
@@ -176,11 +180,12 @@ describe("many instances in one process (X1.2)", () => {
 });
 
 describe("an instance without the api role", () => {
-  it("answers /healthz and nothing else", async () => {
+  it("answers /healthz, /readyz and nothing else", async () => {
     const worker = await bootInstance(`[auth.tokens]\nacme = "${TOKEN}"\n`, { roles: ["worker"] });
     try {
       const app = createApp(worker.instance);
       expect((await app.fetch(new Request("http://seshi.test/healthz"))).status).toBe(200);
+      expect((await app.fetch(new Request("http://seshi.test/readyz"))).status).toBe(200);
       const me = await app.fetch(
         new Request("http://seshi.test/v1/me", { headers: { authorization: `Bearer ${TOKEN}` } }),
       );

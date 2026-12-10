@@ -1,4 +1,4 @@
-# Serverless mode (F11)
+# Serverless mode
 
 A team can run seshi with no server. Each laptop's CLI runs the whole pipeline (normalize,
 redact, filter, model review) and writes its owner's sessions straight to one shared bucket,
@@ -13,7 +13,7 @@ that case, is now serverless mode; a CLI config with `[local]` keeps working
 laptop: hook ─▶ spool ─▶ seshi daemon ─▶ normalize · redact · filter · review ─▶ owners/alice/…
 laptop: hook ─▶ spool ─▶ seshi daemon ─▶ normalize · redact · filter · review ─▶ owners/bob/…
                                                                                       │
-                     the bucket (s3:// r2:// file://): seshi.json, config/, owners/ ◀─┘
+               the bucket (s3:// r2:// az:// gs:// …): seshi.json, config/, owners/ ◀─┘
 ```
 
 ## When to use it
@@ -46,9 +46,9 @@ A bucket can move between the two modes ([below](#switching-modes)).
   its folder.
 - **"Visible only to its owner" is kept by the CLI, not enforced.** Reads (`sessions ls`, `show`,
   `export`, `search`, `explore`, `doctor`) apply the server's rule: your own sessions and every
-  `org` session. `--include-private` on `sessions`, `search` and `explore` shows owner-only
-  sessions too. That flag is not a permission: a key that can read the bucket can read every
-  session in it. `default_visibility` stays `"org"`, and a repo's `.seshi/config.toml` with
+  `org` session. Bucket reads such as `sessions ls` and `sessions read` take `--include-private`
+  at any index scope. The bucket key decides which sessions they can read. For indexed reads,
+  see [Search](#search). `default_visibility` stays `"org"`, and a repo's `.seshi/config.toml` with
   `visibility = "owner"` still narrows it.
 
 ## Setting it up
@@ -56,15 +56,19 @@ A bucket can move between the two modes ([below](#switching-modes)).
 ### Just you
 
 ```sh
-seshi init --serverless --url file:///Users/alice/seshi    # or s3://bucket/prefix, r2://bucket/prefix
+seshi init --serverless --url file:///Users/alice/seshi    # or s3://bucket/prefix, r2://, az://container/prefix, gs://bucket/prefix
 seshi capture install
 seshi upload --since 30d
 seshi search flaky checkout test
 ```
 
-For `s3://`, add `--region`; for `r2://`, `--account-id`; for another S3-compatible store,
-`--endpoint`. On a terminal, `init` asks for the bucket's access key (leave it empty to use the
-`AWS_*` variables instead); `--key-from-env` stores the one in the environment without asking.
+For `s3://`, add `--region`; for `r2://`, `--account-id`; for `az://`, `--account-name` (the
+Azure storage account); for another S3-compatible store, `--endpoint`. On a terminal, `init`
+asks for the bucket's access key (for `az://`, the account key or a SAS token; for `gs://`, the
+path of a service account's JSON key file; leave it empty to use the `AWS_*` or
+`AZURE_STORAGE_*` variables, or for `gs://` Application Default Credentials, instead);
+`--key-from-env` stores the one in the environment without asking (for `gs://`, the key file
+`GOOGLE_APPLICATION_CREDENTIALS` names).
 
 ### A team
 
@@ -77,7 +81,8 @@ $EDITOR seshi-config/seshi.toml      # shared settings: redaction packs, review 
 seshi admin config push
 ```
 
-`--admin` writes a starter `config/seshi.toml` when the bucket has none. `init` creates the
+`--admin` writes a starter `config/seshi.toml` when the bucket has none, and ends with the
+command to send each member, the bucket's URL and flags filled in. `init` creates the
 layout marker (`seshi.json`, schema `seshi/layout/2`, `mode = "serverless"`); a member's key
 can't, so the admin goes first. The admin's laptop now writes with the admin key; to keep that
 key off the laptop, run the `seshi admin` commands with `--config <file>` naming a server config
@@ -141,7 +146,11 @@ Each laptop holds a bucket key. The CLI uses, in order:
 1. `[store].credentials` in the local server config `serverless.config` names, when it has them;
 2. the key `seshi init --serverless` stored (keychain name `bucket <url>`);
 3. the environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, or the
-   `S3_*` names, and `R2_*` for `r2://`, as for a server.
+   `S3_*` names, and `R2_*` for `r2://`, as for a server. For `az://`: `AZURE_STORAGE_KEY`,
+   `AZURE_STORAGE_SAS_TOKEN`, `AZURE_STORAGE_CONNECTION_STRING`, then workload identity
+   ([config.md](config.md#azure-blob-storage-az)). For `gs://`: Application Default
+   Credentials, so `gcloud auth application-default login` is enough
+   ([config.md](config.md#google-cloud-storage-gs)).
 
 `init` stores a session token when the environment has one, but temporary credentials expire;
 for those, store nothing and keep them in the environment.
@@ -152,22 +161,35 @@ What a key can be limited to depends on the store:
 |---|---|---|
 | AWS S3 (`s3://`) | Yes | IAM policies can limit a key to `owners/<owner>/`. See the examples below |
 | Cloudflare R2 (`r2://`) | No | R2 API tokens are scoped to buckets, not folders. Only temporary credentials can be limited to a folder, and those need something trusted to mint them. Use one shared read and write key for the team (owners are then claimed and not enforced), or a bucket per person (each laptop then reads only its own bucket). Whether R2 honours `If-Match` on delete is untested; the storage test decides per bucket |
+| Azure Blob Storage (`az://`) | Untested | A SAS is scoped to a container at most, not a folder. Azure role assignment conditions on the blob path might limit a person to `owners/<owner>/`, but seshi has not been tried that way. Use one account key or container SAS for the team (owners are then claimed and not enforced), or a container per person. Conditional writes and deletes pass the storage test |
+| Google Cloud Storage (`gs://`) | Untested | IAM Conditions on `resource.name` starting with `projects/_/buckets/<bucket>/objects/<prefix>/owners/<owner>/` might limit a person's service account to their folder, but seshi has not been tried that way, and listing is granted per bucket. Use one service account for the team (owners are then claimed and not enforced), or a bucket per person. Conditional writes and deletes are generation preconditions, which Google documents for both; fake-gcs-server honours them only on uploads |
 | MinIO, RustFS and other S3-compatible stores (`s3://` with `--endpoint`) | Depends on the store | They must pass the storage test |
-| Backblaze B2, DigitalOcean Spaces, Google Cloud Storage's S3 API | | No conditional writes, so they can't hold a seshi bucket. The storage test says so and `init` refuses them |
+| Backblaze B2, DigitalOcean Spaces, Google Cloud Storage's S3 API (`s3://` with `--endpoint https://storage.googleapis.com`) | | No conditional writes, so they can't hold a seshi bucket. The storage test says so and `init` refuses them. GCS's XML API takes `If-Match` and `If-None-Match` only on reads; use `gs://` for Cloud Storage |
 | A folder (`file://`) | | For one machine. No key |
 
 ## Example AWS IAM policies
 
-**These policies have not yet been tried against a real AWS account.** Check them on a test
-bucket before you rely on them. When one is wrong, `seshi init --serverless` and `seshi doctor`
-say which request the bucket refused and which kind of key it takes. One thing to know: S3
-answers a read of an object that does not exist with `403` instead of `404` when the key's
-`s3:ListBucket` does not cover the read, and a grant limited by an `s3:prefix` condition (as
-below) never covers a GET, which carries no prefix. seshi reads missing objects as a matter of
-course (a new session's metadata), so on a `403` it lists exactly that key: when the listing is
-allowed and finds nothing, the object is missing; only when the listing is refused too is the
-read a refusal. If `init` says a key can't read its own folder, check the `s3:ListBucket`
-statement first.
+These policies passed a test on a real AWS account in December 2026, with seshi 0.55.0 and the
+[`deploy/tofu/aws/members`](../deploy/tofu/aws/members) module. An admin, an `org` member and an
+`own` member each ran `seshi init --serverless`, `seshi doctor` and `seshi upload` with their own
+key. S3 refused every write, overwrite and delete a member's key tried in another member's
+folder, and every read an `own` key tried outside its own folder. Conditional writes and deletes
+(`If-None-Match` and `If-Match`) worked the way the storage test expects. The test covered IAM
+users named for their owners. It did not cover [the tag variant](#owners-that-are-not-iam-user-names),
+roles or SSO. When a key lacks a permission, `seshi init --serverless` and `seshi doctor` say which
+request the bucket refused and which kind of key it takes.
+
+A second test on a real AWS account in December 2026 ran `seshi sessions rm --purge` with these
+policies. The admin key purged a live session and a deleted one, and S3 then held only the
+redacted `metadata.json`. The `org` and `own` keys exited 5, and S3 refused their direct requests
+to list or delete object versions.
+
+S3 answers a read of a missing object with `404` only when the key's `s3:ListBucket` grant
+covers that object. S3 checks the object's key against the grant's `s3:prefix` patterns, so the
+policies below list `seshi.json`, `config/` and the owners' folders. A read of a missing object
+outside those patterns gets `403` instead. seshi then lists exactly that key. If the listing finds
+nothing, the object is missing. If S3 refuses the listing too, seshi reports a refusal. If `init`
+says a key can't read its own folder, check the `s3:ListBucket` statement first.
 
 The examples are for the bucket `acme-seshi` with the prefix `seshi`
 (`s3://acme-seshi/seshi`); replace both. Each is one policy for everyone in a group:
@@ -178,7 +200,7 @@ and SSO, see [the tag variant](#owners-that-are-not-iam-user-names).
 A laptop needs:
 
 - to read `seshi/seshi.json` (the marker) and `seshi/config/*` (the shared settings), and to
-  list `seshi/config/`;
+  list both;
 - to read, write and delete under its own `seshi/owners/<owner>/`, and to list it;
 - to read others' folders only if members may read each other's sessions.
 
@@ -197,7 +219,7 @@ What most teams want: everyone searches everyone's `org` sessions.
       "Resource": "arn:aws:s3:::acme-seshi",
       "Condition": {
         "StringLike": {
-          "s3:prefix": ["seshi/owners/*", "seshi/config/*"]
+          "s3:prefix": ["seshi/owners/*", "seshi/config/*", "seshi/seshi.json"]
         }
       }
     },
@@ -238,7 +260,7 @@ not. `init` sets it when the key can't list `owners/`, and `doctor` reports the 
       "Resource": "arn:aws:s3:::acme-seshi",
       "Condition": {
         "StringLike": {
-          "s3:prefix": ["seshi/owners/${aws:username}/*", "seshi/config/*"]
+          "s3:prefix": ["seshi/owners/${aws:username}/*", "seshi/config/*", "seshi/seshi.json"]
         }
       }
     },
@@ -265,8 +287,8 @@ not. `init` sets it when the key can't list `owners/`, and `doctor` reports the 
 
 Everything under the prefix: the marker (`seshi init --serverless --admin`, `seshi admin mode`,
 `seshi admin layout`), the shared settings (`seshi admin config push`), every owner's folder
-(`seshi sessions rm --owner`, `seshi redact backfill`), and listing all of it
-(`seshi store check`).
+(`seshi sessions rm --owner`, `seshi sessions rm --owner <id> --purge`, `seshi redact backfill`),
+and listing all of it (`seshi store check`).
 
 ```json
 {
@@ -275,7 +297,7 @@ Everything under the prefix: the marker (`seshi init --serverless --admin`, `ses
     {
       "Sid": "ListThePrefix",
       "Effect": "Allow",
-      "Action": "s3:ListBucket",
+      "Action": ["s3:ListBucket", "s3:ListBucketVersions"],
       "Resource": "arn:aws:s3:::acme-seshi",
       "Condition": {
         "StringLike": {
@@ -286,12 +308,87 @@ Everything under the prefix: the marker (`seshi init --serverless --admin`, `ses
     {
       "Sid": "ReadAndWriteThePrefix",
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
       "Resource": "arn:aws:s3:::acme-seshi/seshi/*"
     }
   ]
 }
 ```
+
+### Deleting sessions on a versioned bucket
+
+The bucket module enables versioning so a member cannot permanently destroy data. That changes
+what deletion does:
+
+- **`seshi sessions rm <format> <id>`** tombstones the session and deletes its trace and span
+  objects. On a versioned bucket, S3 adds delete markers and keeps the earlier object versions
+  unless a lifecycle rule (`noncurrent_version_days`) expires them. Member policies
+  (`org` and `own`) do not grant `s3:ListBucketVersions` or `s3:DeleteObjectVersion`, so members
+  cannot remove old versions.
+- **`seshi sessions rm <format> <id> --owner <owner> --purge`** is for admins who need to erase a
+  session immediately, such as one that captured a secret. It validates the full version listing
+  first, then writes a minimal redacted `metadata.json` tombstone (including when upgrading a prior
+  `rm` tombstone or when a session folder has spans or review notes without live metadata). It then
+  deletes every other object version and delete marker under the session folder (traces, spans,
+  review notes, and any other objects) and `assembly/pending/<archive>`, keeping only that live
+  minimal tombstone so laptops cannot upload the session again and `seshi store check` stays clean.
+  Before returning success, it verifies that one latest minimal redacted tombstone remains. On an
+  unversioned `s3://` bucket, `--purge` deletes every other object in the session folder and leaves
+  the same minimal tombstone.
+
+**What a purge tombstone keeps.** The live `metadata.json` left by `--purge` keeps only the fields
+required by `seshi/metadata/1`:
+
+- `schema`: `"seshi/metadata/1"`
+- `owner`: the owner id (already the folder name `owners/<owner>/`, so admins know whose session was erased)
+- `archive_id`: the session's SHA-256 archive id
+- `session_id`: `redacted-<archive_id>` (non-identifying replacement for the user-supplied session id; re-upload blocking checks `archive_id` and `status`)
+- `format`: the format adapter name (for example, `claude-code`)
+- `status`: `"redacted"`
+- `traces`: `[]`
+- `writer`: `{"kind": "admin", "principal": "redacted", "source_id": "purge"}` (no writer email, username, or credential id)
+- `owner_basis`: the prior owner basis (`verified`, `claimed`, or `service`)
+- `visibility`: `"owner"`
+- `created_at` and `updated_at`: the purge timestamp
+
+`--purge` removes all optional fields (`claims`, `labels`, `project`, `branch`, `repo`, `provenance`,
+`parent_session_id`, `native_session_id`, `models`, `redaction`, and `applied`).
+
+`--purge` does not change the change log. Earlier entries under `owners/<owner>/changes/` for the
+session keep its original `session_id`, its writer and its content hashes. They hold no transcript
+text.
+
+`--purge` supports only `s3://` stores (AWS S3 and S3-compatible buckets such as MinIO and RustFS
+via `--endpoint`). Every other scheme refuses with exit 3 before any store I/O. Local `file://`
+stores keep no old versions, so plain `seshi sessions rm` removes traces without leaving prior
+versions behind, but it keeps live `metadata.json` fields such as `repo`, `labels`, and `claims`.
+Plain `rm` on `file://` is not equivalent to `--purge`. Google Cloud Storage
+(`gs://`) and Azure Blob Storage (`az://`) refuse because soft delete or retention policies on those
+providers can keep deleted versions; use the provider's console or tools to erase versions there.
+Cloudflare R2 (`r2://`) also refuses by scheme before any store I/O, even with a custom endpoint.
+S3-compatible `s3://` endpoints that answer `501 NotImplemented` on version listing refuse with
+exit 3 as well.
+
+After `--purge`, `seshi sessions ls` prints `owner/archive_id` for the purged row, because the
+tombstone drops the original `session_id`. Passing that `owner/archive_id` to `seshi sessions read`
+resolves the tombstone and reports it as redacted.
+
+On AWS S3, running `--purge` with a key that lacks `s3:ListBucketVersions` or
+`s3:DeleteObjectVersion` fails with exit 5 and names the missing permission. On other
+S3-compatible stores, exit 5 says the store refused version listing or version deletion. If
+deletion fails partway through, `--purge` reports what was erased, what remains (or that remaining
+versions are unknown if verification failed), that the session is already tombstoned for readers,
+and to rerun `--purge` with an admin key.
+
+**Concurrent uploads.** Before purging, stop the owner's laptop uploads for that session if
+possible (for example, `seshi capture pause` or `seshi capture off --session <id>`). `--purge`
+writes the tombstone first so new uploads are refused, then sweeps and re-lists up to three times
+with a short delay. An in-flight upload that started before the tombstone landed can still finish after the final sweep.
+It can write a review note (`review/`) after `--purge` exits 0, or finish writing a trace and clean
+it up with an ordinary delete, which leaves a version behind a delete marker.
+If the last pass still sees new versions, `--purge` exits 6 and asks you to rerun it once uploads
+stop. If uploads may have overlapped with the purge, rerun `--purge` once uploads stop even after
+exit 0.
 
 ### Owners that are not IAM user names
 
@@ -323,8 +420,9 @@ The bucket holds the team's settings, in the server config format:
 ```
 
 Paths in `config/seshi.toml` (`redaction.packs`, a review policy's `prompt_file`) are relative to
-`config/` and must stay inside it. Any server config key may be there. Laptops ignore `[store]` and `search.path` in it
-(they know where the bucket is, and where their own index goes), and `[[sources]]` (OTLP intake
+`config/` and must stay inside it. Any server config key may be there. Laptops ignore `[store]`, `search.path`,
+`search.backend` and `[search.lance]` in it (they know where the bucket is, and keep their own
+SQLite index, never a server's shared one: [search.md](search.md#a-shared-index-lancedb)), and `[[sources]]` (OTLP intake
 included), `[auth]`, `[server]` and `[worker]` wherever they are set, since those need a server; a bucket
 that switches modes may keep them. `doctor` lists what was ignored.
 
@@ -399,16 +497,34 @@ settings ([config.md](config.md#review)):
 Each laptop keeps its own index. `[search]` in the CLI config ([config.md](config.md#serverless-mode))
 decides whether it does (`enabled`, by default the shared config's `search.enabled`) and what it
 holds (`scope`): `"mine"` (only your sessions; the one scope a key that reads only its own
-folder can use), `"visible"` (the default: yours and every `org` session) or `"all"` (owner-only
-sessions too, as `--include-private` on every search).
+folder can use), `"visible"` (the default: yours and every `org` session) or `"all"` (every session the key can read).
 
-The daemon catches the index up every `search.interval`. `seshi search` uses the index as it is
-when it caught up within twice that interval, catches up first otherwise, and says
+To search other owners' private sessions, set `scope = "all"` under `[search]` in the laptop's
+CLI `config.toml`. Pass `--include-private` to `search`, `sql` or `sessions recent`. Without the
+flag, these commands show only your sessions and those shared with the team. At `"visible"`,
+the flag exits with code 3 and tells you which setting to change. At `"mine"`, the flag exits
+with code 3 because the index holds only your sessions.
+
+`seshi mcp --include-private` starts at every scope. Its `search` and `sql` tools give the
+same scope errors. `list_sessions` lists what the configured index holds. `read_session` reads
+the bucket directly. Listing MCP tools and running `seshi sql --schema` skip index catch-up.
+
+The daemon catches the index up every `search.interval`. `seshi search` (and `seshi sql`) uses
+the index as it is when it caught up within twice that interval and its owner's change
+feed holds nothing it has not read (one listing, so a session uploaded a moment ago is found at
+once), catches up first otherwise, and says
 `Index caught up <time>.` The index records the scope and owner it was built for; when either
 changes, it is emptied and built again, so it never holds sessions the new scope leaves out.
 A result whose session the key may not read is left out. With search off, `seshi search` exits 3
 and says how to turn it on. Turning it off does not delete the index file yet. See
 [search.md](search.md).
+
+`seshi sql` reads the same index, in a worker process this laptop starts for it
+(`search.sql.workers`, 1 by default), as its own user: the views hold what `seshi search`
+shows. The window
+(`--since`, `--until`, the last 30 days by default) still applies
+([search.md](search.md#sql)). A shared config's `search.sql.members` is a server setting, and
+ignored here.
 
 Every owner's change feed as one (`GET /v1/changes/all`) is a server route, so serverless mode
 has none: there is no API to call, and each laptop's index is its own, often limited to its

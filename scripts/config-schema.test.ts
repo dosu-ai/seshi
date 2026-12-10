@@ -32,8 +32,8 @@ describe("config JSON Schemas", () => {
     expect(server.properties.auth.properties.tokens.additionalProperties["x-seshi-secret"]).toBe(
       true,
     );
-    expect(server.properties.filter.properties.min_chars.default).toBe(2000);
+    expect(server.properties.filter.properties.min_chars.default).toBe(500);
     expect(server.properties.records.properties.dropped_retention.default).toBe("30d");
-    expect(server.properties.sources.items.oneOf).toHaveLength(3);
+    expect(server.properties.sources.items.oneOf).toHaveLength(5);
   });
 });

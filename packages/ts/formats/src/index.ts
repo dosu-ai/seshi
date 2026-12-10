@@ -19,10 +19,12 @@ export {
   SESSION_CAPTURE_KEY,
 } from "./injected";
 export {
+  firstJsonlField,
   type LettaAdapterOptions,
   type LettaSource,
   lettaAdapter,
   TRAJECTORY_VERSION,
+  withAgentVersion,
 } from "./letta";
 export {
   compareNormalizerVersions,
@@ -38,13 +40,23 @@ export {
   isOtlpTrace,
   lettaRecord,
   lettaRecords,
+  MAX_EMBEDDED_SUBAGENTS,
   otlpMeta,
   otlpResource,
   renderTrace,
+  renderTraceWithSubagents,
+  type SubagentLoader,
+  subagentTraces,
   toAtif,
   toLetta,
   toOtlp,
 } from "./render";
+export {
+  base64Bytes,
+  type SourceToolSize,
+  type SourceToolSizes,
+  withToolSizes,
+} from "./sizes";
 export { assembleSpanParts, newInput } from "./spans/assemble";
 export { Attributes, durationMs, isoFromNanos, type Plain, plainValue } from "./spans/attributes";
 export {
@@ -60,8 +72,10 @@ export {
   genAiSessionKey,
   type SpanAttributeMapper,
   type SpanView,
+  spanContent,
   viewOf,
 } from "./spans/genai";
+export { LOG_BODY, readLogRecord, readLogsExportRequest } from "./spans/logs";
 export { argsOf, jsonAttribute, messagesRecords, systemRecords, textOf } from "./spans/messages";
 export {
   hexId,

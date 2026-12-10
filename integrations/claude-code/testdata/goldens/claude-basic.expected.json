@@ -7,7 +7,8 @@
   "metadata": {
     "cwd": "/repo/app",
     "git_branch": "main",
-    "model": "claude-x"
+    "model": "claude-x",
+    "agent_version": "2.1.326"
   },
   "events": [
     {
@@ -36,17 +37,22 @@
       "text": "export const KEY = 1;\n",
       "timestamp": "2026-09-01T00:00:07.000Z",
       "tool_call_id": "toolu_01AbCdEfGhJkLmNpQr",
-      "tool_name": "Read"
+      "tool_name": "Read",
+      "size": {
+        "chars": 25
+      }
     }
   ],
   "llm_calls": [
     {
       "id": "a1",
-      "model": "claude-x"
+      "model": "claude-x",
+      "ended_at": "2026-09-01T00:00:05.000Z"
     },
     {
       "id": "a2",
-      "model": "claude-x"
+      "model": "claude-x",
+      "ended_at": "2026-09-01T00:00:06.000Z"
     }
   ]
 }

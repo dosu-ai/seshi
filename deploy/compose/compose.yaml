@@ -1,0 +1,69 @@
+# The seshi server from its published image, ghcr.io/dosu-ai/seshi. The repository root's
+# compose.yaml builds the image from a checkout instead; this kit runs a release.
+#
+#   cp .env.example .env && chmod 600 .env
+#   docker compose up -d --wait
+#   docker compose exec seshi seshi admin init     # the first admin token and the org key
+#
+# Add-ons, each one more -f (or COMPOSE_FILE in .env, so it sticks):
+#   compose.bucket.yaml  a bundled S3-compatible bucket (RustFS) instead of the /data volume
+#   compose.tls.yaml     Caddy in front, with automatic HTTPS for KIT_SITE_ADDRESS
+#
+# .env is read twice: by Compose for the ${…} names in these files, and by the container for its
+# SESHI_* settings (docs/config.md). The server refuses a SESHI_* name that is not a setting, so
+# the kit's own names (KIT_IMAGE_TAG, KIT_HOST_PORT, …) never start with SESHI_. Leave
+# SESHI_SERVER__LISTEN unset: the container listens on 7200, and KIT_HOST_PORT moves the host side.
+#
+# The release rewrites the KIT_IMAGE_TAG default below to its own version (scripts/release-version.ts),
+# so a checkout of tag vX.Y.Z runs image X.Y.Z. README.md has the rest.
+name: seshi
+
+services:
+  seshi:
+    image: ${KIT_IMAGE_REPOSITORY:-ghcr.io/dosu-ai/seshi}:${KIT_IMAGE_TAG:-0.59.1}
+    env_file: .env
+    ports:
+      # Loopback unless KIT_BIND_ADDRESS says otherwise: transcripts arrive here, and a published
+      # port bypasses host firewalls such as ufw. Put TLS in front before opening it up.
+      - "${KIT_BIND_ADDRESS:-127.0.0.1}:${KIT_HOST_PORT:-7200}:7200"
+    volumes:
+      # A file:///data store, and the search index (/data/.cache) for every store.
+      - data:/data
+      # A config directory (seshi.toml, seshi.d/); env settings still win over it:
+      # - ./config:/etc/seshi:ro
+    environment:
+      # Bun extracts the binary's embedded native addons (LanceDB, and DuckDB in the -sql
+      # image) into TMPDIR and dlopens them; /tmp stays noexec.
+      TMPDIR: /var/tmp/seshi
+    read_only: true
+    # Both in memory, so both are capped: a tmpfs otherwise may grow to half the host's RAM. The
+    # LanceDB addon alone is about 270 MiB; the rest is room for the sql workers and scratch.
+    # TMPDIR belongs to the server's user (uid 1000, gid 999 in the image), not a shared 1777.
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=64m
+      - /var/tmp/seshi:exec,nosuid,nodev,size=512m,uid=1000,gid=999,mode=0700
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A cap on the whole container, tmpfs included. One upload may be 256 MiB, and the pipeline
+    # holds a few copies of it while it works; 4g fits several at once. The -sql image's two sql
+    # workers may each grow to 2 GiB before the watchdog kills one: README.md, "Sizing".
+    mem_limit: ${KIT_MEMORY_LIMIT:-4g}
+    # Every 30 s: a large upload blocks the server for a while, and a faster probe would mark it
+    # unhealthy mid-upload. Every 2 s while it starts (Docker Engine 25+), so `up --wait` returns
+    # soon. retries x interval outlasts a 120 s normalize.
+    healthcheck:
+      test: ["CMD", "seshi", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
+    # Restarts after a crash or an out-of-memory kill, not after `docker compose stop`.
+    restart: unless-stopped
+    # Rotated on the host: at most 5 files of 20 MiB.
+    logging:
+      driver: local
+      options: { max-size: 20m, max-file: "5" }
+
+volumes:
+  data:

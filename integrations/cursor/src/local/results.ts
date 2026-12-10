@@ -5,7 +5,7 @@
  * result beside the session as the hook sees it, and at upload builds the file it sends: the
  * transcript's lines with each result added after the call it answers.
  *
- * What Cursor sends (recorded with Cursor 2026.11, docs/capture.md#tool-results-in-cursor):
+ * What Cursor sends (recorded with Cursor 2026.11, docs/capture.md#tool-results-in-grok-build):
  * every tool hook carries a `tool_use_id`, but the transcript's calls carry no id, and the hook's
  * tool name and input often differ from the transcript's (a StrReplace is a Read and a Write
  * under one id; an MCP call is `MCP:<tool>` there and `CallDynamicTool` here). Cursor runs a
@@ -54,7 +54,7 @@ export interface KeptResult {
   /** What the call ran on (a command, a path, a search, MCP arguments), to tell calls apart. */
   key?: string;
   text: string;
-  /** Characters cut from the middle of `text`. */
+  /** Characters (code points) cut from the middle of `text`. */
   cut?: number;
   error?: true;
   at?: string;
@@ -74,7 +74,9 @@ export function capText(text: string, max = RESULT_MAX_CHARS): { text: string; c
   // Never split a surrogate pair.
   if (/[\ud800-\udbff]/.test(text[head - 1] ?? "")) head--;
   if (/[\udc00-\udfff]/.test(text[tail] ?? "")) tail++;
-  const cut = tail - head;
+  // Counted in code points, as a stored result's size is.
+  let cut = 0;
+  for (const _ of text.slice(head, tail)) cut += 1;
   return {
     text: `${text.slice(0, head)}\n[… ${cut} characters cut by seshi …]\n${text.slice(tail)}`,
     cut,

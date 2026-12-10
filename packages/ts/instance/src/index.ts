@@ -27,8 +27,10 @@ export {
   type InstanceParts,
   type PruneRun,
   type Role,
+  RUNTIME_JOB,
   readRedactionPacks,
   type SessionIdentity,
+  sqlSettings,
   storeOptions,
 } from "./instance";
 export {
@@ -50,6 +52,33 @@ export {
   type ReloadTrigger,
   type SourceChanges,
 } from "./reload";
+export {
+  type ReviewKeyView,
+  RUNTIME_INSTANCE_SCHEMA,
+  RuntimeChangeError,
+  RuntimeConfig,
+  type RuntimeConfigOptions,
+  type RuntimeInstanceRecord,
+  STORED_REVIEW_KEY_SCHEMA,
+  STORED_SOURCE_SCHEMA,
+  type StoredReviewKey,
+  type StoredSource,
+  type WriteCondition,
+} from "./runtime";
+export {
+  DUCKDB_EXTENSIONS_ENV,
+  type LanceLocation,
+  LanceMissing,
+  lanceLocation,
+  lanceUri,
+  probeSqlCredential,
+  revealedAccess,
+  SQL_STORAGE_ENV,
+  type SqlCredentialProbe,
+  searchOpener,
+  sqlCredentialAccess,
+  sqlWorkerEnv,
+} from "./search-index";
 export { SEARCH_JOB, searchIndexJobs } from "./search-job";
 export {
   assessWorker,
@@ -58,4 +87,5 @@ export {
   type JobStatus,
   SERVERLESS_BUCKET_WARNING,
   type WorkerView,
+  workerRunning,
 } from "./status";

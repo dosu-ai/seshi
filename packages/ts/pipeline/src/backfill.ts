@@ -2,8 +2,10 @@ import {
   canonicalJson,
   isStub,
   type LlmCall,
+  mergePullRequests,
   type NormalizedRecord,
   parseTrace,
+  pullRequestsInRecords,
   type RedactionSummary,
   type SessionMetadata,
   type SessionTraceRef,
@@ -33,6 +35,7 @@ import {
   withInput,
 } from "@seshi/store";
 import { getTrace, keyPastSpansOf, listSessions, type WithheldCallIds } from "./ingest";
+import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 
 export type BackfillOutcome =
@@ -52,7 +55,7 @@ export type BackfillOutcome =
 export interface BackfillSession {
   owner: string;
   archive_id: string;
-  agent: string;
+  format: string;
   session_id: string;
   outcome: BackfillOutcome;
   /** What the current rules took out that the old ones had not, by rule id. */
@@ -200,8 +203,23 @@ function joined(traces: readonly Trace[]): {
 }
 
 function withoutMetaRecordFields(metadata: TraceMetadata) {
-  const { cwd: _cwd, git_branch: _branch, model: _model, ...rest } = metadata;
+  const {
+    cwd: _cwd,
+    git_branch: _branch,
+    model: _model,
+    agent_version: _version,
+    ...rest
+  } = metadata;
   return rest;
+}
+
+/** What the trace had of the model and the harness's version, as hints: the rewritten meta
+ * record's own win, and a value the uploader's hint gave (Cursor's) is kept. */
+function hintsFrom(metadata: TraceMetadata): { agent_version?: string; model?: string } {
+  return {
+    ...(metadata.agent_version ? { agent_version: metadata.agent_version } : {}),
+    ...(metadata.model ? { model: metadata.model } : {}),
+  };
 }
 
 function shouldBackfillSpans(done: BackfillSession, session: SessionMetadata): boolean {
@@ -226,7 +244,7 @@ async function backfillSession(
   const base = {
     owner,
     archive_id: archive,
-    agent: session.agent,
+    format: session.format,
     session_id: session.session_id,
   };
   if (session.status !== "stored" || !session.head || session.traces.length === 0) {
@@ -257,9 +275,14 @@ async function backfillSession(
   const llm_calls = calls.calls ?? [];
   const counts = { ...redacted.summary.counts };
   addCounts(counts, calls.counts);
+  // The links stored on the traces, as the new rules leave the records that show them: one the
+  // rules now drop rewrites the session as a changed record would.
+  const stored = traces.flatMap((t) => (t.metadata as TraceMetadata).pull_requests ?? []);
   const changed =
     canonicalJson(redacted.records) !== canonicalJson(records) ||
-    canonicalJson(llm_calls) !== canonicalJson(joinedTraces.llm_calls);
+    canonicalJson(llm_calls) !== canonicalJson(joinedTraces.llm_calls) ||
+    canonicalJson(storedLinks(stored, redacted.records, redactor)) !==
+      canonicalJson(mergePullRequests(stored));
 
   const step = (next: (existing: SessionMetadata) => SessionMetadata) => {
     return (existing: SessionMetadata | null) => {
@@ -305,15 +328,26 @@ async function backfillSession(
   }
 
   const metadata = withoutMetaRecordFields(head.metadata as TraceMetadata);
+  // The one trace holds every trace's records, so it records every trace's links, and those the
+  // rewritten records still show (another result printing a PR whose first one is now withheld),
+  // told apart as the records were before the new rules took anything out of them.
+  const pull_requests = storedLinks(
+    [...stored, ...pullRequestsInRecords(records)],
+    redacted.records,
+    redactor,
+  );
+  if (pull_requests.length > 0) metadata.pull_requests = pull_requests;
+  else delete metadata.pull_requests;
   const continuation = metadata.continuation;
   let trace: Trace;
   try {
     trace = parseTrace(redacted.records, {
-      agent: session.agent,
+      format: session.format,
       session_id: session.session_id,
       ...(head.project !== undefined ? { project: head.project } : {}),
       ...(head.branch !== undefined ? { branch: head.branch } : {}),
       metadata,
+      hints: hintsFrom(head.metadata as TraceMetadata),
       ...(llm_calls.length > 0 ? { llm_calls } : {}),
       ...(latest.provenance ? { provenance: latest.provenance } : {}),
     });
@@ -374,6 +408,7 @@ async function backfillSession(
             owner,
             archive_id: archive,
             session_id: session.session_id,
+            format: next.format,
             content_hash: trace.content_hash,
             writer: options.writer,
             owner_basis: next.owner_basis,

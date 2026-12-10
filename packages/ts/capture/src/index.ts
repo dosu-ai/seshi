@@ -6,6 +6,15 @@ export {
   withLock,
   writePrivateFile,
 } from "./files";
+export { type FoldersRead, readFolders } from "./folders";
+export {
+  type History,
+  historyFacts,
+  keepHistory,
+  type ScanCache,
+  sessionHistory,
+  withFound,
+} from "./history";
 export {
   forgetHandedTranscript,
   type HookOutcome,
@@ -13,6 +22,14 @@ export {
   runHook,
   shellWord,
 } from "./hook";
+export {
+  type LabelRules,
+  type LabelSource,
+  labelRules,
+  NO_LABEL_RULES,
+  type ResolvedLabels,
+  resolveLabels,
+} from "./labels";
 export { type CapturePaths, captureDir, capturePaths } from "./paths";
 export {
   findRepo,
@@ -64,7 +81,9 @@ export {
   emptyState,
   endPause,
   freeze,
+  installedCommand,
   isPaused,
+  labelsOpen,
   MAX_PAUSES,
   newSecret,
   otherFolders,

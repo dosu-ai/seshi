@@ -1,9 +1,10 @@
+import { LABEL_KEY, MAX_LABEL_VALUE_LENGTH, MAX_LABELS } from "@seshi/model/labels";
 import * as z from "zod";
 import { secret } from "../secret";
 import { duration } from "../units";
 import { httpUrl, sourceId, storeUrl, visibility } from "./common";
 import { filterOverride } from "./filter";
-import { bucketCredentials } from "./store";
+import { bucketCredentials, credentialsMismatch } from "./store";
 
 export const UPLOAD_SOURCE_ID = "upload";
 
@@ -17,6 +18,23 @@ const base = {
     .optional()
     .describe("Visibility of the sessions it writes (X5.10); default_visibility when unset."),
   filter: filterOverride.optional(),
+  labels: z
+    .record(
+      z
+        .string()
+        .regex(
+          LABEL_KEY,
+          "lowercase letters, digits, '.', '_' or '-', starting with a letter or digit, up to 64 characters",
+        ),
+      z.string().min(1).max(MAX_LABEL_VALUE_LENGTH),
+    )
+    .refine((labels) => Object.keys(labels).length <= MAX_LABELS, {
+      message: `at most ${MAX_LABELS} labels`,
+    })
+    .optional()
+    .describe(
+      "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+    ),
 };
 
 export const otlpSource = z
@@ -111,7 +129,9 @@ export const s3Source = z
   .strictObject({
     type: z.literal("s3"),
     ...base,
-    url: storeUrl.describe("The bucket to read: s3://bucket/prefix or r2://bucket/prefix."),
+    url: storeUrl.describe(
+      "The bucket to read: s3://bucket/prefix, r2://bucket/prefix, az://container/prefix or gs://bucket/prefix.",
+    ),
     prefix: z.string().optional().describe("A key prefix under the URL's own."),
     credentials: bucketCredentials.optional().describe("Read-only keys for the source bucket."),
     role: z
@@ -120,10 +140,15 @@ export const s3Source = z
         external_id: secret().optional().describe("The external id the role requires."),
       })
       .optional()
-      .describe("A role to assume instead of static keys."),
+      .describe("A role to assume instead of static keys (s3:// only)."),
     region: z.string().min(1).optional(),
     endpoint: z.string().min(1).optional(),
     account_id: z.string().min(1).optional(),
+    account_name: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The Azure storage account (az://). Falls back to AZURE_STORAGE_ACCOUNT."),
     include: z
       .array(z.string().min(1))
       .default([])
@@ -144,14 +169,121 @@ export const s3Source = z
         "A template for keys under the prefix, such as {username}/{session}.jsonl: {session} names the session, {format} its format, {project} and {branch} the work, {email}, {name}, {username}, {git_email} and {git_name} identity claims (never the owner, X5.4); * and ** match the rest. Keys that do not match are skipped. Without it the session is the key under the prefix.",
       ),
   })
-  .describe("An S3-compatible bucket other systems write sessions to (F6), polled.");
+  .superRefine((source, ctx) => {
+    const mismatch = credentialsMismatch(source.url, source.credentials);
+    if (mismatch) ctx.addIssue({ code: "custom", path: ["credentials"], message: mismatch });
+    if (source.role !== undefined && source.url.startsWith("az://")) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["role"],
+        message:
+          "role applies to s3:// sources (AWS STS); an az:// source takes keys or workload identity",
+      });
+    }
+    if (source.role !== undefined && source.url.startsWith("gs://")) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["role"],
+        message:
+          "role applies to s3:// sources (AWS STS); a gs:// source takes a service account key or Application Default Credentials",
+      });
+    }
+  })
+  .describe(
+    "A bucket other systems write sessions to (F6), polled: S3 or S3-compatible (s3://, r2://), Azure Blob Storage (az://) or Google Cloud Storage (gs://).",
+  );
 
-export const source = z.discriminatedUnion("type", [otlpSource, datadogSource, s3Source]);
+export const cursorCloudSource = z
+  .strictObject({
+    type: z.literal("cursor-cloud"),
+    ...base,
+    api_key: secret().describe(
+      "A Cursor API key (a member's, or a service account's): the poller reads the cloud agents it can see.",
+    ),
+    api_url: httpUrl
+      .optional()
+      .describe(
+        "The Cloud Agents API's base URL, instead of https://api.cursor.com (a test server).",
+      ),
+    interval: duration().prefault("5m").describe("How often it polls."),
+    lookback: duration()
+      .prefault("25h")
+      .describe(
+        "How far back Cursor still has a run's events (it keeps them 24 hours, F7): agents untouched for longer are not read on the first poll, and a run carried past the session filter is read again only within it.",
+      ),
+    max_streams: z
+      .int()
+      .min(1)
+      .max(60)
+      .default(20)
+      .describe(
+        "Run streams after which a poll starts no more runs; the rest wait for the next poll.",
+      ),
+    usage: z
+      .boolean()
+      .default(true)
+      .describe("Also read each run's token usage (one more call per run)."),
+  })
+  .describe("Cursor Cloud agents (F7), polled through the Cloud Agents API.");
+
+export const claudeComplianceSource = z
+  .strictObject({
+    type: z.literal("claude-compliance"),
+    ...base,
+    api_key: secret().describe(
+      "A Compliance Access Key with read:compliance_user_data (Claude Enterprise): the poller reads every remote session it can see.",
+    ),
+    api_url: httpUrl
+      .optional()
+      .describe(
+        "The Compliance API's base URL, instead of https://api.anthropic.com (a test server).",
+      ),
+    interval: duration().prefault("5m").describe("How often it polls."),
+    lookback: duration()
+      .refine((ms) => ms > 0, "a duration longer than 0")
+      .prefault("30d")
+      .describe(
+        "Sessions created this long ago or less are listed every poll and read when they change; older ones are not read again.",
+      ),
+    product_surfaces: z
+      .array(z.string().min(1))
+      .default([])
+      .describe(
+        "Only sessions of these products (claude_projects, cowork_remote, claude_tag, …); every one when empty.",
+      ),
+    organization_ids: z
+      .array(z.string().min(1))
+      .max(500)
+      .default([])
+      .describe("Only these claude.ai organizations; every one the key reads when empty."),
+    user_ids: z
+      .array(z.string().min(1))
+      .max(10)
+      .default([])
+      .describe("Only sessions these users own (user_…, at most 10); every one when empty."),
+    max_sessions: z
+      .int()
+      .min(1)
+      .max(1000)
+      .default(50)
+      .describe("Transcripts after which a poll reads no more; the rest wait for the next poll."),
+  })
+  .describe(
+    "Claude's cloud sessions (threads in projects, Cowork in the cloud, Claude Tag), polled through Anthropic's Compliance API.",
+  );
+
+export const source = z.discriminatedUnion("type", [
+  otlpSource,
+  datadogSource,
+  s3Source,
+  cursorCloudSource,
+  claudeComplianceSource,
+]);
 
 export const sourcesSection = z
   .array(source)
   .default([])
-  .describe("Sources the server ingests from on its own (F4–F6).");
+  .describe("Sources the server ingests from on its own (F4–F7).");
 
 export type SourceConfig = z.output<typeof source>;
 export type SourceType = SourceConfig["type"];

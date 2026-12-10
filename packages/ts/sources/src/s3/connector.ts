@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { pickClaims, serviceIdentity } from "@seshi/auth";
-import type { SourceConfig } from "@seshi/config";
+import { revealBucketCredentials, type SourceConfig } from "@seshi/config";
 import type { FormatRegistry } from "@seshi/formats";
 import type {
   Connector,
@@ -11,10 +11,12 @@ import type {
   Cursor,
   SubmitOutcome,
 } from "@seshi/kit";
-import { ENVELOPE_SCHEMA, type Envelope, type SourceLocation } from "@seshi/model";
-import { type AssumedCredentials, parseS3Url } from "@seshi/store";
+import { ENVELOPE_SCHEMA, type Envelope, type Labels, type SourceLocation } from "@seshi/model";
+import { type AssumedCredentials, parseAzureUrl, parseGcsUrl, parseS3Url } from "@seshi/store";
 import {
+  AzureSourceBucket,
   FolderSourceBucket,
+  GcsSourceBucket,
   ObjectChanged,
   ObjectDenied,
   S3SourceBucket,
@@ -22,7 +24,7 @@ import {
   type SourceObject,
   type SourceRead,
 } from "./bucket";
-import { type KeyFields, KeyFilter, metadataFields, PathTemplate } from "./keys";
+import { type KeyFields, KeyFilter, metadataFields, metadataLabels, PathTemplate } from "./keys";
 import {
   HOLD_BEFORE_ANY_KEY,
   type Manifest,
@@ -87,7 +89,13 @@ export function completeLines(text: string): string {
 }
 
 export function sourcePrefix(config: Pick<S3SourceConfig, "url" | "prefix">): string {
-  const fromUrl = /^(?:s3|r2):\/\//.test(config.url) ? parseS3Url(config.url).prefix : "";
+  const fromUrl = /^(?:s3|r2):\/\//.test(config.url)
+    ? parseS3Url(config.url).prefix
+    : config.url.startsWith("az://")
+      ? parseAzureUrl(config.url).prefix
+      : config.url.startsWith("gs://")
+        ? parseGcsUrl(config.url).prefix
+        : "";
   return [fromUrl, config.prefix ?? ""]
     .map((p) => p.replace(/^\/+|\/+$/g, ""))
     .filter((p) => p !== "")
@@ -124,22 +132,39 @@ export class S3Connector implements Connector<S3SourceConfig> {
   private openBucket(ctx: ConnectorContext<S3SourceConfig>): SourceBucket {
     const config = ctx.source.config;
     if (this.options.openBucket) return this.options.openBucket(config, ctx);
-    if (!/^(?:s3|r2):\/\//.test(config.url)) return new FolderSourceBucket(config.url);
     const credentials = config.credentials
-      ? {
-          accessKeyId: config.credentials.access_key_id.reveal(),
-          secretAccessKey: config.credentials.secret_access_key.reveal(),
-          ...(config.credentials.session_token
-            ? { sessionToken: config.credentials.session_token.reveal() }
-            : {}),
-        }
+      ? revealBucketCredentials(config.credentials)
       : undefined;
+    const fetch = (input: string, init?: RequestInit) => ctx.fetch(input, init);
+    const env = this.options.env ?? process.env;
+    if (config.url.startsWith("gs://")) {
+      return new GcsSourceBucket({
+        url: config.url,
+        ...(config.endpoint ? { endpoint: config.endpoint } : {}),
+        ...(credentials && "serviceAccountKey" in credentials ? { credentials } : {}),
+        fetch,
+        env,
+      });
+    }
+    if (config.url.startsWith("az://")) {
+      return new AzureSourceBucket({
+        url: config.url,
+        ...(config.account_name ? { account: config.account_name } : {}),
+        ...(config.endpoint ? { endpoint: config.endpoint } : {}),
+        ...(credentials && ("accountKey" in credentials || "sasToken" in credentials)
+          ? { credentials }
+          : {}),
+        fetch,
+        env,
+      });
+    }
+    if (!/^(?:s3|r2):\/\//.test(config.url)) return new FolderSourceBucket(config.url);
     return new S3SourceBucket({
       url: config.url,
       ...(config.region ? { region: config.region } : {}),
       ...(config.endpoint ? { endpoint: config.endpoint } : {}),
       ...(config.account_id ? { accountId: config.account_id } : {}),
-      ...(credentials ? { credentials } : {}),
+      ...(credentials && "accessKeyId" in credentials ? { credentials } : {}),
       ...(config.role
         ? {
             role: {
@@ -150,8 +175,8 @@ export class S3Connector implements Connector<S3SourceConfig> {
           }
         : {}),
       roleCache: this.roleCache,
-      fetch: (input, init) => ctx.fetch(input, init),
-      env: this.options.env ?? process.env,
+      fetch,
+      env,
       now: () => ctx.now(),
       ...(this.options.stsEndpoint ? { stsEndpoint: this.options.stsEndpoint } : {}),
     });
@@ -461,6 +486,14 @@ class S3Run {
     if (read === null) return "gone";
     const said: KeyFields = { ...fields, ...metadataFields(read.metadata) };
     const session = entry?.session ?? said.session ?? rel;
+    const labelled = metadataLabels(read.metadata);
+    if ("problem" in labelled) {
+      return failing(
+        "bad_labels",
+        `the object's x-amz-meta-seshi-labels cannot be kept: ${labelled.problem}`,
+        session,
+      );
+    }
 
     // Gzip, by its bytes. The bucket client asks fetch not to undo a `Content-Encoding` (that
     // would inflate without limit), so a gzip-encoded object arrives as gzip and is unzipped
@@ -529,6 +562,7 @@ class S3Run {
       idempotency,
       provenance,
       fields: said,
+      labels: labelled.labels,
       replace: true,
     });
     const result = await this.ctx.submit(envelope);
@@ -585,6 +619,7 @@ class S3Run {
     idempotency: string;
     provenance: SourceLocation;
     fields: KeyFields;
+    labels?: Labels;
     replace?: boolean;
   }): Envelope {
     const { fields } = input;
@@ -616,6 +651,7 @@ class S3Run {
       ...(input.replace ? { replace: true } : {}),
       ...(fields.project !== undefined ? { project: fields.project } : {}),
       ...(fields.branch !== undefined ? { branch: fields.branch } : {}),
+      ...(input.labels !== undefined ? { labels: input.labels } : {}),
     };
   }
 

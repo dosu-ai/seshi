@@ -9,23 +9,28 @@ import {
   TRACE_SCHEMA,
   type Trace,
 } from "@seshi/model";
-import { decodeJson, gunzipJson } from "./json";
+import { decodeJson } from "./json";
 import {
   archiveId,
   type ChangeKeyParts,
   isOwner,
   keys,
   LAYOUT_KEY,
-  LEGACY_LAYOUT_KEY,
   parseChangeKey,
+  redactedSessionId,
 } from "./layout";
-import { TOKEN_SCHEMA } from "./objects";
+import { TOKEN_KINDS, TOKEN_SCHEMA } from "./objects";
 import { listOwners } from "./owners";
+import { decodeMetadata, decodeTrace } from "./publish";
 import { SPAN_SCHEMA, type SpanRecord, storedHashes } from "./spans";
 import type { ListedKey, Store } from "./store";
 import { namedTraces, type SessionFolder, SWEEP_MIN_AGE_MS, sessionFolders } from "./sweep";
 
 export type Severity = "error" | "warn";
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 export const FINDINGS = {
   read_failed: { severity: "error", what: "the store failed a read, so part was not checked" },
@@ -35,7 +40,6 @@ export const FINDINGS = {
     severity: "error",
     what: "seshi.json names a layout or trace format this seshi does not read",
   },
-  marker_legacy: { severity: "error", what: "the prefix holds sessiondb's sessionstorage.json" },
   token_unreadable: { severity: "error", what: "a token record does not parse" },
   metadata_unreadable: { severity: "error", what: "a metadata.json is not JSON" },
   metadata_invalid: { severity: "error", what: "a metadata.json does not match its schema" },
@@ -172,7 +176,7 @@ const MESSAGE_NAME = /^([0-9a-f]{64})\.json$/;
 const TOKEN_NAME = /^([A-Za-z0-9_-]{8,64})\.json$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const STUB_FORBIDDEN = ["source", "project", "branch", "claims", "provenance", "redaction"];
-const TOKEN_KINDS = new Set(["org", "admin", "device", "service"]);
+const TOKEN_KIND_SET = new Set<string>(TOKEN_KINDS);
 const CONCURRENCY = 16;
 const MAX_LISTED_PER_FINDING = 3;
 
@@ -330,13 +334,6 @@ class Check {
   }
 
   private async marker(): Promise<void> {
-    if ((await this.store.get(LEGACY_LAYOUT_KEY)) !== null) {
-      this.add(
-        "marker_legacy",
-        `${LEGACY_LAYOUT_KEY} is here: a sessiondb store, which seshi does not read (X1.5)`,
-        { key: LEGACY_LAYOUT_KEY },
-      );
-    }
     const object = await this.store.get(LAYOUT_KEY);
     if (object === null) {
       const used = await this.store.list(keys.owners(), { limit: 1 });
@@ -400,7 +397,7 @@ class Check {
             t.id === id &&
             typeof t.hash === "string" &&
             /^sha256:[0-9a-f]{64}$/.test(t.hash) &&
-            TOKEN_KINDS.has(t.kind as string) &&
+            TOKEN_KIND_SET.has(t.kind as string) &&
             typeof t.owner === "string" &&
             Array.isArray(t.scopes) &&
             typeof t.created_at === "string" &&
@@ -496,7 +493,13 @@ class Check {
       this.add("change_unreadable", "not JSON", where);
       return;
     }
-    const problems = schemaProblems("change.schema.json", value);
+    // An entry written before seshi 0.16 has no `format` (readers fill it from the metadata);
+    // that alone is not a problem.
+    const legacy = isObject(value) && !("format" in value);
+    const problems = schemaProblems(
+      "change.schema.json",
+      legacy ? { ...(value as object), format: "-" } : value,
+    );
     if (problems.length > 0) {
       this.add("change_unreadable", problems.slice(0, MAX_LISTED_PER_FINDING).join("; "), where);
       return;
@@ -589,7 +592,7 @@ class Check {
     this.counts.sessions++;
     let value: unknown;
     try {
-      value = decodeJson(object.body);
+      value = decodeMetadata(object.body);
     } catch {
       this.add("metadata_unreadable", "metadata.json is not JSON", where);
       return { kind: "unusable" };
@@ -601,10 +604,15 @@ class Check {
     }
     const metadata = value as SessionMetadata;
     const wrong: string[] = [];
+    const purgedTombstone =
+      metadata.status === "redacted" && metadata.session_id === redactedSessionId(archive);
     if (metadata.owner !== owner) wrong.push(`owner ${JSON.stringify(metadata.owner)}`);
     if (metadata.archive_id !== archive) wrong.push(`archive_id ${short(metadata.archive_id)}`);
-    else if (archiveId(metadata.owner, metadata.agent, metadata.session_id) !== archive) {
-      wrong.push("an archive_id that is not sha256(owner, agent, session_id)");
+    else if (
+      !purgedTombstone &&
+      archiveId(metadata.owner, metadata.format, metadata.session_id) !== archive
+    ) {
+      wrong.push("an archive_id that is not sha256(owner, format, session_id)");
     }
     if (wrong.length > 0) {
       this.add("metadata_identity", `it names ${wrong.join(", ")}, unlike its key`, where);
@@ -686,7 +694,7 @@ class Check {
     }
     let trace: Trace;
     try {
-      trace = gunzipJson<Trace>(object.body);
+      trace = decodeTrace(object.body);
     } catch {
       this.add("trace_unreadable", "not gzipped JSON", where);
       return;
@@ -915,8 +923,10 @@ class Check {
       return;
     }
     const metadata = state.metadata;
+    const purgedTombstone =
+      metadata.status === "redacted" && metadata.session_id === redactedSessionId(archive);
     for (const e of entries) {
-      if (e.entry && e.entry.session_id !== metadata.session_id) {
+      if (!purgedTombstone && e.entry && e.entry.session_id !== metadata.session_id) {
         this.add(
           "change_mismatch",
           `the entry names session ${JSON.stringify(e.entry.session_id)}; the metadata ${JSON.stringify(metadata.session_id)}`,

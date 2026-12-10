@@ -43,6 +43,47 @@
           "default": false,
           "description": "Reload when the config file, a drop-in in seshi.d/, a redaction pack or a review prompt file changes, a second after the last change. Off by default: SIGHUP and POST /v1/admin/reload apply changes when you say so and report the result.",
           "type": "boolean"
+        },
+        "runtime_config": {
+          "default": "file",
+          "description": "Where the settings that change at runtime live (docs/config.md, \"Runtime config\"). file: this file and its drop-ins hold everything, and a reload reaches this process only. store: the bucket also holds them (config/seshi.toml and config/packs/ for the data policy, runtime/sources/ for sources), every instance applies them within config_poll, and the admin API writes them.",
+          "type": "string",
+          "enum": [
+            "file",
+            "store"
+          ]
+        },
+        "config_poll": {
+          "description": "With runtime_config = store: how often each instance looks for a change in the bucket.",
+          "default": "10s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "shutdown_grace": {
+          "description": "On SIGTERM or SIGINT, how long an API instance lets in-flight requests finish before it closes their connections; at most 10m. It then takes up to 10s more to stop its jobs and close the index, so on Kubernetes keep terminationGracePeriodSeconds above both. A second signal exits at once.",
+          "default": "5s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -52,15 +93,15 @@
       "properties": {
         "url": {
           "type": "string",
-          "pattern": "^(?:file:\\/\\/\\/?.*|\\/.*|(?:s3|r2):\\/\\/[^/\\s]+(?:\\/.*)?)$",
-          "description": "Where sessions go: s3://bucket/prefix, r2://bucket/prefix, or file:///path for one machine."
+          "pattern": "^(?:file:\\/\\/\\/?.*|\\/.*|(?:s3|r2|az|gs):\\/\\/[^/\\s]+(?:\\/.*)?)$",
+          "description": "Where sessions go: s3://bucket/prefix, r2://bucket/prefix, az://container/prefix, gs://bucket/prefix, or file:///path for one machine."
         },
         "credentials": {
           "type": "object",
           "properties": {
             "access_key_id": {
+              "description": "The access key id (s3://, r2://).",
               "x-seshi-secret": true,
-              "description": "The access key id.",
               "anyOf": [
                 {
                   "type": "string",
@@ -97,8 +138,8 @@
               ]
             },
             "secret_access_key": {
+              "description": "The secret access key (s3://, r2://).",
               "x-seshi-secret": true,
-              "description": "The secret access key.",
               "anyOf": [
                 {
                   "type": "string",
@@ -135,7 +176,121 @@
               ]
             },
             "session_token": {
-              "description": "A session token, for temporary credentials.",
+              "description": "A session token, for temporary credentials (s3://, r2://).",
+              "x-seshi-secret": true,
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "env": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the environment variable to read"
+                    }
+                  },
+                  "required": [
+                    "env"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the file to read"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "account_key": {
+              "description": "The storage account's shared key (az://).",
+              "x-seshi-secret": true,
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "env": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the environment variable to read"
+                    }
+                  },
+                  "required": [
+                    "env"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the file to read"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "sas_token": {
+              "description": "A shared access signature for the container (az://), with or without its ?.",
+              "x-seshi-secret": true,
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "env": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the environment variable to read"
+                    }
+                  },
+                  "required": [
+                    "env"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the file to read"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "service_account_key": {
+              "description": "A Google service account key (gs://): the JSON key file's contents, usually { file = \"/path/key.json\" }.",
               "x-seshi-secret": true,
               "anyOf": [
                 {
@@ -173,12 +328,8 @@
               ]
             }
           },
-          "required": [
-            "access_key_id",
-            "secret_access_key"
-          ],
           "additionalProperties": false,
-          "description": "Static bucket keys."
+          "description": "Static bucket keys: access_key_id and secret_access_key for s3:// and r2://, account_key or sas_token for az://, service_account_key for gs://."
         },
         "region": {
           "description": "The bucket's region (s3://).",
@@ -186,12 +337,17 @@
           "minLength": 1
         },
         "endpoint": {
-          "description": "An S3-compatible endpoint (MinIO, Backblaze, Wasabi…); overrides the region.",
+          "description": "An S3-compatible endpoint (MinIO, Backblaze, Wasabi…), which overrides the region; for az://, the blob endpoint, when not https://<account>.blob.core.windows.net (Azurite: http://127.0.0.1:10000/devstoreaccount1); for gs://, the JSON API root, when not https://storage.googleapis.com.",
           "type": "string",
           "minLength": 1
         },
         "account_id": {
           "description": "The Cloudflare account id (r2://).",
+          "type": "string",
+          "minLength": 1
+        },
+        "account_name": {
+          "description": "The Azure storage account (az://). Falls back to AZURE_STORAGE_ACCOUNT.",
           "type": "string",
           "minLength": 1
         },
@@ -289,6 +445,11 @@
               "minLength": 1,
               "description": "The CLI's client id, registered in the IdP as a public client (X5.7)."
             },
+            "client_secret": {
+              "description": "For an IdP that wants a secret even from an installed app (Google): sent to the CLI by GET /v1/auth/config, so never a confidential one.",
+              "type": "string",
+              "minLength": 1
+            },
             "audience": {
               "description": "The ID token audience to require, specific to this deployment (X1.4); the client id when unset.",
               "type": "string",
@@ -310,6 +471,15 @@
               "description": "The ID token claim that lists the person's groups, for admin_group.",
               "type": "string",
               "minLength": 1
+            },
+            "hosted_domains": {
+              "default": [],
+              "description": "Google Workspace domains whose accounts may sign in (the ID token's hd claim). Required with Google's issuer: without it any Google account could.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "required": [
@@ -318,6 +488,89 @@
           ],
           "additionalProperties": false,
           "description": "Sign-in through an identity provider (X5.2). Absent: no IdP."
+        },
+        "github": {
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The client id of the GitHub OAuth app the CLI signs in with (device flow enabled)."
+            },
+            "client_secret": {
+              "description": "That app's client secret, kept on the server: with it, a sign-in must use a token issued to this app, not any token of the person's.",
+              "x-seshi-secret": true,
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "env": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the environment variable to read"
+                    }
+                  },
+                  "required": [
+                    "env"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "the file to read"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "orgs": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "GitHub organizations whose active members may sign in: the team boundary."
+            },
+            "admin_team": {
+              "description": "Members of this team (org/team-slug) are admins (X5.3).",
+              "type": "string",
+              "pattern": "^[^/\\s]+\\/[^/\\s]+$"
+            },
+            "owner": {
+              "default": "login",
+              "description": "Owner IDs (X5.8) from the GitHub login, lowercased, or the numeric user id, which survives a rename.",
+              "type": "string",
+              "enum": [
+                "login",
+                "id"
+              ]
+            },
+            "url": {
+              "default": "https://github.com",
+              "description": "GitHub's address: github.com, or a GitHub Enterprise Server.",
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "client_id",
+            "orgs"
+          ],
+          "additionalProperties": false,
+          "description": "Sign-in with GitHub, for teams without an IdP. Absent: none."
         },
         "admins": {
           "default": [],
@@ -342,7 +595,7 @@
           }
         },
         "session_keys": {
-          "description": "Keys that sign session tokens, by key id (X5.9). Old keys stay to verify until they expire. 32+ characters each; required with auth.oidc.",
+          "description": "Keys that sign session tokens, by key id (X5.9). Old keys stay to verify until they expire. 32+ characters each; required with auth.oidc or auth.github.",
           "type": "object",
           "propertyNames": {
             "type": "string",
@@ -415,7 +668,7 @@
           "type": "boolean"
         },
         "min_chars": {
-          "default": 2000,
+          "default": 500,
           "description": "At least this many characters of text, tool arguments and tool results (the meta record aside).",
           "type": "integer",
           "minimum": 0,
@@ -435,7 +688,7 @@
       "additionalProperties": false
     },
     "limits": {
-      "description": "Size caps; past them a session is refused (422), or an OTLP request (413).",
+      "description": "Size caps, past which a session is refused (422) or an OTLP request (413), and how much ingest one instance takes in at once (429).",
       "default": {},
       "type": "object",
       "properties": {
@@ -497,6 +750,29 @@
         "max_otlp_inflated_bytes": {
           "description": "Bytes of one gzipped OTLP request body once inflated; past it, 413.",
           "default": "256MiB",
+          "x-seshi-format": "bytes",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "max_concurrent_ingest": {
+          "default": 8,
+          "description": "Uploads (POST /v1/sessions) and OTLP requests one instance takes in at once; past it a request is answered 429 with Retry-After, before its body is read, and seshi's uploader tries again later. It bounds the memory and CPU a backfill from many machines takes. 0 for no bound.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_ingest_bytes": {
+          "description": "Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, 429 with Retry-After, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. 0 for no bound.",
+          "default": "512MiB",
           "x-seshi-format": "bytes",
           "anyOf": [
             {
@@ -646,11 +922,19 @@
                 "maximum": 10
               },
               "max_input_chars": {
-                "default": 100000,
-                "description": "Record text per model call; a longer envelope is split by turn (F3.7).",
+                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe unless long_context = true.",
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 9007199254740991
+              },
+              "drop_when": {
+                "default": [],
+                "description": "What must never be stored, one plain-language case each: the decision step drops records that match one, and the redactor's categories catch the rest. seshi's four default cases when empty. Not with a decision prompt or prompt_file, which replaces it.",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
               },
               "decision": {
                 "description": "The decision model: allow, redact or drop (F3.1).",
@@ -664,7 +948,9 @@
                       "anthropic",
                       "bedrock",
                       "vertex",
-                      "openai-compatible"
+                      "openai-compatible",
+                      "typesafe",
+                      "openai-decisions"
                     ]
                   },
                   "model": {
@@ -717,6 +1003,20 @@
                           "file"
                         ],
                         "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "stored": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                            "description": "a review key stored with the admin API (runtime_config = store)"
+                          }
+                        },
+                        "required": [
+                          "stored"
+                        ],
+                        "additionalProperties": false
                       }
                     ]
                   },
@@ -743,7 +1043,7 @@
                     ]
                   },
                   "timeout": {
-                    "description": "How long one call may take before it counts as failed; 60s by default.",
+                    "description": "How long one call may take before it counts as failed; 60s by default, 10s for a decision model.",
                     "x-seshi-format": "duration",
                     "anyOf": [
                       {
@@ -756,6 +1056,35 @@
                         "maximum": 9007199254740991
                       }
                     ]
+                  },
+                  "max_input_tokens": {
+                    "description": "anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. 100000 by default.",
+                    "type": "integer",
+                    "minimum": 10000,
+                    "maximum": 9007199254740991
+                  },
+                  "long_context": {
+                    "description": "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. false by default: Jev's 32k-token limit, parts of 40,000 characters, faster answers.",
+                    "type": "boolean"
+                  },
+                  "thresholds": {
+                    "description": "Decision models only: where their scores become a label. A likely drop below the drop threshold is redacted, never allowed.",
+                    "type": "object",
+                    "properties": {
+                      "drop": {
+                        "description": "Drop a part whose drop score is at least this; each decision model's own default.",
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1
+                      },
+                      "redact": {
+                        "description": "Otherwise redact a part whose flag or drop score is at least this; each decision model's own default.",
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "additionalProperties": false
@@ -772,7 +1101,9 @@
                       "anthropic",
                       "bedrock",
                       "vertex",
-                      "openai-compatible"
+                      "openai-compatible",
+                      "typesafe",
+                      "openai-decisions"
                     ]
                   },
                   "model": {
@@ -825,6 +1156,20 @@
                           "file"
                         ],
                         "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "stored": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                            "description": "a review key stored with the admin API (runtime_config = store)"
+                          }
+                        },
+                        "required": [
+                          "stored"
+                        ],
+                        "additionalProperties": false
                       }
                     ]
                   },
@@ -851,7 +1196,7 @@
                     ]
                   },
                   "timeout": {
-                    "description": "How long one call may take before it counts as failed; 60s by default.",
+                    "description": "How long one call may take before it counts as failed; 60s by default, 10s for a decision model.",
                     "x-seshi-format": "duration",
                     "anyOf": [
                       {
@@ -864,6 +1209,12 @@
                         "maximum": 9007199254740991
                       }
                     ]
+                  },
+                  "max_input_tokens": {
+                    "description": "anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. 100000 by default.",
+                    "type": "integer",
+                    "minimum": 10000,
+                    "maximum": 9007199254740991
                   },
                   "categories": {
                     "default": [],
@@ -919,7 +1270,7 @@
       "additionalProperties": false
     },
     "sources": {
-      "description": "Sources the server ingests from on its own (F4–F6).",
+      "description": "Sources the server ingests from on its own (F4–F7).",
       "type": "array",
       "items": {
         "oneOf": [
@@ -968,6 +1319,19 @@
                 },
                 "additionalProperties": false,
                 "description": "This source's session filter rules; the rest come from [filter]."
+              },
+              "labels": {
+                "description": "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
               },
               "quiet_period": {
                 "description": "Publish a session once it has had no new spans for this long (F4.4).",
@@ -1038,6 +1402,19 @@
                 },
                 "additionalProperties": false,
                 "description": "This source's session filter rules; the rest come from [filter]."
+              },
+              "labels": {
+                "description": "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
               },
               "site": {
                 "default": "datadoghq.com",
@@ -1284,10 +1661,23 @@
                 "additionalProperties": false,
                 "description": "This source's session filter rules; the rest come from [filter]."
               },
+              "labels": {
+                "description": "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
               "url": {
                 "type": "string",
-                "pattern": "^(?:file:\\/\\/\\/?.*|\\/.*|(?:s3|r2):\\/\\/[^/\\s]+(?:\\/.*)?)$",
-                "description": "The bucket to read: s3://bucket/prefix or r2://bucket/prefix."
+                "pattern": "^(?:file:\\/\\/\\/?.*|\\/.*|(?:s3|r2|az|gs):\\/\\/[^/\\s]+(?:\\/.*)?)$",
+                "description": "The bucket to read: s3://bucket/prefix, r2://bucket/prefix, az://container/prefix or gs://bucket/prefix."
               },
               "prefix": {
                 "description": "A key prefix under the URL's own.",
@@ -1298,8 +1688,8 @@
                 "type": "object",
                 "properties": {
                   "access_key_id": {
+                    "description": "The access key id (s3://, r2://).",
                     "x-seshi-secret": true,
-                    "description": "The access key id.",
                     "anyOf": [
                       {
                         "type": "string",
@@ -1336,8 +1726,8 @@
                     ]
                   },
                   "secret_access_key": {
+                    "description": "The secret access key (s3://, r2://).",
                     "x-seshi-secret": true,
-                    "description": "The secret access key.",
                     "anyOf": [
                       {
                         "type": "string",
@@ -1374,7 +1764,121 @@
                     ]
                   },
                   "session_token": {
-                    "description": "A session token, for temporary credentials.",
+                    "description": "A session token, for temporary credentials (s3://, r2://).",
+                    "x-seshi-secret": true,
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "env": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "the environment variable to read"
+                          }
+                        },
+                        "required": [
+                          "env"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "file": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "the file to read"
+                          }
+                        },
+                        "required": [
+                          "file"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "account_key": {
+                    "description": "The storage account's shared key (az://).",
+                    "x-seshi-secret": true,
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "env": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "the environment variable to read"
+                          }
+                        },
+                        "required": [
+                          "env"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "file": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "the file to read"
+                          }
+                        },
+                        "required": [
+                          "file"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "sas_token": {
+                    "description": "A shared access signature for the container (az://), with or without its ?.",
+                    "x-seshi-secret": true,
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "env": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "the environment variable to read"
+                          }
+                        },
+                        "required": [
+                          "env"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "file": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "the file to read"
+                          }
+                        },
+                        "required": [
+                          "file"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "service_account_key": {
+                    "description": "A Google service account key (gs://): the JSON key file's contents, usually { file = \"/path/key.json\" }.",
                     "x-seshi-secret": true,
                     "anyOf": [
                       {
@@ -1412,14 +1916,10 @@
                     ]
                   }
                 },
-                "required": [
-                  "access_key_id",
-                  "secret_access_key"
-                ],
                 "additionalProperties": false
               },
               "role": {
-                "description": "A role to assume instead of static keys.",
+                "description": "A role to assume instead of static keys (s3:// only).",
                 "type": "object",
                 "properties": {
                   "arn": {
@@ -1483,6 +1983,11 @@
                 "type": "string",
                 "minLength": 1
               },
+              "account_name": {
+                "description": "The Azure storage account (az://). Falls back to AZURE_STORAGE_ACCOUNT.",
+                "type": "string",
+                "minLength": 1
+              },
               "include": {
                 "default": [],
                 "description": "Globs of keys to read; every key when empty.",
@@ -1531,7 +2036,341 @@
               "url"
             ],
             "additionalProperties": false,
-            "description": "An S3-compatible bucket other systems write sessions to (F6), polled."
+            "description": "A bucket other systems write sessions to (F6), polled: S3 or S3-compatible (s3://, r2://), Azure Blob Storage (az://) or Google Cloud Storage (gs://)."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "cursor-cloud"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "enabled": {
+                "default": true,
+                "description": "false keeps the source configured but idle.",
+                "type": "boolean"
+              },
+              "visibility": {
+                "description": "Visibility of the sessions it writes (X5.10); default_visibility when unset.",
+                "type": "string",
+                "enum": [
+                  "org",
+                  "owner"
+                ]
+              },
+              "filter": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "min_chars": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "require_user": {
+                    "type": "boolean"
+                  },
+                  "require_reply": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "This source's session filter rules; the rest come from [filter]."
+              },
+              "labels": {
+                "description": "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "api_key": {
+                "x-seshi-secret": true,
+                "description": "A Cursor API key (a member's, or a service account's): the poller reads the cloud agents it can see.",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "env": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the environment variable to read"
+                      }
+                    },
+                    "required": [
+                      "env"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "file": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the file to read"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "api_url": {
+                "description": "The Cloud Agents API's base URL, instead of https://api.cursor.com (a test server).",
+                "type": "string",
+                "format": "uri"
+              },
+              "interval": {
+                "description": "How often it polls.",
+                "default": "5m",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "lookback": {
+                "description": "How far back Cursor still has a run's events (it keeps them 24 hours, F7): agents untouched for longer are not read on the first poll, and a run carried past the session filter is read again only within it.",
+                "default": "25h",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "max_streams": {
+                "default": 20,
+                "description": "Run streams after which a poll starts no more runs; the rest wait for the next poll.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 60
+              },
+              "usage": {
+                "default": true,
+                "description": "Also read each run's token usage (one more call per run).",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "api_key"
+            ],
+            "additionalProperties": false,
+            "description": "Cursor Cloud agents (F7), polled through the Cloud Agents API."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "claude-compliance"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "enabled": {
+                "default": true,
+                "description": "false keeps the source configured but idle.",
+                "type": "boolean"
+              },
+              "visibility": {
+                "description": "Visibility of the sessions it writes (X5.10); default_visibility when unset.",
+                "type": "string",
+                "enum": [
+                  "org",
+                  "owner"
+                ]
+              },
+              "filter": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "min_chars": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "require_user": {
+                    "type": "boolean"
+                  },
+                  "require_reply": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "This source's session filter rules; the rest come from [filter]."
+              },
+              "labels": {
+                "description": "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "api_key": {
+                "x-seshi-secret": true,
+                "description": "A Compliance Access Key with read:compliance_user_data (Claude Enterprise): the poller reads every remote session it can see.",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "env": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the environment variable to read"
+                      }
+                    },
+                    "required": [
+                      "env"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "file": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the file to read"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "api_url": {
+                "description": "The Compliance API's base URL, instead of https://api.anthropic.com (a test server).",
+                "type": "string",
+                "format": "uri"
+              },
+              "interval": {
+                "description": "How often it polls.",
+                "default": "5m",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "lookback": {
+                "description": "Sessions created this long ago or less are listed every poll and read when they change; older ones are not read again.",
+                "default": "30d",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "product_surfaces": {
+                "default": [],
+                "description": "Only sessions of these products (claude_projects, cowork_remote, claude_tag, …); every one when empty.",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "organization_ids": {
+                "default": [],
+                "description": "Only these claude.ai organizations; every one the key reads when empty.",
+                "maxItems": 500,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "user_ids": {
+                "default": [],
+                "description": "Only sessions these users own (user_…, at most 10); every one when empty.",
+                "maxItems": 10,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "max_sessions": {
+                "default": 50,
+                "description": "Transcripts after which a poll reads no more; the rest wait for the next poll.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "api_key"
+            ],
+            "additionalProperties": false,
+            "description": "Claude's cloud sessions (threads in projects, Cowork in the cloud, Claude Tag), polled through Anthropic's Compliance API."
           }
         ]
       }
@@ -1548,19 +2387,20 @@
         },
         "backend": {
           "default": "sqlite",
-          "description": "The index backend (F10.3).",
+          "description": "The index backend: \"sqlite\", a file on each API instance (F10.3), or \"lance\", one index in object storage that the worker writes and every API instance reads (F10.6). A server option: serverless laptops always use SQLite.",
           "type": "string",
           "enum": [
-            "sqlite"
+            "sqlite",
+            "lance"
           ]
         },
         "path": {
-          "description": "The index file on local disk; \":memory:\" keeps it in memory. Default: seshi/search/<deployment>.sqlite in the user cache folder.",
+          "description": "The SQLite index file on local disk; \":memory:\" keeps it in memory. Default: seshi/search/<deployment>.sqlite in the user cache folder. Not read with backend = \"lance\".",
           "type": "string",
           "minLength": 1
         },
         "interval": {
-          "description": "How long the indexer waits after catching up before it reads the feed again.",
+          "description": "How long the indexer waits after catching up before it reads the feed again. It schedules the indexer and promises no time to search.",
           "default": "15s",
           "x-seshi-format": "duration",
           "anyOf": [
@@ -1575,13 +2415,33 @@
             }
           ]
         },
+        "ready_wait": {
+          "description": "How long a search, session listing or GET /v1/changes/all waits for an index that has not caught up yet (a new instance building its SQLite file, or a first LanceDB build) before it answers 503 index_building; 0 answers at once. At most 1m.",
+          "default": "30s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:0*(?:\\d{1,4}|[1-5]\\d{4}|60000)ms|0*(?:\\d{1,1}|[1-5]\\d{1}|60)s|0*(?:0|1)m|0*(?:0)h|0*(?:0)d|0*(?:0)w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            }
+          ]
+        },
         "events": {
           "default": [
             "user",
             "assistant",
-            "tool_call"
+            "tool_call",
+            "tool_result",
+            "system",
+            "observation",
+            "reasoning"
           ],
-          "description": "Which trace events are indexed, by role: prompts, assistant text, and tool calls (names and inputs, so file paths and commands) by default (F10.1).",
+          "description": "Which trace events are indexed, by role: every role by default (F10.1), each cut to its max_chars. Changing it rebuilds the index.",
           "minItems": 1,
           "type": "array",
           "items": {
@@ -1596,6 +2456,879 @@
               "reasoning"
             ]
           }
+        },
+        "max_chars": {
+          "description": "How much of each role's text is indexed, in characters (256 to 32768): the rest is not searched, and read_session reads it from the store. Tool output and observations 8192, the rest 32768. Changing one rebuilds the index.",
+          "default": {},
+          "type": "object",
+          "properties": {
+            "user": {
+              "default": 32768,
+              "description": "Characters of a user event indexed (32768).",
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 32768
+            },
+            "assistant": {
+              "default": 32768,
+              "description": "Characters of a assistant event indexed (32768).",
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 32768
+            },
+            "tool_call": {
+              "default": 32768,
+              "description": "Characters of a tool_call event indexed (32768).",
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 32768
+            },
+            "tool_result": {
+              "default": 8192,
+              "description": "Characters of a tool_result event indexed (8192).",
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 32768
+            },
+            "system": {
+              "default": 32768,
+              "description": "Characters of a system event indexed (32768).",
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 32768
+            },
+            "observation": {
+              "default": 8192,
+              "description": "Characters of a observation event indexed (8192).",
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 32768
+            },
+            "reasoning": {
+              "default": 32768,
+              "description": "Characters of a reasoning event indexed (32768).",
+              "type": "integer",
+              "minimum": 256,
+              "maximum": 32768
+            }
+          },
+          "additionalProperties": false
+        },
+        "lance": {
+          "description": "The LanceDB index (backend = \"lance\"): one index in object storage, written by the worker and read by every API instance (F10.6–F10.12).",
+          "default": {},
+          "type": "object",
+          "properties": {
+            "uri": {
+              "description": "Where the index lives, as a store URL (s3://, r2://, az://, gs://, file:///path). Default: search/<deployment>/ in the store's bucket, with [store]'s keys.",
+              "type": "string",
+              "pattern": "^(?:file:\\/\\/\\/?.*|\\/.*|(?:s3|r2|az|gs):\\/\\/[^/\\s]+(?:\\/.*)?)$"
+            },
+            "credentials": {
+              "description": "Keys for uri, when it is not in the store's bucket; the same fields as [store] credentials.",
+              "type": "object",
+              "properties": {
+                "access_key_id": {
+                  "description": "The access key id (s3://, r2://).",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "secret_access_key": {
+                  "description": "The secret access key (s3://, r2://).",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "session_token": {
+                  "description": "A session token, for temporary credentials (s3://, r2://).",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "account_key": {
+                  "description": "The storage account's shared key (az://).",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "sas_token": {
+                  "description": "A shared access signature for the container (az://), with or without its ?.",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "service_account_key": {
+                  "description": "A Google service account key (gs://): the JSON key file's contents, usually { file = \"/path/key.json\" }.",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "region": {
+              "description": "uri's region (s3://).",
+              "type": "string",
+              "minLength": 1
+            },
+            "endpoint": {
+              "description": "uri's S3-compatible endpoint, or its Azure blob endpoint, as [store] endpoint.",
+              "type": "string",
+              "minLength": 1
+            },
+            "account_id": {
+              "description": "uri's Cloudflare account id (r2://).",
+              "type": "string",
+              "minLength": 1
+            },
+            "account_name": {
+              "description": "uri's Azure storage account (az://).",
+              "type": "string",
+              "minLength": 1
+            },
+            "read_consistency": {
+              "description": "How long an API instance keeps the table version it last read before it looks for a newer one. 0 checks the bucket on every read. It sets how often an instance refreshes, not how soon a session is found.",
+              "default": "5s",
+              "x-seshi-format": "duration",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "optimize": {
+              "description": "How often the worker compacts every table and adds new rows to their indexes, and only after a commit. It also removes old versions, keeping each one that was current in the last 15 minutes for API instances still reading it.",
+              "default": "1h",
+              "x-seshi-format": "duration",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "optimize_commits": {
+              "default": 64,
+              "description": "Compact the tables that changed sooner, without waiting for optimize, once a table's version has advanced this many times since its last compaction. It counts LanceDB table versions, not pages: committing a page of new or replaced sessions adds 2 to events (1 for continuations). It does not move the next optimize.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "optimize_rows": {
+              "default": 10000,
+              "description": "Optimize the events table alone, without waiting for optimize or optimize_commits, once its full-text index has this many unindexed rows. The worker checks at the end of a pass and after each page that more of the pass follows. Between pages it waits three times as long as its last compaction took before it starts another, which spaces them out and does not cap their share of a pass. It removes no old versions and does not move the next optimize.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "batch_bytes": {
+              "description": "About how many bytes of rows one commit of the worker's holds (event text, counted three times for the prefixes indexed with it, and an estimate for the other columns). It ends a commit part way through a feed page once it holds them, so the worker's memory follows this setting rather than how long the backlog's sessions are: a commit is about this much and a quarter more, or, past that, one session when a single session is larger, and up to eight when long sessions follow short ones. Smaller commits cost more compactions (optimize_rows). 0 for no bound: each page (up to 500 feed entries) is one commit.",
+              "default": "32MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "scan_rows": {
+              "description": "A search scans the events rows the worker has committed and not yet indexed only while there are at most this many. Unset, it is one fewer than optimize_rows: a search scans every tail too small to start a compaction and finds those sessions at once. From optimize_rows on, a compaction is running or due, and the search reads the full-text index alone: it stays fast, says partial: true, and finds those sessions once the compaction finishes. Under heavy ingest, with optimize_rows or more rows committed for each compaction, most searches during a compaction are partial. 0 never scans by the count. A value that is set is compared with the tail itself, whatever optimize_rows is. At optimize_rows or above, a search scans a tail of up to this many while a compaction indexes it, and is slower for as long as the compaction runs. A bigger tail is still read from the index alone: with scan_rows and optimize_rows both 10000, a 13000-row page is. Below optimize_rows - 1, a small upload can leave more rows unindexed than a search scans and too few to start a compaction, until the hourly optimize. Before it followed optimize_rows, the default was 20000. Setting 20000 restores that cutoff and the bound for a missing full-text index. Unset, optimize_rows 10000 scans up to 9999 rows where that default scanned 20000, and optimize_rows 50000 scans up to 49999 where it stopped at 20000. Every page is decided alone, so a cursor can shift when one page scans and the next does not. The number is not a hard limit: while a scalar index is behind the full-text index, or the count cannot be read, a search scans every unindexed row whatever this says. With a full-text index missing, a search scans the whole table up to this many rows (20000 when unset) and answers 503 past it. Unset, a search also scans up to 20000 rows outside a prefix index that LanceDB skipped while the whole-word index is caught up.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "scrub": {
+              "description": "How often, at most, the worker rewrites the tables so that deleted, retracted and redacted text leaves the bucket (F10.12). seshi search --scrub asks for one sooner.",
+              "default": "24h",
+              "x-seshi-format": "duration",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "max_scored_rows": {
+              "default": 10000,
+              "description": "Records a relevance search scores at most; past it the total is a lower bound (at least N).",
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 9007199254740991
+            },
+            "max_recent_rows": {
+              "default": 100000,
+              "description": "Records a search sorted by recency reads at most.",
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 9007199254740991
+            },
+            "prefix": {
+              "default": true,
+              "description": "Fill the text_prefix column and build its full-text index, which word* queries read. false leaves the column empty and unindexed, which cuts compaction time, scrub memory and storage; word* then answers 400, while a negated prefix (-word*) still works. Changing it rebuilds the index beside the live one. Set it only once every server runs a release that has it: an older API server answers word* with 503 on an index built without prefixes, and an older worker still running fills them in.",
+              "type": "boolean"
+            },
+            "index_cache": {
+              "description": "LanceDB Session index cache capacity in bytes (default 512MiB instead of LanceDB's 6GiB default).",
+              "default": "512MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 16777216,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "metadata_cache": {
+              "description": "LanceDB Session metadata cache capacity in bytes (default 128MiB instead of LanceDB's 1GiB default).",
+              "default": "128MiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 4194304,
+                  "maximum": 9007199254740991
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "sql": {
+          "description": "sql: one read-only SELECT over the views sessions, events and llm_calls (POST /v1/sql, seshi sql), in worker processes. On a SQLite index SQLite itself runs it over the index file; on a LanceDB index DuckDB runs it over the Lance tables, in the seshi-server-sql build only.",
+          "default": {},
+          "type": "object",
+          "properties": {
+            "workers": {
+              "description": "Worker processes that run sql statements, one at a time each: 2 on a server, 1 on a serverless laptop when unset.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "timeout": {
+              "description": "How long a statement may run. On SQLite the worker is killed at this time (SQLite has no interrupt) and a new one started.",
+              "default": "15s",
+              "x-seshi-format": "duration",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "memory": {
+              "description": "Memory a statement may use inside the engine: on SQLite its hard_heap_limit, which Bun's own SQLite on Linux holds and macOS's system SQLite ignores; on LanceDB DuckDB's memory_limit, with nothing spilled to disk.",
+              "default": "1GiB",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 16777216,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "threads": {
+              "default": 2,
+              "description": "Threads DuckDB runs a statement on, per worker (LanceDB only; SQLite uses one).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "worker_memory": {
+              "description": "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another. A LanceDB worker running several statements (queries_per_worker) first stops its oldest. Default: 2GiB, or on a LanceDB index queries_per_worker × memory + 512MiB when that is more.",
+              "x-seshi-format": "bytes",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(\\d+)\\s*(B|KB|MB|GB|KiB|MiB|GiB)$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 67108864,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "queries_per_worker": {
+              "default": 1,
+              "description": "Statements one worker runs at once, on a LanceDB index (DuckDB): each in its own database with its own memory and threads. A SQLite worker runs one. A worker's worst case is this × memory, and a crash in it fails every statement it was running.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "per_caller": {
+              "default": 2,
+              "description": "Statements one caller (a member, an admin, a service token, or each owner a service token asks as) may have running or waiting at once; past it, sql_busy (429). [search.sql.callers] raises or lowers it for named callers.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "callers": {
+              "default": {},
+              "description": "per_caller for named callers, by owner id: a service token is svc:<source-id>, e.g. \"svc:dashboards\" = 8. A person is counted under their current owner id, not an alias. The queue holds max(8, twice the largest of these and per_caller) statements.",
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              }
+            },
+            "max_rows": {
+              "default": 1000,
+              "description": "Rows an answer holds at most (a caller can ask for fewer); then it is truncated.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "extensions": {
+              "description": "The folder holding DuckDB's extensions (<folder>/<duckdb version>/<platform>/lance.duckdb_extension), an absolute path, for sql on a LanceDB index. Default: duckdb/ beside the seshi binary, where the seshi-server-sql archive and image put it.",
+              "type": "string",
+              "minLength": 1
+            },
+            "storage": {
+              "description": "A read-only credential for the LanceDB index, which only the sql workers hold: impersonate_service_account (gs://, keyless via IAM Credentials API) or role (s3://, keyless via AWS STS), or static keys (the same fields as [store] credentials: service_account_key on gs://, access_key_id and secret_access_key on s3:// or r2://, sas_token or account_key on az://). DuckDB's lance extension does not honour DuckDB's own lock-down, so this is what keeps a statement from reading or writing anything else. Without it the workers use the index's own credential.",
+              "type": "object",
+              "properties": {
+                "access_key_id": {
+                  "description": "The access key id (s3://, r2://).",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "secret_access_key": {
+                  "description": "The secret access key (s3://, r2://).",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "session_token": {
+                  "description": "A session token, for temporary credentials (s3://, r2://).",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "account_key": {
+                  "description": "The storage account's shared key (az://).",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "sas_token": {
+                  "description": "A shared access signature for the container (az://), with or without its ?.",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "service_account_key": {
+                  "description": "A Google service account key (gs://): the JSON key file's contents, usually { file = \"/path/key.json\" }.",
+                  "x-seshi-secret": true,
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the environment variable to read"
+                        }
+                      },
+                      "required": [
+                        "env"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "the file to read"
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "impersonate_service_account": {
+                  "description": "A Google service account email to impersonate via IAM Credentials API for short-lived read-only tokens (gs://), instead of a static service account key.",
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
+                },
+                "role": {
+                  "type": "object",
+                  "properties": {
+                    "arn": {
+                      "type": "string",
+                      "pattern": "^arn:aws(?:-[a-z-]+)?:iam::\\d{12}:role\\/.+",
+                      "description": "The read-only AWS IAM role to assume."
+                    },
+                    "external_id": {
+                      "description": "The external id the role requires.",
+                      "x-seshi-secret": true,
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "env": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "the environment variable to read"
+                            }
+                          },
+                          "required": [
+                            "env"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "file": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "the file to read"
+                            }
+                          },
+                          "required": [
+                            "file"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "session_name": {
+                      "description": "The STS role session name (\"seshi-sql\" when unset).",
+                      "type": "string",
+                      "minLength": 2,
+                      "maxLength": 64,
+                      "pattern": "^[\\w+=,.@-]+$"
+                    }
+                  },
+                  "required": [
+                    "arn"
+                  ],
+                  "additionalProperties": false,
+                  "description": "An AWS IAM role to assume via STS for short-lived read-only credentials (s3:// only)."
+                }
+              },
+              "additionalProperties": false
+            },
+            "members": {
+              "default": false,
+              "description": "Give members' sign-in sessions the sql scope, over their own sessions and the org's. Only with backend = \"lance\", the index in a bucket and a read-only [search.sql.storage], which seshi serve checks cannot write there. sql on a SQLite index is for admins, service tokens and a laptop's own user, and is not for production use with members.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -1636,12 +3369,28 @@
               "maximum": 9007199254740991
             }
           ]
+        },
+        "more_delay": {
+          "description": "How long a job waits before its next run when its last one stopped with more to do: a source's backfill, the search indexer catching up, the span assembler. It paces a long backfill so the worker gets a pause between runs; 0 runs again at once. Never past the job's own interval.",
+          "default": "1s",
+          "x-seshi-format": "duration",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
         }
       },
       "additionalProperties": false
     },
     "capture": {
-      "description": "Capture integrations (F9).",
+      "description": "Capture integrations (F9), and the org's exclude and tool-call redaction lists.",
       "default": {},
       "type": "object",
       "properties": {
@@ -1649,6 +3398,81 @@
           "default": true,
           "description": "Let the machine that uploaded a session retract it with its per-session secret (F9.7).",
           "type": "boolean"
+        },
+        "exclude": {
+          "default": [],
+          "description": "The org's exclude list: sessions in these repositories (owner/name on any host, host/owner/name on one) or folders (starting with /, ~, a drive or \\\\server, and everything under them) are never stored, from any source. The server applies it to its own sources and refuses an upload whose repo it names (repositories only); laptops download it (GET /v1/capture/rules) and apply it with their own capture.exclude. * matches within a path segment, ** across any number of them; blank entries and # comments are skipped. Drop-ins in seshi.d/ add to it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "redact_tool_calls": {
+          "default": [],
+          "description": "The org's list of places whose sessions are stored with every tool call's input and output replaced by [redacted:tool-call] (prompts, replies, tool names, call ids, order and failures kept). Entries are written and matched as in exclude, which wins for a place on both lists. Laptops download it (GET /v1/capture/rules) and redact before upload, with their own capture.redact_tool_calls; the server redacts the sessions of its own sources (Cursor Cloud) and any upload whose repo it names (repositories only). Drop-ins in seshi.d/ add to it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "description": "Sealing keys for secrets stored in the bucket.",
+      "default": {},
+      "type": "object",
+      "properties": {
+        "keys": {
+          "description": "Keys that seal the secrets of sources the admin API stores in the bucket (runtime_config = store), by key id. 32+ characters each. Old keys stay to unseal until `seshi admin secrets reseal` has run.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,32}$"
+          },
+          "additionalProperties": {
+            "x-seshi-secret": true,
+            "description": "a secret: a literal, { env = \"NAME\" } or { file = \"/path\" }",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "env": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "the environment variable to read"
+                  }
+                },
+                "required": [
+                  "env"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "the file to read"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "key_id": {
+          "description": "The key in secrets.keys that seals new secrets; the only one when there is one.",
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false

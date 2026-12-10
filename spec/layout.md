@@ -18,7 +18,16 @@ any other writer must follow the rules below.
     failed/<stamp>-<key_hash>.json                        an envelope that failed (X4.8)
     health/<yyyy-mm-dd>/<instance>.json                   outcome counters, per instance (X4.8)
   worker/heartbeat.json                                   the worker's last run (X7.5)
+  config/
+    seshi.toml                                            shared settings (F11.6); a server's
+                                                          runtime config (runtime_config = store)
+    <file>                                                rule packs, review prompts it names
+  runtime/
+    sources/<source_id>.json                              a source the admin API stored
+    instances/<process>.json                              what one server process runs
   assembly/pending/<archive_id>                           a session with spans to assemble (X7.4)
+  search/<deployment>/                                    the shared search index (F10.9), with
+                                                          search.backend = "lance": derived
   owners/<owner>/
     .probe                                                a writer's write check
     sessions/<archive_id>/
@@ -38,20 +47,33 @@ under the prefix, and a writer never puts anything under these folders that is n
 of sessions need only `owners/`; the other folders are the server's working state, read
 through the API (X5.6).
 
+`search/` is a third kind, beside the store of record (`owners/`, `tokens/`, `seshi.json`) and
+the server's working state: **derived**. It holds the search index a server keeps there with
+`search.backend = "lance"` (F10.9): LanceDB tables (`meta.lance`, and per generation
+`<gen>/events.lance`, `sessions.lance`, `cursors.lance`, `seen.lance`, `changes.lance`), built
+from `owners/*/changes/` and the metadata and traces they name, and written only by the
+worker's indexer. Its layout is LanceDB's and the indexer's, not part of this contract: no
+reader outside seshi reads it, and it can be deleted at any time, at the cost of a rebuild
+during which search answers 503. It holds session text (redacted as stored, the
+retracted and redacted parts within `search.lance.scrub` of their removal), so the same people
+may read it as may read traces. `search.lance.uri` puts it elsewhere instead; with SQLite (the
+default) nothing is written here.
+
 ## Identifiers
 
 - **owner** is one path segment: a person's owner ID (`[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}`:
   a username, an email or an IdP subject) or a service account, `svc:<source-id>` (X5.4,
   X5.8). The server derives it from the caller's identity; a value that does not fit becomes
   `h-` and 20 hex digits of its SHA-256. One owner's objects never reference another's.
-- **archive_id** = `sha256(owner + "\n" + agent + "\n" + session_id)` (hex). Deterministic, so
-  every upload of one session lands in one directory; derived, so no native id or path
-  appears in a key.
+- **archive_id** = `sha256(owner + "\n" + format + "\n" + session_id)` (hex), where `format` is
+  the format the session is filed under (`claude-code`, `codex`, `cursor-cloud-api`, …).
+  Deterministic, so every upload of one session lands in one directory; derived, so no native
+  id or path appears in a key.
 - **content_hash** = `sha256(source + "\n" + body)` where `body` joins the trace's events as
   `role + "\x1f" + text` with `"\x1e"`. Timestamps are outside the hash, so a re-export of the
   same conversation dedupes. A continuation hashes `source + "@" + from_record` in place of
   `source`. Events are derived from each record's role, text and tool fields only, never from
-  the fields `seshi/trace/1` added to trajectory-v1, so hashes are what sessiondb computed.
+  the fields `seshi/trace/1` added to trajectory-v1, so the Letta rendering has the same hash.
   The derivation is in [`packages/ts/model/src/parse.ts`](../packages/ts/model/src/parse.ts),
   pinned by the goldens in [`testdata/goldens/`](testdata/goldens/).
 - **stamp** in a change or record key is RFC 3339 UTC to the millisecond with `-` and `:`
@@ -79,6 +101,8 @@ worker by mistake) never silently lose each other's update:
 | trace objects | Content-addressed; created with `If-None-Match: *`, so the first object for a hash wins |
 | `sources/<id>/health/<day>/<instance>.json` | `If-Match`, by the one process that owns the shard |
 | change entries | Unique keys (stamp, archive id, random suffix); written plainly, before the pointer |
+| `config/*`, `runtime/sources/<id>.json`, `runtime/review-keys/<name>.json` | With the caller's condition: `If-Match` the ETag read, `If-None-Match: *` to create (the admin API, `seshi admin config push`); `412` to the caller |
+| `runtime/instances/<process>.json` | Written plainly by the one process it names |
 
 S3 and R2 honour `If-Match` and `If-None-Match` on PUT. The folder store (`file://`) emulates
 them with a lock file per key, taken with an exclusive create; that is safe between processes
@@ -101,10 +125,6 @@ config's `store.deployment_id`, or one the first writer generated; `org` is reco
 time a config names one. A server whose config names another deployment or org refuses to
 start (X1.4), as does one that finds a marker schema or trace format it cannot read.
 
-A prefix that holds sessiondb's marker, `sessionstorage.json` (`sessionstorage/layout/1`),
-is refused: its traces are `letta` or `otlp` objects beside raw transcripts, and there is no
-migration (X1.5). Point seshi at a new prefix.
-
 ### `trace.<content_hash>.json.gz` — `seshi/trace/1` ([schema](schemas/trace.schema.json))
 
 The one canonical stored trace (X6.2). Immutable and content-addressed: if the key exists, a
@@ -118,7 +138,7 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
   "schema": "seshi/trace/1",
   "content_hash": "…",
   "source": "claude-code",          // what normalized it (the meta record's source)
-  "agent": "claude-code",           // the format it was filed under; the archive id derives from it
+  "format": "claude-code",          // the format it was filed under; the archive id derives from it
   "project": "github.com/acme/widget",
   "branch": "main",
   "session_id": "…",
@@ -131,7 +151,7 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
       "llm_call": "call_1",
       "tool_calls": [{ "id": "toolu_…", "name": "Read", "args": "{\"file_path\":…}" }] },
     { "role": "tool", "tool_call_id": "toolu_…", "content": "…", "ok": true, "timestamp": "…",
-      "duration_ms": 31, "withheld": "sensitive-file" }
+      "duration_ms": 31, "withheld": "sensitive-file", "size": { "chars": 41250 } }
   ],
   "events": [
     { "index": 0, "role": "user", "text": "…", "timestamp": "…" },
@@ -142,8 +162,13 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
     "cwd": "/repo/app", "git_branch": "main", "model": "…",
     "parent_session_id": "…",
     "continuation": { "from_record": 6, "prefix_sha256": "…" },
-    "normalizer": { "name": "@dosu/sessiondb", "version": "0.9.0+trajectory.0.3.0",
-                    "format_version": "1+trajectory.0.3.0" }
+    "normalizer": { "name": "@dosu/seshi", "version": "0.9.0+trajectory.0.4.4",
+                    "format_version": "1+trajectory.0.4.4" },
+    "pull_requests": [
+      { "repo": "github.com/acme/widget", "number": 412,
+        "url": "https://github.com/acme/widget/pull/412", "relation": "created",
+        "source": "tool_output", "tool_call_id": "toolu_…", "at": "…" }
+    ]
   },
   "llm_calls": [
     { "id": "call_1", "model": "claude-sonnet-4-5", "provider": "anthropic",
@@ -158,17 +183,42 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
 
 Records may carry `id` (the record's id in its source), `llm_call` (the call in `llm_calls`
 that produced it), and on tool results `withheld` (`sensitive-file` or `secret-output` from the
-rules, `review` when model review withheld it) and `duration_ms`; the meta record may carry
+rules, `review` when model review withheld it), `duration_ms` and `size` (the result's size
+before normalization cut it to 2,500 characters: `chars`, its length in code points, and
+`bytes`, the decoded size of its binary parts when the source says; absent on a withheld
+result; a tool result event carries it too); the meta record may carry
 `agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
-seshi to leave out there; their text is not stored, so the record's content is empty). Every
-`llm_call` must name an entry of `llm_calls`. `events[i].index` is
+seshi to leave out there; their text is not stored, so the record's content is empty) and
+`compaction` (`true`: the summary the agent put in place of the conversation before it when it
+compacted its context; from there on the model was sent the summary and what follows it). Every
+`llm_call` must name an entry of `llm_calls`. An LLM call may carry `input`: the records the
+model was sent, in the order it was sent them, as `[start, end)` runs of record indexes in the
+session's whole list of records (the meta record is 0, the numbering `continuation.from_record`
+counts in), so a continuation's calls can name records an earlier trace holds. Set where the
+source says what each call was sent (OTLP chat spans); it names a record the call was sent again
+rather than copying it, so what a call saw can be rebuilt after the agent compacted or edited its
+history. One exception: a reasoning record the call was sent again that the session does not hold
+at that place (the provider resent thinking the spans never reported) is not named. A call that
+stands for several (a turn with more calls than replies) has none. The metadata may carry `pull_requests`: the pull requests (merge requests) the upload that
+wrote the trace showed, one per `repo` and `number`, at most 50 (created ones kept first). Each
+says how it was found (`source`: `agent`, a record the agent wrote about it, Claude Code's
+`pr-link`; `tool_output`, a tool result that printed its URL, with that call's `tool_call_id`)
+and what the session did (`relation`: `created` when the agent recorded it or it is the one PR a
+create command or tool made, the `html_url`/`web_url` of a create tool's answer or the last URL a
+create command prints; `referenced` otherwise). They are read before redaction, so a session whose
+tool calls are redacted (`redact_tool_calls`) still has them; but a tool's link is stored only
+while the result this trace stores still prints its URL (or that list blanked it), so a result
+withheld or redacted by a rule or by review gives none (in a listed repository too: a call the
+rules withhold is judged before its arguments are blanked, and its result withheld). A backfill
+that rewrites a session as one trace keeps every trace's links on it, as the new rules leave them. A later upload of the same session may name the same
+pull request again; readers take the union over the session's traces. `events[i].index` is
 stable for the object's lifetime; anything that addresses a span of a session does so by event
 index range.
 
 Other formats are rendered from it on read, never stored (`GET …/trace?format=`):
 
-- `letta`: the `sessionstorage/trace/1` object sessiondb stored: plain trajectory-v1 records,
+- `letta`: Letta trajectory-v1, schema `sessionstorage/trace/1`: plain trajectory-v1 records,
   no `llm_calls` or `provenance`, the same events and `content_hash`.
 - `otlp`: one OTLP/HTTP JSON `ExportTraceServiceRequest` (schema attribute
   `seshi/trace-otlp/1`) with GenAI spans: an `invoke_agent` root, a `chat` span per assistant
@@ -176,7 +226,8 @@ Other formats are rendered from it on read, never stored (`GET …/trace?format=
   `execute_tool` span per tool call. Lossless: spans carry the canonical records as
   `seshi.records`, the resource the meta record, metadata, `llm_calls` and `provenance`, so
   `fromOtlp` gives back the canonical trace.
-- `atif`: an ATIF-v1.7 document; token usage as step `metrics` and `final_metrics`.
+- `atif`: an ATIF-v1.7 document; token usage and cost as step `metrics` and `final_metrics`, and the
+  subagent sessions its tool results name embedded in `subagent_trajectories`.
 
 ### `metadata.json` — `seshi/metadata/1` ([schema](schemas/metadata.schema.json))
 
@@ -186,20 +237,20 @@ tombstoned it has no `head`.
 
 A session whose first envelope model review dropped (F3.4) has a **stub**: a pointer with
 `status: "stored"`, no `head`, no `traces`, and nothing of the dropped content. It holds the
-session's identity (`owner`, `session_id`, `agent`, `archive_id`), its `writer`,
+session's identity (`owner`, `session_id`, `format`, `archive_id`), its `writer`,
 `owner_basis` and `visibility`, the `retract_hash`, and where its log ends: `normalized` (the
 byte offset past the dropped envelope and the prefix hash), `dropped_prefix` (the same offset,
 record count and hash, kept once the session has a trace) and `applied` (the drop's answer).
 No change entry is written for it. The next envelope continues from there and is reviewed on
 its own; once stored, it is the session's first trace, a `continuation` from the dropped
-records whose meta record names only the format (`{ "role": "meta", "source": "<agent>" }`).
+records whose meta record names only the format (`{ "role": "meta", "source": "<format>" }`).
 Readers neither list nor serve a stub: no `head`, nothing to read.
 
 ```jsonc
 {
   "schema": "seshi/metadata/1",
   "owner": "alice", "archive_id": "…", "session_id": "…",
-  "agent": "claude-code", "source": "claude-code",
+  "format": "claude-code", "source": "claude-code",
   "project": "github.com/acme/widget", "branch": "main", "parent_session_id": "…",
   "status": "stored",                 // or "redacted"
   "head": "<content_hash>",           // absent before a trace is stored (a stub), and once redacted
@@ -282,14 +333,20 @@ cursor (the last key processed) and a lag window.
 
 ```json
 { "schema": "seshi/change/1", "kind": "tombstone", "at": "…",
-  "owner": "alice", "archive_id": "…", "session_id": "…", "content_hash": "…",
+  "owner": "alice", "archive_id": "…", "session_id": "…", "format": "claude-code",
+  "content_hash": "…",
   "writer": { "kind": "device", "principal": "alice", "source_id": "upload" },
   "owner_basis": "verified", "reason": "retracted" }
 ```
 
 `kind` is `published`, `tombstone` (with `reason`: `deleted`, `retracted` or `redacted`) or
 `visibility_changed` (with the new `visibility`). Every entry names its `writer` and the
-session's `owner_basis` (X5.5), never content.
+session's `owner_basis` (X5.5), never content, and the session's `format`, so a reader can call
+the session routes (`/v1/sessions/{format}/{session_id}`) from the entry alone. Entries written
+before seshi 0.16 have no `format`: the server's feeds (`GET /v1/changes`, `GET
+/v1/changes/all`) and `readChanges` fill it from the session's metadata. An entry whose
+session has no metadata names a write that never landed (its entry is written first), so they
+leave it out: every entry they serve has a `format`.
 
 The key is the entry's stamp (its `at`), the session's archive id, a random suffix and what
 changed: the published trace's hash, `tombstone` or `visibility`. The stamp leads, so keys sort
@@ -315,12 +372,14 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
 (`objects.ts`, `records.ts`) rather than JSON Schemas:
 
 - `tokens/<id>.json` (`seshi/token/1`): one seshi token (X5.9). `kind` is `org`, `admin`,
-  `device` or `service`; `owner` is the person's owner ID, `svc:<id>`, or `*` for the org key
-  (its caller states one); `hash` is `sha256:<hex>` of the whole token `seshi_<id>_<secret>`,
+  `device`, `service` or `invite`; `owner` is the person's owner ID, `svc:<id>`, or `*` for the
+  org key (its caller states one) and for an invite that names no one; `hash` is `sha256:<hex>` of the whole token `seshi_<id>_<secret>`,
   never the token itself; `scopes`, `visibility` (the default for what it writes),
   `owner_basis`, `created_at`, `expires_at` (null: never), `revoked`/`revoked_at`, and
   `label`, `created_by`, `machine` (a device token's machine) and `claims` (what the IdP
-  verified). Session tokens are signed by the server and not stored.
+  verified, or the email an invite is for). An invite is single-use: redeeming it revokes it
+  with `If-Match` and records `redeemed` (`at`, `owner`, `machine`). Session tokens are signed
+  by the server and not stored.
 - `sources/<id>/checkpoint.json` (`seshi/checkpoint/1`): the source id, when it was saved,
   and the poller's own `cursor` object. A `datadog` source's cursor is `{ v: 1, until?,
   window?: { from, to, page? }, seen? }`: the end of the last window read in full, the window
@@ -334,6 +393,29 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   unfinished listing resumes), `watch_from` and `hold` (with `ordered_keys`), `listed_at`,
   and `epoch` (which reading of the source this is: set when a manifest starts, moved on by
   every rewind; whole objects' idempotency keys carry it).
+- `config/seshi.toml` and the files beside it: serverless laptops' shared settings (F11.6),
+  and, on a server with `server.runtime_config = store`, its runtime config: the data-policy
+  sections (`default_visibility`, `filter`, `redaction`, `review`, `records`, `capture`) under
+  the server's own files (docs/config.md). Paths in it (`redaction.packs`, `prompt_file`) are
+  relative to `config/`. Review keys are `{ env = … }` or `{ stored = "<name>" }` references,
+  never values.
+- `runtime/sources/<id>.json` (`seshi/runtime-source/1`): a source the admin API stored.
+  `source` is its settings as in `[[sources]]`, without `id` (the key is); each secret is
+  either `{ sealed = "v1.<key id>.<iv>.<box>" }` (AES-256-GCM under a key HKDF-derived from
+  `secrets.keys.<key id>`, with `source:<id>:<field>` as additional data) or an `{ env = … }`
+  reference, never a value. `secrets` gives each sealed field's `key_id`, `fingerprint` (an
+  HMAC of the value, 12 hex digits) and `updated_at`; then `updated_at` and `updated_by`. Kept
+  out of `config/`, which serverless laptops copy.
+- `runtime/review-keys/<name>.json` (`seshi/runtime-review-key/1`): a review key the admin API
+  stored, for a policy's `api_key = { stored = "<name>" }`. `key` is
+  `{ sealed = "v1.<key id>.<iv>.<box>" }`, sealed as a source's secrets are, with
+  `review-key:<name>` as additional data; then `key_id`, `fingerprint`, `updated_at` and
+  `updated_by`. Never a value.
+- `runtime/instances/<process>.json` (`seshi/runtime-instance/1`): what one server process runs:
+  `instance`, `process`, `seshi` (its version), `version` (the runtime config version it runs:
+  a hash of the ETags of `config/*`, `runtime/sources/*` and `runtime/review-keys/*`), `applied_at`, `at` (written every
+  `server.config_poll`) and `problem` (why it does not run the bucket's version). Removed when
+  the process stops, and by any reader when older than a day.
 - `worker/heartbeat.json` (`seshi/heartbeat/1`): the writing process (`instance`, unique per
   run) and its stable instance id (`host`), version, roles, start, when it was written (`at`)
   and its `interval_ms`, and `jobs`: each job's runs, failures, last start and finish, last
@@ -371,14 +453,15 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   (`<provider>/<model>`), and the findings by record (the index in the trace that write
   produced), field and category, never the matched text (F3.8). Optional: `unmatched` (findings
   that named no text the redactor was given), `parts` (how many parts the write was split into
-  for the models), and for `skipped`, `failure` (`step`, `code`, `attempts`). A write no policy
+  for the models), `scores` (a decision model's `{flag, drop}` for each part, up to the part
+  that decided; never for an LLM), and for `skipped`, `failure` (`step`, `code`, `attempts`). A write no policy
   covered has none. `n` is zero-padded to 8 digits so a listing is in order.
 - `sources/<id>/dropped/` (`seshi/dropped/1`) and `sources/<id>/failed/` (`seshi/failed/1`):
   one record per envelope that was not stored, with the base fields `at`, `source`,
   `source_kind`, `owner`, `session_key`, `idempotency_key`, `provenance`; drops add `reason`
   (`review_drop`, `review_failed`), `policy`, `policy_hash`, `decision_model`, and for
   `review_failed` the `failure` (`step`, `code`, `attempts`) and, when the redactor failed,
-  `redactor_model`; failures add
+  `redactor_model`, and a decision model's `scores` up to the part that dropped or failed; failures add
   `code` and `message`. Never content. Kept 30 days by default (`[records]
   dropped_retention`, `failed_retention`); keys are in time order, so pruning stops at the
   first record to keep.
@@ -446,8 +529,10 @@ Deleting a session deletes its span records and marker too.
 1. Write the trace object with `If-None-Match: *`; skip if the key exists (a `412` means another
    writer published the same content first). A replace writes it over an object already there
    with different bytes (see `traces` above).
-2. Verify: compare the backend's ETag to the body's MD5 when the ETag is a plain MD5
-   (single-part PUT on S3, R2, MinIO, and the folder store); otherwise read it back.
+2. Verify: an ETag equal to the body's MD5 settles it (a single-part PUT on S3, R2, MinIO, and
+   the folder store); otherwise read the object back and compare. An ETag that only looks like
+   an MD5 is not trusted to say the write failed: S3's ETag for an object under SSE-KMS or SSE-C
+   is 32 hex digits that are not the body's MD5.
 3. Append the change entry, unless the pointer already lists the trace and its object was there
    (a duplicate: nothing changes).
 4. Update `metadata.json` with `If-Match` (retrying on `412` from a fresh read). If the
@@ -474,12 +559,14 @@ A trace object that no `metadata.json` names (in `traces` or as `head`) and that
 old by the store's listing is deleted by the server's sweep (F2.5): daily, after a redaction
 backfill and after a replace. So a writer names its object within the hour of writing it, or
 writes it again; a publish that finds its object already there writes it again with its own
-bytes, and the sweep checks an object's age once more just before it deletes it.
+bytes, unless the object is under half an hour old (it then stays under the hour long enough to
+be named), and the sweep checks an object's age once more just before it deletes it.
 
 ## Reading
 
 - One session: `metadata.json`, then `trace.<head>.json.gz`; no `head` means nothing to read
-  yet.
+  yet. Metadata and traces written before seshi 0.16 name the format `agent`, not `format`:
+  read `format ?? agent`. Writers write only `format`.
 - Everything new since a cursor: list `changes/` with `StartAfter`, and read the metadata of
   each session the entries name for what it is now. An entry whose change that metadata does
   not show yet (its writer is between the entry and the pointer, or failed there) is read again
@@ -490,10 +577,11 @@ bytes, and the sweep checks an object's age once more just before it deletes it.
   `continuation` to `head`; nothing once `status` is `redacted`). Indexing from the metadata
   rather than from the entry alone makes entries read twice, out of order, early, for a change
   that failed, or missing harmless.
-  The seshi server's search index is such a reader: an SQLite file on each instance's local
-  disk, never in the bucket, derived and rebuildable (X6.1). It also keeps a copy of the
-  entries it reads, from which the server serves every owner's feed as one (`GET
-  /v1/changes/all`); nothing about it is written to the bucket.
+  The seshi server's search index is such a reader, derived and rebuildable (X6.1): by
+  default an SQLite file on each instance's local disk, never in the bucket; with
+  `search.backend = "lance"`, one index under `search/` (above), written by the worker and read
+  by every API instance. It also keeps a copy of the entries it reads, from which the server
+  serves every owner's feed as one (`GET /v1/changes/all`).
 
 `seshi store check` (`checkStore` in `@seshi/store`) reads a prefix and reports where it breaks
 the rules on this page: the marker, every pointer against its schema, its key and its traces,

@@ -1,121 +1,114 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_CDN_MAX_AGE_MS,
   type Fetch,
-  INSTALL_ACCEPT,
-  installedNames,
-  missing,
-  packumentUrl,
+  maxAgeMs,
+  originUrl,
+  readOrigin,
+  SETTLE_MARGIN_MS,
   waitForNpm,
 } from "./wait-npm";
 
 const REGISTRY = "https://registry.example";
 
-/** A stand-in registry: `serves(name, poll)` lists the versions it serves on that poll (1-based),
- * or a status code; every request is recorded. */
-function fakeRegistry(serves: (name: string, poll: number) => string[] | number | Error) {
-  const polls = new Map<string, number>();
+/** A registry origin whose packages list versions from given moments on a fake clock. */
+function fakeRegistry(listedAt: Record<string, number>, clock: { t: number }) {
   const requests: { url: string; accept: string }[] = [];
   const fetch: Fetch = async (url, init) => {
-    requests.push({ url, accept: init.headers.accept as string });
-    const name = decodeURIComponent(url.slice(REGISTRY.length + 1));
-    const poll = (polls.get(name) ?? 0) + 1;
-    polls.set(name, poll);
-    const got = serves(name, poll);
-    if (got instanceof Error) throw got;
-    if (typeof got === "number") return { status: got, json: async () => ({ error: "Not found" }) };
-    return {
-      status: 200,
-      json: async () => ({ name, versions: Object.fromEntries(got.map((v) => [v, {}])) }),
-    };
+    requests.push({ url, accept: init.headers.accept });
+    const name = decodeURIComponent(url.slice(REGISTRY.length + 1).replace(/\?write=true$/, ""));
+    const headers = { get: (h: string) => (h === "cache-control" ? "public, max-age=300" : null) };
+    if (!(name in listedAt)) return { status: 404, headers, json: async () => ({}) };
+    const versions = clock.t >= listedAt[name] ? { "1.0.0": {}, "1.1.0": {} } : { "1.0.0": {} };
+    return { status: 200, headers, json: async () => ({ versions }) };
   };
   return { fetch, requests };
 }
 
-function clock() {
-  let t = 0;
+function harness(listedAt: Record<string, number>) {
+  const clock = { t: 0 };
+  const sleeps: number[] = [];
+  const lines: string[] = [];
+  const registry = fakeRegistry(listedAt, clock);
   return {
-    now: () => t,
-    sleep: async (ms: number) => {
-      t += ms;
+    clock,
+    sleeps,
+    lines,
+    registry,
+    options: {
+      registry: REGISTRY,
+      fetch: registry.fetch,
+      now: () => clock.t,
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+        clock.t += ms;
+      },
+      log: (line: string) => lines.push(line),
     },
   };
 }
 
-describe("wait-npm", () => {
-  it("names the launcher and every platform package", () => {
-    expect(installedNames()).toEqual([
-      "@dosu/seshi",
-      "@dosu/seshi-darwin-arm64",
-      "@dosu/seshi-darwin-x64",
-      "@dosu/seshi-linux-x64",
-      "@dosu/seshi-linux-arm64",
-      "@dosu/seshi-windows-x64",
-      "@dosu/seshi-windows-arm64",
+describe("readOrigin", () => {
+  it("asks the origin, past the CDN, for the full document", async () => {
+    const { registry } = harness({ "@dosu/seshi": 0 });
+    expect(await readOrigin(registry.fetch, REGISTRY, "@dosu/seshi", "1.1.0")).toEqual({
+      listed: true,
+      maxAgeMs: 300_000,
+    });
+    expect(registry.requests).toEqual([
+      { url: `${REGISTRY}/@dosu%2fseshi?write=true`, accept: "application/json" },
     ]);
+    expect(originUrl(`${REGISTRY}/`, "seshi")).toBe(`${REGISTRY}/seshi?write=true`);
   });
 
-  it("asks for the install packument of the scoped name", async () => {
-    expect(packumentUrl(`${REGISTRY}/`, "@dosu/seshi")).toBe(`${REGISTRY}/@dosu%2fseshi`);
-    const reg = fakeRegistry(() => ["1.0.0"]);
-    expect(await missing(reg.fetch, REGISTRY, "@dosu/seshi", "1.0.0")).toBeNull();
-    expect(reg.requests).toEqual([{ url: `${REGISTRY}/@dosu%2fseshi`, accept: INSTALL_ACCEPT }]);
-  });
-
-  it("says why a version is not served", async () => {
-    const at = (got: string[] | number | Error) => fakeRegistry(() => got).fetch;
-    expect(await missing(at(404), REGISTRY, "@dosu/seshi", "1.0.0")).toBe("HTTP 404");
-    expect(await missing(at(["0.9.0"]), REGISTRY, "@dosu/seshi", "1.0.0")).toBe(
-      "1.0.0 not listed yet",
-    );
-    expect(await missing(at(new Error("ECONNRESET")), REGISTRY, "@dosu/seshi", "1.0.0")).toBe(
-      "request failed: ECONNRESET",
+  it("reads 404 as never published and any other failure as an error", async () => {
+    const { registry } = harness({});
+    expect((await readOrigin(registry.fetch, REGISTRY, "nope", "1.1.0")).listed).toBe(false);
+    const headers = { get: () => null };
+    const down: Fetch = async () => ({ status: 503, headers, json: async () => ({}) });
+    await expect(readOrigin(down, REGISTRY, "x", "1.1.0")).rejects.toThrow("HTTP 503");
+    const proxyPage: Fetch = async () => ({ status: 200, headers, json: async () => "<html>" });
+    await expect(readOrigin(proxyPage, REGISTRY, "x", "1.1.0")).rejects.toThrow(
+      "not a package document",
     );
   });
 
-  it("returns once every package serves the version, polling only the ones still missing", async () => {
-    // a: there at once; b: 404 twice, then served; c: an older version first, then this one.
-    const reg = fakeRegistry((name, poll) => {
-      if (name === "b") return poll <= 2 ? 404 : ["1.0.0"];
-      if (name === "c") return poll === 1 ? ["0.9.0"] : ["0.9.0", "1.0.0"];
-      return ["1.0.0"];
-    });
-    const c = clock();
-    const lines: string[] = [];
-    await waitForNpm({
-      names: ["a", "b", "c"],
-      version: "1.0.0",
-      registry: REGISTRY,
-      fetch: reg.fetch,
-      ...c,
-      intervalMs: 10_000,
-      log: (l) => lines.push(l),
-    });
-    expect(reg.requests.map((r) => r.url.slice(REGISTRY.length + 1))).toEqual([
-      "a",
-      "b",
-      "c",
-      "b",
-      "c",
-      "b",
-    ]);
-    expect(c.now()).toBe(20_000);
-    expect(lines[1]).toBe("waiting 10s for b (HTTP 404), c (1.0.0 not listed yet)");
+  it("takes the CDN's max-age from Cache-Control", () => {
+    expect(maxAgeMs("public, max-age=300")).toBe(300_000);
+    expect(maxAgeMs("max-age=60, public")).toBe(60_000);
+    expect(maxAgeMs("public, s-maxage=10")).toBe(DEFAULT_CDN_MAX_AGE_MS);
+    expect(maxAgeMs(null)).toBe(DEFAULT_CDN_MAX_AGE_MS);
+  });
+});
+
+describe("waitForNpm", () => {
+  it("waits for the origin to list every package, then for the CDN's max-age", async () => {
+    const h = harness({ a: 25_000, b: 5_000 });
+    await waitForNpm({ ...h.options, names: ["a", "b"], version: "1.1.0", intervalMs: 10_000 });
+    // a is listed on the third read (t=30s); the settle wait starts only then.
+    expect(h.sleeps).toEqual([10_000, 10_000, 10_000, 300_000 + SETTLE_MARGIN_MS]);
+    expect(h.registry.requests.filter((r) => r.url.endsWith("/b?write=true"))).toHaveLength(2);
+    expect(h.lines.at(-1)).toMatch(/waiting 330s for the CDN's copies from before 1\.1\.0/);
   });
 
-  it("gives up after the timeout, naming what is still missing", async () => {
-    const reg = fakeRegistry((name) => (name === "gone" ? 404 : ["1.0.0"]));
-    const c = clock();
+  it("skips the settle wait when asked", async () => {
+    const h = harness({ a: 0 });
+    await waitForNpm({ ...h.options, names: ["a"], version: "1.1.0", settle: false });
+    expect(h.sleeps).toEqual([]);
+  });
+
+  it("keeps polling through registry errors, and names what is missing at the timeout", async () => {
+    const h = harness({ a: 0 });
     await expect(
       waitForNpm({
-        names: ["here", "gone"],
-        version: "1.0.0",
-        registry: REGISTRY,
-        fetch: reg.fetch,
-        ...c,
-        timeoutMs: 60_000,
-        intervalMs: 15_000,
+        ...h.options,
+        names: ["a", "gone"],
+        version: "1.1.0",
+        timeoutMs: 30_000,
+        intervalMs: 10_000,
       }),
-    ).rejects.toThrow("after 60s the registry still does not serve 1.0.0 of gone (HTTP 404)");
-    expect(reg.requests.filter((r) => r.url.endsWith("/gone"))).toHaveLength(5);
+    ).rejects.toThrow(
+      "after 30s the registry still does not list 1.1.0 of gone (1.1.0 not listed yet)",
+    );
   });
 });

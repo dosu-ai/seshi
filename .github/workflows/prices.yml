@@ -1,0 +1,72 @@
+name: prices
+
+# Once a day, the model price table (packages/ts/model/src/pricing/prices.json) from Tokedex's
+# catalogue at its main branch (docs/cost.md, "Updating the prices"). `bun run prices` writes
+# the same file from the same catalogue on any machine and leaves it alone when no price moved,
+# so a day with no price change opens nothing. A change goes to one pull request,
+# `chore/refresh-prices`, updated in place until it is merged; CI runs on it like any other.
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prices
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      # Node built-ins and Bun only: no install.
+      - id: refresh
+        run: |
+          bun run scripts/prices.ts --revision latest
+          if git diff --quiet -- packages/ts/model/src/pricing/prices.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            revision=$(bun -e 'console.log(require("./packages/ts/model/src/pricing/prices.json").source.revision)')
+            echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          fi
+      # The pull request is opened with the bot's token, not GITHUB_TOKEN, so CI runs on it.
+      - id: app-token
+        if: steps.refresh.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.ABBS_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.ABBS_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - if: steps.refresh.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REVISION: ${{ steps.refresh.outputs.revision }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          branch=chore/refresh-prices
+          git config user.name "seshi-prices[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add packages/ts/model/src/pricing/prices.json
+          git commit -m "fix(prices): refresh model prices from Tokedex ${REVISION:0:7}"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git" "$branch"
+          open=$(gh api "repos/${REPOSITORY}/pulls?head=${REPOSITORY%%/*}:${branch}&state=open" --jq length)
+          if [ "$open" = "0" ]; then
+            gh api "repos/${REPOSITORY}/pulls" \
+              -f title="fix(prices): refresh model prices from Tokedex" \
+              -f head="$branch" -f base=main \
+              -f body="The daily refresh of \`packages/ts/model/src/pricing/prices.json\` from [Tokedex](https://github.com/ArtificialAnalysis/Tokedex/commit/${REVISION}) \`${REVISION:0:7}\`. The diff names each model whose prices moved. Session totals reprice when read once this is released; the \`sql\` view's \`cost_usd\` reprices on \`seshi search --rebuild\` (docs/cost.md)."
+          fi

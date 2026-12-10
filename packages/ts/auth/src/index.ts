@@ -2,7 +2,9 @@ export {
   canRead,
   DELETE_FRESH_MS,
   isOwnSession,
+  type ReadScope,
   requireDelete,
+  requireReadOwner,
   requireScope,
   requireVisibilityChange,
   type SessionAccess,
@@ -17,14 +19,26 @@ export {
   DEVICE_TOKEN_DAYS,
   type ExchangeRequest,
   type ExchangeResult,
+  INVITE_DAYS,
+  MAX_INVITE_DAYS,
   OIDC_SCOPES,
   ORG_KEY_OWNER,
   type OrgKeyOwner,
+  type RedeemRequest,
+  type RedeemResult,
+  type SignInIdentity,
   type TokenRequest,
   USER_HEADER,
+  UsernameMissing,
 } from "./auth";
 export { ownershipAuthorizer } from "./authorizer";
 export { idTokenClaims, pickClaims } from "./claims";
+export {
+  GITHUB_SCOPES,
+  type GithubIdentity,
+  GithubTokenError,
+  GithubVerifier,
+} from "./github";
 export { IdTokenError, OidcVerifier, type OidcVerifierOptions } from "./oidc";
 export {
   hashMatches,
@@ -68,6 +82,8 @@ export {
   type AuthSettings,
   AuthSettingsError,
   authSettings,
+  type GithubSettings,
+  githubApiUrl,
   MIN_STATIC_TOKEN_LENGTH,
   type OidcSettings,
 } from "./settings";

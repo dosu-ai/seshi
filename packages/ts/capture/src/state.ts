@@ -15,13 +15,48 @@ export interface Problem {
   word?: string;
 }
 
+/** sha256 of a transcript's first bytes and of those just before `end`, and its modified and
+ * changed times when they were read (`mtime`, `ctime`: while both are the same, the bytes are not
+ * read again). */
+export interface SentCheck {
+  head: string;
+  seam: string;
+  end: number;
+  mtime?: number;
+  ctime?: number;
+}
+
 export interface SessionState {
   agent: string;
   session_id: string;
   path?: string;
   cwd?: string;
   folders?: string[];
+  /** How far into its transcript (`path`, the file `ino`) the agent's `folders` has read, in
+   * bytes: no more of it than that is sent. `hash` is the sha256 of everything before `offset`:
+   * a file rewritten in place is read again. */
+  folders_read?: { path: string; offset: number; ino?: number; hash?: string };
   parent_session_id?: string;
+  /** `parent_session_id` is the root of its tree standing in for its own parent, not known yet
+   * (`HookCapture.parent_stand_in`): `waitsForParent` says when that holds it. */
+  parent_stand_in?: true;
+  /** What the agent's hooks last said of its version and model (Cursor's), sent as hints. */
+  harness_version?: string;
+  model?: string;
+  /** The commit `HEAD` named when a hook last captured the session, sent with its uploads, so
+   * an upload that waited (offline, a retry) names the commit its lines were written at. */
+  commit?: string;
+  /** The session's labels, resolved when it was first seen (in its hook, with the agent's
+   * environment) and sent with every upload of it, unchanged when the folder or the environment
+   * changes later. Absent until resolved; `{}` when it has none. */
+  labels?: Record<string, string>;
+  /** `uploader`: the uploader resolved `labels` in its own environment (the sweep found the
+   * session, or no hook resolved them). A hook's labels replace those until the session is first
+   * sent; absent, a hook resolved them, or `seshi upload` did. */
+  labels_by?: "uploader";
+  /** `seshi upload --private` (the setup backfill) added the session: it is stored owner-only,
+   * as a repo's `visibility = "owner"` keeps its sessions (X5.10). Only ever narrows. */
+  visibility?: "owner";
   first_seen: string;
   last_seen?: string;
   /** The agent said the session ended. */
@@ -42,14 +77,6 @@ export interface SessionState {
   /** How many times the session was retracted: each later upload is a new session on the
    * server (`<id>~<n>`), since a retracted one is never stored again (F9.7). */
   generation?: number;
-  /** How many times the server held a session this log did not extend, on a machine that
-   * continues rather than replaces (`continueOnConflict`): uploads go to `<id>~r<n>`, forking
-   * `fork_of`, the id uploaded to before. */
-  continuation?: number;
-  fork_of?: string;
-  /** Upload ids this machine stored before a continuation moved it on: turning the session off
-   * retracts them too, with the same secret. */
-  retract_also?: string[];
   /** The retraction secret: made before the first upload; only its hash is ever sent. */
   secret?: string;
   /** An upload carrying the secret's hash was sent (whatever came back): a retraction must ask
@@ -64,6 +91,10 @@ export interface SessionState {
   /** The transcript those offsets are positions in. A session whose path changes since (a
    * later hook naming another file) is sent whole again, never chunked from another file. */
   sent_path?: string;
+  /** sha256 of the transcript's first bytes and of the bytes just before `end`, the end of the
+   * last piece sent: a file that no longer has them (another file put at the same path) is sent
+   * whole again, never continued from another file's offset. */
+  sent_check?: SentCheck;
   /** Whether every byte sent kept its length, so a server offset is also a file offset. */
   aligned?: boolean;
   shipped?: ShippedPrefix;
@@ -87,8 +118,16 @@ export interface SessionState {
    * rebuild model review dropped, say) does not send the session again. */
   rebuilt_for?: string;
   uploaded_at?: string;
+  /** When an answer last stored something new (`stored`); later `unchanged` or `filtered`
+   * answers leave it as it was. */
+  stored_at?: string;
   /** The last answer's status (`stored`, `filtered`, `unchanged`, …). */
   last_status?: string;
+  /** The org's exclude list kept the session on this machine, for good: an entry decided it
+   * (`entry`, from the server's list or this machine's `capture.exclude`), or the server refused it
+   * (`403 excluded`, no `entry`). Nothing more of it is sent, whatever later happens to its folder
+   * or the list, until `seshi capture resend --session` asks. What was sent before stays. */
+  excluded?: { at: string; message: string; entry?: string; from?: "server" | "config" };
   /** The last refusal. A permanent one waits until the transcript changes. */
   error?: { code: string; message: string; permanent: boolean; at: string; size?: number };
   next_attempt_at?: string;
@@ -98,8 +137,8 @@ export interface SessionState {
 export interface CaptureState {
   schema: typeof STATE_SCHEMA;
   /** Agents capture is installed for, and since when: the sweep never reaches back past it
-   * (F9.3, no surprise backfill). */
-  agents: Record<string, { installed_at: string }>;
+   * (F9.3, no surprise backfill), and the command install ran seshi by. */
+  agents: Record<string, { installed_at: string; command?: string[] }>;
   /** `seshi capture pause [duration]`: in force until `until`, or until resumed. Sessions seen
    * while it lasts are stopped where they are (`SessionState.frozen`), for good. */
   paused?: { at: string; until?: string };
@@ -142,13 +181,8 @@ export function sessionKey(agent: string, sessionId: string): string {
 }
 
 /** The session id an upload uses: the agent's own, or `<id>~<n>` after `n` retractions. */
-export function uploadId(
-  session: Pick<SessionState, "session_id" | "generation" | "continuation">,
-): string {
-  const id = session.continuation
-    ? `${session.session_id}~r${session.continuation}`
-    : session.session_id;
-  return session.generation ? `${id}~${session.generation}` : id;
+export function uploadId(session: Pick<SessionState, "session_id" | "generation">): string {
+  return session.generation ? `${session.session_id}~${session.generation}` : session.session_id;
 }
 
 /** A new retraction secret (F9.7): 32 random bytes, base64url. */
@@ -167,10 +201,32 @@ export function readState(paths: CapturePaths): CaptureState {
     throw new StateUnreadable(paths.state, (err as Error).message);
   }
   const state = parsed as Partial<CaptureState>;
-  if (state?.schema !== STATE_SCHEMA || typeof state.sessions !== "object") {
+  if (
+    state?.schema !== STATE_SCHEMA ||
+    !isTable(state.sessions) ||
+    (state.agents !== undefined && !isTable(state.agents))
+  ) {
     throw new StateUnreadable(paths.state, `not a ${STATE_SCHEMA} file`);
   }
+  // An older state has no `agents` yet.
   return { ...state, agents: state.agents ?? {}, sessions: state.sessions } as CaptureState;
+}
+
+/** The command `agent`'s capture was installed with, when the state records one. */
+export function installedCommand(
+  state: Pick<CaptureState, "agents">,
+  agent: string,
+): string[] | undefined {
+  const command: unknown = state.agents[agent]?.command;
+  return Array.isArray(command) &&
+    command.length > 0 &&
+    command.every((word) => typeof word === "string" && word !== "")
+    ? command
+    : undefined;
+}
+
+function isTable(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /** Change the state under its lock: `step` gets the current state and changes it in place, or
@@ -218,6 +274,17 @@ export function uploadedOffset(session: SessionState | undefined): number {
   return session?.stored ? (session.file_offset ?? 0) : 0;
 }
 
+/** Keep a session on this machine for good: an entry of the exclude list decided it (`excluded`,
+ * the decision's), and the first entry that did is the one recorded. */
+export function markExcluded(
+  session: SessionState,
+  excluded: { entry: string; from: "server" | "config" },
+  reason: string,
+  at: string,
+): void {
+  session.excluded ??= { at, message: reason, entry: excluded.entry, from: excluded.from };
+}
+
 /** Stop a session where it is (a pause, F9.5); one already stopped keeps its offset. */
 export function freeze(session: SessionState, at: string, offset: number): void {
   session.frozen ??= { at, offset };
@@ -240,7 +307,15 @@ export function stateFacts(
   parentId?: string,
 ): Pick<
   DecideInput,
-  "toggle" | "toggledAt" | "paused" | "pausedAt" | "frozen" | "uploaded" | "started" | "pauses"
+  | "toggle"
+  | "toggledAt"
+  | "paused"
+  | "pausedAt"
+  | "frozen"
+  | "uploaded"
+  | "started"
+  | "pauses"
+  | "subagent"
 > {
   const holder = toggleHolder(state, agent, session, parentId);
   const paused = isPaused(state, now);
@@ -255,6 +330,7 @@ export function stateFacts(
     uploaded: uploadedOffset(session),
     ...(session?.started_at ? { started: session.started_at } : {}),
     ...(pauses.length > 0 ? { pauses } : {}),
+    ...((session?.parent_session_id ?? parentId) !== undefined ? { subagent: true } : {}),
   };
 }
 
@@ -287,6 +363,54 @@ export function otherFolders(
   }
   if (cwd !== undefined) all.delete(cwd);
   return [...all];
+}
+
+/** Whether a session waits for a parent not known yet: its own, or one further up its chain.
+ * Where a session's parent is its tree's root standing in (`parent_stand_in`), its own parent
+ * may be another session under that root that passes down what the root does not (capture
+ * turned off, a pause that stopped it, an exclusion, a folder the root was not in). Otherwise the
+ * root decides as its own parent would. The sessions on the chain itself are left out, and those
+ * under the link that stands in: neither can be the parent it is missing. */
+export function waitsForParent(state: CaptureState, agent: string, session: SessionState): boolean {
+  const chain: SessionState[] = [];
+  const onChain = new Set<string>();
+  for (let at: SessionState | undefined = session; at && !onChain.has(at.session_id); ) {
+    onChain.add(at.session_id);
+    chain.push(at);
+    at = at.parent_session_id ? state.sessions[sessionKey(agent, at.parent_session_id)] : undefined;
+  }
+  const folders = (s: SessionState | undefined) => [
+    ...(s?.folders ?? []),
+    ...(s?.cwd ? [s.cwd] : []),
+  ];
+  const standsIn = (link: SessionState) => {
+    const root = link.parent_session_id;
+    if (!link.parent_stand_in || root === undefined) return false;
+    const top = state.sessions[sessionKey(agent, root)];
+    const roots = new Set(folders(top));
+    const passesDown = (other: SessionState) =>
+      other.toggle === "off" ||
+      (other.frozen !== undefined && top?.frozen === undefined) ||
+      (other.excluded !== undefined && top?.excluded === undefined) ||
+      folders(other).some((folder) => !roots.has(folder));
+    /** The sessions above `other`, as far as the state knows them. */
+    const above = (other: SessionState) => {
+      const ids = new Set<string>();
+      let parent = other.parent_session_id;
+      while (parent !== undefined && !ids.has(parent)) {
+        ids.add(parent);
+        parent = state.sessions[sessionKey(agent, parent)]?.parent_session_id;
+      }
+      return ids;
+    };
+    return Object.values(state.sessions).some((other) => {
+      if (other.agent !== agent || onChain.has(other.session_id) || !passesDown(other))
+        return false;
+      const ids = above(other);
+      return ids.has(root) && !ids.has(link.session_id);
+    });
+  };
+  return chain.some(standsIn);
 }
 
 /** Add `cwd` to the folders `session` was seen in, and make it the current one. */
@@ -373,4 +497,12 @@ export function subsessionKeys(state: CaptureState, agent: string, id: string): 
     }
   }
   return keys;
+}
+
+/** Whether a hook should resolve the session's labels: none are pinned yet, or only the
+ * uploader's, and nothing has been sent with them. */
+export function labelsOpen(session: SessionState | undefined): boolean {
+  return (
+    session?.labels === undefined || (session.labels_by === "uploader" && session.sent !== true)
+  );
 }

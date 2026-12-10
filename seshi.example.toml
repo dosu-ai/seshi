@@ -19,6 +19,16 @@ region = "us-east-1"
 access_key_id = { env = "AWS_ACCESS_KEY_ID" }
 secret_access_key = { file = "/run/secrets/bucket-secret-key" }
 
+# On Azure, a container instead (no credentials: AKS workload identity, or AZURE_STORAGE_KEY):
+# [store]
+# url = "az://sessions/prod"
+# account_name = "acmeseshi"
+
+# On Google Cloud, a bucket (no credentials: GKE Workload Identity, or
+# GOOGLE_APPLICATION_CREDENTIALS; or credentials.service_account_key = { file = "…" }):
+# [store]
+# url = "gs://acme-seshi/prod"
+
 # Who may call the server (X5). For a team, run `seshi admin init` once: it prints the first
 # admin token and the org key. With an IdP, people sign in instead; uncomment [auth.oidc] and
 # give session tokens a key to be signed with.
@@ -30,6 +40,15 @@ admins = ["ops@acme.com"]
 # client_id = "0oa1seshicli"
 # owner_claim = "email"
 # admin_group = "seshi-admins"
+# Google Workspace instead: issuer = "https://accounts.google.com", client_secret = "GOCSPX-…",
+# hosted_domains = ["acme.com"].
+
+# No IdP? A GitHub organization instead of [auth.oidc] (docs/server.md):
+# [auth.github]
+# client_id = "Ov23li…"
+# client_secret = { env = "GITHUB_CLIENT_SECRET" }
+# orgs = ["acme"]
+# admin_team = "acme/seshi-admins"
 
 # [auth.session_keys]
 # k1 = { file = "/run/secrets/seshi-session-key" }
@@ -39,7 +58,7 @@ admins = ["ops@acme.com"]
 alice = { env = "ALICE_TOKEN" }
 
 [filter]
-min_chars = 2000
+min_chars = 500
 
 [limits]
 max_upload_bytes = "256MiB"
@@ -66,6 +85,13 @@ api_key = { env = "DD_API_KEY" }
 app_key = { env = "DD_APP_KEY" }
 ml_app = "coding-agents"   # Trajectory's default ml_app; use your app's
 tags = ["env:prod"]
+
+# Cursor Cloud agents (F7, docs/cursor-cloud.md): a Cursor API key; each poll replays the runs
+# that ended since the last one. Cursor keeps a run's events for 24 hours.
+[[sources]]
+id = "cursor-cloud"
+type = "cursor-cloud"
+api_key = { env = "CURSOR_API_KEY" }
 
 # A bucket other systems write agent logs to (F6, docs/s3-sync.md): the
 # built-in S3 poller reads new and grown objects. It may not be seshi's own bucket and prefix.

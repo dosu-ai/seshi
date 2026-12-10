@@ -264,6 +264,18 @@ describe("the first run", () => {
     expect(envelope?.branch).toBe("main");
     expect(envelope?.owner).toBe("svc:evals");
   });
+
+  it("puts the labels the object's metadata names on its envelope", async () => {
+    fake.put("harness/a.jsonl", lines(0, 1), {
+      metadata: { "seshi-labels": '{"team":"platform","run.kind":"eval"}' },
+    });
+    fake.put("harness/b.jsonl", lines(0, 1));
+    await sources().run("evals");
+    expect(pipeline.envelopes.map((e) => e.labels)).toEqual([
+      { team: "platform", "run.kind": "eval" },
+      undefined,
+    ]);
+  });
 });
 
 describe("later runs (F6.2)", () => {
@@ -513,6 +525,13 @@ describe("objects that cannot be stored (X4.8)", () => {
     await s.run("evals");
     expect(pipeline.envelopes).toHaveLength(1);
     expect((await manifest()).objects["harness/notes.txt"]?.failed).toBeUndefined();
+  });
+
+  it("records an object whose labels cannot be kept, and submits nothing of it", async () => {
+    fake.put("harness/a.jsonl", lines(0, 1), { metadata: { "seshi-labels": '{"Team":"x"}' } });
+    await sources().run("evals");
+    expect((await failures())[0]?.code).toBe("bad_labels");
+    expect(pipeline.envelopes).toEqual([]);
   });
 
   it("records a format named by metadata that this binary does not read", async () => {

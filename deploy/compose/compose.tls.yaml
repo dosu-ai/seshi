@@ -1,0 +1,52 @@
+# Caddy in front of seshi, with automatic HTTPS:
+#   docker compose -f compose.yaml -f compose.tls.yaml up -d --wait
+# Set KIT_SITE_ADDRESS in .env to the server's DNS name. Caddy gets a public certificate for it
+# (ACME), which needs ports 80 and 443 reachable from the internet. KIT_SITE_ADDRESS=localhost gets a
+# certificate from Caddy's own CA instead, for trying it out.
+#
+# Caddy's reverse proxy sets no response timeout and no body limit by default, which meets
+# docs/server.md's 120 s rule. seshi itself publishes no host port here, whatever KIT_BIND_ADDRESS
+# says, so plain HTTP never bypasses Caddy (`docker compose exec seshi …` still works). That
+# takes `!reset`, Compose 2.18 or later: an older Compose ignores it without an error and leaves
+# seshi published, so check that `docker compose port seshi 7200` prints nothing.
+services:
+  seshi:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    command:
+      - caddy
+      - reverse-proxy
+      - --from
+      - ${KIT_SITE_ADDRESS:?set KIT_SITE_ADDRESS in .env, such as seshi.example.com}
+      - --to
+      - seshi:7200
+      # Browsers that have seen the name once keep to HTTPS for a year.
+      - --header-down
+      - "Strict-Transport-Security: max-age=31536000"
+    ports:
+      - "${KIT_HTTP_PORT:-80}:80"
+      - "${KIT_HTTPS_PORT:-443}:443"
+      - "${KIT_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      # Certificates and ACME account keys; keep this volume or Caddy asks for new ones.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      seshi:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging:
+      driver: local
+      options: { max-size: 20m, max-file: "5" }
+
+volumes:
+  caddy-data:
+  caddy-config:

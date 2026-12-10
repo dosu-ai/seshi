@@ -1,13 +1,19 @@
-import type { Chunk, FormatAdapter, LlmCall, NormalizedRecord, Normalizer } from "@seshi/model";
-import { VERSION } from "@seshi/model";
+import type {
+  Chunk,
+  FormatAdapter,
+  FormatSplit,
+  LlmCall,
+  NormalizedRecord,
+  Normalizer,
+  PullRequestLink,
+} from "@seshi/model";
+import { pullRequestsInRecords, VERSION } from "@seshi/model";
 import { asTranscript } from "./calls";
 import { detectFormat } from "./detect";
 import { TRAJECTORY_VERSION } from "./letta";
 
-const LEGACY_NORMALIZER_NAME = "@dosu/sessiondb";
-
 export const NORMALIZER = {
-  name: LEGACY_NORMALIZER_NAME,
+  name: "@dosu/seshi",
   version: `${VERSION}+trajectory.${TRAJECTORY_VERSION}`,
 } as const;
 
@@ -27,7 +33,12 @@ export function compareNormalizerVersions(a: string, b: string): number {
 const EMPTY_CONVERSATION_CODES = new Set(["missing_user_records", "missing_assistant_records"]);
 
 export type NormalizeOutcome =
-  | { records: NormalizedRecord[]; llm_calls?: LlmCall[]; empty?: false }
+  | {
+      records: NormalizedRecord[];
+      llm_calls?: LlmCall[];
+      pull_requests?: PullRequestLink[];
+      empty?: false;
+    }
   | { records: []; empty: true };
 
 export class NormalizeError extends Error {
@@ -99,16 +110,42 @@ export class FormatRegistry {
     return detectFormat([...this.adapters.values()], sample);
   }
 
+  /** A whole document split into its own session and those it embeds (`FormatAdapter.split`);
+   * `undefined` for one that embeds none, or a format that cannot. Throws `NormalizeError` for a
+   * document the format refuses. */
+  split(source: string, transcript: string, sessionKey: string): FormatSplit | undefined {
+    const adapter = this.adapters.get(source);
+    if (!adapter?.split) return undefined;
+    try {
+      return adapter.split(transcript, sessionKey);
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new NormalizeError(typeof code === "string" ? code : "normalize_failed", message);
+    }
+  }
+
   normalize(input: NormalizeInput, options: NormalizeOptions = {}): NormalizeOutcome {
     const { source, transcript, chunk } = input;
     if (transcript.trim() === "") return { records: [], empty: true };
     try {
       const adapter = this.adapters.get(source);
       if (!adapter) throw new NormalizeError("unsupported_source", `no format named '${source}'`);
-      const { records: raw, llm_calls } = asTranscript(adapter.normalize(transcript, chunk));
+      const {
+        records: raw,
+        llm_calls,
+        pull_requests: recorded,
+      } = asTranscript(adapter.normalize(transcript, chunk));
+      // The URLs tool results print, read before any redaction (a repository whose tool calls
+      // are redacted still records them); what a trace keeps is filtered after.
+      const pull_requests = [...(recorded ?? []), ...pullRequestsInRecords(raw)];
       const records = options.postprocess ? options.postprocess(raw) : raw;
       if (chunk && records.length === 0) return { records: [], empty: true };
-      return llm_calls && llm_calls.length > 0 ? { records, llm_calls } : { records };
+      return {
+        records,
+        ...(llm_calls && llm_calls.length > 0 ? { llm_calls } : {}),
+        ...(pull_requests.length > 0 ? { pull_requests } : {}),
+      };
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
       if (typeof code === "string" && EMPTY_CONVERSATION_CODES.has(code)) {

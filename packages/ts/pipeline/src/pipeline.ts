@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type FormatRegistry, NormalizeError } from "@seshi/formats";
 import {
   type AppliedEnvelope,
@@ -5,18 +6,23 @@ import {
   EMPTY_PREFIX_SHA256,
   type Envelope,
   Forbidden,
+  type FormatSplit,
   IngestRejected,
   isStub,
+  type Labels,
   type LlmCall,
+  MAX_LABELS,
   type NormalizedRecord,
   type NormalizedState,
   type Normalizer,
   OffsetMismatch,
   PrefixHash,
+  type PullRequestLink,
   prefixSha256,
   type ReceivedSpan,
   type RedactionSummary,
   SessionConflict,
+  SessionExcluded,
   type SessionMetadata,
   SessionRejected,
   type ShippedState,
@@ -34,6 +40,7 @@ import {
   redactionRules,
   redactLlmCalls,
   ruleRedactor,
+  withToolCallsRedacted,
 } from "@seshi/redact";
 import {
   archiveId,
@@ -53,11 +60,13 @@ import {
   isLogEnvelope,
   type LogEnvelope,
   type SpanEnvelope,
+  validScope,
 } from "./envelope";
 import { type FilterSetting, filterRulesFor, isFiltered } from "./filter";
 import {
   getSession,
   getTrace,
+  type IngestMetadata,
   ingest,
   recordProgress,
   type StubInput,
@@ -65,6 +74,7 @@ import {
   type WriteContext,
 } from "./ingest";
 import { DEFAULT_LIMITS, type Limits } from "./limits";
+import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 import {
   type AssembledSession,
@@ -110,6 +120,17 @@ export interface PipelineOptions {
    * then the server's `default_visibility` (`(id) => visibilityFor(config, id)`); `org` when
    * omitted. The request and the token's default are the envelope's `visibility`. */
   visibility?: VisibilitySetting;
+  /** The labels a source puts on every session it stores, by source id (`[[sources]]`
+   * `labels`): they win over the envelope's own. */
+  sourceLabels?: (sourceId: string) => Labels | undefined;
+  /** The org's exclude list (`[capture] exclude`, as it runs now): the entry that names a
+   * session's `repo`, if one does. Such a session is refused (`SessionExcluded`, 403
+   * `excluded`) before anything of it is read: from a laptop, any source, any caller. */
+  excludedRepo?: (repo: string) => string | undefined;
+  /** The org's tool-call redaction list (`[capture] redact_tool_calls`, as it runs now): the
+   * entry that names a session's `repo`, if one does. Such a session's records are stored with
+   * every tool call's input and result replaced (`withToolCallsRedacted`), whoever sent it. */
+  toolCallsRedactedFor?: (repo: string) => string | undefined;
   /** Where drop and failure records go (`sources/<id>/{dropped,failed}/`); `store` when
    * omitted. A serverless laptop keeps them in a folder of its own (F11.10). */
   records?: Store;
@@ -138,6 +159,10 @@ export interface SubmitOptions {
   /** The session's retraction secret (F9.7), as the caller sent it with a `replace`. An org-key
    * caller (`claimed`, X5.12) replaces a session only with it (`mayReplace`); never stored. */
   retractSecret?: string;
+  /** A source that matched the session's place itself against the org's tool-call redaction
+   * list (every repository of a Cursor Cloud agent, not only the envelope's `repo`): the entry.
+   * Server-side only; nothing a client sends sets it. */
+  redactToolCalls?: string;
 }
 
 const NOTHING: ShippedState = {
@@ -218,6 +243,19 @@ function recordedBranch(value: unknown): string | undefined {
 
 function metaOf(records: readonly NormalizedRecord[]): NormalizedRecord | undefined {
   return records[0]?.role === "meta" ? records[0] : undefined;
+}
+
+/** What the envelope says about where and with what the session ran, for its trace and
+ * session: the uploader's hints only fill what the log leaves out (`ingest`). */
+function scopeOf(
+  envelope: Envelope,
+): Pick<IngestMetadata, "repo" | "commit" | "path_in_repo" | "client" | "hints"> {
+  const { harness_version, model, ...scope } = validScope(envelope);
+  const hints = {
+    ...(harness_version !== undefined ? { agent_version: harness_version } : {}),
+    ...(model !== undefined ? { model } : {}),
+  };
+  return { ...scope, ...(Object.keys(hints).length > 0 ? { hints } : {}) };
 }
 
 function stubMeta(envelope: Envelope): NormalizedRecord {
@@ -324,6 +362,8 @@ interface WholeOptions {
   rebuild?: boolean;
   retract_secret?: string;
   llm_calls?: readonly LlmCall[];
+  /** The pull requests the upload showed, read before redaction. */
+  pull_requests?: readonly PullRequestLink[];
   arrived?: RedactionSummary;
   recordsBeforeCut?: (bytes: number) => LogCut | undefined;
 }
@@ -361,6 +401,8 @@ interface Plan {
   withheld: WithheldCallIds;
   summary: RedactionSummary;
   llm_calls?: readonly LlmCall[];
+  /** The pull requests the upload showed, read before redaction: recorded on the trace. */
+  pull_requests?: readonly PullRequestLink[];
   project?: string;
   branch?: string;
   guard: (existing: SessionMetadata | null) => void;
@@ -388,6 +430,9 @@ export class Pipeline {
   private readonly assembler: SpanAssembler | undefined;
   readonly health: HealthCounters;
   private readonly visibility: VisibilitySetting;
+  private readonly sourceLabels: ((sourceId: string) => Labels | undefined) | undefined;
+  private readonly excludedRepo: ((repo: string) => string | undefined) | undefined;
+  private readonly toolCallsRedactedFor: ((repo: string) => string | undefined) | undefined;
   private layoutChecked: Promise<unknown> | undefined;
 
   constructor(options: PipelineOptions) {
@@ -405,6 +450,32 @@ export class Pipeline {
     this.assembler = options.assembler;
     this.health = options.health ?? noHealth();
     this.visibility = options.visibility ?? "org";
+    this.sourceLabels = options.sourceLabels;
+    this.excludedRepo = options.excludedRepo;
+    this.toolCallsRedactedFor = options.toolCallsRedactedFor;
+  }
+
+  /** The redactor this envelope's write uses, chosen once for every path it takes (a log, a span
+   * batch, an assembled session): the rules, with the tool-call pass first when the org's list
+   * names the session (the source's own match, else its `repo`). A subagent's session there is
+   * all its parent's tool call. */
+  private redactorFor(envelope: Envelope, options: SubmitOptions): Redactor {
+    const repo = envelope.repo;
+    const entry =
+      options.redactToolCalls ??
+      (repo === undefined ? undefined : this.toolCallsRedactedFor?.(repo));
+    if (entry === undefined) return this.redactor;
+    return withToolCallsRedacted(
+      this.redactor,
+      envelope.parent_session_id !== undefined ? { subagent: true } : {},
+    );
+  }
+
+  /** Refuse a session in a repository the org's exclude list names: nothing of it is stored. */
+  private checkExcluded(envelope: Envelope): void {
+    const repo = envelope.repo;
+    if (repo === undefined || this.excludedRepo?.(repo) === undefined) return;
+    throw new SessionExcluded();
   }
 
   /** The rules new writes redact with (a config reload). A write already going finishes with
@@ -432,14 +503,109 @@ export class Pipeline {
   async submit(envelope: Envelope, options: SubmitOptions = {}): Promise<SubmitResult> {
     try {
       checkEnvelope(envelope);
+      this.checkExcluded(envelope);
       const auth = await this.authorizer.authorize(envelope);
-      if (!isLogEnvelope(envelope)) return await this.spans(envelope as SpanEnvelope, auth);
-      const { result, replay } = await this.log(envelope, auth, options.retractSecret);
+      const split = isLogEnvelope(envelope) ? this.split(envelope) : undefined;
+      if (split) return await this.submitSplit(envelope as LogEnvelope, auth, split, options);
+      const redactor = this.redactorFor(envelope, options);
+      if (!isLogEnvelope(envelope)) {
+        return await this.spans(envelope as SpanEnvelope, auth, redactor);
+      }
+      const { result, replay } = await this.log(envelope, auth, options.retractSecret, redactor);
       this.health.count(envelope.source_id, replay ? "duplicate" : result.status);
       return result;
     } catch (err) {
       return this.failed(envelope, err, options);
     }
+  }
+
+  /** A whole document that embeds other sessions (an ATIF document's subagents), split into
+   * its own and theirs (`FormatRegistry.split`); `undefined` for one that embeds none, a chunk,
+   * and an upload over the size cap, which the log path refuses. */
+  private split(envelope: LogEnvelope): FormatSplit | undefined {
+    const { payload } = envelope;
+    if (payload.offset > 0 || !this.formats.has(envelope.format)) return undefined;
+    if (utf8Length(payload.text) > this.limits.max_upload_bytes) return undefined;
+    try {
+      return this.formats.split(envelope.format, payload.text, envelope.session_key);
+    } catch (err) {
+      if (err instanceof NormalizeError) {
+        throw new SessionRejected(`normalize_${err.code}`, err.message);
+      }
+      throw err;
+    }
+  }
+
+  /** The document's own session, then each session it embeds as a session of its own: an
+   * envelope like the document's, with the embedded session's key and transcript, its parent's
+   * key as `parent_session_id`, and an idempotency key derived from the document's, so a resend
+   * is answered as the first time. They are written parents first, and the answer is the
+   * document's own session's. A session whose parent was not stored (failed, filtered, dropped by
+   * review) is not written, nor are its own subagents. An embedded session's failure is recorded
+   * (X4.8) and does not fail the upload, whose own session is stored: a session already filed
+   * under its key with another parent, or none, is one, so that a document never writes into a
+   * session another document's subagent or an unrelated upload owns. */
+  private async submitSplit(
+    envelope: LogEnvelope,
+    auth: Authorization,
+    split: FormatSplit,
+    options: SubmitOptions,
+  ): Promise<SubmitResult> {
+    const own: LogEnvelope = {
+      ...envelope,
+      payload: { ...envelope.payload, text: split.transcript },
+    };
+    const result = await this.submit(own, options);
+    const written = new Set<string>();
+    if (result.status === "stored" || result.status === "unchanged") {
+      written.add(envelope.session_key);
+    }
+    const { fork_of: _fork, shipped: _shipped, ...rest } = envelope;
+    for (const sub of split.sessions) {
+      if (!written.has(sub.parent_session_id)) continue;
+      const child: LogEnvelope = {
+        ...rest,
+        session_key: sub.session_key,
+        parent_session_id: sub.parent_session_id,
+        idempotency_key: `subagent#${createHash("sha256")
+          .update(`${envelope.idempotency_key}\n${sub.session_key}`)
+          .digest("hex")}`,
+        payload: { ...envelope.payload, text: sub.transcript },
+      };
+      const recorded: SubmitOptions = { ...options, onFailure: "record" };
+      const existing = await readMetadata(
+        this.store,
+        auth.owner,
+        archiveId(auth.owner, child.format, child.session_key),
+      );
+      if (
+        existing !== null &&
+        !isStub(existing) &&
+        existing.parent_session_id !== sub.parent_session_id
+      ) {
+        await this.failed(
+          child,
+          new SessionConflict(
+            `session ${child.session_key} is not a subagent of ${sub.parent_session_id}`,
+          ),
+          recorded,
+        );
+        continue;
+      }
+      let answer: SubmitResult;
+      try {
+        answer = await this.submit(child, recorded);
+      } catch (err) {
+        // Refused for good (a redacted session, one over the size cap, an excluded repository):
+        // not written. Anything else (the store) fails the upload, which a resend retries.
+        if (err instanceof IngestRejected || err instanceof SessionExcluded) continue;
+        throw err;
+      }
+      if (answer.status === "stored" || answer.status === "unchanged") {
+        written.add(sub.session_key);
+      }
+    }
+    return result;
   }
 
   /** A session the span assembler rebuilt, through the filter, review and the write. The
@@ -457,13 +623,18 @@ export class Pipeline {
     };
     try {
       checkEnvelope(envelope);
+      this.checkExcluded(envelope);
       const auth = await this.authorizer.authorize(envelope);
-      const outcome = await this.planned(envelope, auth, (run) =>
-        this.whole(run, input.records, 0, {
-          replace: true,
-          ...(input.llm_calls ? { llm_calls: input.llm_calls } : {}),
-          ...(input.redaction ? { arrived: input.redaction } : {}),
-        }),
+      const outcome = await this.planned(
+        envelope,
+        auth,
+        (run) =>
+          this.whole(run, input.records, 0, {
+            replace: true,
+            ...(input.llm_calls ? { llm_calls: input.llm_calls } : {}),
+            ...(input.redaction ? { arrived: input.redaction } : {}),
+          }),
+        this.redactorFor(envelope, options),
       );
       this.health.count(envelope.source_id, outcome.replay ? "duplicate" : outcome.result.status);
       return outcome.result;
@@ -479,7 +650,8 @@ export class Pipeline {
   ): Promise<FailedResult> {
     if (!isPermanent(err)) throw err;
     const respond = options.onFailure ?? (hasCaller(envelope) ? "throw" : "record");
-    if (!isProtocolAnswer(err)) {
+    if (err instanceof SessionExcluded) this.health.count(envelope.source_id, "excluded");
+    else if (!isProtocolAnswer(err)) {
       this.health.count(envelope.source_id, respond === "throw" ? "rejected" : "failed");
     }
     if (respond === "throw") throw err;
@@ -498,7 +670,11 @@ export class Pipeline {
     return { status: "failed", code: err.code, message, record };
   }
 
-  private async spans(envelope: SpanEnvelope, auth: Authorization): Promise<SpanBatchResult> {
+  private async spans(
+    envelope: SpanEnvelope,
+    auth: Authorization,
+    redactor: Redactor,
+  ): Promise<SpanBatchResult> {
     if (!this.assembler) {
       throw new SessionRejected(
         "unsupported_payload",
@@ -514,7 +690,6 @@ export class Pipeline {
       );
     }
     const { spans, resource = [] } = envelope.payload;
-    const redactor = this.redactor;
     const parts: { part: SpanPart; redaction: RedactionSummary }[] = [];
     let rejected = 0;
     for (const span of spans as unknown as ReceivedSpan[]) {
@@ -559,7 +734,8 @@ export class Pipeline {
   private async log(
     envelope: LogEnvelope,
     auth: Authorization,
-    retractSecret?: string,
+    retractSecret: string | undefined,
+    redactor: Redactor,
   ): Promise<Outcome> {
     const { payload } = envelope;
     if (!this.formats.has(envelope.format)) this.unsupported(envelope.format);
@@ -583,22 +759,32 @@ export class Pipeline {
       if (envelope.rebuild === true) {
         throw new SessionRejected("bad_chunk", "a rebuild sends the whole log, at offset 0");
       }
-      return this.planned(envelope, auth, (run) => this.chunk(run, payload.text, payload.offset));
+      return this.planned(
+        envelope,
+        auth,
+        (run) => this.chunk(run, payload.text, payload.offset),
+        redactor,
+      );
     }
     if (payload.text.trim() === "") throw new SessionRejected("empty", "transcript is empty");
-    const { records, llm_calls } = this.normalize(
+    const { records, llm_calls, pull_requests } = this.normalize(
       envelope.format,
       payload.text,
       envelope.session_key,
     );
-    return this.planned(envelope, auth, (run) =>
-      this.whole(run, records, utf8Length(payload.text), {
-        replace: envelope.replace === true,
-        ...(envelope.rebuild === true ? { rebuild: true } : {}),
-        ...(retractSecret !== undefined ? { retract_secret: retractSecret } : {}),
-        ...(llm_calls ? { llm_calls } : {}),
-        recordsBeforeCut: (bytes) => this.recordsBeforeCut(envelope, bytes),
-      }),
+    return this.planned(
+      envelope,
+      auth,
+      (run) =>
+        this.whole(run, records, utf8Length(payload.text), {
+          replace: envelope.replace === true,
+          ...(envelope.rebuild === true ? { rebuild: true } : {}),
+          ...(retractSecret !== undefined ? { retract_secret: retractSecret } : {}),
+          ...(llm_calls ? { llm_calls } : {}),
+          ...(pull_requests ? { pull_requests } : {}),
+          recordsBeforeCut: (bytes) => this.recordsBeforeCut(envelope, bytes),
+        }),
+      redactor,
     );
   }
 
@@ -624,11 +810,12 @@ export class Pipeline {
     envelope: Envelope,
     auth: Authorization,
     body: (run: Run) => Promise<StoreSessionResult>,
+    redactor: Redactor,
   ): Promise<Outcome> {
     await this.layout();
     const owner = auth.owner;
     const archive = archiveId(owner, envelope.format, envelope.session_key);
-    const { redactor, reviewer } = this;
+    const { reviewer } = this;
     for (let attempt = 1; ; attempt++) {
       const session = await readMetadata(this.store, owner, archive);
       if (session?.status === "redacted") {
@@ -659,16 +846,14 @@ export class Pipeline {
     text: string,
     sessionId: string,
     offset = 0,
-  ): { records: NormalizedRecord[]; llm_calls?: LlmCall[] } {
+  ): { records: NormalizedRecord[]; llm_calls?: LlmCall[]; pull_requests?: PullRequestLink[] } {
     try {
       const outcome = this.formats.normalize({
         source: format,
         transcript: text,
         ...(offset > 0 ? { chunk: { offset, session_id: sessionId } } : {}),
       });
-      return outcome.empty || !outcome.llm_calls
-        ? { records: outcome.records }
-        : { records: outcome.records, llm_calls: outcome.llm_calls };
+      return outcome.empty ? { records: outcome.records } : outcome;
     } catch (err) {
       if (err instanceof NormalizeError) {
         throw new SessionRejected(`normalize_${err.code}`, err.message);
@@ -689,12 +874,11 @@ export class Pipeline {
       if (at !== offset) throw new OffsetMismatch(offset, at);
       if (rewrittenByBackfill(existing, session)) throw new StalePlan();
     };
-    const { records: raw, llm_calls } = this.normalize(
-      envelope.format,
-      text,
-      envelope.session_key,
-      offset,
-    );
+    const {
+      records: raw,
+      llm_calls,
+      pull_requests,
+    } = this.normalize(envelope.format, text, envelope.session_key, offset);
     const redacted = run.redactor.redact(raw, session.withheld_calls ?? {});
     const bytes = offset + utf8Length(text);
     if (redacted.records.length === 0) {
@@ -719,6 +903,7 @@ export class Pipeline {
       withheld: redacted.withheld,
       summary: redacted.summary,
       ...(llm_calls ? { llm_calls } : {}),
+      ...(pull_requests ? { pull_requests } : {}),
       project: envelope.project ?? session.project,
       branch: envelope.branch ?? session.branch,
       guard,
@@ -769,6 +954,7 @@ export class Pipeline {
     const branch = recordedBranch((meta as { git_branch?: unknown } | undefined)?.git_branch);
     const common = {
       llm_calls: options.llm_calls,
+      pull_requests: options.pull_requests,
       project: envelope.project,
       branch: branch ?? envelope.branch,
       guard,
@@ -860,6 +1046,7 @@ export class Pipeline {
     options: WholeOptions,
     common: {
       llm_calls: readonly LlmCall[] | undefined;
+      pull_requests: readonly PullRequestLink[] | undefined;
       project: string | undefined;
       guard: (existing: SessionMetadata | null) => void;
     },
@@ -950,6 +1137,7 @@ export class Pipeline {
         decision_model: decision.decision_model,
         ...(decision.redactor_model ? { redactor_model: decision.redactor_model } : {}),
         ...(decision.failure ? { failure: decision.failure } : {}),
+        ...(decision.scores ? { scores: decision.scores } : {}),
       });
       if (plan.replace) {
         if (!session?.normalized) return { status: "dropped", ...NOTHING };
@@ -963,7 +1151,7 @@ export class Pipeline {
       }
       return this.progress(run, plan.normalized, plan.withheld, "dropped", plan.guard, {
         session_id: envelope.session_key,
-        agent: envelope.format,
+        format: envelope.format,
         ...this.who(run),
         ...(envelope.retract_hash ? { retract_hash: envelope.retract_hash } : {}),
       });
@@ -978,6 +1166,7 @@ export class Pipeline {
       write = [...plan.write.slice(0, lead), ...decision.records];
     }
     const calls = redactLlmCalls(run.redactor, callsFor(write, plan.llm_calls));
+    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
     const summary = withCounts(plan.summary, calls.counts);
 
     const result = await ingest({
@@ -986,12 +1175,15 @@ export class Pipeline {
       records: write,
       metadata: {
         session_id: envelope.session_key,
-        agent: envelope.format,
+        format: envelope.format,
         project: plan.project,
         branch: plan.branch,
+        ...scopeOf(envelope),
+        ...this.labelsOf(run),
         parent_session_id: envelope.parent_session_id,
         ...(plan.continuation ? { continuation: plan.continuation } : {}),
         normalizer: this.formats.normalizerFor(envelope.format),
+        ...(pull_requests.length > 0 ? { pull_requests } : {}),
       },
       ...(plan.sessionNormalizer ? { session_normalizer: plan.sessionNormalizer } : {}),
       normalized: plan.normalized,
@@ -1036,6 +1228,23 @@ export class Pipeline {
       ...(createStubIfMissing ? { createStubIfMissing } : {}),
     });
     return { status, ...shippedOf(normalized) };
+  }
+
+  /** The session's labels: the envelope's, with its source's over them, each value redacted as
+   * the session's text is (an `env` label can carry anything). Past the limit, the envelope's
+   * own give way. */
+  private labelsOf(run: Run): { labels?: Labels } {
+    const { envelope, redactor } = run;
+    const source = this.sourceLabels?.(envelope.source_id) ?? {};
+    const labels: Labels = { ...source };
+    for (const [key, value] of Object.entries(envelope.labels ?? {})) {
+      if (key in labels || Object.keys(labels).length >= MAX_LABELS) continue;
+      labels[key] = value;
+    }
+    for (const [key, value] of Object.entries(labels)) {
+      labels[key] = redactor.redactText?.(value).text ?? value;
+    }
+    return Object.keys(labels).length > 0 ? { labels } : {};
   }
 
   private who(run: Run): Pick<WriteContext, "writer" | "owner_basis" | "visibility"> {

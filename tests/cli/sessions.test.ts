@@ -4,7 +4,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HttpSessionDB } from "@seshi/client";
+import { HttpSeshi } from "@seshi/client";
 import { VERSION } from "@seshi/model";
 import {
   archiveId,
@@ -64,15 +64,16 @@ beforeEach(async () => {
   server = await startServer({ settings: { staticTokens: [{ token: TOKEN, owner: "acme" }] } });
   admin = (await server.auth.initAdmin({ owner: "ops" })).admin?.token as string;
   machine = new Machine();
-  const db = new HttpSessionDB({ server: server.url, token: TOKEN });
+  const db = new HttpSeshi({ server: server.url, token: TOKEN });
   await db.ingest({
-    agent: "claude-code",
+    format: "claude-code",
     session_id: "sess1",
     transcript: CLAUDE,
     project: "github.com/acme/widget",
     branch: "main",
+    labels: { team: "platform", "dosu.project": "github.com/acme/widget" },
   });
-  await db.ingest({ agent: "claude-code", session_id: "sess2", transcript: CLAUDE });
+  await db.ingest({ format: "claude-code", session_id: "sess2", transcript: CLAUDE });
   const login = await machine.seshi(["login", "--server", server.url, "--token", "-"], {
     stdin: TOKEN,
   });
@@ -133,9 +134,9 @@ describe("seshi sessions against a server", () => {
   });
 
   it("folds subagents under their session, and lists them with --subagents", async () => {
-    const db = new HttpSessionDB({ server: server.url, token: TOKEN });
+    const db = new HttpSeshi({ server: server.url, token: TOKEN });
     await db.ingest({
-      agent: "claude-code",
+      format: "claude-code",
       session_id: "agent-a1",
       transcript: CLAUDE.replaceAll("sess1", "agent-a1"),
       parent_session_id: "sess1",
@@ -182,6 +183,13 @@ describe("seshi sessions against a server", () => {
     expect(show.out).toContain("claude-code/sess1");
     expect(show.out).toContain("owner       acme (verified)");
     expect(show.out).toContain("project     github.com/acme/widget");
+    // Labels, one a line, by key.
+    expect(show.out).toContain(
+      "  labels      dosu.project=github.com/acme/widget\n              team=platform\n",
+    );
+    expect((await machine.seshi(["sessions", "show", "claude-code/sess2"])).out).not.toContain(
+      "labels",
+    );
     expect(show.out).not.toContain("review ");
     // Model review's decision for each stored write (F3.8), when a policy covered it.
     await review(server.instance.store, "acme", "sess1", 0, "allow");
@@ -205,7 +213,7 @@ describe("seshi sessions against a server", () => {
   it("never prints a session's control characters to the terminal", async () => {
     // A member's transcript and project carrying escape sequences: a title change, an OSC 52
     // clipboard write, a cursor move that would hide a line.
-    const db = new HttpSessionDB({ server: server.url, token: TOKEN });
+    const db = new HttpSeshi({ server: server.url, token: TOKEN });
     const nasty = `${JSON.stringify({
       type: "user",
       uuid: "u1",
@@ -224,7 +232,7 @@ describe("seshi sessions against a server", () => {
       },
     })}\n`;
     await db.ingest({
-      agent: "claude-code",
+      format: "claude-code",
       session_id: "evil",
       transcript: nasty,
       project: "acme\x1b[1Kwidget",
@@ -340,6 +348,60 @@ describe("seshi sessions against a server", () => {
     ]);
     expect(nowhere.code).toBe(1);
     expect(JSON.parse(nowhere.err)).toMatchObject({ error: { code: "io" } });
+  });
+
+  it("lists sessions from the index by when and where, and reads a session's events", async () => {
+    await server.instance.search?.catchUp();
+    const recent = await machine.seshi(["sessions", "recent", "--since", "400d"]);
+    expect(recent.code, recent.err).toBe(0);
+    expect(recent.out).toMatch(/^sessions overlapping /);
+    expect(recent.out).toContain("· claude-code/sess1 · github.com/acme/widget@main ·");
+    expect(recent.out).toContain("claude-code/sess2");
+    const labelled = await machine.seshi([
+      "sessions",
+      "recent",
+      "--since",
+      "400d",
+      "--label",
+      "team=platform",
+      "--json",
+    ]);
+    expect(
+      (JSON.parse(labelled.out) as { sessions: { session_id: string }[] }).sessions.map(
+        (x) => x.session_id,
+      ),
+    ).toEqual(["sess1"]);
+    // Its events ran in September: not in the last 7 days.
+    expect((await machine.seshi(["sessions", "recent"])).out).toContain("no sessions match");
+
+    const read = await machine.seshi(["sessions", "read", "claude-code/sess1"]);
+    expect(read.code, read.err).toBe(0);
+    expect(read.out).toMatch(/^session claude-code\/sess1 · owner acme · /);
+    expect(read.out).toMatch(/^\d+ events in 1 trace · archive acme\/[0-9a-f]{64} · head /m);
+    expect(read.out).toMatch(/^#0 user {8}\S+ {2}/m);
+    expect(read.out.trimEnd().split("\n").at(-1)).toBe("end");
+    const archive = archiveId("acme", "claude-code", "sess1");
+    const piece = await machine.seshi([
+      "sessions",
+      "read",
+      `acme/${archive}`,
+      "--full",
+      "--max-chars",
+      "1000",
+      "--json",
+    ]);
+    expect(piece.code, piece.err).toBe(0);
+    expect(JSON.parse(piece.out)).toMatchObject({ mode: "full", session: { archive_id: archive } });
+    const two = await machine.seshi(["sessions", "read", "claude-code", "sess1", "--around", "1"]);
+    expect(two.code, two.err).toBe(0);
+    expect(
+      (await machine.seshi(["sessions", "read", "claude-code/sess1", "--from", "x"])).code,
+    ).toBe(2);
+    expect((await machine.seshi(["sessions", "read", "claude-code/nope"])).code).toBe(4);
+    expect(
+      (await machine.seshi(["sessions", "read", "claude-code/sess1", "--head", "0".repeat(64)]))
+        .code,
+    ).toBe(6);
   });
 
   it("names a logins file it cannot read instead of crashing", async () => {
@@ -522,13 +584,14 @@ describe("serverless mode, by its old name [local] (F11.1)", () => {
           search: { scope: "visible" },
           theme: "auto",
           keychain: true,
-          capture: { enabled: true, paths: [], remotes: [] },
+          capture: { enabled: true, paths: [], remotes: [], exclude: [], redact_tool_calls: [] },
+          labels: { paths: [] },
         },
         env: {},
         home: local.dir,
         integrations: INTEGRATIONS,
       });
-      await connection.db.ingest({ agent: "claude-code", session_id: "s1", transcript: CLAUDE });
+      await connection.db.ingest({ format: "claude-code", session_id: "s1", transcript: CLAUDE });
       await connection.close();
 
       const who = JSON.parse((await local.seshi(["whoami", "--json"])).out);
@@ -552,6 +615,14 @@ describe("serverless mode, by its old name [local] (F11.1)", () => {
       expect(found.code, found.err).toBe(0);
       expect(found.err).toContain("building the search index");
       expect(found.out).toContain("claude-code/s1  me");
+      // The session tools read the same bucket and its index.
+      const recent = await local.seshi(["sessions", "recent", "--since", "400d"]);
+      expect(recent.code, recent.err).toBe(0);
+      expect(recent.out).toContain("claude-code/s1");
+      const read = await local.seshi(["sessions", "read", "claude-code/s1", "--roles", "user"]);
+      expect(read.code, read.err).toBe(0);
+      expect(read.out).toMatch(/^#0 user/m);
+      expect((await local.seshi(["sessions", "read", "claude-code/none"])).code).toBe(4);
       const atif = await local.seshi(["sessions", "export", "claude-code/s1", "--format", "atif"]);
       expect(JSON.parse(atif.out)).toMatchObject({ schema_version: "ATIF-v1.7" });
       const vis = await local.seshi(["sessions", "visibility", "claude-code/s1", "owner"]);

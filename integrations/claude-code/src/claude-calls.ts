@@ -1,13 +1,19 @@
 /** What each model call in a Claude Code transcript cost, which `@letta-ai/trajectory` drops.
  *
  * Every assistant line carries the API response it is part of: `requestId`, and in `message`
- * the response `id`, the `model`, `stop_reason` and `usage` (input, output and cache tokens).
+ * the response `id`, the `model`, `stop_reason` and `usage` (input, output and cache tokens, and
+ * in `usage.cache_creation` the cache writes by lifetime, of which the 1-hour ones are kept).
  * Claude Code writes one line per content block, so several lines can share one request; the
  * call is keyed by `requestId` (else the message id, else the line's uuid), and the last line's
- * usage and stop reason, the most complete, win. Lines Claude Code makes up itself (model
- * `<synthetic>`, such as an API error shown as a reply) are no call. */
+ * usage and stop reason, the most complete, win. A speed other than the standard one that the
+ * API served the call at (`usage.speed`: `fast` for fast mode) is kept as `parameters.speed`.
+ * The transcript records no request times, only when each line was written: a call's `ended_at` is
+ * its last line's time (an ISO time with its zone, as Claude Code writes it). Its start is left
+ * unsaid, since no line records when the request went out.
+ * Lines Claude Code makes up itself (model `<synthetic>`, such as an API error shown as a
+ * reply) are no call. */
 
-import type { CallSite, SourceCalls } from "@seshi/formats";
+import { type CallSite, isoTimestamp, type SourceCalls } from "@seshi/formats";
 import type { JsonObject, LlmCall, TokenUsage } from "@seshi/model";
 
 const isObject = (value: unknown): value is JsonObject =>
@@ -16,6 +22,13 @@ const isObject = (value: unknown): value is JsonObject =>
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value !== "" ? value : undefined;
 
+/** An ISO time that names its zone → its UTC form. Numbers and zoneless times are refused, since
+ * they say nothing sure about the instant. */
+function zonedTime(value: unknown): string | undefined {
+  if (typeof value !== "string" || !/(?:Z|[+-]\d\d:?\d\d)$/i.test(value)) return undefined;
+  return isoTimestamp(value) ?? undefined;
+}
+
 const USAGE_KEYS = [
   "input_tokens",
   "output_tokens",
@@ -23,12 +36,18 @@ const USAGE_KEYS = [
   "cache_creation_input_tokens",
 ] as const;
 
-function usageOf(value: unknown): TokenUsage | undefined {
+/** A Messages API `usage` object → its token counts. */
+export function usageOf(value: unknown): TokenUsage | undefined {
   if (!isObject(value)) return undefined;
   const usage: TokenUsage = {};
   for (const key of USAGE_KEYS) {
     const n = value[key];
     if (typeof n === "number" && Number.isFinite(n) && n >= 0) usage[key] = n;
+  }
+  const byLifetime = value.cache_creation;
+  const hour = isObject(byLifetime) ? byLifetime.ephemeral_1h_input_tokens : undefined;
+  if (typeof hour === "number" && Number.isFinite(hour) && hour >= 0) {
+    usage.cache_creation_1h_input_tokens = hour;
   }
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
@@ -52,12 +71,24 @@ export function claudeCodeCalls(transcript: string): SourceCalls {
     const id = requestId ?? text(message.id) ?? text(row.uuid);
     if (id === undefined) continue;
     const call: LlmCall = calls.get(id) ?? { id };
+    const at = zonedTime(row.timestamp);
+    if (at) call.ended_at = at;
     if (model) call.model = model;
     if (requestId) call.request_id = requestId;
     const stop = text(message.stop_reason);
     if (stop) call.stop_reason = stop;
     const usage = usageOf(message.usage);
     if (usage) call.usage = usage;
+    // Fast mode (`speed: "fast"` on the request) is billed at a premium; the API says which
+    // speed served the call in `usage.speed`. The standard speed is left unsaid, as it was before.
+    // Like the usage, the last line that reports one wins.
+    const speed = isObject(message.usage) ? text(message.usage.speed) : undefined;
+    if (speed && speed !== "standard") call.parameters = { ...call.parameters, speed };
+    else if (speed === "standard" && call.parameters?.speed !== undefined) {
+      const { speed: _fast, ...rest } = call.parameters;
+      if (Object.keys(rest).length > 0) call.parameters = rest;
+      else delete call.parameters;
+    }
     calls.set(id, call);
     sites.push({ timestamp: row.timestamp, call: id });
   }

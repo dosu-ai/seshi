@@ -43,6 +43,16 @@ const later = (ms: number) => {
   clock = new Date(clock.getTime() + ms);
 };
 const formats = new FormatRegistry([...BUILTIN_FORMATS, otlpGenAiFormat()]);
+// A producer that spreads content over its records (as Claude Code does): its `event` spans
+// say nothing either way about content.
+const spreadFormats = new FormatRegistry([
+  ...BUILTIN_FORMATS,
+  otlpGenAiFormat({
+    mappers: [
+      { name: "spread", content: (view) => (view.span.name === "event" ? "unknown" : undefined) },
+    ],
+  }),
+]);
 const redactor = ruleRedactor();
 const TOKEN = "ghp_abcdefghijklmnopqrstuvwx0123456789";
 const OWNER = "svc:console";
@@ -75,6 +85,15 @@ function chat(input: string, output: string, extra: Record<string, unknown> = {}
   };
 }
 
+/** A span of the spread producer that says nothing of content. */
+const event = (n: number, name = "event") => ({
+  traceId: "ab".repeat(16),
+  spanId: n.toString(16).padStart(16, "0"),
+  name,
+  startTimeUnixNano: ns(n),
+  endTimeUnixNano: ns(n),
+});
+
 function envelope(spans: unknown[], extra: Partial<Envelope> = {}): Envelope {
   return {
     schema: ENVELOPE_SCHEMA,
@@ -92,12 +111,13 @@ function envelope(spans: unknown[], extra: Partial<Envelope> = {}): Envelope {
   };
 }
 
-function setup(options: { minChars?: number } = {}) {
+function setup(options: { minChars?: number; formats?: FormatRegistry } = {}) {
+  const registry = options.formats ?? formats;
   const assembler = new SpanStore({ store, now });
   const health = new MemoryHealthCounters();
   const pipeline = new Pipeline({
     store,
-    formats,
+    formats: registry,
     now,
     assembler,
     health,
@@ -111,7 +131,7 @@ function setup(options: { minChars?: number } = {}) {
   const assemble = (extra: Partial<Parameters<typeof assemblePending>[0]> = {}) =>
     assemblePending({
       store,
-      formats,
+      formats: registry,
       publish: (session) => pipeline.publishAssembled(session),
       quietMs: () => QUIET,
       now,
@@ -267,7 +287,7 @@ describe("span batches through the pipeline", () => {
     await pipeline.submit(envelope([chat("first question", "first answer")]));
     later(QUIET);
     await assemble();
-    await tombstone({ store, owner: OWNER, agent: "otlp-genai", session_id: SESSION, now });
+    await tombstone({ store, owner: OWNER, format: "otlp-genai", session_id: SESSION, now });
     expect(await listSpans(store, OWNER, ARCHIVE)).toEqual([]);
     expect(await store.get(keys.pending(ARCHIVE))).toBeNull();
     await expect(
@@ -290,7 +310,7 @@ describe("span batches through the pipeline", () => {
     await tombstone({
       store,
       owner: OWNER,
-      agent: "otlp-genai",
+      format: "otlp-genai",
       session_id: SESSION,
       now,
       reason: "retracted",
@@ -308,7 +328,7 @@ describe("span batches through the pipeline", () => {
       await tombstone({
         store,
         owner: OWNER,
-        agent: "otlp-genai",
+        format: "otlp-genai",
         session_id: "sesn_pending",
         now,
       }),
@@ -328,7 +348,7 @@ describe("span batches through the pipeline", () => {
     const removed = await tombstone({
       store,
       owner: OWNER,
-      agent: "otlp-genai",
+      format: "otlp-genai",
       session_id: SESSION,
       now,
     });
@@ -337,7 +357,7 @@ describe("span batches through the pipeline", () => {
     expect(await store.get(keys.pending(ARCHIVE))).toBeNull();
     // Nothing left: a second delete finds no session.
     expect(
-      await tombstone({ store, owner: OWNER, agent: "otlp-genai", session_id: SESSION, now }),
+      await tombstone({ store, owner: OWNER, format: "otlp-genai", session_id: SESSION, now }),
     ).toBeNull();
   });
 });
@@ -361,6 +381,33 @@ describe("assemblePending", () => {
     expect(health.counts.console).toEqual({ stored: 1 });
     // Nothing pending: a pass does nothing.
     expect(await assemble()).toMatchObject({ published: 0, waiting: 0 });
+  });
+
+  it("drops a spread producer's session that has no content when it goes quiet", async () => {
+    const { pipeline, assemble, health } = setup({ formats: spreadFormats });
+    await pipeline.submit(envelope([event(1), event(2)]));
+    later(QUIET);
+    expect(await assemble({ onNoContent: (id) => health.count(id, "rejected") })).toMatchObject({
+      published: 0,
+      empty: 1,
+    });
+    expect(await listSpans(store, OWNER, ARCHIVE)).toHaveLength(0);
+    expect(await readPending(store, ARCHIVE)).toBeNull();
+    expect(await readMetadata(store, OWNER, ARCHIVE)).toBeNull();
+    expect(health.counts.console).toEqual({ rejected: 1 });
+  });
+
+  it("publishes it once one of its spans carries content, and leaves other producers alone", async () => {
+    const spread = setup({ formats: spreadFormats });
+    await spread.pipeline.submit(envelope([event(0xe0), chat("what is auth?", "a session token")]));
+    later(QUIET);
+    expect(await spread.assemble()).toMatchObject({ published: 1, empty: 0 });
+    // A content-less span of a producer that puts content where it belongs is not a sign of a
+    // metadata-only sender: its session goes through as before.
+    const other = setup();
+    await other.pipeline.submit(envelope([event(0xe1, "tool timing")], { session_key: "sesn_2" }));
+    later(QUIET);
+    expect(await other.assemble()).toMatchObject({ empty: 0 });
   });
 
   it("publishes shortly after a final span instead of the whole quiet period", async () => {
@@ -447,7 +494,7 @@ describe("assemblePending", () => {
     later(QUIET);
     await assemble();
     const kept = await listSpans(store, OWNER, ARCHIVE);
-    await tombstone({ store, owner: OWNER, agent: "otlp-genai", session_id: SESSION, now });
+    await tombstone({ store, owner: OWNER, format: "otlp-genai", session_id: SESSION, now });
     for (const record of kept) await putSpan(store, OWNER, ARCHIVE, record);
     const { payload: _payload, ...about } = envelope([]);
     await touchPending(store, OWNER, ARCHIVE, now, { envelope: about, source_id: "console" });

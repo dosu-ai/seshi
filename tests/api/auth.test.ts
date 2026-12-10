@@ -111,7 +111,7 @@ const upload = (as: Call, sessionId: string, extra: Record<string, unknown> = {}
   clock = new Date(clock.getTime() + 1000);
   return call("POST", "/v1/sessions", {
     ...as,
-    body: { agent: "claude-code", session_id: sessionId, transcript: CLAUDE(sessionId), ...extra },
+    body: { format: "claude-code", session_id: sessionId, transcript: CLAUDE(sessionId), ...extra },
   });
 };
 
@@ -175,6 +175,10 @@ describe("the org key (X5.12)", () => {
   it("needs the username, and stops working when turned off or rotated", async () => {
     const { alice } = await setUp();
     expect((await call("GET", "/v1/me", { token: alice.token })).status).toBe(401);
+    // On a route no username would open, it is refused for what it is.
+    const admin = await call("GET", "/v1/admin/sources", { token: alice.token });
+    expect(admin.status).toBe(403);
+    expect((await call("GET", "/v1/admin/sources", alice)).status).toBe(403);
     const rotated = await auth.initAdmin({ owner: "ops", rotateOrgKey: true });
     expect((await call("GET", "/v1/me", alice)).status).toBe(401);
     expect((await call("GET", "/v1/me", { token: rotated.org_key?.token, user: "a" })).status).toBe(
@@ -256,8 +260,8 @@ describe("visibility (X5.10)", () => {
       });
     };
     expect((await patch(bob, "owner")).status).toBe(403);
-    const device = { token: await mint({ kind: "device", owner: "alice" }) };
-    expect((await patch(device, "owner")).status).toBe(403);
+    const reader = { token: await mint({ kind: "service", service: "sync" }) };
+    expect((await patch(reader, "owner")).status).toBe(403);
     expect((await patch(alice, "sideways")).status).toBe(400);
     const changed = await patch(alice, "owner");
     expect(changed.status).toBe(200);
@@ -268,6 +272,126 @@ describe("visibility (X5.10)", () => {
     expect(
       entries.filter((e) => e.entry.kind === "visibility_changed").map((e) => e.entry.writer.kind),
     ).toEqual(["person", "admin"]);
+  });
+
+  it("lets a member's device token share and unshare its own sessions, and find no one else's", async () => {
+    build({}, { visibility: "owner" });
+    const { admin, mint } = await setUp();
+    const alice = { token: await mint({ kind: "device", owner: "u-alice" }) };
+    const bob = { token: await mint({ kind: "device", owner: "u-bob" }) };
+    const writer = {
+      token: await mint({ kind: "service", service: "otlp", scopes: ["sessions:write"] }),
+    };
+    expect((await upload(alice, "s1")).status).toBe(201);
+    const patch = (as: Call, visibility: string, query = "") => {
+      clock = new Date(clock.getTime() + 1000);
+      return call("PATCH", `/v1/sessions/claude-code/s1${query}`, { ...as, body: { visibility } });
+    };
+    const stored = async () =>
+      (await readMetadata(store, "u-alice", archiveId("u-alice", "claude-code", "s1")))?.visibility;
+    expect(await stored()).toBe("owner");
+
+    const shared = await patch(alice, "org");
+    expect(shared.status).toBe(200);
+    expect(shared.body.visibility).toBe("org");
+    expect(await stored()).toBe("org");
+    // Another device, or a service that only writes, finds nothing there to change, shared or
+    // not, so it learns nothing of the session.
+    expect((await patch(bob, "owner", "?owner=u-alice")).status).toBe(404);
+    expect((await patch(writer, "owner", "?owner=u-alice")).status).toBe(404);
+    expect(await stored()).toBe("org");
+    // Being the owner is enough to read it too, shared or not.
+    expect((await call("GET", "/v1/sessions/claude-code/s1", alice)).status).toBe(200);
+
+    expect((await patch(alice, "owner")).body.visibility).toBe("owner");
+    expect((await patch(bob, "org", "?owner=u-alice")).status).toBe(404);
+    expect((await patch(admin, "org", "?owner=u-alice")).body.visibility).toBe("org");
+    const { entries } = await readChanges(store, "u-alice");
+    expect(
+      entries
+        .filter((e) => e.entry.kind === "visibility_changed")
+        .map((e) => [e.entry.writer.kind, (e.entry as { visibility?: string }).visibility]),
+    ).toEqual([
+      ["device", "org"],
+      ["device", "owner"],
+      ["admin", "org"],
+    ]);
+  });
+});
+
+describe("reading one's own sessions without sessions:read (X5.10)", () => {
+  it("lets a device token read its own sessions, and find no one else's, even shared", async () => {
+    build({}, { visibility: "owner" });
+    const { admin, mint } = await setUp();
+    const alice = { token: await mint({ kind: "device", owner: "u-alice" }) };
+    const bob = { token: await mint({ kind: "device", owner: "u-bob" }) };
+    expect((await upload(alice, "mine")).status).toBe(201);
+    expect((await upload(bob, "theirs", { visibility: "org" })).status).toBe(201);
+    const mine = archiveId("u-alice", "claude-code", "mine");
+    const theirs = archiveId("u-bob", "claude-code", "theirs");
+
+    // Its own session, private as it is: show, trace, export, reviews, by format and by archive.
+    for (const path of [
+      "/v1/sessions/claude-code/mine",
+      "/v1/sessions/claude-code/mine/trace",
+      "/v1/sessions/claude-code/mine/export",
+      "/v1/sessions/claude-code/mine/reviews",
+      `/v1/owners/u-alice/sessions/${mine}`,
+      `/v1/owners/u-alice/sessions/${mine}/trace`,
+      `/v1/owners/u-alice/sessions/${mine}/export`,
+    ]) {
+      expect([path, (await call("GET", path, alice)).status]).toEqual([path, 200]);
+    }
+    const listed = await call("GET", "/v1/sessions", alice);
+    expect(listed.status).toBe(200);
+    expect(listed.body.sessions.map((m: { session_id: string }) => m.session_id)).toEqual(["mine"]);
+    expect((await call("GET", "/v1/sessions?owner=u-alice", alice)).status).toBe(200);
+    const feed = await call("GET", "/v1/changes", alice);
+    expect(feed.status).toBe(200);
+    expect(feed.body.entries.length).toBeGreaterThan(0);
+
+    // Another owner's org-visible session is not there for it: 404, as for one that is not.
+    for (const path of [
+      "/v1/sessions/claude-code/theirs?owner=u-bob",
+      "/v1/sessions/claude-code/theirs/trace?owner=u-bob",
+      "/v1/sessions/claude-code/theirs/export?owner=u-bob",
+      `/v1/owners/u-bob/sessions/${theirs}`,
+      `/v1/owners/u-bob/sessions/${theirs}/trace`,
+    ]) {
+      expect([path, (await call("GET", path, alice)).status]).toEqual([path, 404]);
+    }
+    // A listing or change feed naming another owner is refused outright.
+    for (const path of ["/v1/sessions?owner=u-bob", "/v1/changes?owner=u-bob"]) {
+      const refused = await call("GET", path, alice);
+      expect([path, refused.status]).toEqual([path, 403]);
+      expect(refused.body.error.message).toContain("reads only its own sessions");
+    }
+    expect((await call("GET", "/v1/owners", alice)).status).toBe(403);
+    // Deleting still takes a fresh sign-in.
+    const deleted = await call("DELETE", "/v1/sessions/claude-code/mine", alice);
+    expect(deleted.status).toBe(403);
+    expect(deleted.body.error.message).toContain("sessions:delete");
+    // An admin reads both, as before.
+    expect((await call("GET", "/v1/sessions/claude-code/theirs?owner=u-bob", admin)).status).toBe(
+      200,
+    );
+  });
+
+  it("keeps a service token that only writes to the sessions it wrote", async () => {
+    const { alice, mint } = await setUp();
+    const writer = {
+      token: await mint({ kind: "service", service: "otlp", scopes: ["sessions:write"] }),
+    };
+    expect((await upload(alice, "s1")).status).toBe(201);
+    expect((await upload(writer, "s2")).status).toBe(201);
+    // A service, yet without sessions:read it is no reader of the org.
+    expect((await call("GET", "/v1/sessions/claude-code/s1?owner=alice", writer)).status).toBe(404);
+    expect((await call("GET", "/v1/sessions?owner=alice", writer)).status).toBe(403);
+    expect((await call("GET", "/v1/changes?owner=alice", writer)).status).toBe(403);
+    expect((await call("GET", "/v1/changes/all", writer)).status).toBe(403);
+    expect((await call("GET", "/v1/sessions/claude-code/s2", writer)).status).toBe(200);
+    const own = await call("GET", "/v1/sessions", writer);
+    expect(own.body.sessions.map((m: { owner: string }) => m.owner)).toEqual(["svc:otlp"]);
   });
 });
 
@@ -301,7 +425,7 @@ describe("the IdP exchange (X5.2) and deletes (X5.3)", () => {
       writer: { kind: "device", principal: "00uAlice", credential_id: signed.device_token.id },
       claims: { email: "alice@acme.com" },
     });
-    expect((await call("GET", "/v1/sessions/claude-code/s1", device)).status).toBe(403);
+    expect((await call("GET", "/v1/sessions/claude-code/s1", device)).status).toBe(200);
     expect((await call("GET", "/v1/sessions/claude-code/s1", session)).status).toBe(200);
     expect((await upload(session, "s2")).status).toBe(403);
   });
@@ -371,7 +495,7 @@ describe("replace with real roles (X4.6)", () => {
     const extended = await call("POST", "/v1/sessions", {
       ...alice,
       body: {
-        agent: "claude-code",
+        format: "claude-code",
         session_id: "s1",
         transcript: `${CLAUDE("s1").trim()}\n${JSON.stringify({ type: "user", uuid: "u9", timestamp: "2026-09-01T00:00:09.000Z", sessionId: "sess1", message: { role: "user", content: "injected" } })}\n`,
       },
@@ -528,6 +652,16 @@ describe("service accounts (X5.4)", () => {
     expect((await call("GET", "/v1/sessions/claude-code/s1?owner=svc:otlp", alice)).status).toBe(
       200,
     );
+    // Its source's visibility decides its sessions': the writer cannot change one it wrote.
+    const patched = await call("PATCH", "/v1/sessions/claude-code/s1", {
+      ...writer,
+      body: { visibility: "owner" },
+    });
+    expect(patched.status).toBe(403);
+    expect(
+      (await readMetadata(store, "svc:otlp", archiveId("svc:otlp", "claude-code", "s1")))
+        ?.visibility,
+    ).toBe("org");
     const owners = await call("GET", "/v1/owners", alice);
     expect(owners.body.owners).toEqual(["svc:otlp"]);
   });

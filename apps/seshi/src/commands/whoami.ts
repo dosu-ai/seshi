@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import type { Identity } from "@seshi/model";
-import { openAccount, serverOf } from "../account/account";
+import { managedOrgKey, openAccount, serverOf } from "../account/account";
 import { openBackend, ServerBackend } from "../backend";
 import { EXIT } from "../cli/exit";
 import { failWith } from "../cli/failures";
@@ -14,7 +14,7 @@ function lines(
   identity: Identity,
   mode: "server" | "serverless",
   where: string,
-  login: { mode: string; user?: string; stored_in: string } | undefined,
+  login: { mode: string; user?: string; stored_in: string; github?: string } | undefined,
   style: Style,
 ): string[] {
   const out: string[] = [];
@@ -31,10 +31,16 @@ function lines(
     login?.mode === "org_key"
       ? `the org key, stating '${login.user}'`
       : login?.mode === "oidc"
-        ? "an IdP sign-in"
-        : "a token";
+        ? login.github
+          ? "a GitHub sign-in"
+          : "an IdP sign-in"
+        : login?.mode === "proxy"
+          ? "a token the network's proxy adds"
+          : "a token";
   out.push(
-    `  credential  ${identity.kind ?? "?"} (${via}), kept in the ${login?.stored_in ?? "?"}`,
+    login?.mode === "proxy"
+      ? `  credential  ${identity.kind ?? "?"} (${via}), never kept on this machine`
+      : `  credential  ${identity.kind ?? "?"} (${via}), kept in the ${login?.stored_in ?? "?"}`,
   );
   if (identity.role) out.push(`  role        ${identity.role}`);
   if (identity.scopes) out.push(`  scopes      ${identity.scopes.join(", ")}`);
@@ -60,17 +66,23 @@ export async function run(ctx: CommandContext): Promise<number> {
     });
     try {
       const identity = await backend.me();
-      const profile =
-        backend.mode === "server"
-          ? account.logins.get(serverOf(account, values.server) as string)
+      const server = backend.mode === "server" ? serverOf(account, values.server) : undefined;
+      const profile = server !== undefined ? account.logins.get(server) : undefined;
+      const managed = managedOrgKey(account);
+      const stored =
+        profile?.stored_in ??
+        (managed && managed.server === server
+          ? `managed config's org key file, ${managed.file}`
+          : undefined);
+      const login =
+        stored !== undefined
+          ? {
+              mode: profile?.mode ?? "org_key",
+              ...(profile?.github ? { github: profile.github.url } : {}),
+              stored_in: stored,
+              ...(backend instanceof ServerBackend && backend.user ? { user: backend.user } : {}),
+            }
           : undefined;
-      const login = profile
-        ? {
-            mode: profile.mode,
-            stored_in: profile.stored_in,
-            ...(backend instanceof ServerBackend && backend.user ? { user: backend.user } : {}),
-          }
-        : undefined;
       emit(
         ctx,
         json,

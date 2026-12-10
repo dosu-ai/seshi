@@ -12,12 +12,16 @@ import {
 import {
   EMPTY_PREFIX_SHA256,
   type Envelope,
+  excludingEntry,
   Forbidden,
   type FormatAdapter,
+  IngestRejected,
   isStub,
   type NormalizedRecord,
   OffsetMismatch,
+  repoExcludes,
   SessionConflict,
+  SessionExcluded,
   type SessionUpload,
   StoreError,
   type StoreSessionResult,
@@ -35,11 +39,11 @@ import {
   type Store,
   updateMetadata,
 } from "@seshi/store";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type UploadEnvelopeOptions, uploadEnvelope } from "./envelope";
 import { getTrace, setVisibility, tombstone } from "./ingest";
 import { Pipeline, type PipelineOptions } from "./pipeline";
-import { StoreSessionDB } from "./session-db";
+import { storeSession } from "./session";
 import {
   MemoryHealthCounters,
   type ReviewDecision,
@@ -49,6 +53,7 @@ import {
   StoreHealthCounters,
 } from "./stages";
 import { staleSessions } from "./stale";
+import { StoreSeshi } from "./store-seshi";
 
 let dir: string;
 let store: FsStore;
@@ -90,10 +95,10 @@ function upload(
   return uploadEnvelope(
     {
       owner: "alice",
-      agent: "trajectory",
+      format: "trajectory",
       session_id: "s1",
       transcript,
-      format: "jsonl",
+      encoding: "jsonl",
       offset,
       ...extra,
     },
@@ -433,10 +438,10 @@ describe("extend or replace (X4.6)", () => {
       uploadEnvelope(
         {
           owner: "alice",
-          agent: "atif",
+          format: "atif",
           session_id: "doc",
           transcript: text,
-          format: "json",
+          encoding: "json",
           ...extra,
         },
         ALICE,
@@ -448,6 +453,120 @@ describe("extend or replace (X4.6)", () => {
     const rewritten = atif(1).replace("answer 0", "a new answer");
     await expect(submit(p, doc(rewritten))).rejects.toBeInstanceOf(SessionConflict);
     expect((await submit(p, doc(rewritten, { replace: true }))).status).toBe("stored");
+  });
+});
+
+describe("documents that embed subagents (ATIF)", () => {
+  const fixture = readFileSync(
+    join(
+      import.meta.dirname,
+      "..",
+      "..",
+      "formats",
+      "testdata",
+      "transcripts",
+      "atif-claude-session.atif.json",
+    ),
+    "utf8",
+  );
+  const doc = (text: string, extra: Partial<SessionUpload> = {}) =>
+    uploadEnvelope(
+      {
+        owner: "alice",
+        format: "atif",
+        session_id: "atif-sess1",
+        transcript: text,
+        encoding: "json",
+        ...extra,
+      },
+      ALICE,
+    );
+  // The fixture's subagent, with a question long enough to pass the default filter.
+  const padded = (() => {
+    const parsed = JSON.parse(fixture);
+    parsed.subagent_trajectories[0].steps[0].message += ` ${"x".repeat(2100)}`;
+    return JSON.stringify(parsed);
+  })();
+  const metadataOf = (id: string) => readMetadata(store, "alice", archiveId("alice", "atif", id));
+
+  it("stores each embedded subagent as a session of its own, under its parent", async () => {
+    const p = pipeline();
+    const answer = await submit(p, doc(padded));
+    expect(answer.status).toBe("stored");
+    const parent = await metadataOf("atif-sess1");
+    const child = await metadataOf("atif-sess1:agent-7f3a");
+    expect(parent?.parent_session_id).toBeUndefined();
+    expect(child).toMatchObject({ parent_session_id: "atif-sess1", format: "atif" });
+    const trace = await getTrace(
+      store,
+      "alice",
+      archiveId("alice", "atif", "atif-sess1:agent-7f3a"),
+      child?.head as string,
+    );
+    expect(trace?.metadata.parent_session_id).toBe("atif-sess1");
+    expect(trace?.events.map((e) => e.role)).toEqual(["user", "assistant"]);
+    // The parent's metrics are its LLM calls.
+    const parentTrace = await getTrace(
+      store,
+      "alice",
+      archiveId("alice", "atif", "atif-sess1"),
+      (answer as { content_hash: string }).content_hash,
+    );
+    expect(parentTrace?.llm_calls?.map((c) => c.usage)).toEqual([
+      { input_tokens: 1200, output_tokens: 80 },
+    ]);
+    // A resend is answered as the first time, its subagent's write too.
+    expect(await submit(p, doc(padded))).toEqual(answer);
+    expect((await readChanges(store, "alice")).entries).toHaveLength(2);
+  });
+
+  it("stores the upload when a subagent is refused, and never writes into another's session", async () => {
+    const parsed = JSON.parse(padded);
+    const good = parsed.subagent_trajectories[0];
+    parsed.subagent_trajectories = [
+      { ...good, session_id: "unreadable", schema_version: "ATIF-v1.9" },
+      { ...good, session_id: "taken" },
+      { ...good, session_id: "fine" },
+    ];
+    const p = pipeline();
+    // "taken" is already a session of its own, with no parent.
+    const alone = JSON.stringify({ ...good, session_id: "taken" });
+    expect((await submit(p, doc(alone, { session_id: "taken" }))).status).toBe("stored");
+    const before = await metadataOf("taken");
+    expect((await submit(p, doc(JSON.stringify(parsed)))).status).toBe("stored");
+    expect(await metadataOf("unreadable")).toBeNull();
+    expect(await metadataOf("taken")).toEqual(before);
+    expect(await metadataOf("fine")).toMatchObject({ parent_session_id: "atif-sess1" });
+  });
+
+  it("writes no subagents for a document whose own session was not stored", async () => {
+    const parsed = JSON.parse(padded);
+    // Too short for the default filter.
+    parsed.steps = parsed.steps.slice(0, 3);
+    parsed.steps[1].message = "hi";
+    parsed.steps[2] = {
+      ...parsed.steps[2],
+      message: "ok",
+      tool_calls: [],
+      observation: undefined,
+      reasoning_content: undefined,
+    };
+    expect((await submit(pipeline(), doc(JSON.stringify(parsed)))).status).toBe("filtered");
+    expect(await metadataOf("atif-sess1:agent-7f3a")).toBeNull();
+  });
+
+  it("refuses a document with too many subagents before writing anything", async () => {
+    const many = JSON.stringify({
+      ...JSON.parse(fixture),
+      subagent_trajectories: Array.from({ length: 257 }, (_, i) => ({
+        ...JSON.parse(fixture).subagent_trajectories[0],
+        session_id: `sub-${i}`,
+      })),
+    });
+    await expect(submit(pipeline(), doc(many))).rejects.toMatchObject({
+      code: "normalize_invalid_input",
+    });
+    expect(await metadataOf("atif-sess1")).toBeNull();
   });
 });
 
@@ -696,7 +815,7 @@ describe("a dropped first envelope leaves a stub (F3.4, revised 15 Nov 2026)", (
     expect(stub).toMatchObject({
       session_id: "s1",
       owner: "alice",
-      agent: "trajectory",
+      format: "trajectory",
       status: "stored",
       traces: [],
       normalized: { bytes: bytes(FIRST), records: 3, prefix_sha256: answer.prefix_sha256 },
@@ -856,7 +975,7 @@ describe("a dropped first envelope leaves a stub (F3.4, revised 15 Nov 2026)", (
     const changed = await setVisibility({
       store,
       owner: "alice",
-      agent: "trajectory",
+      format: "trajectory",
       session_id: "s1",
       visibility: "owner",
     });
@@ -868,7 +987,7 @@ describe("a dropped first envelope leaves a stub (F3.4, revised 15 Nov 2026)", (
     const other = archiveId("alice", "trajectory", "s2");
     await submit(p, upload(FIRST, 0, { session_id: "s2" }));
     expect(
-      await tombstone({ store, owner: "alice", agent: "trajectory", session_id: "s2" }),
+      await tombstone({ store, owner: "alice", format: "trajectory", session_id: "s2" }),
     ).toEqual({ removed: 0 });
     const gone = await readMetadata(store, "alice", other);
     expect(gone).toMatchObject({ status: "redacted", traces: [] });
@@ -883,19 +1002,19 @@ describe("a dropped first envelope leaves a stub (F3.4, revised 15 Nov 2026)", (
 
   it("is neither listed nor served by the session API until it has a trace", async () => {
     const r = judge();
-    const db = new StoreSessionDB({
+    const db = new StoreSeshi({
       store,
       owner: "alice",
       formats,
       pipeline: pipeline({ reviewer: r }),
     });
-    const answer = await db.ingest({ agent: "trajectory", session_id: "s1", transcript: FIRST });
+    const answer = await db.ingest({ format: "trajectory", session_id: "s1", transcript: FIRST });
     expect(answer.status).toBe("dropped");
     expect(await db.getSession("trajectory", "s1")).toBeNull();
     expect(await db.getTrace("trajectory", "s1")).toBeNull();
     expect((await db.listSessions()).sessions).toEqual([]);
     await db.ingest({
-      agent: "trajectory",
+      format: "trajectory",
       session_id: "s1",
       transcript: user("now fix the build") + reply("fixed"),
       offset: answer.bytes_total,
@@ -1251,7 +1370,7 @@ describe("a dropped first envelope leaves a stub (F3.4, revised 15 Nov 2026)", (
       expect((await submit(p, upload(other, 0, { rebuild: true }))).status).toBe("duplicate");
       expect((await session())?.dropped_prefix).toEqual(kept);
       // Nothing of the session is left once it is tombstoned.
-      await tombstone({ store, owner: "alice", agent: "trajectory", session_id: "s1" });
+      await tombstone({ store, owner: "alice", format: "trajectory", session_id: "s1" });
       expect(await session()).not.toHaveProperty("dropped_prefix");
     });
 
@@ -1268,6 +1387,343 @@ describe("a dropped first envelope leaves a stub (F3.4, revised 15 Nov 2026)", (
       expect(metadata?.traces).toHaveLength(1);
       expect(metadata?.traces[0]?.continuation).toBeUndefined();
     });
+  });
+});
+
+describe("the org's exclude list at ingest", () => {
+  const list = repoExcludes(["acme/payroll", "github.com/acme/hr-*", "~/clients/**"]);
+  const excludedRepo = (repo: string) => excludingEntry(list, [repo]);
+  const inRepo = (repo: string | undefined): Envelope => ({
+    ...upload(HEAD),
+    ...(repo !== undefined ? { repo } : {}),
+  });
+
+  it("refuses an upload whose repo is listed, before anything is stored, and counts it", async () => {
+    const health = new MemoryHealthCounters();
+    const p = pipeline({ health, excludedRepo });
+    await expect(p.submit(inRepo("github.com/acme/payroll"))).rejects.toBeInstanceOf(
+      SessionExcluded,
+    );
+    await expect(p.submit(inRepo("github.com/acme/hr-portal"))).rejects.toMatchObject({
+      code: "excluded",
+    });
+    expect(health.counts.upload).toEqual({ excluded: 2 });
+    expect(await readMetadata(store, "alice", archiveId("alice", "trajectory", "s1"))).toBeNull();
+  });
+
+  it("stores a session in a repo the list does not name, or with no repo", async () => {
+    const p = pipeline({ excludedRepo });
+    expect((await submit(p, inRepo("github.com/acme/web"))).status).toBe("stored");
+    expect(
+      (await submit(p, { ...inRepo(undefined), session_key: "s2", idempotency_key: "s2" })).status,
+    ).toBe("stored");
+  });
+
+  it("records the refusal of a source's envelope, which no caller hears", async () => {
+    const health = new MemoryHealthCounters();
+    const p = pipeline({ health, excludedRepo });
+    const envelope: Envelope = {
+      ...inRepo("github.com/acme/payroll"),
+      source: "s3",
+      source_id: "logs-bucket",
+      caller: { kind: "service", principal: "svc-logs-bucket" },
+      owner_basis: "service",
+    };
+    expect(await p.submit(envelope)).toMatchObject({ status: "failed", code: "excluded" });
+    expect(health.counts["logs-bucket"]).toEqual({ excluded: 1 });
+  });
+});
+
+describe("pull requests on the trace", () => {
+  const shell = (id: string, command: string) =>
+    line({
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id, name: "Bash", args: JSON.stringify({ command }) }],
+      timestamp: ts,
+    });
+  const URL_412 = "https://github.com/Acme/App/pull/412";
+  const opened =
+    shell("c1", "gh pr create --fill") + result("c1", `${URL_412}\n`) + reply("opened");
+  const linksOf = async (answer: StoreSessionResult) =>
+    (await getTrace(store, "alice", ARCHIVE, (answer as { content_hash: string }).content_hash))
+      ?.metadata.pull_requests;
+
+  it("records the PRs an upload's tool results show, created or referenced", async () => {
+    const viewed =
+      shell("c2", "gh pr view 7") +
+      result("c2", "title: fix\nurl: https://github.com/acme/app/pull/7") +
+      reply("ok");
+    const answer = await submit(pipeline(), upload(HEAD + opened + viewed));
+    expect(await linksOf(answer)).toEqual([
+      {
+        repo: "github.com/acme/app",
+        number: 412,
+        url: URL_412,
+        relation: "created",
+        source: "tool_output",
+        tool_call_id: "c1",
+        at: ts,
+      },
+      {
+        repo: "github.com/acme/app",
+        number: 7,
+        url: "https://github.com/acme/app/pull/7",
+        relation: "referenced",
+        source: "tool_output",
+        tool_call_id: "c2",
+        at: ts,
+      },
+    ]);
+  });
+
+  it("records a chunk's PRs on the chunk's trace, and none on a trace that shows none", async () => {
+    const p = pipeline();
+    const first = await submit(p, upload(HEAD));
+    expect(await linksOf(first)).toBeUndefined();
+    const chunk = await submit(p, upload(opened, bytes(HEAD)));
+    expect((await linksOf(chunk))?.map((l) => [l.number, l.relation])).toEqual([[412, "created"]]);
+  });
+
+  it("records no PR whose result was withheld, redacted by a rule or by review", async () => {
+    const env =
+      call("t1", { file_path: ".env" }) +
+      result("t1", "PR=https://github.com/acme/app/pull/1") +
+      reply("read");
+    const ruled =
+      shell("t2", "gh pr view") + result("t2", "https://github.com/acme/secret-app/pull/2");
+    const p = pipeline({
+      redaction: redactionRules({ patterns: ["secret-app"] }),
+      reviewer: reviewer((input) => ({
+        action: "redact",
+        records: input.records.map((rec) =>
+          rec.role === "tool" && (rec as { tool_call_id: string }).tool_call_id === "c1"
+            ? ({ ...rec, content: "[redacted:customer-data]" } as NormalizedRecord)
+            : rec,
+        ),
+      })),
+    });
+    const answer = await submit(p, upload(HEAD + env + ruled + opened));
+    expect(await linksOf(answer)).toBeUndefined();
+  });
+
+  it("keeps a listed repo's PRs although its tool results are redacted", async () => {
+    const listed = repoExcludes(["acme/app"]);
+    const p = pipeline({ toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]) });
+    const answer = await submit(p, { ...upload(HEAD + opened), repo: "github.com/acme/app" });
+    expect(
+      JSON.stringify(
+        await getTrace(
+          store,
+          "alice",
+          ARCHIVE,
+          (answer as { content_hash: string }).content_hash,
+        ).then((t) => t?.records),
+      ),
+    ).not.toContain(URL_412);
+    expect((await linksOf(answer))?.map((l) => l.number)).toEqual([412]);
+  });
+
+  it("drops a listed repo's PR whose URL a rule redacts, though its result was blanked", async () => {
+    const listed = repoExcludes(["acme/app"]);
+    const p = pipeline({
+      redaction: redactionRules({ patterns: ["secret-app"] }),
+      toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]),
+    });
+    const ruled =
+      shell("t2", "gh pr view") + result("t2", "https://github.com/acme/secret-app/pull/2");
+    const answer = await submit(p, {
+      ...upload(HEAD + ruled + opened),
+      repo: "github.com/acme/app",
+    });
+    expect((await linksOf(answer))?.map((l) => l.number)).toEqual([412]);
+  });
+
+  it("withholds a listed repo's sensitive file, and records no PR it printed", async () => {
+    const listed = repoExcludes(["acme/app"]);
+    const p = pipeline({ toolCallsRedactedFor: (repo) => excludingEntry(listed, [repo]) });
+    const env =
+      call("t1", { file_path: ".env" }) +
+      result("t1", "PR=https://github.com/acme/secret/pull/1") +
+      reply("read");
+    const answer = await submit(p, { ...upload(HEAD + env + opened), repo: "github.com/acme/app" });
+    const trace = await getTrace(
+      store,
+      "alice",
+      ARCHIVE,
+      (answer as { content_hash: string }).content_hash,
+    );
+    expect(
+      trace?.records.find((r) => (r as { tool_call_id?: string }).tool_call_id === "t1"),
+    ).toMatchObject({ content: "[redacted:sensitive-file]", withheld: "sensitive-file" });
+    expect(trace?.metadata.pull_requests?.map((l) => l.number)).toEqual([412]);
+  });
+
+  it("keeps a PR another result still shows when the first one is redacted", async () => {
+    const viewed = shell("c2", "gh pr view 412") + result("c2", URL_412) + reply("ok");
+    const p = pipeline({
+      reviewer: reviewer((input) => ({
+        action: "redact",
+        records: input.records.map((rec) =>
+          rec.role === "tool" && (rec as { tool_call_id: string }).tool_call_id === "c1"
+            ? ({ ...rec, content: "[redacted:customer-data]" } as NormalizedRecord)
+            : rec,
+        ),
+      })),
+    });
+    const answer = await submit(p, upload(HEAD + opened + viewed));
+    expect((await linksOf(answer))?.map((l) => [l.number, l.relation, l.tool_call_id])).toEqual([
+      [412, "referenced", "c2"],
+    ]);
+  });
+});
+
+describe("the org's tool-call redaction list at ingest", () => {
+  const listed = repoExcludes(["acme/research", "acme/payroll"]);
+  const toolCallsRedactedFor = (repo: string) => excludingEntry(listed, [repo]);
+  const MARKER = "[redacted:tool-call]";
+  const turn = (id: string) =>
+    call(id, { file_path: `/repo/${id}.ts`, limit: 40 }) +
+    result(id, `export const KEY_${id} = 1;`) +
+    reply(`read ${id}`);
+  const inRepo = (repo: string | undefined, text = HEAD + turn("c1"), offset = 0): Envelope => ({
+    ...upload(text, offset),
+    ...(repo !== undefined ? { repo } : {}),
+  });
+  const records = async (answer: StoreSessionResult) =>
+    (await getTrace(store, "alice", ARCHIVE, (answer as { content_hash: string }).content_hash))
+      ?.records ?? [];
+
+  it("stores a listed repo's session with tool inputs and results redacted, chunk by chunk", async () => {
+    const p = pipeline({ toolCallsRedactedFor });
+    const first = HEAD + turn("c1");
+    const whole = await submit(p, inRepo("github.com/acme/research", first));
+    const stored = await records(whole);
+    expect(stored[3]).toMatchObject({
+      tool_calls: [{ id: "c1", name: "Read", args: `{"file_path":"${MARKER}","limit":40}` }],
+    });
+    expect(stored[4]).toMatchObject({ role: "tool", tool_call_id: "c1", content: MARKER });
+    // The conversation is untouched.
+    expect(stored[2]).toMatchObject({ role: "assistant", content: "done" });
+    expect(stored[5]).toMatchObject({ role: "assistant", content: "read c1" });
+    expect(JSON.stringify(stored)).not.toContain("KEY_c1");
+    const metadata = await readMetadata(store, "alice", ARCHIVE);
+    expect(metadata?.redaction?.counts["tool-call"]).toBe(2);
+    // A chunk is redacted the same way, at the raw log's offset.
+    const chunk = await submit(p, inRepo("github.com/acme/research", turn("c2"), bytes(first)));
+    expect(chunk.status).toBe("stored");
+    expect(JSON.stringify(await records(chunk))).not.toContain("KEY_c2");
+    expect((await readMetadata(store, "alice", ARCHIVE))?.normalized?.bytes).toBe(
+      bytes(first + turn("c2")),
+    );
+  });
+
+  it("redacts what a source matched itself, whatever the envelope's repo says", async () => {
+    const p = pipeline({ toolCallsRedactedFor });
+    const answer = (await p.submit(inRepo("github.com/acme/web"), {
+      redactToolCalls: "acme/research",
+    })) as StoreSessionResult;
+    expect(JSON.stringify(await records(answer))).not.toContain("KEY_c1");
+  });
+
+  it("leaves a session in another repo, or with none, as it is", async () => {
+    const p = pipeline({ toolCallsRedactedFor });
+    expect(JSON.stringify(await records(await submit(p, inRepo("github.com/acme/web"))))).toContain(
+      "KEY_c1",
+    );
+    const none = await submit(p, {
+      ...inRepo(undefined),
+      session_key: "s2",
+      idempotency_key: "s2",
+    });
+    const trace = await getTrace(
+      store,
+      "alice",
+      archiveId("alice", "trajectory", "s2"),
+      (none as { content_hash: string }).content_hash,
+    );
+    expect(JSON.stringify(trace)).toContain("KEY_c1");
+  });
+
+  it("changes nothing a laptop already redacted", async () => {
+    const p = pipeline({ toolCallsRedactedFor });
+    const sent = HEAD + call("c1", { file_path: MARKER }) + result("c1", MARKER) + reply("ok");
+    await submit(p, inRepo("github.com/acme/research", sent));
+    expect((await readMetadata(store, "alice", ARCHIVE))?.redaction?.counts["tool-call"]).toBe(
+      undefined,
+    );
+  });
+
+  it("redacts a listed session's span parts before the assembler keeps them", async () => {
+    const kept: unknown[] = [];
+    const assembler: SpanAssembler = {
+      accept: async (batch) => {
+        kept.push(...batch.parts.map((p) => p.part));
+        return { status: "accepted", archive_id: batch.archive_id, spans: batch.parts.length };
+      },
+    };
+    const attr = (key: string, value: string) => ({ key, value: { stringValue: value } });
+    const toolSpan = (repo: string): Envelope => ({
+      ...upload(HEAD),
+      repo,
+      source: "otlp",
+      source_id: "console",
+      format: "otlp-genai",
+      session_key: "sesn_1",
+      caller: { kind: "service", principal: "svc-console" },
+      owner: "svc-console",
+      owner_basis: "service",
+      payload: {
+        kind: "spans",
+        spans: [
+          {
+            traceId: "ab".repeat(16),
+            spanId: "cd".repeat(8),
+            name: "execute_tool shell",
+            startTimeUnixNano: "1790000000000000000",
+            attributes: [
+              attr("gen_ai.operation.name", "execute_tool"),
+              attr("gen_ai.tool.name", "shell"),
+              attr("gen_ai.tool.call.id", "call-1"),
+              attr("gen_ai.tool.call.arguments", '{"command":"psql -c count_customers"}'),
+              attr("gen_ai.tool.call.result", "4812 customers in sk_live_span"),
+            ],
+          },
+        ],
+      },
+      idempotency_key: "ab/cd",
+    });
+    const p = pipeline({ assembler, toolCallsRedactedFor });
+    await p.submit(toolSpan("github.com/acme/web"));
+    expect(JSON.stringify(kept)).toContain("sk_live_span");
+    kept.length = 0;
+    await p.submit(toolSpan("github.com/acme/research"));
+    expect(kept).toHaveLength(1);
+    expect(JSON.stringify(kept)).not.toContain("sk_live_span");
+    expect(JSON.stringify(kept)).not.toContain("count_customers");
+    expect(JSON.stringify(kept)).toContain("shell");
+  });
+
+  it("stores nothing a listed subagent's session said: it is all its parent's tool call", async () => {
+    const p = pipeline({ toolCallsRedactedFor });
+    await p.submit({ ...inRepo("github.com/acme/research"), parent_session_id: "parent-1" });
+    // With its text gone the session is usually below the filter: either way, none of it is kept.
+    const everything = objects()
+      .map((key) => readFileSync(join(dir, key), "utf8"))
+      .join("\n");
+    expect(everything).not.toContain("x".repeat(50));
+    expect(everything).not.toContain("read c1");
+    expect(everything).not.toContain("KEY_c1");
+  });
+
+  it("refuses a repo on both lists: exclusion wins", async () => {
+    const p = pipeline({
+      toolCallsRedactedFor,
+      excludedRepo: (repo) => excludingEntry(repoExcludes(["acme/payroll"]), [repo]),
+    });
+    await expect(p.submit(inRepo("github.com/acme/payroll"))).rejects.toBeInstanceOf(
+      SessionExcluded,
+    );
   });
 });
 
@@ -1363,6 +1819,75 @@ describe("failures (X4.8)", () => {
     expect(await readHealth(store, "upload")).toEqual([
       { day: "2026-09-01", counts: { stored: 1, filtered: 1 } },
     ]);
+  });
+
+  it("coalesces bursts of health counts within minWriteIntervalMs into one shard write", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const putSpy = vi.spyOn(store, "put");
+    const health = new StoreHealthCounters(store, {
+      instance: "burst",
+      now: () => new Date(ts),
+      minWriteIntervalMs: 30,
+      onError: (err) => {
+        throw err;
+      },
+    });
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        health.count("upload", "stored");
+      }
+      await vi.advanceTimersByTimeAsync(29);
+      expect(putSpy).toHaveBeenCalledTimes(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(putSpy).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+      await health.flush();
+      expect(putSpy).toHaveBeenCalledTimes(1);
+      expect(await readHealth(store, "upload")).toEqual([
+        { day: "2026-09-01", counts: { stored: 10 } },
+      ]);
+    } finally {
+      await health.flush();
+      putSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects invalid minWriteIntervalMs values", () => {
+    for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+      expect(
+        () =>
+          new StoreHealthCounters(store, {
+            instance: "invalid",
+            minWriteIntervalMs: invalid,
+          }),
+      ).toThrow(RangeError);
+    }
+  });
+
+  it("flushes coalesced health counts immediately without waiting for the interval", async () => {
+    const putSpy = vi.spyOn(store, "put");
+    try {
+      const health = new StoreHealthCounters(store, {
+        instance: "flush-now",
+        now: () => new Date(ts),
+        minWriteIntervalMs: 60_000,
+        onError: (err) => {
+          throw err;
+        },
+      });
+      health.count("upload", "stored");
+      health.count("upload", "duplicate");
+      expect(putSpy).toHaveBeenCalledTimes(0);
+      await health.flush();
+      expect(putSpy).toHaveBeenCalledTimes(1);
+      expect(await readHealth(store, "upload")).toEqual([
+        { day: "2026-09-01", counts: { stored: 1, duplicate: 1 } },
+      ]);
+    } finally {
+      putSpy.mockRestore();
+    }
   });
 });
 
@@ -1627,12 +2152,12 @@ describe("stale sessions and rebuilds (X4.9)", () => {
   it("records the format version that built a session, and lists it stale once the adapter is newer", async () => {
     await submit(pipeline({ formats: at("1") }), upload(HEAD));
     expect((await session())?.normalizer).toMatchObject({
-      name: "@dosu/sessiondb",
+      name: "@dosu/seshi",
       format_version: "1",
     });
     expect((await stale(at("1"))).sessions).toEqual([]);
     expect((await stale(at("1.0.1"))).sessions).toEqual([
-      { agent: "trajectory", session_id: "s1", built_with: "1", current: "1.0.1" },
+      { format: "trajectory", session_id: "s1", built_with: "1", current: "1.0.1" },
     ]);
     // An older server is not newer: nothing to rebuild there.
     expect((await stale(at("0.9"))).sessions).toEqual([]);
@@ -1663,7 +2188,7 @@ describe("stale sessions and rebuilds (X4.9)", () => {
       new TextEncoder().encode(JSON.stringify(older)),
     );
     expect((await stale(formats)).sessions).toEqual([
-      { agent: "trajectory", session_id: "s1", current: "1" },
+      { format: "trajectory", session_id: "s1", current: "1" },
     ]);
   });
 
@@ -1767,5 +2292,81 @@ describe("stale sessions and rebuilds (X4.9)", () => {
     const tiny = META + user("hi") + reply("hello");
     expect((await submit(pipeline(), upload(tiny, 0, { rebuild: true }))).status).toBe("filtered");
     expect((await submit(pipeline(), upload(HEAD, 0, { rebuild: true }))).status).toBe("stored");
+  });
+
+  it("moves active_at forward on later chunks and never moves it back", async () => {
+    const head =
+      META +
+      line({ role: "user", content: "x".repeat(2000), timestamp: "2026-09-01T10:00:00Z" }) +
+      line({ role: "assistant", content: "done", timestamp: "2026-09-01T10:05:00Z" });
+    const active = async () =>
+      (await readMetadata(store, "alice", archiveId("alice", "trajectory", "s1")))?.active_at;
+    const stored = await submit(pipeline(), upload(head));
+    expect(await active()).toBe("2026-09-01T10:05:00.000Z");
+    const later = line({ role: "assistant", content: "more", timestamp: "2026-09-02T08:00:00Z" });
+    const grown = await submit(pipeline(), upload(later, stored.bytes_total));
+    expect(await active()).toBe("2026-09-02T08:00:00.000Z");
+    const earlier = line({
+      role: "assistant",
+      content: "clock went back",
+      timestamp: "2026-09-01T09:00:00Z",
+    });
+    await submit(pipeline(), upload(earlier, grown.bytes_total));
+    expect(await active()).toBe("2026-09-02T08:00:00.000Z");
+  });
+
+  it("judges the whole session again when what shipped names was never stored", async () => {
+    const short = META + user("hi") + reply("hello");
+    const base = {
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      encoding: "jsonl" as const,
+      offset: 0,
+    };
+    const first = await storeSession({ ...base, transcript: short }, { store, formats });
+    expect(first.status).toBe("filtered");
+    const grown = await storeSession(
+      {
+        ...base,
+        transcript: short + reply("y".repeat(2000)),
+        shipped: { records: 3, prefix_sha256: "0".repeat(64) },
+      },
+      { store, formats },
+    );
+    expect(grown).toMatchObject({ status: "stored", records: grown.records_total });
+  });
+
+  it("setVisibility writes nothing when unchanged, returns null when missing, and refuses redacted sessions", async () => {
+    await submit(pipeline(), upload(HEAD));
+    const before = (await readChanges(store, "alice")).entries.length;
+    const same = await setVisibility({
+      store,
+      owner: "alice",
+      format: "trajectory",
+      session_id: "s1",
+      visibility: "org",
+    });
+    expect(same?.visibility).toBe("org");
+    expect((await readChanges(store, "alice")).entries.length).toBe(before);
+    expect(
+      await setVisibility({
+        store,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "nope",
+        visibility: "owner",
+      }),
+    ).toBeNull();
+    await tombstone({ store, owner: "alice", format: "trajectory", session_id: "s1" });
+    await expect(
+      setVisibility({
+        store,
+        owner: "alice",
+        format: "trajectory",
+        session_id: "s1",
+        visibility: "owner",
+      }),
+    ).rejects.toBeInstanceOf(IngestRejected);
   });
 });

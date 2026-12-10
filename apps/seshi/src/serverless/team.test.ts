@@ -2,7 +2,7 @@
  * key the bucket limits, and the shared settings in `config/`. The bucket's permissions are
  * the only roles; a refusal becomes a message. */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliConfigSchema } from "@seshi/config";
@@ -50,7 +50,7 @@ const CLAUDE = `${SMALL.trim()}\n${JSON.stringify({
 })}\n`;
 
 const upload = (session: string): Upload => ({
-  agent: "claude-code",
+  format: "claude-code",
   session_id: session,
   transcript: CLAUDE,
 });
@@ -64,6 +64,9 @@ interface KeyPolicy {
 /** The bucket as one key sees it: the folder store, refusing what the key may not do with
  * `AccessDenied`, as S3 answers 403. */
 class LimitedStore implements Store {
+  /** Every prefix listed, in order. */
+  readonly listed: string[] = [];
+  readonly reads: string[] = [];
   constructor(
     readonly inner: FsStore,
     readonly policy: KeyPolicy,
@@ -75,14 +78,17 @@ class LimitedStore implements Store {
     return this.policy[kind].some((p) => key.startsWith(p));
   }
   async get(key: string) {
+    this.reads.push(key);
     if (!this.may("read", key)) throw new AccessDenied("read", key);
     return this.inner.get(key);
   }
   async stat(key: string) {
+    this.reads.push(key);
     if (!this.may("read", key)) throw new AccessDenied("stat", key);
     return this.inner.stat(key);
   }
   async list(prefix: string, options?: ListOptions) {
+    this.listed.push(prefix);
     if (!this.may("read", prefix) && !this.policy.read.some((p) => p.startsWith(prefix))) {
       throw new AccessDenied("list", prefix);
     }
@@ -103,7 +109,7 @@ class LimitedStore implements Store {
 const member = (owner: string): KeyPolicy => ({ read: [""], write: [`owners/${owner}/`] });
 /** A key that reads and writes only its own folder (and the marker and shared settings). */
 const ownOnly = (owner: string): KeyPolicy => ({
-  read: [`owners/${owner}/`, "seshi.json", "config/", "sessionstorage.json"],
+  read: [`owners/${owner}/`, "seshi.json", "config/"],
   write: [`owners/${owner}/`],
 });
 
@@ -123,7 +129,8 @@ async function laptop(
     includePrivate?: boolean;
     scope?: "mine" | "visible" | "all";
   } = {},
-): Promise<{ bucket: ServerlessBucket; backend: ServerlessBackend }> {
+): Promise<{ bucket: ServerlessBucket; backend: ServerlessBackend; store: LimitedStore }> {
+  const store = new LimitedStore(shared, policy);
   const bucket = await openServerless({
     cli: cliConfigSchema.parse({
       serverless: {
@@ -138,11 +145,16 @@ async function laptop(
     integrations: INTEGRATIONS,
     secrets: options.secrets ?? new MemorySecrets(),
     write: options.write ?? true,
+    includePrivate: options.includePrivate,
     refreshShared: true,
-    store: new LimitedStore(shared, policy),
+    store,
   });
   opened.push(bucket);
-  return { bucket, backend: new ServerlessBackend(bucket, options.includePrivate ?? false) };
+  return {
+    bucket,
+    backend: new ServerlessBackend(bucket),
+    store,
+  };
 }
 
 async function sharedConfig(text: string): Promise<void> {
@@ -188,6 +200,78 @@ describe("two laptops on one bucket (F11.4, F11.5)", () => {
     const all = await curious.backend.listSessions({ owner: "alice" });
     expect(all.sessions.map((s) => s.session_id).sort()).toEqual(["open", "secret"]);
   });
+
+  it("answers sql with the visibility rule search follows", async () => {
+    const bob = await laptop("bob", member("bob"));
+    const sessions = bob.bucket.instance.localSessions("bob", "claimed");
+    await sessions.ingest(upload("open"));
+    await sessions.ingest({ ...upload("private"), visibility: "owner" });
+    // The transcript is from September: outside the default 30 days, inside 400.
+    const request = {
+      sql: "SELECT DISTINCT s.session_id FROM sessions s JOIN events e USING (archive_id) ORDER BY 1",
+      since: "400d",
+    };
+    const alice = await laptop("alice", member("alice"), { scope: "all", write: false });
+    expect((await alice.backend.sql(request)).rows).toEqual([["open"]]);
+    expect((await bob.backend.sql(request)).rows).toEqual([["open"], ["private"]]);
+    const curious = await laptop("alice", member("alice"), {
+      includePrivate: true,
+      scope: "all",
+      write: false,
+    });
+    expect((await curious.backend.sql(request)).rows).toEqual([["open"], ["private"]]);
+    expect((await alice.backend.sql(request)).rows).toEqual([["open"]]);
+  });
+
+  it("refuses a private query at visible scope before reading session data or creating a temporary index", async () => {
+    const privateDirs = () =>
+      readdirSync(tmpdir()).filter((name) => name.startsWith("seshi-private-search-"));
+    const before = privateDirs();
+    const { backend, store } = await laptop("alice", member("alice"), {
+      includePrivate: true,
+      write: false,
+    });
+    const refusal = {
+      exit: 3,
+      code: "search_scope",
+      message: expect.stringContaining('set scope = "all" under [search]'),
+    };
+    await expect(backend.search({ q: "work" })).rejects.toMatchObject(refusal);
+    await expect(backend.sql({ sql: "SELECT 1" })).rejects.toMatchObject(refusal);
+    expect([...store.reads, ...store.listed].filter((key) => key.startsWith("owners/"))).toEqual(
+      [],
+    );
+    expect(privateDirs()).toEqual(before);
+  });
+
+  it("lists only own and org sessions from the index at visible scope, even with include-private", async () => {
+    const bob = await laptop("bob", member("bob"));
+    await bob.bucket.instance.localSessions("bob", "claimed").ingest(upload("flip"));
+    const alice = await laptop("alice", member("alice"), { includePrivate: true, write: false });
+    const listed = async () =>
+      (await alice.backend.searchSessions({ since: "2000-01-01T00:00:00Z" })).sessions.map(
+        (s) => s.session_id,
+      );
+    expect(await listed()).toEqual(["flip"]);
+    // Bob makes it owner-only. Alice's index still holds it until its next refresh.
+    await bob.backend.setVisibility("claude-code", "flip", "owner");
+    expect(await listed()).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "reads the schema of a cold index without catching up (includePrivate=%s)",
+    async (includePrivate) => {
+      const { backend, bucket, store } = await laptop("alice", member("alice"), {
+        includePrivate,
+        write: false,
+      });
+      expect((await backend.sqlSchema()).dialect).toBe("sqlite");
+      expect((await bucket.instance.search?.status())?.ready).toBe(false);
+      expect([...store.reads, ...store.listed].filter((key) => key.startsWith("owners/"))).toEqual(
+        [],
+      );
+    },
+  );
 
   it("fills a page past sessions the viewer may not read", async () => {
     const alice = await laptop("alice", member("alice"));
@@ -241,6 +325,20 @@ describe("two laptops on one bucket (F11.4, F11.5)", () => {
     expect(found.results.map((r) => `${r.owner}/${r.session_id}`)).toEqual(["bob/b1"]);
   });
 
+  it("explains why include-private adds nothing at mine scope", async () => {
+    const { backend } = await laptop("bob", ownOnly("bob"), {
+      scope: "mine",
+      includePrivate: true,
+      write: false,
+    });
+    await expect(backend.search({ q: "work" })).rejects.toMatchObject({
+      exit: 3,
+      code: "search_scope",
+      message:
+        'This index holds only your sessions (search.scope = "mine"). --include-private has nothing more to show.',
+    });
+  });
+
   it("forgets other owners' sessions when the scope narrows to mine", async () => {
     const alice = await laptop("alice", member("alice"));
     await alice.bucket.instance.localSessions("alice", "claimed").ingest(upload("a1"));
@@ -253,6 +351,35 @@ describe("two laptops on one bucket (F11.4, F11.5)", () => {
     const narrow = await laptop("bob", ownOnly("bob"), { scope: "mine" });
     const after = await narrow.backend.search({ q: "auth flow" });
     expect(after.results.map((r) => `${r.owner}/${r.session_id}`)).toEqual(["bob/b1"]);
+  });
+
+  it("answers a session uploaded a moment after it caught up, listing only its own feed when nothing is new", async () => {
+    const alice = await laptop("alice", member("alice"));
+    const bob = await laptop("bob", member("bob"));
+    await bob.bucket.instance.localSessions("bob", "claimed").ingest(upload("b1"));
+    const sessions = alice.bucket.instance.localSessions("alice", "claimed");
+    await sessions.ingest(upload("a1"));
+    const ids = async () =>
+      (await alice.backend.search({ q: "auth flow" })).results
+        .map((r) => `${r.owner}/${r.session_id}`)
+        .sort();
+    expect(await ids()).toEqual(["alice/a1", "bob/b1"]);
+
+    // Nothing new: well within two indexer intervals, one listing of alice's own feed.
+    alice.store.listed.length = 0;
+    expect(await ids()).toEqual(["alice/a1", "bob/b1"]);
+    expect(alice.store.listed).toEqual(["owners/alice/changes/"]);
+
+    // Uploaded seconds after the last catch-up: search and sql see it on the next call.
+    await sessions.ingest(upload("a2"));
+    expect(await ids()).toEqual(["alice/a1", "alice/a2", "bob/b1"]);
+    await sessions.ingest(upload("a3"));
+    const sql = "SELECT session_id FROM sessions WHERE owner = 'alice' ORDER BY 1";
+    expect((await alice.backend.sql({ sql, since: "400d" })).rows).toEqual([
+      ["a1"],
+      ["a2"],
+      ["a3"],
+    ]);
   });
 
   it("refuses to write with a key that cannot write its own folder", async () => {
@@ -315,6 +442,39 @@ describe("shared settings (F11.6)", () => {
       `[worker] in ${shared.url}/config/seshi.toml`,
       `[store] in ${shared.url}/config/seshi.toml`,
     ]);
+  });
+
+  it("keeps its own SQLite index when the server's shared config says lance (F10.6)", async () => {
+    // The server's keys for its index are secrets a laptop cannot resolve, and never needs.
+    await sharedConfig(
+      '[search]\nbackend = "lance"\n[search.lance]\nuri = "s3://index/x"\ncredentials = { access_key_id = { env = "NOT_HERE" }, secret_access_key = { env = "NOR_HERE" } }\n',
+    );
+    const alice = await laptop("alice", member("alice"));
+    expect(alice.bucket.instance.config.search.backend).toBe("sqlite");
+    expect(alice.bucket.instance.search?.shared).toBe(false);
+    expect(alice.bucket.ignored).toEqual([
+      `search.backend in ${shared.url}/config/seshi.toml: a server setting; this machine keeps its own SQLite index`,
+      `search.lance in ${shared.url}/config/seshi.toml: a server setting; this machine keeps its own SQLite index`,
+    ]);
+  });
+
+  it("answers sql over its own index, ignoring the server's members setting (T11)", async () => {
+    await sharedConfig(
+      '[search]\nbackend = "lance"\n[search.sql]\nmembers = true\ntimeout = "5s"\n',
+    );
+    const alice = await laptop("alice", member("alice"));
+    expect(alice.bucket.ignored).toContain(
+      `search.sql.members in ${shared.url}/config/seshi.toml: a server setting`,
+    );
+    expect(alice.bucket.instance.sql?.settings).toMatchObject({ workers: 1, timeout: 5_000 });
+    await alice.bucket.instance.localSessions("alice", "claimed").ingest(upload("s1"));
+    // The transcript is from September: outside the default 30 days, inside 400.
+    const sql = "SELECT owner, agent FROM sessions";
+    expect((await alice.backend.sql({ sql })).rows).toEqual([]);
+    const answer = await alice.backend.sql({ sql, since: "400d" });
+    expect(answer.rows).toEqual([["alice", "claude-code"]]);
+    expect(answer.scope).toMatchObject({ as: "alice", role: "local" });
+    expect((await alice.backend.sqlSchema()).dialect).toBe("sqlite");
   });
 
   it("holds writes when the bucket's copy fails its checks and there is no good one", async () => {
@@ -408,6 +568,17 @@ describe("model review without a key (F11)", () => {
     expect(alice.bucket.review.missing).toEqual([]);
   });
 
+  it("stands its own stored key in for a key the server stores for the bucket's policies", async () => {
+    const stored = `[review]\nrequired = true\n[[review.policies]]\nid = "team"\ndecision = { api_key = { stored = "team-anthropic" } }\n`;
+    await sharedConfig(stored);
+    const reader = await laptop("alice", member("alice"), { write: false });
+    expect(reader.bucket.review.missing).toEqual([{ policy: "team", provider: "anthropic" }]);
+    const secrets = new MemorySecrets();
+    await saveReviewKey(secrets, "anthropic", "sk-test");
+    const alice = await laptop("alice", member("alice"), { secrets });
+    expect(alice.bucket.review.missing).toEqual([]);
+  });
+
   it("sends no laptop's key to an endpoint the shared config names", async () => {
     await sharedConfig(
       '[[review.policies]]\nid = "team"\ndecision = { api_key = { env = "AWS_SECRET_ACCESS_KEY" }, base_url = "https://elsewhere.example" }\n',
@@ -419,7 +590,7 @@ describe("model review without a key (F11)", () => {
       env: { AWS_SECRET_ACCESS_KEY: "laptop-secret" },
     });
     await expect(held).rejects.toMatchObject({ code: "shared_settings" });
-    await expect(held).rejects.toThrow(/may not send each laptop's key to an endpoint it names/);
+    await expect(held).rejects.toThrow(/may not send each machine's key to an endpoint it names/);
   });
 
   it("lets a laptop's own config name an endpoint for its key", async () => {
@@ -439,6 +610,20 @@ describe("model review without a key (F11)", () => {
     await sharedConfig(POLICY);
     const alice = await laptop("alice", member("alice"));
     expect(alice.bucket.review).toMatchObject({ required: false, missing: [{ policy: "team" }] });
+    await alice.bucket.instance.localSessions("alice", "claimed").ingest(upload("s1"));
+    const reviews = await listReviews(shared, "alice", archiveId("alice", "claude-code", "s1"));
+    expect(reviews.map((r) => r.decision)).toEqual(["skipped"]);
+  });
+
+  it("skips a decision-model policy without its key, as it does an LLM's", async () => {
+    await sharedConfig(
+      '[[review.policies]]\nid = "jev"\ndecision = { provider = "typesafe", api_key = { env = "TYPESAFE_API_KEY" } }\nredactor = { provider = "anthropic", api_key = { env = "ANTHROPIC_API_KEY" } }\n',
+    );
+    const alice = await laptop("alice", member("alice"));
+    expect(alice.bucket.review).toMatchObject({
+      required: false,
+      missing: [{ provider: "typesafe" }, { provider: "anthropic" }],
+    });
     await alice.bucket.instance.localSessions("alice", "claimed").ingest(upload("s1"));
     const reviews = await listReviews(shared, "alice", archiveId("alice", "claude-code", "s1"));
     expect(reviews.map((r) => r.decision)).toEqual(["skipped"]);
