@@ -23,11 +23,12 @@ import {
   placeKeys,
   placeOf,
   placesFor,
+  releaseHolds,
   repoName,
   repoRemote,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
-import { placeKey } from "./state";
+import { type CaptureState, placeKey, type SessionState, STATE_SCHEMA } from "./state";
 
 let dir: string;
 beforeEach(() => {
@@ -173,6 +174,48 @@ describe("the readings a session records", () => {
     const back = placesFor(kept, elsewhere, [wt]);
     expect(back.moved).toBeUndefined();
     expect(placeKeys(back.read)?.[wt]).toBe(a);
+  });
+});
+
+describe("releasing a held session", () => {
+  it("records its folder as it reads now, on the session and the rest of its conversation", () => {
+    write("wt/.git/HEAD", "ref: refs/heads/main\n");
+    const wt = join(dir, "wt");
+    const a = placeKey(placeOf(wt)) as string;
+    // A repo is known by its git folder's inode and creation time, not its device.
+    expect(placeOf(wt).repo?.id).toMatch(/^\d+:\d+$/);
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: {
+        "fake:p": { agent: "fake", session_id: "p", first_seen: "x", places: { [wt]: a } },
+        "fake:c": { agent: "fake", session_id: "c", first_seen: "x", parent_session_id: "p" },
+        "fake:g": {
+          agent: "fake",
+          session_id: "g",
+          first_seen: "x",
+          parent_session_id: "c",
+          places: { [wt]: a },
+        },
+        "fake:other": { agent: "fake", session_id: "other", first_seen: "x", places: { [wt]: a } },
+      },
+    };
+    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState)).toEqual([]);
+    // Another repo at the path: the child releases its parent's record and its subagent's.
+    renameSync(join(dir, "wt/.git"), join(dir, "aside"));
+    write("wt/.git/HEAD", "ref: refs/heads/main\n");
+    const b = placeKey(placeOf(wt)) as string;
+    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState)).toEqual([
+      { folder: wt, was: [a], now: b },
+    ]);
+    expect(state.sessions["fake:p"]?.places).toEqual({ [wt]: b });
+    expect(state.sessions["fake:g"]?.places).toEqual({ [wt]: b });
+    // Another conversation keeps its hold.
+    expect(state.sessions["fake:other"]?.places).toEqual({ [wt]: a });
+    // In no repo now: the record goes.
+    rmSync(join(dir, "wt/.git"), { recursive: true, force: true });
+    releaseHolds(state, state.sessions["fake:p"] as SessionState);
+    expect(state.sessions["fake:p"]?.places).toBeUndefined();
   });
 });
 

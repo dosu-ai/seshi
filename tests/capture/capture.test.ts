@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -1955,6 +1956,38 @@ describe("seshi upload (F8.1)", () => {
     rmSync(wt, { recursive: true, force: true });
     await skipped();
     expect(await stored()).toBeNull();
+  });
+
+  it("releases a held session when asked, judging it where its folder is now", async () => {
+    mkdirSync(join(project, ".git"), { recursive: true });
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    // Another repo at the same path (a fresh clone): the session is held.
+    renameSync(join(project, ".git"), join(machine.dir, "first-git"));
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    appendFileSync(file, TAIL);
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
+    const held = await machine.seshi(["capture", "status", "--session", SESSION]);
+    expect(held.out).toContain("seshi capture resend --session --release");
+    // Asked for: accepted where it is now, and sent whole.
+    const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain(`released ${project}: another repo at the same path now`);
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    expect(await stored()).toMatchObject({ status: "stored" });
+    // Asked again: nothing is held.
+    const again = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(again.out).toContain("Not held: nothing to release.");
+  });
+
+  it("takes --release only with resend --session", async () => {
+    const run = await machine.seshi(["capture", "resend", "--all", "--release"]);
+    expect(run.code).toBe(2);
+    expect(run.err).toContain("--release goes only with resend --session");
   });
 
   it("holds a session a hook skipped in another repo when a manual upload runs before the uploader", async () => {

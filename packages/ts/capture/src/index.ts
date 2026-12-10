@@ -40,6 +40,8 @@ export {
   placeOf,
   placesFor,
   REPO_CONFIG,
+  type Released,
+  releaseHolds,
 } from "./place";
 export {
   type CaptureRules,

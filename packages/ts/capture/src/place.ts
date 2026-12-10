@@ -25,7 +25,7 @@ import {
   type RepoConfig,
   within,
 } from "./rules";
-import { placeKey } from "./state";
+import { type CaptureState, keptPlaces, placeKey, type SessionState, sessionKey } from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -298,12 +298,13 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
-/** The identity on disk of a repo's shared git folder (device, inode, birth time), so another repo
- * cloned at the same path doesn't match. */
+/** The identity on disk of a repo's shared git folder (inode, birth time), so another repo cloned
+ * at the same path doesn't match. Not its device: that number changes under Docker's overlay, a
+ * recreated devcontainer, network mounts and WSL drives, with the same folder. */
 function gitFolderId(commonDir: string): string | undefined {
   try {
     const at = statSync(commonDir, { bigint: true });
-    return `${at.dev}:${at.ino}:${at.birthtimeNs}`;
+    return `${at.ino}:${at.birthtimeNs}`;
   } catch {
     return undefined;
   }
@@ -429,6 +430,58 @@ export function readingsToKeep<T extends readonly [string | undefined, Place]>(
     const keys = f === undefined ? undefined : kept?.[f];
     return !keys?.length || keys.includes(placeKey(now) ?? "");
   });
+}
+
+/** A folder whose repo is no longer the one recorded for it: what was recorded, and what it is now
+ * (none outside a repo). */
+export interface Released {
+  folder: string;
+  was: string[];
+  now?: string;
+}
+
+/** Release `session`'s hold (`seshi capture resend --release`): each folder it goes by (its
+ * records and its parents') that reads as another repo now is recorded as it reads now, on the
+ * session and the rest of its conversation (parents and subagents), or forgotten when it is in no
+ * repo. What it released. */
+export function releaseHolds(state: CaptureState, session: SessionState): Released[] {
+  const released = Object.entries(keptPlaces(state, session.agent, session)).flatMap(
+    ([folder, keys]) => {
+      const now = placeKey(placeOf(folder));
+      const was = keys.filter((key) => key !== now);
+      return was.length > 0 ? [{ folder, was, ...(now !== undefined ? { now } : {}) }] : [];
+    },
+  );
+  if (released.length === 0) return [];
+  const family = new Set<SessionState>([session]);
+  for (let id = session.parent_session_id; id !== undefined; ) {
+    const parent = state.sessions[sessionKey(session.agent, id)];
+    if (!parent || family.has(parent)) break;
+    family.add(parent);
+    id = parent.parent_session_id;
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    const ids = new Set([...family].map((s) => s.session_id));
+    for (const other of Object.values(state.sessions)) {
+      if (other.agent !== session.agent || family.has(other)) continue;
+      if (other.parent_session_id !== undefined && ids.has(other.parent_session_id)) {
+        family.add(other);
+        grew = true;
+      }
+    }
+  }
+  for (const member of family) {
+    const places = member.places;
+    if (!places) continue;
+    for (const { folder, now } of released) {
+      if (places[folder] === undefined) continue;
+      if (now !== undefined) places[folder] = now;
+      else delete places[folder];
+    }
+    if (Object.keys(places).length === 0) delete member.places;
+  }
+  return released;
 }
 
 /** Where a session is judged: `folder` now (`place`), its other and recorded folders now (`seen`),

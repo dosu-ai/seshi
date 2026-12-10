@@ -14,9 +14,11 @@ import {
   keptPlaces,
   otherFolders,
   placesFor,
+  type Released,
   readSpool,
   readState,
   rebuildKey,
+  releaseHolds,
   type SessionState,
   StateUnreadable,
   sessionKey,
@@ -75,7 +77,7 @@ const USAGE = [
   "       seshi capture resume",
   "       seshi capture off|on [--session [<id>]] [--agent <agent>]",
   "       seshi capture off|on --path <folder>",
-  "       seshi capture resend --all | --session [<id>] [--agent <agent>]",
+  "       seshi capture resend --all | --session [<id>] [--agent <agent>] [--release]",
 ].join("\n");
 
 interface Args {
@@ -87,6 +89,8 @@ interface Args {
   command?: string;
   keepCommands?: string[];
   all?: boolean;
+  /** `resend --session --release`: accept where a held session's folders are now. */
+  release?: boolean;
   "dry-run"?: boolean;
   /** Install in a repository, for its Claude Code cloud sessions (`capture-cloud.ts`). */
   cloud?: boolean;
@@ -154,6 +158,9 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
       }
       case "--all":
         args.all = true;
+        break;
+      case "--release":
+        args.release = true;
         break;
       case "--dry-run":
         args["dry-run"] = true;
@@ -264,6 +271,9 @@ export async function run(ctx: CommandContext): Promise<number> {
   const [sub, ...argv] = rest;
   const parsed = parseCaptureArgs(argv);
   if (typeof parsed === "string") return helpOrUsageError(ctx, json, parsed, USAGE);
+  if (parsed.release && (sub !== "resend" || parsed.session === undefined)) {
+    return helpOrUsageError(ctx, json, "--release goes only with resend --session", USAGE);
+  }
   if (parsed["dry-run"] && sub !== "install") {
     return helpOrUsageError(ctx, json, "--dry-run goes only with install", USAGE);
   }
@@ -1410,10 +1420,13 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const marked: string[] = [];
   const fromStore: SessionState[] = [];
   const skipped: { key: string; reason: string }[] = [];
+  let released: Released[] = [];
   await updateState(paths, (st) => {
     for (const key of keys) {
       const session = st.sessions[key];
       if (!session) continue;
+      // Asked for: where its folders are now is accepted, and the current rules judge it there.
+      if (args.release) released = releaseHolds(st, session);
       // Excluded for good: sent again only when asked for by name (the org's list may have
       // changed since); judged again then, and kept again if an entry still names it.
       if (session.excluded !== undefined && args.all) {
@@ -1429,7 +1442,10 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       const storeOnly = key === inStore && (!session.path || !existsSync(session.path));
       const reason = notResendable(st, session, !storeOnly);
       if (reason) {
-        skipped.push({ key, reason });
+        // Released and never sent: the uploader judges it as any other session.
+        if (!(released.length > 0 && reason === "never uploaded from here")) {
+          skipped.push({ key, reason });
+        }
         continue;
       }
       if (storeOnly) {
@@ -1445,24 +1461,50 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       delete session.excluded;
       marked.push(key);
     }
-    return marked.length > 0;
+    return marked.length > 0 || released.length > 0;
   });
-  if (marked.length > 0) {
+  if (marked.length > 0 || released.length > 0) {
     appendSpool(paths, { v: 1, kind: "wake", at: now.toISOString() });
     await startUploader(ctx, paths);
   }
   const style = await styleFor(ctx, { json });
-  emit(ctx, json, { resending: marked, skipped }, () => [
-    marked.length > 0
-      ? `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`
-      : "Nothing to resend.",
-    ...fromStore.map(
-      (s) =>
-        `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; seshi upload --all --agent ${s.agent} sends it`,
-    ),
-    ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${s.reason}`),
-  ]);
-  if (!args.all && marked.length === 0) return EXIT.conflict;
+  const repoOf = (key: string | undefined) => {
+    if (key === undefined) return null;
+    const [root, , checkouts] = JSON.parse(key) as [string | null, unknown, string[]];
+    return root ?? checkouts[0] ?? null;
+  };
+  const releases = released.map(({ folder, was, now }) => ({
+    folder,
+    was: was.map(repoOf),
+    now: repoOf(now),
+  }));
+  emit(
+    ctx,
+    json,
+    { resending: marked, skipped, ...(args.release ? { released: releases } : {}) },
+    () => [
+      ...releases.map(
+        (r) =>
+          `${style.status("released", "success")} ${printable(r.folder)}: ${
+            r.was.every((w) => w === r.now)
+              ? "another repo at the same path now"
+              : `was in ${r.was.map((w) => (w ? printable(w) : "no repo")).join(", ")}, now ${r.now ? `in ${printable(r.now)}` : "in no repo"}`
+          }`,
+      ),
+      ...(args.release && releases.length === 0 ? ["Not held: nothing to release."] : []),
+      marked.length > 0
+        ? `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`
+        : releases.length > 0
+          ? "Its uploads resume, judged by the rules where it is now."
+          : "Nothing to resend.",
+      ...fromStore.map(
+        (s) =>
+          `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; seshi upload --all --agent ${s.agent} sends it`,
+      ),
+      ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${s.reason}`),
+    ],
+  );
+  if (!args.all && marked.length === 0 && released.length === 0) return EXIT.conflict;
   return EXIT.ok;
 }
 

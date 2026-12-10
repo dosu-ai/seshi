@@ -456,7 +456,7 @@ const folderMoved: LevelRule = (input) =>
     : {
         capture: false,
         level: "unknown",
-        reason: `${input.moved} is no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume it, or start a new session`,
+        reason: `${input.moved} is no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume it, accept where it is now with seshi capture resend --session --release, or start a new session`,
       };
 
 const sessionOff: LevelRule = (input) =>

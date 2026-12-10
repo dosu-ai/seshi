@@ -558,8 +558,13 @@ a hook has seen). A chat in the Antigravity app with no project, its default, na
 either, so none of it is captured. Nor is more of a session whose folder no longer reads as the
 repo seshi saw it in (a worktree removed before its upload, another checkout at its path): it is
 held until the folder is that repo again. Recreating the worktree from the same checkout resumes
-it; a fresh clone at that path doesn't, and `seshi capture resend --session` doesn't release it: a
-new session is captured as usual. See [config.md](config.md#the-clis-config) for the settings.
+it; a fresh clone at that path doesn't. `seshi capture resend --session [<id>] --release` accepts
+where its folders are now: it records them as they read now, for the session and the rest of its
+conversation (parents and subagents), and the current rules judge it there, so asking is a choice
+to let them. A plain `resend --session` doesn't release it, and a new session is captured as usual.
+A repo is known by its path and its git folder's inode and creation time, not by the device it is
+on, which Docker's overlay, recreated devcontainers, network mounts and WSL drives can renumber.
+See [config.md](config.md#the-clis-config) for the settings.
 
 ```sh
 seshi capture off --session         # this session (from inside the agent: the /session-capture skill)
