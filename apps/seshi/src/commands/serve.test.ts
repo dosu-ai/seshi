@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type ServerConfig, serverConfigSchema } from "@seshi/config";
@@ -18,10 +18,15 @@ import { requestBodyCap } from "./serve";
 import { configFlags, serveSettings } from "./serve-settings";
 
 let dir: string;
+/** The connections `slowUpload` opened, closed after each test, also one that failed early. */
+const sockets: Socket[] = [];
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "seshi-serve-"));
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  for (const socket of sockets.splice(0)) socket.destroy();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const MAIN = join(import.meta.dirname, "..", "main.ts");
 
@@ -54,8 +59,10 @@ async function boot(
 }
 
 /** An upload to `port` that sends its headers now and its body on `finish()`: a request in flight
- * for as long as the test wants. `inFlight` settles once the server has taken it (its `100
- * Continue`, or an earlier answer), so a signal sent after it finds the request in flight. */
+ * for as long as the test wants. `inFlight` settles on the server's `100 Continue`, which Bun
+ * (1.4) sends once the handler starts reading the body, not when it has read the headers: a
+ * signal sent after it finds the request in the handler. An answer or a close before it fails
+ * `inFlight`, saying so. */
 function slowUpload(port: string): {
   inFlight: Promise<void>;
   response: Promise<number | "closed">;
@@ -75,10 +82,13 @@ function slowUpload(port: string): {
       line({ role: "assistant", content: "stored at last", timestamp: "2026-11-01T10:00:01Z" }),
   });
   const socket = connect(Number(port), "127.0.0.1");
+  sockets.push(socket);
   let received = "";
   let taken = () => {};
-  const inFlight = new Promise<void>((resolve) => {
+  let missed = (_: Error) => {};
+  const inFlight = new Promise<void>((resolve, reject) => {
     taken = resolve;
+    missed = reject;
   });
   const response = new Promise<number | "closed">((resolve) => {
     socket.on("data", (chunk) => {
@@ -86,13 +96,13 @@ function slowUpload(port: string): {
       if (received.includes(" 100 Continue")) taken();
       const status = /HTTP\/1\.1 (?!100 )(\d{3})/.exec(received)?.[1];
       if (status !== undefined) {
-        taken();
+        missed(new Error(`the server answered ${status} before it took the upload in`));
         resolve(Number(status));
         socket.end();
       }
     });
     const closed = () => {
-      taken();
+      missed(new Error("the connection closed before the server took the upload in"));
       resolve("closed");
     };
     socket.on("close", closed);
