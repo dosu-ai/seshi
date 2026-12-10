@@ -452,6 +452,8 @@ interface Sent {
   result: StoreSessionResult;
   redacted: { text: string; carried?: Record<string, unknown> };
   keptLength: boolean;
+  /** The sessions the upload embeds (`CaptureAgent.embedded`). */
+  embedded?: string[];
 }
 
 /** What an answer leads to: the state changes to save after it, in order, then whether to send
@@ -1074,8 +1076,10 @@ export class Uploader {
           }
         }
         // An excluded session with no file of its own (one in an agent's database) stays recorded:
-        // forgotten, a later sweep would find it as new and judge it again.
+        // forgotten, a later sweep would find it as new and judge it again. So does one turned
+        // off whose agent keeps its own store, which turning it off took seshi's copy of.
         if (!session.path && session.excluded?.entry !== undefined) continue;
+        if (session.toggle === "off" && this.agents.get(session.agent)?.stored) continue;
         const gone = session.path
           ? !existsSync(session.path)
           : now.getTime() - Date.parse(session.first_seen) > 24 * 3600 * SECOND;
@@ -1774,7 +1778,8 @@ export class Uploader {
       upload,
       replacing || rebuild ? { retractSecret: secret } : {},
     );
-    return { result, redacted, keptLength };
+    const embedded = await agent.embedded?.(redacted.text, upload.session_id).catch(() => []);
+    return { result, redacted, keptLength, ...(embedded?.length ? { embedded } : {}) };
   }
 
   private onAccepted(attempt: Attempt, sent: Sent, path: string, retry: Retry): Handled {
@@ -1790,6 +1795,9 @@ export class Uploader {
             s.stored_at = s.uploaded_at;
           }
           s.stored = stored;
+          if (stored && sent.embedded) {
+            s.embedded = [...new Set([...(s.embedded ?? []), ...sent.embedded])];
+          }
           s.last_status = result.status;
           s.uploaded_at = now;
           if (result.status === "stored") s.stored_at = now;
@@ -1926,6 +1934,7 @@ export class Uploader {
       if (s.sent) s.generation = (s.generation ?? 0) + 1;
       for (const field of [
         "secret",
+        "embedded",
         "sent",
         "stored",
         "file_offset",
@@ -1954,6 +1963,10 @@ export class Uploader {
     }
     try {
       const sink = await this.getSink();
+      // What its uploads embedded goes first, under the same secret: a retry finds it gone.
+      for (const embedded of session.embedded ?? []) {
+        await sink.retract(agent.format, embedded, session.secret);
+      }
       const outcome = await sink.retract(agent.format, uploadId(session), session.secret);
       if (outcome === "absent" && session.stored) {
         const text = `${uploadId(session)} was stored from here, but the server has no such session for this credential's owner (was it uploaded under another username?); remove it with seshi sessions rm, or ask an admin`;

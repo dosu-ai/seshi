@@ -1,10 +1,19 @@
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readDevinSession, storedDevinSessions } from "./db";
+import { embeddedDevinSessions } from "./embedded";
 import { devinDataDir } from "./paths";
-import { addDevinNodes, devinExport, devinFixture, devinMessage, writeDevinDb } from "./testing";
+import {
+  addDevinNodes,
+  type DevinNode,
+  devinExport,
+  devinFixture,
+  devinMessage,
+  writeDevinDb,
+} from "./testing";
 
 type Step = Record<string, unknown> & { observation?: { results: Record<string, unknown>[] } };
 
@@ -16,6 +25,7 @@ const KEY = "dawn-lilac.0123abcd";
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "seshi-devin-"));
   writeDevinDb(database(), [devinFixture("dawn-lilac")]);
+  writeFileSync(join(devinDataDir(host()), "installation_id"), "0123abcd-1111-2222");
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
@@ -71,6 +81,99 @@ describe("a Devin session rebuilt from its database", () => {
     expect(flags).toEqual([false, false, true, false, true, false]);
   });
 
+  it("embeds a subagent's own subagents under it, and names each as the store files it", () => {
+    expect(embeddedDevinSessions(readDevinSession(host(), KEY).transcript, KEY)).toEqual([
+      `${KEY}/95c17052`,
+    ]);
+    // Subagent 95c17052 runs a subagent of its own.
+    const rows = devinFixture("dawn-lilac");
+    const at = 1796774900;
+    const node = (id: number, parent: number | null, message: Record<string, unknown>) =>
+      ({
+        node_id: id,
+        parent_node_id: parent,
+        chat_message: message,
+        metadata: null,
+        created_at: at,
+      }) as DevinNode;
+    writeDevinDb(database(), [
+      {
+        ...rows,
+        session: { ...rows.session, id: "nested-one" },
+        message_nodes: [
+          ...rows.message_nodes,
+          node(200, 47, {
+            role: "assistant",
+            content: "",
+            tool_calls: [{ id: "call-b", name: "run_subagent", arguments: { task: "count" } }],
+            metadata: {},
+          }),
+          node(201, 200, {
+            role: "tool",
+            content: "Subagent agent_id=b2b2b2b2 completed successfully: two lines",
+            tool_call_id: "call-b",
+            metadata: { extensions: { "subagent/agent_id": "b2b2b2b2" } },
+          }),
+          devinMessage(300, null, "user", "Count the lines of calc.py.", at),
+          devinMessage(301, 300, "assistant", "Two.", at),
+        ],
+        subagent_heads: [
+          { agent_id: "95c17052", chain_node_id: 201, updated_at: at },
+          { agent_id: "b2b2b2b2", chain_node_id: 301, updated_at: at },
+        ],
+      },
+    ]);
+    const key = "nested-one.0123abcd";
+    const { transcript } = readDevinSession(host(), key);
+    const [outer] = JSON.parse(transcript).subagent_trajectories;
+    expect(outer.trajectory_id).toBe("95c17052");
+    expect(outer.subagent_trajectories).toHaveLength(1);
+    expect(outer.subagent_trajectories[0]).toMatchObject({ trajectory_id: "b2b2b2b2" });
+    expect(outer.subagent_trajectories[0].steps.map((s: Step) => s.message)).toEqual([
+      "Count the lines of calc.py.",
+      "Two.",
+    ]);
+    expect(embeddedDevinSessions(transcript, key)).toEqual([
+      `${key}/95c17052`,
+      `${key}/95c17052/b2b2b2b2`,
+    ]);
+  });
+
+  it("joins a tool's result to its call past a message Devin wrote in between", () => {
+    const at = 1796775000;
+    addDevinNodes(database(), "dawn-lilac", [
+      {
+        node_id: 400,
+        parent_node_id: 69,
+        chat_message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call-x", name: "exec", arguments: { command: "ls" } }],
+          metadata: {},
+        },
+        metadata: null,
+        created_at: at,
+      },
+      devinMessage(401, 400, "user", "Also check the tests.", at),
+      {
+        node_id: 402,
+        parent_node_id: 401,
+        chat_message: { role: "tool", content: "calc.py", tool_call_id: "call-x", metadata: {} },
+        metadata: null,
+        created_at: at,
+      },
+      devinMessage(403, 402, "assistant", "Done.", at),
+    ]);
+    const calling = read().steps.find((s: Step) =>
+      (s.tool_calls as { tool_call_id: string }[] | undefined)?.some(
+        (c) => c.tool_call_id === "call-x",
+      ),
+    ) as Step;
+    expect(calling.observation?.results).toEqual([
+      { source_call_id: "call-x", content: "calc.py" },
+    ]);
+  });
+
   it("keeps what a compaction summarized, and the words the person typed for a skill", () => {
     // Recorded live: /session-capture status, a turn, then /compact, which leaves only the
     // summary on the head's own path.
@@ -117,9 +220,9 @@ describe("a Devin session rebuilt from its database", () => {
     expect(read().agent.version).toBe("3000.16.16");
   });
 
-  it("reads the database where DEVIN_SESSIONS_DIR moved it", () => {
+  it("reads the database where DEVIN_SESSIONS_DIR moved it, in its cli folder as Devin does", () => {
     const moved = join(home, "elsewhere");
-    writeDevinDb(join(moved, "sessions.db"), [
+    writeDevinDb(join(moved, "cli", "sessions.db"), [
       {
         ...devinFixture("dawn-lilac"),
         session: { ...devinFixture("dawn-lilac").session, id: "moved-one" },
@@ -128,23 +231,35 @@ describe("a Devin session rebuilt from its database", () => {
     const env = { DEVIN_SESSIONS_DIR: moved };
     const moved_ = readDevinSession({ ...host(), env }, "moved-one.0123abcd");
     expect(JSON.parse(moved_.transcript).extra.devin_session).toBe("moved-one");
+    // A relative one is Devin's from the folder it runs in.
+    const relative = { DEVIN_SESSIONS_DIR: "elsewhere", DEVIN_PROJECT_DIR: home };
+    const fromProject = readDevinSession({ ...host(), env: relative }, "moved-one.0123abcd");
+    expect(JSON.parse(fromProject.transcript).extra.devin_session).toBe("moved-one");
   });
 
   it("refuses a database without Devin's tables, saying which", () => {
     const other = join(home, "other");
-    mkdirSync(other);
-    writeFileSync(join(other, "sessions.db"), "");
+    mkdirSync(join(other, "cli"), { recursive: true });
+    writeFileSync(join(other, "cli", "sessions.db"), "");
     expect(() => readDevinSession({ ...host(), env: { DEVIN_SESSIONS_DIR: other } }, KEY)).toThrow(
       /not a Devin CLI session database seshi can read \(no sessions\.id/,
     );
     expect(() => readDevinSession(host(), "no-such-session")).toThrow(/no Devin session/);
+    // A release without a column every read needs says which.
+    const db = new Database(database());
+    db.run("ALTER TABLE sessions DROP COLUMN workspace_dirs");
+    db.close();
+    expect(() => readDevinSession(host(), KEY)).toThrow(/\(no sessions\.workspace_dirs\)/);
   });
 });
 
 describe("Devin's stored sessions, for the sweep", () => {
   it("lists a session again once a resumed turn changes it, and keeps an unchanged copy", () => {
     const [first] = storedDevinSessions(host(), 0);
-    expect(first.info).toMatchObject({ session_id: "dawn-lilac", cwd: "/Users/dev/code/calc" });
+    expect(first.info).toMatchObject({
+      session_id: "dawn-lilac.0123abcd",
+      cwd: "/Users/dev/code/calc",
+    });
     const copy = first.transcript();
     expect(first.transcript(copy)).toBe(copy);
     // Nothing changed since: none listed.
@@ -166,6 +281,11 @@ describe("Devin's stored sessions, for the sweep", () => {
       "3FA2C1D0-1111-2222-3333-444455556666",
     );
     expect(storedDevinSessions(host(), 0)[0].info.session_id).toBe("dawn-lilac.3fa2c1d0");
+  });
+
+  it("refuses to key sessions before Devin wrote its install id", () => {
+    rmSync(join(devinDataDir(host()), "installation_id"));
+    expect(() => storedDevinSessions(host(), 0)).toThrow(/no Devin install id/);
   });
 
   it("finds none where Devin keeps no database", () => {

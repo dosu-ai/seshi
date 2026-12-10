@@ -339,6 +339,7 @@ export const DEVIN_CAPTURE: CaptureAgent = {
   // Sessions no hook handed over, read from Devin's database. Imported here, not at the top:
   // `seshi hook` loads this module and never sweeps.
   stored: async (host, sinceMs) => (await import("./db")).storedDevinSessions(host, sinceMs),
+  embedded: async (text, id) => (await import("./embedded")).embeddedDevinSessions(text, id),
   installer: devinInstaller,
   redactToolCalls: redactDevinToolCalls,
 };

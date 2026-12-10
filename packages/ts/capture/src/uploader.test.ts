@@ -2793,6 +2793,53 @@ describe("retraction (F9.7)", () => {
     expect(session().secret).not.toBe(secret);
   });
 
+  it("retracts the sessions an upload embedded with it, under its secret", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    const embedding: CaptureAgent = { ...agent, embedded: async (_text, id) => [`${id}/sub`] };
+    await uploader({ agents: [embedding] }).pass();
+    const secret = session().secret as string;
+    expect(session().embedded).toEqual(["s1/sub"]);
+    // The store files an embedded session under its document's secret.
+    server.sessions.set("s1/sub", { text: "", hash: retractHash(secret) });
+    await turnOff();
+    await uploader({ agents: [embedding] }).pass();
+    expect(server.retractions).toEqual([
+      { id: "s1/sub", secret },
+      { id: "s1", secret },
+    ]);
+    expect(server.sessions.get("s1/sub")?.gone).toBe(true);
+    expect(session().embedded).toBeUndefined();
+  });
+
+  it("keeps a session turned off whose agent keeps its own store, so its sweep sends nothing", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    const text = readFileSync(transcript(), "utf8");
+    const storing: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        {
+          info: { session_id: "s1", cwd: dir },
+          updatedMs: clock.getTime(),
+          transcript: () => text,
+        },
+      ],
+    };
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: new Date(clock.getTime() - 3600_000).toISOString() };
+    });
+    hooked();
+    await uploader({ agents: [storing] }).pass();
+    expect(server.uploads).toHaveLength(1);
+    await turnOff();
+    // Turning it off took seshi's copy; the agent's store still has the session.
+    rmSync(session().path as string);
+    // The pass that retracts it, one that would forget it, one whose sweep would find it again.
+    for (let i = 0; i < 3; i++) await uploader({ agents: [storing] }).pass({ sweep: true });
+    expect(session()).toMatchObject({ toggle: "off", retract: "done" });
+    expect(server.uploads).toHaveLength(1);
+  });
+
   it("sends nothing of a session turned off just before its first upload", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     hooked();

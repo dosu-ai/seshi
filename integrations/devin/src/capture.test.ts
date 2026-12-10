@@ -31,10 +31,13 @@ const parse = (event: string, payload: unknown, env: Record<string, string> = {}
 
 describe("Devin's hooks", () => {
   const project = { DEVIN_PROJECT_DIR: "/Users/dev/code/calc" };
+  beforeEach(() => {
+    mkdirSync(devinDataDir(host()), { recursive: true });
+    writeFileSync(join(devinDataDir(host()), "installation_id"), "3fa2c1d0-aaaa-bbbb");
+  });
 
   it("capture a turn under the session's key, in the folder Devin names, read from its database", async () => {
     writeDevinDb(join(devinDataDir(host()), "sessions.db"), [devinFixture("dawn-lilac")]);
-    writeFileSync(join(devinDataDir(host()), "installation_id"), "3fa2c1d0-aaaa-bbbb");
     const stop = parse("Stop", { hook_event_name: "Stop", session_id: "dawn-lilac" }, project);
     const [capture] = stop.captures;
     expect(capture).toMatchObject({
@@ -60,7 +63,7 @@ describe("Devin's hooks", () => {
     );
     expect(start).toEqual({
       captures: [],
-      traced: { trace: "0af7651916cd43dd8448eb211c80319c", session_id: "dawn-lilac" },
+      traced: { trace: "0af7651916cd43dd8448eb211c80319c", session_id: "dawn-lilac.3fa2c1d0" },
     });
     expect(parse("SessionStart", { session_id: "dawn-lilac" }, project)).toEqual({ captures: [] });
   });
@@ -72,7 +75,7 @@ describe("Devin's hooks", () => {
       captures: [],
       request: {
         action: "off",
-        session: { session_id: "dawn-lilac", cwd: "/Users/dev/code/calc" },
+        session: { session_id: "dawn-lilac.3fa2c1d0", cwd: "/Users/dev/code/calc" },
       },
     });
     // Devin shows no hook output: a status is the skill's to answer.
@@ -83,6 +86,13 @@ describe("Devin's hooks", () => {
   it("refuse a payload with no session", () => {
     expect(() => parse("Stop", { hook_event_name: "Stop" })).toThrow(
       "devin: Stop has no session_id",
+    );
+  });
+
+  it("refuse a session before Devin wrote its install id, rather than file it under another key", () => {
+    rmSync(join(devinDataDir(host()), "installation_id"));
+    expect(() => parse("Stop", { session_id: "dawn-lilac" }, project)).toThrow(
+      /no Devin install id/,
     );
   });
 });

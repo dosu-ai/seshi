@@ -134,4 +134,14 @@ describe("a run a hook recorded", () => {
     writeTraced(paths, { agent: "devin", trace: "t1", session_id: "festive-jitterbug", at });
     expect(readTraced(paths, "devin", "t1").sort()).toEqual(["dawn-lilac", "festive-jitterbug"]);
   });
+
+  it("forgets runs older than a week when it records one, so a file per run does not pile up", () => {
+    const daysAgo = (n: number) => new Date(now.getTime() - n * 24 * 3600 * 1000).toISOString();
+    writeTraced(paths, { agent: "devin", trace: "old", session_id: "a", at: daysAgo(8) });
+    writeTraced(paths, { agent: "devin", trace: "recent", session_id: "b", at: daysAgo(6) });
+    writeTraced(paths, { agent: "devin", trace: "now", session_id: "c", at: now.toISOString() });
+    expect(readTraced(paths, "devin", "old")).toEqual([]);
+    expect(readTraced(paths, "devin", "recent")).toEqual(["b"]);
+    expect(readTraced(paths, "devin", "now")).toEqual(["c"]);
+  });
 });

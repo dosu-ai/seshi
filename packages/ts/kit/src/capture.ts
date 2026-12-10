@@ -221,6 +221,9 @@ export interface CaptureAgent {
    * sweep finds those no hook handed over (from before install, or a run without the plugin).
    * None when the agent keeps no store here; throws, saying why, on a store it cannot read. */
   stored?(host: CaptureHost, sinceMs: number): Promise<StoredSession[]>;
+  /** The sessions an uploaded document embeds, under the ids the store files them by (an ATIF
+   * document's subagents): retracting the session retracts them too. */
+  embedded?(text: string, sessionId: string): Promise<string[]>;
   accountIds?(host: CaptureHost): Record<string, string>;
   readonly installer?: Installer;
   /** For an agent whose hooks keep what its transcript leaves out: the file uploaded instead. */

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tryReadJson, tryWritePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
@@ -43,6 +43,7 @@ export function readRecent(
   const found: RecentPrompt[] = [];
   for (const name of names) {
     if (!name.startsWith(`${agent}-`) || !name.endsWith(".json")) continue;
+    if (name.startsWith(`${agent}-trace-`)) continue;
     const record = tryReadJson(join(paths.recent, name)) as
       | Partial<RecentPrompt>
       | null
@@ -68,10 +69,23 @@ function tracedPrefix(paths: CapturePaths, agent: string, trace: string): string
   return join(paths.recent, `${agent}-trace-${key}-`);
 }
 
+/** How long a run's record is kept: longer than a run lasts. */
+const TRACED_KEEP_MS = 7 * 24 * 3600 * 1000;
+
 export function writeTraced(
   paths: CapturePaths,
   record: { agent: string; trace: string; session_id: string; at: string },
 ): boolean {
+  // The records of runs that have ended go, so the folder does not keep a file per run.
+  try {
+    for (const name of readdirSync(paths.recent)) {
+      if (!name.startsWith(`${record.agent}-trace-`)) continue;
+      const file = join(paths.recent, name);
+      const at = (tryReadJson(file) as { at?: unknown } | null | undefined)?.at;
+      const age = Date.parse(record.at) - (typeof at === "string" ? Date.parse(at) : Number.NaN);
+      if (!(age <= TRACED_KEEP_MS)) rmSync(file, { force: true });
+    }
+  } catch {}
   const session = createHash("sha256").update(record.session_id).digest("hex").slice(0, 16);
   const file = `${tracedPrefix(paths, record.agent, record.trace)}${session}.json`;
   return tryWritePrivateFile(file, JSON.stringify(record));

@@ -13,7 +13,13 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { CaptureHost, StoredSession } from "@seshi/kit";
-import { devinDatabasePath, devinSessionKey, devinSessionName, devinVersion } from "./paths";
+import {
+  devinDatabasePath,
+  devinInstall,
+  devinSessionKey,
+  devinSessionName,
+  devinVersion,
+} from "./paths";
 
 type Json = Record<string, unknown>;
 
@@ -27,7 +33,14 @@ const text = (value: unknown): string | undefined =>
 export const DEVIN_ATIF_VERSION = "ATIF-v1.7";
 
 const WANTED: Readonly<Record<string, readonly string[]>> = {
-  sessions: ["id", "working_directory", "created_at", "last_activity_at", "main_chain_id"],
+  sessions: [
+    "id",
+    "working_directory",
+    "created_at",
+    "last_activity_at",
+    "main_chain_id",
+    "workspace_dirs",
+  ],
   message_nodes: ["session_id", "node_id", "parent_node_id", "chat_message", "metadata"],
   subagent_heads: ["session_id", "agent_id", "chain_node_id"],
 };
@@ -39,7 +52,6 @@ interface SessionRow {
   last_activity_at: number;
   main_chain_id: number | null;
   workspace_dirs: string | null;
-  hidden?: number | null;
   /** The newest message's time, which `last_activity_at` can trail. */
   newest?: number | null;
 }
@@ -160,11 +172,12 @@ interface Built {
   subagents: string[];
 }
 
-/** One conversation's nodes as ATIF steps: a tool result joins the agent step that called it. */
+/** One conversation's nodes as ATIF steps: a tool result joins the agent step that called it,
+ * also past a message written in between. */
 function steps(nodes: readonly NodeRow[]): Built {
   const out: Json[] = [];
   const subagents: string[] = [];
-  let calling: { step: Json; ids: Set<string> } | undefined;
+  const calling = new Map<string, Json>();
   for (const node of nodes) {
     const meta = parseJson(node.metadata);
     if (isObject(meta) && meta.is_system_prefix === true) continue;
@@ -174,13 +187,15 @@ function steps(nodes: readonly NodeRow[]): Built {
     const role = message.role;
     if (role === "tool") {
       const id = text(message.tool_call_id);
-      if (!calling || !id || !calling.ids.has(id)) continue;
+      const caller = id ? calling.get(id) : undefined;
+      if (!id || !caller) continue;
+      calling.delete(id);
       const extensions = isObject(info.extensions) ? info.extensions : {};
       const outcome = extensions["chisel/tool_result_meta"];
       const success = isObject(outcome) ? outcome.success : undefined;
       const subagent = text(extensions["subagent/agent_id"]);
       if (subagent) subagents.push(subagent);
-      const observation = calling.step.observation as { results: Json[] };
+      const observation = caller.observation as { results: Json[] };
       observation.results.push({
         source_call_id: id,
         content: messageText(message.content),
@@ -189,7 +204,6 @@ function steps(nodes: readonly NodeRow[]): Built {
       });
       continue;
     }
-    calling = undefined;
     const step: Json = { step_id: out.length + 1 };
     if (role === "assistant") {
       const calls = (Array.isArray(message.tool_calls) ? message.tool_calls : []).filter(isObject);
@@ -228,9 +242,7 @@ function steps(nodes: readonly NodeRow[]): Built {
             }
           : {}),
       });
-      if (calls.length > 0) {
-        calling = { step, ids: new Set(calls.map((c) => String(c.id))) };
-      }
+      for (const call of calls) calling.set(String(call.id), step);
     } else if (role === "user" || role === "system") {
       const extensions = isObject(info.extensions) ? info.extensions : {};
       Object.assign(step, {
@@ -268,19 +280,26 @@ function document(db: Database, row: SessionRow, key: string, version: string): 
       .map((h) => [h.agent_id, h.chain_node_id]),
   );
   const main = steps(chain(nodes, row.main_chain_id));
-  const subagents = [...new Set(main.subagents)].flatMap((id) => {
-    const head = heads.get(id);
-    if (head === undefined) return [];
-    const built = steps(chain(nodes, head));
-    const model = modelOf(built);
-    return [
-      {
-        trajectory_id: id,
-        agent: { name: "devin", version, ...(model ? { model_name: model } : {}) },
-        steps: built.steps,
-      },
-    ];
-  });
+  // Each subagent with those it ran in turn, each once.
+  const embedded = new Set<string>();
+  const embed = (ids: readonly string[]): Json[] =>
+    ids.flatMap((id) => {
+      const head = heads.get(id);
+      if (head === undefined || embedded.has(id)) return [];
+      embedded.add(id);
+      const built = steps(chain(nodes, head));
+      const model = modelOf(built);
+      const nested = embed(built.subagents);
+      return [
+        {
+          trajectory_id: id,
+          agent: { name: "devin", version, ...(model ? { model_name: model } : {}) },
+          steps: built.steps,
+          ...(nested.length > 0 ? { subagent_trajectories: nested } : {}),
+        },
+      ];
+    });
+  const subagents = embed(main.subagents);
   const model = modelOf(main);
   const folders = parseJson(row.workspace_dirs);
   return {
@@ -339,8 +358,9 @@ export function storedDevinSessions(host: CaptureHost, sinceMs: number): StoredS
   } finally {
     db.close();
   }
+  const install = rows.length > 0 ? devinInstall(host) : "";
   return rows.map((row) => {
-    const key = devinSessionKey(row.id, host);
+    const key = devinSessionKey(row.id, host, install);
     return {
       info: {
         session_id: key,

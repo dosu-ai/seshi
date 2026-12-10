@@ -1,7 +1,7 @@
 /** Where Devin CLI keeps its files. Imports only `node:`, so `seshi hook` can load it. */
 
 import { readFileSync, readlinkSync } from "node:fs";
-import { basename, isAbsolute, posix, win32 } from "node:path";
+import { basename, posix, win32 } from "node:path";
 import type { CaptureHost } from "@seshi/kit";
 
 const joiner = (host: CaptureHost) => (host.platform === "win32" ? win32.join : posix.join);
@@ -26,25 +26,43 @@ export function devinConfigDir(host: CaptureHost): string {
   return at(host.env.XDG_CONFIG_HOME || at(host.home, ".config"), "devin");
 }
 
-/** Devin's session database: in `$DEVIN_SESSIONS_DIR` when set, else in its data folder. */
+/** Devin's session database, `sessions.db` in its data folder, which `DEVIN_SESSIONS_DIR` moves
+ * to `<dir>/cli` (Devin 3000.16). Devin resolves a relative one against the folder it runs in,
+ * which a hook knows as `DEVIN_PROJECT_DIR`; with no such folder it is not followed. */
 export function devinDatabasePath(host: CaptureHost): string {
+  const path = host.platform === "win32" ? win32 : posix;
   const moved = host.env.DEVIN_SESSIONS_DIR;
-  const dir = moved && isAbsolute(moved) ? moved : devinDataDir(host);
-  return joiner(host)(dir, "sessions.db");
+  const from = host.env.DEVIN_PROJECT_DIR;
+  const dir = !moved
+    ? undefined
+    : path.isAbsolute(moved)
+      ? moved
+      : from
+        ? path.resolve(from, moved)
+        : undefined;
+  return dir ? path.join(dir, "cli", "sessions.db") : path.join(devinDataDir(host), "sessions.db");
 }
 
-/** The key seshi files a Devin session under. Devin names sessions with two words, unique on one
- * install only, so the key adds the start of the install's own id: `dawn-lilac.3fa2c1d0`. */
-export function devinSessionKey(name: string, host: CaptureHost): string {
+/** The start of the install's own id, which every key of its sessions ends with. Throws when
+ * Devin has not written it: a key without it would file the session apart from its later turns. */
+export function devinInstall(host: CaptureHost): string {
+  const file = joiner(host)(devinDataDir(host), "installation_id");
   let install = "";
   try {
-    install = readFileSync(joiner(host)(devinDataDir(host), "installation_id"), "utf8");
+    install = readFileSync(file, "utf8");
   } catch {}
   const prefix = install
     .replace(/[^0-9a-f]/gi, "")
     .slice(0, 8)
     .toLowerCase();
-  return prefix ? `${name}.${prefix}` : name;
+  if (prefix.length < 8) throw new Error(`no Devin install id in ${file}`);
+  return prefix;
+}
+
+/** The key seshi files a Devin session under. Devin names sessions with two words, unique on one
+ * install only, so the key adds the start of the install's own id: `dawn-lilac.3fa2c1d0`. */
+export function devinSessionKey(name: string, host: CaptureHost, install = devinInstall(host)) {
+  return `${name}.${install}`;
 }
 
 /** The Devin session name in a key `devinSessionKey` made. */
