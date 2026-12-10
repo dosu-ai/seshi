@@ -10,6 +10,7 @@ import { EXIT, type ExitCode } from "../cli/exit";
 import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
+import { Cancelled } from "../cli/terminal";
 import type { Assets } from "../explore/assets";
 import {
   buildSampleTranscript,
@@ -57,9 +58,15 @@ import {
   run as runCaptureCmd,
 } from "./capture";
 import { pathsOf } from "./capture-host";
-import { DEFAULT_SINCE_MS, type RunningExplore, startExplore } from "./explore";
+import {
+  DEFAULT_SINCE_MS,
+  type RunningExplore,
+  run as runExploreCmd,
+  startExplore,
+} from "./explore";
 import type { CommandContext } from "./index";
 import { run as runInitCmd } from "./init";
+import { whatsNextLines } from "./next-steps";
 import { run as runUploadCmd } from "./upload";
 
 const USAGE = [
@@ -1495,13 +1502,7 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
     ),
     "",
     ...(capturing
-      ? [
-          "Live capture is active for new sessions.",
-          "  Start a session in your agent — look for `Session Capture ◉` in the status bar.",
-          "  Verify capture:   seshi doctor",
-          "  Browse sessions:  seshi explore",
-          "  Search sessions:  seshi search <query>",
-        ]
+      ? ["Live capture is active for new sessions."]
       : [
           "Capture was not fully enabled (see errors or notes above).",
           ...installErr.map((line) => `  ${line}`),
@@ -1518,6 +1519,7 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
         ...(args.backfill !== undefined ? { since: args.backfill } : {}),
         ...(args.noBackfill ? { skip: true } : {}),
         json: args.json,
+        nextSteps: false,
       });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -1528,9 +1530,43 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
       }
     }
   }
-  if (args.json)
+  if (args.json) {
     emit(ctx, true, { ...appliedDoc, ...(backfill ? { backfill } : {}) }, appliedLines);
+    return installCode;
+  }
+  if (!capturing) return installCode;
+  // One block, printed last, so the next step is what is on screen when setup finishes.
+  const hasSessions = (backfill?.sent ?? 0) > 0 || storedSessionsSeen(ctx);
+  for (const line of whatsNextLines({ agents: installed.map((r) => r.agent), hasSessions }, style))
+    ctx.stdout(line);
+  if (hasSessions && (await askYes(ctx, "\nOpen seshi explore now? [Y/n] "))) {
+    ctx.stdout("");
+    return (await runExploreCmd({ ...ctx, argv: [] })) ?? installCode;
+  }
   return installCode;
+}
+
+/** Whether this machine has sent any session to the store yet, by its capture state. */
+function storedSessionsSeen(ctx: CommandContext): boolean {
+  try {
+    return Object.values(readState(pathsOf(ctx).paths).sessions).some(
+      (s) => s.stored_at !== undefined,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A yes/no question on the terminal, yes by default; false without a terminal to ask on. */
+async function askYes(ctx: CommandContext, question: string): Promise<boolean> {
+  if (ctx.tty?.stdin !== true || ctx.terminal === undefined) return false;
+  try {
+    const answer = await (await ctx.terminal()).ask(question);
+    return /^(y(es)?)?$/i.test(answer.trim());
+  } catch (err) {
+    if (err instanceof Cancelled) return false;
+    throw err;
+  }
 }
 
 /** Whether `seshi local` made a sandbox (with its sample session) at `dir` or the default. */
