@@ -1664,6 +1664,31 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  it("records a session held by a moved folder as excluded once the list names it", async () => {
+    const clients = join(dir, "clients");
+    mkdirSync(join(clients, ".git"), { recursive: true });
+    writeFileSync(
+      transcript("s1"),
+      `${JSON.stringify({ id: "s1", cwd: clients })}\n${line("two")}`,
+    );
+    await updateState(paths, (st) => {
+      st.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        first_seen: "x",
+        path: transcript("s1"),
+        cwd: clients,
+        // Held: recorded in another repo at that path.
+        places: { [clients]: "another repo" },
+      };
+    });
+    local = [clients];
+    hooked("s1");
+    await listed().pass();
+    expect(session("s1").excluded).toMatchObject({ entry: clients });
+    expect(server.uploads).toEqual([]);
+  });
+
   it("judges a session by the folder its log says it started in, beside the one it has", async () => {
     local = [join(dir, "clients")];
     mkdirSync(join(dir, "clients"));
