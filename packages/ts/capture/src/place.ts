@@ -180,8 +180,13 @@ export function userGitConfigs(
   for (const file of files) {
     try {
       accessSync(file, constants.R_OK);
-    } catch {
-      continue;
+    } catch (err) {
+      // What git skips: a file that isn't there, or that this user may not read. Anything else
+      // (a loop of links) git fails on, and `repoFile` names it.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM") {
+        continue;
+      }
     }
     const read = repoFile(file, file, GIT_CONFIG_MAX_BYTES);
     if (read.text !== undefined) texts.push(read.text);

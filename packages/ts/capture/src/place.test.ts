@@ -406,6 +406,12 @@ describe("git files", () => {
       expect(placeOf(join(dir, "app")).repo).toMatchObject({ remotes: ["gh/acme/app"] });
       expect(placeOf(join(dir, "app")).repo?.config.invalid).toBeUndefined();
       chmodSync(join(dir, "locked"), 0o600);
+      // A loop of links, which git fails on: refused, with the file named.
+      symlinkSync(join(dir, "loop"), join(dir, "loop"));
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "loop");
+      expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
+        `${join(dir, "loop")} is a loop of links`,
+      );
     },
   );
 
