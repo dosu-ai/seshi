@@ -1,7 +1,7 @@
 import { INSIGHT_DAYS, type InsightPanelView, type InsightsView } from "../types";
 import { api } from "./api";
+import { conversationRefHref } from "./browse";
 import { h, replace } from "./dom";
-import { sessionHref } from "./list";
 import { when } from "./text";
 
 interface Filters {
@@ -371,7 +371,14 @@ function sessions(view: InsightsView): HTMLElement {
               null,
               h(
                 "a",
-                { href: sessionHref(String(r.agent), String(r.session_id)), class: "mono" },
+                {
+                  href: conversationRefHref(
+                    String(r.agent),
+                    String(r.session_id),
+                    r.owner ? String(r.owner) : undefined,
+                  ),
+                  class: "mono",
+                },
                 String(r.session_id),
               ),
               h("div", { class: "small muted" }, String(r.agent)),
@@ -384,7 +391,6 @@ function sessions(view: InsightsView): HTMLElement {
             usd(r.usd),
           ]),
         ),
-    h("p", { class: "small muted" }, "A session opens here only if this machine captured it."),
   );
 }
 

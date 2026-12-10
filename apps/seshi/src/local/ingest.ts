@@ -1,0 +1,458 @@
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { identifySafely, readHead } from "@seshi/capture";
+import type { CaptureAgent } from "@seshi/kit";
+import type { Upload } from "@seshi/model";
+import { allCaptureAgents } from "../capture-agents";
+import type { CommandContext } from "../commands/index";
+import {
+  acquireInstanceLock,
+  activeRuntime,
+  pathWithin,
+  readLocalCredentials,
+  readLocalMeta,
+  type SandboxLayout,
+} from "./sandbox";
+import { generateSeedSessions, type SeedOptions } from "./seed";
+import { openLocalInstance } from "./server";
+
+export interface PushItem {
+  path: string;
+  format: string;
+  encoding: "jsonl" | "json";
+  session_id: string;
+}
+
+export interface PushOutcome {
+  path?: string;
+  session_id: string;
+  format: string;
+  status: "stored" | "filtered" | "skipped" | "failed";
+  reason?: string;
+}
+
+export interface PushSummary {
+  stored: number;
+  filtered: number;
+  skipped: number;
+  failed: number;
+  total: number;
+  duration_ms: number;
+  outcomes: PushOutcome[];
+}
+
+export function collectRegularTranscripts(inputs: readonly string[]): {
+  files: string[];
+  skipped: PushOutcome[];
+} {
+  const files: string[] = [];
+  const skipped: PushOutcome[] = [];
+
+  const visit = (target: string, root: string, depth: number): void => {
+    let st: ReturnType<typeof lstatSync>;
+    try {
+      st = lstatSync(target);
+    } catch (err) {
+      skipped.push({
+        path: target,
+        session_id: "",
+        format: "",
+        status: "skipped",
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    if (st.isSymbolicLink()) {
+      skipped.push({
+        path: target,
+        session_id: "",
+        format: "",
+        status: "skipped",
+        reason: "refusing symlink",
+      });
+      return;
+    }
+    if (st.isFile()) {
+      files.push(target);
+      return;
+    }
+    if (!st.isDirectory()) {
+      skipped.push({
+        path: target,
+        session_id: "",
+        format: "",
+        status: "skipped",
+        reason: "not a regular file or directory",
+      });
+      return;
+    }
+    if (depth <= 0) return;
+    let canonDir: string;
+    try {
+      canonDir = realpathSync(target);
+    } catch {
+      return;
+    }
+    if (!pathWithin(canonDir, root)) {
+      skipped.push({
+        path: target,
+        session_id: "",
+        format: "",
+        status: "skipped",
+        reason: "resolves outside input directory",
+      });
+      return;
+    }
+    for (const name of readdirSync(target).sort()) {
+      if (name.startsWith(".")) continue;
+      const full = join(target, name);
+      let child: ReturnType<typeof lstatSync>;
+      try {
+        child = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (child.isSymbolicLink()) continue;
+      if (child.isDirectory()) {
+        visit(full, root, depth - 1);
+      } else if (child.isFile() && /\.jsonl?$/.test(name)) {
+        files.push(full);
+      }
+    }
+  };
+
+  for (const input of inputs) {
+    const abs = resolve(input);
+    let canonRoot = abs;
+    try {
+      canonRoot = realpathSync(abs);
+    } catch {}
+    visit(abs, canonRoot, 8);
+  }
+  return { files, skipped };
+}
+
+export async function postSessionHttp(
+  apiUrl: string,
+  token: string,
+  owner: string,
+  upload: Upload,
+): Promise<{ status: "stored" | "filtered" | "failed"; reason?: string }> {
+  const body = JSON.stringify(upload);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const res = await fetch(`${apiUrl}/v1/sessions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-seshi-user": owner,
+        "content-type": "application/json",
+      },
+      body,
+    });
+    if (res.status === 429 || res.status === 503) {
+      const retryAfter = Number(res.headers.get("retry-after") ?? "1");
+      await Bun.sleep(
+        Math.min(5000, Math.max(100, (Number.isFinite(retryAfter) ? retryAfter : 1) * 1000)),
+      );
+      continue;
+    }
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      try {
+        const parsed = (await res.json()) as { error?: { message?: string }; message?: string };
+        msg = parsed.error?.message ?? parsed.message ?? msg;
+      } catch {}
+      return { status: "failed", reason: msg };
+    }
+    const parsed = (await res.json()) as { status?: string };
+    return { status: parsed.status === "filtered" ? "filtered" : "stored" };
+  }
+  return { status: "failed", reason: "server stayed busy after retries" };
+}
+
+export async function waitForLocalIndex(
+  apiUrl: string,
+  token: string,
+  expectedMinSessions: number,
+  timeoutMs = 30_000,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${apiUrl}/v1/admin/jobs`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const doc = (await res.json()) as {
+          jobs?: { name: string; backlog?: Record<string, number> }[];
+        };
+        const search = doc.jobs?.find((j) => j.name === "search-index");
+        const indexed = search?.backlog?.sessions ?? 0;
+        const pending = search?.backlog?.pending ?? 0;
+        if (indexed >= expectedMinSessions && pending === 0) return true;
+      }
+    } catch {}
+    await Bun.sleep(200);
+  }
+  return false;
+}
+
+export async function ingestUploadsIntoSandbox(
+  ctx: CommandContext,
+  layout: SandboxLayout,
+  uploads: readonly { path?: string; upload: Upload }[],
+  options: {
+    owner?: string;
+    concurrency?: number;
+    wait?: boolean;
+    progress?: boolean;
+  } = {},
+): Promise<PushSummary> {
+  const t0 = performance.now();
+  const meta = readLocalMeta(layout.metaFile);
+  const owner = options.owner ?? meta?.owner ?? "local";
+  const rt = activeRuntime(layout);
+  const creds = readLocalCredentials(layout.credentialsFile);
+  const outcomes: PushOutcome[] = [];
+  let stored = 0;
+  let filtered = 0;
+  let failed = 0;
+
+  if (rt && creds) {
+    let beforeIndexed = 0;
+    if (options.wait) {
+      try {
+        const res = await fetch(`${rt.api_url}/v1/admin/jobs`, {
+          headers: { authorization: `Bearer ${creds.api_token}` },
+        });
+        if (res.ok) {
+          const doc = (await res.json()) as {
+            jobs?: { name: string; backlog?: Record<string, number> }[];
+          };
+          beforeIndexed = doc.jobs?.find((j) => j.name === "search-index")?.backlog?.sessions ?? 0;
+        }
+      } catch {}
+    }
+
+    const concurrency = Math.max(1, Math.min(16, options.concurrency ?? 8));
+    let cursor = 0;
+    let done = 0;
+    const worker = async () => {
+      for (;;) {
+        const idx = cursor++;
+        if (idx >= uploads.length) return;
+        const item = uploads[idx] as { path?: string; upload: Upload };
+        const res = await postSessionHttp(rt.api_url, creds.api_token, owner, item.upload);
+        if (res.status === "stored") stored++;
+        else if (res.status === "filtered") filtered++;
+        else failed++;
+        outcomes.push({
+          ...(item.path ? { path: item.path } : {}),
+          session_id: item.upload.session_id,
+          format: item.upload.format,
+          status: res.status,
+          ...(res.reason ? { reason: res.reason } : {}),
+        });
+        done++;
+        if (
+          options.progress &&
+          uploads.length >= 25 &&
+          (done % 50 === 0 || done === uploads.length)
+        ) {
+          ctx.stderr(`seshi local: ingested ${done} of ${uploads.length} sessions…`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, uploads.length) }, worker));
+
+    if (options.wait && stored > 0) {
+      if (options.progress) ctx.stderr("seshi local: waiting for search index to catch up…");
+      await waitForLocalIndex(rt.api_url, creds.api_token, beforeIndexed + stored);
+    }
+  } else {
+    const lock = acquireInstanceLock(layout);
+    try {
+      const opened = await openLocalInstance(ctx, layout, { port: meta?.port ?? 7300 });
+      try {
+        const sessions = opened.instance.localSessions(owner, "claimed");
+        let done = 0;
+        for (const item of uploads) {
+          try {
+            const res = await sessions.ingest(item.upload);
+            const status = res.status === "filtered" ? "filtered" : "stored";
+            if (status === "stored") stored++;
+            else filtered++;
+            outcomes.push({
+              ...(item.path ? { path: item.path } : {}),
+              session_id: item.upload.session_id,
+              format: item.upload.format,
+              status,
+            });
+          } catch (err) {
+            failed++;
+            outcomes.push({
+              ...(item.path ? { path: item.path } : {}),
+              session_id: item.upload.session_id,
+              format: item.upload.format,
+              status: "failed",
+              reason: err instanceof Error ? err.message : String(err),
+            });
+          }
+          done++;
+          if (
+            options.progress &&
+            uploads.length >= 25 &&
+            (done % 50 === 0 || done === uploads.length)
+          ) {
+            ctx.stderr(`seshi local: ingested ${done} of ${uploads.length} sessions…`);
+          }
+        }
+        if (stored > 0 && opened.instance.search) {
+          if (options.progress) ctx.stderr("seshi local: updating search index…");
+          await opened.instance.search.catchUp();
+        }
+      } finally {
+        await opened.instance.close(3000);
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
+  return {
+    stored,
+    filtered,
+    skipped: 0,
+    failed,
+    total: uploads.length,
+    duration_ms: Math.round(performance.now() - t0),
+    outcomes,
+  };
+}
+
+export async function pushFilesToSandbox(
+  ctx: CommandContext,
+  layout: SandboxLayout,
+  inputs: readonly string[],
+  options: {
+    agent?: string;
+    repo?: string;
+    branch?: string;
+    owner?: string;
+    labels?: Record<string, string>;
+    private?: boolean;
+    dryRun?: boolean;
+    wait?: boolean;
+    progress?: boolean;
+  } = {},
+): Promise<PushSummary> {
+  const t0 = performance.now();
+  let agents: CaptureAgent[] = await allCaptureAgents();
+  if (options.agent !== undefined) {
+    agents = agents.filter((a) => a.name === options.agent);
+  }
+  const { files, skipped } = collectRegularTranscripts(inputs);
+  const prepared: { path: string; upload: Upload }[] = [];
+  const outcomes: PushOutcome[] = [...skipped];
+
+  for (const file of files) {
+    const head = readHead(file);
+    let matched: { agent: CaptureAgent; session_id: string } | undefined;
+    for (const agent of agents) {
+      const info = identifySafely(agent, file, head);
+      if (info) {
+        matched = { agent, session_id: info.session_id };
+        break;
+      }
+    }
+    if (!matched) {
+      outcomes.push({
+        path: file,
+        session_id: "",
+        format: "",
+        status: "skipped",
+        reason: "not a recognized agent transcript",
+      });
+      continue;
+    }
+    if (options.dryRun) {
+      outcomes.push({
+        path: file,
+        session_id: matched.session_id,
+        format: matched.agent.format,
+        status: "stored",
+      });
+      continue;
+    }
+    const transcript = readFileSync(file, "utf8");
+    prepared.push({
+      path: file,
+      upload: {
+        format: matched.agent.format,
+        encoding: matched.agent.encoding,
+        session_id: matched.session_id,
+        transcript,
+        ...(options.repo ? { repo: options.repo } : {}),
+        ...(options.branch ? { branch: options.branch } : {}),
+        ...(options.labels && Object.keys(options.labels).length > 0
+          ? { labels: options.labels }
+          : {}),
+        ...(options.private ? { visibility: "owner" } : {}),
+      },
+    });
+  }
+
+  if (options.dryRun) {
+    const wouldStore = outcomes.filter((o) => o.status === "stored").length;
+    return {
+      stored: wouldStore,
+      filtered: 0,
+      skipped: outcomes.length - wouldStore,
+      failed: 0,
+      total: outcomes.length,
+      duration_ms: Math.round(performance.now() - t0),
+      outcomes,
+    };
+  }
+
+  const ingested = await ingestUploadsIntoSandbox(ctx, layout, prepared, {
+    ...(options.owner ? { owner: options.owner } : {}),
+    ...(options.wait ? { wait: true } : {}),
+    ...(options.progress ? { progress: true } : {}),
+  });
+  return {
+    ...ingested,
+    skipped: outcomes.length,
+    total: ingested.total + outcomes.length,
+    outcomes: [...outcomes, ...ingested.outcomes],
+  };
+}
+
+export async function seedSandbox(
+  ctx: CommandContext,
+  layout: SandboxLayout,
+  seedOptions: SeedOptions,
+  options: { owner?: string; wait?: boolean; progress?: boolean } = {},
+): Promise<PushSummary & { agents: Record<string, number>; repos: number }> {
+  const generated = generateSeedSessions(seedOptions);
+  const agentCounts: Record<string, number> = {};
+  const repoSet = new Set<string>();
+  const uploads = generated.map((g) => {
+    agentCounts[g.format] = (agentCounts[g.format] ?? 0) + 1;
+    repoSet.add(g.repo);
+    return {
+      upload: {
+        format: g.format,
+        encoding: g.encoding,
+        session_id: g.session_id,
+        transcript: g.transcript,
+        repo: g.repo,
+        branch: g.branch,
+        labels: g.labels,
+        ...(g.parent_session_id ? { parent_session_id: g.parent_session_id } : {}),
+      } satisfies Upload,
+    };
+  });
+  const summary = await ingestUploadsIntoSandbox(ctx, layout, uploads, options);
+  return { ...summary, agents: agentCounts, repos: repoSet.size };
+}

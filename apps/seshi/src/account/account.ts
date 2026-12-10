@@ -11,7 +11,13 @@ import {
   untrustedFile,
 } from "@seshi/config";
 import type { CommandContext } from "../commands/index";
-import { type Credential, credentialFor, type ManagedOrgKey, type Purpose } from "./credential";
+import {
+  type Credential,
+  credentialFor,
+  isLoopbackServer,
+  type ManagedOrgKey,
+  type Purpose,
+} from "./credential";
 import { LOGINS_FILE, Logins, normalizeServer, SECRETS_FILE } from "./logins";
 import {
   FallbackSecrets,
@@ -54,6 +60,12 @@ export function defaultSecrets(dir: string): FallbackSecrets {
   );
 }
 
+export function hasLoopbackEnvTarget(env: Record<string, string | undefined>): boolean {
+  const server = env.SESHI_SERVER?.trim();
+  const token = env.SESHI_TOKEN?.trim();
+  return Boolean(server && token && isLoopbackServer(server));
+}
+
 /** Load the CLI config and open the logins. Throws the loader's `ConfigError` for a CLI config
  * it cannot use. */
 export function openAccount(ctx: CommandContext): Account {
@@ -61,7 +73,9 @@ export function openAccount(ctx: CommandContext): Account {
   const home = homeOf(env);
   const cliFile = cliConfigPath({ env, home, platform: process.platform });
   const dir = dirname(cliFile);
-  const loaded = loadCliConfig({ env, home });
+  const loaded = hasLoopbackEnvTarget(env)
+    ? loadCliConfig({ env, managed: false })
+    : loadCliConfig({ env, home });
   for (const warning of loaded.warnings) ctx.stderr(`seshi: warning: ${warning}`);
   const secrets =
     ctx.secrets ??
