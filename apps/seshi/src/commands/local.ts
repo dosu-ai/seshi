@@ -67,6 +67,7 @@ import {
 import type { CommandContext } from "./index";
 import { run as runInitCmd } from "./init";
 import { whatsNextLines } from "./next-steps";
+import { lastUploadOf } from "./search";
 import { run as runUploadCmd } from "./upload";
 
 const USAGE = [
@@ -1208,7 +1209,10 @@ const STATE_ACTION_TEXT: Record<CaptureInstallPlan["stateAction"], string> = {
   unchanged: "unchanged",
 };
 
-async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<number> {
+async function runCapture(
+  ctx: CommandContext,
+  args: LocalCaptureArgs,
+): Promise<number | undefined> {
   const home = ctx.env.HOME || ctx.env.USERPROFILE || "";
   const showPath = (p: string) => (home ? shortenPath(p, home) : p);
   const style = await styleFor(ctx, { json: args.json });
@@ -1537,21 +1541,26 @@ async function runCapture(ctx: CommandContext, args: LocalCaptureArgs): Promise<
   if (!capturing) return installCode;
   // One block, printed last, so the next step is what is on screen when setup finishes.
   const hasSessions = (backfill?.sent ?? 0) > 0 || storedSessionsSeen(ctx);
-  for (const line of whatsNextLines({ agents: installed.map((r) => r.agent), hasSessions }, style))
-    ctx.stdout(line);
+  // Agents capture is on for: changed now, or already wired in (unchanged, with nothing noted).
+  const agents = installed
+    .filter((r) => r.changed.length > 0 || r.notes.length === 0)
+    .map((r) => r.agent);
+  for (const line of whatsNextLines({ agents, hasSessions }, style)) ctx.stdout(line);
   if (hasSessions && (await askYes(ctx, "\nOpen seshi explore now? [Y/n] "))) {
     ctx.stdout("");
-    return (await runExploreCmd({ ...ctx, argv: [] })) ?? installCode;
+    // Explore keeps running until Ctrl-C (undefined keeps the process up). Capture is on
+    // whatever happens: if explore cannot start, it says why and setup still succeeds.
+    const explored = await runExploreCmd({ ...ctx, argv: [] });
+    return explored === undefined ? undefined : installCode;
   }
   return installCode;
 }
 
-/** Whether this machine has sent any session to the store yet, by its capture state. */
+/** Whether this machine has stored any session yet, by its capture state (as `lastUploadOf`
+ * reads it, older state included). */
 function storedSessionsSeen(ctx: CommandContext): boolean {
   try {
-    return Object.values(readState(pathsOf(ctx).paths).sessions).some(
-      (s) => s.stored_at !== undefined,
-    );
+    return lastUploadOf(readState(pathsOf(ctx).paths)) !== undefined;
   } catch {
     return false;
   }

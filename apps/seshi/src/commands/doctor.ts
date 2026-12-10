@@ -342,7 +342,7 @@ export async function run(ctx: CommandContext): Promise<number> {
           return [
             ...head,
             `No sessions seen since ${since.toISOString()}${args.agent ? ` for ${printable(args.agent)}` : ""}.`,
-            ...(backendError
+            ...(backendError || [...bucket, ...hooks].some((c) => c.status === "fail")
               ? []
               : ["Next: start a session in your agent, then run seshi doctor again."]),
           ];
