@@ -1,6 +1,6 @@
 /** A hook table in Claude Code's shape, which Devin and Factory Droid share:
  * `{ <event>: [{ matcher?, hooks: [{ type, command, timeout }] }] }`. Install and uninstall change
- * only seshi's own hooks, and leave whatever else they find, understood or not, as it is. */
+ * only seshi's hooks; everything else, readable or not, stays as it is. */
 
 type Json = Record<string, unknown>;
 
@@ -10,8 +10,7 @@ const isObject = (value: unknown): value is Json =>
 /** Whether a hook is seshi's. */
 export type OwnHook = (hook: unknown) => boolean;
 
-/** `config`'s `hooks`, or an empty table; refuses one that is not an object. `where` names the
- * file in the error. */
+/** `config`'s hooks. Throws on a value that is not an object, which a write would lose. */
 export function hookTable(config: Json, where: string): Json {
   const hooks = config.hooks;
   if (hooks === undefined) return {};
@@ -27,15 +26,13 @@ export function eventHooks(table: Json, event: string): unknown[] {
     : [];
 }
 
-/** Those of `events` with a hook of seshi's. */
 export function eventsWithOurs(table: Json, events: readonly string[], ours: OwnHook): string[] {
   return events.filter((event) => eventHooks(table, event).some(ours));
 }
 
-/** `table` with seshi's hook for each of `events`: one of seshi's already there is rewritten in
- * place by `hook` (which gets it, to keep its settings), one per matcher, a second under the same
- * matcher dropped; else one is added in a group of its own, after anyone else's. Refuses an event
- * whose value is not a list rather than lose it. `table` is not changed. */
+/** `table` with seshi's hook for each of `events`, one per matcher. `hook` rewrites one already
+ * there in place, and is given it to keep its settings; a new one goes last, in its own group.
+ * Throws on an event that is not a list rather than lose it. */
 export function withOurHooks(
   table: Json,
   events: readonly string[],
@@ -68,9 +65,8 @@ export function withOurHooks(
   return out;
 }
 
-/** `table` without seshi's hooks: a group or an event left empty by that goes, one that was empty
- * already or that it does not understand stays. `touched`: whether any hook went. `table` is not
- * changed. */
+/** `table` without seshi's hooks. Only a group or event this empties goes; one already empty, or
+ * one it cannot read, stays. `touched`: whether any hook went. */
 export function withoutOurHooks(table: Json, ours: OwnHook): { table: Json; touched: boolean } {
   const out: Json = {};
   let touched = false;
