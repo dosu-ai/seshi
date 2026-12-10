@@ -1,4 +1,5 @@
 import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import {
   basename,
   dirname,
@@ -17,7 +18,7 @@ import {
   readUntrustedRepoFile,
   tryRealpath,
 } from "./files";
-import { gitConfig } from "./git-config";
+import { type GitConfigEntry, gitConfig } from "./git-config";
 import { type CheckoutFolder, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
@@ -84,39 +85,68 @@ export function repoName(root: string, commonDir: string): string {
   return basename(root);
 }
 
+type Remote = { name: string; url: string };
+
 /** Each url of each remote a git config file names, normalized (`github.com/acme/app`), in file
- * order. The file's `url.<base>.insteadOf` rewrites apply, the longest prefix first, as in git. */
-export function namedRemotes(configText: string): { name: string; url: string }[] {
-  const entries = gitConfig(configText);
-  const rewrites = entries.flatMap(({ section, subsection, key, value }) =>
+ * order. `url.<base>.insteadOf` rewrites apply, from the user's git config files (`userConfigs`,
+ * where they usually are) and this one, the longest prefix first, as in git. */
+export function namedRemotes(configText: string, userConfigs: readonly string[] = []): Remote[] {
+  return remotesIn(gitConfig(configText), () => userConfigs.flatMap((text) => gitConfig(text)));
+}
+
+function remotesIn(
+  entries: readonly GitConfigEntry[],
+  user: () => readonly GitConfigEntry[],
+): Remote[] {
+  const urls = entries.flatMap(({ section, subsection, key, value }) =>
+    section === "remote" && subsection !== undefined && key === "url" && value
+      ? [{ name: subsection, url: value }]
+      : [],
+  );
+  if (urls.length === 0) return [];
+  const rewrites = [...user(), ...entries].flatMap(({ section, subsection, key, value }) =>
     section === "url" && subsection !== undefined && key === "insteadof" && value
       ? [{ prefix: value, base: subsection }]
       : [],
   );
-  const rewritten = (url: string) => {
+  return urls.map(({ name, url }) => {
     let best: { prefix: string; base: string } | undefined;
     for (const r of rewrites) {
       if (url.startsWith(r.prefix) && r.prefix.length > (best?.prefix.length ?? -1)) best = r;
     }
-    return best ? best.base + url.slice(best.prefix.length) : url;
-  };
-  return entries.flatMap(({ section, subsection, key, value }) =>
-    section === "remote" && subsection !== undefined && key === "url" && value
-      ? [{ name: subsection, url: normalizeRemote(rewritten(value)) }]
-      : [],
-  );
+    return { name, url: normalizeRemote(best ? best.base + url.slice(best.prefix.length) : url) };
+  });
 }
+
+/** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, else
+ * `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. */
+export function userGitConfigs(env = process.env, home = homedir()): string[] {
+  const files = env.GIT_CONFIG_GLOBAL
+    ? [env.GIT_CONFIG_GLOBAL]
+    : [
+        join(env.XDG_CONFIG_HOME || join(home, ".config"), "git", "config"),
+        join(home, ".gitconfig"),
+      ];
+  return files.flatMap((file) => repoFile(file, file, GIT_CONFIG_MAX_BYTES).text ?? []);
+}
+
+const urlsOf = (remotes: readonly Remote[]) => [...new Set(remotes.map((r) => r.url))];
+
+/** `origin`, else the first remote; none when it is a folder on this machine (`repoLabel`). */
+const mainRemote = (remotes: readonly Remote[]) =>
+  repoLabel((remotes.find((r) => r.name === "origin") ?? remotes[0])?.url);
 
 /** The remotes a git config file names, normalized (`github.com/acme/app`). */
-export function gitRemotes(configText: string): string[] {
-  return [...new Set(namedRemotes(configText).map((r) => r.url))];
+export function gitRemotes(configText: string, userConfigs: readonly string[] = []): string[] {
+  return urlsOf(namedRemotes(configText, userConfigs));
 }
 
-/** The repository's remote, as the session's `repo`: `origin`, else the first remote; none when
- * that remote is a folder on this machine (`repoLabel`). */
-export function repoRemote(configText: string): string | undefined {
-  const remotes = namedRemotes(configText);
-  return repoLabel((remotes.find((r) => r.name === "origin") ?? remotes[0])?.url);
+/** The repository's remote, as the session's `repo`. */
+export function repoRemote(
+  configText: string,
+  userConfigs: readonly string[] = [],
+): string | undefined {
+  return mainRemote(namedRemotes(configText, userConfigs));
 }
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -245,9 +275,12 @@ function checkoutOutside(
 ): { checkout?: string; invalid?: string } {
   if (repo.commonDir === repo.gitDir) return {};
   const config = gitConfigOf(configs, repo.commonDir);
-  if (config.invalid !== undefined) return { invalid: config.invalid };
-  const { core, invalid } = coreSettings(repo.commonDir, config.text ?? "");
-  if (invalid !== undefined) return { invalid };
+  const { core, invalid } =
+    config.invalid !== undefined
+      ? { core: new Map(), invalid: config.invalid }
+      : coreSettings(repo.commonDir, entriesOf(config));
+  // It may be another repo's, one this folder is nested in: say which.
+  if (invalid !== undefined) return { invalid: `${invalid} (in ${repo.commonDir})` };
   if (isTrue(core, "bare")) return {};
   const worktree = core.get("worktree");
   const main =
@@ -262,10 +295,18 @@ function checkoutOutside(
   return within(root, checkout, process.platform) ? {} : { checkout };
 }
 
-/** Each git folder's config as `placeOf` has read it, so it reads each once. */
-type GitConfigs = Map<string, { text?: string; invalid?: string }>;
+/** A git folder's config as `placeOf` has read it, and its settings once it has parsed them. */
+type GitConfigFile = { text?: string; invalid?: string; entries?: GitConfigEntry[] };
 
-function gitConfigOf(configs: GitConfigs, gitDir: string): { text?: string; invalid?: string } {
+/** Each git folder's config, so `placeOf` reads and parses each once. */
+type GitConfigs = Map<string, GitConfigFile>;
+
+function entriesOf(config: GitConfigFile): GitConfigEntry[] {
+  config.entries ??= gitConfig(config.text ?? "");
+  return config.entries;
+}
+
+function gitConfigOf(configs: GitConfigs, gitDir: string): GitConfigFile {
   let config = configs.get(gitDir);
   if (config === undefined) {
     config = repoFile(join(gitDir, "config"), "git's config", GIT_CONFIG_MAX_BYTES);
@@ -274,14 +315,13 @@ function gitConfigOf(configs: GitConfigs, gitDir: string): { text?: string; inva
   return config;
 }
 
-/** The `[core]` settings of a git folder's config (`configText`), each the last one written, a key
+/** The `[core]` settings of a git folder's config (`shared`), each the last one written, a key
  * with no `=` as null. With `extensions.worktreeConfig` on, its `config.worktree` counts too:
  * git's docs move `core.worktree` and `core.bare` there. */
 function coreSettings(
   gitDir: string,
-  configText: string,
+  shared: readonly GitConfigEntry[],
 ): { core: Map<string, string | null>; invalid?: string } {
-  const shared = gitConfig(configText);
   const extensions = new Map(
     shared.flatMap((e) =>
       e.section === "extensions" && e.subsection === undefined ? [[e.key, e.value ?? null]] : [],
@@ -395,13 +435,14 @@ export function placeOf(cwd: string | undefined): Place {
     // A git file that says where this folder's checkout is, and cannot be trusted, as well.
     const invalid = config.invalid ?? head.invalid ?? git.invalid ?? mirrors.invalid;
     const branch = headBranch(head.text);
-    const remote = repoRemote(git.text ?? "");
+    const remotes = remotesIn(entriesOf(git), () => userGitConfigs().flatMap((t) => gitConfig(t)));
+    const remote = mainRemote(remotes);
     const path = pathInRepo(repo.root, place.real ?? cwd);
     place.repo = {
       root: repo.root,
       name: repoName(repo.root, repo.commonDir),
       config: invalid !== undefined ? { invalid } : parseRepoConfig(config.text),
-      remotes: gitRemotes(git.text ?? ""),
+      remotes: urlsOf(remotes),
       ...(branch ? { branch } : {}),
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),

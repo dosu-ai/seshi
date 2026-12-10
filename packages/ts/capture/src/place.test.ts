@@ -15,6 +15,7 @@ import {
   placeOf,
   repoName,
   repoRemote,
+  userGitConfigs,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
 
@@ -156,7 +157,40 @@ describe("git files", () => {
           "\turl = gh:gl/g/app\n",
       ),
     ).toEqual(["github.com/acme/up", "github.com/acme/app", "gitlab.com/g/app"]);
+    // Rewrites from the user's git config too, where they usually are; the longest prefix wins
+    // wherever it is written.
+    expect(
+      gitRemotes('[remote "origin"]\n\turl = gh:acme/app\n\turl = gh:gl/g/app\n', [
+        '[url "git@github.com:"]\n\tinsteadOf = gh:\n',
+        '[url "https://gitlab.com/"]\n\tinsteadOf = gh:gl/\n',
+      ]),
+    ).toEqual(["github.com/acme/app", "gitlab.com/g/app"]);
     expect(headBranch("ref: refs/heads/feature/x\n")).toBe("feature/x");
+  });
+
+  it("finds the user's git config files as git does, and applies their rewrites in placeOf", () => {
+    write("home/.config/git/config", '[url "https://gitlab.com/"]\n\tinsteadOf = gl:\n');
+    write("home/.gitconfig", '[url "git@github.com:"]\n\tinsteadOf = gh:\n');
+    write("own.gitconfig", '[url "https://example.com/"]\n\tinsteadOf = gh:\n');
+    const home = join(dir, "home");
+    expect(userGitConfigs({}, home)).toHaveLength(2);
+    expect(userGitConfigs({ XDG_CONFIG_HOME: join(dir, "nowhere") }, home)).toHaveLength(1);
+    expect(userGitConfigs({ GIT_CONFIG_GLOBAL: join(dir, "own.gitconfig") }, home)).toEqual([
+      '[url "https://example.com/"]\n\tinsteadOf = gh:\n',
+    ]);
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/config", '[remote "origin"]\n\turl = gh:acme/app\n');
+    const before = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = join(dir, "home/.gitconfig");
+    try {
+      expect(placeOf(join(dir, "app")).repo).toMatchObject({
+        remote: "github.com/acme/app",
+        remotes: ["github.com/acme/app"],
+      });
+    } finally {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = before;
+    }
     expect(headBranch("0123abcd\n")).toBeUndefined();
   });
 
@@ -328,7 +362,10 @@ describe("git files", () => {
     write("app/.git/modules/lib/worktrees/lw/HEAD", "ref: refs/heads/lw\n");
     write("lw/.git", `gitdir: ${join(dir, "app/.git/modules/lib/worktrees/lw")}\n`);
     const place = placeOf(join(dir, "lw"));
-    expect(place.repo?.config.invalid).toBe("git's config.worktree is not a regular file");
+    // The git folder is named: it may belong to a repo the folder is nested in.
+    expect(place.repo?.config.invalid).toBe(
+      `git's config.worktree is not a regular file (in ${join(dir, "app/.git/modules/lib")})`,
+    );
     expect(decide({ rules: DEFAULT_RULES, place })).toMatchObject({
       capture: false,
       level: "repo",
