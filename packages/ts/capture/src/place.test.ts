@@ -27,6 +27,7 @@ import {
   releaseHolds,
   repoName,
   repoRemote,
+  skippedByGit,
   userGitConfigs,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
@@ -496,6 +497,12 @@ describe("git files", () => {
     );
     // A repo with no remote has nothing it could rewrite.
     expect(placeOf(join(dir, "bare")).repo?.config.invalid).toBeUndefined();
+  });
+
+  it("skips a user git config only for the errors git skips", () => {
+    for (const code of ["ENOENT", "ENOTDIR", "EACCES"]) expect(skippedByGit(code)).toBe(true);
+    // git fails on these, so seshi refuses and names the file.
+    for (const code of ["EPERM", "ELOOP", "EIO", undefined]) expect(skippedByGit(code)).toBe(false);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
