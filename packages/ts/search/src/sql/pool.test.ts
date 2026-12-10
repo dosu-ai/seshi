@@ -181,8 +181,7 @@ describe("the sql workers (SqlPool)", () => {
   });
 
   it("kill a worker past its memory limit and answer memory", async () => {
-    // Only the first worker reads past the limit, so its replacement answers however late a
-    // reading runs.
+    // Only the first worker reads over the limit, so a late poll can't kill its replacement.
     let first: number | undefined;
     const workers = pool({
       workerMemory: 1024 ** 2,
