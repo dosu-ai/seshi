@@ -143,12 +143,16 @@ export const DECISION_MODEL_WRAPPER_VERSION = "seshi/decision-model/1";
 
 /** What each label does, sent as the choice's options in this order. The pipeline's contract,
  * so not configurable: nothing in them is about any organization's data. */
+/** The labels a decision model chooses between, in the order seshi asks them. */
+export const DECISION_LABELS = ["allow", "redact", "drop"] as const;
+export type DecisionLabel = (typeof DECISION_LABELS)[number];
+
 export const LABEL_DESCRIPTIONS = {
   allow: "Nothing in the records needs removing; store them as they are.",
   redact:
     "Specific text in the records must not be stored. Remove it and keep the rest, even if little remains, because what the work was doing is still useful.",
   drop: "The records are about a subject listed under drop; store none of them.",
-} as const;
+} as const satisfies Record<DecisionLabel, string>;
 
 /** A decision model's instructions, built from what to drop and what to remove (the redactor's
  * categories). Ends with the paragraph that halved over-flagging in seshi's eval: most sessions
