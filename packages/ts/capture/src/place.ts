@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import {
   basename,
@@ -167,7 +167,8 @@ function remotesIn(
 
 /** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, none when it is set
  * empty, else `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor
- * the system config. `invalid` names one that can't be read safely: its rewrites would be missed. */
+ * the system config. One this user can't read is skipped, as git skips it; `invalid` names one
+ * git would read (or fail on) that seshi can't read safely, whose rewrites would be missed. */
 export function userGitConfigs(
   env = process.env,
   home = homedir(),
@@ -185,6 +186,11 @@ export function userGitConfigs(
   const texts: string[] = [];
   let invalid: string | undefined;
   for (const file of files) {
+    try {
+      accessSync(file, constants.R_OK);
+    } catch {
+      continue;
+    }
     const read = repoFile(file, file, GIT_CONFIG_MAX_BYTES);
     if (read.text !== undefined) texts.push(read.text);
     invalid ??= read.invalid;
