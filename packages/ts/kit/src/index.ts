@@ -17,6 +17,7 @@ export type {
   HeadValue,
   JsonObject,
   NormalizedTranscript,
+  NormalizeHints,
   ReceivedSpan,
   SpanAdapter,
   SpanAttribute,
@@ -85,6 +86,15 @@ export {
   writeFileAtomic,
   writeJsonConfig,
 } from "./files";
+export {
+  eventHooks,
+  eventsWithOurs,
+  hookTable,
+  type OwnHook,
+  withHookTable,
+  withOurHooks,
+  withoutOurHooks,
+} from "./hook-table";
 export {
   editJsonc,
   jsoncConfigText,

@@ -424,10 +424,11 @@ async function recent(
       },
     },
   );
+  const prefix = ctx.env.SESHI_NO_SYSTEM_CONFIG === "1" ? "seshi local" : "seshi";
   emit(ctx, json, list, () => [
     `sessions overlapping ${list.window.since} → ${list.window.until ?? "now"}, newest first:`,
     ...summaryLines(list).map((l) =>
-      l.startsWith("after: ") ? `more: seshi sessions recent --after ${l.slice(7)}` : l,
+      l.startsWith("after: ") ? `more: ${prefix} sessions recent --after ${l.slice(7)}` : l,
     ),
   ]);
   return EXIT.ok;

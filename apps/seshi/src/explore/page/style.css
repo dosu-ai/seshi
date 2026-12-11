@@ -909,3 +909,70 @@ details.sql pre {
   text-align: right;
   white-space: nowrap;
 }
+
+/* Index-backed browse & conversation views */
+.search-box {
+  flex: 2 1 260px;
+}
+
+.filter-input {
+  flex: 1 1 140px;
+}
+
+.more-wrap {
+  margin-top: 1rem;
+  display: flex;
+  justify-content: center;
+}
+
+.snippets {
+  margin: 0.35rem 0 0;
+  padding-left: 1rem;
+  color: var(--muted);
+}
+
+.snippets li {
+  margin: 0.15rem 0;
+}
+
+.conversation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.ev {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 0.65rem 0.85rem;
+}
+
+.ev-user {
+  border-left: 3px solid var(--accent);
+}
+
+.ev-tool_call,
+.ev-tool_result {
+  border-left: 3px solid var(--resting);
+}
+
+.ev-error {
+  border-left: 3px solid var(--tone-fail);
+}
+
+.ev-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 0.35rem;
+}
+
+.ev-body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}

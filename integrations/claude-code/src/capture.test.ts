@@ -552,14 +552,40 @@ describe("the installer (F9.6)", () => {
     },
   );
 
-  it("changes nothing when the uninstall stops at a hook group it cannot read", async () => {
+  it("leaves others' empty events alone, and refuses to install over an event it cannot read", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { hooks: { Notification: [], Stop: [{ hooks: [] }] } };
+    writeFileSync(settings(), JSON.stringify(theirs));
+    expect(await claudeCodeInstaller.uninstall(context())).toMatchObject({ changed: [] });
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual(theirs);
+    await claudeCodeInstaller.install(context());
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).hooks).toEqual(theirs.hooks);
+    writeFileSync(settings(), JSON.stringify({ hooks: { Stop: { hooks: [] } } }));
+    await expect(claudeCodeInstaller.install(context())).rejects.toThrow(
+      "Claude Code's settings.json has hooks for Stop that are not a list of groups",
+    );
+  });
+
+  it("drops an empty hooks table when it writes the settings", async () => {
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(settings(), JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    await claudeCodeInstaller.install(context());
+    const written = JSON.parse(readFileSync(settings(), "utf8"));
+    writeFileSync(settings(), JSON.stringify({ ...written, hooks: {} }));
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual({
+      statusLine: { type: "command", command: "mine" },
+    });
+  });
+
+  it("leaves a hook group it cannot read as it is, and takes out the rest of seshi's", async () => {
     await claudeCodeInstaller.install(context());
     const written = JSON.parse(readFileSync(settings(), "utf8"));
     written.hooks.Stop.push({ hooks: {} });
     writeFileSync(settings(), JSON.stringify(written));
-    const before = everything();
-    await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow();
-    expect(everything()).toEqual(before);
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).hooks).toEqual({ Stop: [{ hooks: {} }] });
   });
 
   it("changes nothing when the status line it kept is not a file", async () => {
