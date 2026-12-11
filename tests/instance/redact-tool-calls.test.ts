@@ -4,11 +4,12 @@
  * anything is stored or indexed. An agent elsewhere is stored as it came. */
 
 import { connectorsOf } from "@seshi/kit";
-import { getTrace } from "@seshi/pipeline";
+import { getTrace, uploadEnvelope } from "@seshi/pipeline";
 import { archiveId, readMetadata } from "@seshi/store";
 import { INTEGRATIONS } from "seshi/integrations";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootInstance } from "../tooling/instance";
+import { transcript } from "../tooling/testdata";
 
 let booted: Awaited<ReturnType<typeof bootInstance>> | undefined;
 afterEach(async () => {
@@ -154,4 +155,131 @@ usage = false
     const other = JSON.stringify((await stored("bc-other")).records);
     expect(other).toContain("cat .env.production");
   });
+
+  it("stores a raw Droid upload in a listed repo with Droid's own text redacted, whole and chunked", async () => {
+    booted = await bootInstance(`[capture]\nredact_tool_calls = ["acme/calc"]\n`);
+    // As a laptop that did not know the list yet sends it: unredacted, then a later chunk.
+    const log = transcript("droid-session.droid.jsonl");
+    const line = (id: string, seq: number, message: object) =>
+      `${JSON.stringify({ type: "message", id, timestamp: "2026-12-08T20:40:00.000Z", message, seq })}\n`;
+    const more =
+      line("r2", 40, {
+        role: "user",
+        content: [{ type: "text", text: "Background task completed.\noutput: KEY=sk_live_report" }],
+        visibility: "llm_only",
+      }) +
+      line("", 42, {
+        role: "assistant",
+        systemNotice: true,
+        content: [
+          { type: "thinking", thinking: "DIAGNOSTIC-REASON" },
+          { type: "text", text: "DIAGNOSTIC-TEXT" },
+        ],
+      }) +
+      line("a2", 41, {
+        role: "assistant",
+        content: [{ type: "text", text: "The second explorer is done." }],
+        modelId: "claude-opus-5-5",
+      });
+    const send = (text: string, offset: number) =>
+      booted?.instance.pipeline.submit({
+        ...uploadEnvelope(
+          {
+            owner: "alice",
+            format: "droid",
+            session_id: "s1",
+            transcript: text,
+            encoding: "jsonl",
+            offset,
+          },
+          { caller: { kind: "static", principal: "alice" }, owner_basis: "verified" },
+        ),
+        repo: "github.com/acme/calc",
+      });
+    const stored = async () => {
+      const archive = archiveId("alice", "droid", "s1");
+      const meta = await readMetadata(booted?.store as never, "alice", archive);
+      const trace = await getTrace(booted?.store as never, "alice", archive, meta?.head as string);
+      return JSON.stringify(trace?.records ?? []);
+    };
+    expect(await send(log, 0)).toMatchObject({ status: "stored" });
+    let text = await stored();
+    // The folder's state Droid reminded the model of, and the subagent's report.
+    expect(text).not.toContain("% ls");
+    expect(text).not.toContain("defines one function");
+    expect(text).toContain("Use an explorer subagent to describe calc.py");
+    expect(await send(more, Buffer.byteLength(log))).toMatchObject({ status: "stored" });
+    text = await stored();
+    expect(text).not.toContain("sk_live_report");
+    expect(text).not.toContain("DIAGNOSTIC-");
+    expect(text).toContain("The second explorer is done.");
+  });
+
+  it.each(["stored", "dropped", "repo learned after drop"])(
+    "preserves a raw Droid subagent's lineage after a %s first upload",
+    async (first) => {
+      booted = await bootInstance(`[capture]\nredact_tool_calls = ["acme/calc"]\n`);
+      // As an S3 source sends it: no parent in the upload.
+      const answer = (n: number, text: string) =>
+        `${JSON.stringify({ type: "message", id: `x${n}`, timestamp: "2026-12-08T20:40:00.000Z", message: { role: "assistant", content: [{ type: "text", text }], modelId: "claude-opus-5-5" }, seq: 40 + n })}\n`;
+      // Long enough that what is left once redacted passes the session filter.
+      const log =
+        transcript("droid-subagent.droid.jsonl") +
+        Array.from({ length: 30 }, (_, i) => answer(100 + i, `CHILD-ANSWER-1 part ${i}`)).join("");
+      const send = (text: string, offset: number, listed = false) =>
+        booted?.instance.pipeline.submit({
+          ...uploadEnvelope(
+            {
+              owner: "alice",
+              format: "droid",
+              session_id: "sub1",
+              transcript: text,
+              encoding: "jsonl",
+              offset,
+            },
+            { caller: { kind: "static", principal: "alice" }, owner_basis: "verified" },
+          ),
+          ...(listed ? { repo: "github.com/acme/calc" } : {}),
+        });
+      const stored = async () => {
+        const archive = archiveId("alice", "droid", "sub1");
+        const meta = await readMetadata(booted?.store as never, "alice", archive);
+        const trace = meta?.head
+          ? await getTrace(booted?.store as never, "alice", archive, meta.head)
+          : undefined;
+        return { meta, text: JSON.stringify(trace?.records ?? []) };
+      };
+      if (first !== "stored")
+        booted.instance.pipeline.setReviewer({
+          review: async () => ({
+            action: "drop",
+            reason: "review_drop",
+            policy: "default",
+            policy_hash: "f".repeat(64),
+            decision_model: "test",
+          }),
+        });
+      const lateRepo = first === "repo learned after drop";
+      expect(await send(log, 0, !lateRepo)).toMatchObject({
+        status: first === "stored" ? "stored" : "dropped",
+      });
+      let offset = Buffer.byteLength(log);
+      if (lateRepo) {
+        const chunk = answer(3, "first chunk with repository scope");
+        expect(await send(chunk, offset, true)).toMatchObject({ status: "dropped" });
+        offset += Buffer.byteLength(chunk);
+      }
+      booted.instance.pipeline.setReviewer(undefined);
+      let now = await stored();
+      expect(now.meta?.parent_session_id).toBe("601ab5bf-c2ff-4805-8f1d-a33c1b66bc28");
+      expect(now.text).not.toContain("CHILD-ANSWER-1");
+      // A later chunk has no first line: the parent stored with the first is used.
+      expect(await send(answer(2, "CHILD-ANSWER-2 done."), offset)).toMatchObject({
+        status: "stored",
+      });
+      now = await stored();
+      expect(now.meta?.parent_session_id).toBe("601ab5bf-c2ff-4805-8f1d-a33c1b66bc28");
+      expect(now.text).not.toContain("CHILD-ANSWER-2");
+    },
+  );
 });

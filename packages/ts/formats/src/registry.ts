@@ -108,6 +108,11 @@ export class FormatRegistry {
     return this.adapters.get(source)?.chunkable !== false;
   }
 
+  /** The session `transcript`, a log in `source`, says started it. */
+  parentOf(source: string, transcript: string): string | undefined {
+    return this.adapters.get(source)?.parent?.(transcript);
+  }
+
   detect(sample: string): string | null {
     return detectFormat([...this.adapters.values()], sample);
   }

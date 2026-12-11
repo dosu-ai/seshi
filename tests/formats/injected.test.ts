@@ -178,7 +178,7 @@ describe("a stored record's labels", () => {
     expect(trace.records[1]).toMatchObject({ synthetic: true, omitted: 2 });
   });
 
-  it("are dropped from any other record", () => {
+  it("preserves only the synthetic marker on assistant and reasoning notices", () => {
     const trace = parseTrace([
       base[0],
       base[1],
@@ -186,7 +186,7 @@ describe("a stored record's labels", () => {
       { role: "reasoning", content: "hm", timestamp: "2026-01-01T00:00:02.000Z", synthetic: true },
     ]);
     for (const record of trace.records.slice(2)) {
-      expect(record).not.toHaveProperty("synthetic");
+      expect(record).toHaveProperty("synthetic", true);
       expect(record).not.toHaveProperty("omitted");
     }
   });

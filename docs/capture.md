@@ -38,6 +38,7 @@ creates its settings file.
 | Claude Code | hooks, the status line and the `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (`CLAUDE_CONFIG_DIR` moves them) | SessionStart, Stop, SubagentStop, PreCompact, SessionEnd |
 | Codex | `notify` in `~/.codex/config.toml` (`CODEX_HOME` moves it); a `notify` program already there keeps running, after seshi's. SessionStart and UserPromptSubmit hooks in `~/.codex/hooks.json` for the notice and `$session-capture`, and the `$session-capture` skill in `~/.agents/skills/session-capture/` | notify, plus the sweep of `~/.codex/sessions`; SessionStart and UserPromptSubmit only for the notice and `$session-capture` |
 | Copilot CLI (preview) | `~/.copilot/hooks/seshi.json`, a hook file of its own; the status line in `~/.copilot/settings.json`; the `/session-capture` skill in `~/.copilot/skills/` (`COPILOT_HOME` moves them) | Stop, SubagentStop, PreCompact, SessionEnd; plus the sweep of `~/.copilot/session-state`, which the GitHub Copilot app shares |
+| Factory Droid CLI (preview) | hooks in `~/.factory/settings.local.json`, which Droid runs beside `hooks.json`'s and `settings.json`'s (an event in `hooks.json` hides the same event in `settings.json`, not here); the status line in `~/.factory/settings.json`; the `/session-capture` skill in `~/.factory/skills/` | SessionStart, Stop, SubagentStop (a subagent's own, since Droid 1.29), PreCompact, SessionEnd; plus the sweep of `~/.factory/sessions` |
 | Antigravity (preview) | the `seshi` group in `~/.gemini/config/hooks.json`, which its CLI, app and IDE read; the status line in `~/.gemini/antigravity-cli/settings.json`; the `/session-capture` skill in `~/.gemini/config/skills/` | Stop; PreInvocation carries out `/session-capture` (off, on, status, share, unshare) before the model sees it; plus the sweep of each surface's `brain/` folder, since there is no session end |
 | Devin CLI (preview) | hooks in `~/.config/devin/config.json` and the `/session-capture` skill in `~/.config/devin/skills/` (`XDG_CONFIG_HOME` moves them; `%APPDATA%\devin` on Windows). Devin's hooks name only the session: seshi reads it from Devin's database, `~/.local/share/devin/cli/sessions.db` (`DEVIN_SESSIONS_DIR` moves it to `<dir>/cli/`; the background sweep follows it only when the uploader's environment has it, and a relative one only with `DEVIN_PROJECT_DIR` there too, though hooks still capture those sessions), as ATIF with each subagent's conversation, and files it under its name and the install's id (`dawn-lilac.3fa2c1d0`), since Devin's names repeat across installs | SessionStart (records the run's `DEVIN_TRACEPARENT`), UserPromptSubmit (`/session-capture`), Stop, PreCompact, SessionEnd; plus the sweep of the database, which finds a turn no hook named. Devin shows no hook output, so there is no notice of capture: `/session-capture status` asks |
 | Grok Build, formerly Cursor (editor and CLI) | hooks in `~/.cursor/hooks.json`, the Grok Build CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-grok-build-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-grok-build)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
@@ -106,7 +107,7 @@ works without the TUI plugin; only the status and `/session-capture` without a m
 it.
 
 `install` merges: every hook already in those files stays, and running it twice is the same as
-once. In Claude Code's settings and Devin's `config.json`, hooks for an event that it cannot read (not a list) stop
+once. In Claude Code's settings, Devin's `config.json` and Droid's `settings.local.json`, hooks for an event that it cannot read (not a list) stop
 `install` with a message, rather than being replaced. A status line someone else set up, in Claude Code or the Grok Build CLI, still shows, with
 seshi's after it: `install` moves it to `~/.claude/seshi-statusline.json` (or
 `~/.cursor/seshi-statusline.json`) and points the status line at
@@ -117,7 +118,7 @@ entries and puts a chained status line back; sessions already uploaded stay in t
 The skill is the same in every agent (Grok Build also reads Claude Code's and Codex's skill folders,
 so it may list it more than once): it turns capture off or on for the session the agent is in,
 or says whether it is captured, naming the agent with `--agent`. seshi knows which session that
-is in Claude Code (`SESHI_SESSION_ID`, set by its SessionStart hook), in Codex
+is in Claude Code and Droid (`SESHI_SESSION_ID`, set by their SessionStart hook), in Codex
 (`CODEX_THREAD_ID`), in Copilot CLI (`COPILOT_AGENT_SESSION_ID`) and in Devin CLI, whose commands see their run's `DEVIN_TRACEPARENT`, which its SessionStart hook records; in Grok Build it is the one Grok Build session seen in the current folder in the
 past day.
 

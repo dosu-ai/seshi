@@ -24,14 +24,16 @@ export type LettaSource = TranscriptTrajectorySource;
 
 export interface LettaAdapterOptions {
   source: LettaSource;
+  /** The parser to use when the log is rewritten as another agent's (Droid's as Claude Code's);
+   * the meta record still names `source`. */
+  parser?: LettaSource;
   chunkable?: boolean;
   revision?: number;
   detect?: FormatDetection;
   prepare?: (transcript: string) => string;
-  /** Content an agent or a plugin added to a user turn, run on the transcript after `prepare`: the
-   * transcript with flagged items' text gone, and labels for the user records the items
-   * normalize to (`synthetic`, `omitted`, `compaction`), which the library has no field for. A record labelled
-   * `omitted` has its content emptied. Applied to user records only. */
+  /** Content an agent or a plugin added, run on the transcript after `prepare`: the transcript
+   * with flagged items' text gone, and labels the library has no field for (`synthetic`,
+   * `omitted`, `compaction`) for the records the items normalize to. */
   inject?: (transcript: string) => Injected;
   finish?: (records: NormalizedRecord[], transcript: string) => NormalizedRecord[];
   /** The version of the harness that wrote the transcript, which the library leaves out of the
@@ -100,8 +102,9 @@ function lettaChunk(source: LettaSource, transcript: string, chunk: Chunk): Cano
   };
 }
 
-/** Labels applied to the user records they name. An `omitted` count goes on the first record of
- * its item only, and that record's content is emptied. */
+/** Labels applied to the user records they name; an `assistantNotice` marks an assistant turn's
+ * records `synthetic`. An `omitted` count goes on the first record of its item only, and that
+ * record's content is emptied. */
 function applyLabels(
   records: NormalizedRecord[],
   ids: readonly string[],
@@ -111,6 +114,9 @@ function applyLabels(
   return records.map((record, i) => {
     const id = ids[i];
     const label = id === undefined ? undefined : labels.get(id);
+    if (label?.assistantNotice && (record.role === "assistant" || record.role === "reasoning")) {
+      return { ...record, synthetic: true };
+    }
     if (!label || record.role !== "user" || id === undefined) return record;
     const out: Record<string, unknown> = { ...record };
     if (label.synthetic) out.synthetic = true;
@@ -122,6 +128,13 @@ function applyLabels(
     }
     return out as unknown as NormalizedRecord;
   });
+}
+
+/** `records` with the meta record naming `source`. */
+function renamedSource(records: NormalizedRecord[], source: LettaSource): NormalizedRecord[] {
+  const meta = records[0];
+  if (meta?.role !== "meta") return records;
+  return [{ ...meta, source } as NormalizedRecord, ...records.slice(1)];
 }
 
 /** `records` with the meta record's `agent_version` set to `version`, when both are there. */
@@ -159,6 +172,7 @@ export function firstJsonlField(
 
 export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
   const { source, prepare, inject, finish, calls, toolSizes } = options;
+  const parser = options.parser ?? source;
   return {
     source,
     chunkable: options.chunkable ?? true,
@@ -175,16 +189,17 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
       const labels = injected?.labels;
       let records: NormalizedRecord[];
       if (chunk) {
-        const run = lettaChunk(source, prepared, chunk);
+        const run = lettaChunk(parser, prepared, chunk);
         records = labels?.size ? applyLabels(run.records, run.ids, labels) : run.records;
       } else if (labels?.size) {
         // The canonical run, which the chunk path uses too: the same records, each with the id
         // of the item it came from, so labels are matched by construction.
-        const run = canonical(source, prepared, {}, "seshi");
+        const run = canonical(parser, prepared, {}, "seshi");
         records = applyLabels(run.records, run.ids, labels);
       } else {
-        records = letta({ source, transcript: prepared }).records;
+        records = letta({ source: parser, transcript: prepared }).records;
       }
+      if (parser !== source) records = renamedSource(records, source);
       if (options.timeOf) records = withRealTimes(records, options.timeOf, hints);
       records = withToolSizes(records, toolSizes?.(transcript, chunk));
       const finished = withAgentVersion(

@@ -98,7 +98,7 @@
         "id": { "$ref": "#/$defs/RecordId" },
         "llm_call": { "$ref": "#/$defs/LlmCallRef" },
         "synthetic": {
-          "description": "User records only: the agent or a plugin added this text to the user's turn, not the member (an OpenCode part marked `synthetic`, a pi extension's custom message). The model saw it.",
+          "description": "Text added by the harness or a plugin, including notices and injected user context.",
           "const": true
         },
         "omitted": {
@@ -120,6 +120,7 @@
       "properties": {
         "role": { "const": "assistant" },
         "content": { "type": ["string", "null"] },
+        "synthetic": { "description": "The harness added this notice to an assistant turn.", "const": true },
         "tool_calls": { "type": "array", "items": { "$ref": "#/$defs/TraceToolCall" } },
         "timestamp": { "type": "string" },
         "id": { "$ref": "#/$defs/RecordId" },
