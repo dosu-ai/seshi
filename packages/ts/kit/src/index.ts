@@ -85,6 +85,15 @@ export {
   writeJsonConfig,
 } from "./files";
 export {
+  eventHooks,
+  eventsWithOurs,
+  hookTable,
+  type OwnHook,
+  withHookTable,
+  withOurHooks,
+  withoutOurHooks,
+} from "./hook-table";
+export {
   editJsonc,
   jsoncConfigText,
   parseJsonc,
