@@ -214,6 +214,27 @@ describe("the installer", () => {
     ]);
   });
 
+  it("refuses to install over an event it cannot read, and uninstall leaves unreadable hooks", async () => {
+    mkdirSync(join(home, ".config", "devin"), { recursive: true });
+    const odd = JSON.stringify({ hooks: { Stop: { hooks: [] } } });
+    writeFileSync(configPath(context), odd);
+    await expect(devinInstaller.install(context)).rejects.toThrow(
+      "Devin's config.json has hooks for Stop that are not a list of groups",
+    );
+    expect(readFileSync(configPath(context), "utf8")).toBe(odd);
+    writeFileSync(configPath(context), JSON.stringify({ hooks: "theirs" }));
+    expect((await devinInstaller.uninstall(context)).changed).not.toContain(configPath(context));
+    expect(config()).toEqual({ hooks: "theirs" });
+  });
+
+  it("takes out seshi's hooks under any event, not only the ones it installs", async () => {
+    mkdirSync(join(home, ".config", "devin"), { recursive: true });
+    const old = { type: "command", command: "/opt/seshi/bin/seshi hook devin Retired" };
+    writeFileSync(configPath(context), JSON.stringify({ hooks: { Retired: [{ hooks: [old] }] } }));
+    await devinInstaller.uninstall(context);
+    expect(config()).toEqual({});
+  });
+
   it("is found by a Devin install that has not written its config yet", () => {
     expect(devinInstaller.detect(context)).toBe(false);
     mkdirSync(devinDataDir(context), { recursive: true });

@@ -7,6 +7,7 @@ import { printable } from "../cli/style";
 import { failureOf, realDeps } from "../doctor/index";
 import { ExploreApi } from "../explore/api";
 import { type Assets, loadAssets } from "../explore/assets";
+import { BrowseApi } from "../explore/browse";
 import { InsightsApi } from "../explore/insights";
 
 export { type Assets, buildAssets } from "../explore/assets";
@@ -74,7 +75,7 @@ export interface RunningExplore {
 export async function startExplore(
   ctx: CommandContext,
   args: Omit<ExploreArgs, "open">,
-  options: { assets?: Assets; sinceMs?: number } = {},
+  options: { assets?: Assets; sinceMs?: number; commandPrefix?: string; token?: string } = {},
 ): Promise<RunningExplore> {
   const { host, paths } = pathsOf(ctx);
   let account: Account | undefined;
@@ -101,16 +102,29 @@ export async function startExplore(
     });
     const assets = options.assets ?? (await loadAssets());
     const api = new ExploreApi(deps, { sinceMs: options.sinceMs ?? DEFAULT_SINCE_MS });
+    const browse = new BrowseApi(backend, {
+      ...(backendError ? { sourceError: backendError.message } : {}),
+      hasCapture: (agent, sessionId) => {
+        try {
+          return `${agent}:${sessionId}` in deps.state().sessions;
+        } catch {
+          return false;
+        }
+      },
+    });
     const insights = new InsightsApi(backend, {
       ...(backendError ? { sourceError: backendError.message } : {}),
       ...(args.includePrivate ? { includePrivate: true } : {}),
       ...(args.server ? { server: args.server } : {}),
+      ...(options.commandPrefix ? { commandPrefix: options.commandPrefix } : {}),
     });
     const server = startExploreServer({
       api,
       insights,
+      browse,
       assets,
       ...(args.port !== undefined ? { port: args.port } : {}),
+      ...(options.token !== undefined ? { token: options.token } : {}),
     });
     return {
       server,

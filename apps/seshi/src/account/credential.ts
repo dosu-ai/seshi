@@ -1,5 +1,5 @@
 import { exchangeIdToken, ServerError } from "@seshi/client";
-import type { LoginProfile, Logins } from "./logins";
+import { type LoginProfile, type Logins, normalizeServer } from "./logins";
 import { peekClaims, refreshIdToken, SignInError } from "./oidc";
 import { type ConfiguredUser, resolveUser } from "./user";
 
@@ -156,12 +156,53 @@ async function saveRenewed(
   return exchanged.session_token;
 }
 
+export function isLoopbackServer(server: string): boolean {
+  try {
+    const parsed = new URL(server);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+export function matchesLoopbackEnvTarget(
+  env: Record<string, string | undefined>,
+  server: string,
+): boolean {
+  const envServer = env.SESHI_SERVER?.trim();
+  const envToken = env.SESHI_TOKEN?.trim();
+  if (!envServer || !envToken || !isLoopbackServer(envServer) || !isLoopbackServer(server)) {
+    return false;
+  }
+  try {
+    return normalizeServer(server) === normalizeServer(envServer);
+  } catch {
+    return false;
+  }
+}
+
 /** The credential for `server` and `purpose`. Throws `NotSignedIn` when there is none. */
 export async function credentialFor(
   options: CredentialOptions,
   server: string,
   purpose: Purpose,
 ): Promise<Credential> {
+  const envToken = options.env.SESHI_TOKEN?.trim();
+  if (envToken && matchesLoopbackEnvTarget(options.env, server)) {
+    return {
+      server,
+      token: envToken,
+      ...(options.env.SESHI_USER ? { user: options.env.SESHI_USER } : {}),
+      profile: {
+        server,
+        mode: "token",
+        stored_in: "env",
+        signed_in_at: "",
+      },
+    };
+  }
   const profile = options.logins.get(server);
   if (!profile) {
     const managed = options.managedOrgKey;

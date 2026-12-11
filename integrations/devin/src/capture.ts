@@ -10,11 +10,14 @@ import {
   type CaptureHost,
   captureCommandPrompt,
   commandLine,
+  eventHooks,
+  eventsWithOurs,
   type FileChange,
   type HookCapture,
   type HookHandler,
   handedTranscriptDir,
   handedTranscriptPath,
+  hookTable,
   type InstallContext,
   type Installer,
   type InstallPlan,
@@ -26,6 +29,7 @@ import {
   isSeshiHook,
   jsoncConfigText,
   legacyHookPrograms,
+  type OwnHook,
   onPath,
   payloadObject,
   plannedJsonc,
@@ -37,6 +41,9 @@ import {
   stringField,
   type TranscriptInfo,
   traceparentId,
+  withHookTable,
+  withOurHooks,
+  withoutOurHooks,
   writeJsoncConfig,
 } from "@seshi/kit";
 import { devinConfigDir, devinDataDir, devinSessionKey } from "./paths";
@@ -156,97 +163,37 @@ function skillsDir(host: CaptureHost): string {
   return join(devinConfigDir(host), "skills");
 }
 
-interface HookGroup {
-  matcher?: unknown;
-  hooks?: unknown[];
-  [key: string]: unknown;
-}
+const CONFIG = "Devin's config.json";
 
-type HooksTable = Record<string, unknown>;
+/** seshi's hook, under any command line seshi was installed with. */
+const ourHook =
+  (own: readonly string[]): OwnHook =>
+  (hook) =>
+    isObject(hook) && isSeshiHook(hook.command, AGENT, own);
 
-function hooksOf(config: Record<string, unknown>): HooksTable {
-  const hooks = config.hooks;
-  if (hooks === undefined) return {};
-  if (!isObject(hooks)) throw new Error("Devin's config.json has a 'hooks' that is not an object");
-  return hooks;
-}
-
-const isOurs = (entry: unknown, own: readonly string[]) =>
-  isObject(entry) && isSeshiHook(entry.command, AGENT, own);
-
-/** `table` without seshi's hooks; a group or event emptied by that goes, one already empty stays. */
-function othersHooks(table: HooksTable, own: readonly string[]): HooksTable {
-  const others: HooksTable = {};
-  for (const [event, groups] of Object.entries(table)) {
-    if (!Array.isArray(groups)) {
-      others[event] = groups;
-      continue;
-    }
-    const kept: unknown[] = [];
-    for (const group of groups) {
-      const hooks = isObject(group) ? (group as HookGroup).hooks : undefined;
-      if (!Array.isArray(hooks)) {
-        kept.push(group);
-        continue;
-      }
-      const left = hooks.filter((hook) => !isOurs(hook, own));
-      if (left.length > 0 || hooks.length === 0) kept.push({ ...group, hooks: left });
-    }
-    if (kept.length > 0 || groups.length === 0) others[event] = kept;
-  }
-  return others;
-}
-
-/** seshi's hooks are rewritten in place (keeping their timeout), one per matcher, or added
- * after anyone else's. */
-function withOurHooks(
-  config: Record<string, unknown>,
-  context: InstallContext,
-  commands: readonly string[],
-): Record<string, unknown> {
-  const own = commandLine(context.command);
-  const table = hooksOf(config);
-  const hooks: HooksTable = { ...table };
-  for (const event of DEVIN_EVENTS) {
-    const command = `${own} hook ${AGENT} ${event}`;
-    const groups = Array.isArray(table[event]) ? (table[event] as unknown[]) : [];
-    const matchers = new Set<unknown>();
-    const next = groups.flatMap((group) => {
-      const list = isObject(group) ? group.hooks : undefined;
-      if (!Array.isArray(list)) return [group];
-      const kept = list.flatMap((hook) => {
-        if (!isOurs(hook, commands)) return [hook];
-        const matcher = (group as HookGroup).matcher;
-        if (matchers.has(matcher)) return [];
-        matchers.add(matcher);
-        return [{ ...(hook as Record<string, unknown>), command }];
-      });
-      return kept.length > 0 || list.length === 0 ? [{ ...(group as HookGroup), hooks: kept }] : [];
-    });
-    if (matchers.size === 0) next.push({ hooks: [{ type: "command", command, timeout: 30 }] });
-    hooks[event] = next;
-  }
-  return { ...config, hooks };
-}
-
-function eventHooks(table: HooksTable, event: string): unknown[] {
-  const groups = table[event];
-  return Array.isArray(groups)
-    ? groups.flatMap((group) => (isObject(group) && Array.isArray(group.hooks) ? group.hooks : []))
-    : [];
-}
-
+/** The events with seshi's hooks; none when `hooks` cannot be read. */
 function ourEvents(config: Record<string, unknown>, own: readonly string[]): string[] {
   const hooks = config.hooks;
-  if (!isObject(hooks)) return [];
-  return DEVIN_EVENTS.filter((event) => eventHooks(hooks, event).some((hook) => isOurs(hook, own)));
+  return isObject(hooks) ? eventsWithOurs(hooks, DEVIN_EVENTS, ourHook(own)) : [];
 }
 
+/** seshi's hooks rewritten in place (keeping their timeout), one per matcher, or added after
+ * anyone else's. */
 function prepare(context: InstallContext) {
   const path = configPath(context);
-  const commands = installedCommandLines(context, skillsDir(context));
-  const config = withOurHooks(readJsoncConfig(path), context, commands);
-  return { path, config };
+  const read = readJsoncConfig(path);
+  const own = commandLine(context.command);
+  const hooks = withOurHooks(
+    hookTable(read, CONFIG),
+    DEVIN_EVENTS,
+    ourHook(installedCommandLines(context, skillsDir(context))),
+    (event, found) => {
+      const command = `${own} hook ${AGENT} ${event}`;
+      return found ? { ...found, command } : { type: "command", command, timeout: 30 };
+    },
+    CONFIG,
+  );
+  return { path, config: { ...read, hooks } };
 }
 
 /** The file stays even when emptied: Devin writes it itself. */
@@ -254,17 +201,17 @@ function planUninstall(context: InstallContext): FileChange[] {
   const path = configPath(context);
   if (!existsSync(path)) return [];
   const config = readJsoncConfig(path);
+  // Hooks it cannot read hold none of seshi's to take out.
+  if (config.hooks !== undefined && !isObject(config.hooks)) return [];
   const commands = installedCommandLines(context, skillsDir(context));
-  if (ourEvents(config, commands).length === 0) return [];
-  const hooks = othersHooks(hooksOf(config), commands);
-  const { hooks: _, ...rest } = config;
-  const left = Object.keys(hooks).length > 0 ? { ...rest, hooks } : rest;
-  return [{ path, text: jsoncConfigText(path, left) }];
+  const { table, touched } = withoutOurHooks(hookTable(config, CONFIG), ourHook(commands));
+  if (!touched) return [];
+  return [{ path, text: jsoncConfigText(path, withHookTable(config, table)) }];
 }
 
 export const devinInstaller: Installer = {
   legacyPrograms(context) {
-    const table = hooksOf(readJsoncConfig(configPath(context)));
+    const table = hookTable(readJsoncConfig(configPath(context)), CONFIG);
     // Devin has recorded the install command since its first release.
     return legacyHookPrograms(
       AGENT,

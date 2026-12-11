@@ -2,19 +2,23 @@ import { dirname, join, posix, resolve, win32 } from "node:path";
 
 export const CONFIG_ENV = "SESHI_CONFIG";
 
+export const NO_SYSTEM_CONFIG_ENV = "SESHI_NO_SYSTEM_CONFIG";
+
 /** Names another managed config than the platform's: to try one before it is rolled out. */
 export const MANAGED_CONFIG_ENV = "SESHI_MANAGED_CONFIG";
 
 export const NOT_SETTINGS_ENV: readonly string[] = [
   CONFIG_ENV,
+  NO_SYSTEM_CONFIG_ENV,
   MANAGED_CONFIG_ENV,
+  "SESHI_LOCAL_DIR",
+  "SESHI_LOCAL_INSTANCE",
   "SESHI_SESSION_ID",
   "SESHI_AGENT",
   "SESHI_NO_UPLOADER",
   // Marks the calls of a repository's committed Claude Code cloud hooks (`seshi capture install
   // claude-code --cloud`).
   "SESHI_CLOUD_HOOKS",
-  // A token scripts pipe to `seshi login --token -`; seshi never reads one from the environment.
   "SESHI_TOKEN",
 ];
 export const SERVER_CONFIG_NAME = "seshi.toml";
@@ -46,6 +50,8 @@ export function findServerConfig(lookup: ServerConfigLookup): {
   const here = join(lookup.cwd, SERVER_CONFIG_NAME);
   if (lookup.trustCwdConfig === true && lookup.exists(here)) return { path: here, explicit: false };
   const skipped = lookup.trustCwdConfig !== true && lookup.exists(here) ? { skipped: here } : {};
+  const noSystem = lookup.env[NO_SYSTEM_CONFIG_ENV];
+  if (noSystem === "1" || noSystem === "true") return { explicit: false, ...skipped };
   const system = lookup.systemPath ?? SYSTEM_CONFIG_PATH;
   if (lookup.exists(system)) return { path: system, explicit: false, ...skipped };
   return { explicit: false, ...skipped };
