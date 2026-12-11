@@ -226,6 +226,42 @@ export const cursorCloudSource = z
   })
   .describe("Cursor Cloud agents (F7), polled through the Cloud Agents API.");
 
+export const devinCloudSource = z
+  .strictObject({
+    type: z.literal("devin-cloud"),
+    ...base,
+    token: secret().describe(
+      "A member's Devin personal access token (cog_…): the poller reads the Devin Cloud sessions that member started.",
+    ),
+    org_id: z
+      .string()
+      .regex(/^org-[A-Za-z0-9]+$/, "a Devin organization id (org-…)")
+      .describe(
+        "The Devin organization whose sessions are read (org-…): a token reaches every organization its member is in.",
+      ),
+    api_url: httpUrl
+      .optional()
+      .describe("Devin's API base URL, instead of https://api.devin.ai (a test server)."),
+    interval: duration().prefault("5m").describe("How often it polls."),
+    lookback: duration()
+      .refine((ms) => ms > 0, "a duration longer than 0")
+      .prefault("25h")
+      .describe("How far back the first poll looks for sessions with new activity."),
+    max_sessions: z
+      .int()
+      .min(1)
+      .max(200)
+      .default(20)
+      .describe("Sessions after which a poll reads no more; the rest wait for the next poll."),
+    full_output: z
+      .boolean()
+      .default(true)
+      .describe(
+        "Also download each command's full output and each edited file, which Devin's replay only links to.",
+      ),
+  })
+  .describe("Devin Cloud sessions, replayed through Devin's ACP endpoint.");
+
 export const claudeComplianceSource = z
   .strictObject({
     type: z.literal("claude-compliance"),
@@ -277,6 +313,7 @@ export const source = z.discriminatedUnion("type", [
   datadogSource,
   s3Source,
   cursorCloudSource,
+  devinCloudSource,
   claudeComplianceSource,
 ]);
 

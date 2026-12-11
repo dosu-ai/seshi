@@ -14,6 +14,7 @@ export type SourceKind =
   | "datadog"
   | "s3"
   | "cursor-cloud"
+  | "devin-cloud"
   | "claude-compliance";
 
 /** A configured source's id, or `upload` for hooks and the CLI: words of lowercase letters and digits joined by single `-`. */
@@ -117,7 +118,16 @@ export const JSON_SCHEMA = {
     Timestamp: { type: "string", format: "date-time" },
     SourceKind: {
       type: "string",
-      enum: ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"],
+      enum: [
+        "upload",
+        "hook",
+        "otlp",
+        "datadog",
+        "s3",
+        "cursor-cloud",
+        "devin-cloud",
+        "claude-compliance",
+      ],
     },
     SourceId: { type: "string", pattern: "^[a-z0-9]+(-[a-z0-9]+)*$" },
     CallerKind: {

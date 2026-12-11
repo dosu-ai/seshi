@@ -1,8 +1,10 @@
 import { ATIF_FORMAT } from "@seshi/formats";
 import { defineIntegration, type FormatAdapter } from "@seshi/kit";
 import { DEVIN_CAPTURE } from "./capture";
+import { DEVIN_CLOUD_CONNECTOR } from "./cloud";
 
 export { DEVIN_CAPTURE } from "./capture";
+export * from "./cloud";
 
 /** ATIF without detection: the document matches ATIF's too, so the uploader names the format. */
 export const DEVIN_FORMAT: FormatAdapter = (() => {
@@ -13,5 +15,6 @@ export const DEVIN_FORMAT: FormatAdapter = (() => {
 export const devin = defineIntegration({
   name: "devin",
   formats: [DEVIN_FORMAT],
+  connectors: [DEVIN_CLOUD_CONNECTOR],
   capture: DEVIN_CAPTURE,
 });
