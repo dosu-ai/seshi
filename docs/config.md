@@ -565,7 +565,8 @@ winning over labels the data itself carries. Each writes as its service account 
 its `interval` once a connector for its type is in the binary (`seshi sync status` says which
 are polled). The binary polls `datadog` sources ([docs/datadog.md](datadog.md)) through the
 datadog-trajectory integration, `cursor-cloud` sources through the cursor integration
-([cursor-cloud.md](cursor-cloud.md)), `claude-compliance` sources through the claude-platform
+([cursor-cloud.md](cursor-cloud.md)), `devin-cloud` sources through the devin integration
+([devin-cloud.md](devin-cloud.md)), `claude-compliance` sources through the claude-platform
 integration ([claude-compliance.md](claude-compliance.md)), and `s3` sources with its built-in S3 poller
 ([s3-sync.md](s3-sync.md)); `otlp` sources are not polled, their
 destination posts to them. What a poller cannot turn into a session (an object it cannot read,
@@ -577,6 +578,7 @@ a Datadog span it cannot parse, a Cursor Cloud run whose events expired) is reco
 | `otlp` | `quiet_period` (`"10m"`): a session is published once its spans have been quiet this long. The destination posts to `POST /otlp/v1/traces` (and Claude Code to `/otlp/v1/logs`) with a service token for this source ([docs/otlp.md](otlp.md)) |
 | `datadog` | `site` (`"datadoghq.com"`), `api_url` (instead of `https://api.<site>`: a proxy; `https`, or `http` to localhost only), `api_key`, `app_key` (secrets), `ml_app`, `tags` (each `key:value`; a span must carry all), `interval` (`"5m"`), `overlap` (`"10m"`), `lag` (`"2m"`), `backfill` (`"7d"`), `page_size` (`500`, at most 5000), `quiet_period` (`"10m"`): polls Datadog LLM Observability ([docs/datadog.md](datadog.md)) |
 | `cursor-cloud` | `api_key` (secret), `api_url` (instead of `https://api.cursor.com`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back Cursor still has a run's events), `max_streams` (`20`, at most 60), `usage` (`true`): polls Cursor's Cloud Agents API ([docs/cursor-cloud.md](cursor-cloud.md)) |
+| `devin-cloud` | `token` (secret: a member's personal access token), `org_id` (the Devin organization read), `api_url` (instead of `https://api.devin.ai`: a test server; `https`, or `http` to localhost only), `interval` (`"5m"`), `lookback` (`"25h"`, how far back the first poll looks), `max_sessions` (`20`, at most 200), `full_output` (`true`, download full command output and edited files): replays the member's Devin Cloud sessions ([docs/devin-cloud.md](devin-cloud.md)) |
 | `claude-compliance` | `api_key` (secret: a Compliance Access Key), `api_url` (instead of `https://api.anthropic.com`: a test server), `interval` (`"5m"`), `lookback` (`"30d"`, sessions created this long ago or less are read when they change), `product_surfaces` (`[]`: all), `organization_ids` (`[]`: all), `user_ids` (`[]`: all, at most 10), `max_sessions` (`50`, at most 1000): polls Anthropic's Compliance API for Claude's cloud sessions ([docs/claude-compliance.md](claude-compliance.md)) |
 | `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `account_name`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path` |
 

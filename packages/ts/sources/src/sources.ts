@@ -44,6 +44,7 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>([
   "datadog",
   "s3",
   "cursor-cloud",
+  "devin-cloud",
   "claude-compliance",
 ]);
 

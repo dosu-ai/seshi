@@ -1,0 +1,285 @@
+import { normalized } from "@seshi/formats/testing";
+import { describe, expect, test } from "vitest";
+import { DEVIN_FORMAT } from "../index";
+import { CUT_OUTPUT, convertSession, lineDiff, linkedKeys } from "./convert";
+
+type Json = Record<string, unknown>;
+
+// Synthetic replays in the shapes Devin's ACP endpoint sends (ACP v2 `session/update` params).
+let counter = 0;
+const at = (s: number) => new Date(Date.UTC(2026, 0, 2, 10, 0, s)).toISOString();
+const ev = (update: Json, s: number, meta: Json = {}): Json => ({
+  sessionId: "devin-aaaa",
+  update: {
+    ...update,
+    _meta: {
+      "cognition.ai/eventId": `event-${++counter}`,
+      "cognition.ai/timestamp": at(s),
+      ...meta,
+    },
+  },
+});
+const user = (text: string, s: number, sender: Json = { id: "user-1", email: "pat@example.com" }) =>
+  ev(
+    { sessionUpdate: "user_message_chunk", messageId: `u${s}`, content: { type: "text", text } },
+    s,
+    {
+      "cognition.ai/sender": sender,
+    },
+  );
+const thought = (text: string, s: number) =>
+  ev({ sessionUpdate: "agent_thought", messageId: `t${s}`, content: [{ type: "text", text }] }, s);
+const reply = (text: string, s: number) =>
+  ev({ sessionUpdate: "agent_message", messageId: `a${s}`, content: [{ type: "text", text }] }, s);
+const notice = (id: string, title: string, s: number) =>
+  ev(
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: id,
+      title,
+      kind: "other",
+      status: "completed",
+    },
+    s,
+    {
+      "cognition.ai/eventType": "acu_consumption_at_last_user_interaction",
+    },
+  );
+/** A shell call as Devin streams it: started, its output linked, completed with a preview. */
+const shell = (
+  id: string,
+  command: string,
+  preview: string,
+  exit: string,
+  s: number,
+  key?: string,
+) => [
+  ev(
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: id,
+      title: command,
+      kind: "execute",
+      status: "in_progress",
+    },
+    s,
+    { "cognition.ai/command": command, "cognition.ai/cwd": "/home/ubuntu" },
+  ),
+  ...(key
+    ? [
+        ev(
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: id,
+            content: [
+              {
+                type: "content",
+                content: {
+                  type: "resource_link",
+                  name: "terminal_output",
+                  uri: `devin:///${key}`,
+                  _meta: { "cognition.ai/contentsKey": key },
+                },
+              },
+            ],
+          },
+          s,
+        ),
+      ]
+    : []),
+  ev(
+    { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", rawOutput: preview },
+    s,
+    {
+      "cognition.ai/exitCode": exit,
+    },
+  ),
+];
+const edit = (id: string, path: string, s: number) =>
+  ev(
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: id,
+      title: `Edit ${path}`,
+      kind: "edit",
+      status: "completed",
+      content: [
+        {
+          type: "diff",
+          changes: [{ path, operation: "modify" }],
+          _meta: {
+            "cognition.ai/contentsKey": "editor_files/devin-aaaa/after.txt",
+            "cognition.ai/prevContentsKey": "editor_files/devin-aaaa/before.txt",
+          },
+        },
+      ],
+    },
+    s,
+    {
+      "cognition.ai/fileUpdates": [
+        { lines_added: 1, lines_removed: 1, start_line: 1, end_line: 3 },
+      ],
+    },
+  );
+const mcp = (id: string, s: number) => [
+  ev(
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: id,
+      title: "MCP call devin_session_create (Devin MCP)",
+      kind: "other",
+      status: "in_progress",
+      rawInput: { sessions: [{ prompt: "count the lines" }] },
+    },
+    s,
+    { "cognition.ai/eventType": "mcp_tool_call_started" },
+  ),
+  ev(
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: id,
+      status: "completed",
+      rawOutput: "Created 1 session(s)",
+    },
+    s,
+    {
+      "cognition.ai/eventType": "mcp_tool_call",
+      "cognition.ai/exitCode": 0,
+    },
+  ),
+];
+const session: Json = {
+  configOptions: [{ configId: "devin_version", currentValue: "devin-2-5" }],
+  _meta: {
+    "cognition.ai/url": "https://app.devin.ai/sessions/aaaa",
+    "cognition.ai/sessionOrigin": "cli",
+    "cognition.ai/orgId": "org-1",
+  },
+};
+const OUTPUT = Array.from({ length: 400 }, (_, i) => `line ${i + 1}`).join("\n");
+const KEY = "terminal_contents/devin-aaaa/1.bin";
+
+describe("convertSession", () => {
+  const updates = [
+    user("List the files.", 0),
+    notice("n1", "ACU usage reset", 1),
+    thought("Listing the home folder", 2),
+    ...shell("c1", "ls -la ~", OUTPUT.slice(0, 1000), "0", 3, KEY),
+    thought("Now the edit", 4),
+    edit("e1", "/w/notes.txt", 5),
+    ...shell("c2", "false", "", "1", 6),
+    ...mcp("m1", 7),
+    reply("Done.", 8),
+  ];
+
+  test("builds steps the devin format reads: messages, thoughts, calls and their results", () => {
+    const contents = new Map([
+      [KEY, OUTPUT],
+      ["editor_files/devin-aaaa/before.txt", "alpha\nbeta\ngamma\n"],
+      ["editor_files/devin-aaaa/after.txt", "alpha\nBETA\ngamma\n"],
+    ]);
+    const out = convertSession("devin-aaaa", updates, session, contents, "user-1");
+    expect(out.complete).toBe(true);
+    expect(out.ownerEmail).toBe("pat@example.com");
+    const doc = out.document as { agent: Json; extra: Json; steps: Json[] };
+    expect(doc.agent).toEqual({ name: "devin", version: "devin-2-5" });
+    expect(doc.extra).toMatchObject({ devin_cloud: true, origin: "cli", org_id: "org-1" });
+    expect(doc.steps.map((s) => s.source)).toEqual(["user", "system", "agent", "agent"]);
+    const calls = doc.steps.flatMap((s) =>
+      Array.isArray(s.tool_calls) ? s.tool_calls : [],
+    ) as Json[];
+    expect(calls.map((c) => c.function_name)).toEqual([
+      "exec",
+      "edit",
+      "exec",
+      "devin_session_create",
+    ]);
+    expect(calls[0]?.arguments).toEqual({ command: "ls -la ~", cwd: "/home/ubuntu" });
+    expect(calls[1]?.arguments).toMatchObject({ file_path: "/w/notes.txt", lines_added: 1 });
+    const results = doc.steps.flatMap((s) =>
+      Array.isArray((s.observation as Json | undefined)?.results)
+        ? ((s.observation as Json).results as Json[])
+        : [],
+    );
+    expect(results[0]?.content).toBe(OUTPUT);
+    expect(results[1]?.content).toBe("@@ line 2 @@\n-beta\n+BETA");
+    expect(results[2]?.extra).toEqual({ is_error: true });
+    expect(results[3]).toMatchObject({
+      content: "Created 1 session(s)",
+      extra: { is_error: false },
+    });
+  });
+
+  test("a notice is not the session's own: it moves no revision", () => {
+    const base = convertSession("devin-aaaa", updates, session, new Map());
+    const later = convertSession(
+      "devin-aaaa",
+      [...updates, notice("n2", "session analysis: completed", 9)],
+      session,
+      new Map(),
+    );
+    expect(later.revision).toBe(base.revision);
+  });
+
+  test("an output not downloaded is Devin's preview, marked, and the session is not complete", () => {
+    const out = convertSession("devin-aaaa", updates, session, new Map());
+    expect(out.complete).toBe(false);
+    const results = (out.document.steps as Json[]).flatMap((s) =>
+      Array.isArray((s.observation as Json | undefined)?.results)
+        ? ((s.observation as Json).results as Json[])
+        : [],
+    );
+    expect(results[0]?.content).toBe(`${OUTPUT.slice(0, 1000)}${CUT_OUTPUT}`);
+    expect(results[1]?.content).toBe("Edited /w/notes.txt");
+  });
+
+  test("separate thoughts keep a break between them", () => {
+    const out = convertSession(
+      "devin-aaaa",
+      [thought("first", 0), thought("second", 1)],
+      session,
+      new Map(),
+    );
+    expect((out.document.steps as Json[])[0]?.reasoning_content).toBe("first\n\nsecond");
+  });
+
+  test("a child session names its parent, from its first message's sender", () => {
+    const out = convertSession(
+      "devin-bbbb",
+      [
+        user("Count the lines.", 0, { id: "devin-bot", devinSessionId: "aaaa", origin: "api" }),
+        reply("3", 1),
+      ],
+      session,
+      new Map(),
+      "user-1",
+    );
+    expect(out.parent).toBe("devin-aaaa");
+    expect(out.ownerEmail).toBeUndefined();
+  });
+
+  test("lists every linked key: outputs and the files around an edit", () => {
+    expect(linkedKeys(updates).sort()).toEqual(
+      [KEY, "editor_files/devin-aaaa/after.txt", "editor_files/devin-aaaa/before.txt"].sort(),
+    );
+  });
+
+  test("lineDiff keeps one hunk", () => {
+    expect(lineDiff("a\nb\nc", "a\nB\nc")).toBe("@@ line 2 @@\n-b\n+B");
+  });
+});
+
+describe("the stored record", () => {
+  test("a failed call keeps ok: false, and a cut output keeps its marker", () => {
+    const out = convertSession(
+      "devin-aaaa",
+      [user("Run it.", 0), ...shell("c1", "make", "x".repeat(1000), "7", 1, KEY)],
+      session,
+      new Map(),
+    );
+    const records = normalized(DEVIN_FORMAT, JSON.stringify(out.document)) as unknown as Json[];
+    const tool = records.find((r) => r.role === "tool");
+    expect(tool?.ok).toBe(false);
+    expect(String(tool?.content).endsWith(CUT_OUTPUT)).toBe(true);
+  });
+});

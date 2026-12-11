@@ -1,0 +1,65 @@
+# Devin Cloud sync
+
+seshi can read Devin Cloud sessions through Devin's ACP endpoint. A seshi worker polls with a
+member's personal access token, replays each of that member's sessions with new activity, and
+stores it as the same ATIF document a local Devin session becomes (the `devin` format). Nothing
+runs on Devin's machines.
+
+Hooks cannot capture Devin Cloud: its agent runs off the session's machine, so no hook fires and
+no transcript is written there, and the Devin CLI keeps no local copy of a cloud session.
+
+## Set it up
+
+1. Create a personal access token in Devin (Settings, Devin API, personal access tokens). It acts
+   as you, with your permissions, in every organization you are in: give it a short expiry and
+   rotate it. If the tab is missing, an admin turns personal access tokens on for the team.
+2. Find your organization's id (`org-…`, in the Devin web app's settings, or `org_id` from
+   `GET https://api.devin.ai/v3/self` with the token).
+3. Add a source to `seshi.toml`, one per member:
+
+   ```toml
+   [[sources]]
+   id = "devin-alice"
+   type = "devin-cloud"
+   token = { env = "DEVIN_TOKEN_ALICE" }
+   org_id = "org-…"
+   # interval = "5m"       # how often it polls
+   # lookback = "25h"      # how far back the first poll looks
+   # max_sessions = 20     # sessions after which a poll reads no more
+   # full_output = true    # download full command output and edited files
+   ```
+
+   `api_url` replaces `https://api.devin.ai` (a test server); it must be `https`, or `http` to
+   localhost only.
+
+## What it reads
+
+Only sessions the token's member started in `org_id`. The token can list other members' sessions
+in the organization; the source never opens them. A child session Devin starts for a sub-task is
+a session of its own, stored with its parent's id (`parent_session_id`).
+
+A session is read once it stops running and has new activity since it was last read. Reading a
+session does not wake it or count as activity in Devin. Each read sends the whole session: it is
+appended to what is stored when it extends it, and replaces it when it does not.
+
+Devin's replay holds only the first 1,000 characters of a command's output. With `full_output`,
+the source downloads the full output, and each edited file before and after the edit, through
+`_cognition.ai/resource/load`, the call Devin's web app uses. It is not in Devin's published API
+and may change. When a download fails, the stored output is the start Devin sent, ending with a
+note that the rest was not downloaded, and the session is read again on later polls until it
+can be completed.
+
+## The org's exclude list
+
+A session whose repository `[capture] exclude` names is not read, and stays unread for good, even
+after the entry is removed: Devin replays a whole session, so reading it later would bring back
+what was written while it was excluded. `seshi sync status` counts these as `excluded`. A
+session's `[capture] redact_tool_calls` match is stored with its tool calls redacted.
+
+## What a session holds
+
+- What you and Devin wrote, Devin's thinking, and each command, edit and Devin tool call with
+  its result. A command's exit code is kept only as success or failure.
+- Under `devin` as the agent, owned by `svc:<source id>`, with the member's name, Devin user id
+  and, when their messages carry it, email as claims.
+- Devin's notices (a welcome, ACU resets, its session analysis) are left out, as for local Devin.

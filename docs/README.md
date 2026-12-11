@@ -34,6 +34,7 @@ They are also published, with search and the HTTP API's reference, at
 | [datadog.md](datadog.md) | Polling Datadog LLM Observability for Datadog Trajectory's sessions |
 | [s3-sync.md](s3-sync.md) | Polling a bucket other systems write transcripts to |
 | [cursor-cloud.md](cursor-cloud.md) | Polling Cursor's Cloud Agents API for Cursor Cloud agents' sessions |
+| [devin-cloud.md](devin-cloud.md) | Replaying Devin Cloud sessions through Devin's ACP endpoint |
 | [claude-compliance.md](claude-compliance.md) | Polling Anthropic's Compliance API for Claude's cloud sessions: project threads, Cowork in the cloud, Claude Tag |
 | [../SECURITY.md](../SECURITY.md) | What seshi protects and what it does not, and how to report a vulnerability |
 
