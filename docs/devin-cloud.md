@@ -56,6 +56,10 @@ created on or set up for, its Repositories setting, and any its events name. A b
 `owner/name` also matches an entry that names it on GitHub, GitLab or Bitbucket. A repository
 Devin does not name, such as one an environment clones on its own, cannot be matched.
 
+A child session follows its parent: it is matched by the parent's repositories too, and left
+out when the parent is. Its parent is read first; one this source has not read is looked up, and
+read for its repositories only if the member started it.
+
 A session whose repository `[capture] exclude` names is not stored, and stays out for good, even
 after the entry is removed: Devin replays a whole session, so reading it later would bring back
 what was written while it was excluded. `seshi sync status` counts these as `excluded`. A

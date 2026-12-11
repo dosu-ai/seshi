@@ -71,8 +71,18 @@ class FakeDevin {
     s.updates.push(reply(`More on ${id}`, 2));
   }
 
+  /** Sessions looked up by id (`/v3/organizations/{org}/sessions/{id}`). */
+  lookups: string[] = [];
+
   fetch = async (url: string): Promise<Response> => {
     if (url.endsWith("/v3/self")) return Response.json(this.self, { status: this.selfStatus });
+    const lookup = /\/v3\/organizations\/[^/]+\/sessions\/([^/]+)$/.exec(url);
+    if (lookup) {
+      const id = decodeURIComponent(lookup[1] as string);
+      this.lookups.push(id);
+      const s = this.sessions.get(id);
+      return s ? Response.json({ user_id: s.creator }) : new Response("no", { status: 404 });
+    }
     const key = url.replace("https://files.test/", "");
     if (this.downloads && this.contents.has(key)) return new Response(this.contents.get(key));
     return new Response("gone", { status: 500 });
@@ -195,6 +205,18 @@ const reply = (text: string, s: number) =>
     { sessionUpdate: "agent_message", messageId: `a${counter}`, content: [{ type: "text", text }] },
     s,
   );
+/** A child session's replay: Devin's own session sends its first message. */
+const childUpdates = (parent: string): Json[] => [
+  user("Count the lines.", 0, { id: "devin-bot", devinSessionId: parent }),
+  ev(
+    {
+      sessionUpdate: "agent_message",
+      messageId: `c${parent}`,
+      content: [{ type: "text", text: "3" }],
+    },
+    1,
+  ),
+];
 const shellWithOutput = (key: string, preview: string): Json[] => [
   ev(
     {
@@ -321,7 +343,6 @@ describe("devin-cloud source", () => {
       format: "devin",
       replace: true,
       owner: "svc:devin-pat",
-      harness_version: "devin-2-5",
       payload: { kind: "log", encoding: "json", offset: 0 },
       claims: { account_ids: { devin: "user-1" }, name: "Pat Example", email: "pat@example.com" },
     });
@@ -460,6 +481,72 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     const sent = ctx.submitted[0] as Envelope;
     expect((sent.payload as { text: string }).text).not.toContain("NOT THIS ONE");
+  });
+
+  test("a child of an excluded parent is left out with it, though read first", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-child", { at: T0, updates: childUpdates("parent1") });
+    devin.add("devin-parent1", { at: T0 + 5000, repos: ["github.com/acme/secret"] });
+    const ctx = new FakeContext(devin);
+    ctx.exclude = ["acme/secret"];
+    await ctx.poll();
+    expect(ctx.submitted).toEqual([]);
+    expect(ctx.excludedCount).toBe(2);
+    expect(devin.replays).toEqual(["devin-child"]);
+  });
+
+  test("a child of a parent on the redaction list is redacted, and stored after it", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-child", { at: T0, updates: childUpdates("parent1") });
+    devin.add("devin-parent1", { at: T0 + 5000, repos: ["github.com/acme/app"] });
+    const ctx = new FakeContext(devin);
+    ctx.redact = ["acme/app"];
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-parent1", "devin-child"]);
+    expect(ctx.redactions).toEqual(["acme/app", "acme/app"]);
+    expect(devin.replays).toEqual(["devin-child", "devin-parent1"]);
+  });
+
+  test("an unlisted parent is read for its repositories only when it is the member's", async () => {
+    const devin = new FakeDevin();
+    // Untouched for days: outside the first poll's lookback, so not listed.
+    devin.add("devin-parent1", {
+      at: T0 - 3 * 86_400_000,
+      repos: [],
+      updates: [
+        user("Go.", 0),
+        ev(
+          {
+            sessionUpdate: "agent_message",
+            messageId: "m",
+            content: [{ type: "text", text: "ok" }],
+          },
+          1,
+          { "cognition.ai/repo": "acme/secret" },
+        ),
+      ],
+    });
+    devin.add("devin-child", { at: T0, updates: childUpdates("parent1") });
+    devin.add("devin-theirs", { at: T0 - 3 * 86_400_000, creator: "user-2" });
+    devin.add("devin-child2", { at: T0 + 1000, updates: childUpdates("theirs") });
+    const ctx = new FakeContext(devin);
+    ctx.exclude = ["github.com/acme/secret"];
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-child2"]);
+    expect(devin.lookups.sort()).toEqual(["devin-parent1", "devin-theirs"]);
+    // Another member's session is never opened.
+    expect(devin.replays).not.toContain("devin-theirs");
+  });
+
+  test("a session to read again that is no longer listed is let go", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { status: "running" });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-a"]);
+    devin.sessions.delete("devin-a");
+    await ctx.poll();
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
   });
 
   test("the org's tool-call redaction list reaches submit", async () => {

@@ -31,10 +31,12 @@ import {
   acpUrl,
   DevinAuthError,
   devinSelf,
+  devinSessionOwner,
   type ListedSession,
+  type Replay,
   type SocketFactory,
 } from "./acp";
-import { convertSession, linkedKeys, namedRepos } from "./convert";
+import { convertSession, linkedKeys, namedRepos, parentOf } from "./convert";
 
 export const DEVIN_CLOUD_SOURCE = "devin-cloud";
 const DEVIN_FORMAT_ID = "devin";
@@ -95,6 +97,8 @@ interface SessionEntry {
   tries?: number;
   /** The exclude entry that passed it over: it is never read again. */
   excluded?: string;
+  /** The repositories it names (its parent's too), which a child session it starts inherits. */
+  repos?: string[];
   /** When the entry last changed, for pruning. */
   at: string;
 }
@@ -127,6 +131,9 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
     }
     if (typeof value.complete === "boolean") entry.complete = value.complete;
     if (typeof value.tries === "number") entry.tries = value.tries;
+    if (Array.isArray(value.repos)) {
+      entry.repos = value.repos.filter((r): r is string => typeof r === "string");
+    }
     sessions[id] = entry;
   }
   const pending = Array.isArray(raw.pending)
@@ -277,8 +284,49 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         let newest = cursor.window;
         let budget = config.max_sessions;
         let settled = true;
+        const fetcher = (input: string, init?: RequestInit) => ctx.fetch(input, init);
 
-        for (const session of candidates) {
+        // A child session Devin started follows its parent: read after it, left out with it,
+        // and matched by its repositories too.
+        const queue = [...candidates];
+        const queued = new Set(queue.map((s) => s.sessionId));
+        const handled = new Set<string>();
+        /** A child's replay, kept while it waits behind its parent in this poll. */
+        const behindParent = new Map<string, Replay>();
+        type Verdict = { excluded: string } | { repos: string[] } | "later" | "wait";
+        const parentVerdict = async (parent: string, child: string): Promise<Verdict> => {
+          const known = cursor.sessions[parent];
+          if (known?.excluded !== undefined) return { excluded: known.excluded };
+          if (queued.has(parent) && !handled.has(parent)) {
+            return behindParent.has(child) ? "wait" : "later";
+          }
+          if (known?.repos !== undefined) return { repos: known.repos };
+          // Read this poll and failed: the child waits for it.
+          if (handled.has(parent)) return "wait";
+          // Not read by this source yet. Only a session the member started is read, for the
+          // repositories it names; another's is never opened.
+          const owner = await devinSessionOwner(
+            config.api_url,
+            config.token,
+            config.org_id,
+            parent,
+            fetcher,
+          );
+          if (owner !== self.user_id) return { repos: [] };
+          tally.read++;
+          const read = await client.replay(parent);
+          const repos = namedRepos(read.updates, read.session);
+          const by = ctx.excludedBy?.(matchable(repos));
+          // Kept, so its other children need not read it again; it is still read in full once
+          // it has activity in the listing.
+          const at = ctx.now().toISOString();
+          cursor.sessions[parent] =
+            by !== undefined ? { excluded: by, at } : { ...known, repos, at };
+          return by !== undefined ? { excluded: by } : { repos };
+        };
+
+        while (queue.length > 0) {
+          const session = queue.shift() as ListedSession;
           ctx.signal.throwIfAborted();
           const key = session.sessionId;
           const known = cursor.sessions[key];
@@ -295,6 +343,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             entry.excluded = by;
             cursor.sessions[key] = entry;
             pending.delete(key);
+            handled.add(key);
             await save();
           };
           // Before anything of the session is read: an excluded one never enters seshi.
@@ -308,25 +357,56 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             pending.add(key);
             continue;
           }
-          if (budget <= 0) {
-            more = true;
-            settled = false;
-            break;
+          const kept = behindParent.get(key);
+          if (kept === undefined) {
+            if (budget <= 0) {
+              more = true;
+              settled = false;
+              break;
+            }
+            budget--;
+            tally.read++;
           }
-          budget--;
-          tally.read++;
+          let deferred = false;
           try {
-            const replay = await client.replay(key);
+            const replay = kept ?? (await client.replay(key));
+            let inherited: string[] = [];
+            const parent = parentOf(replay.updates);
+            if (parent !== undefined) {
+              const verdict = await parentVerdict(parent, key);
+              if (verdict === "later") {
+                behindParent.set(key, replay);
+                queue.push(session);
+                deferred = true;
+                continue;
+              }
+              behindParent.delete(key);
+              if (verdict === "wait") {
+                ctx.log.info(`session ${key}: waits for its parent ${parent} to be read`);
+                pending.add(key);
+                continue;
+              }
+              if ("excluded" in verdict) {
+                await exclude(verdict.excluded);
+                continue;
+              }
+              inherited = verdict.repos;
+            }
             // The replay can name repositories the listing did not: checked before anything
             // more of the session is read or any of it stored.
             const repos = [
-              ...new Set([...session.repos, ...namedRepos(replay.updates, replay.session)]),
+              ...new Set([
+                ...session.repos,
+                ...namedRepos(replay.updates, replay.session),
+                ...inherited,
+              ]),
             ];
             const excludedNow = ctx.excludedBy?.(matchable(repos));
             if (excludedNow !== undefined) {
               await exclude(excludedNow);
               continue;
             }
+            entry.repos = repos;
             const keys = config.full_output ? linkedKeys(replay.updates) : [];
             const contents = new Map<string, string>();
             if (keys.length > 0) {
@@ -365,7 +445,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               if (converted.ownerEmail && converted.ownerEmail.length <= 320) {
                 claims.email = converted.ownerEmail;
               }
-              const version = (converted.document.agent as { version?: unknown }).version;
               const where = `${key}@${converted.revision}${converted.complete ? "" : "~cut"}`;
               const envelope: Envelope = {
                 schema: ENVELOPE_SCHEMA,
@@ -386,9 +465,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 idempotency_key: `devin-cloud:${where}`,
                 provenance: { cursor: where },
                 received_at: ctx.now().toISOString(),
-                ...(typeof version === "string" && version !== "cloud"
-                  ? { harness_version: version }
-                  : {}),
                 ...(converted.parent ? { parent_session_id: converted.parent } : {}),
                 ...(repo ? { repo, project: repo.split("/").at(-1) } : {}),
               };
@@ -436,9 +512,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             pending.add(key);
             ctx.log.error(`session ${key}: ${(err as Error).message}; read again next poll`);
           } finally {
-            cursor.sessions[key] = entry;
-            cursor.pending = [...pending];
-            await save();
+            if (!deferred) {
+              handled.add(key);
+              cursor.sessions[key] = entry;
+              cursor.pending = [...pending];
+              await save();
+            }
           }
         }
 
@@ -461,6 +540,10 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             const next = new Date(Date.parse(upTo) - OVERLAP_MS).toISOString();
             if (later(next, cursor.window)) cursor.window = next;
           }
+          // A session to read again stays listed, the window never passing it; one no longer
+          // listed was deleted, or left the organization.
+          const listedIds = new Set(mine.map((s) => s.sessionId));
+          for (const id of [...pending]) if (!listedIds.has(id)) pending.delete(id);
         }
         cursor.pending = [...pending];
       } finally {

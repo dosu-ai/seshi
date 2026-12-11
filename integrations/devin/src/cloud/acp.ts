@@ -87,6 +87,26 @@ export async function devinSelf(
   };
 }
 
+/** Who started a session (`GET /v3/organizations/{org}/sessions/{id}`'s `user_id`): asked
+ * before the source reads a session it has not listed as the member's. Undefined when Devin has
+ * no such session in the organization. */
+export async function devinSessionOwner(
+  base: string,
+  token: string,
+  orgId: string,
+  sessionId: string,
+  fetcher: (input: string, init?: RequestInit) => Promise<Response>,
+): Promise<string | undefined> {
+  const url = `${base.replace(/\/+$/, "")}/v3/organizations/${encodeURIComponent(orgId)}/sessions/${encodeURIComponent(sessionId)}`;
+  const res = await fetcher(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 401) throw new DevinAuthError("Devin refused the token (401)");
+  // Not this member's to see (403), or not there (404): either way, not theirs.
+  if (res.status === 403 || res.status === 404) return undefined;
+  if (!res.ok) throw new DevinAcpError(`Devin's session lookup answered ${res.status}`);
+  const body: unknown = await res.json();
+  return isObject(body) && typeof body.user_id === "string" ? body.user_id : undefined;
+}
+
 /** One entry of `session/list`, with the `_meta` fields the source reads. */
 export interface ListedSession {
   sessionId: string;

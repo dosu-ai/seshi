@@ -257,6 +257,53 @@ describe("convertSession", () => {
     ]);
   });
 
+  test("an edit carrying its text inline is a diff, and needs no download", () => {
+    const inline = ev(
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "e2",
+        kind: "edit",
+        status: "completed",
+        content: [{ type: "diff", path: "/w/a.txt", oldText: "x\ny\n", newText: "x\nY\n" }],
+      },
+      1,
+    );
+    const bare = ev(
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "e3",
+        kind: "edit",
+        status: "completed",
+        content: [{ type: "diff", changes: [{ path: "/w/b.txt" }] }],
+      },
+      2,
+    );
+    const out = convertSession("devin-aaaa", [user("Edit.", 0), inline, bare], session, new Map());
+    expect(out.complete).toBe(true);
+    const results = (out.document.steps as Json[]).flatMap((s) =>
+      Array.isArray((s.observation as Json | undefined)?.results)
+        ? ((s.observation as Json).results as Json[])
+        : [],
+    );
+    expect(results.map((r) => r.content)).toEqual(["@@ line 2 @@\n-y\n+Y", "Edited /w/b.txt"]);
+  });
+
+  test("a link that comes after the preview still marks the cut", () => {
+    const [started, linked, completed] = shell("c9", "make", "x".repeat(1000), "0", 1, KEY) as [
+      Json,
+      Json,
+      Json,
+    ];
+    const out = convertSession(
+      "devin-aaaa",
+      [user("Build.", 0), started, completed, linked],
+      session,
+      new Map(),
+    );
+    expect(out.complete).toBe(false);
+    expect(JSON.stringify(out.document)).toContain(JSON.stringify(CUT_OUTPUT).slice(1, -1));
+  });
+
   test("separate thoughts keep a break between them", () => {
     const out = convertSession(
       "devin-aaaa",

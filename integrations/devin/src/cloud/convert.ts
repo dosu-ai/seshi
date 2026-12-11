@@ -80,6 +80,22 @@ export function namedRepos(updates: readonly Json[], session: Json): string[] {
   return [...repos];
 }
 
+/** The Devin session that started this one (a child session): its first message's sender. */
+export function parentOf(updates: readonly Json[]): string | undefined {
+  for (const params of updates) {
+    const u = isObject(params.update) ? params.update : undefined;
+    const sender = u ? meta(u)["cognition.ai/sender"] : undefined;
+    if (
+      isObject(sender) &&
+      typeof sender.devinSessionId === "string" &&
+      sender.devinSessionId !== ""
+    ) {
+      return `devin-${sender.devinSessionId}`;
+    }
+  }
+  return undefined;
+}
+
 const mcpTool = (title: unknown) => /^MCP call (\S+)/.exec(String(title ?? ""))?.[1] ?? "mcp";
 
 export interface Converted {
@@ -117,7 +133,20 @@ export function convertSession(
   const { owner } = options;
   const downloads = options.downloads !== false;
   const steps: Json[] = [];
-  const calls = new Map<string, { call: Json; args: Json; result: Json; linked: boolean }>();
+  /** Each call's output is settled once the replay is read: Devin's link to it and its preview
+   * can come in either order. */
+  const calls = new Map<
+    string,
+    {
+      call: Json;
+      args: Json;
+      result: Json;
+      linked: boolean;
+      full?: string;
+      preview?: string;
+      edit?: boolean;
+    }
+  >();
   const messages = new Map<string, Json>();
   // Devin's notices (a welcome, ACU resets, its session analysis, a skill activated) come as
   // tool calls of kind `other`; a later update of one, such as its completion, rewrites it.
@@ -244,16 +273,34 @@ export function convertSession(
         if (isObject(u.rawInput)) Object.assign(args, u.rawInput);
         for (const item of blocks(u.content)) {
           if (item.type === "diff") {
-            // An edit links the file before and after it; its result is the change.
-            const path = (Array.isArray(item.changes) ? item.changes : []).find(isObject)?.path;
+            // An edit's result is the change: from the text ACP carries inline, else from the
+            // files before and after it that Devin links.
+            known.edit = true;
+            const path =
+              str(item.path) ??
+              (Array.isArray(item.changes) ? item.changes : []).find(isObject)?.path;
             if (typeof path === "string") args.file_path = path;
-            const before = contents.get(String(meta(item)["cognition.ai/prevContentsKey"]));
-            const after = contents.get(String(meta(item)["cognition.ai/contentsKey"]));
+            const beforeKey = str(meta(item)["cognition.ai/prevContentsKey"]);
+            const afterKey = str(meta(item)["cognition.ai/contentsKey"]);
+            const before =
+              typeof item.oldText === "string"
+                ? item.oldText
+                : beforeKey !== undefined
+                  ? contents.get(beforeKey)
+                  : undefined;
+            const after =
+              typeof item.newText === "string"
+                ? item.newText
+                : afterKey !== undefined
+                  ? contents.get(afterKey)
+                  : undefined;
             if (before !== undefined && after !== undefined)
               result.content = lineDiff(before, after);
             else {
               result.content = `Edited ${typeof path === "string" ? path : "a file"}`;
-              if (downloads) complete = false;
+              // Incomplete only when there were files to download and they are missing.
+              if (downloads && (beforeKey !== undefined || afterKey !== undefined))
+                complete = false;
             }
             continue;
           }
@@ -262,14 +309,7 @@ export function convertSession(
             : undefined;
           if (typeof key !== "string") continue;
           known.linked = true;
-          const full = contents.get(key);
-          if (full !== undefined) {
-            result.content = full;
-            known.result.extra = {
-              ...(isObject(result.extra) ? result.extra : {}),
-              full_output: true,
-            };
-          }
+          known.full ??= contents.get(key);
         }
         const updates = m["cognition.ai/fileUpdates"];
         for (const f of Array.isArray(updates) ? updates.filter(isObject) : []) {
@@ -277,14 +317,9 @@ export function convertSession(
             if (typeof f[k] === "number") args[k] = f[k];
           }
         }
-        const whole = isObject(result.extra) && result.extra.full_output === true;
-        if (u.rawOutput !== undefined && u.rawOutput !== null && !whole) {
-          result.content =
+        if (u.rawOutput !== undefined && u.rawOutput !== null) {
+          known.preview =
             typeof u.rawOutput === "string" ? u.rawOutput : JSON.stringify(u.rawOutput);
-          if (known.linked) {
-            result.content = `${String(result.content)}${CUT_OUTPUT}`;
-            if (downloads) complete = false;
-          }
         }
         const exit = m["cognition.ai/exitCode"];
         if (exit !== undefined && exit !== null) {
@@ -309,13 +344,17 @@ export function convertSession(
     }
   }
 
-  // Results keep only what the format reads of `extra`.
-  for (const { result } of calls.values()) {
-    if (isObject(result.extra)) {
-      const { full_output: _full, ...rest } = result.extra;
-      if (Object.keys(rest).length > 0) result.extra = rest;
-      else delete result.extra;
+  // Each output, settled: the whole of it when it was downloaded, else Devin's preview, marked
+  // when Devin linked more than it streamed.
+  for (const known of calls.values()) {
+    if (known.edit) continue;
+    if (known.full !== undefined) {
+      known.result.content = known.full;
+      continue;
     }
+    const preview = known.preview ?? String(known.result.content ?? "");
+    known.result.content = known.linked ? `${preview}${CUT_OUTPUT}` : preview;
+    if (known.linked && downloads) complete = false;
   }
 
   const sm = meta(session);

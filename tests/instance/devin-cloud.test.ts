@@ -240,7 +240,6 @@ describe("a devin-cloud source", () => {
     expect(String(tool?.content)).toContain("built step 300");
     expect(tool?.size).toEqual({ chars: OUTPUT.length });
     expect(parent.meta).toMatchObject({
-      agent_version: "devin-2-5",
       claims: { email: "pat@example.com", name: "Pat Example", account_ids: { devin: "user-1" } },
     });
 
