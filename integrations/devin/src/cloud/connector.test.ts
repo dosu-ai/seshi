@@ -678,26 +678,30 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted[0]).toMatchObject({ repo: "github.com/acme/app", project: "app" });
   });
 
-  test("the window reaches the poll's start while the member is idle", async () => {
+  test("the window moves by what Devin lists while the member is idle, by Devin's clock", async () => {
     const devin = new FakeDevin();
     devin.add("devin-a");
     const ctx = new FakeContext(devin);
     await ctx.poll();
-    ctx.now = T0 + 30 * 86_400_000;
-    devin.add("devin-theirs", { creator: "user-2", at: ctx.now - 60_000 });
+    expect(readDevinCloudCursor(ctx.cursor).window).toBe(iso(T0 - 5 * 60_000));
+    const theirs = T0 + 30 * 86_400_000;
+    devin.add("devin-theirs", { creator: "user-2", at: theirs });
+    // seshi's clock runs 20 minutes ahead of Devin's: it plays no part.
+    ctx.now = theirs + 20 * 60_000;
     await ctx.poll();
-    expect(readDevinCloudCursor(ctx.cursor).window).toBe(iso(ctx.now - 5 * 60_000));
-    expect(devin.lists.at(-1)?.["cognition.ai/updatedAfter"]).toBe(iso(T0 + 55 * 60_000));
+    expect(devin.lists.at(-1)?.["cognition.ai/updatedAfter"]).toBe(iso(T0 - 5 * 60_000));
+    expect(readDevinCloudCursor(ctx.cursor).window).toBe(iso(theirs - 5 * 60_000));
   });
 
   test("a replay is timed by silence, not by how long it streams", async () => {
     const devin = new FakeDevin();
+    // 13 gaps of 20 ms: the stream runs past the 150 ms timeout, no gap comes near it.
     devin.add("devin-a", {
-      updates: Array.from({ length: 6 }, (_, i) => reply(`step ${i}`, i)),
+      updates: Array.from({ length: 12 }, (_, i) => reply(`step ${i}`, i)),
     });
     devin.replayGapMs = 20;
     const ctx = new FakeContext(devin);
-    ctx.options = { timeoutMs: 50 };
+    ctx.options = { timeoutMs: 150 };
     await ctx.poll();
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a"]);
   });

@@ -569,11 +569,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         }
 
         // The window moves only once every listed session was handled, and never past a
-        // session still to be read again. It reaches this poll's start, the member's activity
-        // or not: anything later moves a session's `updatedAt` past it.
+        // session still to be read again. It reaches the newest `updatedAt` listed, any
+        // member's, by Devin's clock: what the listing filters on, so it moves while the member
+        // is idle, and seshi's clock never enters.
         if (settled) {
-          const started = new Date(now).toISOString();
-          if (later(started, newest)) newest = started;
+          for (const s of listed) if (later(s.updatedAt, newest)) newest = s.updatedAt;
           for (const s of mine) {
             const at = activity(s);
             if (later(at, newest)) newest = at;
