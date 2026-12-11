@@ -420,6 +420,33 @@ describe("Droid's files", () => {
     ]);
   });
 
+  it("refuses to install over an event it cannot read, and uninstall leaves unreadable hooks", async () => {
+    mkdirSync(factory());
+    const odd = JSON.stringify({ hooks: { Stop: { hooks: [] } } });
+    writeFileSync(hooksPath(context), odd);
+    await expect(droidInstaller.install(context)).rejects.toThrow(
+      "Droid's settings.local.json has hooks for Stop that are not a list of groups",
+    );
+    expect(readFileSync(hooksPath(context), "utf8")).toBe(odd);
+    writeFileSync(hooksPath(context), JSON.stringify({ hooks: "theirs" }));
+    expect((await droidInstaller.uninstall(context)).changed).not.toContain(hooksPath(context));
+    expect(JSON.parse(readFileSync(hooksPath(context), "utf8"))).toEqual({ hooks: "theirs" });
+  });
+
+  it("takes out seshi's hooks under any event, not only the ones it installs", async () => {
+    mkdirSync(factory());
+    const old = { type: "command", command: "/opt/seshi/bin/seshi hook droid Retired" };
+    const theirs = { type: "command", command: "/usr/local/bin/audit.sh" };
+    writeFileSync(
+      hooksPath(context),
+      JSON.stringify({ hooks: { Retired: [{ hooks: [old] }], Stop: [{ hooks: [theirs] }] } }),
+    );
+    await droidInstaller.uninstall(context);
+    expect(JSON.parse(readFileSync(hooksPath(context), "utf8"))).toEqual({
+      hooks: { Stop: [{ hooks: [theirs] }] },
+    });
+  });
+
   it("writes nothing when the local settings are not ones Droid reads", async () => {
     mkdirSync(factory());
     writeFileSync(hooksPath(context), "{,}\n");

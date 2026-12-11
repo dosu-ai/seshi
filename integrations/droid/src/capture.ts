@@ -12,9 +12,12 @@ import {
   claudeStyleHooks,
   commandLine,
   detachStatusLine,
+  eventHooks,
+  eventsWithOurs,
   type FileChange,
   type HookCapture,
   type HookHandler,
+  hookTable,
   type InstallContext,
   type Installer,
   type InstallPlan,
@@ -25,6 +28,7 @@ import {
   isSeshiHook,
   jsoncConfigText,
   legacyHookPrograms,
+  type OwnHook,
   onPath,
   plannedJson,
   plannedJsonc,
@@ -38,6 +42,9 @@ import {
   statusLineNotes,
   type TranscriptInfo,
   usesStatusLineChain,
+  withHookTable,
+  withOurHooks,
+  withoutOurHooks,
   writeJsonConfig,
   writeJsoncConfig,
 } from "@seshi/kit";
@@ -212,91 +219,18 @@ function skillsDir(host: CaptureHost): string {
   return join(factoryDir(host), "skills");
 }
 
-interface HookGroup {
-  hooks?: unknown[];
-  [key: string]: unknown;
-}
+const LOCAL = "Droid's settings.local.json";
 
-type HooksTable = Record<string, unknown>;
+/** seshi's hook, under any command line seshi was installed with. */
+const ourHook =
+  (own: readonly string[]): OwnHook =>
+  (hook) =>
+    isObject(hook) && isSeshiHook(hook.command, AGENT, own);
 
-function hooksOf(settings: Record<string, unknown>): HooksTable {
-  const hooks = settings.hooks;
-  if (hooks === undefined) return {};
-  if (!isObject(hooks)) {
-    throw new Error("Droid's settings.local.json has a 'hooks' that is not an object");
-  }
-  return hooks;
-}
-
-const isOurs = (entry: unknown, own: readonly string[]) =>
-  isObject(entry) && isSeshiHook(entry.command, AGENT, own);
-
-/** `table` without seshi's hooks; a group or event emptied by that goes, one already empty stays. */
-function othersHooks(table: HooksTable, own: readonly string[]): HooksTable {
-  const others: HooksTable = {};
-  for (const [event, groups] of Object.entries(table)) {
-    if (!Array.isArray(groups)) {
-      others[event] = groups;
-      continue;
-    }
-    const kept: unknown[] = [];
-    for (const group of groups) {
-      const hooks = isObject(group) ? (group as HookGroup).hooks : undefined;
-      if (!Array.isArray(hooks)) {
-        kept.push(group);
-        continue;
-      }
-      const left = hooks.filter((hook) => !isOurs(hook, own));
-      if (left.length > 0 || hooks.length === 0) kept.push({ ...group, hooks: left });
-    }
-    if (kept.length > 0 || groups.length === 0) others[event] = kept;
-  }
-  return others;
-}
-
-/** The local settings with seshi's hooks: moved in place (keeping a timeout), one per matcher,
- * or added after anyone else's. */
-function withOurHooks(
-  settings: Record<string, unknown>,
-  context: InstallContext,
-  commands: readonly string[],
-): Record<string, unknown> {
-  const own = commandLine(context.command);
-  const table = hooksOf(settings);
-  const hooks: HooksTable = { ...table };
-  for (const event of DROID_EVENTS) {
-    const command = `${own} hook ${AGENT} ${event}`;
-    const groups = Array.isArray(table[event]) ? (table[event] as unknown[]) : [];
-    const matchers = new Set<unknown>();
-    const next = groups.flatMap((group) => {
-      const list = isObject(group) ? group.hooks : undefined;
-      if (!Array.isArray(list)) return [group];
-      const kept = list.flatMap((hook) => {
-        if (!isOurs(hook, commands)) return [hook];
-        const matcher = (group as HookGroup).matcher;
-        if (matchers.has(matcher)) return [];
-        matchers.add(matcher);
-        return [{ ...(hook as Record<string, unknown>), command }];
-      });
-      return kept.length > 0 || list.length === 0 ? [{ ...(group as HookGroup), hooks: kept }] : [];
-    });
-    if (matchers.size === 0) next.push({ hooks: [{ type: "command", command, timeout: 30 }] });
-    hooks[event] = next;
-  }
-  return { ...settings, hooks };
-}
-
-function eventHooks(table: HooksTable, event: string): unknown[] {
-  const groups = table[event];
-  return Array.isArray(groups)
-    ? groups.flatMap((group) => (isObject(group) && Array.isArray(group.hooks) ? group.hooks : []))
-    : [];
-}
-
+/** The events with seshi's hooks; none when `hooks` cannot be read. */
 function ourEvents(settings: Record<string, unknown>, own: readonly string[]): string[] {
   const hooks = settings.hooks;
-  if (!isObject(hooks)) return [];
-  return DROID_EVENTS.filter((event) => eventHooks(hooks, event).some((hook) => isOurs(hook, own)));
+  return isObject(hooks) ? eventsWithOurs(hooks, DROID_EVENTS, ourHook(own)) : [];
 }
 
 function statusTarget(host: CaptureHost, path: string): StatusLineTarget {
@@ -316,7 +250,21 @@ function prepare(context: InstallContext) {
   const former = installedCommandLines(context, skillsDir(context));
   const localPath = hooksPath(context);
   const userPath = settingsPath(context);
-  const local = withOurHooks(readJsoncConfig(localPath), context, former);
+  const read = readJsoncConfig(localPath);
+  const own = commandLine(context.command);
+  // seshi's hooks moved in place (keeping a timeout), one per matcher, or added after anyone
+  // else's.
+  const hooks = withOurHooks(
+    hookTable(read, LOCAL),
+    DROID_EVENTS,
+    ourHook(former),
+    (event, found) => {
+      const command = `${own} hook ${AGENT} ${event}`;
+      return found ? { ...found, command } : { type: "command", command, timeout: 30 };
+    },
+    LOCAL,
+  );
+  const local: Record<string, unknown> = { ...read, hooks };
   const user = readJsoncConfig(userPath);
   const inLocal = local.statusLine !== undefined;
   const target = statusTarget(context, inLocal ? localPath : userPath);
@@ -348,10 +296,13 @@ function planUninstall(context: InstallContext): FileChange[] {
       context.command,
       former,
     );
-    if (ourEvents(settings, former).length > 0 || status.touched) {
-      const hooks = othersHooks(hooksOf(settings), former);
-      const { hooks: _, ...rest } = settings;
-      const left = Object.keys(hooks).length > 0 ? { ...rest, hooks } : rest;
+    // Hooks it cannot read hold none of seshi's to take out.
+    const readable = settings.hooks === undefined || isObject(settings.hooks);
+    const { table, touched } = readable
+      ? withoutOurHooks(hookTable(settings, LOCAL), ourHook(former))
+      : { table: {}, touched: false };
+    if (touched || status.touched) {
+      const left = touched ? withHookTable(settings, table) : settings;
       const text = jsoncConfigText(local, left);
       // Removed when nothing but seshi's was in it; comments someone wrote keep it.
       changes.push(empty(text) ? { path: local } : { path: local, text });
@@ -370,7 +321,7 @@ function planUninstall(context: InstallContext): FileChange[] {
 
 export const droidInstaller: Installer = {
   legacyPrograms(context) {
-    const table = hooksOf(readJsoncConfig(hooksPath(context)));
+    const table = hookTable(readJsoncConfig(hooksPath(context)), LOCAL);
     // Droid has recorded the install command since its first release.
     return legacyHookPrograms(
       AGENT,
