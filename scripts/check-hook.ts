@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
+import { binaryHarnessSmoke } from "./verify-harness";
 
 export const FORBIDDEN: readonly (string | RegExp)[] = [
   "@seshi/api",
@@ -285,6 +286,19 @@ if (import.meta.main) {
     problems.push(
       `seshi hook took ${hook.toFixed(1)} ms, more than half of loading serve (${serve.toFixed(1)} ms): something heavy is loaded at start-up`,
     );
+  }
+  // The binary in the verify-seshi harness (control-seshi up --binary): its hooks name the
+  // run's launcher and reach this binary and the run's state from a login shell whose PATH finds
+  // another seshi first. control-seshi is a bash script, so not on Windows.
+  if (values.binary && process.platform === "win32") {
+    console.log("hook: harness launcher smoke not run on Windows (control-seshi is bash)");
+  } else if (values.binary) {
+    const found = binaryHarnessSmoke(values.binary);
+    for (const problem of found) problems.push(`harness launcher: ${problem}`);
+    if (found.length === 0)
+      console.log(
+        "hook: harness launcher ok (up --binary, doctor, install, hook from a login shell)",
+      );
   }
   for (const problem of problems) console.error(`hook: ${problem}`);
   process.exit(problems.length > 0 ? 1 : 0);

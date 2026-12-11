@@ -23,21 +23,34 @@ Copilot CLI signed in to an account with Copilot, so it is not part of CI.
 ## Driving it with control-seshi
 
 Copilot keeps its sign-in in the macOS keychain, which follows `HOME`, so run Copilot with your
-own `HOME` and point only seshi's folders and `COPILOT_HOME` at the run. Sign in once with
+own `HOME` and point only `COPILOT_HOME` at a scratch folder. Sign in once with
 `COPILOT_HOME=<scratch> copilot login --device-code`; your own `~/.copilot` stays untouched.
+The hooks need nothing else from you: they name the run's launcher, which brings the run's
+build and state (see "Hooks, status lines and external apps" in [../SKILL.md](../SKILL.md)).
 
 ```bash
-C=.claude/skills/verify-seshi/scripts/control-seshi
-$C up --server && export VERIFY_SESHI_RUN=<id>
-R=$TMPDIR/seshi-verify/$VERIFY_SESHI_RUN
+C="$(git rev-parse --show-toplevel)/.claude/skills/verify-seshi/scripts/control-seshi"
+"$C" up --server          # prints export VERIFY_SESHI_RUN=<id> and export VERIFY_SESHI_LAUNCHER='<run>/bin/seshi'
+export VERIFY_SESHI_RUN=<id> VERIFY_SESHI_LAUNCHER='<run>/bin/seshi'
 export COPILOT_HOME=<scratch>
-$C cli --name install -- capture install copilot-cli
-(cd "$R/app" && XDG_CONFIG_HOME=$R/home/.config XDG_STATE_HOME=$R/home/.local/state \
-  XDG_CACHE_HOME=$R/home/.cache SESHI_KEYCHAIN=false SESHI_NO_UPLOADER=1 PATH="$R/bin:$PATH" \
-  copilot -p "<a prompt that edits a file and runs a command>" --allow-all-tools --no-ask-user)
-$C cli --name flush -- daemon --once --json
-$C cli --name ls -- sessions ls
+"$C" cli --name install -- capture install copilot-cli   # the harness adds --command <launcher>
+# Read back what install wrote: the hooks (bash and powershell), the status line and the skill
+# all name the launcher. Never edit these files by hand.
+grep -F "$VERIFY_SESHI_LAUNCHER" "$COPILOT_HOME/hooks/seshi.json" "$COPILOT_HOME/settings.json" \
+  "$COPILOT_HOME/skills/session-capture/SKILL.md"
+(cd <a project> && copilot -p "<a prompt that edits a file and runs a command>" --allow-all-tools --no-ask-user)
+# The status line, from any folder, through the launcher:
+printf '{"session_id":"x","cwd":"%s"}' "$PWD" | "$VERIFY_SESHI_LAUNCHER" statusline --agent copilot-cli
+"$C" cli --name flush -- daemon --once --json
+"$C" cli --name ls -- sessions ls
 ```
+
+The GitHub Copilot desktop app runs the same hook files through a login shell whose PATH you
+don't control (one with an older `seshi` on it answered `this seshi does not capture
+'copilot-cli'`). Start it with `COPILOT_HOME=<scratch>` and nothing else of the run's; the
+launcher's absolute path in the hooks is what makes them reach the run. If the capture log shows
+another seshi, the install did not name the launcher: run the harness install again, don't edit
+the files.
 
 - **Hooks.** The run's `spool/` holds a Stop capture with the log's path, then a SessionEnd capture
   marked final with none (the uploader finds the log through `COPILOT_HOME`).

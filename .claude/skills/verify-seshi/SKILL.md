@@ -12,11 +12,15 @@ the agents' hooks, the `seshi explore` page and, in the Claude desktop app, a Se
 chip. This skill drives the CLI and the hooks for real in a throwaway home folder, with the
 helper `scripts/control-seshi`, and records evidence for every step.
 
-All commands below run from the repository root. `C` stands for the helper:
+`C` stands for the helper, by its absolute path, so it still resolves after a `cd`:
 
 ```bash
-C=.claude/skills/verify-seshi/scripts/control-seshi
+C="$(git rev-parse --show-toplevel)/.claude/skills/verify-seshi/scripts/control-seshi"
 ```
+
+Never set `C` to a relative path: after `cd` the shell cannot find it, and
+`eval "$($C env)"` then evaluates nothing and exits 0, leaving whatever `seshi` is on your PATH
+in charge. `"$C" env` also prints `VERIFY_SESHI_CONTROL`, the helper's absolute path.
 
 ## Launch
 
@@ -46,9 +50,17 @@ export VERIFY_SESHI_RUN=<id>      # copy the export line `up` prints; every late
   as `alice@acme.com` instead (see [features/idp-sign-in.md](features/idp-sign-in.md)). Ready means `up` returned 0 and `$C doctor` says
   `ready`. When `up` fails it stops what it started, deletes the run folder and keeps its logs
   in `.verify/seshi/<run-id>/up-logs/`.
-- seshi runs from source (`bun run apps/seshi/src/main.ts`, through a `seshi` shim on the run's
-  PATH). `$C up --binary` uses `dist/seshi` instead; run `bun run build` first. Use the binary to
-  verify packaging, the source otherwise.
+- The run's seshi is one launcher, `<run>/bin/seshi`, which `up` writes and publishes as
+  `export VERIFY_SESHI_LAUNCHER='<absolute path>'`. In source mode (and `--sql`) it runs the
+  checkout's `apps/seshi/src/main.ts` with the Bun `up` resolved to an absolute path; with
+  `$C up --binary` it runs the absolute `dist/seshi` (run `bun run build` first; `up` fails
+  if it is missing or does not run). It sets the run's seshi config, state and cache
+  (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `SESHI_KEYCHAIN=false`,
+  `SESHI_NO_UPLOADER=1`) whatever folder or PATH it is run from, keeps an agent home the caller
+  set (`COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HOME` itself), and when its
+  target is gone it exits 127 naming it: it never looks up another `seshi` or `bun`. `cli`,
+  `agent`, `explore` and `doctor` run that path. Use the binary to verify packaging, the source
+  otherwise.
 - Teardown is `$C down` (see Cleanup).
 
 ## Doctor
@@ -59,8 +71,10 @@ Run this first, and again whenever anything looks off. It changes nothing.
 $C doctor
 ```
 
-It prints the run, the commit the run started at against the repo's commit now (restart the run
-if they differ and you mean to test the new code), `seshi --version`, and `seshi whoami`. In
+It prints the run, the launcher and the executable it runs (`FAIL` when the launcher is missing,
+not the one `up` wrote, or its target is gone), the commit the run started at against the
+repo's commit now (restart the run if they differ and you mean to test the new code),
+`seshi --version`, and `seshi whoami`. In
 server mode it also checks the server: the process is the one this run started, `/healthz`
 answers, and the port is held by that process. It ends with `ready` (exit 0) or `NOT READY`
 (exit 1, with a `FAIL` line). Don't drive a run that isn't ready; `$C down` and start again.
@@ -70,11 +84,33 @@ answers, and the port is held by that process. It ends with `ready` (exit 0) or 
 | What | Command |
 |---|---|
 | Run any seshi command in the run | `$C cli --name <label> -- <seshi args…>` (example: `$C cli --name ls -- sessions ls`) |
+| Install capture for an agent | `$C cli --name install -- capture install <agent>` (the harness adds `--command <launcher>`; `cli --home <scratch>` for an agent whose home is `HOME`, such as agy) |
+| Test a deliberate custom wrapper | `$C cli --custom-command -- capture install <agent> --command <wrapper>` |
 | Simulate an agent session turn | `$C agent claude-code <session-id> [--turns N] [--secret]` |
 | Start the explorer page | `$C explore`, which prints `http://127.0.0.1:<port>/?token=…` |
 | Stop one process | `$C stop serve`, `$C stop explore` or `$C stop idp` |
 | Make the IdP refuse renewal, expire the sign-in, read its log (`--idp` runs) | `$C idp refuse`, `$C idp expire`, `$C idp calls` |
-| The run's environment, for ad-hoc commands | `eval "$($C env)"` (in a subshell; it changes HOME) |
+| The run's environment, for ad-hoc commands | `out=$("$C" env) && eval "$out"` (in a subshell; it changes HOME), before any `cd` |
+
+## Hooks, status lines and external apps
+
+- Install through the harness: `$C cli -- capture install|uninstall <agent>` passes
+  `--command <launcher>`, so every hook (the `bash` and `powershell` forms), status line and
+  `/session-capture` skill it writes names the absolute launcher, quoted for its shell. It
+  refuses another `--command` before writing anything, and `join` unless it is given
+  `--no-capture`. Testing a wrapper of your own is `cli --custom-command`, said out loud.
+- Read the generated command back from the installed files (`grep -F "$VERIFY_SESHI_LAUNCHER"
+  <hooks file> <settings file> <skill file>`) to confirm it names the launcher.
+- Start an external app (the Copilot desktop app, agy) with only the harness-owned settings
+  home it needs (`COPILOT_HOME=<scratch>`, `HOME=<scratch>` for agy). Don't rely on
+  `PATH="$R/bin:$PATH"`: an app's login shell builds its own PATH, and the hooks don't need it.
+- A probe that changes folder uses `"$VERIFY_SESHI_LAUNCHER"`, never a bare `seshi`, e.g.
+  `printf '{"session_id":"x","cwd":"%s"}' "$PWD" | "$VERIFY_SESHI_LAUNCHER" statusline --agent copilot-cli`.
+- Never hand-edit a generated hook, settings or skill file (no search and replace to point it
+  somewhere else): when it names the wrong program, fix the install and run it again. Never
+  `eval` or `sh -c` a command string read out of an agent's settings to get past a shell safety
+  check; the installed command is proven by running the agent, or by the CI case in
+  `tests/capture/capture.test.ts` ("the verify-seshi harness's launcher").
 
 `agent` is the real capture path, the way Claude Code drives it:
 1. It appends turns to the session's transcript in the run's `~/.claude/projects/`.
@@ -149,7 +185,9 @@ is gone but a process survived, `$C stop` can't find it: look for
 ## Gotchas
 
 - seshi reads every `SESHI_*` environment variable as a setting and refuses unknown ones. That's
-  why the harness's own variables are `VERIFY_SESHI_RUN` and `VERIFY_SESHI_ROOT`. Don't export
+  why the harness's own variables are `VERIFY_SESHI_RUN`, `VERIFY_SESHI_ROOT`,
+  `VERIFY_SESHI_LAUNCHER`, `VERIFY_SESHI_CONTROL`, `VERIFY_SESHI_EVIDENCE` (another evidence
+  folder), `VERIFY_SESHI_BUN` and `VERIFY_SESHI_BINARY` (another Bun or build for `up`). Don't export
   a `SESHI_` name seshi doesn't know.
 - The server keeps a session only once it holds about 500 characters (the session filter). A
   `--short` transcript is answered "too short yet" and nothing is stored, though the daemon

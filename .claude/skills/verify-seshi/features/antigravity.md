@@ -21,20 +21,27 @@ signed in to a Google account, so it is not part of CI.
 ## Driving it with control-seshi
 
 agy keeps everything, its sign-in included, under `$HOME/.gemini`, with no setting to move it:
-run agy and seshi with `HOME` set to a scratch folder and seshi's own folders at the run. Sign in
-once with `HOME=<scratch> agy`.
+run agy with `HOME` set to a scratch folder. Sign in once with `HOME=<scratch> agy`. `$C cli
+--home <scratch>` runs the run's seshi with that `HOME` (the run's folders for everything of
+seshi's own), and the launcher keeps the `HOME` agy's hooks run with, so seshi installs into,
+and reads, agy's scratch home.
 
 ```bash
-C=.claude/skills/verify-seshi/scripts/control-seshi
-$C up --server && export VERIFY_SESHI_RUN=<id>
-R=$TMPDIR/seshi-verify/$VERIFY_SESHI_RUN
-agy_env() { env HOME=<scratch> XDG_CONFIG_HOME=$R/home/.config XDG_STATE_HOME=$R/home/.local/state \
-  XDG_CACHE_HOME=$R/home/.cache SESHI_KEYCHAIN=false SESHI_NO_UPLOADER=1 PATH="$R/bin:$PATH" "$@"; }
-agy_env seshi capture install antigravity
-agy_env agy -p "<a prompt that edits a file and runs a command>" --mode accept-edits
-agy_env seshi daemon --once --json
-$C cli --name ls -- sessions ls
+C="$(git rev-parse --show-toplevel)/.claude/skills/verify-seshi/scripts/control-seshi"
+"$C" up --server          # prints export VERIFY_SESHI_RUN=<id> and export VERIFY_SESHI_LAUNCHER='<run>/bin/seshi'
+export VERIFY_SESHI_RUN=<id> VERIFY_SESHI_LAUNCHER='<run>/bin/seshi'
+"$C" cli --home <scratch> --name install -- capture install antigravity   # adds --command <launcher>
+# Read back what install wrote: hooks, status line and skill all name the launcher. Never edit
+# these files by hand.
+grep -rF "$VERIFY_SESHI_LAUNCHER" <scratch>/.gemini/config/hooks.json \
+  <scratch>/.gemini/antigravity-cli/settings.json <scratch>/.gemini/*/skills/session-capture 2>/dev/null
+(cd <a project> && HOME=<scratch> agy -p "<a prompt that edits a file and runs a command>" --mode accept-edits)
+"$C" cli --home <scratch> --name flush -- daemon --once --json
+"$C" cli --name ls -- sessions ls
 ```
+
+No `PATH="$R/bin:$PATH"` and no seshi variables for agy: its hooks reach the run through the
+launcher's absolute path.
 
 ## Gotchas
 

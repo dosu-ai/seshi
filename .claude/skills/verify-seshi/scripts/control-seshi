@@ -13,9 +13,14 @@
 #                                               --sql: server mode from the -sql entry
 #                                               (a LanceDB index, DuckDB for sql)
 #   control-seshi doctor                        is this run worth driving? (read-only)
-#   control-seshi env                           print the run's environment as export lines
-#   control-seshi cli [--name <label>] -- <seshi args…>
-#                                               run seshi in the run; saves cmd/out/err/code
+#   control-seshi env                           print the run's environment as export lines,
+#                                               with VERIFY_SESHI_LAUNCHER (the run's seshi)
+#   control-seshi cli [--name <label>] [--home <dir>] [--custom-command] -- <seshi args…>
+#                                               run seshi in the run; saves cmd/out/err/code.
+#                                               capture install|uninstall get --command
+#                                               <launcher>; another --command is refused
+#                                               unless --custom-command names that mode;
+#                                               --home: an agent's own HOME (agy) for this call
 #   control-seshi agent claude-code <session-id> [--turns N] [--secret] [--short]
 #                                               append turns to a transcript, fire the hooks,
 #                                               flush the uploader once
@@ -28,18 +33,30 @@
 #   control-seshi down                          stop what the run started, delete its folder
 #
 # Every command but `up` needs VERIFY_SESHI_RUN (printed by `up`) or `--run <id>` first.
+#
+# The run's seshi is one launcher, <run>/bin/seshi, written by `up` (VERIFY_SESHI_LAUNCHER):
+# it runs this run's build (an absolute Bun and the checkout's entry, or the absolute
+# dist/seshi with --binary) with this run's config, state and cache, from any folder and
+# under any PATH, and fails when its target is gone rather than look for another seshi.
+# Every hook, status line and skill a harness install writes names it.
 set -euo pipefail
 
-SKILL_DIR=$(cd "$(dirname "$0")/.." && pwd)
-REPO=$(cd "$SKILL_DIR/../../.." && pwd)
+SKILL_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
+REPO=$(cd "$SKILL_DIR/../../.." && pwd -P)
+SELF="$SKILL_DIR/scripts/control-seshi"
 ROOT=${VERIFY_SESHI_ROOT:-${TMPDIR:-/tmp}}
 ROOT=${ROOT%/}/seshi-verify
 [[ -n ${VERIFY_SESHI_ROOT:-} ]] && ROOT=${VERIFY_SESHI_ROOT%/}
+# Absolute and without symlinks, as up bakes it into the launcher.
+if [[ -d $ROOT ]]; then ROOT=$(cd "$ROOT" && pwd -P); fi
 
 die() { echo "control-seshi: $*" >&2; exit 1; }
 
 if [[ ${1:-} == --run ]]; then VERIFY_SESHI_RUN=${2:?--run needs an id}; shift 2; fi
 cmd=${1:-help}; shift || true
+
+EVIDENCE_ROOT=${VERIFY_SESHI_EVIDENCE:-$REPO/.verify/seshi}
+EVIDENCE_ROOT=${EVIDENCE_ROOT%/}
 
 run_dir() { echo "$ROOT/$VERIFY_SESHI_RUN"; }
 need_run() {
@@ -47,31 +64,90 @@ need_run() {
   [[ $VERIFY_SESHI_RUN =~ ^[A-Za-z0-9._-]+$ ]] || die "bad run id: $VERIFY_SESHI_RUN"
   RUN=$(run_dir)
   [[ -f $RUN/.seshi-verify ]] || die "no run at $RUN (already down?)"
-  EVIDENCE="$REPO/.verify/seshi/$VERIFY_SESHI_RUN"
+  LAUNCHER="$RUN/bin/seshi"
+  BUN=""
+  if [[ -s $RUN/bun-path ]]; then BUN=$(<"$RUN/bun-path")
+  elif [[ $cmd != down ]]; then die "run $VERIFY_SESHI_RUN has no bun-path (started by an older control-seshi): down it and up again"; fi
+  EVIDENCE="$EVIDENCE_ROOT/$VERIFY_SESHI_RUN"
   mkdir -p "$EVIDENCE"
 }
 
+# One word quoted for sh, bash and zsh alike: '…', with each ' as '\''.
+sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
 # The run's environment: a throwaway home for seshi and every agent it knows.
-run_env() {
+seshi_env() { # run folder → seshi's own config, state and cache: always the run's
   local r=$1
   cat <<EOF
-export HOME="$r/home"
-export XDG_CONFIG_HOME="$r/home/.config"
-export XDG_STATE_HOME="$r/home/.local/state"
-export XDG_CACHE_HOME="$r/home/.cache"
-export CLAUDE_CONFIG_DIR="$r/home/.claude"
-export CODEX_HOME="$r/home/.codex"
+export XDG_CONFIG_HOME=$(sq "$r/home/.config")
+export XDG_STATE_HOME=$(sq "$r/home/.local/state")
+export XDG_CACHE_HOME=$(sq "$r/home/.cache")
 export SESHI_KEYCHAIN=false
 export SESHI_NO_UPLOADER=1
 export NO_COLOR=1
-export PATH="$r/bin:$PATH"
+EOF
+}
+run_env() {
+  local r=$1
+  echo "export HOME=$(sq "$r/home")"
+  seshi_env "$r"
+  # PATH only for typing `seshi` by hand: the harness, hooks and probes use the absolute launcher.
+  cat <<EOF
+export CLAUDE_CONFIG_DIR=$(sq "$r/home/.claude")
+export CODEX_HOME=$(sq "$r/home/.codex")
+export PATH=$(sq "$r/bin"):"\$PATH"
+export VERIFY_SESHI_RUN=$(sq "$VERIFY_SESHI_RUN")
+export VERIFY_SESHI_LAUNCHER=$(sq "$r/bin/seshi")
+export VERIFY_SESHI_CONTROL=$(sq "$SELF")
 EOF
 }
 
-in_run() { ( cd "$RUN/app" && eval "$(run_env "$RUN")" && "$@" ); }
+# The launcher's text, for `up` to write and `doctor` to compare: run folder, target, entry
+# ("" for a binary).
+launcher_text() {
+  local r=$1 target=$2 entry=$3
+  cat <<EOF
+#!/bin/sh
+# The seshi of verify-seshi run $VERIFY_SESHI_RUN, written by control-seshi up: never edit it.
+# It runs only this run's build, with this run's state, from any folder and under any PATH,
+# and never looks for another seshi or bun.
+launcher=$(sq "$r/bin/seshi")
+target=$(sq "$target")
+entry=$(sq "$entry")
+if [ ! -x "\$target" ]; then
+  echo "seshi launcher \$launcher: missing launcher target \$target; start a new run (control-seshi up)" >&2
+  exit 127
+fi
+if [ -n "\$entry" ] && [ ! -f "\$entry" ]; then
+  echo "seshi launcher \$launcher: missing launcher target \$entry; start a new run (control-seshi up)" >&2
+  exit 127
+fi
+$(seshi_env "$r")
+# Bun's transpiler cache with the run's, not in the caller's HOME.
+export BUN_RUNTIME_TRANSPILER_CACHE_PATH=$(sq "$r/home/.cache/bun")
+# HOME is the caller's: it is where an agent such as agy keeps its data, and seshi's own
+# folders are the XDG ones above. Agent homes are the run's unless the process that runs a hook
+# set one for its test (COPILOT_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME, ...): those are kept.
+[ -n "\${CLAUDE_CONFIG_DIR:-}" ] || CLAUDE_CONFIG_DIR=$(sq "$r/home/.claude")
+[ -n "\${CODEX_HOME:-}" ] || CODEX_HOME=$(sq "$r/home/.codex")
+export CLAUDE_CONFIG_DIR CODEX_HOME
+if [ -n "\$entry" ]; then exec "\$target" run "\$entry" "\$@"; fi
+exec "\$target" "\$@"
+EOF
+}
+
+# The launcher as one word of a hook command line (what seshi capture install --command takes):
+# bare when it has no space, else double-quoted, as seshi's commandLine writes it.
+launcher_command() {
+  if [[ $1 =~ ^[A-Za-z0-9_@%+=:,./-]+$ ]]; then printf '%s' "$1"; else printf '"%s"' "$1"; fi
+}
+
+in_run() {
+  ( cd "$RUN/app" && eval "$(run_env "$RUN")" && { [[ -z ${CLI_HOME:-} ]] || export HOME=$CLI_HOME; } && "$@" )
+}
 
 json_fields() { # file, dotted path… → each field's value on its own line ("" when absent)
-  bun -e '
+  "$BUN" -e '
     const doc = JSON.parse(await Bun.file(process.argv[1]).text());
     for (const path of process.argv.slice(2)) {
       console.log(path.split(".").reduce((v, k) => v?.[k], doc) ?? "");
@@ -79,7 +155,7 @@ json_fields() { # file, dotted path… → each field's value on its own line ("
 }
 
 free_port() {
-  bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'
+  "$BUN" -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'
 }
 
 # A pid file holds the pid and its start time, so `down` never kills a reused pid.
@@ -119,7 +195,7 @@ stop_bg() {
 # A failed `up` never printed its run id, so nobody could `down` it: stop what it started, keep
 # its logs as evidence, and delete its folder.
 up_failed() {
-  local evidence="$REPO/.verify/seshi/$VERIFY_SESHI_RUN"
+  local evidence="$EVIDENCE_ROOT/$VERIFY_SESHI_RUN"
   stop_bg serve >/dev/null 2>&1 || true
   stop_bg idp >/dev/null 2>&1 || true
   mkdir -p "$evidence" && cp -R "$RUN/logs" "$evidence/up-logs" 2>/dev/null || true
@@ -141,22 +217,42 @@ up)
     shift
   done
   VERIFY_SESHI_RUN="$(date +%Y%m%d-%H%M%S)-$$"
+  mkdir -p "$ROOT"
+  ROOT=$(cd "$ROOT" && pwd -P)
   RUN=$(run_dir)
+  # Hooks name the launcher's path in sh, PowerShell and cmd: only characters all three read
+  # back as written inside double quotes.
+  [[ $RUN != *[\"\'\$\`\\!%]* && $RUN != *$'\n'* ]] \
+    || die "the run folder $RUN has a character hook commands cannot quote (\" ' \$ \` \\ ! %): set VERIFY_SESHI_ROOT"
+  # Bun, resolved once to the executable itself (process.execPath, past any shim), so neither
+  # the launcher nor the harness looks bun up on PATH again.
+  bun=${VERIFY_SESHI_BUN:-$(command -v bun || true)}
+  [[ -n $bun ]] || die "no bun on PATH (or set VERIFY_SESHI_BUN): the harness needs Bun"
+  BUN=$("$bun" -e 'console.log(process.execPath)') || die "$bun did not run"
+  [[ $BUN == /* && -x $BUN ]] || die "Bun resolved to '$BUN', not an absolute executable"
+  LAUNCHER="$RUN/bin/seshi"
   mkdir -p "$RUN"/{home/.config/seshi,home/.claude/projects,bin,app,bucket,logs}
   touch "$RUN/.seshi-verify"
   trap up_failed EXIT
+  printf '%s\n' "$BUN" >"$RUN/bun-path"
   git -C "$RUN/app" init -q
   if [[ $binary == 1 ]]; then
-    [[ -x $REPO/dist/seshi ]] || die "no $REPO/dist/seshi: run bun run build first"
-    ln -s "$REPO/dist/seshi" "$RUN/bin/seshi"
+    # VERIFY_SESHI_BINARY: another build than dist/seshi (scripts/check-hook.ts --binary).
+    target=${VERIFY_SESHI_BINARY:-$REPO/dist/seshi} entry=""
+    [[ $target == /* ]] || target="$PWD/$target"
+    [[ -f $target && -x $target ]] || die "no executable $target: run bun run build first"
+    "$target" --version >"$RUN/logs/binary-version.log" 2>&1 \
+      || { cat "$RUN/logs/binary-version.log" >&2; die "$target --version failed"; }
   else
     # --sql: the -sql server build's entry (LanceDB and DuckDB), from source.
-    entry=main.ts
-    [[ $sql == 1 ]] && entry=main-server-sql.ts
-    printf '#!/bin/sh\nexec bun run "%s/apps/seshi/src/%s" "$@"\n' "$REPO" "$entry" >"$RUN/bin/seshi"
-    chmod +x "$RUN/bin/seshi"
+    target=$BUN entry="$REPO/apps/seshi/src/main.ts"
+    [[ $sql == 1 ]] && entry="$REPO/apps/seshi/src/main-server-sql.ts"
+    [[ -f $entry ]] || die "no $entry"
   fi
-  EVIDENCE="$REPO/.verify/seshi/$VERIFY_SESHI_RUN"
+  launcher_text "$RUN" "$target" "$entry" >"$LAUNCHER"
+  chmod +x "$LAUNCHER"
+  printf '%s\n%s\n' "$target" "$entry" >"$RUN/launcher-target"
+  EVIDENCE="$EVIDENCE_ROOT/$VERIFY_SESHI_RUN"
   mkdir -p "$EVIDENCE"
   port=""
   if [[ $mode == server ]]; then
@@ -170,7 +266,7 @@ up)
         -addext "subjectAltName=IP:127.0.0.1" \
         -keyout "$RUN/idp/key.pem" -out "$RUN/idp/cert.pem" >"$RUN/logs/openssl.log" 2>&1 \
         || { cat "$RUN/logs/openssl.log" >&2; die "openssl could not make the IdP's certificate"; }
-      start_bg idp "$RUN/logs/idp.log" bun "$SKILL_DIR/scripts/idp.ts" \
+      start_bg idp "$RUN/logs/idp.log" "$BUN" "$SKILL_DIR/scripts/idp.ts" \
         "$RUN/idp/cert.pem" "$RUN/idp/key.pem" "$RUN/idp/info.json"
       for _ in $(seq 1 120); do
         [[ -s $RUN/idp/info.json ]] && break
@@ -222,9 +318,9 @@ k1 = "$(openssl rand -hex 24)"
 EOF
       chmod 600 "$RUN/seshi.toml" # it now holds a literal session key, which seshi warns about
     fi
-    in_run seshi admin init --config "$RUN/seshi.toml" --json >"$RUN/admin.json"
+    in_run "$LAUNCHER" admin init --config "$RUN/seshi.toml" --json >"$RUN/admin.json"
     chmod 600 "$RUN/admin.json"
-    start_bg serve "$RUN/logs/serve.log" ${serve_env[@]+"${serve_env[@]}"} seshi serve --config "$RUN/seshi.toml"
+    start_bg serve "$RUN/logs/serve.log" ${serve_env[@]+"${serve_env[@]}"} "$LAUNCHER" serve --config "$RUN/seshi.toml"
     url="http://127.0.0.1:$port"
     for _ in $(seq 1 120); do
       curl -sf "$url/healthz" >/dev/null 2>&1 && break
@@ -235,32 +331,39 @@ EOF
     if [[ $idp == 1 ]]; then
       # The stand-in answers the device flow's first poll with authorization_pending, then
       # approves it as alice@acme.com: no browser.
-      in_run seshi login --server "$url" --device </dev/null >"$RUN/logs/login.log" 2>&1 \
+      in_run "$LAUNCHER" login --server "$url" --device </dev/null >"$RUN/logs/login.log" 2>&1 \
         || { cat "$RUN/logs/login.log" >&2; die "IdP sign-in failed"; }
     else
       key=$(json_fields "$RUN/admin.json" org_key.token)
-      printf '%s' "$key" | in_run seshi login --server "$url" --key - --user verifier >"$RUN/logs/login.log" 2>&1 \
+      printf '%s' "$key" | in_run "$LAUNCHER" login --server "$url" --key - --user verifier >"$RUN/logs/login.log" 2>&1 \
         || { cat "$RUN/logs/login.log" >&2; die "login failed"; }
     fi
   else
     # Local mode is serverless mode against the run's folder bucket: init writes the bucket's
     # layout marker and `[serverless]` in the run's CLI config, and no shared settings, so the
     # run sees seshi's built-in defaults. The owner is the OS username, or `verifier` without one.
-    in_run seshi init --serverless --url "file://$RUN/bucket" --owner "${USER:-verifier}" \
+    in_run "$LAUNCHER" init --serverless --url "file://$RUN/bucket" --owner "${USER:-verifier}" \
       >"$RUN/logs/init.log" 2>&1 \
       || { cat "$RUN/logs/init.log" >&2; die "seshi init --serverless failed"; }
   fi
   trap - EXIT
   commit=$(git -C "$REPO" rev-parse --short HEAD)
-  printf '{"run":"%s","mode":"%s","port":"%s","repo":"%s","commit":"%s","binary":%s,"issuer":"%s"}\n' \
-    "$VERIFY_SESHI_RUN" "$mode" "$port" "$REPO" "$commit" "$([[ $binary == 1 ]] && echo true || echo false)" \
-    "${issuer:-}" >"$RUN/run.json"
+  RUN="$RUN" REPO="$REPO" LAUNCHER="$LAUNCHER" TARGET="$target" ENTRY="$entry" \
+    RUN_ID="$VERIFY_SESHI_RUN" MODE="$mode" PORT="$port" COMMIT="$commit" BINARY="$binary" \
+    ISSUER="${issuer:-}" "$BUN" -e '
+    const e = process.env;
+    const run = { run: e.RUN_ID, mode: e.MODE, port: e.PORT, repo: e.REPO, commit: e.COMMIT,
+      binary: e.BINARY === "1", issuer: e.ISSUER, launcher: e.LAUNCHER, target: e.TARGET,
+      entry: e.ENTRY };
+    await Bun.write(`${e.RUN}/run.json`, `${JSON.stringify(run)}\n`);'
   cp "$RUN/run.json" "$EVIDENCE/run.json"
   echo "run $VERIFY_SESHI_RUN: $mode mode at commit $commit${port:+, server http://127.0.0.1:$port}"
   [[ $idp == 1 ]] && echo "idp      $issuer (signed in as alice@acme.com through the device flow)"
   echo "folder   $RUN"
+  echo "launcher $LAUNCHER -> $target${entry:+ run $entry}"
   echo "evidence $EVIDENCE"
   echo "export VERIFY_SESHI_RUN=$VERIFY_SESHI_RUN"
+  echo "export VERIFY_SESHI_LAUNCHER=$(sq "$LAUNCHER")"
   ;;
 
 env)
@@ -271,11 +374,28 @@ env)
 doctor)
   need_run
   ok=1
-  { read -r mode; read -r port; read -r started; read -r issuer; } < <(json_fields "$RUN/run.json" mode port commit issuer)
-  echo "run      $VERIFY_SESHI_RUN ($mode mode)"
+  echo "run      $VERIFY_SESHI_RUN"
   echo "folder   $RUN"
+  # The launcher first, without Bun: in source mode Bun is its target.
+  target="" entry=""
+  [[ -f $RUN/launcher-target ]] && { read -r target; read -r entry; } <"$RUN/launcher-target"
+  if [[ -z $target ]]; then
+    echo "FAIL launcher: the run names no launcher target (started by an older control-seshi)"; ok=0
+  elif [[ ! -x $LAUNCHER ]]; then
+    echo "FAIL launcher $LAUNCHER is missing or not executable"; ok=0
+  elif [[ $(<"$LAUNCHER") != "$(launcher_text "$RUN" "$target" "$entry")" ]]; then
+    echo "FAIL launcher $LAUNCHER is not the one up wrote (edited by hand?)"; ok=0
+  elif [[ ! -x $target || ( -n $entry && ! -f $entry ) ]]; then
+    echo "FAIL launcher $LAUNCHER: missing launcher target $target${entry:+ run $entry}"; ok=0
+  else
+    echo "launcher $LAUNCHER"
+    echo "target   $target${entry:+ run $entry}"
+  fi
+  [[ -x $BUN ]] || { echo "FAIL the harness's Bun $BUN is gone"; echo "NOT READY"; exit 1; }
+  { read -r mode; read -r port; read -r started; read -r issuer; } < <(json_fields "$RUN/run.json" mode port commit issuer)
+  echo "mode     $mode"
   echo "commit   run started at $started, repo now at $(git -C "$REPO" rev-parse --short HEAD)"
-  version=$(in_run seshi --version 2>&1) || { echo "FAIL seshi --version: $version"; ok=0; }
+  version=$(in_run "$LAUNCHER" --version 2>&1) || { echo "FAIL seshi --version: $version"; ok=0; }
   echo "seshi    $version"
   if [[ $mode == server ]]; then
     if alive serve; then echo "serve    running (pid $(cut -d' ' -f1 "$RUN/serve.pid"))"; else echo "FAIL serve is not running"; ok=0; fi
@@ -297,7 +417,7 @@ doctor)
       echo "idp      stopped by stop idp ($issuer): sign-in and renewal through it fail"
     fi
   fi
-  who=$(in_run seshi whoami 2>&1) || { echo "FAIL whoami: $who"; ok=0; }
+  who=$(in_run "$LAUNCHER" whoami 2>&1) || { echo "FAIL whoami: $who"; ok=0; }
   echo "whoami   $who"
   if alive explore; then echo "explore  running: $(grep -o 'http://[^ ]*' "$RUN/logs/explore.log" | head -1)"; fi
   [[ $ok == 1 ]] && echo "ready" || { echo "NOT READY"; exit 1; }
@@ -305,15 +425,55 @@ doctor)
 
 cli)
   need_run
-  label=cli
-  if [[ ${1:-} == --name ]]; then label=$2; shift 2; fi
-  [[ ${1:-} == -- ]] && shift
+  label=cli custom=0
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --name) label=${2:?--name needs a label}; shift 2 ;;
+      --custom-command) custom=1; shift ;;
+      --home) CLI_HOME=${2:?--home needs a folder}; [[ $CLI_HOME == /* ]] || CLI_HOME="$PWD/$CLI_HOME"; shift 2 ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
   [[ $# -gt 0 ]] || die "cli: give seshi's arguments after --"
+  # Hooks, status lines and skills written through the harness name this run's launcher, never a
+  # bare seshi: capture install|uninstall get --command <launcher>. Another --command is a
+  # mistake unless the caller asked for a custom wrapper by name (--custom-command).
+  mine=$(launcher_command "$LAUNCHER")
+  if [[ ${1:-} == capture && ( ${2:-} == install || ${2:-} == uninstall ) ]]; then
+    given=() cloud=0
+    for ((i = 3; i <= $#; i++)); do
+      word=${!i}
+      case $word in
+        --cloud) cloud=1 ;;
+        --command=*) given+=("${word#--command=}") ;;
+        --command) j=$((i + 1)); given+=("${!j:-}") ;;
+      esac
+    done
+    if [[ $custom == 1 ]]; then
+      [[ ${#given[@]} -gt 0 ]] || die "cli --custom-command: name the wrapper with --command <program>"
+    elif [[ ${#given[@]} -gt 0 ]]; then
+      for c in "${given[@]}"; do
+        [[ $c == "$mine" || $c == "$LAUNCHER" ]] \
+          || die "cli: --command '$c' is not this run's launcher ($mine); nothing was written. To test a custom wrapper on purpose: control-seshi cli --custom-command -- capture $2 ... --command <wrapper>"
+      done
+      # The launcher's bare path, when it has a space, as one quoted word.
+      args=()
+      for word in "$@"; do [[ $word == "$LAUNCHER" ]] && args+=("$mine") || args+=("$word"); done
+      set -- "${args[@]}"
+    elif [[ $cloud == 0 ]]; then
+      set -- "$@" --command "$mine"
+    fi
+  elif [[ $custom == 1 ]]; then
+    die "cli --custom-command applies only to capture install|uninstall"
+  elif [[ ${1:-} == join ]] && ! printf '%s\n' "$@" | grep -qx -- --no-capture; then
+    die "cli: join would install hooks naming a bare seshi: run join --no-capture, then cli -- capture install"
+  fi
   n=$(find "$EVIDENCE" -maxdepth 1 -name '*.cmd' | wc -l | tr -d ' ')
   base="$EVIDENCE/$(printf '%02d' $((n + 1)))-$label"
   printf 'seshi' >"$base.cmd"; printf ' %q' "$@" >>"$base.cmd"; echo >>"$base.cmd"
   set +e
-  in_run seshi "$@" >"$base.out" 2>"$base.err"
+  in_run "$LAUNCHER" "$@" >"$base.out" 2>"$base.err"
   code=$?
   set -e
   echo "$code" >"$base.code"
@@ -330,18 +490,18 @@ agent)
   shift 2
   transcript="$RUN/home/.claude/projects/-verify-app/$session.jsonl"
   first=0; [[ -f $transcript ]] || first=1
-  bun "$SKILL_DIR/scripts/transcript.ts" "$transcript" "$session" "$RUN/app" "$@"
+  "$BUN" "$SKILL_DIR/scripts/transcript.ts" "$transcript" "$session" "$RUN/app" "$@"
   payload() { printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"%s"}' "$session" "$transcript" "$RUN/app" "$1"; }
-  [[ $first == 1 ]] && payload SessionStart | in_run seshi hook claude-code SessionStart
-  payload Stop | in_run seshi hook claude-code Stop
-  exec "$0" --run "$VERIFY_SESHI_RUN" cli --name "daemon-$session" -- daemon --once --json
+  [[ $first == 1 ]] && payload SessionStart | in_run "$LAUNCHER" hook claude-code SessionStart
+  payload Stop | in_run "$LAUNCHER" hook claude-code Stop
+  exec "$SELF" --run "$VERIFY_SESHI_RUN" cli --name "daemon-$session" -- daemon --once --json
   ;;
 
 explore)
   need_run
   alive explore && { grep -o 'http://[^ ]*' "$RUN/logs/explore.log" | head -1; exit 0; }
   port=$(free_port)
-  start_bg explore "$RUN/logs/explore.log" seshi explore --no-open --port "$port"
+  start_bg explore "$RUN/logs/explore.log" "$LAUNCHER" explore --no-open --port "$port"
   for _ in $(seq 1 120); do
     url=$(grep -o 'http://127.0.0.1:[0-9]*/?token=[A-Za-z0-9_-]*' "$RUN/logs/explore.log" | head -1 || true)
     [[ -n $url ]] && break
@@ -371,7 +531,7 @@ idp)
     expire)
       # Stands in for the session token's hour passing: the CLI decides from this time whether
       # to renew, and the server would refuse the token by then anyway.
-      bun -e '
+      "$BUN" -e '
         const path = process.argv[1];
         const file = JSON.parse(await Bun.file(path).text());
         const past = new Date(Date.now() - 60_000).toISOString();

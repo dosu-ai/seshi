@@ -15,6 +15,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -40,6 +41,7 @@ import { credentialFor } from "seshi/account";
 import { INTEGRATIONS } from "seshi/integrations";
 import { main } from "seshi/main";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { HarnessSandbox, PREVIOUS_STATUS_LINE } from "../../scripts/verify-harness";
 import { Machine, startServer, type TestServer } from "../tooling/cli";
 import { transcript } from "../tooling/testdata";
 
@@ -1719,6 +1721,19 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect(state().agents["claude-code"]).toBeUndefined();
   });
 
+  it("names a bare seshi in Copilot's hooks, status line and skill without --command", async () => {
+    const install = await machine.seshi(["capture", "install", "copilot-cli"]);
+    expect(install.code, install.err).toBe(0);
+    const copilot = join(machine.dir, ".copilot");
+    const hooks = JSON.parse(readFileSync(join(copilot, "hooks", "seshi.json"), "utf8")).hooks;
+    expect(hooks.Stop[0].bash).toBe("seshi hook copilot-cli Stop");
+    expect(hooks.Stop[0].powershell).toBe("& seshi hook copilot-cli Stop");
+    const settings = JSON.parse(readFileSync(join(copilot, "settings.json"), "utf8"));
+    expect(settings.statusLine.command).toBe("seshi statusline --agent copilot-cli");
+    const skill = readFileSync(join(copilot, "skills", "session-capture", "SKILL.md"), "utf8");
+    expect(skill).toContain("`seshi capture off --session --agent <agent>`");
+  });
+
   it("installs for the agents found here, reports, and removes only its own", async () => {
     mkdirSync(join(machine.dir, ".cursor"), { recursive: true });
     const install = await machine.seshi(["capture", "install", "--json"]);
@@ -3117,4 +3132,154 @@ describe("the server's [capture] redact_tool_calls", () => {
     expect(JSON.parse(show.out).redaction.counts["tool-call"]).toBe(2);
     expect(await records("old-2")).toContain("export const KEY");
   });
+});
+
+/** The verify-seshi harness (control-seshi): every hook, status line and skill a run installs
+ * names the run's one absolute launcher, which runs only the run's build with the run's state,
+ * whatever the folder or PATH, and fails rather than fall back to another seshi. The generated
+ * files are read back and run as written by an external login shell whose PATH finds a decoy
+ * seshi and bun first. scripts/check-hook.ts --binary covers the --binary launcher. */
+describe("the verify-seshi harness's launcher (source mode)", () => {
+  let box: HarnessSandbox;
+  beforeEach(() => {
+    box = new HarnessSandbox({ ownBun: true });
+  });
+  afterEach(() => box.cleanup());
+
+  it("installs hooks that run the run's own build and state from an external login shell", async () => {
+    const up = box.up();
+    expect(up.code, up.out + up.err).toBe(0);
+    const launcher = box.launcher;
+    expect(launcher).toContain(" ");
+    expect(up.out).toContain(`export VERIFY_SESHI_LAUNCHER='${launcher}'`);
+    const doctor = box.control(["doctor"]);
+    expect(doctor.code, doctor.out + doctor.err).toBe(0);
+    expect(doctor.out).toContain(`launcher ${launcher}`);
+    expect(doctor.out).toContain(`target   ${box.bun} run `);
+    const env = box.control(["env"]);
+    expect(env.out).toContain(`export VERIFY_SESHI_LAUNCHER='${launcher}'`);
+
+    // The launcher names Bun and the entry absolutely: no bare bun.
+    const text = readFileSync(launcher, "utf8");
+    expect(text).toContain(`target='${box.bun}'`);
+    expect(text).not.toMatch(/(^|[\s;])(exec )?bun /m);
+
+    // An explicit --command other than the launcher is refused before anything is written.
+    const settingsBefore = box.readCopilot("settings.json");
+    const other = box.control([
+      "cli",
+      "--",
+      "capture",
+      "install",
+      "copilot-cli",
+      "--command",
+      "/opt/other/seshi",
+    ]);
+    expect(other.code).not.toBe(0);
+    expect(other.err).toContain("is not this run's launcher");
+    expect(box.readCopilot("settings.json")).toBe(settingsBefore);
+    expect(existsSync(join(box.copilotHome, "hooks"))).toBe(false);
+    // A custom wrapper only through its own, named mode (a dry run here: nothing written).
+    const custom = box.control([
+      "cli",
+      "--custom-command",
+      "--",
+      "capture",
+      "install",
+      "copilot-cli",
+      "--command",
+      "/opt/wrap",
+      "--dry-run",
+      "--json",
+    ]);
+    expect(custom.code, custom.err).toBe(0);
+    expect(JSON.parse(custom.out).command).toEqual(["/opt/wrap"]);
+    // A dry run through the harness previews the launcher.
+    const dry = box.control([
+      "cli",
+      "--",
+      "capture",
+      "install",
+      "copilot-cli",
+      "--dry-run",
+      "--json",
+    ]);
+    expect(dry.code, dry.err).toBe(0);
+    expect(JSON.parse(dry.out).command).toEqual([launcher]);
+
+    const install = box.control([
+      "cli",
+      "--name",
+      "install",
+      "--",
+      "capture",
+      "install",
+      "copilot-cli",
+    ]);
+    expect(install.code, install.out + install.err).toBe(0);
+
+    // Every generated command names the launcher, quoted for its shell.
+    const program = commandLine([launcher]);
+    expect(program).toBe(`"${launcher}"`);
+    const hooks = JSON.parse(box.readCopilot("hooks/seshi.json")).hooks;
+    for (const event of ["Stop", "SubagentStop", "PreCompact", "SessionEnd"]) {
+      expect(hooks[event][0].bash).toBe(`${program} hook copilot-cli ${event}`);
+      expect(hooks[event][0].powershell).toBe(`& ${program} hook copilot-cli ${event}`);
+    }
+    const statusLine = JSON.parse(box.readCopilot("settings.json")).statusLine.command as string;
+    expect(statusLine.startsWith(`${program} statusline --agent copilot-cli --chain `)).toBe(true);
+    const skill = box.readCopilot("skills/session-capture/SKILL.md");
+    expect(skill).toContain(`\`${program} capture off --session --agent <agent>\``);
+    expect(skill).not.toMatch(/`seshi /);
+
+    const status = box.control(["cli", "--", "capture", "status", "--json"]);
+    const copilot = JSON.parse(status.out).agents.find(
+      (a: { agent: string }) => a.agent === "copilot-cli",
+    );
+    expect(copilot.installed).toBe(true);
+
+    // Run as written, by an external login shell that finds the decoys first.
+    expect(box.external("command -v seshi; command -v bun").out).toBe(
+      `${join(box.decoys, "seshi")}\n${join(box.decoys, "bun")}\n`,
+    );
+    const before = box.spooled().length;
+    const hook = box.external(hooks.Stop[0].bash, box.payload("Stop"));
+    expect(hook.code, hook.out + hook.err).toBe(0);
+    expect(box.spooled().length).toBeGreaterThan(before);
+    const line = box.external(statusLine, box.payload("Stop"));
+    expect(line.code, line.err).toBe(0);
+    expect(line.out).toContain("PREVIOUS-LINE");
+    expect(line.out).toContain("Session Capture");
+    expect(box.decoyMarkers()).toEqual([]);
+    expect(box.hostFiles()).toEqual([]);
+
+    // Its target gone, the launcher says so and runs nothing else.
+    renameSync(box.bun, `${box.bun}.gone`);
+    try {
+      const gone = box.external(hooks.Stop[0].bash, box.payload("Stop"));
+      expect(gone.code).not.toBe(0);
+      expect(gone.err).toContain(`missing launcher target ${box.bun}`);
+      const direct = Bun.spawnSync([launcher, "--version"], { cwd: box.elsewhere, env: {} });
+      expect(direct.exitCode).toBe(127);
+      expect(direct.stderr.toString()).toContain("missing launcher target");
+      const stale = box.control(["doctor"]);
+      expect(stale.code).toBe(1);
+      expect(stale.out).toContain(`FAIL launcher ${launcher}: missing launcher target ${box.bun}`);
+      expect(box.decoyMarkers()).toEqual([]);
+    } finally {
+      renameSync(`${box.bun}.gone`, box.bun);
+    }
+
+    // Uninstall finds the launcher's entries by the command it recorded and puts the status
+    // line back.
+    const uninstall = box.control(["cli", "--", "capture", "uninstall", "copilot-cli"]);
+    expect(uninstall.code, uninstall.out + uninstall.err).toBe(0);
+    expect(JSON.parse(box.readCopilot("settings.json"))).toEqual({
+      statusLine: PREVIOUS_STATUS_LINE,
+    });
+    expect(existsSync(join(box.copilotHome, "hooks", "seshi.json"))).toBe(false);
+    expect(existsSync(join(box.copilotHome, "skills", "session-capture"))).toBe(false);
+    expect(box.decoyMarkers()).toEqual([]);
+    expect(box.hostFiles()).toEqual([]);
+  }, 120_000);
 });
