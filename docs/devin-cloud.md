@@ -47,14 +47,19 @@ the source downloads the full output, and each edited file before and after the 
 `_cognition.ai/resource/load`, the call Devin's web app uses. It is not in Devin's published API
 and may change. When a download fails, the stored output is the start Devin sent, ending with a
 note that the rest was not downloaded, and the session is read again on later polls until it
-can be completed.
+can be completed. With `full_output = false`, that start, with the same note, is what is kept.
 
-## The org's exclude list
+## The org's exclude and redaction lists
 
-A session whose repository `[capture] exclude` names is not read, and stays unread for good, even
+The lists are matched against the repositories Devin names for a session: the ones it was
+created on or set up for, its Repositories setting, and any its events name. A bare
+`owner/name` also matches an entry that names it on GitHub, GitLab or Bitbucket. A repository
+Devin does not name, such as one an environment clones on its own, cannot be matched.
+
+A session whose repository `[capture] exclude` names is not stored, and stays out for good, even
 after the entry is removed: Devin replays a whole session, so reading it later would bring back
 what was written while it was excluded. `seshi sync status` counts these as `excluded`. A
-session's `[capture] redact_tool_calls` match is stored with its tool calls redacted.
+session `[capture] redact_tool_calls` names is stored with its tool calls redacted.
 
 ## What a session holds
 

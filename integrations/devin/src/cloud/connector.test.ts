@@ -21,6 +21,8 @@ interface FakeSession {
 
 const T0 = Date.UTC(2026, 0, 2, 10, 0, 0);
 const iso = (ms: number) => new Date(ms).toISOString();
+/** A time as Devin writes it: microseconds and an offset, not `Z`. */
+const devinTime = (ms: number) => iso(ms).replace(/\.(\d{3})Z$/, ".$1000+00:00");
 
 /** Devin's side: `/v3/self`, the ACP endpoint, and the signed downloads. */
 class FakeDevin {
@@ -36,9 +38,15 @@ class FakeDevin {
   pageSize = 7;
   replays: string[] = [];
   lists: Json[] = [];
+  /** Sessions listed without `sortUpdatedAt`. */
+  noSort = new Set<string>();
+  /** An update for another session, pushed in the middle of each replay. */
+  stray: Json | undefined;
+  /** The socket never opens. */
+  neverOpen = false;
 
   add(id: string, o: Partial<FakeSession> & { at?: number } = {}): FakeSession {
-    const at = iso(o.at ?? T0);
+    const at = devinTime(o.at ?? T0);
     const s: FakeSession = {
       id,
       creator: o.creator ?? "user-1",
@@ -56,8 +64,8 @@ class FakeDevin {
   /** New activity: a message, and both activity times move. */
   touch(id: string, ms: number) {
     const s = this.sessions.get(id) as FakeSession;
-    s.sort = iso(ms);
-    s.updated = iso(ms);
+    s.sort = devinTime(ms);
+    s.updated = devinTime(ms);
     s.updates.push(reply(`More on ${id}`, 2));
   }
 
@@ -75,7 +83,7 @@ class FakeDevin {
     };
     const answer = (msg: Json) =>
       queueMicrotask(() => emit("message", { data: JSON.stringify(msg) }));
-    setTimeout(() => emit("open", {}), 0);
+    if (!this.neverOpen) setTimeout(() => emit("open", {}), 0);
     return {
       addEventListener: (type, listener) =>
         listeners.set(type, [...(listeners.get(type) ?? []), listener]),
@@ -92,7 +100,7 @@ class FakeDevin {
           const after = String(m["cognition.ai/updatedAfter"] ?? "");
           const all = [...this.sessions.values()]
             .filter((s) => !this.orgFilter || orgs.includes(s.org))
-            .filter((s) => s.updated > after)
+            .filter((s) => !after || Date.parse(s.updated) > Date.parse(after))
             .sort((a, b) =>
               this.newestFirst ? b.sort.localeCompare(a.sort) : a.sort.localeCompare(b.sort),
             );
@@ -109,7 +117,7 @@ class FakeDevin {
                 updatedAt: s.updated,
                 cwd: "",
                 _meta: {
-                  "cognition.ai/sortUpdatedAt": s.sort,
+                  "cognition.ai/sortUpdatedAt": this.noSort.has(s.id) ? undefined : s.sort,
                   "cognition.ai/creatorUserId": s.creator,
                   "cognition.ai/orgId": s.org,
                   "cognition.ai/statusEnum": s.status,
@@ -122,6 +130,7 @@ class FakeDevin {
         if (req.method === "session/resume") {
           const s = this.sessions.get(String(p.sessionId)) as FakeSession;
           this.replays.push(s.id);
+          if (this.stray) answer({ jsonrpc: "2.0", method: "session/update", params: this.stray });
           for (const params of s.updates)
             answer({ jsonrpc: "2.0", method: "session/update", params });
           return answer({
@@ -318,7 +327,7 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     await ctx.poll();
     // A web view or a suspension moves only updatedAt.
-    (devin.sessions.get("devin-a") as FakeSession).updated = iso(T0 + 30 * 60_000);
+    (devin.sessions.get("devin-a") as FakeSession).updated = devinTime(T0 + 30 * 60_000);
     await ctx.poll();
     expect(devin.replays).toEqual(["devin-a"]);
     devin.touch("devin-a", T0 + 40 * 60_000);
@@ -353,6 +362,93 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     expect(devin.replays).toEqual([]);
     expect(ctx.submitted).toEqual([]);
+  });
+
+  test("a repository only the replay names still excludes the session, for good", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", {
+      updates: [
+        user("Fix it.", 0),
+        ev(
+          {
+            sessionUpdate: "agent_message",
+            messageId: "m",
+            content: [{ type: "text", text: "On it." }],
+          },
+          1,
+          {
+            "cognition.ai/repo": "acme/secret",
+          },
+        ),
+      ],
+    });
+    const ctx = new FakeContext(devin);
+    // An entry naming the host matches Devin's bare owner/name.
+    ctx.exclude = ["github.com/acme/secret"];
+    await ctx.poll();
+    expect(ctx.submitted).toEqual([]);
+    expect(ctx.excludedCount).toBe(1);
+    ctx.exclude = [];
+    devin.touch("devin-a", T0 + 40 * 60_000);
+    await ctx.poll();
+    expect(ctx.submitted).toEqual([]);
+  });
+
+  test("with full_output off, a session is complete without its downloads", async () => {
+    const devin = new FakeDevin();
+    const key = "terminal_contents/devin-a/1.bin";
+    devin.add("devin-a", {
+      updates: [user("Build it.", 0), ...shellWithOutput(key, "x".repeat(1000))],
+    });
+    const ctx = new FakeContext(devin, {
+      token: "cog_test",
+      org_id: "org-1",
+      api_url: "https://devin.test",
+      full_output: false,
+    });
+    await ctx.poll();
+    expect(ctx.submitted[0]?.idempotency_key.endsWith("~cut")).toBe(false);
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
+    await ctx.poll();
+    expect(devin.replays).toEqual(["devin-a"]);
+  });
+
+  test("a connection that never opens ends the poll", async () => {
+    const devin = new FakeDevin();
+    devin.neverOpen = true;
+    const ctx = new FakeContext(devin);
+    const run = devinCloudConnector({ socket: devin.socket, timeoutMs: 50 }).run(ctx.context());
+    await expect(run).rejects.toThrow(/did not open within 50 ms/);
+  });
+
+  test("a session listed without sortUpdatedAt is read by its updatedAt", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a");
+    devin.noSort.add("devin-a");
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a"]);
+    // Its next activity is seen by updatedAt too.
+    devin.touch("devin-a", T0 + 40 * 60_000);
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a", "devin-a"]);
+  });
+
+  test("another session's update during a replay stays out of it", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a");
+    devin.stray = {
+      sessionId: "devin-other",
+      update: {
+        sessionUpdate: "agent_message",
+        messageId: "x",
+        content: [{ type: "text", text: "NOT THIS ONE" }],
+      },
+    };
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    const sent = ctx.submitted[0] as Envelope;
+    expect((sent.payload as { text: string }).text).not.toContain("NOT THIS ONE");
   });
 
   test("the org's tool-call redaction list reaches submit", async () => {

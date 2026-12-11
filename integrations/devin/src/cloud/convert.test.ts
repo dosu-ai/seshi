@@ -178,7 +178,7 @@ describe("convertSession", () => {
       ["editor_files/devin-aaaa/before.txt", "alpha\nbeta\ngamma\n"],
       ["editor_files/devin-aaaa/after.txt", "alpha\nBETA\ngamma\n"],
     ]);
-    const out = convertSession("devin-aaaa", updates, session, contents, "user-1");
+    const out = convertSession("devin-aaaa", updates, session, contents, { owner: "user-1" });
     expect(out.complete).toBe(true);
     expect(out.ownerEmail).toBe("pat@example.com");
     const doc = out.document as { agent: Json; extra: Json; steps: Json[] };
@@ -233,6 +233,30 @@ describe("convertSession", () => {
     expect(results[1]?.content).toBe("Edited /w/notes.txt");
   });
 
+  test("with downloads off, Devin's start of an output is all there is: complete", () => {
+    const out = convertSession("devin-aaaa", updates, session, new Map(), { downloads: false });
+    expect(out.complete).toBe(true);
+    expect(JSON.stringify(out.document)).toContain(JSON.stringify(CUT_OUTPUT).slice(1, -1));
+  });
+
+  test("gathers the repositories the session names: its repos option and its events", () => {
+    const named = {
+      ...session,
+      configOptions: [{ configId: "repos", currentValue: "acme/app, acme/lib" }],
+    };
+    const withRepo = [
+      ...updates,
+      ev({ sessionUpdate: "agent_message", messageId: "r", content: [] }, 9, {
+        "cognition.ai/repo": "acme/tools",
+      }),
+    ];
+    expect(convertSession("devin-aaaa", withRepo, named, new Map()).repos.sort()).toEqual([
+      "acme/app",
+      "acme/lib",
+      "acme/tools",
+    ]);
+  });
+
   test("separate thoughts keep a break between them", () => {
     const out = convertSession(
       "devin-aaaa",
@@ -252,7 +276,7 @@ describe("convertSession", () => {
       ],
       session,
       new Map(),
-      "user-1",
+      { owner: "user-1" },
     );
     expect(out.parent).toBe("devin-aaaa");
     expect(out.ownerEmail).toBeUndefined();

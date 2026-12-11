@@ -96,7 +96,8 @@ export interface ListedSession {
   creatorUserId?: string;
   orgId?: string;
   statusEnum?: string;
-  creationRepos: string[];
+  /** The repositories the listing names: those it was created on, and the one set up. */
+  repos: string[];
 }
 
 /** A session's history, replayed from its start, and the `session/resume` answer. */
@@ -111,12 +112,14 @@ const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 function listed(raw: unknown): ListedSession | undefined {
   if (!isObject(raw) || typeof raw.sessionId !== "string") return undefined;
   const m = meta(raw);
-  const repos = Array.isArray(m["cognition.ai/creationRepos"])
+  const created = Array.isArray(m["cognition.ai/creationRepos"])
     ? m["cognition.ai/creationRepos"]
     : [];
   const entry: ListedSession = {
     sessionId: raw.sessionId,
-    creationRepos: repos.filter((r): r is string => typeof r === "string" && r !== ""),
+    repos: [...created, m["cognition.ai/setupModeRepo"]].filter(
+      (r): r is string => typeof r === "string" && r !== "",
+    ),
   };
   const fields: [keyof ListedSession, unknown][] = [
     ["updatedAt", raw.updatedAt],
@@ -150,6 +153,7 @@ export class AcpClient {
     { resolve: (v: Json) => void; reject: (e: Error) => void }
   >();
   private gathering: Json[] | undefined;
+  private replaying: string | undefined;
   private closed: Error | undefined;
 
   private constructor(
@@ -162,13 +166,37 @@ export class AcpClient {
     options.signal.throwIfAborted();
     const socket = (options.socket ?? bunSocket)(options.url, options.token);
     const client = new AcpClient(socket, options.timeoutMs ?? 60_000, options.signal);
+    options.signal.throwIfAborted();
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    // Opened, or given up on: an error, a close, the run's end, or no answer in time.
     await new Promise<void>((resolve, reject) => {
-      socket.addEventListener("open", () => resolve());
-      socket.addEventListener("error", () =>
-        reject(
+      let done = false;
+      const settle = (error?: Error) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        options.signal.removeEventListener("abort", onAbort);
+        if (!error) return resolve();
+        try {
+          socket.close();
+        } catch {
+          // never opened
+        }
+        reject(error);
+      };
+      const refused = () =>
+        settle(
           new DevinAcpError("Devin's ACP endpoint could not be reached, or refused the token"),
-        ),
+        );
+      const onAbort = () => settle(options.signal.reason as Error);
+      const timer = setTimeout(
+        () => settle(new DevinAcpError(`Devin's ACP endpoint did not open within ${timeoutMs} ms`)),
+        timeoutMs,
       );
+      options.signal.addEventListener("abort", onAbort, { once: true });
+      socket.addEventListener("open", () => settle());
+      socket.addEventListener("error", refused);
+      socket.addEventListener("close", refused);
     });
     socket.addEventListener("message", (event) => client.receive(event));
     socket.addEventListener("close", () =>
@@ -213,6 +241,7 @@ export class AcpClient {
    * suspended and add nothing to it. */
   async replay(sessionId: string): Promise<Replay> {
     this.gathering = [];
+    this.replaying = sessionId;
     try {
       const session = await this.request("session/resume", {
         sessionId,
@@ -222,6 +251,7 @@ export class AcpClient {
       return { updates: this.gathering, session };
     } finally {
       this.gathering = undefined;
+      this.replaying = undefined;
     }
   }
 
@@ -302,7 +332,15 @@ export class AcpClient {
       return;
     }
     if (msg.method === "session/update") {
-      if (this.gathering && isObject(msg.params)) this.gathering.push(msg.params);
+      // Only the replayed session's: Devin may push another session's live updates meanwhile.
+      const params = msg.params;
+      if (
+        this.gathering &&
+        isObject(params) &&
+        (params.sessionId === undefined || params.sessionId === this.replaying)
+      ) {
+        this.gathering.push(params);
+      }
       return;
     }
     // A request from Devin: permissions are refused, anything else is not supported here.

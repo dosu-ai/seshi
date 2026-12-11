@@ -76,6 +76,16 @@ export interface Converted {
   parent?: string;
   /** The email the member's own messages carry, when `owner` is given and one does. */
   ownerEmail?: string;
+  /** The repositories the session names (its `repos` option, and its events'). */
+  repos: string[];
+}
+
+export interface ConvertOptions {
+  /** The member, whose messages' email is read. */
+  owner?: string;
+  /** Whether linked outputs were to be downloaded: when not, Devin's start of each is all
+   * there is, and the session is complete without them (default true). */
+  downloads?: boolean;
 }
 
 /** `updates` are a replay's `session/update` params, in order; `session` is the
@@ -85,8 +95,11 @@ export function convertSession(
   updates: readonly Json[],
   session: Json,
   contents: ReadonlyMap<string, string>,
-  owner?: string,
+  options: ConvertOptions = {},
 ): Converted {
+  const { owner } = options;
+  const downloads = options.downloads !== false;
+  const repos = new Set<string>();
   const steps: Json[] = [];
   const calls = new Map<string, { call: Json; args: Json; result: Json; linked: boolean }>();
   const messages = new Map<string, Json>();
@@ -120,6 +133,8 @@ export function convertSession(
   for (const params of updates) {
     const u = isObject(params.update) ? params.update : undefined;
     if (!u) continue;
+    const named = str(meta(u)["cognition.ai/repo"]);
+    if (named) repos.add(named);
     switch (u.sessionUpdate) {
       case "user_message_chunk":
       case "user_message": {
@@ -224,7 +239,7 @@ export function convertSession(
               result.content = lineDiff(before, after);
             else {
               result.content = `Edited ${typeof path === "string" ? path : "a file"}`;
-              complete = false;
+              if (downloads) complete = false;
             }
             continue;
           }
@@ -254,7 +269,7 @@ export function convertSession(
             typeof u.rawOutput === "string" ? u.rawOutput : JSON.stringify(u.rawOutput);
           if (known.linked) {
             result.content = `${String(result.content)}${CUT_OUTPUT}`;
-            complete = false;
+            if (downloads) complete = false;
           }
         }
         const exit = m["cognition.ai/exitCode"];
@@ -295,6 +310,10 @@ export function convertSession(
       .filter(isObject)
       .find((o) => o.configId === id)?.currentValue;
   const version = str(option("devin_version")) ?? "cloud";
+  const chosen = option("repos");
+  for (const r of Array.isArray(chosen) ? chosen : String(chosen ?? "").split(/[\s,]+/)) {
+    if (typeof r === "string" && r !== "") repos.add(r);
+  }
   const document: Json = {
     schema_version: "ATIF-v1.7",
     session_id: sessionId,
@@ -321,5 +340,6 @@ export function convertSession(
     complete,
     ...(parent ? { parent } : {}),
     ...(ownerEmail ? { ownerEmail } : {}),
+    repos: [...repos],
   };
 }

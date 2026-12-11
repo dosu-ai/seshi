@@ -149,10 +149,14 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
   } catch {
     current = { v: 1, sessions: {}, pending: [] };
   }
-  const from = since.toISOString();
-  current.window = current.window && current.window < from ? current.window : from;
+  const from = since.getTime();
+  if (!current.window || Date.parse(current.window) > from) current.window = since.toISOString();
   for (const entry of Object.values(current.sessions)) {
-    if (entry.excluded === undefined && (entry.seen ?? "") >= from) {
+    if (
+      entry.excluded === undefined &&
+      entry.seen !== undefined &&
+      Date.parse(entry.seen) >= from
+    ) {
       delete entry.seen;
       delete entry.revision;
       delete entry.complete;
@@ -161,14 +165,36 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
   return current as unknown as Cursor;
 }
 
-/** A session's repository, `host/owner/name`, when Devin names one in URL form. */
-export function repoOf(session: ListedSession): string | undefined {
-  for (const raw of session.creationRepos) {
+/** A repository Devin names, as the org's lists are matched against it. A bare `owner/name`
+ * (Devin's usual form) is matched as on each common Git host too, so an entry that names the host
+ * still applies: for exclusion and redaction, a match too many is the safe side. */
+export function matchable(repos: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of repos) {
+    out.add(raw);
+    if (/^[\w.-]+\/[\w.-]+$/.test(raw)) {
+      for (const host of ["github.com", "gitlab.com", "bitbucket.org"]) out.add(`${host}/${raw}`);
+    }
+  }
+  return [...out];
+}
+
+/** The session's repository, `host/owner/name`, when Devin names one with its host. */
+export function repoOf(repos: readonly string[]): string | undefined {
+  for (const raw of repos) {
     const remote = normalizeRemote(raw.includes("://") ? raw : `https://${raw}`);
     if (remote && /^[^/]+\.[^/]+\//.test(remote)) return repoLabel(remote);
   }
   return undefined;
 }
+
+/** When the session was last active: `sortUpdatedAt`, which Devin's suspensions and web views
+ * leave alone; `updatedAt` where Devin gives none. */
+const activity = (s: ListedSession) => s.sortUpdatedAt ?? s.updatedAt;
+const later = (a: string | undefined, b: string | undefined) =>
+  a !== undefined && (b === undefined || Date.parse(a) > Date.parse(b));
+/** Downloads of one session's linked files at a time. */
+const DOWNLOADS_AT_ONCE = 4;
 
 export interface DevinCloudConnectorOptions {
   socket?: SocketFactory;
@@ -234,20 +260,20 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           "cognition.ai/updatedAfter": since,
           "cognition.ai/archivedStatus": "ALL",
         });
-        tally.listed = listed.length;
         const pending = new Set(cursor.pending);
         // The member's own sessions in this organization, and nothing else: another member's
         // session is never read, whatever the token could see.
         const mine = listed.filter(
           (s) => s.orgId === config.org_id && s.creatorUserId === self.user_id,
         );
+        tally.listed = mine.length;
         const candidates = mine
           .filter((s) => {
             const entry = cursor.sessions[s.sessionId];
             if (entry?.excluded !== undefined) return false;
-            return pending.has(s.sessionId) || entry?.seen !== s.sortUpdatedAt;
+            return pending.has(s.sessionId) || entry === undefined || entry.seen !== activity(s);
           })
-          .sort((a, b) => (a.sortUpdatedAt ?? "").localeCompare(b.sortUpdatedAt ?? ""));
+          .sort((a, b) => Date.parse(activity(a) ?? "") - Date.parse(activity(b) ?? "") || 0);
         let newest = cursor.window;
         let budget = config.max_sessions;
         let settled = true;
@@ -259,17 +285,22 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           const entry: SessionEntry = known ? { ...known } : { at: ctx.now().toISOString() };
           entry.at = ctx.now().toISOString();
 
-          // Before anything of the session is read: an excluded one never enters seshi.
-          const excludedBy = ctx.excludedBy?.(session.creationRepos);
-          if (excludedBy !== undefined) {
+          const exclude = async (by: string) => {
             tally.excluded++;
             ctx.excluded?.();
-            ctx.log.info(
-              `session ${key}: not read, the org excludes ${excludedBy} ([capture] exclude)`,
-            );
-            cursor.sessions[key] = { excluded: excludedBy, at: entry.at };
+            ctx.log.info(`session ${key}: not stored, the org excludes ${by} ([capture] exclude)`);
+            // On `entry` itself, which is what the session's handling saves last.
+            for (const field of ["seen", "revision", "complete", "tries"] as const)
+              delete entry[field];
+            entry.excluded = by;
+            cursor.sessions[key] = entry;
             pending.delete(key);
             await save();
+          };
+          // Before anything of the session is read: an excluded one never enters seshi.
+          const excludedBy = ctx.excludedBy?.(matchable(session.repos));
+          if (excludedBy !== undefined) {
+            await exclude(excludedBy);
             continue;
           }
           if (session.statusEnum === "running") {
@@ -291,13 +322,15 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (keys.length > 0) {
               try {
                 const urls = await client.resourceUrls(key, keys);
-                await Promise.all(
-                  urls.map(async ({ url, headers }, i) => {
-                    if (!url) return;
-                    const res = await ctx.fetch(url, { headers });
-                    if (res.ok) contents.set(keys[i] as string, await res.text());
-                  }),
-                );
+                for (let i = 0; i < urls.length; i += DOWNLOADS_AT_ONCE) {
+                  await Promise.all(
+                    urls.slice(i, i + DOWNLOADS_AT_ONCE).map(async ({ url, headers }, j) => {
+                      if (!url) return;
+                      const res = await ctx.fetch(url, { headers });
+                      if (res.ok) contents.set(keys[i + j] as string, await res.text());
+                    }),
+                  );
+                }
               } catch (err) {
                 if (ctx.signal.aborted) throw err;
                 ctx.log.warn(
@@ -305,21 +338,26 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 );
               }
             }
-            const converted = convertSession(
-              key,
-              replay.updates,
-              replay.session,
-              contents,
-              self.user_id,
-            );
+            const converted = convertSession(key, replay.updates, replay.session, contents, {
+              owner: self.user_id,
+              downloads: config.full_output,
+            });
+            // The replay can name repositories the listing did not: checked again before any
+            // of it is stored.
+            const repos = [...new Set([...session.repos, ...converted.repos])];
+            const excludedNow = ctx.excludedBy?.(matchable(repos));
+            if (excludedNow !== undefined) {
+              await exclude(excludedNow);
+              continue;
+            }
             const steps = converted.document.steps as unknown[];
             const same =
               converted.revision === entry.revision && converted.complete === entry.complete;
             if (steps.length === 0 || converted.revision === undefined || same) {
               tally.unchanged++;
             } else {
-              const repo = repoOf(session);
-              const redactToolCalls = ctx.toolCallsRedactedBy?.(session.creationRepos);
+              const repo = repoOf(repos);
+              const redactToolCalls = ctx.toolCallsRedactedBy?.(matchable(repos));
               const claims: Claims = { account_ids: { devin: self.user_id } };
               if (self.user_name) claims.name = self.user_name;
               if (converted.ownerEmail && converted.ownerEmail.length <= 320) {
@@ -388,7 +426,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 entry.complete = true;
               }
             }
-            if (session.sortUpdatedAt) entry.seen = session.sortUpdatedAt;
+            const seen = activity(session);
+            if (seen) entry.seen = seen;
           } catch (err) {
             if (ctx.signal.aborted || err instanceof DevinAuthError) throw err;
             tally.errors++;
@@ -405,17 +444,20 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         // session still to be read again.
         if (settled) {
           for (const s of mine) {
-            const at = s.sortUpdatedAt;
-            if (at && (!newest || at > newest)) newest = at;
+            const at = activity(s);
+            if (later(at, newest)) newest = at;
           }
-          const waiting = mine
-            .filter((s) => pending.has(s.sessionId) && s.sortUpdatedAt)
-            .map((s) => s.sortUpdatedAt as string)
-            .sort()[0];
-          const upTo = waiting && newest && waiting < newest ? waiting : newest;
+          let waiting: string | undefined;
+          for (const s of mine) {
+            const at = activity(s);
+            if (pending.has(s.sessionId) && at && (waiting === undefined || later(waiting, at))) {
+              waiting = at;
+            }
+          }
+          const upTo = waiting !== undefined && later(newest, waiting) ? waiting : newest;
           if (upTo) {
             const next = new Date(Date.parse(upTo) - OVERLAP_MS).toISOString();
-            if (!cursor.window || next > cursor.window) cursor.window = next;
+            if (later(next, cursor.window)) cursor.window = next;
           }
         }
         cursor.pending = [...pending];
@@ -434,7 +476,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       await save();
 
       const parts = [
-        `read ${tally.read} of ${tally.listed} listed session(s)`,
+        `read ${tally.read} of the member's ${tally.listed} listed session(s)`,
         `stored ${tally.stored}`,
       ];
       if (tally.unchanged) parts.push(`${tally.unchanged} unchanged`);
