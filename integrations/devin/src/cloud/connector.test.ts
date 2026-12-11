@@ -46,6 +46,12 @@ class FakeDevin {
   stray: Json | undefined;
   /** The socket never opens. */
   neverOpen = false;
+  /** Sockets opened. */
+  connections = 0;
+  /** Sessions whose replay never comes. */
+  stall = new Set<string>();
+  /** Milliseconds between a replay's updates (0: all at once). */
+  replayGapMs = 0;
 
   add(id: string, o: Partial<FakeSession> & { at?: number } = {}): FakeSession {
     const at = devinTime(o.at ?? T0);
@@ -95,6 +101,7 @@ class FakeDevin {
     };
     const answer = (msg: Json) =>
       queueMicrotask(() => emit("message", { data: JSON.stringify(msg) }));
+    this.connections++;
     if (!this.neverOpen) setTimeout(() => emit("open", {}), 0);
     return {
       addEventListener: (type, listener) =>
@@ -142,22 +149,28 @@ class FakeDevin {
         if (req.method === "session/resume") {
           const s = this.sessions.get(String(p.sessionId)) as FakeSession;
           this.replays.push(s.id);
+          if (this.stall.has(s.id)) return;
           if (this.stray) answer({ jsonrpc: "2.0", method: "session/update", params: this.stray });
+          const gap = this.replayGapMs;
+          const send = (msg: Json, i: number) =>
+            gap > 0 ? setTimeout(() => answer(msg), gap * (i + 1)) : answer(msg);
           // As Devin sends them: each update names its session.
-          for (const params of s.updates)
-            answer({
+          for (const [i, params] of s.updates.entries())
+            send(
+              { jsonrpc: "2.0", method: "session/update", params: { sessionId: s.id, ...params } },
+              i,
+            );
+          return send(
+            {
               jsonrpc: "2.0",
-              method: "session/update",
-              params: { sessionId: s.id, ...params },
-            });
-          return answer({
-            jsonrpc: "2.0",
-            id: req.id,
-            result: {
-              configOptions: [{ configId: "devin_version", currentValue: "devin-2-5" }],
-              _meta: { "cognition.ai/orgId": s.org, "cognition.ai/sessionOrigin": "cli" },
+              id: req.id,
+              result: {
+                configOptions: [{ configId: "devin_version", currentValue: "devin-2-5" }],
+                _meta: { "cognition.ai/orgId": s.org, "cognition.ai/sessionOrigin": "cli" },
+              },
             },
-          });
+            s.updates.length,
+          );
         }
         if (req.method === "_cognition.ai/resource/load") {
           this.loads++;
@@ -268,6 +281,8 @@ class FakeContext {
   excludedCount = 0;
   now = T0 + 60 * 60_000;
   answers = new Map<string, SubmitOutcome>();
+  /** Connector options beside the fake socket. */
+  options: Record<string, number> = {};
 
   constructor(
     readonly devin: FakeDevin,
@@ -322,7 +337,7 @@ class FakeContext {
 
   /** A poll with a fresh connector, as after a restart: only the checkpoint carries over. */
   poll() {
-    return devinCloudConnector({ socket: this.devin.socket }).run(this.context());
+    return devinCloudConnector({ socket: this.devin.socket, ...this.options }).run(this.context());
   }
 }
 
@@ -356,10 +371,10 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     await ctx.poll();
     // A web view or a suspension moves only updatedAt.
-    (devin.sessions.get("devin-a") as FakeSession).updated = devinTime(T0 + 30 * 60_000);
+    (devin.sessions.get("devin-a") as FakeSession).updated = devinTime(T0 + 70 * 60_000);
     await ctx.poll();
     expect(devin.replays).toEqual(["devin-a"]);
-    devin.touch("devin-a", T0 + 40 * 60_000);
+    devin.touch("devin-a", T0 + 90 * 60_000);
     await ctx.poll();
     expect(devin.replays).toEqual(["devin-a", "devin-a"]);
     expect(ctx.submitted).toHaveLength(2);
@@ -387,7 +402,7 @@ describe("devin-cloud source", () => {
     expect(devin.replays).toEqual([]);
     expect(ctx.excludedCount).toBe(1);
     ctx.exclude = [];
-    devin.touch("devin-a", T0 + 40 * 60_000);
+    devin.touch("devin-a", T0 + 90 * 60_000);
     await ctx.poll();
     expect(devin.replays).toEqual([]);
     expect(ctx.submitted).toEqual([]);
@@ -421,7 +436,7 @@ describe("devin-cloud source", () => {
     // Nothing more of it was read: none of its outputs was downloaded.
     expect(devin.loads).toBe(0);
     ctx.exclude = [];
-    devin.touch("devin-a", T0 + 40 * 60_000);
+    devin.touch("devin-a", T0 + 90 * 60_000);
     await ctx.poll();
     expect(ctx.submitted).toEqual([]);
   });
@@ -461,7 +476,7 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a"]);
     // Its next activity is seen by updatedAt too.
-    devin.touch("devin-a", T0 + 40 * 60_000);
+    devin.touch("devin-a", T0 + 90 * 60_000);
     await ctx.poll();
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a", "devin-a"]);
   });
@@ -653,5 +668,83 @@ describe("devin-cloud source", () => {
     ctx.now += 91 * 86_400_000;
     await ctx.poll();
     expect(Object.keys(readDevinCloudCursor(ctx.cursor).sessions)).toEqual(["devin-x"]);
+  });
+
+  test("a bare owner/name, as Devin names repositories, is the session's GitHub repository", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { repos: ["acme/app"] });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(ctx.submitted[0]).toMatchObject({ repo: "github.com/acme/app", project: "app" });
+  });
+
+  test("the window reaches the poll's start while the member is idle", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a");
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    ctx.now = T0 + 30 * 86_400_000;
+    devin.add("devin-theirs", { creator: "user-2", at: ctx.now - 60_000 });
+    await ctx.poll();
+    expect(readDevinCloudCursor(ctx.cursor).window).toBe(iso(ctx.now - 5 * 60_000));
+    expect(devin.lists.at(-1)?.["cognition.ai/updatedAfter"]).toBe(iso(T0 + 55 * 60_000));
+  });
+
+  test("a replay is timed by silence, not by how long it streams", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", {
+      updates: Array.from({ length: 6 }, (_, i) => reply(`step ${i}`, i)),
+    });
+    devin.replayGapMs = 20;
+    const ctx = new FakeContext(devin);
+    ctx.options = { timeoutMs: 50 };
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a"]);
+  });
+
+  test("a replay that stalls is read again next poll, on a new connection for the rest", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-stuck", { at: T0 });
+    devin.add("devin-next", { at: T0 + 1000 });
+    devin.stall.add("devin-stuck");
+    const ctx = new FakeContext(devin);
+    ctx.options = { timeoutMs: 30 };
+    await ctx.poll();
+    expect(devin.replays).toEqual(["devin-stuck", "devin-next"]);
+    expect(devin.connections).toBe(2);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-next"]);
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-stuck"]);
+  });
+
+  test("a download over the limit keeps its two ends, and the session is complete", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { updates: [user("Build.", 0), ...shellWithOutput("big.bin", "0123")] });
+    devin.contents.set("big.bin", `${"h".repeat(10)}${"m".repeat(30)}${"t".repeat(10)}`);
+    const ctx = new FakeContext(devin);
+    ctx.options = { downloadLimit: 20 };
+    await ctx.poll();
+    const e = ctx.submitted[0] as Envelope;
+    expect(e.idempotency_key.endsWith("~cut")).toBe(false);
+    expect((e.payload as { text: string }).text).toContain(
+      `${"h".repeat(10)}\\n… [30 characters left out]\\n${"t".repeat(10)}`,
+    );
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
+  });
+
+  test("links are signed in batches", async () => {
+    const devin = new FakeDevin();
+    const calls = ["k1", "k2", "k3"].flatMap((k, i) =>
+      shellWithOutput(k, "x").map((u) => {
+        const update = { ...(u.update as Json), toolCallId: `c${i}` };
+        return { ...u, update };
+      }),
+    );
+    devin.add("devin-a", { updates: [user("Run.", 0), ...calls] });
+    for (const k of ["k1", "k2", "k3"]) devin.contents.set(k, `out ${k}`);
+    const ctx = new FakeContext(devin);
+    ctx.options = { resourceBatch: 2 };
+    await ctx.poll();
+    expect(devin.loads).toBe(2);
+    expect(((ctx.submitted[0] as Envelope).payload as { text: string }).text).toContain("out k3");
   });
 });

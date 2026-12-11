@@ -79,27 +79,34 @@ export function namedRepos(updates: readonly Json[], session: Json): string[] {
   return [...repos];
 }
 
-/** A child session's parent: the Devin session that sent its first message. */
+/** A child session's parent: the Devin session that sent its first message. A later message
+ * from another session (a child reporting back) makes no parent. */
 export function parentOf(updates: readonly Json[]): string | undefined {
   for (const params of updates) {
     const u = isObject(params.update) ? params.update : undefined;
-    const sender = u ? meta(u)["cognition.ai/sender"] : undefined;
-    if (
-      isObject(sender) &&
+    if (u?.sessionUpdate !== "user_message" && u?.sessionUpdate !== "user_message_chunk") continue;
+    const sender = meta(u)["cognition.ai/sender"];
+    return isObject(sender) &&
       typeof sender.devinSessionId === "string" &&
       sender.devinSessionId !== ""
-    ) {
-      return `devin-${sender.devinSessionId}`;
-    }
+      ? `devin-${sender.devinSessionId}`
+      : undefined;
   }
   return undefined;
 }
+
+/** A short, stable fingerprint of a title, so a rename makes a new revision. */
+const fingerprint = (text: string) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+};
 
 const mcpTool = (title: unknown) => /^MCP call (\S+)/.exec(String(title ?? ""))?.[1] ?? "mcp";
 
 export interface Converted {
   document: Json;
-  /** Its last event, not counting Devin's notices: what an upload is keyed by. */
+  /** Its last event, not counting Devin's notices, and its title: what an upload is keyed by. */
   revision: string | undefined;
   complete: boolean;
   parent?: string;
@@ -112,6 +119,8 @@ export interface ConvertOptions {
   /** Off, Devin's start of an output is all there is, and the session is complete without the
    * rest. */
   downloads?: boolean;
+  /** Downloads cut to their two ends: an edit's files among them are not diffed. */
+  oversized?: ReadonlySet<string>;
 }
 
 /** `updates` are a replay's `session/update` params, in order; `session` is the
@@ -125,6 +134,7 @@ export function convertSession(
 ): Converted {
   const { owner } = options;
   const downloads = options.downloads !== false;
+  const oversized = options.oversized ?? new Set<string>();
   const steps: Json[] = [];
   /** Each call's output is settled once the replay is read: Devin's link to it and its preview
    * can come in either order. */
@@ -137,7 +147,8 @@ export function convertSession(
       linked: boolean;
       full?: string;
       preview?: string;
-      edit?: boolean;
+      /** An edit's change, one per file: a later update of the call rewrites its file's. */
+      diffs?: Map<string, string>;
     }
   >();
   const messages = new Map<string, Json>();
@@ -148,7 +159,6 @@ export function convertSession(
   let title: string | undefined;
   let revision: string | undefined;
   let complete = true;
-  let parent: string | undefined;
   let ownerEmail: string | undefined;
 
   const add = (step: Json) => {
@@ -176,10 +186,8 @@ export function convertSession(
       case "user_message": {
         own(u);
         const sender = meta(u)["cognition.ai/sender"];
-        if (isObject(sender)) {
-          if (typeof sender.devinSessionId === "string")
-            parent ??= `devin-${sender.devinSessionId}`;
-          if (owner !== undefined && sender.id === owner) ownerEmail ??= str(sender.email);
+        if (isObject(sender) && owner !== undefined && sender.id === owner) {
+          ownerEmail ??= str(sender.email);
         }
         const id = String(u.messageId ?? `user-${steps.length}`);
         const known = messages.get(id);
@@ -264,16 +272,33 @@ export function convertSession(
         }
         if (typeof m["cognition.ai/cwd"] === "string") args.cwd = m["cognition.ai/cwd"];
         if (isObject(u.rawInput)) Object.assign(args, u.rawInput);
-        for (const item of blocks(u.content)) {
+        for (const [index, item] of blocks(u.content).entries()) {
           if (item.type === "diff") {
             // ACP's inline text, else the files Devin links.
-            known.edit = true;
+            known.diffs ??= new Map();
             const path =
               str(item.path) ??
               (Array.isArray(item.changes) ? item.changes : []).find(isObject)?.path;
-            if (typeof path === "string") args.file_path = path;
+            const file = typeof path === "string" ? path : `#${index}`;
+            if (typeof path === "string") {
+              args.file_path ??= path;
+              const paths = new Set([
+                String(args.file_path),
+                ...(Array.isArray(args.file_paths) ? (args.file_paths as string[]) : []),
+                path,
+              ]);
+              if (paths.size > 1) args.file_paths = [...paths];
+            }
             const beforeKey = str(meta(item)["cognition.ai/prevContentsKey"]);
             const afterKey = str(meta(item)["cognition.ai/contentsKey"]);
+            const edited = `Edited ${typeof path === "string" ? path : "a file"}`;
+            if (
+              (beforeKey !== undefined && oversized.has(beforeKey)) ||
+              (afterKey !== undefined && oversized.has(afterKey))
+            ) {
+              known.diffs.set(file, `${edited} (too large to show the change)`);
+              continue;
+            }
             const before =
               typeof item.oldText === "string"
                 ? item.oldText
@@ -287,9 +312,9 @@ export function convertSession(
                   ? contents.get(afterKey)
                   : undefined;
             if (before !== undefined && after !== undefined)
-              result.content = lineDiff(before, after);
+              known.diffs.set(file, lineDiff(before, after));
             else {
-              result.content = `Edited ${typeof path === "string" ? path : "a file"}`;
+              known.diffs.set(file, edited);
               // Incomplete only when there were files to download and they are missing.
               if (downloads && (beforeKey !== undefined || afterKey !== undefined))
                 complete = false;
@@ -336,17 +361,25 @@ export function convertSession(
     }
   }
 
-  // Settled here, not as updates arrive: a preview is marked cut when Devin linked more.
+  // Settled here, not as updates arrive: a preview is marked cut when Devin linked more. An
+  // edit's own preview adds nothing to its diffs; output it links does.
   for (const known of calls.values()) {
-    if (known.edit) continue;
-    if (known.full !== undefined) {
-      known.result.content = known.full;
-      continue;
-    }
-    const preview = known.preview ?? String(known.result.content ?? "");
-    known.result.content = known.linked ? `${preview}${CUT_OUTPUT}` : preview;
-    if (known.linked && downloads) complete = false;
+    let output: string | undefined;
+    if (known.full !== undefined) output = known.full;
+    else if (known.linked) {
+      output = `${known.preview ?? ""}${CUT_OUTPUT}`;
+      if (downloads) complete = false;
+    } else if (!known.diffs) output = known.preview ?? "";
+    const diffs = known.diffs ? [...known.diffs.values()].join("\n\n") : undefined;
+    known.result.content =
+      diffs !== undefined && output !== undefined
+        ? `${diffs}\n\n${output}`
+        : (diffs ?? output ?? "");
   }
+  const parent = parentOf(updates);
+  // A rename alone changes the document, so it makes a new revision too.
+  const keyed =
+    revision !== undefined && title !== undefined ? `${revision}#${fingerprint(title)}` : revision;
 
   const sm = meta(session);
   const option = (id: string) =>
@@ -368,7 +401,7 @@ export function convertSession(
       ...(str(sm["cognition.ai/orgId"]) ? { org_id: sm["cognition.ai/orgId"] } : {}),
       ...(str(sm["cognition.ai/createdAt"]) ? { started_at: sm["cognition.ai/createdAt"] } : {}),
       ...(title ? { title } : {}),
-      ...(revision ? { devin_revision: revision } : {}),
+      ...(keyed ? { devin_revision: keyed } : {}),
       ...(parent ? { parent_session: parent } : {}),
       ...(children.size > 0 ? { child_sessions: [...children] } : {}),
     },
@@ -376,7 +409,7 @@ export function convertSession(
   };
   return {
     document,
-    revision,
+    revision: keyed,
     complete,
     ...(parent ? { parent } : {}),
     ...(ownerEmail ? { ownerEmail } : {}),

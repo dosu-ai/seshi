@@ -20,6 +20,7 @@ import {
   AcpClient,
   acpUrl,
   DevinAuthError,
+  DevinTimeoutError,
   devinSelf,
   devinSessionOwner,
   type ListedSession,
@@ -170,10 +171,12 @@ export function matchable(repos: readonly string[]): string[] {
   return [...out];
 }
 
-/** The session's repository, `host/owner/name`, when Devin names one with its host. */
+/** The session's repository, `host/owner/name`. Devin names most as a bare `owner/name`, which
+ * is taken as GitHub's, Devin's usual git host. */
 export function repoOf(repos: readonly string[]): string | undefined {
   for (const raw of repos) {
-    const remote = normalizeRemote(raw.includes("://") ? raw : `https://${raw}`);
+    const named = /^[\w.-]+\/[\w.-]+$/.test(raw) ? `github.com/${raw}` : raw;
+    const remote = normalizeRemote(named.includes("://") ? named : `https://${named}`);
     if (remote && /^[^/]+\.[^/]+\//.test(remote)) return repoLabel(remote);
   }
   return undefined;
@@ -186,10 +189,47 @@ const later = (a: string | undefined, b: string | undefined) =>
 /** Downloads of one session's linked files at a time. */
 const DOWNLOADS_AT_ONCE = 4;
 
+/** A download longer than this keeps its start and end: seshi stores 2,500 characters of a tool
+ * result, and a session is sent whole with each change. */
+const DOWNLOAD_LIMIT = 1_000_000;
+
+/** A download's text, at most `limit` characters held at once: a longer one keeps its two ends. */
+export async function readCapped(
+  res: Response,
+  limit: number,
+): Promise<{ text: string; cut: boolean }> {
+  const half = Math.max(1, Math.floor(limit / 2));
+  let head = "";
+  let tail = "";
+  let total = 0;
+  const take = (chunk: string) => {
+    total += chunk.length;
+    const toHead = head.length < half ? chunk.slice(0, half - head.length) : "";
+    head += toHead;
+    tail = (tail + chunk.slice(toHead.length)).slice(-half);
+  };
+  if (res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read();
+      take(done ? decoder.decode() : decoder.decode(value, { stream: true }));
+      if (done) break;
+    }
+  } else take(await res.text());
+  const left = total - head.length - tail.length;
+  if (left === 0) return { text: head + tail, cut: false };
+  return { text: `${head}\n… [${left} characters left out]\n${tail}`, cut: true };
+}
+
 export interface DevinCloudConnectorOptions {
   socket?: SocketFactory;
-  /** How long one ACP request may go unanswered (default 60 s). */
+  /** How long one ACP request may go unanswered, or a replay send nothing (default 60 s). */
   timeoutMs?: number;
+  /** Characters of one download kept whole (default 1,000,000). */
+  downloadLimit?: number;
+  /** Keys per `resource/load` request (default 100). */
+  resourceBatch?: number;
 }
 
 interface Tally {
@@ -233,13 +273,17 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       const self = await devinSelf(config.api_url, config.token, (input, init) =>
         ctx.fetch(input, init),
       );
-      const client = await AcpClient.connect({
-        url: acpUrl(config.api_url),
-        token: config.token,
-        signal: ctx.signal,
-        ...(options.socket ? { socket: options.socket } : {}),
-        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      });
+      const connect = () =>
+        AcpClient.connect({
+          url: acpUrl(config.api_url),
+          token: config.token,
+          signal: ctx.signal,
+          ...(options.socket ? { socket: options.socket } : {}),
+          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        });
+      let client = await connect();
+      const downloadLimit = options.downloadLimit ?? DOWNLOAD_LIMIT;
+      const resourceBatch = Math.max(1, options.resourceBatch ?? 100);
 
       let more = false;
       try {
@@ -397,17 +441,26 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             entry.repos = repos;
             const keys = config.full_output ? linkedKeys(replay.updates) : [];
             const contents = new Map<string, string>();
+            const oversized = new Set<string>();
             if (keys.length > 0) {
               try {
-                const urls = await client.resourceUrls(key, keys);
-                for (let i = 0; i < urls.length; i += DOWNLOADS_AT_ONCE) {
-                  await Promise.all(
-                    urls.slice(i, i + DOWNLOADS_AT_ONCE).map(async ({ url, headers }, j) => {
-                      if (!url) return;
-                      const res = await ctx.fetch(url, { headers });
-                      if (res.ok) contents.set(keys[i + j] as string, await res.text());
-                    }),
-                  );
+                // In batches, each downloaded before the next is signed: the links expire.
+                for (let b = 0; b < keys.length; b += resourceBatch) {
+                  const batch = keys.slice(b, b + resourceBatch);
+                  const urls = await client.resourceUrls(key, batch);
+                  for (let i = 0; i < urls.length; i += DOWNLOADS_AT_ONCE) {
+                    await Promise.all(
+                      urls.slice(i, i + DOWNLOADS_AT_ONCE).map(async ({ url, headers }, j) => {
+                        if (!url) return;
+                        const res = await ctx.fetch(url, { headers });
+                        if (!res.ok) return;
+                        const name = batch[i + j] as string;
+                        const read = await readCapped(res, downloadLimit);
+                        contents.set(name, read.text);
+                        if (read.cut) oversized.add(name);
+                      }),
+                    );
+                  }
                 }
               } catch (err) {
                 if (ctx.signal.aborted) throw err;
@@ -419,6 +472,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             const converted = convertSession(key, replay.updates, replay.session, contents, {
               owner: self.user_id,
               downloads: config.full_output,
+              oversized,
             });
             const steps = converted.document.steps as unknown[];
             const same =
@@ -499,6 +553,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             tally.errors++;
             pending.add(key);
             ctx.log.error(`session ${key}: ${(err as Error).message}; read again next poll`);
+            // What Devin was still sending would come ahead of the next answer: start over.
+            if (err instanceof DevinTimeoutError) {
+              client.close();
+              client = await connect();
+            }
           } finally {
             if (!deferred) {
               handled.add(key);
@@ -510,8 +569,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         }
 
         // The window moves only once every listed session was handled, and never past a
-        // session still to be read again.
+        // session still to be read again. It reaches this poll's start, the member's activity
+        // or not: anything later moves a session's `updatedAt` past it.
         if (settled) {
+          const started = new Date(now).toISOString();
+          if (later(started, newest)) newest = started;
           for (const s of mine) {
             const at = activity(s);
             if (later(at, newest)) newest = at;

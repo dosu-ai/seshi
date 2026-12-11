@@ -51,6 +51,8 @@ the source downloads the full output, and each edited file before and after the 
 and may change. When a download fails, the stored output is the start Devin sent, ending with a
 note that the rest was not downloaded, and the session is read again on the next few polls,
 then kept as it is. With `full_output = false`, that start, with the same note, is what is kept.
+A download longer than 1,000,000 characters keeps its first and last 500,000; an edited file
+that large is named without its change.
 
 ## The org's exclude and redaction lists
 
@@ -72,6 +74,8 @@ session `[capture] redact_tool_calls` names is stored with its tool calls redact
 
 - What you and Devin wrote, Devin's thinking, and each command, edit and Devin tool call with
   its result. A command's exit code is kept only as success or failure.
+- Its repository: the first one Devin names. Devin names most as a bare `owner/name`, which is
+  recorded as GitHub's (`github.com/owner/name`).
 - Under `devin` as the agent, owned by `svc:<source id>`, with the member's name, Devin user id
   and, when their messages carry it, email as claims.
 - Devin's notices (a welcome, ACU resets, its session analysis) are left out, as for local Devin.

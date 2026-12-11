@@ -35,6 +35,14 @@ export class DevinAcpError extends Error {
   }
 }
 
+/** Devin went quiet: a request's answer, or a replay's stream, stopped coming. */
+export class DevinTimeoutError extends DevinAcpError {
+  constructor(message: string) {
+    super(message);
+    this.name = "DevinTimeoutError";
+  }
+}
+
 /** A refused token, which fails the poll. */
 export class DevinAuthError extends Error {
   constructor(message: string) {
@@ -151,7 +159,7 @@ export interface AcpClientOptions {
   token: string;
   signal: AbortSignal;
   socket?: SocketFactory;
-  /** How long one request may go unanswered (default 60 s). */
+  /** How long one request may go unanswered, or a replay send nothing (default 60 s). */
   timeoutMs?: number;
 }
 
@@ -164,6 +172,8 @@ export class AcpClient {
   >();
   private gathering: Json[] | undefined;
   private replaying: string | undefined;
+  /** Restarts the replay's timer: a long session streams for longer than one timeout. */
+  private rearm: (() => void) | undefined;
   private closed: Error | undefined;
 
   private constructor(
@@ -250,15 +260,16 @@ export class AcpClient {
     this.gathering = [];
     this.replaying = sessionId;
     try {
-      const session = await this.request("session/resume", {
-        sessionId,
-        cwd: "/",
-        replayFrom: { type: "start" },
-      });
+      const session = await this.request(
+        "session/resume",
+        { sessionId, cwd: "/", replayFrom: { type: "start" } },
+        true,
+      );
       return { updates: this.gathering, session };
     } finally {
       this.gathering = undefined;
       this.replaying = undefined;
+      this.rearm = undefined;
     }
   }
 
@@ -293,15 +304,28 @@ export class AcpClient {
     }
   }
 
-  private request(method: string, params: Json): Promise<Json> {
+  /** `streaming`: the timer restarts with each update gathered, so it times silence. */
+  private request(method: string, params: Json, streaming = false): Promise<Json> {
     if (this.closed) return Promise.reject(this.closed);
     this.signal.throwIfAborted();
     const id = this.next++;
     return new Promise<Json>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new DevinAcpError(`Devin did not answer ${method} within ${this.timeoutMs} ms`));
-      }, this.timeoutMs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const arm = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(
+            new DevinTimeoutError(
+              streaming
+                ? `Devin sent nothing of ${method} for ${this.timeoutMs} ms`
+                : `Devin did not answer ${method} within ${this.timeoutMs} ms`,
+            ),
+          );
+        }, this.timeoutMs);
+      };
+      arm();
+      if (streaming) this.rearm = arm;
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer);
@@ -346,6 +370,7 @@ export class AcpClient {
         (params.sessionId === undefined || params.sessionId === this.replaying)
       ) {
         this.gathering.push(params);
+        this.rearm?.();
       }
       return;
     }

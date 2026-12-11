@@ -353,4 +353,142 @@ describe("the stored record", () => {
     expect(tool?.ok).toBe(false);
     expect(String(tool?.content).endsWith(CUT_OUTPUT)).toBe(true);
   });
+
+  const resultsOf = (out: { document: Json }) =>
+    (out.document.steps as Json[]).flatMap((s) =>
+      Array.isArray((s.observation as Json | undefined)?.results)
+        ? ((s.observation as Json).results as Json[])
+        : [],
+    );
+  const callsOf = (out: { document: Json }) =>
+    (out.document.steps as Json[]).flatMap((s) =>
+      Array.isArray(s.tool_calls) ? (s.tool_calls as Json[]) : [],
+    );
+
+  test("an edit of several files keeps each file's change, once", () => {
+    const diff = (path: string, from: string, to: string) => ({
+      type: "diff",
+      path,
+      oldText: from,
+      newText: to,
+    });
+    const call = (status: string) =>
+      ev(
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "e4",
+          kind: "edit",
+          status,
+          content: [diff("/w/a.txt", "a\n", "A\n"), diff("/w/b.txt", "b\n", "B\n")],
+        },
+        1,
+      );
+    // Devin sends the call again when it completes: its files are not doubled.
+    const out = convertSession(
+      "devin-aaaa",
+      [user("Edit both.", 0), call("in_progress"), call("completed")],
+      session,
+      new Map(),
+    );
+    expect(resultsOf(out).map((r) => r.content)).toEqual([
+      "@@ line 1 @@\n-a\n+A\n\n@@ line 1 @@\n-b\n+B",
+    ]);
+    expect(callsOf(out)[0]?.arguments).toMatchObject({
+      file_path: "/w/a.txt",
+      file_paths: ["/w/a.txt", "/w/b.txt"],
+    });
+  });
+
+  test("an edit that also links its command's output keeps both", () => {
+    const out = convertSession(
+      "devin-aaaa",
+      [
+        user("Edit.", 0),
+        ev(
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "e5",
+            kind: "edit",
+            status: "completed",
+            rawOutput: "start of the output",
+            content: [
+              { type: "diff", path: "/w/a.txt", oldText: "a\n", newText: "A\n" },
+              {
+                type: "content",
+                content: { type: "resource_link", _meta: { "cognition.ai/contentsKey": KEY } },
+              },
+            ],
+          },
+          1,
+        ),
+      ],
+      session,
+      new Map([[KEY, "the whole output"]]),
+    );
+    expect(resultsOf(out).map((r) => r.content)).toEqual([
+      "@@ line 1 @@\n-a\n+A\n\nthe whole output",
+    ]);
+    expect(out.complete).toBe(true);
+  });
+
+  test("an edit whose files were too large to keep whole is named, not diffed, and complete", () => {
+    const out = convertSession(
+      "devin-aaaa",
+      [user("Edit.", 0), edit("e6", "/w/big.txt", 1)],
+      session,
+      new Map([
+        ["editor_files/devin-aaaa/before.txt", "head\n… [9 characters left out]\ntail"],
+        ["editor_files/devin-aaaa/after.txt", "after"],
+      ]),
+      { oversized: new Set(["editor_files/devin-aaaa/before.txt"]) },
+    );
+    expect(resultsOf(out).map((r) => r.content)).toEqual([
+      "Edited /w/big.txt (too large to show the change)",
+    ]);
+    expect(out.complete).toBe(true);
+  });
+
+  test("a sender with no Devin session id names no parent", () => {
+    const out = convertSession(
+      "devin-bbbb",
+      [user("Hi.", 0, { id: "devin-bot", devinSessionId: "" }), reply("Hello.", 1)],
+      session,
+      new Map(),
+    );
+    expect(out.parent).toBeUndefined();
+    expect((out.document.extra as Json).parent_session).toBeUndefined();
+  });
+
+  test("a rename alone makes a new revision", () => {
+    const base = [user("Hi.", 0), reply("Hello.", 1)];
+    const titled = (title: string) =>
+      convertSession(
+        "devin-aaaa",
+        [
+          ...base,
+          { sessionId: "devin-aaaa", update: { sessionUpdate: "session_info_update", title } },
+        ],
+        session,
+        new Map(),
+      );
+    const first = titled("New session");
+    const renamed = titled("Fix the login flake");
+    expect(first.revision).not.toBe(renamed.revision);
+    expect(titled("New session").revision).toBe(first.revision);
+    expect((renamed.document.extra as Json).title).toBe("Fix the login flake");
+  });
+
+  test("only the first message's sender makes a parent", () => {
+    const out = convertSession(
+      "devin-aaaa",
+      [
+        user("Start.", 0),
+        user("Child done.", 1, { id: "devin-bot", devinSessionId: "cccc" }),
+        reply("Thanks.", 2),
+      ],
+      session,
+      new Map(),
+    );
+    expect(out.parent).toBeUndefined();
+  });
 });
