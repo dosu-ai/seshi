@@ -6,6 +6,7 @@ import {
   ATIF_FORMAT,
   BUILTIN_FORMATS,
   FormatRegistry,
+  lettaAdapter,
   otlpGenAiFormat,
   TRAJECTORY_FORMAT,
 } from "@seshi/formats";
@@ -2397,5 +2398,61 @@ describe("stale sessions and rebuilds (X4.9)", () => {
         visibility: "owner",
       }),
     ).rejects.toBeInstanceOf(IngestRejected);
+  });
+});
+
+describe("a log dated by its records' text (Cursor's `<timestamp>` tags)", () => {
+  // Cursor's shape, its records dated by an `@<ISO time>` in a user message's text.
+  const dating = new FormatRegistry([
+    ...BUILTIN_FORMATS,
+    lettaAdapter({
+      source: "cursor",
+      timeOf: (record) => {
+        const text = (record as { content?: unknown }).content;
+        const m = typeof text === "string" && record.role === "user" ? /@(\S+Z)/.exec(text) : null;
+        return m ? new Date(m[1] as string) : undefined;
+      },
+    }),
+  ]);
+  const said = (role: string, text: string) =>
+    line({ role, message: { content: [{ type: "text", text }] } });
+  const cursor = (transcript: string, offset = 0) =>
+    upload(transcript, offset, { format: "cursor" });
+  const HEAD_UNTAGGED = said("user", "x".repeat(2000)) + said("assistant", "done");
+  const TAIL_TAGGED = said("user", "@2026-12-09T22:38:00Z again") + said("assistant", "ok");
+  const stamps = async () => {
+    const meta = await readMetadata(store, "alice", archiveId("alice", "cursor", "s1"));
+    const out: string[] = [];
+    for (const head of meta?.traces ?? []) {
+      const trace = await getTrace(
+        store,
+        "alice",
+        archiveId("alice", "cursor", "s1"),
+        head.content_hash,
+      );
+      for (const r of (trace?.records ?? []) as NormalizedRecord[]) {
+        if (r.role !== "meta") out.push((r as { timestamp: string }).timestamp);
+      }
+    }
+    return out;
+  };
+
+  it("continues a session whose first tag arrives in a later chunk, then whole", async () => {
+    const p = pipeline({ formats: dating });
+    const first = await submit(p, cursor(HEAD_UNTAGGED));
+    const two = await submit(p, cursor(TAIL_TAGGED, first.bytes_total));
+    expect(two).toMatchObject({ status: "stored", records_total: 5 });
+    // The whole log, sent again with more, extends what is stored: its untagged start is not
+    // re-dated from the tag, so the stored prefix (and its hash) still match.
+    const more = said("assistant", "more");
+    const grown = await submit(p, cursor(HEAD_UNTAGGED + TAIL_TAGGED + more));
+    expect(grown).toMatchObject({ status: "stored", records_total: 6 });
+    expect(await stamps()).toEqual([
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:01.000Z",
+      "2026-12-09T22:38:00.000Z",
+      "2026-12-09T22:38:01.000Z",
+      "2026-12-09T22:38:02.000Z",
+    ]);
   });
 });

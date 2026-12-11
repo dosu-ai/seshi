@@ -12,6 +12,17 @@ export interface Chunk {
   session_id: string;
 }
 
+/** What the caller knows of a transcript besides its text, for an adapter whose log records no
+ * times (Cursor's): what it dates records from when the log itself does not say. */
+export interface NormalizeHints {
+  /** When the file the transcript was read from was made: its birth time, else its last
+   * modification. Dates a session whose log says nothing of when it started. */
+  file_time?: Date;
+  /** With a chunk: the time of the session's last record stored before it, which the chunk's
+   * records follow until one of them is dated. */
+  after?: Date;
+}
+
 /** A top-level key's value in a document's head: its kind, and the text of a string. */
 export interface HeadValue {
   kind: "string" | "object" | "array" | "scalar";
@@ -78,7 +89,11 @@ export interface FormatAdapter {
    * omitted. */
   readonly version?: string;
   readonly detect?: FormatDetection;
-  normalize(transcript: string, chunk?: Chunk): NormalizedRecord[] | NormalizedTranscript;
+  normalize(
+    transcript: string,
+    chunk?: Chunk,
+    hints?: NormalizeHints,
+  ): NormalizedRecord[] | NormalizedTranscript;
   /** For a format that also arrives as span sets (OTLP, Datadog): how its spans are grouped,
    * normalized and assembled (X4.2). A format without it takes logs only. */
   readonly spans?: SpanAdapter;

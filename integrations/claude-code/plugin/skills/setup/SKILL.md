@@ -44,7 +44,7 @@ ask, explain in a sentence, run the commands and read their results.
    them.
 3. **Preview before writing outside the project.** `seshi capture install` changes each agent's
    own settings. Run it with `--dry-run --json` first, show the person which files change, and
-   go ahead only when they say so. The same for `seshi local capture` (preview without `--yes`).
+   go ahead only when they say so. The same for `seshi setup --local` (preview without `--yes`).
 4. **Read `--json` and exit codes, not prose.** Every command but `serve` and `hook` takes
    `--json`: one JSON document on stdout, or `{"error": {"code", "message"}}` on stderr. Exit
    codes: `0` ok, `2` usage, `3` config or bucket unusable, `4` not found, `5` not signed in or
@@ -129,25 +129,25 @@ and by which rules). Give the person the `url`. Then, against the same sandbox:
 ```sh
 seshi local sessions ls
 seshi local search "pool timeout"
-seshi local capture --json        # a preview: which agent files and which store real capture would use
+seshi setup --local --json        # a preview: which agent files and which store real capture would use
 ```
 
 Nothing outside `~/.local/share/seshi/local` changes. When they want to capture their real
 sessions, show the preview's `destination` and `agents`, and with their go-ahead run
-`seshi local capture --yes --json`: it creates a local store (`~/.local/share/seshi/store`) and
+`seshi setup --local --yes --json`: it creates a local store (`~/.local/share/seshi/store`) and
 wires in every agent it found. It takes no agent names, so when the person picked only some
 agents, or when you are Claude Code running this from the seshi plugin (whose hooks
-`local capture` would add a second time), set the store up with `init` as in [3b](#3b-just-me)
-instead. Go to [5](#5-check-it-works). `seshi local reset --yes` removes the
-sandbox (stop `seshi local` first).
+`setup --local` would add a second time), set the store up with `init` as in [3b](#3b-just-me)
+instead. Go to [5](#5-check-it-works). `seshi local rm --yes` removes the
+sandbox (stop `seshi local` first with `seshi local down`).
 
 ## 3b. Just me
 
 A local folder, with every agent seshi finds:
 
 ```sh
-seshi local capture --json        # preview
-seshi local capture --yes --json  # with their go-ahead: a store at ~/.local/share/seshi/store, and every agent found
+seshi setup --local --json        # preview
+seshi setup --local --yes --json  # with their go-ahead: a store at ~/.local/share/seshi/store, and every agent found
 ```
 
 With `--json` it sends no past sessions. To make their history searchable too, ask whether they
@@ -155,9 +155,9 @@ want the last 30 days or all of it, and add `--backfill 30d` or `--backfill all`
 session however old, no date range, no cap); either way the sessions are stored private to them.
 Sending past transcripts is their call, so ask first.
 
-`local capture` takes no agent names. When the person picked only some agents, or when you are
+`setup --local` takes no agent names. When the person picked only some agents, or when you are
 Claude Code running this from the seshi plugin (which already has Claude Code's hooks, so
-`local capture` would add them a second time), make the folder store with `init` and install
+`setup --local` would add them a second time), make the folder store with `init` and install
 only the agents that need it in [4](#4-wire-in-the-agents):
 
 ```sh
@@ -396,8 +396,9 @@ Restart pi and OpenCode after an install; Grok Build suggests its status bar ext
 
 Sessions started from now on are captured; this one, started before the hooks, is not. Offer to
 let agents read the team's sessions through MCP ([agents.md](https://github.com/dosu-ai/seshi/blob/main/docs/agents.md)):
-`claude mcp add seshi -- seshi mcp` in Claude Code, or `{"command": "seshi", "args": ["mcp"]}`
-in another client's MCP config.
+`claude mcp add --scope user seshi -- seshi mcp` in Claude Code (`--scope user` reaches every
+project, not just this folder), `codex mcp add seshi -- seshi mcp` in Codex, or
+`{"command": "seshi", "args": ["mcp"]}` in another client's MCP config.
 
 ## 5. Check it works
 
@@ -411,10 +412,20 @@ start a new agent session, take one turn, and run `seshi doctor --session --json
 `seshi doctor --json` again) to see it captured end to end. In serverless mode `doctor` first
 checks the bucket: its marker, the storage test, read access and the shared settings.
 
-## 6. Tell them what they have
+## 6. Tell them what they have, and what to do next
 
-End with a few lines: where sessions go, who can read them, the commands they will use
-(`seshi sessions ls`, `seshi search <words>`, `seshi explore`), that `/session-capture off` (or
+When past sessions were sent, show them one result now: run `seshi search <a word from their
+most-used repo> --limit 3` (or `seshi sessions recent --limit 5`) and say in a sentence what it
+found. An MCP server added in this session loads only in a new one, so use the CLI here.
+
+End with a few lines: where sessions go, who can read them, that `/session-capture off` (or
 `$session-capture off` in Codex) stops capturing the session they are in and retracts it, and
 anything still to do (members to onboard, a file of secrets to move and delete, TLS to put in
-front of the server).
+front of the server). Then the next steps, in this order, each with its command:
+
+1. Browse their sessions and the Insights tab: `seshi explore` (offer to start it for them, in
+   the background, and give them its address).
+2. Ask their agent about their sessions: once seshi's MCP server is added (section 4), start a
+   new session and ask: "Use seshi MCP to identify repetitive human feedback and agent friction in my sessions".
+3. Keep working: new sessions show `Session Capture ◉` and are captured as they go; `seshi doctor`
+   checks them.

@@ -554,7 +554,7 @@ id; turning it back on uploads it as a new session (`<id>~1`).
 
 ```jsonc
 {
-  "format": "claude-code",         // the transcript format: antigravity, claude-code, codex, copilot-cli, cursor, droid, opencode, pi, gemini-cli,
+  "format": "claude-code",         // the transcript format: antigravity, claude-code, codex, copilot-cli, cursor, devin, droid, opencode, pi, gemini-cli,
                                    // datadog-trajectory (a Trajectory session file, see below),
                                    // atif (an ATIF document, see below), or trajectory
                                    // (records already in trajectory-v1, see below)

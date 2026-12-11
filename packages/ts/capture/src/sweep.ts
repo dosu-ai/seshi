@@ -139,8 +139,12 @@ export async function sweepAgent(
     const path = handedTranscriptPath(host, agent, session.info.session_id);
     if (!path) continue;
     // seshi's copy is as new as the store: the files above found it, or left it out for its age.
+    // Dated the same, the store may say it changed since within the second.
     const copied = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-    if (copied !== undefined && copied >= session.updatedMs) continue;
+    if (copied !== undefined && copied > session.updatedMs) continue;
+    if (copied === session.updatedMs && (session.current?.(startOf(path)) ?? true)) {
+      continue;
+    }
     const started = startedMs(session.info, 0, session.updatedMs);
     if (started < sinceMs && !options.known?.(session.info.session_id)) continue;
     const entry: FoundTranscript = {
@@ -157,6 +161,20 @@ export async function sweepAgent(
     else found[i] = entry;
   }
   return found;
+}
+
+/** The first `HEAD_BYTES` of a file, however long its first line: a one-line document's head. */
+function startOf(path: string): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(HEAD_BYTES);
+    return buffer.subarray(0, readSync(fd, buffer, 0, HEAD_BYTES, 0)).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Write a stored session's transcript to seshi's copy, dated when the session last changed: a

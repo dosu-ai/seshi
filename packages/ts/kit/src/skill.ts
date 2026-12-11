@@ -36,7 +36,7 @@ ${SKILL_MARKER}
 seshi uploads this session to the team's session store as it happens. The user controls it.
 In each command, \`<agent>\` is the agent you are: \`claude-code\` in Claude Code, \`codex\` in
 Codex, \`cursor\` in Grok Build, \`copilot-cli\` in Copilot CLI, \`antigravity\` in Antigravity,
-\`droid\` in Factory Droid.
+\`devin\` in Devin CLI, \`droid\` in Factory Droid.
 
 - Off: run \`${seshi} capture off --session --agent <agent>\`. Nothing more of this session is
   uploaded, and what was already uploaded is retracted from the session store.
@@ -50,20 +50,25 @@ Codex, \`cursor\` in Grok Build, \`copilot-cli\` in Copilot CLI, \`antigravity\`
   read it again.
 
 \`--session\` with no id means this session. seshi knows it in Claude Code and Droid
-(\`SESHI_SESSION_ID\`, which their SessionStart hook sets), in Codex (\`CODEX_THREAD_ID\`) and in Copilot CLI
-(\`COPILOT_AGENT_SESSION_ID\`). Elsewhere it is the one session of that agent seen in the
+(\`SESHI_SESSION_ID\`, which their SessionStart hook sets), in Codex (\`CODEX_THREAD_ID\`), in Copilot
+CLI (\`COPILOT_AGENT_SESSION_ID\`) and in Devin CLI (\`DEVIN_TRACEPARENT\`, which its SessionStart hook
+records). Elsewhere it is the one session of that agent seen in the
 current folder in the past day, so in a session that has not finished a turn yet seshi may not
 know it: say so. When seshi answers that more than one ran
 here, show the user the sessions it lists and ask which, then run the command again with
 \`--session <id>\`.
 
-In Codex, Grok Build and Antigravity, when the user's whole message is \`$${name}\` with \`off\`,
-\`on\`, \`status\`, \`share\` or \`unshare\` after it (\`/${name} …\` in Grok Build and Antigravity),
-seshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.
+In Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is \`$${name}\` with \`off\`,
+\`on\`, \`status\`, \`share\` or \`unshare\` after it (\`/${name} …\` in Grok Build,
+Antigravity and Devin CLI),
+seshi's own hook has already done it before you see the message: do not run it again.
 After off, on or status, run \`${seshi} capture status --session --agent <agent>\`, which only
-reads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's
-answer (shared, or why not), so say in one sentence that seshi's hook took the request, without
-saying whether it worked.
+reads, and confirm in one sentence. After share or unshare in Codex, Grok Build and Antigravity,
+run nothing: they show the user seshi's answer (shared, or why not), so say in one sentence that
+seshi's hook took the request, without saying whether it worked. Devin CLI shows the user
+nothing, so there run \`${seshi} capture status --session --agent devin\` and then
+\`${seshi} sessions show devin/<id>\` with the id it names (both only read), and tell the user the
+visibility it shows: \`org\` is shared, \`owner\` is not.
 
 Share and unshare change the session in the session store, so they need the network. Until its
 first turn has finished, seshi has not uploaded the session and says so: tell the user to ask

@@ -32,8 +32,11 @@ export interface HookCapture {
   /** For an agent whose hook names only the session (OpenCode 2.x, whose plugin cannot read a
    * whole session): reads the transcript from where the agent keeps it, only once the session is
    * captured, and seshi keeps it as it would `transcript`. `changedMs`, when the session last
-   * changed, dates seshi's copy, so a sweep can tell when the agent's store holds more. */
-  read?: () => Promise<{ transcript: string; changedMs?: number }>;
+   * changed, dates seshi's copy, so a sweep can tell when the agent's store holds more. It may
+   * read the head of seshi's copy (`kept`) and answer undefined: the copy is current. */
+  read?: (
+    kept?: () => string | undefined,
+  ) => Promise<{ transcript: string; changedMs?: number } | undefined>;
 }
 
 export interface HookResult {
@@ -50,6 +53,9 @@ export interface HookResult {
   active?: HookCapture;
   /** Something to tell the person as it is, such as a `/session-capture` it could not read. */
   say?: string;
+  /** A run id the agent's commands inherit where they cannot see the session (Devin's
+   * `DEVIN_TRACEPARENT`): recorded so a bare `--session` finds it. */
+  traced?: { trace: string; session_id: string };
   /** What a tool returned, for an agent whose transcript leaves it out (Cursor writes each call,
    * never its result). Kept beside the session, only while the session is captured, and added to
    * what is uploaded by the agent's `compose`. Nothing is spooled and no uploader starts. */
@@ -139,6 +145,10 @@ export interface StoredSession {
    * `copy`, it returns that copy as it is when it holds the same session, so nothing is sent
    * again for a difference that is not one (keys in another order, a newer time). */
   transcript(copy?: string): string;
+  /** Whether seshi's copy, given its head, is built from the session as it is now. Asked when the
+   * copy is dated the session's last change: a store whose times are whole seconds can change
+   * again within the second. Without it, a copy that is as new is taken as current. */
+  current?(head: string): boolean;
 }
 
 export interface InstallReport {
@@ -218,6 +228,9 @@ export interface CaptureAgent {
    * sweep finds those no hook handed over (from before install, or a run without the plugin).
    * None when the agent keeps no store here; throws, saying why, on a store it cannot read. */
   stored?(host: CaptureHost, sinceMs: number): Promise<StoredSession[]>;
+  /** The sessions an uploaded document embeds, under the ids the store files them by (an ATIF
+   * document's subagents): retracting the session retracts them too. */
+  embedded?(text: string, sessionId: string): Promise<string[]>;
   accountIds?(host: CaptureHost): Record<string, string>;
   readonly installer?: Installer;
   /** For an agent whose hooks keep what its transcript leaves out: the file uploaded instead. */
@@ -328,4 +341,21 @@ export function payloadObject(payload: unknown, agent: string): Record<string, u
 export function stringField(object: Record<string, unknown>, key: string): string | undefined {
   const value = object[key];
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** A JSON string value that starts right after `key` in `text`, decoded: for a document's head,
+ * which is not whole JSON. */
+export function stringAfter(text: string, key: string): string | undefined {
+  const match = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
+  if (!match) return undefined;
+  try {
+    return JSON.parse(`"${match[1]}"`) as string;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The trace id of a W3C `traceparent` (`HookResult.traced`), or undefined for anything else. */
+export function traceparentId(traceparent: string | undefined): string | undefined {
+  return /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/.exec(traceparent ?? "")?.[1];
 }

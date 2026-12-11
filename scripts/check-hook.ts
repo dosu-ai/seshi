@@ -45,6 +45,7 @@ export const HOOK_ENTRIES = [
   "integrations/copilot-cli/src/capture.ts",
   "integrations/droid/src/capture.ts",
   "integrations/cursor/src/local/capture.ts",
+  "integrations/devin/src/capture.ts",
   "integrations/opencode/src/capture.ts",
   "integrations/pi/src/capture.ts",
 ];

@@ -48,6 +48,7 @@
     "@seshi/integration-codex": "workspace:*",
     "@seshi/integration-copilot-cli": "workspace:*",
     "@seshi/integration-cursor": "workspace:*",
+    "@seshi/integration-devin": "workspace:*",
     "@seshi/integration-datadog-trajectory": "workspace:*",
     "@seshi/integration-droid": "workspace:*",
     "@seshi/integration-gemini-cli": "workspace:*",

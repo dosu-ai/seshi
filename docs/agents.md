@@ -21,7 +21,7 @@ Sign in first (`seshi login`, [cli.md](cli.md#signing-in)), or set up serverless
 (`seshi init --serverless`). Then add the server to the agent. In Claude Code:
 
 ```bash
-claude mcp add seshi -- seshi mcp
+claude mcp add --scope user seshi -- seshi mcp   # every project; Codex: codex mcp add seshi -- seshi mcp
 ```
 
 In Grok Build, Codex or another client, the server is the command `seshi` with the argument `mcp`,

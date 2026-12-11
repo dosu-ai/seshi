@@ -873,12 +873,15 @@ export class Pipeline {
     text: string,
     sessionId: string,
     offset = 0,
+    after?: string,
   ): { records: NormalizedRecord[]; llm_calls?: LlmCall[]; pull_requests?: PullRequestLink[] } {
     try {
       const outcome = this.formats.normalize({
         source: format,
         transcript: text,
         ...(offset > 0 ? { chunk: { offset, session_id: sessionId } } : {}),
+        // A log with no times of its own carries on from the session's last stored record.
+        ...(offset > 0 && after ? { hints: { after: new Date(after) } } : {}),
       });
       return outcome.empty ? { records: outcome.records } : outcome;
     } catch (err) {
@@ -905,7 +908,7 @@ export class Pipeline {
       records: raw,
       llm_calls,
       pull_requests,
-    } = this.normalize(envelope.format, text, envelope.session_key, offset);
+    } = this.normalize(envelope.format, text, envelope.session_key, offset, session.active_at);
     const redacted = run.redactor.redact(raw, session.withheld_calls ?? {});
     const bytes = offset + utf8Length(text);
     if (redacted.records.length === 0) {

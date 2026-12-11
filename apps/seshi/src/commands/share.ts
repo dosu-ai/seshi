@@ -8,7 +8,7 @@ import { EXIT } from "../cli/exit";
 import { failWith, Refused } from "../cli/failures";
 import { emit, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
-import { parseCaptureArgs, resolveSession } from "./capture";
+import { parseCaptureArgs, resolveSession, tracedSessions } from "./capture";
 import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
 import { changeVisibility, sessionRef, whoReads } from "./sessions";
@@ -143,6 +143,7 @@ async function targetOf(ctx: CommandContext, args: Args): Promise<Target | strin
     ctx.env,
     process.cwd(),
     new Date(),
+    tracedSessions(ctx),
   );
   if (typeof which === "string") return which;
   const entry = state.sessions[sessionKey(which.agent, which.id)];

@@ -77,21 +77,22 @@ sign-in and for every change to your agents' settings, without secrets passing t
 
 ### Try it in under a minute (private local sandbox)
 
-Start a private, loopback-only sandbox with a synthetic session that runs through the real
-normalization, redaction, local storage, and SQLite search pipeline. Nothing outside
-`~/.local/share/seshi/local` is changed (no agent hooks, no keychain, no `~/.config/seshi` edits):
+Start a private, loopback-only local dev sandbox (`127.0.0.1:7300`) running the real Seshi HTTP API, OTLP receiver, SQLite search index, and browser UI with a redacted, priced sample session. Nothing outside `~/.local/share/seshi/local` is changed (no agent hooks, no keychain, no `~/.config/seshi` edits):
 
 ```sh
-seshi local                                                          # source checkout: bun run seshi -- local
-seshi local sessions read claude-code/00000000-5e51-4000-8000-000000000001
+seshi local                                              # foreground sandbox + browser UI on :7300
+seshi local up -d --ephemeral --seed none                # throwaway background sandbox for tests/CI
+seshi local seed --count 200 --secrets --wait            # generate 200 priced multi-agent sessions
+seshi local push ./fixtures/ --repo acme/app --wait      # push local transcripts into the sandbox
+eval "$(seshi local env --otel)"                         # point CLI, SDKs, curl and OTLP at :7300
 seshi local search "pool timeout"
-seshi local capture                                                  # preview real capture before changing anything
+seshi local down --rm                                    # stop and delete the sandbox
 ```
 
 ### Run it locally
 
 When you are ready to capture real sessions into a local folder or your own bucket without a server,
-run `seshi local capture --yes` (which writes a separate local store at `~/.local/share/seshi/store`,
+run `seshi setup --local` to preview changes, then `seshi setup --local --yes` (which writes a separate local store at `~/.local/share/seshi/store`,
 or keeps the bucket you already configured once it checks seshi can write there). It then offers
 to make your past sessions searchable at once: it counts the last 30 days on your machine, sends
 nothing unless you say yes, stores them private to you, and shows them with a search when done
@@ -113,7 +114,7 @@ for the session you are in, and `/session-capture share` (or `unshare`) shares i
 every agent below that captures live.
 
 To let a coding agent list, search, read and query those sessions itself, add seshi as an MCP server
-([docs/agents.md](docs/agents.md)): `claude mcp add seshi -- seshi mcp`.
+([docs/agents.md](docs/agents.md)): `claude mcp add --scope user seshi -- seshi mcp`, then ask it: *"Use seshi MCP to identify repetitive human feedback and agent friction in my sessions"*.
 
 ### Run it for a team
 
@@ -171,6 +172,7 @@ Everything else is in [docs/](docs/README.md).
 | Codex CLI | ✓ | A notice when the session starts | `$session-capture` | ✓ |
 | Copilot CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | Antigravity CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
+| Devin CLI (preview) | ✓ | `/session-capture status` (Devin shows no hook output) | `/session-capture` | ✓ |
 | Factory Droid CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | Grok Build editor (formerly Cursor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
 | Grok Build CLI (formerly Cursor CLI) | ✓ | Status line | `/session-capture` | ✓ |
@@ -178,7 +180,7 @@ Everything else is in [docs/](docs/README.md).
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
 | Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
-| Devin | — | — | — | — |
+| Devin Cloud | — | — | — | — |
 
 Grok Build is Cursor's new name. Its editor and CLI keep their settings in `~/.cursor`, which is
 where seshi installs its hooks. seshi does not capture Grok Build's `grok` terminal app yet.

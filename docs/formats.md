@@ -26,6 +26,7 @@ adapter where there is none.
 | `gemini-cli` | Gemini CLI's session log (JSONL, since v0.39), or the JSON document it wrote before | No: whole logs |
 | `datadog-trajectory` | A [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
 | `atif` | An [ATIF](#atif-documents) document, `format: "json"` | No: whole documents |
+| `devin` | A Devin CLI session, rebuilt from Devin's database as an ATIF document with its subagents embedded, `format: "json"`; read as `atif` is, never detected | No: whole documents |
 | `trajectory` | [Records already in trajectory-v1](#trajectory-v1-records) | Yes |
 
 Two more ways in produce sessions without a transcript: OTLP spans
