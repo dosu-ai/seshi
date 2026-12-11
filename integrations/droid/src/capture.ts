@@ -302,7 +302,7 @@ function planUninstall(context: InstallContext): FileChange[] {
       ? withoutOurHooks(hookTable(settings, LOCAL), ourHook(former))
       : { table: {}, touched: false };
     if (touched || status.touched) {
-      const left = touched ? withHookTable(settings, table) : settings;
+      const left = readable ? withHookTable(settings, table) : settings;
       const text = jsoncConfigText(local, left);
       // Removed when nothing but seshi's was in it; comments someone wrote keep it.
       changes.push(empty(text) ? { path: local } : { path: local, text });

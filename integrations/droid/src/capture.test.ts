@@ -447,6 +447,19 @@ describe("Droid's files", () => {
     });
   });
 
+  it("removes local settings left with only an empty hooks table and seshi's status line", async () => {
+    mkdirSync(factory());
+    const local = hooksPath(context);
+    writeFileSync(local, JSON.stringify({ statusLine: { command: "local-only" } }));
+    await droidInstaller.install(context);
+    // seshi's hooks taken out by hand, and the saved status line gone: only seshi's line is left.
+    rmSync(join(factory(), "seshi-statusline.json"));
+    const written = JSON.parse(readFileSync(local, "utf8"));
+    writeFileSync(local, JSON.stringify({ ...written, hooks: {} }));
+    await droidInstaller.uninstall(context);
+    expect(existsSync(local)).toBe(false);
+  });
+
   it("writes nothing when the local settings are not ones Droid reads", async () => {
     mkdirSync(factory());
     writeFileSync(hooksPath(context), "{,}\n");
