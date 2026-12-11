@@ -17,6 +17,7 @@ export type {
   HeadValue,
   JsonObject,
   NormalizedTranscript,
+  NormalizeHints,
   ReceivedSpan,
   SpanAdapter,
   SpanAttribute,
