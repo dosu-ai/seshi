@@ -444,6 +444,11 @@ describe("seshi capture install --dry-run", () => {
     writeFileSync(join(legacy(), "notes.md"), "mine\n");
     mkdirSync(at(".codex"));
     mkdirSync(at(".copilot"));
+    mkdirSync(at(".factory"));
+    writeFileSync(
+      at(".factory", "settings.json"),
+      JSON.stringify({ statusLine: { command: "droid-line" } }),
+    );
     mkdirSync(at(".gemini", "antigravity-cli"), { recursive: true });
     writeFileSync(at(".codex", "config.toml"), 'model = "o3"\nnotify = ["say", "hi"]\n');
     mkdirSync(at(".cursor"));
@@ -495,6 +500,7 @@ describe("seshi capture install --dry-run", () => {
       "copilot-cli",
       "cursor",
       "devin",
+      "droid",
       "opencode",
       "pi",
     ]);
@@ -523,6 +529,8 @@ describe("seshi capture install --dry-run", () => {
       at(".codex", "hooks.json"),
       at(".cursor", "cli-config.json"),
       at(".cursor", "seshi-statusline.json"),
+      at(".factory", "settings.local.json"),
+      at(".factory", "seshi-statusline.json"),
       at("config", "opencode", "cli.json"),
       at(".pi", "agent", "extensions", "seshi.ts"),
     ]) {
@@ -555,7 +563,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(7);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(8);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -696,6 +704,7 @@ describe("seshi capture install --dry-run", () => {
       "copilot-cli",
       "cursor",
       "devin",
+      "droid",
       "opencode",
     ]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(

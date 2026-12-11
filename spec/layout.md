@@ -187,7 +187,7 @@ rules, `review` when model review withheld it), `duration_ms` and `size` (the re
 before normalization cut it to 2,500 characters: `chars`, its length in code points, and
 `bytes`, the decoded size of its binary parts when the source says; absent on a withheld
 result; a tool result event carries it too); the meta record may carry
-`agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
+`agent_version`; a Droid harness notice may carry `synthetic` on its assistant or reasoning record; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
 seshi to leave out there; their text is not stored, so the record's content is empty) and
 `compaction` (`true`: the summary the agent put in place of the conversation before it when it
@@ -237,7 +237,7 @@ tombstoned it has no `head`.
 
 A session whose first envelope model review dropped (F3.4) has a **stub**: a pointer with
 `status: "stored"`, no `head`, no `traces`, and nothing of the dropped content. It holds the
-session's identity (`owner`, `session_id`, `format`, `archive_id`), its `writer`,
+session's identity (`owner`, `session_id`, `format`, `archive_id`), its `parent_session_id` and `repo` when known so continuation redaction uses the same scope, its `writer`,
 `owner_basis` and `visibility`, the `retract_hash`, and where its log ends: `normalized` (the
 byte offset past the dropped envelope and the prefix hash), `dropped_prefix` (the same offset,
 record count and hash, kept once the session has a trace) and `applied` (the drop's answer).

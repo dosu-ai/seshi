@@ -102,4 +102,6 @@ export interface FormatAdapter {
    * `parent_session_id`; `undefined` when it embeds none. Throws, as `normalize` does, for a
    * document it refuses. */
   split?(transcript: string, sessionKey: string): FormatSplit | undefined;
+  /** The parent session a log names (a Droid subagent's first line), for uploads that name none. */
+  parent?(transcript: string): string | undefined;
 }

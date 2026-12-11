@@ -65,6 +65,7 @@
         "@seshi/integration-cursor": "workspace:*",
         "@seshi/integration-datadog-trajectory": "workspace:*",
         "@seshi/integration-devin": "workspace:*",
+        "@seshi/integration-droid": "workspace:*",
         "@seshi/integration-gemini-cli": "workspace:*",
         "@seshi/integration-opencode": "workspace:*",
         "@seshi/integration-pi": "workspace:*",
@@ -137,6 +138,14 @@
     },
     "integrations/devin": {
       "name": "@seshi/integration-devin",
+      "dependencies": {
+        "@seshi/formats": "workspace:*",
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
+      },
+    },
+    "integrations/droid": {
+      "name": "@seshi/integration-droid",
       "dependencies": {
         "@seshi/formats": "workspace:*",
         "@seshi/kit": "workspace:*",
@@ -536,6 +545,8 @@
     "@seshi/integration-datadog-trajectory": ["@seshi/integration-datadog-trajectory@workspace:integrations/datadog-trajectory"],
 
     "@seshi/integration-devin": ["@seshi/integration-devin@workspace:integrations/devin"],
+
+    "@seshi/integration-droid": ["@seshi/integration-droid@workspace:integrations/droid"],
 
     "@seshi/integration-gemini-cli": ["@seshi/integration-gemini-cli@workspace:integrations/gemini-cli"],
 

@@ -1619,6 +1619,35 @@ describe("the org's tool-call redaction list at ingest", () => {
     );
   });
 
+  it("redacts a chunk by the parent its session gained while the chunk was planned", async () => {
+    const first = HEAD + turn("c1");
+    await submit(pipeline({ toolCallsRedactedFor }), inRepo("github.com/acme/research", first));
+    // Just after the chunk's upload reads the session, another write links it to a parent.
+    let armed = true;
+    const racing: Store = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop !== "get") return Reflect.get(target, prop, receiver);
+        return async (key: string) => {
+          const value = await target.get(key);
+          if (armed && key === keys.metadata("alice", ARCHIVE)) {
+            armed = false;
+            await updateMetadata(target, "alice", ARCHIVE, (m) =>
+              m ? { ...m, parent_session_id: "p1" } : null,
+            );
+          }
+          return value;
+        };
+      },
+    }) as Store;
+    const p = new Pipeline({ store: racing, formats, toolCallsRedactedFor });
+    const tail = reply("CHUNK-ANSWER");
+    const chunk = await submit(p, inRepo("github.com/acme/research", tail, bytes(first)));
+    expect(chunk.status).toBe("stored");
+    expect(armed).toBe(false);
+    // A subagent's session is all its parent's tool call: none of its text is kept.
+    expect(JSON.stringify(await records(chunk))).not.toContain("CHUNK-ANSWER");
+  });
+
   it("redacts what a source matched itself, whatever the envelope's repo says", async () => {
     const p = pipeline({ toolCallsRedactedFor });
     const answer = (await p.submit(inRepo("github.com/acme/web"), {
