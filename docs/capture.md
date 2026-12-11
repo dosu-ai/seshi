@@ -106,7 +106,7 @@ works without the TUI plugin; only the status and `/session-capture` without a m
 it.
 
 `install` merges: every hook already in those files stays, and running it twice is the same as
-once. In Claude Code's settings, hooks for an event that it cannot read (not a list) stop
+once. In Claude Code's settings and Devin's `config.json`, hooks for an event that it cannot read (not a list) stop
 `install` with a message, rather than being replaced. A status line someone else set up, in Claude Code or the Grok Build CLI, still shows, with
 seshi's after it: `install` moves it to `~/.claude/seshi-statusline.json` (or
 `~/.cursor/seshi-statusline.json`) and points the status line at
