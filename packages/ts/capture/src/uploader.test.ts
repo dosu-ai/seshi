@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
-import type { CaptureAgent, CaptureHost } from "@seshi/kit";
+import { type CaptureAgent, type CaptureHost, handedTranscriptPath } from "@seshi/kit";
 import {
   Forbidden,
   type IngestOptions,
@@ -36,6 +36,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withFound } from "./history";
 import { type CaptureRulesAnswer, readOrgRules } from "./org-rules";
 import { type CapturePaths, capturePaths } from "./paths";
+import { placeKeys, placeOf } from "./place";
 import { DEFAULT_RULES, decide } from "./rules";
 import { excludeRule, type RulesSnapshot, withServerLists } from "./rules-cache";
 import { type RetractOutcome, RetractRefused, type SessionSink, SignInNeeded } from "./sink";
@@ -43,6 +44,7 @@ import { appendSpool } from "./spool";
 import {
   endPause,
   freeze,
+  placeKey,
   readState,
   type SessionState,
   updateState,
@@ -1237,7 +1239,9 @@ describe("the rules apply to the uploader too (F9.3)", () => {
     const pass = await uploader().pass({ sweep: true });
     expect(server.uploads).toHaveLength(0);
     expect(pass.queued).toBe(0);
-    expect(Object.keys(readState(paths).sessions)).not.toContain("fake:agent-b");
+    // Recorded as left out (its folder is a repo), never sent.
+    expect(session("agent-b")).toMatchObject({ left_out: clock.toISOString() });
+    expect(session("agent-b").sent).toBeUndefined();
   });
 });
 
@@ -1603,6 +1607,40 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  it("records the exclusion of a known chat only its agent's store holds, and never sends it later", async () => {
+    const clients = join(dir, "clients");
+    mkdirSync(clients);
+    await updateState(paths, (st) => {
+      st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // Known from the agent's store only, left out before the entry was listed.
+      st.sessions["fake:db1"] = {
+        agent: "fake",
+        session_id: "db1",
+        first_seen: clock.toISOString(),
+        cwd: clients,
+        left_out: clock.toISOString(),
+      };
+    });
+    const text = `${JSON.stringify({ id: "db1", cwd: clients })}\n${line("two", "db1")}`;
+    const store: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        {
+          info: { session_id: "db1", cwd: clients },
+          updatedMs: clock.getTime(),
+          transcript: () => text,
+        },
+      ],
+    };
+    local = [clients];
+    await listed({ agents: [store] }).pass({ sweep: true });
+    expect(session("db1").excluded).toMatchObject({ entry: clients, from: "config" });
+    // The entry goes: still kept out.
+    local = [];
+    await listed({ agents: [store] }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
   it("judges a known session by the folder a sweep finds it in, a single one too", async () => {
     await updateState(paths, (st) => {
       st.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
@@ -1623,6 +1661,31 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
     );
     await listed().pass({ sweep: true });
     expect(session("s1").excluded).toMatchObject({ entry: join(dir, "clients") });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("records a session held by a moved folder as excluded once the list names it", async () => {
+    const clients = join(dir, "clients");
+    mkdirSync(join(clients, ".git"), { recursive: true });
+    writeFileSync(
+      transcript("s1"),
+      `${JSON.stringify({ id: "s1", cwd: clients })}\n${line("two")}`,
+    );
+    await updateState(paths, (st) => {
+      st.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        first_seen: "x",
+        path: transcript("s1"),
+        cwd: clients,
+        // Held: recorded in another repo at that path.
+        places: { [clients]: "another repo" },
+      };
+    });
+    local = [clients];
+    hooked("s1");
+    await listed().pass();
+    expect(session("s1").excluded).toMatchObject({ entry: clients });
     expect(server.uploads).toEqual([]);
   });
 
@@ -2924,6 +2987,71 @@ describe("retraction (F9.7)", () => {
     expect(session().retract).toBeUndefined();
   });
 
+  it("keeps no subagent reading that disagrees with its parent's earlier one", async () => {
+    mkdirSync(join(dir, ".git"));
+    const recorded = placeKey(placeOf(dir)) as string;
+    const spool = (id: string, places: Record<string, string>, ms: number, parent?: string) =>
+      appendSpool(
+        paths,
+        {
+          v: 1,
+          kind: "capture",
+          at: clock.toISOString(),
+          agent: "fake",
+          event: "Stop",
+          session_id: id,
+          transcript_path: transcript(id),
+          cwd: dir,
+          places,
+          ...(parent ? { parent_session_id: parent } : {}),
+        },
+        new Date(clock.getTime() + ms),
+      );
+    writeFileSync(transcript(), line("one") + line("two"));
+    writeFileSync(transcript("c1"), line("sub one", "c1") + line("sub two", "c1"));
+    spool("s1", { [dir]: recorded }, 0);
+    // The subagent's hook ran later, while another repo stood at the folder, since put back.
+    spool("c1", { [dir]: "another repo" }, 1000, "s1");
+    await uploader().pass();
+    // The subagent's own record is the folder as it reads now, as its parent's is.
+    expect(session("s1").places).toEqual({ [dir]: recorded });
+    expect(session("c1").places).toEqual({ [dir]: recorded });
+    expect(session("c1").sent).toBe(true);
+  });
+
+  it("decides again when another process recorded its folder first, as another repo", async () => {
+    mkdirSync(join(dir, ".git"));
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    // No sweep this pass: one would record the folder before the upload reads it.
+    await updateState(paths, (s) => {
+      s.uploader = { last_sweep: clock.toISOString() };
+    });
+    // A `seshi upload` records the folder as another repo after this pass read the state for
+    // the session's history, and before it records the folder itself.
+    let raced = false;
+    const racing: CaptureAgent = {
+      ...agent,
+      identify: (path, head) => {
+        const state = readState(paths);
+        const s = state.sessions["fake:s1"];
+        if (!raced && s && new Error().stack?.includes("sessionHistory")) {
+          raced = true;
+          s.places = { [dir]: "another repo" };
+          writeFileSync(paths.state, JSON.stringify(state));
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await uploader({ agents: [racing] }).pass();
+    expect(raced).toBe(true);
+    expect(server.uploads).toHaveLength(0);
+    expect(session().places).toEqual({ [dir]: "another repo" });
+    // The next pass decides from the record: held.
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(0);
+  });
+
   it("asks nothing of the server for a session never sent", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     await updateState(paths, (s) => {
@@ -3173,7 +3301,9 @@ describe("the spool and the sweep", () => {
     write("repo-off", "2026-10-20T00:00:00Z", join(dir, "excluded"));
     const pass = await uploader().pass();
     expect(pass.found).toBe(1);
-    expect(Object.keys(readState(paths).sessions)).toEqual(["fake:new"]);
+    // Found: the new one. The repo's own rule left the other out, and it is recorded so.
+    expect(Object.keys(readState(paths).sessions).sort()).toEqual(["fake:new", "fake:repo-off"]);
+    expect(session("repo-off")).toMatchObject({ left_out: clock.toISOString() });
     expect(server.sessions.has("new")).toBe(true);
     // A backfill on purpose reaches back.
     await uploader().pass({ sweep: true, sweepSince: new Date("2026-09-01T00:00:00Z") });
@@ -3584,6 +3714,635 @@ describe("resending stale sessions (X4.9)", () => {
     });
     expect(session().rebuild).toBeUndefined();
     expect(session().rebuilt_for).toBeUndefined();
+  });
+});
+
+describe("a worktree removed before its session is uploaded", () => {
+  /** `payroll`, a checkout, and `wt`, a worktree of it elsewhere, as the Copilot app makes. */
+  const worktree = () => {
+    const main = join(dir, "payroll");
+    const wt = join(dir, "wt");
+    mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
+    writeFileSync(join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "commondir"), "../..\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt\n");
+    mkdirSync(wt);
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    return { main, wt };
+  };
+  const at = (cwd: string, text: string) => `${JSON.stringify({ id: "s1", cwd, text })}\n`;
+  /** A hook's capture of `s1`, spooled with where its folders are then, as a hook spools it;
+   * `recorded: false` for a hook from before seshi recorded that. */
+  const hook = (cwd: string, extra: { folders?: string[]; recorded?: boolean } = {}) => {
+    const places = extra.recorded === false ? undefined : placeKeys([[cwd, placeOf(cwd)]]);
+    appendSpool(paths, {
+      v: 1,
+      kind: "capture",
+      at: clock.toISOString(),
+      agent: "fake",
+      event: "Stop",
+      session_id: "s1",
+      transcript_path: transcript(),
+      cwd,
+      ...(extra.folders ? { folders: extra.folders } : {}),
+      ...(places ? { places } : {}),
+    });
+  };
+  const later = () => {
+    clock = new Date(clock.getTime() + 1000);
+  };
+
+  it("holds a session the sweep left out by its checkout's rule once the worktree goes", async () => {
+    const { main, wt } = worktree();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, paths: [{ path: main, capture: false }] },
+    };
+    writeFileSync(transcript(), at(wt, "one"));
+    await uploader({ rules: async () => rules }).pass();
+    expect(server.uploads).toEqual([]);
+    // Left out, and recorded with the repo and checkout it was in.
+    expect(session()).toMatchObject({
+      left_out: clock.toISOString(),
+      places: { [wt]: placeKey(placeOf(wt)) },
+    });
+    // The worktree goes, the chat goes on, and the next sweep finds it again: nothing names it now.
+    rmSync(wt, { recursive: true, force: true });
+    appendFileSync(transcript(), at(wt, "two"));
+    clock = new Date(clock.getTime() + 3600 * 1000);
+    await uploader({ rules: async () => rules }).pass();
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("holds a redacted worktree seen while global capture was off", async () => {
+    const { main, wt } = worktree();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules = {
+      ...DEFAULT_RULES,
+      enabled: false,
+      redactToolCalls: [{ entry: main, path: main }],
+    };
+    const run = uploader({ rules: async () => ({ rules }) });
+    writeFileSync(transcript(), at(wt, "one"));
+    await run.pass({ sweep: true });
+    expect(session()?.places).toEqual({ [wt]: placeKey(placeOf(wt)) });
+
+    rmSync(wt, { recursive: true, force: true });
+    rules.enabled = true;
+    await run.pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("holds a session in a submodule of a worktree once the whole worktree goes", async () => {
+    const { main, wt } = worktree();
+    // An initialized submodule in the worktree: its own git folder, no commondir.
+    mkdirSync(join(main, ".git", "worktrees", "wt", "modules", "lib"), { recursive: true });
+    writeFileSync(
+      join(main, ".git", "worktrees", "wt", "modules", "lib", "HEAD"),
+      "ref: refs/heads/main\n",
+    );
+    const lib = join(wt, "vendor", "lib");
+    mkdirSync(lib, { recursive: true });
+    writeFileSync(
+      join(lib, ".git"),
+      `gitdir: ${join(main, ".git", "worktrees", "wt", "modules", "lib")}\n`,
+    );
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, paths: [{ path: main, capture: false }] },
+    };
+    writeFileSync(transcript(), at(lib, "one"));
+    await uploader({ rules: async () => rules }).pass();
+    expect(session()).toMatchObject({
+      left_out: clock.toISOString(),
+      places: { [lib]: expect.any(String) },
+    });
+    rmSync(wt, { recursive: true, force: true });
+    appendFileSync(transcript(), at(lib, "two"));
+    later();
+    await uploader({ rules: async () => rules }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("holds a session in two repos once the one that kept it out goes, the other still there", async () => {
+    // Only the org's repos are captured. home is one; work, a repo in it, turns capture off;
+    // other is one the org captures, with no repo around it.
+    const remote = (name: string) => `[remote "origin"]\n\turl = git@github.com:acme/${name}.git\n`;
+    const repo = (at: string, name: string) => {
+      mkdirSync(join(at, ".git"), { recursive: true });
+      writeFileSync(join(at, ".git", "HEAD"), "ref: refs/heads/main\n");
+      writeFileSync(join(at, ".git", "config"), remote(name));
+    };
+    const home = join(dir, "home");
+    const work = join(home, "work");
+    const other = join(dir, "other");
+    repo(home, "home");
+    repo(work, "work");
+    mkdirSync(join(work, ".seshi"));
+    writeFileSync(join(work, ".seshi", "config.toml"), "capture = false\n");
+    repo(other, "other");
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, remotes: ["github.com/acme"] } };
+    // It runs in other, and worked in work before.
+    const line = (text: string) =>
+      `${JSON.stringify({ id: "s1", cwd: other, folders: [work], text })}\n`;
+    writeFileSync(transcript(), line("one"));
+    await uploader({ rules: async () => rules }).pass();
+    expect(server.uploads).toEqual([]);
+    expect(Object.keys(session().places ?? {}).sort()).toEqual([other, work].sort());
+    // work stops being a repo: it reads as home now, which the org captures, as other is.
+    rmSync(join(work, ".git"), { recursive: true, force: true });
+    rmSync(join(work, ".seshi"), { recursive: true, force: true });
+    appendFileSync(transcript(), line("two"));
+    later();
+    await uploader({ rules: async () => rules }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+  it("holds a session its repo kept out once it is gone and a repo the org captures is found around it", async () => {
+    // The home folder is a repo the org captures; work, a repo in it that turns capture off.
+    const remote = (name: string) => `[remote "origin"]\n\turl = git@github.com:acme/${name}.git\n`;
+    mkdirSync(join(dir, ".git"));
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(dir, ".git", "config"), remote("home"));
+    const work = join(dir, "work");
+    mkdirSync(join(work, ".git"), { recursive: true });
+    writeFileSync(join(work, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(work, ".git", "config"), remote("work"));
+    mkdirSync(join(work, ".seshi"));
+    writeFileSync(join(work, ".seshi", "config.toml"), "capture = false\n");
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, remotes: ["github.com/acme"] } };
+    writeFileSync(transcript(), at(work, "one"));
+    await uploader({ rules: async () => rules }).pass();
+    expect(session()).toMatchObject({
+      left_out: clock.toISOString(),
+      places: { [work]: expect.any(String) },
+    });
+    // The repo goes: its folder now reads as the home repo, which the org captures. Still held.
+    rmSync(work, { recursive: true, force: true });
+    appendFileSync(transcript(), at(work, "two"));
+    later();
+    await uploader({ rules: async () => rules }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("holds a session another checkout took the path of", async () => {
+    const { wt } = worktree();
+    writeFileSync(transcript(), at(wt, "one"));
+    hook(wt);
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+    // wt, removed, is now a worktree of another repo; the chat goes on there.
+    const web = join(dir, "web");
+    mkdirSync(join(web, ".git", "worktrees", "wt"), { recursive: true });
+    writeFileSync(join(web, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(web, ".git", "worktrees", "wt", "commondir"), "../..\n");
+    writeFileSync(join(web, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt\n");
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(web, ".git", "worktrees", "wt")}\n`);
+    appendFileSync(transcript(), at(wt, "two"));
+    later();
+    hook(wt);
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it("holds a session whose worktree went before its first upload", async () => {
+    const { wt } = worktree();
+    writeFileSync(transcript(), at(wt, "one"));
+    hook(wt);
+    rmSync(wt, { recursive: true, force: true });
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("holds it when a repo around the gone worktree is found instead, a later hook's too", async () => {
+    // The home folder is itself a repo (dotfiles): after the worktree goes, it is found instead.
+    mkdirSync(join(dir, ".git"));
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const { wt } = worktree();
+    const recorded = placeKey(placeOf(wt));
+    writeFileSync(transcript(), at(wt, "one"));
+    hook(wt);
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+    rmSync(wt, { recursive: true, force: true });
+    expect(placeOf(wt).repo?.root).toBe(dir);
+    // The chat's end (archiving it) fires a hook after the worktree went: it reads the home repo.
+    appendFileSync(transcript(), at(wt, "two"));
+    later();
+    hook(wt);
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+    expect(session().places).toEqual({ [wt]: recorded });
+  });
+
+  it("keeps a left-out session with no file of its own when its agent's store went unread", async () => {
+    const day = 24 * 3600 * 1000;
+    await updateState(paths, (s) => {
+      // The agent was uninstalled: no install time, so no sweep reads its store.
+      s.sessions["fake:db-left"] = {
+        agent: "fake",
+        session_id: "db-left",
+        first_seen: new Date(clock.getTime() - 2 * day).toISOString(),
+        left_out: new Date(clock.getTime() - 2 * day).toISOString(),
+      };
+    });
+    const stored: CaptureAgent = { ...agent, stored: async () => [] };
+    await uploader({ agents: [stored] }).pass({ sweep: true });
+    expect(session("db-left")).toBeDefined();
+  });
+
+  it("keeps a left-out session with no file of its own while its agent's store has it", async () => {
+    const day = 24 * 3600 * 1000;
+    const ago = (days: number) => new Date(clock.getTime() - days * day).toISOString();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // In an agent's database: no transcript file of its own. A sweep found it there lately.
+      s.sessions["fake:db-left"] = {
+        agent: "fake",
+        session_id: "db-left",
+        first_seen: ago(40),
+        cwd: join(dir, "wt"),
+        left_out: ago(40),
+        swept_at: ago(2),
+      };
+      // Not found there for longer than KEPT_IN_STORE_MS: deleted from the store.
+      s.sessions["fake:db-gone"] = {
+        agent: "fake",
+        session_id: "db-gone",
+        first_seen: ago(40),
+        left_out: ago(40),
+        swept_at: ago(31),
+      };
+      s.sessions["fake:db-other"] = { agent: "fake", session_id: "db-other", first_seen: ago(2) };
+    });
+    // Its agent keeps sessions in a store, read on this sweep.
+    await uploader({ agents: [{ ...agent, stored: async () => [] }] }).pass({ sweep: true });
+    expect(Object.keys(readState(paths).sessions)).toEqual(["fake:db-left"]);
+  });
+
+  it("forgets a left-out session with no file of its own only after a sweep read its store", async () => {
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      s.sessions["fake:db-gone"] = {
+        agent: "fake",
+        session_id: "db-gone",
+        first_seen: "2026-09-01T00:00:00Z",
+        left_out: "2026-09-01T00:00:00Z",
+        swept_at: "2026-09-20T00:00:00Z",
+      };
+    });
+    // A month without a sweep, then its database cannot be read: kept.
+    const locked: CaptureAgent = {
+      ...agent,
+      stored: async () => {
+        throw new Error("database is locked");
+      },
+    };
+    await uploader({ agents: [locked] }).pass({ sweep: true });
+    expect(Object.keys(readState(paths).sessions)).toEqual(["fake:db-gone"]);
+    // Read, and not there: forgotten.
+    await uploader({ agents: [{ ...agent, stored: async () => [] }] }).pass({ sweep: true });
+    expect(Object.keys(readState(paths).sessions)).toEqual([]);
+  });
+
+  it("records where a store-only child's parent was, by the sweep", async () => {
+    // The parent worked in a repo that turns capture off; the child, in no repo.
+    const repo = join(dir, "a");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(join(repo, ".seshi"));
+    writeFileSync(join(repo, ".seshi", "config.toml"), "capture = false\n");
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      s.sessions["fake:main1"] = { agent: "fake", session_id: "main1", first_seen: "x", cwd: repo };
+    });
+    const text = `${JSON.stringify({ id: "db1", cwd: dir, parent: "main1" })}\n`;
+    const stored: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        {
+          info: { session_id: "db1", cwd: dir, parent_session_id: "main1" },
+          updatedMs: clock.getTime(),
+          transcript: () => text,
+        },
+      ],
+    };
+    await uploader({ agents: [stored] }).pass({ sweep: true });
+    expect(session("db1")).toMatchObject({
+      left_out: clock.toISOString(),
+      places: { [repo]: placeKey(placeOf(repo)) },
+    });
+  });
+
+  it("records where a store-only session from before was, by the sweep, for once it goes", async () => {
+    const { main, wt } = worktree();
+    // Left out by its checkout's rule before seshi recorded where sessions were.
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      s.sessions["fake:db1"] = {
+        agent: "fake",
+        session_id: "db1",
+        first_seen: clock.toISOString(),
+        cwd: wt,
+        left_out: clock.toISOString(),
+      };
+    });
+    const text = at(wt, "one").replace('"s1"', '"db1"');
+    const stored: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        {
+          info: { session_id: "db1", cwd: wt },
+          updatedMs: clock.getTime(),
+          transcript: () => text,
+        },
+      ],
+    };
+    const rules: RulesSnapshot = {
+      rules: { ...DEFAULT_RULES, paths: [{ path: main, capture: false }] },
+    };
+    const sweep = () =>
+      uploader({ agents: [stored], rules: async () => rules }).pass({ sweep: true });
+    await sweep();
+    expect(session("db1").places).toEqual({ [wt]: placeKey(placeOf(wt)) });
+    rmSync(wt, { recursive: true, force: true });
+    later();
+    await sweep();
+    expect(server.uploads).toEqual([]);
+  });
+
+  it("keeps a held session's records when its copy is removed, while its agent's store has it", async () => {
+    const { wt } = worktree();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    // In the agent's database, handed to seshi whole: the sweep copies it out and sends it.
+    let text = at(wt, "one").replace('"s1"', '"db1"');
+    let updated = clock.getTime();
+    const stored: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        { info: { session_id: "db1", cwd: wt }, updatedMs: updated, transcript: () => text },
+      ],
+    };
+    const sweep = () => uploader({ agents: [stored] }).pass({ sweep: true });
+    await sweep();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["db1"]);
+    // The worktree goes, and a hook that holds the chat removes seshi's copy, as it does for a
+    // session not captured. The chat goes on in the database.
+    rmSync(wt, { recursive: true, force: true });
+    rmSync(handedTranscriptPath(host, agent, "db1") as string);
+    later();
+    text += at(wt, "two").replace('"s1"', '"db1"');
+    updated = clock.getTime();
+    await sweep();
+    expect(session("db1").places).toBeDefined();
+    later();
+    await sweep();
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it("holds a store-only session's turns the sweep withheld, once its worktree goes", async () => {
+    const { wt } = worktree();
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+    });
+    // In the agent's database only, no hook: the sweep copies it out while it is captured.
+    let text = at(wt, "one").replace('"s1"', '"db1"');
+    let updated = clock.getTime();
+    const stored: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        { info: { session_id: "db1", cwd: wt }, updatedMs: updated, transcript: () => text },
+      ],
+    };
+    const sweep = () => uploader({ agents: [stored] }).pass({ sweep: true });
+    await sweep();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["db1"]);
+    // Its repo turns capture off, and the chat goes on: the sweep copies nothing more.
+    mkdirSync(join(wt, ".seshi"));
+    writeFileSync(join(wt, ".seshi", "config.toml"), "capture = false\n");
+    later();
+    text += at(wt, "two").replace('"s1"', '"db1"');
+    updated = clock.getTime();
+    await sweep();
+    expect(server.uploads).toHaveLength(1);
+    // The worktree goes: still nothing more.
+    rmSync(wt, { recursive: true, force: true });
+    later();
+    await sweep();
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it("lets nothing in by what was recorded: a new chat where an allowed repo was is judged as now", async () => {
+    const app = join(dir, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(app, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme/app.git\n',
+    );
+    const rules: RulesSnapshot = { rules: { ...DEFAULT_RULES, remotes: ["github.com/acme"] } };
+    const chat = (id: string) => {
+      writeFileSync(transcript(id), `${JSON.stringify({ id, cwd: app, text: "x".repeat(40) })}\n`);
+      const places = placeKeys([[app, placeOf(app)]]);
+      appendSpool(paths, {
+        v: 1,
+        kind: "capture",
+        at: clock.toISOString(),
+        agent: "fake",
+        event: "Stop",
+        session_id: id,
+        transcript_path: transcript(id),
+        cwd: app,
+        ...(places ? { places } : {}),
+      });
+    };
+    chat("s1");
+    await uploader({ rules: async () => rules }).pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["s1"]);
+    // The folder stops being a repo: a new chat there is refused, as anywhere in no repo.
+    rmSync(join(app, ".git"), { recursive: true, force: true });
+    chat("s2");
+    await uploader({ rules: async () => rules }).pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["s1"]);
+  });
+
+  it("records where a session from before was on its upload, and holds it once the worktree goes", async () => {
+    const { wt } = worktree();
+    writeFileSync(transcript(), at(wt, "one"));
+    hook(wt, { recorded: false });
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+    expect(session().places).toEqual({ [wt]: placeKey(placeOf(wt)) });
+    rmSync(wt, { recursive: true, force: true });
+    appendFileSync(transcript(), at(wt, "two"));
+    later();
+    hook(wt, { recorded: false });
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it("holds a session once an earlier folder of its own is gone", async () => {
+    const { wt } = worktree();
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    // It started in the worktree and moved on; a hook from before seshi recorded folders.
+    writeFileSync(transcript(), at(elsewhere, "one"));
+    hook(elsewhere, { folders: [wt], recorded: false });
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+    expect(Object.keys(session().places ?? {})).toEqual([wt]);
+    rmSync(wt, { recursive: true, force: true });
+    appendFileSync(transcript(), at(elsewhere, "two"));
+    later();
+    hook(elsewhere, { folders: [wt], recorded: false });
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+  });
+
+  it("holds a child by its parent's folder after the parent's log and the worktree go", async () => {
+    const { wt } = worktree();
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    // The repo turns capture off for everyone who works in it.
+    mkdirSync(join(wt, ".seshi"));
+    writeFileSync(join(wt, ".seshi", "config.toml"), "capture = false\n");
+    // The parent is known only from its log, where no sweep looks: it worked in the worktree.
+    const log = join(dir, "logs", "p1.jsonl");
+    mkdirSync(join(dir, "logs"));
+    writeFileSync(log, `${JSON.stringify({ id: "p1", cwd: wt })}\n`);
+    const locating: CaptureAgent = {
+      ...agent,
+      locate: (id) => (id === "p1" && existsSync(log) ? log : undefined),
+    };
+    const child = (text: string) =>
+      `${JSON.stringify({ id: "s1", cwd: elsewhere, parent: "p1", text })}\n`;
+    const subagentStop = () =>
+      appendSpool(paths, {
+        v: 1,
+        kind: "capture",
+        at: clock.toISOString(),
+        agent: "fake",
+        event: "SubagentStop",
+        session_id: "s1",
+        transcript_path: transcript(),
+        cwd: elsewhere,
+        parent_session_id: "p1",
+      });
+    const pass = async (text: string) => {
+      appendFileSync(transcript(), child(text));
+      later();
+      subagentStop();
+      await uploader({ agents: [locating] }).pass();
+    };
+    await pass("one");
+    expect(server.uploads).toEqual([]);
+    expect(Object.keys(session().places ?? {})).toEqual([wt]);
+    // The parent's log goes: the child is still judged by the folder it recorded, as it is.
+    rmSync(log);
+    await pass("two");
+    expect(server.uploads).toEqual([]);
+    // The worktree goes too: held.
+    rmSync(wt, { recursive: true, force: true });
+    await pass("three");
+    expect(server.uploads).toEqual([]);
+  });
+});
+
+describe("a session only a skipped backfill recorded", () => {
+  const backfilled = (extra: Partial<SessionState> = {}): SessionState => ({
+    agent: "fake",
+    session_id: "s1",
+    path: transcript(),
+    cwd: dir,
+    first_seen: clock.toISOString(),
+    left_out: clock.toISOString(),
+    backfill_skipped: clock.toISOString(),
+    ...extra,
+  });
+
+  it("is left to a later seshi upload, until a hook sees it", async () => {
+    writeFileSync(transcript(), line("one"));
+    await updateState(paths, (s) => {
+      s.sessions["fake:s1"] = backfilled();
+    });
+    // Its folder's rules allow it now: the uploader still does not send it on its own.
+    await uploader().pass();
+    expect(server.uploads).toEqual([]);
+    hooked();
+    await uploader().pass();
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["s1"]);
+    expect(session().backfill_skipped).toBeUndefined();
+  });
+
+  it("is the sweep's once the sweep finds it on its own, started since the install", async () => {
+    writeFileSync(transcript(), line("one"));
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      s.sessions["fake:s1"] = backfilled();
+    });
+    await uploader().pass({ sweep: true });
+    expect(server.uploads.map((u) => u.session_id)).toEqual(["s1"]);
+  });
+
+  it("does not let in a chat from before the install that only it recorded", async () => {
+    // A chat in the agent's database, started before the install and changed since.
+    const text = `${JSON.stringify({ id: "db1", cwd: dir, text: "x".repeat(40) })}\n`;
+    const stored: CaptureAgent = {
+      ...agent,
+      stored: async () => [
+        {
+          info: { session_id: "db1", cwd: dir, started_at: "2026-09-01T00:00:00Z" },
+          updatedMs: clock.getTime(),
+          transcript: () => text,
+        },
+      ],
+    };
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // Recorded by a backfill long ago: kept for `seshi upload`, which forgets it once gone.
+      const long = new Date(clock.getTime() - 40 * 24 * 3600 * 1000).toISOString();
+      s.sessions["fake:db1"] = backfilled({
+        session_id: "db1",
+        path: undefined,
+        first_seen: long,
+        left_out: long,
+        backfill_skipped: long,
+      });
+    });
+    await uploader({ agents: [stored] }).pass({ sweep: true });
+    expect(server.uploads).toEqual([]);
+    expect(session("db1").backfill_skipped).toBeDefined();
+    expect(existsSync(handedTranscriptPath(host, agent, "db1") as string)).toBe(false);
+  });
+});
+
+describe("forgetting a session whose transcript is gone", () => {
+  it("forgets one with records once its file is gone, for an agent with no store", async () => {
+    // Uploaded by hand from an agent seshi is not installed for; its transcript deleted since.
+    await updateState(paths, (s) => {
+      s.sessions["fake:s1"] = {
+        agent: "fake",
+        session_id: "s1",
+        path: transcript(),
+        cwd: dir,
+        first_seen: clock.toISOString(),
+        places: { [dir]: "somewhere" },
+      };
+    });
+    await uploader().pass({ sweep: true });
+    expect(readState(paths).sessions).toEqual({});
   });
 });
 

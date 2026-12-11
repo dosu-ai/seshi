@@ -558,7 +558,19 @@ So a session can be turned on in a folder that is off, but not in a repo the tea
 session whose folder is not known is not captured, since its repo's rule cannot be checked
 (Grok Build's transcripts do not say where they ran, so the sweep captures only Grok Build conversations
 a hook has seen). A chat in the Antigravity app with no project, its default, names no folder
-either, so none of it is captured. See [config.md](config.md#the-clis-config) for the settings.
+either, so none of it is captured. Nor is more of a session whose folder no longer reads as the
+repo seshi saw it in (a worktree removed before its upload, another checkout at its path): it is
+held until the folder is that repo again. Recreating the worktree from the same checkout resumes
+it; a fresh clone at that path doesn't. `seshi capture resend --session [<id>] --release` accepts
+where its folders are now: it records them as they read now, for the session and the rest of its
+conversation (parents and subagents), and the current rules judge it there, so asking is a choice
+to let them. A folder that is in no repo now loses its record instead, so a repo that appears there
+later is not held again. A plain `resend --session` doesn't release it, and a new session is captured as usual.
+A repo is known by its path and its git folder's inode and creation time, not by the device it is
+on, which Docker's overlay, recreated devcontainers, network mounts and WSL drives can renumber.
+On a filesystem that keeps no creation time, a clone that happens to get the old git folder's
+inode back reads as the same repo.
+See [config.md](config.md#the-clis-config) for the settings.
 
 ```sh
 seshi capture off --session         # this session (from inside the agent: the /session-capture skill)
@@ -1001,7 +1013,14 @@ It sends the most recently active first, in batches of ten with a progress line 
 sent: what was sent stays, and the sessions it added but did not send are forgotten, so the
 background uploader does not send them later. `--private` stores the sessions it adds owner-only
 (`seshi share` shows one to the team later); `--dry-run` reads the transcripts here, sends
-nothing and changes no state.
+nothing and changes no state. A session it skips while its folder is in a repo, whether a
+rule or the global setting skipped it, is remembered as skipped: turning capture on for it later
+does not send it by itself. A later `seshi upload` does, owner-only if the first run said
+`--private`, as does a hook or the sweep that finds it on its own. One the exclude list skips
+stays out, in a repo or not, until `seshi capture resend --session` asks for it; for a chat only
+its agent's database holds (OpenCode 2.x), `seshi upload --all --agent <agent>` then sends it,
+if the capture rules allow it. Any other session it skips outside a repo is judged again by each
+run.
 
 `seshi local capture --yes` ends with this as an opt-in: on a terminal it shows the dry run for
 the last 30 days and asks before sending (at most 200 sessions, owner-only), then shows

@@ -10,13 +10,14 @@ export {
 export { appendLog } from "./files";
 export { type HookOutcome, type HookRun, runHook } from "./hook";
 export { type CapturePaths, captureDir, capturePaths } from "./paths";
-export { placeOf } from "./place";
+export { placeOf, placesFor } from "./place";
 export { type Decision, decide } from "./rules";
 export { captureRules, type RulesSnapshot } from "./rules-cache";
 export { appendSpool, spoolCount } from "./spool";
 export {
   type CaptureState,
   isPaused,
+  keptPlaces,
   otherFolders,
   readState,
   StateUnreadable,

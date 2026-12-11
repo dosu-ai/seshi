@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,12 +21,17 @@ import {
   inFolder,
   parseRepoConfig,
   pathInRepo,
+  placeKeys,
   placeOf,
+  placesFor,
+  releaseHolds,
   repoName,
   repoRemote,
+  skippedByGit,
   userGitConfigs,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
+import { type CaptureState, placeKey, type SessionState, STATE_SCHEMA } from "./state";
 
 let dir: string;
 const globalConfig = process.env.GIT_CONFIG_GLOBAL;
@@ -149,6 +163,102 @@ describe("the session's repository, commit and folder", () => {
   });
 });
 
+describe("the readings a session records", () => {
+  it("leaves out one that disagrees with a kept record, so a held child resumes with its parent", () => {
+    write("wt/.git/HEAD", "ref: refs/heads/main\n");
+    const wt = join(dir, "wt");
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    const a = placeKey(placeOf(wt)) as string;
+    // The parent recorded wt in its repo; the child, elsewhere, goes by that record.
+    const kept = { [wt]: [a] };
+    // wt is in another repo now: the child is held, and that reading is not recorded.
+    renameSync(join(dir, "wt/.git"), join(dir, "aside"));
+    write(".git/HEAD", "ref: refs/heads/main\n");
+    const away = placesFor(kept, elsewhere, [wt]);
+    expect(away.moved).toBe(wt);
+    expect(placeKeys(away.read)?.[wt]).toBeUndefined();
+    // Back in the first repo: not held, and recorded as kept.
+    rmSync(join(dir, ".git"), { recursive: true, force: true });
+    renameSync(join(dir, "aside"), join(dir, "wt/.git"));
+    const back = placesFor(kept, elsewhere, [wt]);
+    expect(back.moved).toBeUndefined();
+    expect(placeKeys(back.read)?.[wt]).toBe(a);
+  });
+});
+
+describe("releasing a held session", () => {
+  it("records its folder as it reads now, on the session and the rest of its conversation", () => {
+    write("wt/.git/HEAD", "ref: refs/heads/main\n");
+    const wt = join(dir, "wt");
+    const a = placeKey(placeOf(wt)) as string;
+    // A repo is known by its git folder's inode and creation time, not its device.
+    expect(placeOf(wt).repo?.id).toMatch(/^\d+:\d+$/);
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: {
+        "fake:p": { agent: "fake", session_id: "p", first_seen: "x", places: { [wt]: a } },
+        "fake:c": { agent: "fake", session_id: "c", first_seen: "x", parent_session_id: "p" },
+        "fake:g": {
+          agent: "fake",
+          session_id: "g",
+          first_seen: "x",
+          parent_session_id: "c",
+          places: { [wt]: a },
+        },
+        "fake:other": { agent: "fake", session_id: "other", first_seen: "x", places: { [wt]: a } },
+      },
+    };
+    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState)).toEqual([]);
+    // Another repo at the path: the child releases its parent's record and its subagent's.
+    renameSync(join(dir, "wt/.git"), join(dir, "aside"));
+    write("wt/.git/HEAD", "ref: refs/heads/main\n");
+    const b = placeKey(placeOf(wt)) as string;
+    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState)).toEqual([
+      { folder: wt, was: [a], now: b },
+    ]);
+    expect(state.sessions["fake:p"]?.places).toEqual({ [wt]: b });
+    expect(state.sessions["fake:g"]?.places).toEqual({ [wt]: b });
+    // Another conversation keeps its hold.
+    expect(state.sessions["fake:other"]?.places).toEqual({ [wt]: a });
+    // In no repo now: the record goes.
+    rmSync(join(dir, "wt/.git"), { recursive: true, force: true });
+    releaseHolds(state, state.sessions["fake:p"] as SessionState);
+    expect(state.sessions["fake:p"]?.places).toBeUndefined();
+  });
+
+  it("releases a subagent held on a folder of its own when its parent is named", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("tools/.git/HEAD", "ref: refs/heads/main\n");
+    const [app, tools] = [join(dir, "app"), join(dir, "tools")];
+    const [a, t] = [placeKey(placeOf(app)) as string, placeKey(placeOf(tools)) as string];
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: {
+        "fake:main": { agent: "fake", session_id: "main", first_seen: "x", places: { [app]: a } },
+        "fake:sub": {
+          agent: "fake",
+          session_id: "sub",
+          first_seen: "x",
+          parent_session_id: "main",
+          places: { [tools]: t },
+        },
+      },
+    };
+    // Only the subagent's folder is another repo now.
+    renameSync(join(dir, "tools/.git"), join(dir, "aside"));
+    write("tools/.git/HEAD", "ref: refs/heads/main\n");
+    const now = placeKey(placeOf(tools)) as string;
+    expect(releaseHolds(state, state.sessions["fake:main"] as SessionState)).toEqual([
+      { folder: tools, was: [t], now },
+    ]);
+    expect(state.sessions["fake:sub"]?.places).toEqual({ [tools]: now });
+    expect(state.sessions["fake:main"]?.places).toEqual({ [app]: a });
+  });
+});
+
 describe("git files", () => {
   it("reads remotes and the branch without git", () => {
     expect(gitRemotes(GIT_CONFIG)).toEqual(["github.com/acme/app", "github.com/me/app"]);
@@ -228,7 +338,10 @@ describe("git files", () => {
       remotes: ["github.com/acme/app", "github.com/me/app"],
       branch: "wt-branch",
       remote: "github.com/acme/app",
+      id: expect.any(String),
     });
+    // The worktree's git folder is its checkout's: the same repo.
+    expect(place.repo?.id).toBe(placeOf(join(dir, "app")).repo?.id);
     expect(place.checkoutFolders).toEqual([
       { checkout: join(dir, "app"), worktree: join(dir, "wt"), cwd: join(dir, "app") },
     ]);
@@ -386,6 +499,33 @@ describe("git files", () => {
     expect(placeOf(join(dir, "bare")).repo?.config.invalid).toBeUndefined();
   });
 
+  it("skips a user git config only for the errors git skips", () => {
+    for (const code of ["ENOENT", "ENOTDIR", "EACCES"]) expect(skippedByGit(code)).toBe(true);
+    // git fails on these, so seshi refuses and names the file.
+    for (const code of ["EPERM", "ELOOP", "EIO", undefined]) expect(skippedByGit(code)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "skips a user git config this user can't read, as git does",
+    () => {
+      write("app/.git/HEAD", "ref: refs/heads/main\n");
+      write("app/.git/config", '[remote "origin"]\n\turl = gh:acme/app\n');
+      write("locked", '[url "git@github.com:"]\n\tinsteadOf = gh:\n');
+      chmodSync(join(dir, "locked"), 0o000);
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "locked");
+      // git 2.52 leaves the remote as written: so does seshi, and the repo is not refused.
+      expect(placeOf(join(dir, "app")).repo).toMatchObject({ remotes: ["gh/acme/app"] });
+      expect(placeOf(join(dir, "app")).repo?.config.invalid).toBeUndefined();
+      chmodSync(join(dir, "locked"), 0o600);
+      // A loop of links, which git fails on: refused, with the file named.
+      symlinkSync(join(dir, "loop"), join(dir, "loop"));
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "loop");
+      expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
+        `${join(dir, "loop")} is a loop of links`,
+      );
+    },
+  );
+
   it("reads many rewrites under one base quickly", () => {
     const prefixes = Array.from({ length: 200_000 }, (_, i) => `\tinsteadOf = z${i}:\n`).join("");
     const text = `[remote "o"]\n\turl = gh:acme/app\n[url "https://github.com/"]\n${prefixes}\tinsteadOf = gh:\n`;
@@ -541,6 +681,115 @@ describe("git files", () => {
     // The outer checkout's rule holds too.
     const rules = { ...DEFAULT_RULES, paths: [{ path: join(dir, "app"), capture: false }] };
     expect(decide({ rules, place })).toMatchObject({ capture: false, level: "folder" });
+  });
+
+  it("holds a folder that no longer reads as the repo seshi first saw it in, until it does again", () => {
+    // The worktree sits in a home folder that is itself a repo (dotfiles).
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/worktrees/wt/commondir", "../..\n");
+    write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+    write("home/.git/HEAD", "ref: refs/heads/main\n");
+    const wt = join(dir, "home/.copilot/wt");
+    const link = `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`;
+    write("home/.copilot/wt/.git", link);
+    const kept = { [wt]: Object.values(placeKeys([[wt, placeOf(wt)]]) ?? {}) };
+    expect(kept[wt]).toHaveLength(1);
+    // The same repo and checkout now: judged as it is.
+    expect(placesFor(kept, wt)).not.toHaveProperty("moved");
+    // Its `.git` link gone, the folder left: the repo around it is found instead.
+    rmSync(join(wt, ".git"));
+    expect(placeOf(wt).repo?.root).toBe(join(dir, "home"));
+    const { read: _, ...where } = placesFor(kept, wt);
+    expect(where.moved).toBe(wt);
+    // As every caller of `decide` judges it: held.
+    expect(decide({ rules: DEFAULT_RULES, ...where })).toMatchObject({
+      capture: false,
+      level: "unknown",
+    });
+    // Gone altogether: held too. Back as the same worktree: its rules can be checked again.
+    rmSync(wt, { recursive: true, force: true });
+    expect(placesFor(kept, wt).moved).toBe(wt);
+    write("home/.copilot/wt/.git", link);
+    expect(placesFor(kept, wt)).not.toHaveProperty("moved");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "records a folder a worktree's link leads out to by its checkout, though in no repo",
+    () => {
+      write("app/.git/HEAD", "ref: refs/heads/main\n");
+      write("app/.git/worktrees/wt/commondir", "../..\n");
+      write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+      write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+      mkdirSync(join(dir, "plain"));
+      symlinkSync(join(dir, "plain"), join(dir, "wt/plain"));
+      const folder = join(dir, "wt/plain");
+      const keys = placeKeys([[folder, placeOf(folder)]]);
+      expect(Object.keys(keys ?? {})).toEqual([folder]);
+      rmSync(join(dir, "wt"), { recursive: true, force: true });
+      expect(placesFor({ [folder]: Object.values(keys ?? {}) }, folder).moved).toBe(folder);
+    },
+  );
+
+  it("holds a folder another repo took the path of, though the path is all the same", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    const app = join(dir, "app");
+    const kept = { [app]: Object.values(placeKeys([[app, placeOf(app)]]) ?? {}) };
+    expect(placesFor(kept, app)).not.toHaveProperty("moved");
+    // Removed (kept aside here, so its git folder is not reused) and cloned again in its place.
+    renameSync(join(app, ".git"), join(dir, "old-git"));
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    expect(placeOf(app).repo?.root).toBe(app);
+    expect(placesFor(kept, app).moved).toBe(app);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "holds a folder whose link now leads elsewhere in the same worktree",
+    () => {
+      write("app/.git/HEAD", "ref: refs/heads/main\n");
+      write("app/.git/worktrees/wt/commondir", "../..\n");
+      write("app/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+      write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+      mkdirSync(join(dir, "wt/secret"));
+      mkdirSync(join(dir, "wt/public"));
+      const link = join(dir, "wt/current");
+      symlinkSync(join(dir, "wt/secret"), link);
+      const kept = { [link]: Object.values(placeKeys([[link, placeOf(link)]]) ?? {}) };
+      expect(placesFor(kept, link)).not.toHaveProperty("moved");
+      rmSync(link);
+      symlinkSync(join(dir, "wt/public"), link);
+      expect(placesFor(kept, link).moved).toBe(link);
+    },
+  );
+
+  it("holds a folder another checkout took the path of, its root the same", () => {
+    // A worktree of app at wt, then wt reused for a worktree of web.
+    for (const repo of ["app", "web"]) {
+      write(`${repo}/.git/HEAD`, "ref: refs/heads/main\n");
+      write(`${repo}/.git/worktrees/wt/commondir`, "../..\n");
+      write(`${repo}/.git/worktrees/wt/HEAD`, "ref: refs/heads/wt\n");
+    }
+    const wt = join(dir, "wt");
+    write("wt/.git", `gitdir: ${join(dir, "app/.git/worktrees/wt")}\n`);
+    const kept = { [wt]: Object.values(placeKeys([[wt, placeOf(wt)]]) ?? {}) };
+    write("wt/.git", `gitdir: ${join(dir, "web/.git/worktrees/wt")}\n`);
+    expect(placeOf(wt).repo?.root).toBe(wt);
+    expect(placesFor(kept, wt).moved).toBe(wt);
+  });
+
+  it("judges by a folder recorded before though nothing names it now, as it is or held", () => {
+    // A parent's folder, recorded on its child; the parent's log, which named it, is gone.
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.seshi/config.toml", "capture = false\n");
+    const app = join(dir, "app");
+    const kept = { [app]: Object.values(placeKeys([[app, placeOf(app)]]) ?? {}) };
+    mkdirSync(join(dir, "here"));
+    const { read: _, ...where } = placesFor(kept, join(dir, "here"));
+    expect(decide({ rules: DEFAULT_RULES, ...where })).toMatchObject({
+      capture: false,
+      level: "repo",
+    });
+    rmSync(join(app, ".git"), { recursive: true, force: true });
+    expect(placesFor(kept, join(dir, "here")).moved).toBe(app);
   });
 
   it("joins a checkout and its subfolder as the platform does, at a drive or share root too", () => {

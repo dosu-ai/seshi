@@ -29,6 +29,8 @@ export type SpoolEntry =
       model?: string;
       /** The session's labels, resolved by a hook that saw it first (the state held none). */
       labels?: Record<string, string>;
+      /** `placeKey` of each folder the hook judged it by (`SessionState.places`). */
+      places?: Record<string, string>;
     }
   | {
       v: typeof SPOOL_VERSION;
@@ -36,7 +38,7 @@ export type SpoolEntry =
       at: string;
       agent: string;
       session_id: string;
-      cwd: string;
+      cwd?: string;
       folders?: string[];
       transcript_path?: string;
       parent_session_id?: string;
@@ -44,6 +46,7 @@ export type SpoolEntry =
       /** The exclude-list entry that kept the session off, and the hook's reason: the session is
        * recorded as excluded for good (`SessionState.excluded`). */
       excluded?: { entry: string; from: "server" | "config"; reason: string };
+      places?: Record<string, string>;
     }
   | {
       v: typeof SPOOL_VERSION;
@@ -56,6 +59,7 @@ export type SpoolEntry =
       transcript_path?: string;
       parent_session_id?: string;
       parent_stand_in?: true;
+      places?: Record<string, string>;
     }
   | { v: typeof SPOOL_VERSION; kind: "retract"; at: string; agent: string; session_id: string }
   | { v: typeof SPOOL_VERSION; kind: "wake"; at: string };

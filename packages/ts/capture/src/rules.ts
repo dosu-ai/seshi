@@ -94,6 +94,8 @@ export interface Place {
     /** The working folder relative to the root (`packages/api`, `/`-separated); none at the
      * root. */
     path?: string;
+    /** Identity on disk of its shared git folder (`placeKey`). Never sent. */
+    id?: string;
   };
 }
 
@@ -149,6 +151,12 @@ export interface DecideInput {
   /** The CLI config could not be read: nothing is captured until it is fixed. */
   rulesError?: string;
   place: Place;
+  /** A folder that no longer matches the repo and checkout recorded for it: its rules can't be
+   * checked, so the session is held. */
+  moved?: string;
+  /** Why the exclude list or the server kept the session out (`SessionState.excluded`): it
+   * stays out until `seshi capture resend --session`. */
+  priorExclusion?: string;
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */
   toggledAt?: string;
@@ -433,6 +441,24 @@ const sharedRulesSeen: LevelRule = (input, platform) => {
     : undefined;
 };
 
+const previouslyExcluded: LevelRule = (input) =>
+  input.priorExclusion === undefined
+    ? undefined
+    : {
+        capture: false,
+        level: "session",
+        reason: `excluded earlier: ${input.priorExclusion}; seshi capture resend --session checks it again`,
+      };
+
+const folderMoved: LevelRule = (input) =>
+  input.moved === undefined
+    ? undefined
+    : {
+        capture: false,
+        level: "unknown",
+        reason: `${input.moved} is no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume it, accept where it is now with seshi capture resend --session <id> --release, or start a new session`,
+      };
+
 const sessionOff: LevelRule = (input) =>
   input.toggle === "off"
     ? { capture: false, level: "session", reason: "turned off for this session" }
@@ -508,6 +534,8 @@ const PRECEDENCE: readonly LevelRule[] = [
   unknownFolder,
   sharedRulesHere,
   sharedRulesSeen,
+  folderMoved,
+  previouslyExcluded,
   sessionOff,
   frozenByPause,
   pausedNow,

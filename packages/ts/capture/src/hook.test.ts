@@ -16,9 +16,10 @@ import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runHook, shellWord } from "./hook";
 import { type CapturePaths, capturePaths } from "./paths";
+import { placeOf } from "./place";
 import { captureRules, excludeRule } from "./rules-cache";
 import { readSpool, spoolCount } from "./spool";
-import { updateState } from "./state";
+import { placeKey, updateState } from "./state";
 import { statusLine } from "./status";
 
 let dir: string;
@@ -462,6 +463,66 @@ describe("runHook (F9.1)", () => {
     expect(moved.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
   });
 
+  it("records a session its worktree's checkout keeps out, with the repo and checkout it is in", async () => {
+    // A worktree elsewhere of ~/payroll, a folder its owner turned off.
+    const main = join(dir, "payroll");
+    const wt = join(dir, "wt");
+    mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
+    writeFileSync(join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "commondir"), "../..\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt\n");
+    mkdirSync(wt);
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    cliConfig(`[[capture.paths]]\npath = "~/payroll"\ncapture = false\n`);
+    const out = await runHook({ agent, event: "Stop", payload: { id: "a", cwd: wt }, host, paths });
+    expect(out.skipped[0]?.decision).toMatchObject({ capture: false, level: "folder" });
+    expect(readSpool(paths).items.map((i) => i.entry)).toEqual([
+      expect.objectContaining({
+        kind: "seen",
+        session_id: "a",
+        cwd: wt,
+        places: { [wt]: placeKey(placeOf(wt)) },
+      }),
+    ]);
+  });
+
+  it("spools where a session's folder is when a rule keeps it out while it is in a repo", async () => {
+    // Refused by the org's list: recorded all the same, for the day its repo is gone.
+    const mine = join(dir, "mine");
+    mkdirSync(join(mine, ".git"), { recursive: true });
+    writeFileSync(join(mine, ".git", "HEAD"), "ref: refs/heads/main\n");
+    cliConfig(`[capture]\nremotes = ["github.com/acme"]\n`);
+    const out = await runHook({
+      agent,
+      event: "Stop",
+      payload: { id: "a", cwd: mine },
+      host,
+      paths,
+    });
+    expect(out.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
+    const [seen] = readSpool(paths).items.map((i) => i.entry);
+    expect(seen).toMatchObject({
+      kind: "seen",
+      session_id: "a",
+      places: { [mine]: placeKey(placeOf(mine)) },
+    });
+  });
+
+  it("records the repo a hook sees while capture is globally off", async () => {
+    mkdirSync(join(dir, ".git"));
+    cliConfig("[capture]\nenabled = false\n");
+    const out = await runHook({
+      agent,
+      event: "Stop",
+      payload: { id: "a", cwd: dir },
+      host,
+      paths,
+    });
+    expect(out.skipped[0]?.decision.level).toBe("global");
+    expect(readSpool(paths).items.map((item) => item.entry)).toEqual([
+      expect.objectContaining({ kind: "seen", places: { [dir]: placeKey(placeOf(dir)) } }),
+    ]);
+  });
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
     await updateState(paths, (s) => {
       s.sessions["fake:main1"] = {

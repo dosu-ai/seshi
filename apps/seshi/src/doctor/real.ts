@@ -4,8 +4,10 @@ import {
   captureRules,
   decide,
   identifySafely,
+  keptPlaces,
   otherFolders,
   placeOf,
+  placesFor,
   readHead,
   readSpool,
   readState,
@@ -157,13 +159,14 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
     state: () => readState(paths),
     judge: (state, agent, entry) => {
       const folder = entry?.cwd ?? (entry ? undefined : cwd);
+      const others = otherFolders(state, agent, entry, folder);
+      const { read: _, ...where } = placesFor(keptPlaces(state, agent, entry), folder, others);
       return decide(
         {
           rules: snapshot.rules,
           ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-          place: placeOf(folder),
+          ...where,
           ...stateFacts(state, agent, entry, new Date()),
-          seen: otherFolders(state, agent, entry, folder).map(placeOf),
         },
         host.platform,
       );

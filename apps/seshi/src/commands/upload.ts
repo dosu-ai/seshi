@@ -5,15 +5,22 @@ import {
   acquireUploaderLock,
   appendLog,
   appendSpool,
+  backfillSkips,
   captureRules,
   decide,
+  forgetBackfillsGone,
   freeze,
   historyFacts,
   identifySafely,
   keepHistory,
-  placeOf,
+  keepPlaces,
+  markExcluded,
+  placeKeys,
+  placesAgreeing,
   readHead,
+  readSpool,
   readState,
+  recordBackfillSkip,
   resolveLabels,
   type ScanCache,
   type SessionState,
@@ -141,7 +148,8 @@ export interface UploadReport {
   /** Sessions `--limit` left out of a real run. */
   overLimit?: number;
   /** The run was cancelled: how many of the sessions it added it forgot unsent. */
-  cancelled?: { forgotten: number };
+  /** `skipped`: sessions an earlier backfill skipped, left to a later run again. */
+  cancelled?: { forgotten: number; skipped?: number };
   signIn?: string;
   held?: string;
 }
@@ -335,7 +343,13 @@ function emitReport(
     {
       sessions: outcomes,
       ...(report.overLimit ? { over_limit: report.overLimit } : {}),
-      ...(report.cancelled ? { cancelled: true, forgotten: report.cancelled.forgotten } : {}),
+      ...(report.cancelled
+        ? {
+            cancelled: true,
+            forgotten: report.cancelled.forgotten,
+            ...(report.cancelled.skipped ? { skipped_again: report.cancelled.skipped } : {}),
+          }
+        : {}),
       ...(signIn ? { sign_in: signIn, held: held as string } : {}),
     },
     () => [
@@ -372,7 +386,7 @@ function emitReport(
         : []),
       ...(report.cancelled
         ? [
-            `${style.status("Cancelled", "warn")}: ${report.cancelled.forgotten} session${report.cancelled.forgotten === 1 ? "" : "s"} not sent and forgotten; what was sent stays`,
+            `${style.status("Cancelled", "warn")}: ${report.cancelled.forgotten} session${report.cancelled.forgotten === 1 ? "" : "s"} not sent and forgotten${report.cancelled.skipped ? `, ${report.cancelled.skipped} previously skipped ${report.cancelled.skipped === 1 ? "session was" : "sessions were"} left for a later run` : ""}; what was sent stays`,
           ]
         : []),
     ],
@@ -417,14 +431,23 @@ async function upload(
         });
     }
   }
+  // Session ids in each store `--all` read whole, to forget backfill records of chats gone from it.
+  const inStore = new Map<string, Set<string>>();
+  const skippedBefore = options.all ? backfillSkips(readState(paths)) : new Map<string, string>();
   if (options.all || options.sinceMs !== undefined) {
     // `--all`: from the epoch, so every transcript the agents still keep, however old.
     const floor = options.all ? 0 : now.getTime() - (options.sinceMs as number);
     for (const agent of agents) {
+      let read = true;
       const found = await sweepAgent(agent, host, floor, {
-        onProblem: (problem) =>
-          outcomes.push({ path: agent.name, result: "skipped", reason: problem }),
+        onProblem: (problem) => {
+          read = false;
+          outcomes.push({ path: agent.name, result: "skipped", reason: problem });
+        },
       });
+      if (options.all && agent.stored && read) {
+        inStore.set(agent.name, new Set(found.map((f) => f.info.session_id)));
+      }
       for (const f of found)
         candidates.push({
           path: f.path,
@@ -445,6 +468,14 @@ async function upload(
   // What candidates' histories learned of parents the state knows (a parent link read from a log).
   const parents = new Map<string, SessionState>();
   const stopped: { session: SessionState; offset: number }[] = [];
+  // Judged sessions' folders, and new sessions a rule skipped: recorded so a later run holds
+  // them once their repo is gone.
+  const recorded = new Map<string, Record<string, string>>();
+  const leftOut: SessionState[] = [];
+  // Earlier backfill skips this run picks: a cancel puts back those it didn't send.
+  const reopened = new Map<string, string>();
+  // Known sessions the exclude list skipped: kept out for good, as the uploader would.
+  const excluded = new Map<string, Parameters<typeof markExcluded>[1] & { reason: string }>();
   const seen = new Set<string>();
   let overLimit = 0;
   let alreadyStored = 0;
@@ -487,16 +518,17 @@ async function upload(
     }
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;
-    const place = placeOf(cwd);
-    const decision = decide(
-      {
-        rules: snapshot.rules,
-        ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        ...historyFacts(agent, history, now),
-        ...(info.started_at ? { started: info.started_at } : {}),
-      },
-      host.platform,
-    );
+    const { read, ...facts } = historyFacts(agent, history, now);
+    const place = facts.place;
+    const places = placeKeys(read);
+    if (!dryRun && places) recorded.set(key, places);
+    const input = {
+      rules: snapshot.rules,
+      ...(snapshot.error ? { rulesError: snapshot.error } : {}),
+      ...facts,
+      ...(info.started_at ? { started: info.started_at } : {}),
+    };
+    const decision = decide(input, host.platform);
     if (!decision.capture) {
       outcomes.push({ path, key, result: "skipped", reason: decision.reason });
       if (!dryRun && decision.frozen !== undefined && !known?.frozen) {
@@ -511,6 +543,26 @@ async function upload(
             last_seen: now.toISOString(),
           },
         });
+      }
+      if (!dryRun && known && decision.excluded) {
+        excluded.set(key, { ...decision.excluded, reason: decision.reason });
+      }
+      // Recorded with this run's flags and left to a later run (`backfill_skipped`).
+      if (!dryRun && !known && decision.frozen === undefined && (places || decision.excluded)) {
+        const at = now.toISOString();
+        const session: SessionState = {
+          agent: agent.name,
+          session_id: info.session_id,
+          ...(keep ? {} : { path }),
+          ...learned(history.session),
+          first_seen: at,
+          last_seen: at,
+          left_out: at,
+          backfill_skipped: at,
+          ...(options.private ? { visibility: "owner" as const } : {}),
+        };
+        if (decision.excluded) markExcluded(session, decision.excluded, decision.reason, at);
+        leftOut.push(session);
       }
       continue;
     }
@@ -543,6 +595,7 @@ async function upload(
     }
     if (dryRun) continue;
     keys.set(key, path);
+    if (known?.backfill_skipped !== undefined) reopened.set(key, known.backfill_skipped);
     // A session no hook saw: its labels come from this environment and the folder its
     // transcript names. A session already known keeps the ones it has.
     let labels: Record<string, string> | undefined;
@@ -599,6 +652,7 @@ async function upload(
       const session = st.sessions[key];
       if (session) keepHistory(session, found);
     }
+    for (const session of leftOut) recordBackfillSkip(st, session);
     for (const addition of additions) {
       const key = sessionKey(addition.agent, addition.session_id);
       const session = st.sessions[key] ?? addition;
@@ -608,12 +662,29 @@ async function upload(
         session.visibility = addition.visibility;
       }
       keepHistory(session, addition);
+      delete session.backfill_skipped;
       delete session.error;
       delete session.next_attempt_at;
       delete session.failures;
       delete session.held_at_size;
       st.sessions[key] = session;
     }
+    // A hook's record still in the spool came first: the repo it names for a folder is the one
+    // to compare with, not this run's reading (the uploader takes the spool only later).
+    for (const { entry } of readSpool(paths).items) {
+      if (entry.kind !== "capture" && entry.kind !== "seen" && entry.kind !== "paused") continue;
+      const session = st.sessions[sessionKey(entry.agent, entry.session_id)];
+      if (session) keepPlaces(session, placesAgreeing(st, session, entry.places));
+    }
+    for (const [key, places] of recorded) {
+      const session = st.sessions[key];
+      if (session) keepPlaces(session, places);
+    }
+    for (const [key, { reason, ...entry }] of excluded) {
+      const session = st.sessions[key];
+      if (session) markExcluded(session, entry, reason, now.toISOString());
+    }
+    forgetBackfillsGone(st, skippedBefore, inStore);
   });
 
   // Cancelled: the sessions this run added that no uploader has started on leave the state, so
@@ -624,6 +695,7 @@ async function upload(
   const forgetUnsent = async () => {
     if (!signal?.aborted || cancelled) return;
     const forgotten = new Set<string>();
+    const leftAgain = new Set<string>();
     await updateState(paths, (st) => {
       for (const key of added) {
         const s = st.sessions[key];
@@ -632,10 +704,20 @@ async function upload(
           forgotten.add(key);
         }
       }
-      return forgotten.size > 0;
+      for (const [key, at] of reopened) {
+        const s = st.sessions[key];
+        if (s && !s.secret && !s.sent && !s.stored && s.backfill_skipped === undefined) {
+          s.backfill_skipped = at;
+          leftAgain.add(key);
+        }
+      }
+      return forgotten.size + leftAgain.size > 0;
     });
-    cancelled = { forgotten: forgotten.size };
-    for (const key of forgotten) {
+    cancelled = {
+      forgotten: forgotten.size,
+      ...(leftAgain.size > 0 ? { skipped: leftAgain.size } : {}),
+    };
+    for (const key of [...forgotten, ...leftAgain]) {
       outcomes.push({ path: keys.get(key) as string, key, result: "cancelled" });
       keys.delete(key);
     }
@@ -722,14 +804,14 @@ async function upload(
           ? EXIT.failure
           : unreachable
             ? EXIT.unavailable
-            : cancelled && cancelled.forgotten > 0
+            : cancelled && cancelled.forgotten + (cancelled.skipped ?? 0) > 0
               ? CANCELLED_EXIT
               : EXIT.ok;
   return {
     code,
     outcomes,
     ...(overLimit > 0 ? { overLimit } : {}),
-    ...(cancelled && cancelled.forgotten > 0 ? { cancelled } : {}),
+    ...(cancelled && cancelled.forgotten + (cancelled.skipped ?? 0) > 0 ? { cancelled } : {}),
     ...(signIn ? { signIn, held: held as string } : {}),
   };
 }

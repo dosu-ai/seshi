@@ -488,6 +488,20 @@ describe("the org's exclude list (capture.exclude)", () => {
     expect(folderRule(nested, twice, "linux")?.path).toBe("/home/me/work");
   });
 
+  it("holds a session whose folder no longer reads as the repo seshi first saw it in", () => {
+    // A worktree of ~/payroll, removed since: now a folder in no repo.
+    const wt = "/home/me/.copilot/repos/copilot-worktrees/payroll/b1";
+    const moved = decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, toggle: "on" });
+    expect(moved).toEqual({
+      capture: false,
+      level: "unknown",
+      reason: `${wt} is no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume it, accept where it is now with seshi capture resend --session <id> --release, or start a new session`,
+    });
+    // An exclusion that matches as it is now still decides, for good.
+    const out: CaptureRules = { ...DEFAULT_RULES, exclude: [folder("/home/me/.copilot")] };
+    expect(decide({ rules: out, place: { cwd: wt }, moved: wt }).excluded).toBeDefined();
+  });
+
   const exclude: CaptureRules = {
     ...DEFAULT_RULES,
     paths: [{ path: "/work", capture: true }],
