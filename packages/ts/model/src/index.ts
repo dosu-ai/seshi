@@ -59,6 +59,7 @@ export type {
   HeadValue,
   JsonObject,
   NormalizedTranscript,
+  NormalizeHints,
 } from "./format-adapter";
 export type {
   Caller,
