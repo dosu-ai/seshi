@@ -65,6 +65,11 @@ export function withOurHooks(
   return out;
 }
 
+/** Sets `key` as `out`'s own entry: plain assignment of `__proto__`, which JSON can hold as an
+ * event, would change `out`'s prototype instead. */
+const put = (out: Json, key: string, value: unknown) =>
+  Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+
 /** `table` without seshi's hooks. Only a group or event this empties goes; one already empty, or
  * one it cannot read, stays. `touched`: whether any hook went. */
 export function withoutOurHooks(table: Json, ours: OwnHook): { table: Json; touched: boolean } {
@@ -72,7 +77,7 @@ export function withoutOurHooks(table: Json, ours: OwnHook): { table: Json; touc
   let touched = false;
   for (const [event, groups] of Object.entries(table)) {
     if (!Array.isArray(groups)) {
-      out[event] = groups;
+      put(out, event, groups);
       continue;
     }
     const kept: unknown[] = [];
@@ -90,7 +95,7 @@ export function withoutOurHooks(table: Json, ours: OwnHook): { table: Json; touc
       touched = true;
       if (left.length > 0) kept.push({ ...(group as Json), hooks: left });
     }
-    if (kept.length > 0 || groups.length === 0) out[event] = kept;
+    if (kept.length > 0 || groups.length === 0) put(out, event, kept);
   }
   return { table: out, touched };
 }

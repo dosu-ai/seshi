@@ -86,6 +86,19 @@ describe("a hook table in Claude Code's shape", () => {
     });
   });
 
+  it("keeps an event named __proto__ as an entry of its own", () => {
+    const table = JSON.parse(
+      '{"__proto__":[{"hooks":[{"command":"theirs"}]}],"Stop":[{"hooks":[{"command":"ours"}]}]}',
+    );
+    const out = withoutOurHooks(table, ours);
+    expect(out.touched).toBe(true);
+    expect(Object.getPrototypeOf(out.table)).toBe(Object.prototype);
+    expect(JSON.parse(JSON.stringify(out.table))).toEqual(
+      JSON.parse('{"__proto__":[{"hooks":[{"command":"theirs"}]}]}'),
+    );
+    expect(JSON.stringify(out.table)).toBe('{"__proto__":[{"hooks":[{"command":"theirs"}]}]}');
+  });
+
   it("lists an event's hooks and the events with seshi's", () => {
     const table = { Stop: [{ hooks: [theirs] }, null, { hooks: [{ command: "ours" }] }], End: "x" };
     expect(eventHooks(table, "Stop")).toEqual([theirs, { command: "ours" }]);
