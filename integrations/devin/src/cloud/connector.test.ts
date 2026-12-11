@@ -533,6 +533,9 @@ describe("devin-cloud source", () => {
     ctx.exclude = ["github.com/acme/secret"];
     await ctx.poll();
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-child2"]);
+    // The parent and its child, each counted.
+    expect(ctx.excludedCount).toBe(2);
+    expect(ctx.logs.some((l) => l.startsWith("session devin-parent1: not stored"))).toBe(true);
     expect(devin.lookups.sort()).toEqual(["devin-parent1", "devin-theirs"]);
     // Another member's session is never opened.
     expect(devin.replays).not.toContain("devin-theirs");

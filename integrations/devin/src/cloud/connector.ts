@@ -317,6 +317,13 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           const read = await client.replay(parent);
           const repos = namedRepos(read.updates, read.session);
           const by = ctx.excludedBy?.(matchable(repos));
+          if (by !== undefined) {
+            tally.excluded++;
+            ctx.excluded?.();
+            ctx.log.info(
+              `session ${parent}: not stored, the org excludes ${by} ([capture] exclude)`,
+            );
+          }
           // Kept, so its other children need not read it again; it is still read in full once
           // it has activity in the listing.
           const at = ctx.now().toISOString();
