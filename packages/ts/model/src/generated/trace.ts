@@ -56,7 +56,7 @@ export interface TraceTextRecord {
   timestamp: string;
   id?: RecordId;
   llm_call?: LlmCallRef;
-  /** User records only: the agent or a plugin added this text to the user's turn, not the member (an OpenCode part marked `synthetic`, a pi extension's custom message). The model saw it. */
+  /** Text added by the harness or a plugin, including notices and injected user context. */
   synthetic?: true;
   /** User records only: how many injected items the integrator that added them asked seshi to leave out (`session_capture.omit`), here. Their text is not stored: the record's content is empty. */
   omitted?: number;
@@ -68,6 +68,8 @@ export interface TraceTextRecord {
 export interface TraceAssistantRecord {
   role: "assistant";
   content: string | null;
+  /** The harness added this notice to an assistant turn. */
+  synthetic?: true;
   tool_calls?: TraceToolCall[];
   timestamp: string;
   id?: RecordId;
@@ -295,6 +297,7 @@ export const JSON_SCHEMA = {
       properties: {
         role: { const: "assistant" },
         content: { type: ["string", "null"] },
+        synthetic: { const: true },
         tool_calls: { type: "array", items: { $ref: "#/$defs/TraceToolCall" } },
         timestamp: { type: "string" },
         id: { $ref: "#/$defs/RecordId" },

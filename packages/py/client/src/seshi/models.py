@@ -35,6 +35,8 @@ Format = Literal[
     "codex",
     "copilot-cli",
     "cursor",
+    "devin",
+    "droid",
     "opencode",
     "pi",
     "gemini-cli",
@@ -574,6 +576,7 @@ class TextRecord(Response):
 
 
 class AssistantRecord(Response):
+    synthetic: bool | None = None
     role: Literal["assistant"]
     content: str | None
     tool_calls: list[ToolCall] | None = None

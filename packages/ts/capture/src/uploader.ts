@@ -30,6 +30,7 @@ import {
   type Upload,
   VERSION,
 } from "@seshi/model";
+import { pruneTraced } from "./current";
 import { appendLog } from "./files";
 import {
   type History,
@@ -230,6 +231,8 @@ interface UploadProgress extends PassProgress {
 }
 
 const SECOND = 1000;
+/** How many embedded sessions a retraction retracts at once. */
+const RETRACT_AT_ONCE = 8;
 
 const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -464,6 +467,8 @@ interface Sent {
   result: StoreSessionResult;
   redacted: { text: string; carried?: Record<string, unknown> };
   keptLength: boolean;
+  /** The sessions the upload embeds (`CaptureAgent.embedded`). */
+  embedded?: string[];
 }
 
 /** What an answer leads to: the state changes to save after it, in order, then whether to send
@@ -1204,9 +1209,10 @@ export class Uploader {
             delete session.path;
           }
         }
-        // An excluded session with no file of its own (one in an agent's database) stays recorded:
-        // forgotten, a later sweep would find it as new and judge it again.
-        if (!session.path && session.excluded) continue;
+        // An excluded session with no file of its own (one in an agent's database), or one turned
+        // off in an agent with its own store, stays recorded: forgotten, a later sweep would find
+        // it as new and judge it again.
+        if (this.resurfaces(session)) continue;
         // So does a backfill record with no file: `seshi upload --all` forgets it.
         if (!session.path && session.backfill_skipped !== undefined) continue;
         // So does one with records and no local copy while its agent's store may still have it:
@@ -1224,6 +1230,7 @@ export class Uploader {
     });
     if (additions.length > 0) this.log(`sweep found ${additions.length} session(s)`);
     this.pruneKept(readState(this.paths), snapshot, now);
+    pruneTraced(this.paths, now);
     return additions.length;
   }
 
@@ -1375,6 +1382,16 @@ export class Uploader {
     }
     if (history.session === session) return session;
     return (await this.save(key, (s) => keepHistory(s, history.session))) ?? history.session;
+  }
+
+  /** Keeps a decision on a session seshi has no copy of (one in an agent's database, kept out by
+   * the exclude list or the server, or turned off): forgotten, the sweep would find it in the
+   * store again and judge it as new. */
+  private resurfaces(session: SessionState): boolean {
+    return (
+      (!session.path && session.excluded !== undefined) ||
+      (session.toggle === "off" && this.agents.get(session.agent)?.stored !== undefined)
+    );
   }
 
   private off(state: CaptureState, session: SessionState): boolean {
@@ -1911,11 +1928,27 @@ export class Uploader {
           ? { replace: true }
           : {}),
     };
+    // Embedded sessions are recorded before sending, so a retraction finds them though the answer
+    // is lost. If they cannot be listed the upload waits: it could not be retracted whole.
+    let embedded: string[] | undefined;
+    if (agent.embedded) {
+      try {
+        embedded = await agent.embedded(redacted.text, upload.session_id);
+      } catch (err) {
+        throw new Error(`could not list the sessions it embeds: ${message(err)}`);
+      }
+      const ids = embedded;
+      if (ids.length > 0) {
+        await this.save(key, (s) => {
+          s.embedded = [...new Set([...(s.embedded ?? []), ...ids])];
+        });
+      }
+    }
     const result = await (await this.getSink()).ingest(
       upload,
       replacing || rebuild ? { retractSecret: secret } : {},
     );
-    return { result, redacted, keptLength };
+    return { result, redacted, keptLength, ...(embedded?.length ? { embedded } : {}) };
   }
 
   private onAccepted(attempt: Attempt, sent: Sent, path: string, retry: Retry): Handled {
@@ -1931,6 +1964,9 @@ export class Uploader {
             s.stored_at = s.uploaded_at;
           }
           s.stored = stored;
+          if (stored && sent.embedded) {
+            s.embedded = [...new Set([...(s.embedded ?? []), ...sent.embedded])];
+          }
           s.last_status = result.status;
           s.uploaded_at = now;
           if (result.status === "stored") s.stored_at = now;
@@ -2067,6 +2103,7 @@ export class Uploader {
       if (s.sent) s.generation = (s.generation ?? 0) + 1;
       for (const field of [
         "secret",
+        "embedded",
         "sent",
         "stored",
         "file_offset",
@@ -2095,6 +2132,15 @@ export class Uploader {
     }
     try {
       const sink = await this.getSink();
+      // Embedded sessions first, under the same secret; on a retry those gone answer absent.
+      const embedded = session.embedded ?? [];
+      for (let i = 0; i < embedded.length; i += RETRACT_AT_ONCE) {
+        await Promise.all(
+          embedded
+            .slice(i, i + RETRACT_AT_ONCE)
+            .map((id) => sink.retract(agent.format, id, session.secret as string)),
+        );
+      }
       const outcome = await sink.retract(agent.format, uploadId(session), session.secret);
       if (outcome === "absent" && session.stored) {
         const text = `${uploadId(session)} was stored from here, but the server has no such session for this credential's owner (was it uploaded under another username?); remove it with seshi sessions rm, or ask an admin`;

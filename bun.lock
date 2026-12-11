@@ -18,6 +18,7 @@
         "@seshi/formats": "workspace:*",
         "@seshi/instance": "workspace:*",
         "@seshi/integration-claude-code": "workspace:*",
+        "@seshi/integration-devin": "workspace:*",
         "@seshi/integration-opencode": "workspace:*",
         "@seshi/kit": "workspace:*",
         "@seshi/lance": "workspace:*",
@@ -63,6 +64,8 @@
         "@seshi/integration-copilot-cli": "workspace:*",
         "@seshi/integration-cursor": "workspace:*",
         "@seshi/integration-datadog-trajectory": "workspace:*",
+        "@seshi/integration-devin": "workspace:*",
+        "@seshi/integration-droid": "workspace:*",
         "@seshi/integration-gemini-cli": "workspace:*",
         "@seshi/integration-opencode": "workspace:*",
         "@seshi/integration-pi": "workspace:*",
@@ -127,6 +130,22 @@
     },
     "integrations/datadog-trajectory": {
       "name": "@seshi/integration-datadog-trajectory",
+      "dependencies": {
+        "@seshi/formats": "workspace:*",
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
+      },
+    },
+    "integrations/devin": {
+      "name": "@seshi/integration-devin",
+      "dependencies": {
+        "@seshi/formats": "workspace:*",
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
+      },
+    },
+    "integrations/droid": {
+      "name": "@seshi/integration-droid",
       "dependencies": {
         "@seshi/formats": "workspace:*",
         "@seshi/kit": "workspace:*",
@@ -230,7 +249,7 @@
     },
     "packages/ts/model": {
       "name": "@seshi/model",
-      "version": "0.59.1",
+      "version": "0.60.0",
       "dependencies": {
         "@letta-ai/trajectory": "^0.4.4",
       },
@@ -399,13 +418,13 @@
 
     "@lancedb/lancedb-darwin-arm64": ["@lancedb/lancedb-darwin-arm64@0.42.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-kP7g9vMPfGsCmmE5chX+3Q+PVguO+VErUi0tVqVXIprv06AbDmF4S8qvyLXDnOAcT7xLuRzVKnAfO/EuU6N3yg=="],
 
-    "@lancedb/lancedb-linux-arm64-gnu": ["@lancedb/lancedb-linux-arm64-gnu@0.42.1", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-ZVUjHek0BnaY1QuwIzWWD+MPNHdMu9u3au44m8mLp5B/iiV1ZEB/rw4C//Eunp6emrCg2HN0VjehVNcz/Mna4g=="],
+    "@lancedb/lancedb-linux-arm64-gnu": ["@lancedb/lancedb-linux-arm64-gnu@0.42.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-ZVUjHek0BnaY1QuwIzWWD+MPNHdMu9u3au44m8mLp5B/iiV1ZEB/rw4C//Eunp6emrCg2HN0VjehVNcz/Mna4g=="],
 
-    "@lancedb/lancedb-linux-arm64-musl": ["@lancedb/lancedb-linux-arm64-musl@0.42.1", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-rWBNw8sSqXyY78TVfoU7bzVXZWrISLjNsDhsPf/urDnQWZfO6KAjv7TZf2t04v7rnnuOekO8dTr3Q5UFZsVlAw=="],
+    "@lancedb/lancedb-linux-arm64-musl": ["@lancedb/lancedb-linux-arm64-musl@0.42.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-rWBNw8sSqXyY78TVfoU7bzVXZWrISLjNsDhsPf/urDnQWZfO6KAjv7TZf2t04v7rnnuOekO8dTr3Q5UFZsVlAw=="],
 
-    "@lancedb/lancedb-linux-x64-gnu": ["@lancedb/lancedb-linux-x64-gnu@0.42.1", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-sVnv0hLQycNJIVfdqrPT3nDDlR5TJswHzOPrxMTW4NCN6sd4OSLRC7HwM8IE2ZIZF+vG1ath2FewC3L3z44jCw=="],
+    "@lancedb/lancedb-linux-x64-gnu": ["@lancedb/lancedb-linux-x64-gnu@0.42.1", "", { "os": "linux", "cpu": "x64" }, "sha512-sVnv0hLQycNJIVfdqrPT3nDDlR5TJswHzOPrxMTW4NCN6sd4OSLRC7HwM8IE2ZIZF+vG1ath2FewC3L3z44jCw=="],
 
-    "@lancedb/lancedb-linux-x64-musl": ["@lancedb/lancedb-linux-x64-musl@0.42.1", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-VzsxdqabKPG3+nEwUfFlZ/lWTIXS5aHENGFfiwWVn82u72sPDUjepDWaGMnbhc4UCmyhyQWReCWiq4dDaozXlA=="],
+    "@lancedb/lancedb-linux-x64-musl": ["@lancedb/lancedb-linux-x64-musl@0.42.1", "", { "os": "linux", "cpu": "x64" }, "sha512-VzsxdqabKPG3+nEwUfFlZ/lWTIXS5aHENGFfiwWVn82u72sPDUjepDWaGMnbhc4UCmyhyQWReCWiq4dDaozXlA=="],
 
     "@lancedb/lancedb-win32-arm64-msvc": ["@lancedb/lancedb-win32-arm64-msvc@0.42.1", "", { "os": "win32", "cpu": "arm64" }, "sha512-njd4+uy9cnKVV2UHSckX+Dy7MFfBvedouqvNAQxpalnbqWQM3emsnm8n6x6zAZl/CwzQpI8scnF23a9hkbK1pQ=="],
 
@@ -524,6 +543,10 @@
     "@seshi/integration-cursor": ["@seshi/integration-cursor@workspace:integrations/cursor"],
 
     "@seshi/integration-datadog-trajectory": ["@seshi/integration-datadog-trajectory@workspace:integrations/datadog-trajectory"],
+
+    "@seshi/integration-devin": ["@seshi/integration-devin@workspace:integrations/devin"],
+
+    "@seshi/integration-droid": ["@seshi/integration-droid@workspace:integrations/droid"],
 
     "@seshi/integration-gemini-cli": ["@seshi/integration-gemini-cli@workspace:integrations/gemini-cli"],
 

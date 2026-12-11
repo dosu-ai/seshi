@@ -27,6 +27,13 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HttpSeshi } from "@seshi/client";
 import {
+  addDevinNodes,
+  type DevinSessionRows,
+  devinFixture,
+  devinMessage,
+  writeDevinDb,
+} from "@seshi/integration-devin/testing";
+import {
   addOpencodeTurn,
   type OpencodeExport,
   opencodeSessionAt,
@@ -1381,6 +1388,38 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect(state().agents.codex).toBeUndefined();
   });
 
+  it("preserves a hand-edited Droid hook until its launcher is identified", async () => {
+    const run = (action: string, ...flags: string[]) =>
+      machine.seshi(["capture", action, "droid", ...flags]);
+    expect((await run("install")).code).toBe(0);
+    const path = join(machine.dir, ".factory", "settings.local.json");
+    const settings = JSON.parse(readFileSync(path, "utf8"));
+    const launcher = "env FOO=1 seshi";
+    settings.hooks.Stop[0].hooks[0].command = `${launcher} hook droid Stop`;
+    const edited = JSON.stringify(settings);
+    writeFileSync(path, edited);
+    expect((await run("install")).code).not.toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(edited);
+    expect((await run("uninstall", "--command", launcher)).code).toBe(0);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("preserves a hand-edited Devin hook until its launcher is identified", async () => {
+    const run = (action: string, ...flags: string[]) =>
+      machine.seshi(["capture", action, "devin", ...flags]);
+    expect((await run("install")).code).toBe(0);
+    const path = join(machine.dir, "config", "devin", "config.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    const launcher = "env FOO=1 seshi";
+    config.hooks.Stop[0].hooks[0].command = `${launcher} hook devin Stop`;
+    const edited = JSON.stringify(config);
+    writeFileSync(path, edited);
+    expect((await run("install")).code).not.toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(edited);
+    expect((await run("uninstall", "--command", launcher)).code).toBe(0);
+    expect(JSON.parse(readFileSync(path, "utf8")).hooks).toBeUndefined();
+  });
+
   it("restores a default notifier chained by a custom Codex launcher", async () => {
     const dir = join(machine.dir, ".codex");
     mkdirSync(dir, { recursive: true });
@@ -1748,6 +1787,8 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       ["codex", false],
       ["copilot-cli", false],
       ["cursor", true],
+      ["devin", false],
+      ["droid", false],
       ["opencode", false],
       ["pi", false],
     ]);
@@ -2451,6 +2492,99 @@ describe("seshi upload (F8.1)", () => {
     expect(await stored(moved)).toBeNull();
   });
 
+  it("captures a Droid session and its subagent through Droid's hooks, the subagent linked", async () => {
+    const main = "601ab5bf-c2ff-4805-8f1d-a33c1b66bc28";
+    const sub = "4e61eb71-a405-4b43-b323-e13e3866a53e";
+    const folder = join(machine.dir, ".factory", "sessions", project.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(folder, { recursive: true });
+    const log = (id: string, fixture: string) => {
+      const path = join(folder, `${id}.jsonl`);
+      writeFileSync(path, transcript(fixture).replaceAll("/repo/calc", project));
+      return path;
+    };
+    const mainLog = log(main, "droid-session.droid.jsonl");
+    const subLog = log(sub, "droid-subagent.droid.jsonl");
+    const droid = (event: string, payload: Record<string, unknown>) =>
+      machine.seshi(["hook", "droid", event], {
+        stdin: JSON.stringify({ cwd: project, hook_event_name: event, ...payload }),
+      });
+    // As Droid 1.29 ran them: the subagent's turn ends in its own session, then both end.
+    for (const [event, payload] of [
+      ["SubagentStop", { session_id: sub, transcript_path: subLog, calling_session_id: main }],
+      ["SessionEnd", { session_id: sub, transcript_path: subLog }],
+      ["Stop", { session_id: main, transcript_path: mainLog }],
+      ["SessionEnd", { session_id: main, transcript_path: mainLog }],
+    ] as const) {
+      const run = await droid(event, payload);
+      expect(run.code, run.err).toBe(0);
+    }
+    expect((await daemon()).summary).toMatchObject({ uploaded: 2 });
+    const storedDroid = (id: string) => getSession(server.instance.store, OWNER, "droid", id);
+    expect(await storedDroid(main)).toMatchObject({ status: "stored", project: "app" });
+    expect(await storedDroid(sub)).toMatchObject({ status: "stored", parent_session_id: main });
+  });
+
+  it("captures a Devin session and its subagent from Devin's database, and a turn no hook announced", async () => {
+    const data = join(machine.dir, ".local", "share", "devin", "cli");
+    const db = join(data, "sessions.db");
+    const rows = JSON.parse(
+      JSON.stringify(devinFixture("dawn-lilac")).replaceAll("/Users/dev/code/calc", project),
+    ) as DevinSessionRows;
+    // The recording, moved to an hour ago: `upload --since 1d` below counts from its start.
+    const shift = Math.floor(Date.now() / 1000) - 3600 - rows.session.created_at;
+    rows.session.created_at += shift;
+    rows.session.last_activity_at += shift;
+    for (const node of rows.message_nodes) node.created_at += shift;
+    for (const head of rows.subagent_heads) head.updated_at += shift;
+    writeDevinDb(db, [rows]);
+    writeFileSync(join(data, "installation_id"), "3fa2c1d0-0000-4000-8000-000000000000");
+    const key = "dawn-lilac.3fa2c1d0";
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    const env = { DEVIN_PROJECT_DIR: project, DEVIN_TRACEPARENT: traceparent };
+    const devin = (event: string, payload: Record<string, unknown>) =>
+      machine.seshi(["hook", "devin", event], {
+        stdin: JSON.stringify({ hook_event_name: event, session_id: "dawn-lilac", ...payload }),
+        env,
+      });
+    for (const [event, payload] of [
+      ["SessionStart", { source: "startup" }],
+      ["Stop", { stop_hook_active: false }],
+      ["SessionEnd", { reason: "other" }],
+    ] as const) {
+      const run = await devin(event, payload);
+      expect(run.code, run.err).toBe(0);
+    }
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    const storedDevin = (id: string) => getSession(server.instance.store, OWNER, "devin", id);
+    expect(await storedDevin(key)).toMatchObject({ status: "stored", project: "app" });
+    expect(await storedDevin(`${key}/95c17052`)).toMatchObject({
+      status: "stored",
+      parent_session_id: key,
+    });
+    // A command Devin runs, from Claude Code's shell, finds Devin's session by the run's trace.
+    const status = await machine.seshi(["capture", "status", "--session", "--agent", "devin"], {
+      env: { DEVIN_TRACEPARENT: traceparent, SESHI_SESSION_ID: "s9", SESHI_AGENT: "claude-code" },
+    });
+    expect(status.out).toContain(`session devin ${key}: capture is on`);
+    // A resumed turn whose hooks did not run: the sweep sends it, once.
+    const now = Math.floor(Date.now() / 1000);
+    addDevinNodes(db, "dawn-lilac", [
+      devinMessage(100, 69, "user", "And divide?", now),
+      devinMessage(101, 100, "assistant", "divide(a, b) added.", now),
+    ]);
+    const sweep = () => machine.seshi(["upload", "--since", "1d", "--agent", "devin"]);
+    const first = await sweep();
+    expect(first.code, first.err).toBe(0);
+    expect(first.out).toContain(`uploaded devin:${key}`);
+    const second = await sweep();
+    expect(second.out).toContain(`up to date devin:${key}`);
+    const exported = await machine.seshi(["sessions", "export", `devin/${key}`]);
+    const prompts = (JSON.parse(exported.out).records as { role: string; content: unknown }[])
+      .filter((r) => r.role === "user")
+      .map((r) => r.content);
+    expect(prompts.filter((p) => p === "And divide?")).toHaveLength(1);
+  });
+
   it("keeps --private for a session a hook recorded but did not send yet", async () => {
     // As a hook's spool entry leaves it once taken in: known, with nothing sent.
     mkdirSync(stateDir(), { recursive: true });
@@ -2853,6 +2987,28 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     writeOpencodeDb(database(), []);
     await all();
     expect(state().sessions["opencode:ses_skip"]).toBeUndefined();
+  });
+
+  it("keeps a session turned off after its upload, so later sweeps send it no more", async () => {
+    writeOpencodeDb(database(), [session("ses_gone", Date.now() - DAY)]);
+    expect(await upload()).toEqual([expect.objectContaining({ result: "uploaded" })]);
+    const off = await machine.seshi([
+      "capture",
+      "off",
+      "--session",
+      "ses_gone",
+      "--agent",
+      "opencode",
+    ]);
+    expect(off.code, off.err).toBe(0);
+    expect((await daemon()).summary).toMatchObject({ retracted: 1 });
+    expect((await storedOpencode("ses_gone"))?.status).toBe("redacted");
+    // A pass whose sweep would forget it, then a sweep of the database that would find it again.
+    expect((await daemon()).code).toBe(0);
+    expect(await upload()).toEqual([expect.objectContaining({ result: "skipped" })]);
+    expect((await storedOpencode("ses_gone"))?.status).toBe("redacted");
+    const state = JSON.parse(readFileSync(join(stateDir(), "state.json"), "utf8"));
+    expect(state.sessions["opencode:ses_gone"]).toMatchObject({ toggle: "off", retract: "done" });
   });
 
   it("writes no copy of a session that is not captured", async () => {

@@ -17,6 +17,7 @@ export type {
   HeadValue,
   JsonObject,
   NormalizedTranscript,
+  NormalizeHints,
   ReceivedSpan,
   SpanAdapter,
   SpanAttribute,
@@ -53,9 +54,11 @@ export {
   payloadObject,
   type StoredSession,
   type SweepPath,
+  stringAfter,
   stringField,
   type TranscriptComposer,
   type TranscriptInfo,
+  traceparentId,
 } from "./capture";
 export { type ClaudeStyleHooks, claudeStyleHooks, type HookEventRole } from "./claude-hooks";
 export {
@@ -83,6 +86,15 @@ export {
   writeFileAtomic,
   writeJsonConfig,
 } from "./files";
+export {
+  eventHooks,
+  eventsWithOurs,
+  hookTable,
+  type OwnHook,
+  withHookTable,
+  withOurHooks,
+  withoutOurHooks,
+} from "./hook-table";
 export {
   editJsonc,
   jsoncConfigText,

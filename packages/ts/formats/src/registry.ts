@@ -4,6 +4,7 @@ import type {
   FormatSplit,
   LlmCall,
   NormalizedRecord,
+  NormalizeHints,
   Normalizer,
   PullRequestLink,
 } from "@seshi/model";
@@ -54,6 +55,7 @@ export interface NormalizeInput {
   source: string;
   transcript: string;
   chunk?: Chunk;
+  hints?: NormalizeHints;
 }
 
 export interface NormalizeOptions {
@@ -106,6 +108,11 @@ export class FormatRegistry {
     return this.adapters.get(source)?.chunkable !== false;
   }
 
+  /** The session `transcript`, a log in `source`, says started it. */
+  parentOf(source: string, transcript: string): string | undefined {
+    return this.adapters.get(source)?.parent?.(transcript);
+  }
+
   detect(sample: string): string | null {
     return detectFormat([...this.adapters.values()], sample);
   }
@@ -126,7 +133,7 @@ export class FormatRegistry {
   }
 
   normalize(input: NormalizeInput, options: NormalizeOptions = {}): NormalizeOutcome {
-    const { source, transcript, chunk } = input;
+    const { source, transcript, chunk, hints } = input;
     if (transcript.trim() === "") return { records: [], empty: true };
     try {
       const adapter = this.adapters.get(source);
@@ -135,7 +142,7 @@ export class FormatRegistry {
         records: raw,
         llm_calls,
         pull_requests: recorded,
-      } = asTranscript(adapter.normalize(transcript, chunk));
+      } = asTranscript(adapter.normalize(transcript, chunk, hints));
       // The URLs tool results print, read before any redaction (a repository whose tool calls
       // are redacted still records them); what a trace keeps is filtered after.
       const pull_requests = [...(recorded ?? []), ...pullRequestsInRecords(raw)];

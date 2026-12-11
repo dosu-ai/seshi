@@ -33,6 +33,7 @@ import {
   uploadId,
   within,
 } from "@seshi/capture";
+import { readTraced } from "@seshi/capture/fast";
 import { parseDuration } from "@seshi/config";
 import type { CaptureAgent, InstallContext, InstallStatus, PlannedFile } from "@seshi/kit";
 import {
@@ -41,6 +42,7 @@ import {
   expandTilde,
   handedTranscriptDir,
   normalCommandLine,
+  traceparentId,
 } from "@seshi/kit";
 import { type Account, openAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
@@ -181,13 +183,46 @@ function accountOrNone(ctx: CommandContext): Account | undefined {
   }
 }
 
+/** The sessions an agent's hooks recorded for a run (`HookResult.traced`). */
+export type TracedSessions = (agent: string, trace: string) => string[];
+
+export function tracedSessions(ctx: CommandContext): TracedSessions {
+  const { paths } = pathsOf(ctx);
+  return (agent, trace) => readTraced(paths, agent, trace);
+}
+
+/** Recent top-level sessions of `agent`, or any, that ran in `cwd` or a folder above it. */
+function recentHere(
+  state: CaptureState,
+  agent: string | undefined,
+  cwd: string,
+  now: Date,
+): SessionState[] {
+  return Object.values(state.sessions)
+    .filter(
+      (s) =>
+        (!agent || s.agent === agent) &&
+        s.parent_session_id === undefined &&
+        s.cwd !== undefined &&
+        within(cwd, s.cwd, process.platform) &&
+        now.getTime() - Date.parse(s.last_seen ?? s.first_seen) < 24 * 3600 * 1000,
+    )
+    .sort((a, b) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""));
+}
+
 export function resolveSession(
   args: Args,
   state: CaptureState,
   env: Record<string, string | undefined>,
   cwd: string,
   now: Date,
+  traced?: TracedSessions,
 ): { agent: string; id: string } | string {
+  // Devin's commands inherit the run's trace id, which its SessionStart hook recorded. It names
+  // the session only when one session recorded it.
+  const trace = traceparentId(env.DEVIN_TRACEPARENT);
+  const devinRun = trace && traced ? traced("devin", trace) : [];
+  const devin = devinRun.length === 1 ? devinRun[0] : undefined;
   // SESHI_SESSION_ID names a session of SESHI_AGENT. Another agent started from that agent's
   // shell (Copilot or Codex run from Claude Code) inherits both: asked about itself, it skips them.
   // Which of two agents runs inside the other can't be told from the environment: asked about
@@ -197,6 +232,7 @@ export function resolveSession(
       ...(env.SESHI_SESSION_ID && env.SESHI_AGENT ? [env.SESHI_AGENT] : []),
       ...(env.CODEX_THREAD_ID ? ["codex"] : []),
       ...(env.COPILOT_AGENT_SESSION_ID ? ["copilot-cli"] : []),
+      ...(devin ? ["devin"] : []),
     ];
     const agents = [...new Set(seen)];
     if (agents.length > 1) {
@@ -214,6 +250,22 @@ export function resolveSession(
   if (args.session === true && !id && copilot && (!agent || agent === "copilot-cli")) {
     id = copilot;
     agent = "copilot-cli";
+  }
+  if (args.session === true && !id && devin && (!agent || agent === "devin")) {
+    id = devin;
+    agent = "devin";
+  }
+  // A Devin run whose trace names no one session: it asks, rather than take another session of
+  // the folder for this one.
+  if (args.session === true && !id && trace && !devin && (!agent || agent === "devin")) {
+    if (devinRun.length > 1) {
+      return `which session? this Devin run was recorded for ${devinRun.join(", ")}: pass --session <id> --agent devin`;
+    }
+    const here = recentHere(state, "devin", cwd, now);
+    const listed = here
+      .slice(0, 5)
+      .map((s) => `${s.session_id} (last seen ${s.last_seen ?? s.first_seen})`);
+    return `which session? this Devin run's start was not recorded${listed.length > 0 ? `; Devin sessions here in the past day: ${listed.join(", ")}${here.length > 5 ? ", …" : ""}` : ""}: pass --session <id> --agent devin`;
   }
   // `--session claude-code/<id>`, as `sessions ls` and `share` print it: the agent and the id.
   const slash = typeof args.session === "string" ? args.session.indexOf("/") : -1;
@@ -235,16 +287,7 @@ export function resolveSession(
     if (agents.size === 1) agent = [...agents][0];
   }
   if (!id) {
-    const candidates = Object.values(state.sessions)
-      .filter(
-        (s) =>
-          (!agent || s.agent === agent) &&
-          s.parent_session_id === undefined &&
-          s.cwd !== undefined &&
-          within(cwd, s.cwd, process.platform) &&
-          now.getTime() - Date.parse(s.last_seen ?? s.first_seen) < 24 * 3600 * 1000,
-      )
-      .sort((a, b) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""));
+    const candidates = recentHere(state, agent, cwd, now);
     const recent = candidates[0];
     if (!recent) {
       return "which session? run it from inside the agent (the /session-capture skill), or pass --session <id>";
@@ -954,7 +997,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     | { agent: string; id: string; state?: SessionState; decision: ReturnType<typeof judge> }
     | undefined;
   if (args.session !== undefined) {
-    const which = resolveSession(args, state, ctx.env, cwd, now);
+    const which = resolveSession(args, state, ctx.env, cwd, now, tracedSessions(ctx));
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const known = state.sessions[sessionKey(which.agent, which.id)];
     session = {
@@ -1261,6 +1304,7 @@ async function toggleSession(
     ctx.env,
     process.cwd(),
     now,
+    tracedSessions(ctx),
   );
   if (typeof which_ === "string") return helpOrUsageError(ctx, json, which_, USAGE);
   const { agent, id } = which_;
@@ -1397,7 +1441,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       .filter((k) => !args.agent || state.sessions[k]?.agent === args.agent)
       .sort();
   } else {
-    const which = resolveSession(args, state, ctx.env, process.cwd(), now);
+    const which = resolveSession(args, state, ctx.env, process.cwd(), now, tracedSessions(ctx));
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const key = sessionKey(which.agent, which.id);
     const session = state.sessions[key];

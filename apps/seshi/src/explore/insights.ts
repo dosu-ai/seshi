@@ -33,6 +33,7 @@ export class InsightsApi {
       includePrivate?: boolean;
       /** The server explore was opened with (`--server`), for the copied commands. */
       server?: string;
+      commandPrefix?: string;
     } = {},
   ) {}
 
@@ -72,9 +73,10 @@ export class InsightsApi {
       ...(this.options.server ? [`--server ${shellWord(this.options.server)}`] : []),
       ...(this.options.includePrivate ? ["--include-private"] : []),
     ].join(" ");
+    const prefix = this.options.commandPrefix ?? "seshi sql";
     const run = async (panel: (typeof INSIGHT_PANELS)[number]) => {
       const sql = insightSql(dialect, panel, filter);
-      const shown: InsightPanelView = { sql, command: `seshi sql ${flags} ${shellWord(sql)}` };
+      const shown: InsightPanelView = { sql, command: `${prefix} ${flags} ${shellWord(sql)}` };
       try {
         // The daily panel asks newest first, so an answer cut at the limit loses the oldest days.
         const result = await this.slot(() =>

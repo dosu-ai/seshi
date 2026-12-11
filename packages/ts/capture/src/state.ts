@@ -79,6 +79,9 @@ export interface SessionState {
   generation?: number;
   /** The retraction secret: made before the first upload; only its hash is ever sent. */
   secret?: string;
+  /** The sessions its uploads embedded (`CaptureAgent.embedded`), stored under its secret:
+   * retracted with it. */
+  embedded?: string[];
   /** An upload carrying the secret's hash was sent (whatever came back): a retraction must ask
    * the server. */
   sent?: boolean;

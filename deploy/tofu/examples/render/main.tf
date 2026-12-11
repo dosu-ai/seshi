@@ -44,13 +44,13 @@ variable "environment" {
 }
 
 module "bucket" {
-  source     = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/cloudflare/bucket?ref=v0.59.1"
+  source     = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/cloudflare/bucket?ref=v0.60.0"
   account_id = var.cloudflare_account_id
   name       = var.bucket_name
 }
 
 module "seshi" {
-  source                  = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/render/service?ref=v0.59.1"
+  source                  = "git::https://github.com/dosu-ai/seshi.git//deploy/tofu/render/service?ref=v0.60.0"
   store_url               = module.bucket.store_url
   store_account_id        = module.bucket.account_id
   store_endpoint          = module.bucket.endpoint

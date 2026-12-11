@@ -19,12 +19,14 @@ adapter where there is none.
 | `copilot-cli` | Copilot CLI's session log (`~/.copilot/session-state/<id>/events.jsonl`), also the GitHub Copilot app's | Yes |
 | `antigravity` | Antigravity's step log (`~/.gemini/<surface>/brain/<id>/.system_generated/logs/transcript.jsonl`), from its CLI, app or IDE | Yes |
 | `cursor` | Grok Build's agent transcript (IDE and CLI) | Yes |
+| `droid` | Factory Droid's session log (`~/.factory/sessions/<folder>/<id>.jsonl`), a subagent's in a file of its own | Yes |
 | `cursor-cloud-api` | A Cursor Cloud agent's runs as the Cloud Agents API streams them, one JSONL line per run; what the [Cursor Cloud poller](cursor-cloud.md) writes | Yes, at run boundaries |
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
 | `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
 | `gemini-cli` | Gemini CLI's session log (JSONL, since v0.39), or the JSON document it wrote before | No: whole logs |
 | `datadog-trajectory` | A [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
 | `atif` | An [ATIF](#atif-documents) document, `format: "json"` | No: whole documents |
+| `devin` | A Devin CLI session, rebuilt from Devin's database as an ATIF document with its subagents embedded, `format: "json"`; read as `atif` is, never detected | No: whole documents |
 | `trajectory` | [Records already in trajectory-v1](#trajectory-v1-records) | Yes |
 
 Two more ways in produce sessions without a transcript: OTLP spans

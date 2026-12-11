@@ -56,7 +56,11 @@ export const PI_FORMAT: FormatAdapter = lettaAdapter({
   detect: {
     record: (row) =>
       (row.type === "session" && typeof row.id === "string" && typeof row.cwd === "string") ||
-      (row.type === "message" && isObject(row.message) && typeof row.message.role === "string"),
+      // Droid's message lines take this shape too, and carry a `seq`.
+      (row.type === "message" &&
+        isObject(row.message) &&
+        typeof row.message.role === "string" &&
+        !("seq" in row)),
   },
   inject: injected,
 });

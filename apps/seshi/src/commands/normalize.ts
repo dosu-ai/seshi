@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { NormalizeError } from "@seshi/formats";
 import { normalizeTranscript } from "@seshi/pipeline";
@@ -26,6 +27,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   const path = positionals[0] ?? "-";
 
   let transcript: string;
+  let file_time: Date | undefined;
   if (path === "-") {
     if (!ctx.stdin)
       return helpOrUsageError(ctx, json, "no standard input here; name a file", USAGE);
@@ -36,6 +38,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       return fail(ctx, json, EXIT.notFound, "not_found", `no such file: ${path}`);
     }
     transcript = await file.text();
+    file_time = fileTime(await stat(path));
   }
 
   const formats = buildFormats(await ctx.integrations());
@@ -60,7 +63,11 @@ export async function run(ctx: CommandContext): Promise<number> {
   let records: unknown[];
   let calls: unknown[] | undefined;
   try {
-    const outcome = normalizeTranscript(formats, { source: agent, transcript });
+    const outcome = normalizeTranscript(formats, {
+      source: agent,
+      transcript,
+      ...(file_time ? { hints: { file_time } } : {}),
+    });
     if (outcome.empty) ctx.stderr("seshi: no conversation in this transcript");
     records = outcome.records;
     calls = outcome.empty ? undefined : outcome.llm_calls;
@@ -72,4 +79,11 @@ export async function run(ctx: CommandContext): Promise<number> {
     ctx.stdout(JSON.stringify({ agent, records, ...(calls ? { llm_calls: calls } : {}) }, null, 2));
   } else for (const record of records) ctx.stdout(JSON.stringify(record));
   return EXIT.ok;
+}
+
+/** When a file was made: its birth time, or its last modification where the file system keeps
+ * no birth time (it reports 0). */
+function fileTime(stats: { birthtimeMs: number; mtimeMs: number }): Date | undefined {
+  const ms = stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.mtimeMs;
+  return ms > 0 ? new Date(ms) : undefined;
 }

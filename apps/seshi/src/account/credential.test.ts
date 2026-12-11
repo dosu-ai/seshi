@@ -311,4 +311,26 @@ describe("the managed org key (fleet rollout)", () => {
       credentialFor(options({ ...managed(() => " \n"), ...user }), SERVER, "upload"),
     ).rejects.toThrow(/is empty/);
   });
+
+  it("uses SESHI_TOKEN only when server matches normalized loopback SESHI_SERVER", async () => {
+    const loopbackEnv = {
+      SESHI_SERVER: "http://127.0.0.1:7300/",
+      SESHI_TOKEN: "seshi_local_tok",
+      SESHI_USER: "dev",
+    };
+    const matching = await credentialFor(
+      options({ env: loopbackEnv }),
+      "http://127.0.0.1:7300",
+      "read",
+    );
+    expect(matching.token).toBe("seshi_local_tok");
+    expect(matching.user).toBe("dev");
+
+    await expect(
+      credentialFor(options({ env: loopbackEnv }), "http://127.0.0.1:7301", "read"),
+    ).rejects.toBeInstanceOf(NotSignedIn);
+    await expect(
+      credentialFor(options({ env: loopbackEnv }), "https://seshi.example", "read"),
+    ).rejects.toBeInstanceOf(NotSignedIn);
+  });
 });

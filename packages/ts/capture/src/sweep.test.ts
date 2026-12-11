@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { type CaptureAgent, handedTranscriptPath } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FIRST_LINE_BYTES, HEAD_BYTES, readHead } from "./sweep";
+import { FIRST_LINE_BYTES, HEAD_BYTES, readHead, sweepAgent } from "./sweep";
 
 let dir: string;
 beforeEach(() => {
@@ -30,5 +31,42 @@ describe("readHead", () => {
     const path = join(dir, "log.jsonl");
     writeFileSync(path, "a\n".repeat(HEAD_BYTES));
     expect(readHead(path)).toHaveLength(HEAD_BYTES);
+  });
+});
+
+describe("a store's sessions in the sweep", () => {
+  it("asks the store whether a copy dated as its last change is current", async () => {
+    const host = { env: { XDG_STATE_HOME: dir }, home: dir, platform: "linux" as const };
+    const changed = new Date("2026-12-10T12:00:00Z");
+    let current: boolean | undefined;
+    const agent: CaptureAgent = {
+      name: "fake",
+      format: "fake",
+      encoding: "json",
+      chunkable: false,
+      hooks: [],
+      sweep: [],
+      identify: () => null,
+      stored: async () => [
+        {
+          info: { session_id: "s1" },
+          updatedMs: changed.getTime(),
+          transcript: () => "{}",
+          ...(current === undefined ? {} : { current: () => current as boolean }),
+        },
+      ],
+    };
+    const copy = handedTranscriptPath(host, agent, "s1") as string;
+    mkdirSync(dirname(copy), { recursive: true });
+    writeFileSync(copy, "{}");
+    utimesSync(copy, changed, changed);
+    const found = async () => (await sweepAgent(agent, host, 0, { known: () => true })).length;
+    // A store that cannot tell: as new is current.
+    expect(await found()).toBe(0);
+    current = true;
+    expect(await found()).toBe(0);
+    // Changed again within the second.
+    current = false;
+    expect(await found()).toBe(1);
   });
 });
