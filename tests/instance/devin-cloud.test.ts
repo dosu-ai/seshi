@@ -175,7 +175,7 @@ beforeEach(async () => {
           const id = String(req.params.sessionId);
           replays.push(id);
           for (const params of SESSIONS[id]?.updates ?? [])
-            send({ method: "session/update", params });
+            send({ method: "session/update", params: { sessionId: id, ...params } });
           return send({
             id: req.id,
             result: {

@@ -34,7 +34,7 @@ import {
   type ListedSession,
   type SocketFactory,
 } from "./acp";
-import { convertSession, linkedKeys } from "./convert";
+import { convertSession, linkedKeys, namedRepos } from "./convert";
 
 export const DEVIN_CLOUD_SOURCE = "devin-cloud";
 const DEVIN_FORMAT_ID = "devin";
@@ -317,6 +317,16 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           tally.read++;
           try {
             const replay = await client.replay(key);
+            // The replay can name repositories the listing did not: checked before anything
+            // more of the session is read or any of it stored.
+            const repos = [
+              ...new Set([...session.repos, ...namedRepos(replay.updates, replay.session)]),
+            ];
+            const excludedNow = ctx.excludedBy?.(matchable(repos));
+            if (excludedNow !== undefined) {
+              await exclude(excludedNow);
+              continue;
+            }
             const keys = config.full_output ? linkedKeys(replay.updates) : [];
             const contents = new Map<string, string>();
             if (keys.length > 0) {
@@ -342,14 +352,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               owner: self.user_id,
               downloads: config.full_output,
             });
-            // The replay can name repositories the listing did not: checked again before any
-            // of it is stored.
-            const repos = [...new Set([...session.repos, ...converted.repos])];
-            const excludedNow = ctx.excludedBy?.(matchable(repos));
-            if (excludedNow !== undefined) {
-              await exclude(excludedNow);
-              continue;
-            }
             const steps = converted.document.steps as unknown[];
             const same =
               converted.revision === entry.revision && converted.complete === entry.complete;

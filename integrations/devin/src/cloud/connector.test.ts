@@ -38,6 +38,8 @@ class FakeDevin {
   pageSize = 7;
   replays: string[] = [];
   lists: Json[] = [];
+  /** `resource/load` requests: what the source asked to download. */
+  loads = 0;
   /** Sessions listed without `sortUpdatedAt`. */
   noSort = new Set<string>();
   /** An update for another session, pushed in the middle of each replay. */
@@ -131,8 +133,13 @@ class FakeDevin {
           const s = this.sessions.get(String(p.sessionId)) as FakeSession;
           this.replays.push(s.id);
           if (this.stray) answer({ jsonrpc: "2.0", method: "session/update", params: this.stray });
+          // As Devin sends them: each update names its session.
           for (const params of s.updates)
-            answer({ jsonrpc: "2.0", method: "session/update", params });
+            answer({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: { sessionId: s.id, ...params },
+            });
           return answer({
             jsonrpc: "2.0",
             id: req.id,
@@ -143,6 +150,7 @@ class FakeDevin {
           });
         }
         if (req.method === "_cognition.ai/resource/load") {
+          this.loads++;
           const keys = p.s3_key_list as string[];
           return answer({
             jsonrpc: "2.0",
@@ -369,6 +377,7 @@ describe("devin-cloud source", () => {
     devin.add("devin-a", {
       updates: [
         user("Fix it.", 0),
+        ...shellWithOutput("terminal_contents/devin-a/1.bin", "x".repeat(1000)),
         ev(
           {
             sessionUpdate: "agent_message",
@@ -388,6 +397,8 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     expect(ctx.submitted).toEqual([]);
     expect(ctx.excludedCount).toBe(1);
+    // Nothing more of it was read: none of its outputs was downloaded.
+    expect(devin.loads).toBe(0);
     ctx.exclude = [];
     devin.touch("devin-a", T0 + 40 * 60_000);
     await ctx.poll();

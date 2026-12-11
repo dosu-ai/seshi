@@ -63,6 +63,23 @@ export function lineDiff(before: string, after: string): string {
   return [`@@ line ${start + 1} @@`, ...removed, ...added].join("\n");
 }
 
+/** The repositories a replay names: its `repos` option and its events' `cognition.ai/repo`. */
+export function namedRepos(updates: readonly Json[], session: Json): string[] {
+  const repos = new Set<string>();
+  for (const params of updates) {
+    const u = isObject(params.update) ? params.update : undefined;
+    const named = u ? str(meta(u)["cognition.ai/repo"]) : undefined;
+    if (named) repos.add(named);
+  }
+  const chosen = (Array.isArray(session.configOptions) ? session.configOptions : [])
+    .filter(isObject)
+    .find((o) => o.configId === "repos")?.currentValue;
+  for (const r of Array.isArray(chosen) ? chosen : String(chosen ?? "").split(/[\s,]+/)) {
+    if (typeof r === "string" && r !== "") repos.add(r);
+  }
+  return [...repos];
+}
+
 const mcpTool = (title: unknown) => /^MCP call (\S+)/.exec(String(title ?? ""))?.[1] ?? "mcp";
 
 export interface Converted {
@@ -99,7 +116,6 @@ export function convertSession(
 ): Converted {
   const { owner } = options;
   const downloads = options.downloads !== false;
-  const repos = new Set<string>();
   const steps: Json[] = [];
   const calls = new Map<string, { call: Json; args: Json; result: Json; linked: boolean }>();
   const messages = new Map<string, Json>();
@@ -133,8 +149,6 @@ export function convertSession(
   for (const params of updates) {
     const u = isObject(params.update) ? params.update : undefined;
     if (!u) continue;
-    const named = str(meta(u)["cognition.ai/repo"]);
-    if (named) repos.add(named);
     switch (u.sessionUpdate) {
       case "user_message_chunk":
       case "user_message": {
@@ -310,10 +324,6 @@ export function convertSession(
       .filter(isObject)
       .find((o) => o.configId === id)?.currentValue;
   const version = str(option("devin_version")) ?? "cloud";
-  const chosen = option("repos");
-  for (const r of Array.isArray(chosen) ? chosen : String(chosen ?? "").split(/[\s,]+/)) {
-    if (typeof r === "string" && r !== "") repos.add(r);
-  }
   const document: Json = {
     schema_version: "ATIF-v1.7",
     session_id: sessionId,
@@ -340,6 +350,6 @@ export function convertSession(
     complete,
     ...(parent ? { parent } : {}),
     ...(ownerEmail ? { ownerEmail } : {}),
-    repos: [...repos],
+    repos: namedRepos(updates, session),
   };
 }
