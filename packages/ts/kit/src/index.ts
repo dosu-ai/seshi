@@ -54,9 +54,11 @@ export {
   payloadObject,
   type StoredSession,
   type SweepPath,
+  stringAfter,
   stringField,
   type TranscriptComposer,
   type TranscriptInfo,
+  traceparentId,
 } from "./capture";
 export { type ClaudeStyleHooks, claudeStyleHooks, type HookEventRole } from "./claude-hooks";
 export {

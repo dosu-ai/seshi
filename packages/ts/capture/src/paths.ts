@@ -15,6 +15,8 @@ export interface CapturePaths {
   log: string;
   /** The last conversation prompted, per agent and folder (an editor's indicator reads it). */
   recent: string;
+  /** Which sessions a run's trace id was recorded for (`HookResult.traced`). */
+  traced: string;
 }
 
 export function capturePaths(host: CaptureHost): CapturePaths {
@@ -30,5 +32,6 @@ export function capturePaths(host: CaptureHost): CapturePaths {
     orgRules: at(dir, "capture-rules.json"),
     log: at(dir, "capture.log"),
     recent: at(dir, "recent"),
+    traced: at(dir, "traced"),
   };
 }

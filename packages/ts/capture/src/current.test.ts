@@ -1,8 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { currentSession, readRecent, writeRecent } from "./current";
+import {
+  currentSession,
+  pruneTraced,
+  readRecent,
+  readTraced,
+  writeRecent,
+  writeTraced,
+} from "./current";
 import { type CapturePaths, capturePaths } from "./paths";
 import type { CaptureState } from "./state";
 
@@ -119,5 +126,58 @@ describe("which conversation an editor is on", () => {
       candidates: [],
     });
     expect(currentSession({ ...base, state: undefined, recent: [] })).toEqual({ candidates: [] });
+  });
+});
+
+describe("a run a hook recorded", () => {
+  it("names the sessions recorded for its trace id, one each", () => {
+    const at = now.toISOString();
+    expect(readTraced(paths, "devin", "t1")).toEqual([]);
+    writeTraced(paths, { agent: "devin", trace: "t1", session_id: "dawn-lilac", at });
+    writeTraced(paths, { agent: "devin", trace: "t1", session_id: "dawn-lilac", at });
+    writeTraced(paths, { agent: "devin", trace: "t2", session_id: "foamy-mice", at });
+    writeTraced(paths, { agent: "other", trace: "t1", session_id: "elsewhere", at });
+    expect(readTraced(paths, "devin", "t1")).toEqual(["dawn-lilac"]);
+    writeTraced(paths, { agent: "devin", trace: "t1", session_id: "festive-jitterbug", at });
+    expect(readTraced(paths, "devin", "t1").sort()).toEqual(["dawn-lilac", "festive-jitterbug"]);
+  });
+
+  it("prunes old runs itself once a thousand pile up, as when no uploader runs", () => {
+    const at = now.toISOString();
+    for (let i = 0; i < 1000; i++) {
+      writeTraced(paths, { agent: "devin", trace: `t${i}`, session_id: "a", at });
+    }
+    const old = new Date(now.getTime() - 8 * 24 * 3600 * 1000);
+    for (const name of readdirSync(paths.traced)) {
+      utimesSync(join(paths.traced, name), old, old);
+    }
+    writeTraced(paths, { agent: "devin", trace: "new", session_id: "b", at });
+    expect(readdirSync(paths.traced)).toHaveLength(1);
+    expect(readTraced(paths, "devin", "new")).toEqual(["b"]);
+  });
+
+  it("keeps runs in a folder of their own, apart from the prompts an editor reads", () => {
+    writeTraced(paths, { agent: "devin", trace: "t1", session_id: "a", at: now.toISOString() });
+    expect(readdirSync(paths.traced)).toHaveLength(1);
+    expect(() => readdirSync(paths.recent)).toThrow();
+  });
+
+  it("forgets runs written more than a week ago when pruned, so a file per run does not pile up", () => {
+    const written = (trace: string, days: number) => {
+      writeTraced(paths, { agent: "devin", trace, session_id: trace, at: now.toISOString() });
+      for (const name of readdirSync(paths.traced)) {
+        const file = join(paths.traced, name);
+        if (JSON.parse(readFileSync(file, "utf8")).trace !== trace) continue;
+        const at = new Date(now.getTime() - days * 24 * 3600 * 1000);
+        utimesSync(file, at, at);
+      }
+    };
+    written("old", 8);
+    written("recent", 6);
+    written("now", 0);
+    pruneTraced(paths, now);
+    expect(readTraced(paths, "devin", "old")).toEqual([]);
+    expect(readTraced(paths, "devin", "recent")).toEqual(["recent"]);
+    expect(readTraced(paths, "devin", "now")).toEqual(["now"]);
   });
 });

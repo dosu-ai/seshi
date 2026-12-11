@@ -172,13 +172,14 @@ Everything else is in [docs/](docs/README.md).
 | Codex CLI | ✓ | A notice when the session starts | `$session-capture` | ✓ |
 | Copilot CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | Antigravity CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
+| Devin CLI (preview) | ✓ | `/session-capture status` (Devin shows no hook output) | `/session-capture` | ✓ |
 | Grok Build editor (formerly Cursor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
 | Grok Build CLI (formerly Cursor CLI) | ✓ | Status line | `/session-capture` | ✓ |
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
 | Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
-| Devin | — | — | — | — |
+| Devin Cloud | — | — | — | — |
 | Factory Droid | — | — | — | — |
 
 Grok Build is Cursor's new name. Its editor and CLI keep their settings in `~/.cursor`, which is
