@@ -1,5 +1,5 @@
-/** A Devin Cloud session, as replayed over ACP, as the ATIF document the `devin` format reads:
- * the one a local session is rebuilt into, so both are read alike. */
+/** A Devin Cloud replay as the ATIF document a local Devin session becomes, so both are read
+ * alike. */
 
 type Json = Record<string, unknown>;
 
@@ -25,8 +25,7 @@ function when(update: Json): string | undefined {
 export const CUT_OUTPUT =
   "\n… [Devin streamed only the start of this output; the rest was not downloaded]";
 
-/** The stored contents a replay's tool calls link to: a command's full output, and the file
- * before and after an edit. */
+/** What a replay links to: full outputs, and the files around an edit. */
 export function linkedKeys(updates: readonly Json[]): string[] {
   const keys = new Set<string>();
   for (const params of updates) {
@@ -63,7 +62,7 @@ export function lineDiff(before: string, after: string): string {
   return [`@@ line ${start + 1} @@`, ...removed, ...added].join("\n");
 }
 
-/** The repositories a replay names: its `repos` option and its events' `cognition.ai/repo`. */
+/** The repositories a replay names. */
 export function namedRepos(updates: readonly Json[], session: Json): string[] {
   const repos = new Set<string>();
   for (const params of updates) {
@@ -80,7 +79,7 @@ export function namedRepos(updates: readonly Json[], session: Json): string[] {
   return [...repos];
 }
 
-/** The Devin session that started this one (a child session): its first message's sender. */
+/** A child session's parent: the Devin session that sent its first message. */
 export function parentOf(updates: readonly Json[]): string | undefined {
   for (const params of updates) {
     const u = isObject(params.update) ? params.update : undefined;
@@ -100,24 +99,18 @@ const mcpTool = (title: unknown) => /^MCP call (\S+)/.exec(String(title ?? ""))?
 
 export interface Converted {
   document: Json;
-  /** The last event that is the session's own (not one of Devin's notices): what an upload of
-   * this session is keyed by. */
+  /** Its last event, not counting Devin's notices: what an upload is keyed by. */
   revision: string | undefined;
-  /** Every linked output and file was there to use. */
   complete: boolean;
-  /** The Devin session that started this one, for a child session. */
   parent?: string;
-  /** The email the member's own messages carry, when `owner` is given and one does. */
   ownerEmail?: string;
-  /** The repositories the session names (its `repos` option, and its events'). */
   repos: string[];
 }
 
 export interface ConvertOptions {
-  /** The member, whose messages' email is read. */
   owner?: string;
-  /** Whether linked outputs were to be downloaded: when not, Devin's start of each is all
-   * there is, and the session is complete without them (default true). */
+  /** Off, Devin's start of an output is all there is, and the session is complete without the
+   * rest. */
   downloads?: boolean;
 }
 
@@ -273,8 +266,7 @@ export function convertSession(
         if (isObject(u.rawInput)) Object.assign(args, u.rawInput);
         for (const item of blocks(u.content)) {
           if (item.type === "diff") {
-            // An edit's result is the change: from the text ACP carries inline, else from the
-            // files before and after it that Devin links.
+            // ACP's inline text, else the files Devin links.
             known.edit = true;
             const path =
               str(item.path) ??
@@ -344,8 +336,7 @@ export function convertSession(
     }
   }
 
-  // Each output, settled: the whole of it when it was downloaded, else Devin's preview, marked
-  // when Devin linked more than it streamed.
+  // Settled here, not as updates arrive: a preview is marked cut when Devin linked more.
   for (const known of calls.values()) {
     if (known.edit) continue;
     if (known.full !== undefined) {

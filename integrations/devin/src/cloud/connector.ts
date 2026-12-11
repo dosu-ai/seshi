@@ -1,19 +1,9 @@
-/** The Devin Cloud poller: a `type = "devin-cloud"` source.
+/** The Devin Cloud poller: a `type = "devin-cloud"` source, one member's token in one Devin
+ * organization. Each session of theirs with new activity is replayed whole and sent with
+ * `replace`, which the pipeline appends when it extends what is stored.
  *
- * A source holds one member's personal access token and one Devin organization. Each poll asks
- * `/v3/self` who the token is, lists the organization's sessions over ACP, and keeps those the
- * member started. A session with new activity (`sortUpdatedAt`; Devin's suspensions and web views
- * move only `updatedAt`) that is not running is replayed from its start, converted to the ATIF
- * document the `devin` format reads, and sent whole with `replace`: the pipeline appends it when
- * it extends what is stored and rewrites the session when it does not. A child session (one
- * Devin started) names its parent.
- *
- * The checkpoint keeps, per session, the activity last handled, the revision sent and whether its
- * outputs were whole; the window the listing starts at, which moves only once every listed
- * session was handled; and the sessions to read again (running, failed, or sent without some
- * output). A session whose repository the org excludes is passed over for good: Devin replays a
- * whole session, so one read after the entry goes would bring back what was written while it
- * was excluded. */
+ * An excluded session stays out for good: Devin replays whole sessions, so reading one after the
+ * entry goes would bring back what was written while it was excluded. */
 
 import {
   apiUrlOverride,
@@ -45,11 +35,9 @@ const DEFAULT_API = "https://api.devin.ai";
 const DAY = 86_400_000;
 /** A session untouched this long leaves the checkpoint, unless it is excluded: that mark stays. */
 const PRUNE_AFTER_MS = 90 * DAY;
-/** How far behind the newest activity seen the next listing starts, for clocks and pages that
- * disagree by a little. */
+/** Margin behind the newest activity seen, for clocks that disagree a little. */
 const OVERLAP_MS = 5 * 60_000;
-/** Polls a session sent without some of its output is read again for, before what it has is
- * kept as it is. */
+/** Polls a session missing some output is read again for, before it is kept as it is. */
 const OUTPUT_ATTEMPTS = 5;
 
 /** The fields of a `type = "devin-cloud"` source this connector reads (`devinCloudSource` in
@@ -90,16 +78,13 @@ export function readDevinCloudConfig(
 interface SessionEntry {
   /** The session's `sortUpdatedAt` when it was last handled. */
   seen?: string;
-  /** The revision last sent, and whether every output of it was whole. */
   revision?: string;
   complete?: boolean;
-  /** Polls it was read again for want of an output. */
   tries?: number;
   /** The exclude entry that passed it over: it is never read again. */
   excluded?: string;
   /** The repositories it names (its parent's too), which a child session it starts inherits. */
   repos?: string[];
-  /** When the entry last changed, for pruning. */
   at: string;
 }
 
@@ -172,9 +157,8 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
   return current as unknown as Cursor;
 }
 
-/** A repository Devin names, as the org's lists are matched against it. A bare `owner/name`
- * (Devin's usual form) is matched as on each common Git host too, so an entry that names the host
- * still applies: for exclusion and redaction, a match too many is the safe side. */
+/** A bare `owner/name` is matched as on each common host too: for exclusion and redaction, a
+ * match too many is the safe side. */
 export function matchable(repos: readonly string[]): string[] {
   const out = new Set<string>();
   for (const raw of repos) {
@@ -195,8 +179,7 @@ export function repoOf(repos: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** When the session was last active: `sortUpdatedAt`, which Devin's suspensions and web views
- * leave alone; `updatedAt` where Devin gives none. */
+/** `sortUpdatedAt`, which Devin's suspensions and web views leave alone; else `updatedAt`. */
 const activity = (s: ListedSession) => s.sortUpdatedAt ?? s.updatedAt;
 const later = (a: string | undefined, b: string | undefined) =>
   a !== undefined && (b === undefined || Date.parse(a) > Date.parse(b));
@@ -247,7 +230,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         errors: 0,
       };
 
-      // Who the token is: a refused or non-member token fails the poll.
       const self = await devinSelf(config.api_url, config.token, (input, init) =>
         ctx.fetch(input, init),
       );
@@ -399,8 +381,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               }
               inherited = verdict.repos;
             }
-            // The replay can name repositories the listing did not: checked before anything
-            // more of the session is read or any of it stored.
+            // The replay can name repositories the listing did not.
             const repos = [
               ...new Set([
                 ...session.repos,

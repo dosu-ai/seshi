@@ -1,7 +1,6 @@
-/** Devin Cloud through Devin's ACP endpoint (`wss://api.devin.ai/acp/live`, ACP v2 over a
- * WebSocket, a personal access token), and the one REST call the source needs (`/v3/self`).
- * Devin calls the endpoint unstable; `_cognition.ai/resource/load` is Devin's own extension,
- * which its web app uses to read a command's full output and an edited file. */
+/** Devin Cloud over Devin's ACP endpoint (ACP v2 on a WebSocket), and the REST calls the source
+ * needs. Devin calls the endpoint unstable, and `_cognition.ai/resource/load` (what its web app
+ * reads full outputs with) is not in its published API. */
 
 type Json = Record<string, unknown>;
 
@@ -29,7 +28,6 @@ export const bunSocket: SocketFactory = (url, token) =>
 export class DevinAcpError extends Error {
   constructor(
     message: string,
-    /** The JSON-RPC error code, when Devin answered with one. */
     readonly code?: number,
   ) {
     super(message);
@@ -37,7 +35,7 @@ export class DevinAcpError extends Error {
   }
 }
 
-/** A refused token (401, 403): it fails the poll, as a refused key does for other sources. */
+/** A refused token, which fails the poll. */
 export class DevinAuthError extends Error {
   constructor(message: string) {
     super(message);
@@ -45,7 +43,6 @@ export class DevinAuthError extends Error {
   }
 }
 
-/** Who the token is (`GET /v3/self`, principal type `pat_user`). */
 export interface DevinSelf {
   user_id: string;
   user_name?: string;
@@ -59,8 +56,7 @@ export function acpUrl(base: string): string {
   return url.toString();
 }
 
-/** The token's user, from Devin's REST API. Anything but a member's personal access token is
- * refused: the source reads the sessions that member started. */
+/** The token's member: anything but a member's personal access token is refused. */
 export async function devinSelf(
   base: string,
   token: string,
@@ -87,9 +83,7 @@ export async function devinSelf(
   };
 }
 
-/** Who started a session (`GET /v3/organizations/{org}/sessions/{id}`'s `user_id`): asked
- * before the source reads a session it has not listed as the member's. Undefined when Devin has
- * no such session in the organization. */
+/** Who started a session, asked before reading one not listed as the member's. */
 export async function devinSessionOwner(
   base: string,
   token: string,
@@ -107,7 +101,6 @@ export async function devinSessionOwner(
   return isObject(body) && typeof body.user_id === "string" ? body.user_id : undefined;
 }
 
-/** One entry of `session/list`, with the `_meta` fields the source reads. */
 export interface ListedSession {
   sessionId: string;
   updatedAt?: string;
@@ -116,11 +109,9 @@ export interface ListedSession {
   creatorUserId?: string;
   orgId?: string;
   statusEnum?: string;
-  /** The repositories the listing names: those it was created on, and the one set up. */
   repos: string[];
 }
 
-/** A session's history, replayed from its start, and the `session/resume` answer. */
 export interface Replay {
   updates: Json[];
   session: Json;
@@ -164,8 +155,7 @@ export interface AcpClientOptions {
   timeoutMs?: number;
 }
 
-/** One connection: requests are answered in turn; a replay's updates are gathered until its
- * `session/resume` is answered, which Devin sends after the last of them. */
+/** One connection. A replay's updates all arrive before its `session/resume` answer. */
 export class AcpClient {
   private next = 1;
   private readonly pending = new Map<
@@ -188,7 +178,6 @@ export class AcpClient {
     const client = new AcpClient(socket, options.timeoutMs ?? 60_000, options.signal);
     options.signal.throwIfAborted();
     const timeoutMs = options.timeoutMs ?? 60_000;
-    // Opened, or given up on: an error, a close, the run's end, or no answer in time.
     await new Promise<void>((resolve, reject) => {
       let done = false;
       const settle = (error?: Error) => {
@@ -237,7 +226,6 @@ export class AcpClient {
     return client;
   }
 
-  /** Every session `filters` names, page after page. */
   async listSessions(filters: Json): Promise<ListedSession[]> {
     const out: ListedSession[] = [];
     let cursor: string | undefined;
@@ -257,8 +245,7 @@ export class AcpClient {
     throw new DevinAcpError("Devin's session list did not end after 500 pages");
   }
 
-  /** The session's whole history (`replayFrom: start`). Replays leave a suspended session
-   * suspended and add nothing to it. */
+  /** A replay leaves a suspended session suspended and adds nothing to it. */
   async replay(sessionId: string): Promise<Replay> {
     this.gathering = [];
     this.replaying = sessionId;
@@ -275,8 +262,7 @@ export class AcpClient {
     }
   }
 
-  /** Signed URLs for stored contents (`_cognition.ai/resource/load`), one per key, in order:
-   * undefined where Devin gave none. */
+  /** Signed URLs for stored contents, in the keys' order. */
   async resourceUrls(
     sessionId: string,
     keys: readonly string[],

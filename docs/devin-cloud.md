@@ -46,8 +46,8 @@ Devin's replay holds only the first 1,000 characters of a command's output. With
 the source downloads the full output, and each edited file before and after the edit, through
 `_cognition.ai/resource/load`, the call Devin's web app uses. It is not in Devin's published API
 and may change. When a download fails, the stored output is the start Devin sent, ending with a
-note that the rest was not downloaded, and the session is read again on later polls until it
-can be completed. With `full_output = false`, that start, with the same note, is what is kept.
+note that the rest was not downloaded, and the session is read again on the next few polls,
+then kept as it is. With `full_output = false`, that start, with the same note, is what is kept.
 
 ## The org's exclude and redaction lists
 
