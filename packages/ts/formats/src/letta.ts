@@ -10,11 +10,13 @@ import type {
   FormatDetection,
   NormalizedRecord,
   NormalizedTranscript,
+  NormalizeHints,
   PullRequestLink,
 } from "@seshi/model";
 import { attachCalls, type SourceCalls } from "./calls";
 import type { Injected, RecordLabels } from "./injected";
 import { type SourceToolSizes, withToolSizes } from "./sizes";
+import { withRealTimes } from "./times";
 
 export { NORMALIZER_VERSION as TRAJECTORY_VERSION } from "@letta-ai/trajectory";
 
@@ -45,6 +47,11 @@ export interface LettaAdapterOptions {
   /** The pull requests the transcript (or chunk) records the agent opening, from rows the
    * library does not read (Claude Code's `pr-link`). */
   pullRequests?: (transcript: string) => PullRequestLink[];
+  /** For a format whose log records no times, which the library then makes up from
+   * 2026-01-01: the time a record's own text says it was written (Cursor's `<timestamp>` tag in a
+   * user message). Those records date the session's records (`withRealTimes`), with the
+   * caller's hints where the log is silent. */
+  timeOf?: (record: NormalizedRecord) => Date | undefined;
 }
 
 interface Canonical {
@@ -157,7 +164,11 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
     chunkable: options.chunkable ?? true,
     version: `${options.revision ?? 1}+trajectory.${NORMALIZER_VERSION}`,
     detect: options.detect,
-    normalize(transcript: string, chunk?: Chunk): NormalizedRecord[] | NormalizedTranscript {
+    normalize(
+      transcript: string,
+      chunk?: Chunk,
+      hints?: NormalizeHints,
+    ): NormalizedRecord[] | NormalizedTranscript {
       const ready = prepare ? prepare(transcript) : transcript;
       const injected = inject?.(ready);
       const prepared = injected?.transcript ?? ready;
@@ -174,6 +185,7 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
       } else {
         records = letta({ source, transcript: prepared }).records;
       }
+      if (options.timeOf) records = withRealTimes(records, options.timeOf, hints);
       records = withToolSizes(records, toolSizes?.(transcript, chunk));
       const finished = withAgentVersion(
         finish ? finish(records, transcript) : records,
