@@ -27,10 +27,13 @@ no transcript is written there, and the Devin CLI keeps no local copy of a cloud
    # lookback = "25h"      # how far back the first poll looks
    # max_sessions = 20     # sessions after which a poll reads no more
    # full_output = true    # download full command output and edited files
+   # visibility = "owner"  # default: default_visibility (org)
    ```
 
    `api_url` replaces `https://api.devin.ai` (a test server); it must be `https`, or `http` to
    localhost only.
+4. Restart `seshi serve` (with the worker role). `seshi sync status devin-alice` says the source
+   is polled; `seshi sync run devin-alice` polls it once.
 
 ## What it reads
 
