@@ -15,13 +15,36 @@ const times = (records: NormalizedRecord[]) =>
   records.slice(1).map((r) => (r as { timestamp: string }).timestamp);
 
 describe("withRealTimes", () => {
-  it("counts records before the first dated one back from it", () => {
+  it("dates from the first dated record on, never counting earlier records back from it", () => {
+    expect(times(withRealTimes(made("@2026-12-09T22:38:00Z", "a", "b"), dateOf))).toEqual([
+      "2026-12-09T22:38:00.000Z",
+      "2026-12-09T22:38:01.000Z",
+      "2026-12-09T22:38:02.000Z",
+    ]);
+    // Records before the first dated one keep placeholder times: a later record never re-dates
+    // records a session may already have stored.
     expect(times(withRealTimes(made("a", "b", "@2026-12-09T22:38:00Z", "c"), dateOf))).toEqual([
-      "2026-12-09T22:37:58.000Z",
-      "2026-12-09T22:37:59.000Z",
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:01.000Z",
       "2026-12-09T22:38:00.000Z",
       "2026-12-09T22:38:01.000Z",
     ]);
+  });
+
+  it("gives an undated log the same times in chunks as whole, wherever the first tag falls", () => {
+    const all = made("a", "b", "@2026-12-09T22:38:00Z", "c", "d");
+    const whole = times(withRealTimes(all, dateOf));
+    for (let cut = 1; cut < all.length - 1; cut++) {
+      const head = times(withRealTimes(all.slice(0, cut + 1), dateOf));
+      // A chunk starts the library's series over and has no meta record.
+      const tail = all
+        .slice(cut + 1)
+        .map((r, i) => rec((r as { content: string }).content, synth(i)));
+      const rest = withRealTimes(tail, dateOf, {
+        after: new Date(head[head.length - 1] as string),
+      });
+      expect([...head, ...rest.map((r) => (r as { timestamp: string }).timestamp)]).toEqual(whole);
+    }
   });
 
   it("leaves times the log recorded itself alone", () => {
@@ -29,9 +52,11 @@ describe("withRealTimes", () => {
     expect(withRealTimes(own, dateOf)).toBe(own);
   });
 
-  it("leaves made-up times alone when nothing dates them", () => {
-    const records = made("a", "b");
-    expect(withRealTimes(records, dateOf)).toBe(records);
+  it("puts undated records a second apart from 2026-01-01 when nothing dates them", () => {
+    expect(times(withRealTimes(made("a", "b"), dateOf))).toEqual([
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:01.000Z",
+    ]);
   });
 
   it("prefers a dated record to the file time, and follows `after` in a chunk", () => {

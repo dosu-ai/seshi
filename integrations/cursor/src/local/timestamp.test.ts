@@ -98,8 +98,12 @@ describe("Cursor record times", () => {
       "2026-12-09T22:38:01.000Z",
       "2026-12-09T22:38:02.000Z",
     ]);
-    // Without one there is nothing to date it from: the library's times stand.
-    expect(times(normalized(CURSOR_FORMAT, untagged))[0]).toBe("2026-01-01T00:00:00.000Z");
+    // Without one there is nothing to date it from: placeholder times from 2026-01-01.
+    expect(times(normalized(CURSOR_FORMAT, untagged))).toEqual([
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:01.000Z",
+      "2026-01-01T00:00:02.000Z",
+    ]);
   });
 
   it("never puts a record before the one before it", () => {
@@ -129,5 +133,26 @@ describe("Cursor record times", () => {
     );
     const rest = times(Array.isArray(out) ? out : out.records);
     expect([...first, ...rest]).toEqual(whole);
+  });
+
+  it("keeps an untagged start's times when a later chunk brings the first tag", () => {
+    const head = user("hi") + assistant("hello");
+    const tail =
+      tagged("Wednesday, Dec 9, 2026, 2:38 PM (UTC-8)", "now tagged") + assistant("again");
+    const whole = times(normalized(CURSOR_FORMAT, head + tail));
+    const first = times(normalized(CURSOR_FORMAT, head));
+    const out = CURSOR_FORMAT.normalize(
+      tail,
+      { offset: new TextEncoder().encode(head).length, session_id: "s" },
+      { after: new Date(first[first.length - 1] as string) },
+    );
+    const rest = times(Array.isArray(out) ? out : out.records);
+    expect([...first, ...rest]).toEqual(whole);
+    expect(whole).toEqual([
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:01.000Z",
+      "2026-12-09T22:38:00.000Z",
+      "2026-12-09T22:38:01.000Z",
+    ]);
   });
 });
