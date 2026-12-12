@@ -519,7 +519,21 @@ export async function planCaptureInstall(
         ...(former ? { recorded: former } : {}),
       });
       plan.files = files;
-      plan.notes = [...(former ? [movedNote(former, command)] : []), ...notes];
+      const hooksAt = recorded[agent.name]?.hooks_at;
+      // Not for a blocked agent: its notes are why it is blocked.
+      const doubled =
+        files.length > 0 &&
+        hooksAt &&
+        hooksElsewhere(
+          hooksAt,
+          await installer
+            .status({ ...host, command, ...(former ? { recorded: former } : {}) })
+            .catch(() => undefined),
+          new Date(),
+        )
+          ? [twiceNote(agent.name, hooksAt, false)]
+          : [];
+      plan.notes = [...(former ? [movedNote(former, command)] : []), ...doubled, ...notes];
       if (files.length === 0) plan.blocked = true;
     } catch (err) {
       plan.error = (err as Error).message;
@@ -665,19 +679,32 @@ export async function applyInstallPlan(
           blocked: true,
         },
   );
+  const known = readState(paths);
+  const now = new Date();
   for (const planned of plan.agents) {
     const agent = agents.find((a) => a.name === planned.agent);
     if (left.includes(planned) || !agent?.installer) continue;
     try {
       const former = planned.recorded;
+      const context = { ...host, command, ...(former ? { recorded: former } : {}) };
+      const hooksAt = known.agents[agent.name]?.hooks_at;
+      const before = hooksAt
+        ? await agent.installer.status(context).catch(() => undefined)
+        : undefined;
       const report = await agent.installer.install({
         legacyPrograms: planned.legacyPrograms,
-        ...host,
-        command,
-        ...(former ? { recorded: former } : {}),
+        ...context,
       });
       const moved = former ? [movedNote(former, command)] : [];
-      results.push({ agent: agent.name, ...report, notes: [...moved, ...report.notes] });
+      const twice =
+        hooksAt && hooksElsewhere(hooksAt, before, now)
+          ? [twiceNote(agent.name, hooksAt, true)]
+          : [];
+      results.push({
+        agent: agent.name,
+        ...report,
+        notes: [...moved, ...twice, ...report.notes],
+      });
     } catch (err) {
       failed.push({ agent: agent.name, error: (err as Error).message });
     }
@@ -689,6 +716,7 @@ export async function applyInstallPlan(
       const changed = results.filter((r) => !sameWords(state.agents[r.agent]?.command, command));
       for (const r of changed) {
         state.agents[r.agent] = {
+          ...state.agents[r.agent],
           installed_at: state.agents[r.agent]?.installed_at ?? now,
           command: [...command],
         };
@@ -948,6 +976,40 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   return failed.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
+/** Older hooks may come from a plugin removed since, so they no longer count as set up. */
+const RECENT_HOOKS_MS = 14 * 24 * 3600_000;
+
+/** Hooks ran lately but install wrote none of seshi's files: a plugin or managed settings set
+ * them up. */
+function hooksElsewhere(
+  hooksAt: string | undefined,
+  status: InstallStatus | undefined,
+  now: Date,
+): boolean {
+  if (!hooksAt || !status || status.installed || status.files.some((f) => f.ours)) return false;
+  return now.getTime() - Date.parse(hooksAt) <= RECENT_HOOKS_MS;
+}
+
+/** Install's note, in a dry run or after, when it adds seshi's hooks beside ones from elsewhere. */
+function twiceNote(agent: string, hooksAt: string, done: boolean): string {
+  return `seshi's hooks for ${agent} already ran without install (last ran ${hooksAt}), as from a plugin or managed settings: ${done ? "each event now starts seshi twice, though the second call captures nothing; keep one" : "installing would make each event start seshi twice, though the second call captures nothing"}`;
+}
+
+/** How `capture status` says an agent is set up. */
+function agentWord(
+  agent: { installed: boolean; since?: string; hooks_at?: string; hooks_elsewhere?: boolean },
+  style: Style,
+): string {
+  if (agent.installed) {
+    return `${style.status("installed", "success")}${agent.since ? ` (since ${agent.since})` : ""}`;
+  }
+  if (agent.hooks_elsewhere) {
+    return `${style.status("hooks", "success")} set up outside seshi capture install (last ran ${agent.hooks_at})`;
+  }
+  if (agent.hooks_at) return `not installed (hooks last ran ${agent.hooks_at})`;
+  return `not installed${agent.since ? ` (since ${agent.since})` : ""}`;
+}
+
 /** A session's upload state, as `sessionWord` says it, except that one the rules keep on this
  * machine (not a pause, which keeps what was sent) is never "waiting": nothing of it goes. */
 function stateWord(state: SessionState, decision: { capture: boolean; frozen?: number }): string {
@@ -1005,8 +1067,14 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     };
   }
   const agents = await allCaptureAgents();
-  const installs: { agent: string; installed: boolean; since?: string; status?: InstallStatus }[] =
-    [];
+  const installs: {
+    agent: string;
+    installed: boolean;
+    since?: string;
+    hooks_at?: string;
+    hooks_elsewhere?: true;
+    status?: InstallStatus;
+  }[] = [];
   for (const agent of agents) {
     const installer = agent.installer;
     const command = installedCommand(state, agent.name);
@@ -1027,6 +1095,12 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       agent: agent.name,
       installed: status?.installed ?? false,
       ...(state.agents[agent.name] ? { since: state.agents[agent.name]?.installed_at } : {}),
+      ...(state.agents[agent.name]?.hooks_at
+        ? { hooks_at: state.agents[agent.name]?.hooks_at }
+        : {}),
+      ...(hooksElsewhere(state.agents[agent.name]?.hooks_at, status, now)
+        ? { hooks_elsewhere: true as const }
+        : {}),
       ...(status ? { status } : {}),
     });
   }
@@ -1123,7 +1197,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
             "agents:",
             ...installs.map(
               (i) =>
-                `  ${i.agent.padEnd(12)} ${i.installed ? style.status("installed", "success") : "not installed"}${i.since ? ` (since ${i.since})` : ""}${i.status?.notes.length ? ` · ${i.status.notes.join("; ")}` : ""}`,
+                `  ${i.agent.padEnd(12)} ${agentWord(i, style)}${i.status?.notes.length ? ` · ${i.status.notes.join("; ")}` : ""}`,
             ),
             ...(recent.length > 0
               ? [

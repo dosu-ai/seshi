@@ -386,6 +386,8 @@ seshi capture install <agents…> --json
 ```
 
 Always name the agents: with no names, `install` wires in every agent it finds, not none.
+Leave out an agent `seshi capture status --json` lists with `hooks_elsewhere: true`: a plugin
+or managed settings already gives it seshi's hooks.
 Add `--service` if they want the uploader kept running between sessions (a launchd agent,
 systemd user unit or scheduled task). If you are Claude Code and the seshi plugin is installed
 (this skill came from it), the plugin already gives Claude Code its hooks and

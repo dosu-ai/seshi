@@ -923,6 +923,8 @@ export class Uploader {
         session.last_seen = entry.at;
         state.sessions[key] = session;
         state.agents[entry.agent] ??= { installed_at: entry.at };
+        const agent = state.agents[entry.agent];
+        if (agent && (!agent.hooks_at || agent.hooks_at < entry.at)) agent.hooks_at = entry.at;
       }
     });
     removeSpool(this.paths, [...items.map((i) => i.name), ...unreadable]);
