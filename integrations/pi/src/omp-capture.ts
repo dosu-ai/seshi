@@ -14,7 +14,7 @@
  * its header's `parentSession` the parent's file. */
 
 import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type CaptureAgent, type CaptureHost, expandTilde, type TranscriptInfo } from "@seshi/kit";
 import {
   extensionInstaller,
@@ -22,7 +22,6 @@ import {
   locateSession,
   piHooks,
   redactPiToolCalls,
-  sessionIdOfFile,
 } from "./capture";
 import { readHead } from "./head";
 
@@ -81,11 +80,17 @@ export function ompSessionsDir(host: CaptureHost): string {
   return join(xdgDataDir(host) ?? ompAgentDir(host), "sessions");
 }
 
+/** The session id in a top-level omp session filename, `<ISO-timestamp>_<id>.jsonl`. A named
+ * subagent's file (`explore_code.jsonl`) has no timestamp prefix and returns undefined. */
+function ompTopLevelId(file: string): string | undefined {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_([\w-]+)\.jsonl$/.exec(basename(file))?.[1];
+}
+
 /** The session a parent file named in a header is: by the file's own header, which a subagent's
  * (`<Name>.jsonl`, a name that may hold `_`) needs, else by its name, `<timestamp>_<id>.jsonl`,
- * when the file is gone. */
+ * when a top-level parent file is gone. */
 function parentOf(file: string): string | undefined {
-  return identifySession(file, readHead(file), PREAMBLE)?.session_id ?? sessionIdOfFile(file);
+  return identifySession(file, readHead(file), PREAMBLE)?.session_id ?? ompTopLevelId(file);
 }
 
 /** Which session an omp session file is: a `title` line, then pi's header. Anything else omp

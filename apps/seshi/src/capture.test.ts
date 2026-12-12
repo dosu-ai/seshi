@@ -235,9 +235,17 @@ describe("service entries", () => {
   });
 
   it("installs and removes a systemd user unit, reporting a failed command", async () => {
+    const ok = await installService(context("linux"));
+    expect(ok).toMatchObject({ changed: true, problems: [] });
+    expect(calls).toEqual([
+      ["systemctl", "--user", "daemon-reload"],
+      ["systemctl", "--user", "try-restart", "seshi-uploader.service"],
+      ["systemctl", "--user", "enable", "--now", "seshi-uploader.service"],
+    ]);
     const report = await installService(context("linux", 1));
     expect(report.problems).toEqual([
       "systemctl --user daemon-reload exited 1: boom",
+      "systemctl --user try-restart seshi-uploader.service exited 1: boom",
       "systemctl --user enable --now seshi-uploader.service exited 1: boom",
     ]);
     expect(existsSync(join(home, ".config", "systemd", "user", "seshi-uploader.service"))).toBe(

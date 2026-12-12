@@ -11,6 +11,7 @@ export {
   type History,
   historyFacts,
   keepHistory,
+  type LocateCache,
   type ScanCache,
   sessionHistory,
   withFound,

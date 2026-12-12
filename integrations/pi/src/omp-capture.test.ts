@@ -159,9 +159,19 @@ describe("identifying a session file", () => {
     expect(identifyOmpSession(grandchildFile, text)?.parent_session_id).toBe(CHILD);
   });
 
-  it("falls back to the parent's name when its file is gone", () => {
+  it("falls back to the parent's name when a top-level parent file is gone", () => {
     rmSync(parentFile);
     expect(identifyOmpSession(childFile, head(childFile))?.parent_session_id).toBe(PARENT);
+  });
+
+  it("leaves a missing named subagent parent unknown instead of parsing its name", () => {
+    const missing = join(sessions, FOLDER, STEM, "explore_code.jsonl");
+    const text = readFileSync(grandchildFile, "utf8").replace(
+      JSON.stringify(childFile),
+      JSON.stringify(missing),
+    );
+    writeFileSync(grandchildFile, text);
+    expect(identifyOmpSession(grandchildFile, text)?.parent_session_id).toBeUndefined();
   });
 
   it("leaves out pi's logs and the other JSONL omp keeps beside its sessions", () => {
@@ -258,5 +268,11 @@ describe("hooks", () => {
       host,
     );
     expect(parsed?.captures[0]?.parent_session_id).toBe(CHILD);
+    rmSync(renamed);
+    const missing = stop?.parse(
+      { session_id: GRANDCHILD, transcript_path: grandchildFile, parent_session: renamed },
+      host,
+    );
+    expect(missing?.captures[0]?.parent_session_id).toBeUndefined();
   });
 });

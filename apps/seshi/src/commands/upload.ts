@@ -11,6 +11,7 @@ import {
   historyFacts,
   identifySafely,
   keepHistory,
+  type LocateCache,
   placeOf,
   readHead,
   readState,
@@ -454,6 +455,10 @@ async function upload(
   let fromMs: number | undefined;
   let toMs: number | undefined;
   const scans: ScanCache = new Map();
+  const located: LocateCache = new Map();
+  for (const c of candidates) {
+    if (!c.keep) located.set(sessionKey(c.agent.name, c.info.session_id), c.path);
+  }
   for (const { path, agent, info, activeMs, keep } of candidates) {
     const key = sessionKey(agent.name, info.session_id);
     if (seen.has(key)) continue;
@@ -480,6 +485,7 @@ async function upload(
           },
       keep ? undefined : path,
       scans,
+      located,
     );
     if (history.unreadable) {
       outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
