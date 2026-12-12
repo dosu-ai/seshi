@@ -2,8 +2,8 @@
 
 The hooks and `/session-capture` skill `seshi capture install copilot-cli` writes, packaged as a
 Copilot CLI plugin, so an enterprise can roll capture out through Copilot's managed settings
-instead of each person running the installer. The Copilot app reads the CLI's plugins too.
-`seshi` must be on the PATH Copilot runs hooks with. Use the plugin or the installer, not both.
+instead of each person running the installer. `seshi` must be on the PATH Copilot runs hooks with.
+Use the plugin or the installer, not both.
 
 - `hooks/hooks.json`: `seshi hook copilot-cli <event>` on each event install writes, in the same
   file format as `~/.copilot/hooks/seshi.json`.

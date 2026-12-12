@@ -7,7 +7,7 @@
     {
       "name": "seshi",
       "source": "./integrations/copilot-cli/plugin",
-      "description": "Session Capture for GitHub Copilot CLI and the Copilot app: the capture hooks and the /session-capture skill."
+      "description": "Session Capture for GitHub Copilot CLI: the capture hooks and the /session-capture skill."
     }
   ]
 }
