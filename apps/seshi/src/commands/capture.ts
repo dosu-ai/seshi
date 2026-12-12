@@ -665,19 +665,33 @@ export async function applyInstallPlan(
           blocked: true,
         },
   );
+  const known = readState(paths);
+  const now = new Date();
   for (const planned of plan.agents) {
     const agent = agents.find((a) => a.name === planned.agent);
     if (left.includes(planned) || !agent?.installer) continue;
     try {
       const former = planned.recorded;
+      const context = { ...host, command, ...(former ? { recorded: former } : {}) };
+      const hooksAt = known.agents[agent.name]?.hooks_at;
+      const before = hooksAt
+        ? await agent.installer.status(context).catch(() => undefined)
+        : undefined;
       const report = await agent.installer.install({
         legacyPrograms: planned.legacyPrograms,
-        ...host,
-        command,
-        ...(former ? { recorded: former } : {}),
+        ...context,
       });
       const moved = former ? [movedNote(former, command)] : [];
-      results.push({ agent: agent.name, ...report, notes: [...moved, ...report.notes] });
+      const twice = hooksElsewhere(hooksAt, before, now)
+        ? [
+            `seshi's hooks for ${agent.name} already ran without this install (last ran ${hooksAt}), as from a plugin or managed settings: each event now runs seshi twice, so keep one`,
+          ]
+        : [];
+      results.push({
+        agent: agent.name,
+        ...report,
+        notes: [...moved, ...twice, ...report.notes],
+      });
     } catch (err) {
       failed.push({ agent: agent.name, error: (err as Error).message });
     }
@@ -949,18 +963,33 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   return failed.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
-/** How `capture status` says an agent is set up. Hooks seshi has seen run, where install wrote
- * none, came from a plugin or managed settings: still captured, so not "not installed". */
+/** How long hooks seshi saw run still count as set up: past it, a plugin or managed settings may
+ * have been removed since, so the agent reads as not installed again. */
+const RECENT_HOOKS_MS = 14 * 24 * 3600_000;
+
+/** The agent's hooks ran lately though install wrote none of seshi's files for it: a plugin or
+ * managed settings set them up. */
+function hooksElsewhere(
+  hooksAt: string | undefined,
+  status: InstallStatus | undefined,
+  now: Date,
+): boolean {
+  if (!hooksAt || !status || status.installed || status.files.some((f) => f.ours)) return false;
+  return now.getTime() - Date.parse(hooksAt) <= RECENT_HOOKS_MS;
+}
+
+/** How `capture status` says an agent is set up. */
 function agentWord(
-  agent: { installed: boolean; since?: string; hooks_at?: string },
+  agent: { installed: boolean; since?: string; hooks_at?: string; hooks_elsewhere?: boolean },
   style: Style,
 ): string {
   if (agent.installed) {
     return `${style.status("installed", "success")}${agent.since ? ` (since ${agent.since})` : ""}`;
   }
-  if (agent.hooks_at) {
-    return `${style.status("hooks", "success")} from a plugin or managed settings (last ran ${agent.hooks_at})`;
+  if (agent.hooks_elsewhere) {
+    return `${style.status("hooks", "success")} set up outside seshi capture install (last ran ${agent.hooks_at})`;
   }
+  if (agent.hooks_at) return `not installed (hooks last ran ${agent.hooks_at})`;
   return `not installed${agent.since ? ` (since ${agent.since})` : ""}`;
 }
 
@@ -1026,6 +1055,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     installed: boolean;
     since?: string;
     hooks_at?: string;
+    hooks_elsewhere?: true;
     status?: InstallStatus;
   }[] = [];
   for (const agent of agents) {
@@ -1050,6 +1080,9 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       ...(state.agents[agent.name] ? { since: state.agents[agent.name]?.installed_at } : {}),
       ...(state.agents[agent.name]?.hooks_at
         ? { hooks_at: state.agents[agent.name]?.hooks_at }
+        : {}),
+      ...(hooksElsewhere(state.agents[agent.name]?.hooks_at, status, now)
+        ? { hooks_elsewhere: true as const }
         : {}),
       ...(status ? { status } : {}),
     });

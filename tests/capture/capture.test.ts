@@ -166,21 +166,37 @@ describe("hooks and the uploader (F9.1)", () => {
     expect(state().agents["claude-code"]).toBeDefined();
   });
 
-  it("says an agent whose hooks ran without install, as from a plugin, is captured", async () => {
+  it("says an agent whose hooks ran lately without install, as from a plugin, is set up", async () => {
     await hook();
     await daemon();
     const human = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
     expect(human.out).toMatch(
-      /claude-code\s+hooks from a plugin or managed settings \(last ran \d{4}-\d\d-\d\dT/,
+      /claude-code\s+hooks set up outside seshi capture install \(last ran \d{4}-\d\d-\d\dT/,
     );
-    const json = JSON.parse((await machine.seshi(["capture", "status", "--json"])).out);
-    expect(json.agents.find((a: { agent: string }) => a.agent === "claude-code")).toMatchObject({
+    const agentOf = (out: string) =>
+      JSON.parse(out).agents.find((a: { agent: string }) => a.agent === "claude-code");
+    const hooksAt = state().agents["claude-code"].hooks_at;
+    expect(agentOf((await machine.seshi(["capture", "status", "--json"])).out)).toMatchObject({
       installed: false,
-      hooks_at: state().agents["claude-code"].hooks_at,
+      hooks_at: hooksAt,
+      hooks_elsewhere: true,
     });
-    // Install keeps it, and status says installed.
-    await machine.seshi(["capture", "install", "claude-code"]);
-    expect(state().agents["claude-code"].hooks_at).toBeDefined();
+    // Hooks that have not run for weeks, as after the plugin was removed, no longer count.
+    const s = state();
+    const old = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
+    s.agents["claude-code"].hooks_at = old;
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    const stale = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
+    expect(stale.out).toContain(`claude-code  not installed (hooks last ran ${old})`);
+    expect(agentOf((await machine.seshi(["capture", "status", "--json"])).out)).not.toHaveProperty(
+      "hooks_elsewhere",
+    );
+    // Install beside hooks that ran lately says each event will run seshi twice, and keeps the time.
+    s.agents["claude-code"].hooks_at = hooksAt;
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    const install = await machine.seshi(["capture", "install", "claude-code"]);
+    expect(install.out).toContain("each event now runs seshi twice");
+    expect(state().agents["claude-code"].hooks_at).toBe(hooksAt);
     const after = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
     expect(after.out).toMatch(/claude-code\s+installed \(since /);
   });
