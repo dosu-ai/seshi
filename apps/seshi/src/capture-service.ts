@@ -29,11 +29,22 @@ export interface ServiceReport {
 export const CARRIED_ENV = [
   "XDG_STATE_HOME",
   "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "COPILOT_HOME",
+  "PI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_SESSION_DIR",
+  "PI_CONFIG_DIR",
+  "OMP_PROFILE",
+  "PI_PROFILE",
 ] as const;
-const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME"]);
+const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]);
+/** Set but empty still says something: an empty `OMP_PROFILE` is omp's default profile, which
+ * `PI_PROFILE` would otherwise replace. */
+const EMPTY_COUNTS = new Set<string>(["OMP_PROFILE"]);
+const carries = (name: string, value: string | undefined): value is string =>
+  value !== undefined && (value !== "" || EMPTY_COUNTS.has(name));
 
 export function carriedEnvironment(
   env: Record<string, string | undefined>,
@@ -43,7 +54,7 @@ export function carriedEnvironment(
   if (platform === "win32") return carried;
   for (const name of CARRIED_ENV) {
     const value = env[name];
-    if (value) carried[name] = value;
+    if (carries(name, value)) carried[name] = value;
   }
   return carried;
 }
@@ -54,7 +65,7 @@ export function unseenEnvironmentNotes(
 ): string[] {
   const notes: string[] = [];
   for (const name of CARRIED_ENV) {
-    if (!env[name]) continue;
+    if (!carries(name, env[name])) continue;
     // A Task Scheduler task carries no environment; XDG does not apply on Windows anyway.
     if (platform === "win32" && !XDG_ONLY.has(name)) {
       notes.push(
@@ -206,8 +217,11 @@ async function install(context: ServiceContext): Promise<ServiceReport> {
     }
     default: {
       writeFileAtomic(entry, systemdUnit(context.command, carried), 0o644);
+      // Reload, restart if already active so a changed command or environment takes effect,
+      // and enable --now to start an inactive unit.
       const problems = await runAll(context, [
         ["systemctl", "--user", "daemon-reload"],
+        ["systemctl", "--user", "try-restart", SYSTEMD_UNIT],
         ["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT],
       ]);
       return { entry, changed: true, problems };

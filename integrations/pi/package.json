@@ -1,7 +1,7 @@
 {
   "name": "@seshi/integration-pi",
   "private": true,
-  "description": "Pi: the session log adapter, and live capture through a pi extension.",
+  "description": "Pi, and omp (oh-my-pi), built on it: their session log adapters, and live capture through their extension.",
   "type": "module",
   "exports": {
     ".": {
@@ -9,6 +9,9 @@
     },
     "./capture": {
       "bun": "./src/capture.ts"
+    },
+    "./omp-capture": {
+      "bun": "./src/omp-capture.ts"
     }
   },
   "dependencies": {

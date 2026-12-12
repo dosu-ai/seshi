@@ -1,0 +1,9 @@
+{"type":"title","v":1,"title":"Fix the flaky checkout test","source":"auto","updatedAt":"2026-12-01T09:00:05.000Z","pad":"          "}
+{"type":"session","version":3,"id":"01a20000-0000-7000-8000-000000000001","timestamp":"2026-12-01T09:00:00.000Z","cwd":"/repo/app"}
+{"type":"model_change","id":"m1","parentId":null,"timestamp":"2026-12-01T09:00:00.010Z","runtime":{"version":"19.4.8"},"model":"anthropic/claude-opus-5-5","resolvedModelIsFallback":false}
+{"type":"credential_pin","id":"c1","parentId":"m1","timestamp":"2026-12-01T09:00:00.020Z","provider":"anthropic"}
+{"type":"message","id":"u1","parentId":"c1","timestamp":"2026-12-01T09:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Why does the checkout test fail on CI?"}]}}
+{"type":"custom_message","id":"x1","parentId":"u1","timestamp":"2026-12-01T09:00:01.100Z","customType":"context","content":"Repo rules: run bun test before committing.","display":false}
+{"type":"message","id":"a1","parentId":"x1","timestamp":"2026-12-01T09:00:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"It races the payment mock; I will look at the setup."}],"model":"claude-opus-5-5","stopReason":"stop","usage":{"input":120,"output":24}}}
+{"type":"model_usage","id":"mu1","parentId":"a1","timestamp":"2026-12-01T09:00:03.100Z","model":"anthropic/claude-opus-5-5","input":120,"output":24}
+{"type":"custom","id":"k1","parentId":"mu1","timestamp":"2026-12-01T09:00:03.200Z","customType":"todo","data":{"items":[]}}

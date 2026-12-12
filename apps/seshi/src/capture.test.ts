@@ -191,6 +191,34 @@ describe("service entries", () => {
     expect(launchdPlist(["/opt/seshi"], "/l")).not.toContain("EnvironmentVariables");
   });
 
+  it("carry pi's and omp's folders and profile, an empty OMP_PROFILE included", async () => {
+    const env = {
+      XDG_DATA_HOME: "/home/a/data",
+      PI_CODING_AGENT_DIR: "/home/a/pi",
+      PI_CODING_AGENT_SESSION_DIR: "/home/a/sessions",
+      PI_CONFIG_DIR: ".omp-dev",
+      // Empty is omp's default profile, which PI_PROFILE would otherwise replace.
+      OMP_PROFILE: "",
+      PI_PROFILE: "old",
+      CODEX_HOME: "",
+    };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    for (const [name, value] of Object.entries(env).filter(([n]) => n !== "CODEX_HOME"))
+      expect(unit).toContain(`Environment="${name}=${value}"\n`);
+    expect(unit).not.toContain("CODEX_HOME");
+    const plist = readFileSync((await installService({ ...context("darwin"), env })).entry, "utf8");
+    expect(plist).toContain("<key>OMP_PROFILE</key>\n    <string></string>");
+    // XDG does not apply on Windows; a moved pi or omp folder is named.
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes?.map((n) => n.split(" ")[0])).toEqual([
+      "PI_CODING_AGENT_DIR",
+      "PI_CODING_AGENT_SESSION_DIR",
+      "PI_CONFIG_DIR",
+      "OMP_PROFILE",
+      "PI_PROFILE",
+    ]);
+  });
+
   it("installs and removes a launchd agent", async () => {
     const report = await installService(context("darwin"));
     expect(report).toMatchObject({ changed: true, problems: [] });
@@ -207,9 +235,17 @@ describe("service entries", () => {
   });
 
   it("installs and removes a systemd user unit, reporting a failed command", async () => {
+    const ok = await installService(context("linux"));
+    expect(ok).toMatchObject({ changed: true, problems: [] });
+    expect(calls).toEqual([
+      ["systemctl", "--user", "daemon-reload"],
+      ["systemctl", "--user", "try-restart", "seshi-uploader.service"],
+      ["systemctl", "--user", "enable", "--now", "seshi-uploader.service"],
+    ]);
     const report = await installService(context("linux", 1));
     expect(report.problems).toEqual([
       "systemctl --user daemon-reload exited 1: boom",
+      "systemctl --user try-restart seshi-uploader.service exited 1: boom",
       "systemctl --user enable --now seshi-uploader.service exited 1: boom",
     ]);
     expect(existsSync(join(home, ".config", "systemd", "user", "seshi-uploader.service"))).toBe(
@@ -460,6 +496,7 @@ describe("seshi capture install --dry-run", () => {
     writeFileSync(at("config", "opencode", "cli.json"), JSON.stringify({ plugins: [] }));
     mkdirSync(at("config", "devin"), { recursive: true });
     mkdirSync(at(".pi", "agent"), { recursive: true });
+    mkdirSync(at(".omp", "agent"), { recursive: true });
   }
 
   beforeEach(() => {
@@ -501,6 +538,7 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "omp",
       "opencode",
       "pi",
     ]);
@@ -563,7 +601,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(8);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(9);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -705,6 +743,7 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "omp",
       "opencode",
     ]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(

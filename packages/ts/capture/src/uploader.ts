@@ -30,6 +30,7 @@ import {
   type History,
   historyFacts,
   keepHistory,
+  type LocateCache,
   type LogRead,
   type ScanCache,
   scannedBytes,
@@ -734,6 +735,7 @@ export class Uploader {
     let snapshot = initial;
     let orgChecked = false;
     const scans: ScanCache = new Map();
+    const located: LocateCache = new Map();
     for (const key of keys) {
       if (summary.signIn) break;
       let session = state.sessions[key];
@@ -771,7 +773,15 @@ export class Uploader {
       session = await this.startOf(key, session, agent, path, state);
       // Judged by its whole history: the folders its transcript says it moved to, and its
       // parents', read now, from the state as it is (an earlier session may have changed it).
-      const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
+      const history = sessionHistory(
+        agent,
+        this.host,
+        readState(this.paths),
+        session,
+        path,
+        scans,
+        located,
+      );
       if (history.unreadable) continue;
       session = await this.keepHistory(key, history, session);
       const place = placeOf(session.cwd);
@@ -940,6 +950,7 @@ export class Uploader {
     // What finds' histories learned of parents the state knows (a parent link read from a log).
     const parents = new Map<string, SessionState>();
     const scans: ScanCache = new Map();
+    const located: LocateCache = new Map();
     for (const agent of this.agents.values()) {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
@@ -948,6 +959,19 @@ export class Uploader {
         onProblem: (problem) => this.logOnce(`sweep: ${problem}`),
         known: (id) => state.sessions[sessionKey(agent.name, id)] !== undefined,
       });
+      const duplicateKeys = new Set<string>();
+      for (const found of swept) {
+        if (found.keep) continue;
+        const key = sessionKey(agent.name, found.info.session_id);
+        if (duplicateKeys.has(key)) continue;
+        if (located.has(key)) {
+          // Leave duplicate session keys to `agent.locate` so directory order never overrides it.
+          located.delete(key);
+          duplicateKeys.add(key);
+        } else {
+          located.set(key, found.path);
+        }
+      }
       for (const found of swept) {
         const key = sessionKey(agent.name, found.info.session_id);
         const known = state.sessions[key];
@@ -984,6 +1008,7 @@ export class Uploader {
           },
           found.keep ? undefined : found.path,
           scans,
+          located,
         );
         if (history.unreadable) continue;
         for (const [key, found] of history.parents) parents.set(key, found);

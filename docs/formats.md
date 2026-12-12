@@ -22,7 +22,8 @@ adapter where there is none.
 | `droid` | Factory Droid's session log (`~/.factory/sessions/<folder>/<id>.jsonl`), a subagent's in a file of its own | Yes |
 | `cursor-cloud-api` | A Cursor Cloud agent's runs as the Cloud Agents API streams them, one JSONL line per run; what the [Cursor Cloud poller](cursor-cloud.md) writes | Yes, at run boundaries |
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
-| `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
+| `pi` | pi's session log (also its fork OpenClaw) | Yes |
+| `omp` | Oh My Pi's session log: pi's, with a `title` line first and lines of its own, which are left out. Detected over `pi` when a sample has one of omp's lines | Yes |
 | `gemini-cli` | Gemini CLI's session log (JSONL, since v0.39), or the JSON document it wrote before | No: whole logs |
 | `datadog-trajectory` | A [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
 | `atif` | An [ATIF](#atif-documents) document, `format: "json"` | No: whole documents |
@@ -135,7 +136,8 @@ fails when no format reads the file. `seshi upload` and an S3 source with `forma
 detect the same way. Detection reads the start of the file (a last line cut short is ignored;
 an ATIF, OpenCode or Gemini CLI file is read from its opening keys) and refuses a sample
 that more than one format would read. It tells apart every format above, except that pi's
-session format is shared by its forks (OMP, OpenClaw), which it reports as `pi`.
+session format is shared by its forks: OpenClaw, which it reports as `pi`, and omp, which it reports
+as `omp` (the library reads it as pi's).
 
 ## Content an agent or a plugin adds
 
@@ -152,10 +154,11 @@ reaches redaction or the store, and stores a user record in its place with empty
 |---|---|---|---|
 | `opencode` | A user message's text part with `synthetic: true` (a file read for an `@` mention, a plugin's context) | The part's `metadata` | An assistant message's parts: its text, reasoning, tool calls and their results |
 | `pi` | A `custom_message` entry: what an extension added to the context (`pi.sendMessage`, a `before_agent_start` message), stored as the user message the model saw | The entry's `details` | `message` entries: the user's prompts, the assistant's messages and tool results (a tool result's own `details` included) |
+| `omp` | As `pi`: omp writes pi's entries | The entry's `details` | As `pi` |
 
 Labels are matched to records by the item's id (an OpenCode part's `id`, a pi entry's `id`), so
 an item without one cannot be labelled: a flagged OpenCode part without an id is dropped
-without a record, and a pi `custom_message` without an id is not stored, as before. Nothing else
+without a record, and a pi or omp `custom_message` without an id is not stored, as before. Nothing else
 about synthetic content changes: no kind of it is rewritten, reclassified or dropped unless
 flagged. The other formats keep no per-item metadata, so the flag does not apply
 to them. The labels are part of the canonical trace only: the `letta` render drops them, and

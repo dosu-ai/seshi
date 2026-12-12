@@ -38,8 +38,10 @@ import {
   stringField,
   type TranscriptInfo,
 } from "@seshi/kit";
-import { EXTENSION_MARKER, piExtension } from "./extension";
+import { extensionMarker, piExtension } from "./extension";
 import { redactPiToolCalls } from "./tool-calls";
+
+export { redactPiToolCalls } from "./tool-calls";
 
 export const AGENT = "pi";
 
@@ -77,14 +79,22 @@ export function sessionIdOfFile(path: string): string | undefined {
   return /_([\w-]+)\.jsonl$/.exec(basename(path))?.[1];
 }
 
-function capture(payload: unknown, final: boolean): HookCapture {
-  const object = payloadObject(payload, AGENT);
+/** The session a parent's file is, from its path. */
+export type ParentOf = (file: string) => string | undefined;
+
+function capture(
+  agent: string,
+  payload: unknown,
+  final: boolean,
+  parentOf: ParentOf = sessionIdOfFile,
+): HookCapture {
+  const object = payloadObject(payload, agent);
   const session = stringField(object, "session_id");
-  if (!session) throw new Error(`${AGENT}: the hook payload has no session_id`);
+  if (!session) throw new Error(`${agent}: the hook payload has no session_id`);
   const path = stringField(object, "transcript_path");
   const cwd = stringField(object, "cwd");
   const parentFile = stringField(object, "parent_session");
-  const parent = parentFile ? sessionIdOfFile(parentFile) : undefined;
+  const parent = parentFile ? parentOf(parentFile) : undefined;
   return {
     session_id: session,
     ...(path ? { transcript_path: path } : {}),
@@ -99,40 +109,71 @@ export const UNKNOWN_COMMAND = `Session Capture: /${CAPTURE_COMMAND} takes off, 
 /** What the extension prints for a message seshi has for the person: it shows `message`. */
 const reply = (message: string) => ({ message });
 
-export const PI_HOOKS: readonly HookHandler[] = [
-  { event: "Stop", reply, parse: (payload) => ({ captures: [capture(payload, false)] }) },
-  { event: "SessionEnd", reply, parse: (payload) => ({ captures: [capture(payload, true)] }) },
-  {
-    // `/session-capture off|on|status|share|unshare`, a command the extension registers: pi never
-    // sends it to the model.
-    event: "Command",
-    reply,
-    parse(payload) {
-      // Only seshi's own command sends this event, so its name (which an extension written
-      // before a rename still sends) is dropped and only the words after it are read.
-      const prompt = stringField(payloadObject(payload, AGENT), "prompt") ?? "";
-      const args = prompt.replace(/^\s*[$/]\S*/, "");
-      const asked = captureCommandPrompt(`/${CAPTURE_COMMAND} ${args}`);
-      const { session_id, cwd } = capture(payload, false);
-      const which = { session_id, ...(cwd ? { cwd } : {}) };
-      if (!asked) return { captures: [], say: UNKNOWN_COMMAND };
-      if (asked === "status") return { captures: [], announce: which };
-      return { captures: [], request: { action: asked, session: which } };
+/** The hooks the extension calls, for pi or an agent built on it (omp), which reads a parent's
+ * session from its file with `parentOf` (pi: by the file's name). */
+export function piHooks(
+  agent: string,
+  parentOf: ParentOf = sessionIdOfFile,
+): readonly HookHandler[] {
+  return [
+    {
+      event: "Stop",
+      reply,
+      parse: (payload) => ({ captures: [capture(agent, payload, false, parentOf)] }),
     },
-  },
-];
+    {
+      event: "SessionEnd",
+      reply,
+      parse: (payload) => ({ captures: [capture(agent, payload, true, parentOf)] }),
+    },
+    {
+      // `/session-capture off|on|status|share|unshare`, a command the extension registers: pi never
+      // sends it to the model.
+      event: "Command",
+      reply,
+      parse(payload) {
+        // Only seshi's own command sends this event, so its name (which an extension written
+        // before a rename still sends) is dropped and only the words after it are read.
+        const prompt = stringField(payloadObject(payload, agent), "prompt") ?? "";
+        const args = prompt.replace(/^\s*[$/]\S*/, "");
+        const asked = captureCommandPrompt(`/${CAPTURE_COMMAND} ${args}`);
+        const { session_id, cwd } = capture(agent, payload, false);
+        const which = { session_id, ...(cwd ? { cwd } : {}) };
+        if (!asked) return { captures: [], say: UNKNOWN_COMMAND };
+        if (asked === "status") return { captures: [], announce: which };
+        return { captures: [], request: { action: asked, session: which } };
+      },
+    },
+  ];
+}
+
+export const PI_HOOKS: readonly HookHandler[] = piHooks(AGENT);
 
 /** Which session a pi session file is, from its header line. */
 export function identifyPiSession(path: string, head: string): TranscriptInfo | null {
+  return identifySession(path, head, []);
+}
+
+/** Which session a session file is, from its header: the first line, or for an agent that writes
+ * lines of its own above it (omp's \`title\`), the line after exactly those, of those types. */
+export function identifySession(
+  path: string,
+  head: string,
+  preamble: readonly string[],
+): TranscriptInfo | null {
   if (!path.endsWith(".jsonl")) return null;
-  const line = head.split("\n", 1)[0] ?? "";
+  const lines = head.split("\n", preamble.length + 1);
   let header: Record<string, unknown>;
   try {
-    header = JSON.parse(line) as Record<string, unknown>;
+    for (const [index, type] of preamble.entries()) {
+      const row = JSON.parse(lines[index] ?? "") as Record<string, unknown>;
+      if (row?.type !== type) return null;
+    }
+    header = JSON.parse(lines[preamble.length] ?? "") as Record<string, unknown>;
   } catch {
     return null;
   }
-  if (header.type !== "session" || typeof header.id !== "string" || header.id === "") return null;
+  if (header?.type !== "session" || typeof header.id !== "string" || header.id === "") return null;
   const parent =
     typeof header.parentSession === "string" ? sessionIdOfFile(header.parentSession) : undefined;
   return {
@@ -144,8 +185,12 @@ export function identifyPiSession(path: string, head: string): TranscriptInfo | 
 }
 
 export function locatePiSession(sessionId: string, host: CaptureHost): string | undefined {
+  return locateSession(sessionId, piSessionsDir(host));
+}
+
+/** A session's file under \`root\`, by the id in its name: in \`root\` or one folder down. */
+export function locateSession(sessionId: string, root: string): string | undefined {
   if (!/^[\w-]+$/.test(sessionId)) return undefined;
-  const root = piSessionsDir(host);
   const suffix = `_${sessionId}.jsonl`;
   let entries: import("node:fs").Dirent[] = [];
   try {
@@ -169,47 +214,53 @@ export function extensionPath(host: CaptureHost): string {
   return join(piAgentDir(host), "extensions", "seshi.ts");
 }
 
-function owned(context: InstallContext): OwnedFile[] {
-  return [
+/** The installer for pi's extension, or an agent built on pi that loads the same extensions
+ * from its own agent folder (omp). */
+export function extensionInstaller(
+  agent: string,
+  agentDir: (host: CaptureHost) => string,
+  label = agent,
+): Installer {
+  const owned = (context: InstallContext): OwnedFile[] => [
     {
-      path: extensionPath(context),
-      text: piExtension(context.command),
-      marker: EXTENSION_MARKER,
+      path: join(agentDir(context), "extensions", "seshi.ts"),
+      text: piExtension(context.command, agent),
+      marker: extensionMarker(agent),
       summary: `seshi's extension: its hooks and /${CAPTURE_COMMAND}`,
     },
   ];
+  const reload = `${label} loads it when it starts: restart ${label}, or run /reload in a running session`;
+  return {
+    detect: (host) => existsSync(agentDir(host)),
+
+    async install(context: InstallContext): Promise<InstallReport> {
+      const { changed, notes } = installOwnedFiles(owned(context), agent);
+      if (changed.length > 0) notes.push(reload);
+      return { changed, notes };
+    },
+
+    async plan(context: InstallContext): Promise<InstallPlan> {
+      const { files, notes } = planOwnedFiles(owned(context), agent);
+      if (files.some((f) => f.action !== "unchanged")) notes.push(reload);
+      return { files, notes };
+    },
+
+    async uninstall(context: InstallContext): Promise<InstallReport> {
+      return { changed: removeOwnedFiles(owned(context)), notes: [] };
+    },
+
+    async status(context: InstallContext): Promise<InstallStatus> {
+      const states = owned(context).map(ownedFileState);
+      return {
+        installed: states.every((s) => s.ours),
+        files: states.map(({ path, present, ours }) => ({ path, present, ours })),
+        notes: ownedFileNotes(states, agent),
+      };
+    },
+  };
 }
 
-const RELOAD = "pi loads it when it starts: restart pi, or run /reload in a running session";
-
-export const piInstaller: Installer = {
-  detect: (host) => existsSync(piAgentDir(host)),
-
-  async install(context: InstallContext): Promise<InstallReport> {
-    const { changed, notes } = installOwnedFiles(owned(context), AGENT);
-    if (changed.length > 0) notes.push(RELOAD);
-    return { changed, notes };
-  },
-
-  async plan(context: InstallContext): Promise<InstallPlan> {
-    const { files, notes } = planOwnedFiles(owned(context), AGENT);
-    if (files.some((f) => f.action !== "unchanged")) notes.push(RELOAD);
-    return { files, notes };
-  },
-
-  async uninstall(context: InstallContext): Promise<InstallReport> {
-    return { changed: removeOwnedFiles(owned(context)), notes: [] };
-  },
-
-  async status(context: InstallContext): Promise<InstallStatus> {
-    const states = owned(context).map(ownedFileState);
-    return {
-      installed: states.every((s) => s.ours),
-      files: states.map(({ path, present, ours }) => ({ path, present, ours })),
-      notes: ownedFileNotes(states, AGENT),
-    };
-  },
-};
+export const piInstaller: Installer = extensionInstaller(AGENT, piAgentDir);
 
 export const PI_CAPTURE: CaptureAgent = {
   name: AGENT,

@@ -25,7 +25,7 @@ this machine up to write a bucket directly (`seshi init --serverless`,
 ```sh
 seshi capture install            # every agent found on this machine
 seshi capture install claude-code codex
-seshi capture install pi opencode
+seshi capture install pi omp opencode
 seshi capture install --service  # also keep the uploader running between sessions
 ```
 
@@ -43,6 +43,7 @@ creates its settings file.
 | Devin CLI (preview) | hooks in `~/.config/devin/config.json` and the `/session-capture` skill in `~/.config/devin/skills/` (`XDG_CONFIG_HOME` moves them; `%APPDATA%\devin` on Windows). Devin's hooks name only the session: seshi reads it from Devin's database, `~/.local/share/devin/cli/sessions.db` (`DEVIN_SESSIONS_DIR` moves it to `<dir>/cli/`; the background sweep follows it only when the uploader's environment has it, and a relative one only with `DEVIN_PROJECT_DIR` there too, though hooks still capture those sessions), as ATIF with each subagent's conversation, and files it under its name and the install's id (`dawn-lilac.3fa2c1d0`), since Devin's names repeat across installs | SessionStart (records the run's `DEVIN_TRACEPARENT`), UserPromptSubmit (`/session-capture`), Stop, PreCompact, SessionEnd; plus the sweep of the database, which finds a turn no hook named. Devin shows no hook output, so there is no notice of capture: `/session-capture status` asks |
 | Grok Build, formerly Cursor (editor and CLI) | hooks in `~/.cursor/hooks.json`, the Grok Build CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-grok-build-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-grok-build)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
 | pi | the extension `~/.pi/agent/extensions/seshi.ts` (`PI_CODING_AGENT_DIR` moves it) | agent_end (Stop), session_shutdown (SessionEnd, not on `/reload`); `/session-capture` (off, on, status, share, unshare), a command of its own; plus the sweep of `~/.pi/agent/sessions`, or of the folder `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi's settings names |
+| Oh My Pi (omp) | pi's extension, as `~/.omp/agent/extensions/seshi.ts` (a profile, `OMP_PROFILE` or `PI_PROFILE`, moves it to `~/.omp/profiles/<name>/agent`; `PI_CONFIG_DIR` renames `.omp`; `PI_CODING_AGENT_DIR` moves the default profile's) | pi's; plus the sweep of the agent folder's `sessions/` (on macOS and Linux, `$XDG_DATA_HOME/omp/sessions` once omp has moved there), or of `PI_CODING_AGENT_SESSION_DIR`, subagents' sessions at any depth included |
 | OpenCode (1.x and 2.x) | the plugin `~/.config/opencode/plugins/seshi.js`, the TUI plugin `~/.config/opencode/seshi/tui.js` with its entry in `tui.json`'s `plugin` list (1.x) and the folder's in `cli.json`'s `plugins` list (2.x), and the `/session-capture` command `~/.config/opencode/command/session-capture.md` (`XDG_CONFIG_HOME` moves them) | 1.x: session.idle (Stop), with the whole session. 2.x: the `experimental.idle` hook, or the end of a run that failed or was interrupted (Stop), naming the session. session.created (SessionStart) for the notice; `/session-capture` (off, on, status, share, unshare) |
 
 Devin, Grok Build (its editor and its `grok` terminal app) and Copilot can run Claude Code's hooks too, for sessions of their
@@ -55,9 +56,10 @@ loads, written whole (and rewritten by the next `install`, so edits do not last)
 agents' hooks do, so the rules, the spool and the uploader are the same. A file of the same name
 that is not seshi's is left alone, and that agent is not captured. Restart pi (or `/reload`) and
 OpenCode after `install`. Started with `--no-extensions` (pi) or `--pure` (OpenCode), or with
-`--no-session` (pi), they capture nothing. pi's session files are append-only JSONL with the
-folder in their first line, so they upload in chunks and the sweep and `seshi upload --since`
-find sessions no hook saw. OpenCode keeps its sessions in a database, not in files, and seshi
+`--no-session` (pi), they capture nothing. omp is built on pi and loads its extensions, so it gets
+the same one, as `seshi hook omp <event>`, in its own agent folder. pi's session files are
+append-only JSONL with the folder in their first line (omp's in their second, under a `title`),
+so they upload in chunks and the sweep and `seshi upload --since` find sessions no hook saw. OpenCode keeps its sessions in a database, not in files, and seshi
 keeps each one in the shape OpenCode 1.x's `opencode export` prints (`{info, messages}`), whichever
 OpenCode wrote it. The same two plugin files serve both of OpenCode's release lines (one default
 export each: 1.x reads its `server` or `tui`, 2.x its `setup`). On 1.x, after each turn the plugin
@@ -139,8 +141,9 @@ managed settings. To wire up every agent for every user of a fleet's machines, s
 Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
 started is still running, the service's uploader waits for it to stop and then takes over. A
 service does not get your shell's environment: the launchd and systemd entries carry
-`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` (so it uses the same
-capture folder, CLI config and agent folders as the hooks), and `install` names any `SESHI_*`
+`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`,
+`PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`, `OMP_PROFILE` and `PI_PROFILE`
+(so it uses the same capture folder, CLI config and agent folders as the hooks), and `install` names any `SESHI_*`
 setting it sees, which the service will not (put those in the CLI config), and on Windows a
 moved agent folder, which a Task Scheduler task cannot carry.
 
@@ -1148,5 +1151,8 @@ the server stored them.
   it; name one with `OPENCODE_DB` for the sweep). OpenCode 2.x's own `opencode session export`
   is not an upload format: seshi tells it from 1.x's and leaves it out.
 - An OpenCode 2.x fork carries a copy of its source session's messages, uploaded with both.
-- pi's forks Oh My Pi and OpenClaw: their session files upload by hand; whether they load pi's
-  extensions from the same folder is not checked.
+- pi's fork OpenClaw: its session files upload by hand; whether it loads pi's extensions from
+  the same folder is not checked.
+- omp's subagents run in the session's process: their sessions are found by the sweep, each
+  filed with its parent, not handed over by a hook as they end. Only the active omp profile's
+  folder is captured and swept.

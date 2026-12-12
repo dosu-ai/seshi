@@ -22,11 +22,22 @@ export { NORMALIZER_VERSION as TRAJECTORY_VERSION } from "@letta-ai/trajectory";
 
 export type LettaSource = TranscriptTrajectorySource;
 
-export interface LettaAdapterOptions {
-  source: LettaSource;
-  /** The parser to use when the log is rewritten as another agent's (Droid's as Claude Code's);
-   * the meta record still names `source`. */
-  parser?: LettaSource;
+export type LettaAdapterOptions = (
+  | {
+      source: LettaSource;
+      /** The parser to use when the log is rewritten as another agent's (Droid's as Claude Code's);
+       * the meta record still names `source`. */
+      parser?: LettaSource;
+    }
+  | {
+      /** The format sessions are filed under, when the library reads its logs with another agent's
+       * parser (omp's, as pi's). The meta record still names `source`. */
+      source: string;
+      parser: LettaSource;
+    }
+) & {
+  /** The format this one refines (`FormatAdapter.refines`). */
+  refines?: string;
   chunkable?: boolean;
   revision?: number;
   detect?: FormatDetection;
@@ -54,7 +65,7 @@ export interface LettaAdapterOptions {
    * user message). Those records date the session's records (`withRealTimes`), with the
    * caller's hints where the log is silent. */
   timeOf?: (record: NormalizedRecord) => Date | undefined;
-}
+};
 
 interface Canonical {
   records: NormalizedRecord[];
@@ -131,7 +142,7 @@ function applyLabels(
 }
 
 /** `records` with the meta record naming `source`. */
-function renamedSource(records: NormalizedRecord[], source: LettaSource): NormalizedRecord[] {
+function renamedSource(records: NormalizedRecord[], source: string): NormalizedRecord[] {
   const meta = records[0];
   if (meta?.role !== "meta") return records;
   return [{ ...meta, source } as NormalizedRecord, ...records.slice(1)];
@@ -172,12 +183,13 @@ export function firstJsonlField(
 
 export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
   const { source, prepare, inject, finish, calls, toolSizes } = options;
-  const parser = options.parser ?? source;
+  const parser: LettaSource = options.parser ?? (source as LettaSource);
   return {
     source,
     chunkable: options.chunkable ?? true,
     version: `${options.revision ?? 1}+trajectory.${NORMALIZER_VERSION}`,
     detect: options.detect,
+    ...(options.refines ? { refines: options.refines } : {}),
     normalize(
       transcript: string,
       chunk?: Chunk,
