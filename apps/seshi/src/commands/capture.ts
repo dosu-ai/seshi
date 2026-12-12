@@ -520,7 +520,9 @@ export async function planCaptureInstall(
       });
       plan.files = files;
       const hooksAt = recorded[agent.name]?.hooks_at;
+      // Only for an agent install will write to: a blocked one's notes are why it is blocked.
       const doubled =
+        files.length > 0 &&
         hooksAt &&
         hooksElsewhere(
           hooksAt,
