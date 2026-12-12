@@ -1,0 +1,10 @@
+{
+  "name": "seshi",
+  "description": "Session Capture for Devin CLI and Devin Desktop: uploads local Devin sessions to your team's seshi as they happen, with a session-capture skill to turn capture off or on for a session.",
+  "author": {
+    "name": "Dosu"
+  },
+  "homepage": "https://github.com/dosu-ai/seshi",
+  "license": "MIT",
+  "version": "0.1.0"
+}
