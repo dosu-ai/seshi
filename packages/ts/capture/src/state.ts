@@ -140,9 +140,8 @@ export interface SessionState {
 export interface CaptureState {
   schema: typeof STATE_SCHEMA;
   /** Agents capture is installed for, and since when: the sweep never reaches back past it
-   * (F9.3, no surprise backfill), and the command install ran seshi by. `hooks_at` is when one of
-   * the agent's hooks last reached the uploader, whoever set the hooks up: install, a plugin or
-   * managed settings. */
+   * (F9.3, no surprise backfill), the command install ran seshi by, and when one of its hooks
+   * last reached the uploader, whoever set them up. */
   agents: Record<string, { installed_at: string; command?: string[]; hooks_at?: string }>;
   /** `seshi capture pause [duration]`: in force until `until`, or until resumed. Sessions seen
    * while it lasts are stopped where they are (`SessionState.frozen`), for good. */

@@ -191,7 +191,7 @@ describe("hooks and the uploader (F9.1)", () => {
     expect(agentOf((await machine.seshi(["capture", "status", "--json"])).out)).not.toHaveProperty(
       "hooks_elsewhere",
     );
-    // Install beside hooks that ran lately says each event will run seshi twice, and keeps the time.
+    // The dry run and install warn that each event would run seshi twice; install keeps the time.
     s.agents["claude-code"].hooks_at = hooksAt;
     writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
     const dry = await machine.seshi(["capture", "install", "claude-code", "--dry-run", "--json"]);

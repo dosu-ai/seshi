@@ -520,7 +520,7 @@ export async function planCaptureInstall(
       });
       plan.files = files;
       const hooksAt = recorded[agent.name]?.hooks_at;
-      // Only for an agent install will write to: a blocked one's notes are why it is blocked.
+      // Not for a blocked agent: its notes are why it is blocked.
       const doubled =
         files.length > 0 &&
         hooksAt &&
@@ -976,12 +976,11 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   return failed.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
-/** How long hooks seshi saw run still count as set up: past it, a plugin or managed settings may
- * have been removed since, so the agent reads as not installed again. */
+/** Older hooks may come from a plugin removed since, so they no longer count as set up. */
 const RECENT_HOOKS_MS = 14 * 24 * 3600_000;
 
-/** The agent's hooks ran lately though install wrote none of seshi's files for it: a plugin or
- * managed settings set them up. */
+/** Hooks ran lately but install wrote none of seshi's files: a plugin or managed settings set
+ * them up. */
 function hooksElsewhere(
   hooksAt: string | undefined,
   status: InstallStatus | undefined,
@@ -991,8 +990,7 @@ function hooksElsewhere(
   return now.getTime() - Date.parse(hooksAt) <= RECENT_HOOKS_MS;
 }
 
-/** What install says, before (a dry run) or after, when it adds seshi's hooks for an agent whose
- * hooks already run from elsewhere. */
+/** Install's note, in a dry run or after, when it adds seshi's hooks beside ones from elsewhere. */
 function twiceNote(agent: string, hooksAt: string, done: boolean): string {
   return `seshi's hooks for ${agent} already ran without install (last ran ${hooksAt}), as from a plugin or managed settings: ${done ? "each event now runs seshi twice, so keep one" : "installing would make each event run seshi twice"}`;
 }
