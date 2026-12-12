@@ -457,7 +457,9 @@ async function upload(
   const scans: ScanCache = new Map();
   const located: LocateCache = new Map();
   for (const c of candidates) {
-    if (!c.keep) located.set(sessionKey(c.agent.name, c.info.session_id), c.path);
+    if (c.keep) continue;
+    const key = sessionKey(c.agent.name, c.info.session_id);
+    if (!located.has(key)) located.set(key, c.path);
   }
   for (const { path, agent, info, activeMs, keep } of candidates) {
     const key = sessionKey(agent.name, info.session_id);

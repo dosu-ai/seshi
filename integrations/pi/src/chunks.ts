@@ -1,18 +1,28 @@
 import type { FormatAdapter } from "@seshi/kit";
 
-/** Whether a line is one the library reads a pi log by: the header, a message, or an extension's
- * `custom_message` with an id (which `injected` makes a message). */
-function readable(line: string): boolean {
-  // Parsed, not matched as text: a key may be written escaped (`"ty\u0070e"`).
-  if (line.trim() === "") return false;
-  try {
-    const row = JSON.parse(line) as { type?: unknown; id?: unknown } | null;
-    if (typeof row !== "object" || row === null) return false;
-    if (row.type === "session" || row.type === "message") return true;
-    return row.type === "custom_message" && typeof row.id === "string" && row.id !== "";
-  } catch {
-    return false;
+/** Whether a chunk holds only valid non-message JSONL entries (omp's `model_usage` and `custom`
+ * after a turn, a `model_change`) and no header, message, `custom_message` with an id, or
+ * malformed line. Malformed lines return false so the adapter rejects them instead of letting the
+ * pipeline advance past corrupt input. */
+function isEmptyChunk(transcript: string): boolean {
+  let hasEntry = false;
+  for (const line of transcript.split("\n")) {
+    // Parsed, not matched as text: a key may be written escaped (`"ty\u0070e"`).
+    if (line.trim() === "") continue;
+    let row: unknown;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    if (typeof row !== "object" || row === null || Array.isArray(row)) return false;
+    const { type, id } = row as { type?: unknown; id?: unknown };
+    if (typeof type !== "string" || type === "") return false;
+    if (type === "session" || type === "message") return false;
+    if (type === "custom_message" && typeof id === "string" && id !== "") return false;
+    hasEntry = true;
   }
+  return hasEntry;
 }
 
 /** A chunk of a pi log with no header and no message, only other entries (omp's `model_usage`
@@ -22,7 +32,7 @@ export function withEmptyChunks(adapter: FormatAdapter): FormatAdapter {
   return {
     ...adapter,
     normalize(transcript, chunk, hints) {
-      if (chunk && !transcript.split("\n").some(readable)) return [];
+      if (chunk && isEmptyChunk(transcript)) return [];
       return adapter.normalize(transcript, chunk, hints);
     },
   };

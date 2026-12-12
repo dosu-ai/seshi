@@ -960,7 +960,9 @@ export class Uploader {
         known: (id) => state.sessions[sessionKey(agent.name, id)] !== undefined,
       });
       for (const found of swept) {
-        if (!found.keep) located.set(sessionKey(agent.name, found.info.session_id), found.path);
+        if (found.keep) continue;
+        const key = sessionKey(agent.name, found.info.session_id);
+        if (!located.has(key)) located.set(key, found.path);
       }
       for (const found of swept) {
         const key = sessionKey(agent.name, found.info.session_id);

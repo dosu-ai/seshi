@@ -61,6 +61,12 @@ describe("omp's format", () => {
     expect(JSON.parse(escaped).type).toBe("message");
     const fromEscaped = recordsOf(OMP_FORMAT.normalize(`${after}\n${escaped}\n`, chunk));
     expect(fromEscaped.map((r) => r.role)).toEqual(["user"]);
+    // Malformed-only chunks are still rejected rather than acknowledged as empty.
+    for (const bad of ["not-json\n", `${after}\nnot-json\n`, "{}\n"]) {
+      for (const format of [OMP_FORMAT, PI_FORMAT]) {
+        expect(() => format.normalize(bad, chunk)).toThrow();
+      }
+    }
   });
 
   it("omits an extension's message flagged session_capture.omit, as pi's", () => {

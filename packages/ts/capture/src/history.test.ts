@@ -223,6 +223,80 @@ describe("a pass's scans", () => {
     // `mom` was located once for both `a` and `b`; `swept-mom` was already in the pass map.
     expect(locates).toBe(1);
   });
+
+  it("revalidates cached parent paths when a parent moves or appears mid-pass", () => {
+    const moved = join(dir, "renamed.jsonl");
+    let momPath: string | undefined = logOf("mom");
+    let latePath: string | undefined;
+    const dynamic = {
+      ...agent,
+      locate: (id: string) => (id === "mom" ? momPath : id === "late" ? latePath : undefined),
+    } as CaptureAgent;
+    write(logOf("mom"), [{ id: "mom", cwd: "/app" }]);
+    write(logOf("a"), [{ id: "a", cwd: "/app", parent: "mom" }]);
+    write(logOf("b"), [{ id: "b", cwd: "/app", parent: "mom" }]);
+    const cache: ScanCache = new Map();
+    const located: LocateCache = new Map();
+    expect(
+      sessionHistory(
+        dynamic,
+        host,
+        emptyState(),
+        entry("a", { cwd: "/app", parent_session_id: "mom" }),
+        logOf("a"),
+        cache,
+        located,
+      ).parentLogs.map((l) => l.path),
+    ).toEqual([logOf("mom")]);
+    // Parent moves to a new file with an excluded folder mid-pass.
+    rmSync(logOf("mom"));
+    write(moved, [
+      { id: "mom", cwd: "/app" },
+      { id: "mom", moved: "/excluded" },
+    ]);
+    momPath = moved;
+    const bHistory = sessionHistory(
+      dynamic,
+      host,
+      emptyState(),
+      entry("b", { cwd: "/app", parent_session_id: "mom" }),
+      logOf("b"),
+      cache,
+      located,
+    );
+    expect(bHistory.state.sessions["fake:mom"]?.folders).toContain("/excluded");
+    expect(located.get("fake:mom")).toBe(moved);
+
+    // A parent missing earlier in the pass is not cached as undefined and is found once created.
+    write(logOf("c"), [{ id: "c", cwd: "/app", parent: "late" }]);
+    expect(
+      sessionHistory(
+        dynamic,
+        host,
+        emptyState(),
+        entry("c", { cwd: "/app", parent_session_id: "late" }),
+        logOf("c"),
+        cache,
+        located,
+      ).state.sessions["fake:late"],
+    ).toBeUndefined();
+    latePath = logOf("late");
+    write(latePath, [
+      { id: "late", cwd: "/app" },
+      { id: "late", moved: "/excluded" },
+    ]);
+    expect(
+      sessionHistory(
+        dynamic,
+        host,
+        emptyState(),
+        entry("c", { cwd: "/app", parent_session_id: "late" }),
+        logOf("c"),
+        cache,
+        located,
+      ).state.sessions["fake:late"]?.folders,
+    ).toContain("/excluded");
+  });
 });
 
 describe("scannedBytes", () => {

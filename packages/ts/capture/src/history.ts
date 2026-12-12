@@ -50,8 +50,9 @@ export type ScanCache = Map<string, { folders: string[]; offset: number; hash: s
 
 /** Session paths found in one pass, by session key (`agent:id`): pre-seeded from what a sweep
  * already found, and memoizing `agent.locate` so repeated nested-parent lookups do not re-walk
- * the sessions tree. Discarded at the end of the pass so moved or new sessions stay discoverable. */
-export type LocateCache = Map<string, string | undefined>;
+ * the sessions tree. Revalidated with `existsSync` before reuse, and discarded at the end of the
+ * pass so moved or new sessions stay discoverable. */
+export type LocateCache = Map<string, string>;
 
 /** `session`'s history. `session` is the state's entry, or one made for a session the state has
  * no record of (a sweep's or `seshi upload`'s find); `path` is its transcript, when it has one
@@ -88,14 +89,14 @@ export function sessionHistory(
     const key = sessionKey(agent.name, parent);
     const known = state.sessions[key];
     // Its log where it is now: a recorded path the file has since moved from is no record of it.
-    let found = known?.path && existsSync(known.path) ? known.path : undefined;
+    const cached = located?.get(key);
+    let found =
+      (known?.path && existsSync(known.path) ? known.path : undefined) ??
+      (cached && existsSync(cached) ? cached : undefined);
     if (found === undefined) {
-      if (located?.has(key)) {
-        found = located.get(key);
-      } else {
-        found = agent.locate?.(parent, host);
-        located?.set(key, found);
-      }
+      found = agent.locate?.(parent, host);
+      if (found) located?.set(key, found);
+      else located?.delete(key);
     }
     const log = found ?? known?.path;
     // No record and no log: it is judged by what is known of it.
