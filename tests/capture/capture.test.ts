@@ -166,6 +166,19 @@ describe("hooks and the uploader (F9.1)", () => {
     expect(state().agents["claude-code"]).toBeDefined();
   });
 
+  it("captures once when two copies of the hook run for one event, as a plugin's and install's", async () => {
+    const [a, b] = await Promise.all([hook(), hook()]);
+    expect([a.code, b.code]).toEqual([0, 0]);
+    expect(spooled()).toBe(1);
+    expect(readFileSync(join(stateDir(), "capture.log"), "utf8")).toContain(
+      "the same call ran moments ago from another copy of seshi's hooks; captured once",
+    );
+    // The next turn sends the same payload, but the transcript grew: captured again.
+    appendFileSync(file, TAIL);
+    await hook();
+    expect(spooled()).toBe(2);
+  });
+
   it("says an agent whose hooks ran lately without install, as from a plugin, is set up", async () => {
     await hook();
     await daemon();

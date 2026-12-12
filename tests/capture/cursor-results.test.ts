@@ -297,7 +297,8 @@ describe("a Cursor session's tool results", () => {
     expect(off.code, off.err).toBe(0);
     // Turning it off removed what was kept, and nothing more is.
     expect(existsSync(join(stateDir(), "kept", "cursor", s.id))).toBe(false);
-    await s.replay(shell);
+    // A later result (its own tool_use_id: the same payload moments later is a copy of the call).
+    await s.replay({ ...shell, payload: { ...shell.payload, tool_use_id: "later" } });
     expect(kept(s.id)).toEqual([]);
 
     // Kept while captured, then the folder is turned off: the next result removes what was kept.
@@ -307,7 +308,7 @@ describe("a Cursor session's tool results", () => {
     expect(kept(fresh)).toHaveLength(1);
     const rule = await machine.seshi(["capture", "off", "--path", project]);
     expect(rule.code, rule.err).toBe(0);
-    await s.replay(again);
+    await s.replay({ ...again, payload: { ...again.payload, tool_use_id: "later" } });
     expect(existsSync(join(stateDir(), "kept", "cursor", fresh))).toBe(false);
     await machine.seshi(["capture", "on", "--path", project]);
 

@@ -1,4 +1,4 @@
-import { appendLog, runHook } from "@seshi/capture/fast";
+import { appendLog, claimHook, runHook } from "@seshi/capture/fast";
 import { CAPTURE_COMMAND, type CaptureRequest, hookHandler } from "@seshi/kit";
 import { captureAgent } from "../capture-agents";
 import { EXIT } from "../cli/exit";
@@ -91,18 +91,27 @@ async function hook(
     return;
   }
   const { host, paths } = pathsOf(ctx);
-  const agent = await load;
-  const outcome = await runHook({ agent, event, payload, host, paths });
-  if (outcome.ignored) log(outcome.ignored);
-  for (const problem of outcome.problems ?? []) log(problem);
-  const reply = (message: string) =>
-    ctx.stdout(
-      JSON.stringify(hookHandler(agent, event)?.reply?.(message) ?? { systemMessage: message }),
-    );
-  if (outcome.said) reply(outcome.said);
-  if (outcome.announced) reply(notice(outcome.announced, agentName));
-  if (outcome.requested) reply(await carryOut(ctx, agentName, outcome.requested));
-  if (outcome.spooled.length > 0) await startUploader(ctx, paths);
+  // A plugin's copy of this hook and install's can both run: the second still answers, but
+  // captures nothing again.
+  const once = claimHook(paths, agentName, event, text, payload);
+  if (once.copy)
+    log("the same call ran moments ago from another copy of seshi's hooks; captured once");
+  try {
+    const agent = await load;
+    const outcome = await runHook({ agent, event, payload, host, paths, copy: once.copy });
+    if (outcome.ignored) log(outcome.ignored);
+    for (const problem of outcome.problems ?? []) log(problem);
+    const reply = (message: string) =>
+      ctx.stdout(
+        JSON.stringify(hookHandler(agent, event)?.reply?.(message) ?? { systemMessage: message }),
+      );
+    if (outcome.said) reply(outcome.said);
+    if (outcome.announced) reply(notice(outcome.announced, agentName));
+    if (outcome.requested) reply(await carryOut(ctx, agentName, outcome.requested));
+    if (outcome.spooled.length > 0) await startUploader(ctx, paths);
+  } finally {
+    once.done();
+  }
 }
 
 /** What a session is told when it starts or the person asks (Codex shows it as a notice,
