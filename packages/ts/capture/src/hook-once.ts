@@ -73,14 +73,14 @@ function claim(
     .update(`${agent}\n${event}\n${transcriptState(payload)}\n${text}`)
     .digest("hex")
     .slice(0, 32);
-  const claim = join(dir, key);
+  const file = join(dir, key);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const touch = () => {
     const at = new Date(now());
     try {
-      utimesSync(claim, at, at);
+      utimesSync(file, at, at);
     } catch {
-      closeSync(openSync(claim, "a", 0o600));
+      closeSync(openSync(file, "a", 0o600));
     }
   };
   const done = () => {
@@ -97,12 +97,12 @@ function claim(
     }
   };
   try {
-    closeSync(openSync(claim, "wx", 0o600));
+    closeSync(openSync(file, "wx", 0o600));
     return { copy: false, done };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
   }
-  const at = mtime(claim);
+  const at = mtime(file);
   if (at !== undefined && now() - at <= COPY_MS) return { copy: true, done: () => {} };
   touch();
   return { copy: false, done };
