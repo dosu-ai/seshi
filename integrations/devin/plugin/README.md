@@ -17,8 +17,8 @@ devin plugins install dosu-ai/seshi#integrations/devin/plugin
 ```
 
 `--local` installs it on this machine only. Without it, the plugin also goes to your Devin Cloud
-sessions, where its hooks fail harmlessly: the cloud machine has no seshi. Devin Cloud sessions are
-captured by the server's [`devin-cloud` source](../../../docs/devin-cloud.md) instead.
+sessions, where its hooks fail harmlessly: the cloud machine has no seshi. The plugin doesn't capture
+Devin Cloud sessions.
 
 For everyone in an org, an admin with the Manage plugins permission adds the repository under
 Customize, Plugins, Add plugin, From repository, which puts it in the org's `requiredPlugins`.
