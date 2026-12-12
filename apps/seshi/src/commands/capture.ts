@@ -519,7 +519,19 @@ export async function planCaptureInstall(
         ...(former ? { recorded: former } : {}),
       });
       plan.files = files;
-      plan.notes = [...(former ? [movedNote(former, command)] : []), ...notes];
+      const hooksAt = recorded[agent.name]?.hooks_at;
+      const doubled =
+        hooksAt &&
+        hooksElsewhere(
+          hooksAt,
+          await installer
+            .status({ ...host, command, ...(former ? { recorded: former } : {}) })
+            .catch(() => undefined),
+          new Date(),
+        )
+          ? [twiceNote(agent.name, hooksAt, false)]
+          : [];
+      plan.notes = [...(former ? [movedNote(former, command)] : []), ...doubled, ...notes];
       if (files.length === 0) plan.blocked = true;
     } catch (err) {
       plan.error = (err as Error).message;
@@ -682,11 +694,10 @@ export async function applyInstallPlan(
         ...context,
       });
       const moved = former ? [movedNote(former, command)] : [];
-      const twice = hooksElsewhere(hooksAt, before, now)
-        ? [
-            `seshi's hooks for ${agent.name} already ran without this install (last ran ${hooksAt}), as from a plugin or managed settings: each event now runs seshi twice, so keep one`,
-          ]
-        : [];
+      const twice =
+        hooksAt && hooksElsewhere(hooksAt, before, now)
+          ? [twiceNote(agent.name, hooksAt, true)]
+          : [];
       results.push({
         agent: agent.name,
         ...report,
@@ -976,6 +987,12 @@ function hooksElsewhere(
 ): boolean {
   if (!hooksAt || !status || status.installed || status.files.some((f) => f.ours)) return false;
   return now.getTime() - Date.parse(hooksAt) <= RECENT_HOOKS_MS;
+}
+
+/** What install says, before (a dry run) or after, when it adds seshi's hooks for an agent whose
+ * hooks already run from elsewhere. */
+function twiceNote(agent: string, hooksAt: string, done: boolean): string {
+  return `seshi's hooks for ${agent} already ran without install (last ran ${hooksAt}), as from a plugin or managed settings: ${done ? "each event now runs seshi twice, so keep one" : "installing would make each event run seshi twice"}`;
 }
 
 /** How `capture status` says an agent is set up. */

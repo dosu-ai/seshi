@@ -194,6 +194,10 @@ describe("hooks and the uploader (F9.1)", () => {
     // Install beside hooks that ran lately says each event will run seshi twice, and keeps the time.
     s.agents["claude-code"].hooks_at = hooksAt;
     writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    const dry = await machine.seshi(["capture", "install", "claude-code", "--dry-run", "--json"]);
+    expect(JSON.parse(dry.out).agents[0].notes).toContainEqual(
+      expect.stringContaining("installing would make each event run seshi twice"),
+    );
     const install = await machine.seshi(["capture", "install", "claude-code"]);
     expect(install.out).toContain("each event now runs seshi twice");
     expect(state().agents["claude-code"].hooks_at).toBe(hooksAt);
