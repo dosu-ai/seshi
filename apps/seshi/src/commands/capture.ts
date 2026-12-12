@@ -689,6 +689,7 @@ export async function applyInstallPlan(
       const changed = results.filter((r) => !sameWords(state.agents[r.agent]?.command, command));
       for (const r of changed) {
         state.agents[r.agent] = {
+          ...state.agents[r.agent],
           installed_at: state.agents[r.agent]?.installed_at ?? now,
           command: [...command],
         };
@@ -948,6 +949,21 @@ async function uninstall(ctx: CommandContext, json: boolean, args: Args): Promis
   return failed.length > 0 ? EXIT.failure : EXIT.ok;
 }
 
+/** How `capture status` says an agent is set up. Hooks seshi has seen run, where install wrote
+ * none, came from a plugin or managed settings: still captured, so not "not installed". */
+function agentWord(
+  agent: { installed: boolean; since?: string; hooks_at?: string },
+  style: Style,
+): string {
+  if (agent.installed) {
+    return `${style.status("installed", "success")}${agent.since ? ` (since ${agent.since})` : ""}`;
+  }
+  if (agent.hooks_at) {
+    return `${style.status("hooks", "success")} from a plugin or managed settings (last ran ${agent.hooks_at})`;
+  }
+  return `not installed${agent.since ? ` (since ${agent.since})` : ""}`;
+}
+
 /** A session's upload state, as `sessionWord` says it, except that one the rules keep on this
  * machine (not a pause, which keeps what was sent) is never "waiting": nothing of it goes. */
 function stateWord(state: SessionState, decision: { capture: boolean; frozen?: number }): string {
@@ -1005,8 +1021,13 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     };
   }
   const agents = await allCaptureAgents();
-  const installs: { agent: string; installed: boolean; since?: string; status?: InstallStatus }[] =
-    [];
+  const installs: {
+    agent: string;
+    installed: boolean;
+    since?: string;
+    hooks_at?: string;
+    status?: InstallStatus;
+  }[] = [];
   for (const agent of agents) {
     const installer = agent.installer;
     const command = installedCommand(state, agent.name);
@@ -1027,6 +1048,9 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       agent: agent.name,
       installed: status?.installed ?? false,
       ...(state.agents[agent.name] ? { since: state.agents[agent.name]?.installed_at } : {}),
+      ...(state.agents[agent.name]?.hooks_at
+        ? { hooks_at: state.agents[agent.name]?.hooks_at }
+        : {}),
       ...(status ? { status } : {}),
     });
   }
@@ -1123,7 +1147,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
             "agents:",
             ...installs.map(
               (i) =>
-                `  ${i.agent.padEnd(12)} ${i.installed ? style.status("installed", "success") : "not installed"}${i.since ? ` (since ${i.since})` : ""}${i.status?.notes.length ? ` · ${i.status.notes.join("; ")}` : ""}`,
+                `  ${i.agent.padEnd(12)} ${agentWord(i, style)}${i.status?.notes.length ? ` · ${i.status.notes.join("; ")}` : ""}`,
             ),
             ...(recent.length > 0
               ? [

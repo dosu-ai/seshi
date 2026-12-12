@@ -166,6 +166,25 @@ describe("hooks and the uploader (F9.1)", () => {
     expect(state().agents["claude-code"]).toBeDefined();
   });
 
+  it("says an agent whose hooks ran without install, as from a plugin, is captured", async () => {
+    await hook();
+    await daemon();
+    const human = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
+    expect(human.out).toMatch(
+      /claude-code\s+hooks from a plugin or managed settings \(last ran \d{4}-\d\d-\d\dT/,
+    );
+    const json = JSON.parse((await machine.seshi(["capture", "status", "--json"])).out);
+    expect(json.agents.find((a: { agent: string }) => a.agent === "claude-code")).toMatchObject({
+      installed: false,
+      hooks_at: state().agents["claude-code"].hooks_at,
+    });
+    // Install keeps it, and status says installed.
+    await machine.seshi(["capture", "install", "claude-code"]);
+    expect(state().agents["claude-code"].hooks_at).toBeDefined();
+    const after = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
+    expect(after.out).toMatch(/claude-code\s+installed \(since /);
+  });
+
   it("claims the git identity of the home the command runs in, not the process's", async () => {
     writeFileSync(
       join(machine.dir, ".gitconfig"),

@@ -3151,7 +3151,35 @@ describe("the spool and the sweep", () => {
     writeFileSync(transcript(), line("one") + line("two"));
     hooked();
     await uploader().pass();
-    expect(readState(paths).agents.fake).toEqual({ installed_at: clock.toISOString() });
+    expect(readState(paths).agents.fake).toEqual({
+      installed_at: clock.toISOString(),
+      hooks_at: clock.toISOString(),
+    });
+  });
+
+  it("keeps when the agent's hooks last ran, never moving it back", async () => {
+    writeFileSync(transcript(), line("one"));
+    const first = clock.toISOString();
+    hooked();
+    await uploader().pass();
+    clock = new Date(clock.getTime() + 60_000);
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    const later = clock.toISOString();
+    expect(readState(paths).agents.fake).toEqual({ installed_at: first, hooks_at: later });
+    // An entry spooled earlier but taken in after (a slow hook) leaves it where it is.
+    appendSpool(paths, {
+      v: 1,
+      kind: "seen",
+      at: first,
+      agent: "fake",
+      session_id: "s1",
+      transcript_path: transcript(),
+      cwd: dir,
+    });
+    await uploader().pass();
+    expect(readState(paths).agents.fake?.hooks_at).toBe(later);
   });
 
   it("finds sessions started since install, never before, through the same rules", async () => {
