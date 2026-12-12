@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, commandLine, hookHandler, type InstallContext } from "@seshi/kit";
+import {
+  type CaptureHost,
+  captureSkill,
+  commandLine,
+  hookHandler,
+  type InstallContext,
+} from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   COPILOT_CLI_CAPTURE,
@@ -151,6 +157,26 @@ describe("Copilot CLI's files", () => {
   });
 
   const skill = () => join(home, ".copilot", "skills", "session-capture", "SKILL.md");
+
+  it("ships the hooks and skill install writes as a plugin, listed in the repository's marketplace", async () => {
+    const plugin = join(import.meta.dirname, "../plugin");
+    await copilotCliInstaller.install({ ...context, command: ["seshi"] });
+    expect(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).toBe(
+      readFileSync(hookFilePath(context), "utf8"),
+    );
+    expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
+      captureSkill(["seshi"]),
+    );
+    const manifest = JSON.parse(
+      readFileSync(join(plugin, ".github", "plugin", "plugin.json"), "utf8"),
+    );
+    const market = JSON.parse(
+      readFileSync(join(plugin, "../../../.github/plugin/marketplace.json"), "utf8"),
+    );
+    expect(market.plugins).toEqual([
+      expect.objectContaining({ name: manifest.name, source: "./integrations/copilot-cli/plugin" }),
+    ]);
+  });
 
   it("installs its hooks as a file of its own, a status line and the skill, and removes them", async () => {
     expect(copilotCliInstaller.detect(context)).toBe(false);
