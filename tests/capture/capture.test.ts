@@ -209,10 +209,10 @@ describe("hooks and the uploader (F9.1)", () => {
     writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
     const dry = await machine.seshi(["capture", "install", "claude-code", "--dry-run", "--json"]);
     expect(JSON.parse(dry.out).agents[0].notes).toContainEqual(
-      expect.stringContaining("installing would make each event run seshi twice"),
+      expect.stringContaining("installing would make each event start seshi twice"),
     );
     const install = await machine.seshi(["capture", "install", "claude-code"]);
-    expect(install.out).toContain("each event now runs seshi twice");
+    expect(install.out).toContain("each event now starts seshi twice");
     expect(state().agents["claude-code"].hooks_at).toBe(hooksAt);
     const after = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
     expect(after.out).toMatch(/claude-code\s+installed \(since /);

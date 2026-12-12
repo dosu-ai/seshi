@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -55,6 +56,15 @@ describe("a second copy of the same hook call", () => {
     expect(claimHook(paths, "devin", "Stop", text, payload(), now).copy).toBe(false);
     expect(claimHook(paths, "droid", "SessionEnd", text, payload(), now).copy).toBe(false);
     expect(claimHook(paths, "droid", "Stop", `${text} `, payload(), now).copy).toBe(false);
+  });
+
+  it("leaves a call it cannot claim to run as it would without one", () => {
+    mkdirSync(paths.dir, { recursive: true });
+    writeFileSync(join(paths.dir, "hook-calls"), "not a folder");
+    const first = claim();
+    expect(first.copy).toBe(false);
+    expect(() => first.done()).not.toThrow();
+    expect(claim().copy).toBe(false);
   });
 
   it("removes old claims as calls finish", () => {

@@ -992,7 +992,7 @@ function hooksElsewhere(
 
 /** Install's note, in a dry run or after, when it adds seshi's hooks beside ones from elsewhere. */
 function twiceNote(agent: string, hooksAt: string, done: boolean): string {
-  return `seshi's hooks for ${agent} already ran without install (last ran ${hooksAt}), as from a plugin or managed settings: ${done ? "each event now runs seshi twice, so keep one" : "installing would make each event run seshi twice"}`;
+  return `seshi's hooks for ${agent} already ran without install (last ran ${hooksAt}), as from a plugin or managed settings: ${done ? "each event now starts seshi twice, though the second call captures nothing; keep one" : "installing would make each event start seshi twice, though the second call captures nothing"}`;
 }
 
 /** How `capture status` says an agent is set up. */

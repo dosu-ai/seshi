@@ -11,8 +11,8 @@ import type { CapturePaths } from "./paths";
 /** A call this soon after the same one is its copy. A transcript that grew in between makes the
  * agent's next event a different call, so this matters only for payloads that name none. */
 const COPY_MS = 2_000;
-/** Claims older than this are removed when a call finishes. */
-const KEEP_MS = 10 * 60_000;
+/** Claims older than this are removed when a call finishes: well past `COPY_MS`. */
+const KEEP_MS = 60_000;
 
 export interface HookClaim {
   /** The same call ran moments ago from another copy of seshi's hooks. */
@@ -43,6 +43,8 @@ function transcriptState(payload: unknown): string {
   }
 }
 
+/** Claim this call, or find it is a copy of one that just ran. A claim that cannot be made (an
+ * unwritable folder, say) leaves the call to run as it would without one. */
 export function claimHook(
   paths: CapturePaths,
   agent: string,
@@ -50,6 +52,21 @@ export function claimHook(
   text: string,
   payload: unknown,
   now: () => number = Date.now,
+): HookClaim {
+  try {
+    return claim(paths, agent, event, text, payload, now);
+  } catch {
+    return { copy: false, done: () => {} };
+  }
+}
+
+function claim(
+  paths: CapturePaths,
+  agent: string,
+  event: string,
+  text: string,
+  payload: unknown,
+  now: () => number,
 ): HookClaim {
   const dir = join(paths.dir, "hook-calls");
   const key = createHash("sha256")
@@ -67,11 +84,16 @@ export function claimHook(
     }
   };
   const done = () => {
-    touch();
-    const at = now();
-    for (const name of readdirSync(dir)) {
-      const changed = mtime(join(dir, name));
-      if (changed !== undefined && at - changed > KEEP_MS) rmSync(join(dir, name), { force: true });
+    try {
+      touch();
+      const at = now();
+      for (const name of readdirSync(dir)) {
+        const changed = mtime(join(dir, name));
+        if (changed !== undefined && at - changed > KEEP_MS)
+          rmSync(join(dir, name), { force: true });
+      }
+    } catch {
+      // Tidying up only: the call already ran.
     }
   };
   try {
