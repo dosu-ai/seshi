@@ -959,10 +959,18 @@ export class Uploader {
         onProblem: (problem) => this.logOnce(`sweep: ${problem}`),
         known: (id) => state.sessions[sessionKey(agent.name, id)] !== undefined,
       });
+      const duplicateKeys = new Set<string>();
       for (const found of swept) {
         if (found.keep) continue;
         const key = sessionKey(agent.name, found.info.session_id);
-        if (!located.has(key)) located.set(key, found.path);
+        if (duplicateKeys.has(key)) continue;
+        if (located.has(key)) {
+          // Leave duplicate session keys to `agent.locate` so directory order never overrides it.
+          located.delete(key);
+          duplicateKeys.add(key);
+        } else {
+          located.set(key, found.path);
+        }
       }
       for (const found of swept) {
         const key = sessionKey(agent.name, found.info.session_id);
