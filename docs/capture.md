@@ -132,9 +132,10 @@ If an unfamiliar command has replaced a capture hook, seshi asks whose it is. Ru
 `seshi capture uninstall <agent> --command <program>` for a wrapper that runs seshi, or
 `seshi capture uninstall <agent> --keep-command <program>` for another tool. Then reinstall.
 
-A Claude Code plugin with the same hooks and
-skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
-managed settings. To wire up every agent for every user of a fleet's machines, see
+Some agents have a plugin with the same hooks and skill, in `integrations/<agent>/plugin/`, for
+rolling out through the agent's plugin marketplace or managed settings instead of running install.
+Each one's README says how to install it and require it for everyone. Use a plugin or install for
+an agent, not both; a plugin sets no status line and does not install seshi. To wire up every agent for every user of a fleet's machines, see
 [fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
 Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
 started is still running, the service's uploader waits for it to stop and then takes over. A
