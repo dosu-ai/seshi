@@ -8,7 +8,8 @@
  * (`{"type": "agent-turn-complete", "thread-id", "turn-id", "cwd", …}`), not on stdin. Since
  * there is only one, the installer keeps whatever program was there by running it after seshi:
  * `notify = ["seshi", "hook", "codex", "notify", "--", <the old program>…]`. The rollouts are
- * also swept (F9.2), which catches turns that end without a notification. */
+ * also swept (F9.2), which catches turns that end without a notification. The plugin in
+ * `plugin/` captures on the `Stop` hook instead, since a plugin can't set `notify`. */
 
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -65,6 +66,27 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       if (!thread) throw new Error(`${AGENT}: the notification has no thread-id`);
       const cwd = stringField(object, "cwd");
       return { captures: [{ session_id: thread, ...(cwd ? { cwd } : {}) }] };
+    },
+  },
+  {
+    // What the plugin captures with, since a plugin can't set notify. Install keeps notify,
+    // which needs no hook trust.
+    event: "Stop",
+    parse(payload) {
+      const object = payloadObject(payload, AGENT);
+      const session = stringField(object, "session_id");
+      if (!session) throw new Error(`${AGENT}: Stop has no session_id`);
+      const cwd = stringField(object, "cwd");
+      const path = stringField(object, "transcript_path");
+      return {
+        captures: [
+          {
+            session_id: session,
+            ...(path ? { transcript_path: path } : {}),
+            ...(cwd ? { cwd } : {}),
+          },
+        ],
+      };
     },
   },
   {

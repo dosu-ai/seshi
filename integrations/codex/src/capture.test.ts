@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, hookHandler, SKILL_MARKER } from "@seshi/kit";
+import { type CaptureHost, captureSkill, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CODEX_CAPTURE,
@@ -60,6 +60,25 @@ describe("Codex's notify (F9.2)", () => {
     });
     expect(notify?.parse(payload("notify-other"), host)).toEqual({ captures: [] });
     expect(() => notify?.parse({ type: "agent-turn-complete" }, host)).toThrow("thread-id");
+  });
+});
+
+describe("Codex's Stop hook", () => {
+  const stop = hookHandler(CODEX_CAPTURE, "Stop");
+
+  it("captures the session and its rollout after each turn", () => {
+    const sent = payload("stop");
+    expect(stop?.parse(sent, host)).toEqual({
+      captures: [
+        {
+          session_id: "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
+          transcript_path: sent.transcript_path,
+          cwd: "/Users/dev/code/app",
+        },
+      ],
+    });
+    expect(stop?.parse({ session_id: "t1" }, host)).toEqual({ captures: [{ session_id: "t1" }] });
+    expect(() => stop?.parse({ cwd: "/w" }, host)).toThrow("session_id");
   });
 });
 
@@ -311,6 +330,31 @@ describe("the installer (F9.6)", () => {
       }
     },
   );
+
+  it("ships install's hooks and skill as a plugin, capturing on Stop, listed in the marketplace", async () => {
+    const plugin = join(import.meta.dirname, "../plugin");
+    await codexInstaller.install({ ...host, ...context });
+    const installed = JSON.parse(readFileSync(hooks(), "utf8")).hooks;
+    const shipped = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
+    const { Stop, ...lifecycle } = shipped;
+    expect(lifecycle).toEqual(installed);
+    expect(Stop).toEqual([
+      { hooks: [{ type: "command", command: "seshi hook codex Stop", timeout: 30 }] },
+    ]);
+    expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
+      captureSkill(["seshi"]),
+    );
+    const manifest = JSON.parse(readFileSync(join(plugin, ".codex-plugin", "plugin.json"), "utf8"));
+    const market = JSON.parse(
+      readFileSync(join(plugin, "../../../.agents/plugins/marketplace.json"), "utf8"),
+    );
+    expect(market.plugins).toEqual([
+      expect.objectContaining({
+        name: manifest.name,
+        source: { source: "local", path: "./integrations/codex/plugin" },
+      }),
+    ]);
+  });
 
   it("adds a SessionStart hook for the notice to hooks.json, beside the hooks there", async () => {
     mkdirSync(join(home, ".codex"));

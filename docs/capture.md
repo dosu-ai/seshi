@@ -36,7 +36,7 @@ creates its settings file.
 | Agent | What `install` writes | Events |
 |---|---|---|
 | Claude Code | hooks, the status line and the `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (`CLAUDE_CONFIG_DIR` moves them) | SessionStart, Stop, SubagentStop, PreCompact, SessionEnd |
-| Codex | `notify` in `~/.codex/config.toml` (`CODEX_HOME` moves it); a `notify` program already there keeps running, after seshi's. SessionStart and UserPromptSubmit hooks in `~/.codex/hooks.json` for the notice and `$session-capture`, and the `$session-capture` skill in `~/.agents/skills/session-capture/` | notify, plus the sweep of `~/.codex/sessions`; SessionStart and UserPromptSubmit only for the notice and `$session-capture` |
+| Codex | `notify` in `~/.codex/config.toml` (`CODEX_HOME` moves it); a `notify` program already there keeps running, after seshi's. SessionStart and UserPromptSubmit hooks in `~/.codex/hooks.json` for the notice and `$session-capture`, and the `$session-capture` skill in `~/.agents/skills/session-capture/` | notify, plus the sweep of `~/.codex/sessions`; SessionStart and UserPromptSubmit only for the notice and `$session-capture`. Its plugin captures on Stop instead of notify |
 | Copilot CLI (preview) | `~/.copilot/hooks/seshi.json`, a hook file of its own; the status line in `~/.copilot/settings.json`; the `/session-capture` skill in `~/.copilot/skills/` (`COPILOT_HOME` moves them) | Stop, SubagentStop, PreCompact, SessionEnd; plus the sweep of `~/.copilot/session-state`, which the GitHub Copilot app shares |
 | Factory Droid CLI (preview) | hooks in `~/.factory/settings.local.json`, which Droid runs beside `hooks.json`'s and `settings.json`'s (an event in `hooks.json` hides the same event in `settings.json`, not here); the status line in `~/.factory/settings.json`; the `/session-capture` skill in `~/.factory/skills/` | SessionStart, Stop, SubagentStop (a subagent's own, since Droid 1.29), PreCompact, SessionEnd; plus the sweep of `~/.factory/sessions` |
 | Antigravity (preview) | the `seshi` group in `~/.gemini/config/hooks.json`, which its CLI, app and IDE read; the status line in `~/.gemini/antigravity-cli/settings.json`; the `/session-capture` skill in `~/.gemini/config/skills/` | Stop; PreInvocation carries out `/session-capture` (off, on, status, share, unshare) before the model sees it; plus the sweep of each surface's `brain/` folder, since there is no session end |
@@ -132,9 +132,10 @@ If an unfamiliar command has replaced a capture hook, seshi asks whose it is. Ru
 `seshi capture uninstall <agent> --command <program>` for a wrapper that runs seshi, or
 `seshi capture uninstall <agent> --keep-command <program>` for another tool. Then reinstall.
 
-A Claude Code plugin with the same hooks and
-skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
-managed settings. To wire up every agent for every user of a fleet's machines, see
+Some agents have a plugin with the same hooks and skill, in `integrations/<agent>/plugin/`, for
+rolling out through the agent's plugin marketplace or managed settings instead of running install.
+Each one's README says how to install it and require it for everyone. Use a plugin or install for
+an agent, not both; a plugin sets no status line and does not install seshi. To wire up every agent for every user of a fleet's machines, see
 [fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
 Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
 started is still running, the service's uploader waits for it to stop and then takes over. A
