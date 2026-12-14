@@ -101,6 +101,22 @@ describe("Claude Code's events", () => {
     expect(callCost(call, OTLP_GENAI)).toBeCloseTo(callCost(hooked, "claude-code") ?? 0, 10);
   });
 
+  it("keep a prompt in the last one's words, with only a tool call between", () => {
+    type Logged = { attributes: { key: string; value: { stringValue?: string } }[] };
+    const request = json("events.otlp-logs.json");
+    const scope = request.resourceLogs[0].scopeLogs[0];
+    const named = (name: string): Logged =>
+      scope.logRecords.find((r: Logged) =>
+        r.attributes.some((a) => a.key === "event.name" && a.value.stringValue === name),
+      );
+    const start = BigInt(Date.UTC(2026, 10, 1)) * 1_000_000n;
+    scope.logRecords = [named("user_prompt"), named("tool_result"), named("user_prompt")].map(
+      (r, i) => ({ ...r, timeUnixNano: String(start + BigInt(i) * 60_000_000_000n) }),
+    );
+    const { records } = assemble(readLogsExportRequest(request).groups);
+    expect(records.filter((r) => r.role === "user")).toHaveLength(2);
+  });
+
   it("record the account and organization as claims", () => {
     const [span, group] = spansOf(logs("events"))[0] ?? [];
     if (!span || !group) throw new Error("no events");
