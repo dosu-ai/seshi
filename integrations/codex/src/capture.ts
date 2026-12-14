@@ -56,7 +56,6 @@ export function codexDir(host: CaptureHost): string {
   return configured ? expandTilde(configured, host.home) : join(host.home, ".codex");
 }
 
-/** The main thread a lifecycle hook's payload names, with its rollout. */
 function threadCapture(payload: unknown, event: string): HookCapture {
   const object = payloadObject(payload, AGENT);
   const session = stringField(object, "session_id");
@@ -70,8 +69,7 @@ function threadCapture(payload: unknown, event: string): HookCapture {
   };
 }
 
-/** The start of a file, enough for a rollout's `session_meta` line (often 20-30 KB); "" when
- * it can't be read. */
+/** Enough of a rollout for its `session_meta` line, often 20-30 KB. */
 function readStart(path: string, bytes = 256 * 1024): string {
   let fd: number | undefined;
   try {
@@ -98,9 +96,8 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       return { captures: [{ session_id: thread, ...(cwd ? { cwd } : {}) }] };
     },
   },
-  // What the plugin captures with, since a plugin can't set notify (install keeps notify, which
-  // needs no hook trust). SubagentStop (Codex runs no Stop for a subagent) and SessionEnd (a
-  // last turn that was interrupted) capture at once what the sweep would find only later.
+  // The plugin's capture hooks, since a plugin can't set notify. Codex runs SubagentStop, not
+  // Stop, for a subagent; SessionEnd catches an interrupted last turn before the next sweep.
   { event: "Stop", parse: (payload) => ({ captures: [threadCapture(payload, "Stop")] }) },
   {
     event: "SubagentStop",
@@ -110,8 +107,8 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       if (!thread) throw new Error(`${AGENT}: SubagentStop has no agent_id`);
       const path = stringField(object, "agent_transcript_path");
       const cwd = stringField(object, "cwd");
-      // Its own parent, from its rollout. The payload names only the main session, which for a
-      // subagent of a subagent is not its parent: a stand-in until the sweep reads the rollout.
+      // The payload names only the main session, not a nested subagent's parent: a stand-in
+      // when the rollout can't say.
       const own = path ? identifyRollout(path, readStart(path)) : null;
       const root = stringField(object, "session_id");
       const parent =
