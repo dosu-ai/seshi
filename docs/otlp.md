@@ -144,9 +144,9 @@ batch). A session already published before is assembled as usual.
 
 ## Set up Devin CLI
 
-Devin CLI exports its events (a prompt, a reply with the model's reasoning, a model request, a
-tool result with its output, a rejected tool call) as OTLP logs, no traces. seshi turns them into
-one session per Devin session (`session.id`), its subagents' events among the main agent's.
+Devin CLI sends its events as OTLP logs: prompts, replies with the model's reasoning, model
+requests, and tool calls with their output. seshi keeps one session per Devin session, subagents
+included.
 
 1. Add a source and mint a service token for it, as for a [Console
    destination](#set-up-a-claude-console-destination) (steps 1 and 2), say `id = "devin"`.
@@ -165,14 +165,12 @@ one session per Devin session (`session.id`), its subagents' events among the ma
    ```
 
 Devin sends content by default. `"disable_user_prompt_logging": true` in the same block leaves out
-prompts, replies and reasoning, and `"disable_tool_logging": true` tools' input and output. With
-both, seshi refuses the session; with one, it stores what is left. Use this route or [hook
-capture](capture.md) for Devin's sessions, not both: the two keep a session under different ids and
-owners, so each would be stored twice.
+prompts, replies and reasoning, and `"disable_tool_logging": true` tools' input and output; with
+both, seshi refuses the session. Use this route or [hook capture](capture.md), not both, or each
+session is stored twice.
 
-Devin's events give a model request and its reply no shared id, so a request is joined to the
-reply its agent logs right after it. A request whose answer was only a tool call has no reply to
-join and is not listed as a call.
+A model request answered only by a tool call is not listed as a call: Devin's request and reply
+share no id, so seshi joins a request to the reply logged right after it.
 
 ## Metadata only is refused
 

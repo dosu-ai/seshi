@@ -107,8 +107,7 @@ export function isoFromNanos(nanos: string | number | undefined): string | undef
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
-/** A part read from an event logged when the thing it reports ended (a log record has no
- * duration of its own): its start moved back by the duration the event names. */
+/** Shift a part's start back by its duration: an event is logged when the thing ends. */
 export function lasted(part: SpanPart, ms: number | undefined): SpanPart {
   if (ms === undefined || ms <= 0 || !part.start_unix_nano) return part;
   const end = BigInt(part.start_unix_nano);

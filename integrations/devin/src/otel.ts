@@ -1,17 +1,6 @@
-/** Devin CLI's OpenTelemetry events, read into `otlp-genai` sessions. Devin exports them as OTLP
- * logs, no traces, once the `otel` block in its config is enabled (or a team's
- * `otel_export_configs`); each record becomes a span in the receiver. They are Claude Code's
- * events without the `claude_code.` prefix, under Devin's own scope:
- *
- * - The user's prompts: `user_prompt` events.
- * - Devin's replies: `assistant_response` events, with the model's reasoning beside the text.
- * - Tool calls: `tool_result` events, with the call's input and output; a call the user
- *   rejected has only its `tool_decision`.
- * - Model requests (model, tokens, duration): `api_request` events.
- *
- * A subagent's events carry its `devin.agent_id` and share the session. Devin logs content by
- * default; `disable_user_prompt_logging` and `disable_tool_logging` leave the texts out and keep
- * their lengths. Sessions are Devin's own `session.id`. */
+/** Devin CLI's OpenTelemetry events, read into `otlp-genai` sessions. Devin sends them as OTLP
+ * logs under its own scope, named as Claude Code's are without the `claude_code.` prefix. A
+ * subagent's events carry its `devin.agent_id` and share the session's `session.id`. */
 
 import {
   argsOf,
@@ -32,8 +21,6 @@ import type {
 /** Devin's event scope (`ai.devin.local.events`). */
 const SCOPE = /(^|\.)devin(\.|$)/i;
 
-/** The Devin event a record is (`user_prompt`, `session_start`), or undefined for anything
- * else. */
 export function devinKind(view: SpanView): string | undefined {
   if (!SCOPE.test(view.span.scope?.name ?? "")) return undefined;
   const event = view.attributes.string("event.name") ?? view.span.name;
@@ -43,9 +30,9 @@ export function devinKind(view: SpanView): string | undefined {
 /** The subagent an event is from, or undefined for the main agent. */
 const agentOf = (view: SpanView) => view.attributes.string("devin.agent_id");
 
-/** Devin logs a request's reply as the next event of the session, and the two share no id: the
- * request names the event after it, the reply itself, so the assembler joins them. Subagents'
- * events interleave with the main agent's, so the key names the agent too. */
+/** A request and its reply share no id, but the reply is logged right after the request, so both
+ * key on the reply's sequence number. The agent is in the key because subagents' events
+ * interleave with the main agent's. */
 function replyKey(view: SpanView, offset: number): string | undefined {
   const session = attr(view, "session.id");
   const sequence = view.attributes.count("event.sequence");
@@ -87,8 +74,8 @@ function callOf(view: SpanView, part: SpanPart): LlmCall {
   return call;
 }
 
-/** A tool call the user (or a rule) rejected: it never runs, so no `tool_result` follows.
- * Matched by name: any other decision, however Devin words an approval, is a call that ran. */
+/** A rejected call never runs, so no `tool_result` follows. Matched by name, so any wording of an
+ * approval is a call that ran. */
 const rejected = (view: SpanView) =>
   /^(reject|den)/i.test(view.attributes.string("decision") ?? "");
 
@@ -118,9 +105,8 @@ export const devinAttributes: SpanAttributeMapper = {
     return attr(view, "session.id");
   },
 
-  // The prompt and the reply come on separate records, and a batch of requests alone says
-  // nothing about content. A prompt or reply recorded without its text (a length and no text)
-  // says Devin's switches are off.
+  // A length with no text means Devin's content switches are off; other events say nothing
+  // either way.
   content(view): SpanContent | undefined {
     const kind = devinKind(view);
     if (kind === undefined) return undefined;
@@ -186,7 +172,7 @@ export const devinAttributes: SpanAttributeMapper = {
       }
       case "tool_decision": {
         if (!rejected(view)) break;
-        // It never ran, so it has no duration: no end, which the assembler would time.
+        // No end, so the assembler gives it no duration.
         const { ended_at: _ended, end_unix_nano: _end, ...unrun } = out;
         out = unrun;
         out.operation = "execute_tool";
