@@ -11,7 +11,7 @@
  * also swept (F9.2), which catches turns that end without a notification. The plugin in
  * `plugin/` captures on lifecycle hooks instead, since a plugin can't set `notify`. */
 
-import { existsSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   applyFileChanges,
@@ -70,6 +70,21 @@ function threadCapture(payload: unknown, event: string): HookCapture {
   };
 }
 
+/** The start of a file, enough for a rollout's `session_meta` line (often 20-30 KB); "" when
+ * it can't be read. */
+function readStart(path: string, bytes = 256 * 1024): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(bytes);
+    return buffer.subarray(0, readSync(fd, buffer, 0, bytes, 0)).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export const CODEX_HOOKS: readonly HookHandler[] = [
   {
     event: "notify",
@@ -93,20 +108,25 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       const object = payloadObject(payload, AGENT);
       const thread = stringField(object, "agent_id");
       if (!thread) throw new Error(`${AGENT}: SubagentStop has no agent_id`);
-      // The main session, which for a subagent of a subagent is not its parent: a stand-in
-      // until the rollout's own parent_thread_id is read.
-      const root = stringField(object, "session_id");
       const path = stringField(object, "agent_transcript_path");
       const cwd = stringField(object, "cwd");
+      // Its own parent, from its rollout. The payload names only the main session, which for a
+      // subagent of a subagent is not its parent: a stand-in until the sweep reads the rollout.
+      const own = path ? identifyRollout(path, readStart(path)) : null;
+      const root = stringField(object, "session_id");
+      const parent =
+        own?.session_id === thread && own.parent_session_id
+          ? { parent_session_id: own.parent_session_id }
+          : root && root !== thread
+            ? { parent_session_id: root, parent_stand_in: true as const }
+            : {};
       return {
         captures: [
           {
             session_id: thread,
             ...(path ? { transcript_path: path } : {}),
             ...(cwd ? { cwd } : {}),
-            ...(root && root !== thread
-              ? { parent_session_id: root, parent_stand_in: true as const }
-              : {}),
+            ...parent,
           },
         ],
       };

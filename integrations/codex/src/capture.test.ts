@@ -111,6 +111,28 @@ describe("Codex's turn and session hooks", () => {
     expect(() => sub?.parse({ session_id: "t1" }, host)).toThrow("agent_id");
   });
 
+  it("takes a subagent's own parent from its rollout, which a nested one's payload doesn't name", () => {
+    const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
+    const rollout = join(home, "rollout-2026-12-14T13-21-31-t3.jsonl");
+    const meta = { id: "t3", session_id: "t1", parent_thread_id: "t2", cwd: "/w" };
+    writeFileSync(
+      rollout,
+      `${JSON.stringify({ type: "session_meta", payload: { ...meta, base_instructions: { text: "x".repeat(30_000) } } })}\n`,
+    );
+    const stop = (agent: string) =>
+      sub?.parse({ session_id: "t1", agent_id: agent, agent_transcript_path: rollout }, host);
+    expect(stop("t3")?.captures[0]).toEqual({
+      session_id: "t3",
+      transcript_path: rollout,
+      parent_session_id: "t2",
+    });
+    // A rollout that is another thread's says nothing of this one's parent.
+    expect(stop("t4")?.captures[0]).toMatchObject({
+      parent_session_id: "t1",
+      parent_stand_in: true,
+    });
+  });
+
   it("captures the rest of a session when it ends, marked final", () => {
     const end = hookHandler(CODEX_CAPTURE, "SessionEnd");
     expect(
