@@ -43,24 +43,24 @@ describe("Devin CLI's events", () => {
     ]);
     expect(records[0]).toMatchObject({ model: "swe-2-flash-medium", agent_version: "3000.17.16" });
     expect(records[1]).toMatchObject({
-      content: "Run ls in this folder, then tell me in one sentence what login.ts exports.",
+      content: "List the files here, then say in one sentence what greet.ts exports.",
     });
     expect(records[2]).toMatchObject({
-      content: "Need run ls then inspect login.ts. No skill needed.",
+      content: "List the folder, then open greet.ts.",
     });
     expect(records[3]).toMatchObject({ tool_calls: [{ name: "exec", args: '{"command":"ls"}' }] });
     expect(records[4]).toMatchObject({
-      content: "Output from command in shell db233e:\nlogin.ts\n\n\nExit code: 0",
+      content: "Output from command in shell a1b2c3:\ngreet.ts\n\n\nExit code: 0",
       duration_ms: 120,
     });
     expect(records[5]).toMatchObject({
-      tool_calls: [{ name: "read", args: '{"file_path":"/Users/dev/code/app/login.ts"}' }],
+      tool_calls: [{ name: "read", args: '{"file_path":"/Users/dev/code/app/greet.ts"}' }],
     });
     expect(String((records[6] as { content?: unknown }).content)).toContain(
-      "export function login",
+      "export function greet",
     );
     expect(records[7]).toMatchObject({
-      content: "`login.ts` exports a `login` function that takes a `user` string and returns it.",
+      content: "`greet.ts` exports a `greet` function that takes a name and returns a greeting.",
     });
   });
 
@@ -96,9 +96,18 @@ describe("Devin CLI's events", () => {
       s.name,
       adapter.content(s, g.resource),
     ]);
-    expect(contents).toContainEqual(["user_prompt", "withheld"]);
-    expect(contents).toContainEqual(["assistant_response", "withheld"]);
-    expect(contents.some(([, c]) => c === "present")).toBe(false);
+    expect(contents.filter(([name]) => name !== "tool_decision" && name !== "api_request")).toEqual(
+      [
+        ["session_start", "unknown"],
+        ["user_prompt", "withheld"],
+        // A reply that was only a tool call: no response, but its reasoning's length.
+        ["assistant_response", "withheld"],
+        ["tool_result", "withheld"],
+        ["tool_result", "withheld"],
+        ["assistant_response", "withheld"],
+        ["session_end", "unknown"],
+      ],
+    );
   });
 });
 
@@ -112,7 +121,7 @@ describe("a Devin session with a subagent and a rejected tool call", () => {
       expect.objectContaining({
         role: "assistant",
         content:
-          "The file exports a single function `login(user: string)` that takes a user string parameter and returns it unchanged.",
+          "It exports one function, `greet(name: string)`, which returns a greeting for the name.",
       }),
     );
   });
@@ -130,7 +139,7 @@ describe("a Devin session with a subagent and a rejected tool call", () => {
   it("records a rejected tool call as a failed call, from its decision alone", () => {
     expect(calls[2]).toMatchObject({
       name: "exec",
-      args: '{"command":"touch made-by-devin.txt","workdir":"/Users/dev/code/app"}',
+      args: '{"command":"touch notes.txt","workdir":"/Users/dev/code/app"}',
     });
     const tool = records.find(
       (r) => (r as { content?: unknown }).content === "Rejected (user_reject)",

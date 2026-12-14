@@ -79,6 +79,13 @@ function callOf(view: SpanView, part: SpanPart): LlmCall {
 const rejected = (view: SpanView) =>
   /^(reject|den)/i.test(view.attributes.string("decision") ?? "");
 
+/** The lengths Devin keeps for the texts its switches leave out. */
+const LENGTHS: Readonly<Record<string, readonly string[]>> = {
+  user_prompt: ["prompt_length"],
+  assistant_response: ["response_length", "reasoning_length"],
+  tool_result: ["tool_input_size_bytes", "tool_result_size_bytes"],
+};
+
 function hasContent(view: SpanView, kind: string): boolean {
   const a = view.attributes;
   switch (kind) {
@@ -111,10 +118,8 @@ export const devinAttributes: SpanAttributeMapper = {
     const kind = devinKind(view);
     if (kind === undefined) return undefined;
     if (hasContent(view, kind)) return "present";
-    const a = view.attributes;
-    if (kind === "user_prompt" && (a.count("prompt_length") ?? 0) > 0) return "withheld";
-    if (kind === "assistant_response" && (a.count("response_length") ?? 0) > 0) return "withheld";
-    return "unknown";
+    const withheld = LENGTHS[kind]?.some((key) => (view.attributes.count(key) ?? 0) > 0);
+    return withheld ? "withheld" : "unknown";
   },
 
   claims(view): Claims | undefined {

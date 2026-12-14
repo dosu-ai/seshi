@@ -146,7 +146,8 @@ batch). A session already published before is assembled as usual.
 
 Devin CLI sends its events as OTLP logs: prompts, replies with the model's reasoning, model
 requests, and tool calls with their output. seshi keeps one session per Devin session, subagents
-included.
+included. Only local sessions are exported: a `devin --cloud` session sends nothing this way, and
+whether a team's `otel_export_configs` reaches Devin's cloud machines is untested.
 
 1. Add a source and mint a service token for it, as for a [Console
    destination](#set-up-a-claude-console-destination) (steps 1 and 2), say `id = "devin"`.

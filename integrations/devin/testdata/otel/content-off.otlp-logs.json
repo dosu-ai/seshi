@@ -15,7 +15,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:38.282Z"
+                    "stringValue": "2026-01-15T10:40:11.361Z"
                   }
                 },
                 {
@@ -49,13 +49,13 @@
                   }
                 }
               ],
-              "timeUnixNano": "1797289238282251000",
+              "timeUnixNano": "1768473611362188000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "session_start"
               },
-              "observedTimeUnixNano": "1797289238282251000",
+              "observedTimeUnixNano": "1768473611362188000",
               "eventName": "session_start"
             },
             {
@@ -69,7 +69,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:38.322Z"
+                    "stringValue": "2026-01-15T10:40:11.401Z"
                   }
                 },
                 {
@@ -111,17 +111,17 @@
                 {
                   "key": "prompt_length",
                   "value": {
-                    "stringValue": "74"
+                    "stringValue": "68"
                   }
                 }
               ],
-              "timeUnixNano": "1797289238322560000",
+              "timeUnixNano": "1768473611402497000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "user_prompt"
               },
-              "observedTimeUnixNano": "1797289238322560000",
+              "observedTimeUnixNano": "1768473611402497000",
               "eventName": "user_prompt"
             },
             {
@@ -135,7 +135,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:38.753Z"
+                    "stringValue": "2026-01-15T10:40:11.832Z"
                   }
                 },
                 {
@@ -217,13 +217,13 @@
                   }
                 }
               ],
-              "timeUnixNano": "1797289238753334000",
+              "timeUnixNano": "1768473611833271000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "api_request"
               },
-              "observedTimeUnixNano": "1797289238753334000",
+              "observedTimeUnixNano": "1768473611833271000",
               "eventName": "api_request"
             },
             {
@@ -237,7 +237,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:38.753Z"
+                    "stringValue": "2026-01-15T10:40:11.832Z"
                   }
                 },
                 {
@@ -291,17 +291,17 @@
                 {
                   "key": "reasoning_length",
                   "value": {
-                    "intValue": "12"
+                    "stringValue": "36"
                   }
                 }
               ],
-              "timeUnixNano": "1797289238753365000",
+              "timeUnixNano": "1768473611833302000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "assistant_response"
               },
-              "observedTimeUnixNano": "1797289238753365000",
+              "observedTimeUnixNano": "1768473611833302000",
               "eventName": "assistant_response"
             },
             {
@@ -315,7 +315,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:38.876Z"
+                    "stringValue": "2026-01-15T10:40:11.955Z"
                   }
                 },
                 {
@@ -385,13 +385,13 @@
                   }
                 }
               ],
-              "timeUnixNano": "1797289238876457000",
+              "timeUnixNano": "1768473611956394000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "tool_decision"
               },
-              "observedTimeUnixNano": "1797289238876457000",
+              "observedTimeUnixNano": "1768473611956394000",
               "eventName": "tool_decision"
             },
             {
@@ -405,7 +405,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:38.876Z"
+                    "stringValue": "2026-01-15T10:40:11.955Z"
                   }
                 },
                 {
@@ -483,17 +483,17 @@
                 {
                   "key": "tool_result_size_bytes",
                   "value": {
-                    "stringValue": "135"
+                    "stringValue": "60"
                   }
                 }
               ],
-              "timeUnixNano": "1797289238876467000",
+              "timeUnixNano": "1768473611956404000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "tool_result"
               },
-              "observedTimeUnixNano": "1797289238876467000",
+              "observedTimeUnixNano": "1768473611956404000",
               "eventName": "tool_result"
             }
           ],
@@ -564,7 +564,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:39.434Z"
+                    "stringValue": "2026-01-15T10:40:12.513Z"
                   }
                 },
                 {
@@ -646,13 +646,13 @@
                   }
                 }
               ],
-              "timeUnixNano": "1797289239434697000",
+              "timeUnixNano": "1768473612514634000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "api_request"
               },
-              "observedTimeUnixNano": "1797289239434697000",
+              "observedTimeUnixNano": "1768473612514634000",
               "eventName": "api_request"
             },
             {
@@ -666,7 +666,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:39.459Z"
+                    "stringValue": "2026-01-15T10:40:12.538Z"
                   }
                 },
                 {
@@ -736,13 +736,13 @@
                   }
                 }
               ],
-              "timeUnixNano": "1797289239459437000",
+              "timeUnixNano": "1768473612539374000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "tool_decision"
               },
-              "observedTimeUnixNano": "1797289239459437000",
+              "observedTimeUnixNano": "1768473612539374000",
               "eventName": "tool_decision"
             },
             {
@@ -756,7 +756,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:39.459Z"
+                    "stringValue": "2026-01-15T10:40:12.538Z"
                   }
                 },
                 {
@@ -828,23 +828,23 @@
                 {
                   "key": "tool_input_size_bytes",
                   "value": {
-                    "stringValue": "90"
+                    "stringValue": "44"
                   }
                 },
                 {
                   "key": "tool_result_size_bytes",
                   "value": {
-                    "stringValue": "242"
+                    "stringValue": "169"
                   }
                 }
               ],
-              "timeUnixNano": "1797289239459458000",
+              "timeUnixNano": "1768473612539395000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "tool_result"
               },
-              "observedTimeUnixNano": "1797289239459458000",
+              "observedTimeUnixNano": "1768473612539395000",
               "eventName": "tool_result"
             }
           ],
@@ -915,7 +915,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:41.239Z"
+                    "stringValue": "2026-01-15T10:40:14.318Z"
                   }
                 },
                 {
@@ -997,13 +997,13 @@
                   }
                 }
               ],
-              "timeUnixNano": "1797289241239310000",
+              "timeUnixNano": "1768473614319247000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "api_request"
               },
-              "observedTimeUnixNano": "1797289241239310000",
+              "observedTimeUnixNano": "1768473614319247000",
               "eventName": "api_request"
             },
             {
@@ -1017,7 +1017,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:41.239Z"
+                    "stringValue": "2026-01-15T10:40:14.318Z"
                   }
                 },
                 {
@@ -1065,17 +1065,17 @@
                 {
                   "key": "response_length",
                   "value": {
-                    "intValue": "114"
+                    "stringValue": "79"
                   }
                 }
               ],
-              "timeUnixNano": "1797289241239333000",
+              "timeUnixNano": "1768473614319270000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "assistant_response"
               },
-              "observedTimeUnixNano": "1797289241239333000",
+              "observedTimeUnixNano": "1768473614319270000",
               "eventName": "assistant_response"
             },
             {
@@ -1089,7 +1089,7 @@
                 {
                   "key": "event.timestamp",
                   "value": {
-                    "stringValue": "2026-12-14T23:00:41.243Z"
+                    "stringValue": "2026-01-15T10:40:14.322Z"
                   }
                 },
                 {
@@ -1123,13 +1123,13 @@
                   }
                 }
               ],
-              "timeUnixNano": "1797289241243151000",
+              "timeUnixNano": "1768473614323088000",
               "severityNumber": 9,
               "severityText": "INFO",
               "body": {
                 "stringValue": "session_end"
               },
-              "observedTimeUnixNano": "1797289241243151000",
+              "observedTimeUnixNano": "1768473614323088000",
               "eventName": "session_end"
             }
           ],
