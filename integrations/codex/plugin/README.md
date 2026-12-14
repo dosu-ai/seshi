@@ -28,5 +28,6 @@ Codex reads the repository's `.agents/plugins/marketplace.json`, not Claude Code
 `.claude-plugin/marketplace.json`.
 
 For everyone in an org, declare the same hooks under `[hooks]` in Codex's `requirements.toml`
-instead. Codex trusts managed hooks by policy, so no one has to review them, and wants their
-commands to be absolute paths under the `managed_dir` it names, so put seshi there.
+instead. Codex trusts managed hooks by policy, so no one has to review them. It wants their
+commands to be absolute paths under the `managed_dir` it names, so install seshi there and write
+each command as, for example, `/enterprise/hooks/seshi hook codex Stop`.

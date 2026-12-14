@@ -93,7 +93,9 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       const object = payloadObject(payload, AGENT);
       const thread = stringField(object, "agent_id");
       if (!thread) throw new Error(`${AGENT}: SubagentStop has no agent_id`);
-      const parent = stringField(object, "session_id");
+      // The main session, which for a subagent of a subagent is not its parent: a stand-in
+      // until the rollout's own parent_thread_id is read.
+      const root = stringField(object, "session_id");
       const path = stringField(object, "agent_transcript_path");
       const cwd = stringField(object, "cwd");
       return {
@@ -102,7 +104,9 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
             session_id: thread,
             ...(path ? { transcript_path: path } : {}),
             ...(cwd ? { cwd } : {}),
-            ...(parent && parent !== thread ? { parent_session_id: parent } : {}),
+            ...(root && root !== thread
+              ? { parent_session_id: root, parent_stand_in: true as const }
+              : {}),
           },
         ],
       };
