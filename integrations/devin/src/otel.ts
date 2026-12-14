@@ -87,11 +87,10 @@ function callOf(view: SpanView, part: SpanPart): LlmCall {
   return call;
 }
 
-/** A tool call the user (or a rule) rejected: it never runs, so no `tool_result` follows. */
-const rejected = (view: SpanView) => {
-  const decision = view.attributes.string("decision");
-  return decision !== undefined && decision !== "accept";
-};
+/** A tool call the user (or a rule) rejected: it never runs, so no `tool_result` follows.
+ * Matched by name: any other decision, however Devin words an approval, is a call that ran. */
+const rejected = (view: SpanView) =>
+  /^(reject|den)/i.test(view.attributes.string("decision") ?? "");
 
 function hasContent(view: SpanView, kind: string): boolean {
   const a = view.attributes;
@@ -187,6 +186,9 @@ export const devinAttributes: SpanAttributeMapper = {
       }
       case "tool_decision": {
         if (!rejected(view)) break;
+        // It never ran, so it has no duration: no end, which the assembler would time.
+        const { ended_at: _ended, end_unix_nano: _end, ...unrun } = out;
+        out = unrun;
         out.operation = "execute_tool";
         const tool: NonNullable<SpanPart["tool"]> = {
           name: a.string("tool_name") ?? "",

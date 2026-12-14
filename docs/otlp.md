@@ -164,10 +164,11 @@ one session per Devin session (`session.id`), its subagents' events among the ma
    }
    ```
 
-Devin sends content by default. `"disable_user_prompt_logging": true` and
-`"disable_tool_logging": true` in the same block leave the texts out, and seshi then refuses the
-batch. Use this route or [hook capture](capture.md) for Devin's sessions, not both: the two keep
-a session under different ids and owners, so each would be stored twice.
+Devin sends content by default. With `"disable_user_prompt_logging": true` and
+`"disable_tool_logging": true` in the same block it leaves out prompts, replies, reasoning and
+tools' input and output, and seshi refuses the session. With only one set, seshi stores whatever
+content still arrives. Use this route or [hook capture](capture.md) for Devin's sessions, not both:
+the two keep a session under different ids and owners, so each would be stored twice.
 
 Devin's events give a model request and its reply no shared id, so a request is joined to the
 reply its agent logs right after it. A request whose answer was only a tool call has no reply to

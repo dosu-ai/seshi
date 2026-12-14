@@ -132,9 +132,27 @@ describe("a Devin session with a subagent and a rejected tool call", () => {
       name: "exec",
       args: '{"command":"touch made-by-devin.txt","workdir":"/Users/dev/code/app"}',
     });
-    expect(records).toContainEqual(
-      expect.objectContaining({ role: "tool", content: "Rejected (user_reject)", ok: false }),
+    const tool = records.find(
+      (r) => (r as { content?: unknown }).content === "Rejected (user_reject)",
     );
+    expect(tool).toMatchObject({ role: "tool", ok: false });
+    // It never ran: no duration, not a zero one.
+    expect(tool).not.toHaveProperty("duration_ms");
+  });
+
+  it("takes any other wording of a decision for a call that ran", () => {
+    const request = fixture("subagent");
+    for (const logs of request.resourceLogs)
+      for (const scope of logs.scopeLogs)
+        for (const record of scope.logRecords)
+          for (const a of record.attributes)
+            if (a.key === "decision" && a.value.stringValue === "accept")
+              a.value.stringValue = "accept_always";
+    const { records: worded } = assemble(groupsOf(request));
+    const failed = worded.filter((r) => (r as { ok?: boolean }).ok === false);
+    expect(failed.map((r) => (r as { content?: unknown }).content)).toEqual([
+      "Rejected (user_reject)",
+    ]);
   });
 });
 
