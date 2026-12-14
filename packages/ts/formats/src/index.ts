@@ -58,7 +58,14 @@ export {
   withToolSizes,
 } from "./sizes";
 export { assembleSpanParts, newInput } from "./spans/assemble";
-export { Attributes, durationMs, isoFromNanos, type Plain, plainValue } from "./spans/attributes";
+export {
+  Attributes,
+  durationMs,
+  isoFromNanos,
+  lasted,
+  type Plain,
+  plainValue,
+} from "./spans/attributes";
 export {
   genAiSpanAdapter,
   OTLP_GENAI,

@@ -4,8 +4,10 @@ import { OTLP_GENAI, otlpGenAiFormat, readLogsExportRequest, type SpanGroup } fr
 import { describe, expect, it } from "vitest";
 import { devinAttributes } from "./otel";
 
-const FIXTURE = join(import.meta.dirname, "..", "testdata", "otel", "events.otlp-logs.json");
-const raw = () => JSON.parse(readFileSync(FIXTURE, "utf8"));
+const FIXTURES = join(import.meta.dirname, "..", "testdata", "otel");
+const fixture = (name: string) =>
+  JSON.parse(readFileSync(join(FIXTURES, `${name}.otlp-logs.json`), "utf8"));
+const raw = () => fixture("events");
 const groupsOf = (request: unknown) => readLogsExportRequest(request).groups;
 
 const spans = otlpGenAiFormat({ name: OTLP_GENAI, mappers: [devinAttributes] }).spans;
@@ -20,19 +22,6 @@ function assemble(groups: SpanGroup[]) {
 }
 
 const each = (groups: SpanGroup[]) => groups.flatMap((g) => g.spans.map((s) => [s, g] as const));
-
-/** The fixture with Devin's content switches off: the texts gone, their lengths kept. */
-function withoutContent() {
-  const request = raw();
-  for (const logs of request.resourceLogs)
-    for (const scope of logs.scopeLogs)
-      for (const record of scope.logRecords)
-        record.attributes = record.attributes.filter(
-          (a: { key: string }) =>
-            !["prompt", "response", "reasoning", "tool_input", "tool_output"].includes(a.key),
-        );
-  return request;
-}
 
 describe("Devin CLI's events", () => {
   it("are one session, by Devin's session.id", () => {
@@ -101,14 +90,51 @@ describe("Devin CLI's events", () => {
     });
   });
 
-  it("say their content is withheld when Devin's switches are off", () => {
-    const contents = each(groupsOf(withoutContent())).map(([s, g]) => [
+  it("say their content is withheld when Devin's config turns content logging off", () => {
+    // disable_user_prompt_logging and disable_tool_logging: the texts gone, their lengths kept.
+    const contents = each(groupsOf(fixture("content-off"))).map(([s, g]) => [
       s.name,
       adapter.content(s, g.resource),
     ]);
     expect(contents).toContainEqual(["user_prompt", "withheld"]);
     expect(contents).toContainEqual(["assistant_response", "withheld"]);
     expect(contents.some(([, c]) => c === "present")).toBe(false);
+  });
+});
+
+describe("a Devin session with a subagent and a rejected tool call", () => {
+  const { records, llm_calls } = assemble(groupsOf(fixture("subagent")));
+  const calls = records.flatMap((r) => (r as { tool_calls?: { name: string }[] }).tool_calls ?? []);
+
+  it("keeps the subagent's call and reply among the main agent's, in the order they ran", () => {
+    expect(calls.map((c) => c.name)).toEqual(["run_subagent", "read", "exec"]);
+    expect(records).toContainEqual(
+      expect.objectContaining({
+        role: "assistant",
+        content:
+          "The file exports a single function `login(user: string)` that takes a user string parameter and returns it unchanged.",
+      }),
+    );
+  });
+
+  it("joins each request to its own agent's reply, though the two agents' events interleave", () => {
+    // The subagent's first request and the main agent's request before the rejected call were
+    // answered by tool calls alone: no reply to join.
+    expect(llm_calls.map((c) => [c.model, c.request_id])).toEqual([
+      ["swe-2-flash-medium", "00000000-0000-4000-8000-000000000003"],
+      ["subagent-free-default", "00000000-0000-4000-8000-000000000006"],
+      ["swe-2-flash-medium", "00000000-0000-4000-8000-000000000011"],
+    ]);
+  });
+
+  it("records a rejected tool call as a failed call, from its decision alone", () => {
+    expect(calls[2]).toMatchObject({
+      name: "exec",
+      args: '{"command":"touch made-by-devin.txt","workdir":"/Users/dev/code/app"}',
+    });
+    expect(records).toContainEqual(
+      expect.objectContaining({ role: "tool", content: "Rejected (user_reject)", ok: false }),
+    );
   });
 });
 

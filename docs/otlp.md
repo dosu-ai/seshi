@@ -145,8 +145,8 @@ batch). A session already published before is assembled as usual.
 ## Set up Devin CLI
 
 Devin CLI exports its events (a prompt, a reply with the model's reasoning, a model request, a
-tool result with its output) as OTLP logs, no traces. seshi turns them into one session per Devin
-session (`session.id`).
+tool result with its output, a rejected tool call) as OTLP logs, no traces. seshi turns them into
+one session per Devin session (`session.id`), its subagents' events among the main agent's.
 
 1. Add a source and mint a service token for it, as for a [Console
    destination](#set-up-a-claude-console-destination) (steps 1 and 2), say `id = "devin"`.
@@ -164,12 +164,13 @@ session (`session.id`).
    }
    ```
 
-3. Turn on content in the environment Devin runs in, with the switches it shares with Claude
-   Code: `OTEL_LOG_USER_PROMPTS=1`, `OTEL_LOG_ASSISTANT_RESPONSES=1`, `OTEL_LOG_TOOL_DETAILS=1`
-   and `OTEL_LOG_TOOL_CONTENT=1`. A batch without content is refused.
+Devin sends content by default. `"disable_user_prompt_logging": true` and
+`"disable_tool_logging": true` in the same block leave the texts out, and seshi then refuses the
+batch. Use this route or [hook capture](capture.md) for Devin's sessions, not both: the two keep
+a session under different ids and owners, so each would be stored twice.
 
 Devin's events give a model request and its reply no shared id, so a request is joined to the
-reply Devin logs right after it. A request whose answer was only a tool call has no reply to
+reply its agent logs right after it. A request whose answer was only a tool call has no reply to
 join and is not listed as a call.
 
 ## Metadata only is refused

@@ -1,4 +1,4 @@
-import type { PlainValue, SpanAttribute, SpanAttributes, SpanValue } from "@seshi/model";
+import type { PlainValue, SpanAttribute, SpanAttributes, SpanPart, SpanValue } from "@seshi/model";
 
 export type Plain = PlainValue;
 
@@ -105,6 +105,22 @@ export function isoFromNanos(nanos: string | number | undefined): string | undef
   }
   const date = new Date(ms);
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+/** A part read from an event logged when the thing it reports ended (a log record has no
+ * duration of its own): its start moved back by the duration the event names. */
+export function lasted(part: SpanPart, ms: number | undefined): SpanPart {
+  if (ms === undefined || ms <= 0 || !part.start_unix_nano) return part;
+  const end = BigInt(part.start_unix_nano);
+  const start = end - BigInt(Math.round(ms * 1_000_000));
+  if (start <= 0n) return part;
+  return {
+    ...part,
+    started_at: isoFromNanos(start.toString()) ?? part.started_at,
+    start_unix_nano: start.toString(),
+    ended_at: part.ended_at ?? part.started_at,
+    end_unix_nano: part.end_unix_nano ?? part.start_unix_nano,
+  };
 }
 
 export function durationMs(

@@ -5,16 +5,18 @@
  *
  * - The user's prompts: `user_prompt` events.
  * - Devin's replies: `assistant_response` events, with the model's reasoning beside the text.
- * - Tool calls: `tool_result` events, with the call's input and output.
+ * - Tool calls: `tool_result` events, with the call's input and output; a call the user
+ *   rejected has only its `tool_decision`.
  * - Model requests (model, tokens, duration): `api_request` events.
  *
- * Content needs Devin's `OTEL_LOG_*` switches; without them the records carry none, and the
- * receiver turns the session away. Sessions are Devin's own `session.id`. */
+ * A subagent's events carry its `devin.agent_id` and share the session. Devin logs content by
+ * default; `disable_user_prompt_logging` and `disable_tool_logging` leave the texts out and keep
+ * their lengths. Sessions are Devin's own `session.id`. */
 
 import {
   argsOf,
-  isoFromNanos,
   jsonAttribute,
+  lasted,
   type SpanAttributeMapper,
   type SpanView,
 } from "@seshi/formats";
@@ -38,12 +40,17 @@ export function devinKind(view: SpanView): string | undefined {
   return event === "" ? undefined : event;
 }
 
+/** The subagent an event is from, or undefined for the main agent. */
+const agentOf = (view: SpanView) => view.attributes.string("devin.agent_id");
+
 /** Devin logs a request's reply as the next event of the session, and the two share no id: the
- * request names the event after it, the reply itself, so the assembler joins them. */
+ * request names the event after it, the reply itself, so the assembler joins them. Subagents'
+ * events interleave with the main agent's, so the key names the agent too. */
 function replyKey(view: SpanView, offset: number): string | undefined {
   const session = attr(view, "session.id");
   const sequence = view.attributes.count("event.sequence");
-  return session && sequence !== undefined ? `${session}#${sequence + offset}` : undefined;
+  if (!session || sequence === undefined) return undefined;
+  return `${session}#${agentOf(view) ?? "root"}#${sequence + offset}`;
 }
 
 const attr = (view: SpanView, key: string) =>
@@ -65,21 +72,6 @@ function usageOf(a: SpanAttributes): TokenUsage | undefined {
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
-/** Shift a part's start back by its duration: an event is logged when the thing ends. */
-function lasted(part: SpanPart, ms: number | undefined): SpanPart {
-  if (ms === undefined || ms <= 0 || !part.start_unix_nano) return part;
-  const end = BigInt(part.start_unix_nano);
-  const start = end - BigInt(Math.round(ms * 1_000_000));
-  if (start <= 0n) return part;
-  return {
-    ...part,
-    started_at: isoFromNanos(start.toString()) ?? part.started_at,
-    start_unix_nano: start.toString(),
-    ended_at: part.ended_at ?? part.started_at,
-    end_unix_nano: part.end_unix_nano ?? part.start_unix_nano,
-  };
-}
-
 function callOf(view: SpanView, part: SpanPart): LlmCall {
   const a = view.attributes;
   const call: LlmCall = { id: view.span.spanId, started_at: part.started_at };
@@ -95,6 +87,12 @@ function callOf(view: SpanView, part: SpanPart): LlmCall {
   return call;
 }
 
+/** A tool call the user (or a rule) rejected: it never runs, so no `tool_result` follows. */
+const rejected = (view: SpanView) => {
+  const decision = view.attributes.string("decision");
+  return decision !== undefined && decision !== "accept";
+};
+
 function hasContent(view: SpanView, kind: string): boolean {
   const a = view.attributes;
   switch (kind) {
@@ -106,6 +104,8 @@ function hasContent(view: SpanView, kind: string): boolean {
       return (
         text(a.string("tool_input")) !== undefined || text(a.string("tool_output")) !== undefined
       );
+    case "tool_decision":
+      return rejected(view) && text(a.string("tool_input")) !== undefined;
     default:
       return false;
   }
@@ -143,6 +143,8 @@ export const devinAttributes: SpanAttributeMapper = {
     if (kind === undefined) return part;
     const a = view.attributes;
     let out: SpanPart = { ...part };
+    const agent = agentOf(view);
+    if (agent) out.thread = agent;
     const at = out.ended_at ?? out.started_at;
     switch (kind) {
       case "user_prompt": {
@@ -180,6 +182,22 @@ export const devinAttributes: SpanAttributeMapper = {
         const result = text(a.string("tool_output"));
         if (result !== undefined) tool.result = result;
         if (a.boolean("success") === false) tool.ok = false;
+        out.tool = tool;
+        break;
+      }
+      case "tool_decision": {
+        if (!rejected(view)) break;
+        out.operation = "execute_tool";
+        const tool: NonNullable<SpanPart["tool"]> = {
+          name: a.string("tool_name") ?? "",
+          ok: false,
+        };
+        const id = a.string("tool_use_id");
+        if (id) tool.call_id = id;
+        const input = text(a.string("tool_input"));
+        if (input !== undefined) tool.args = argsOf(jsonAttribute(input));
+        const source = a.string("source");
+        tool.result = `Rejected${source ? ` (${source})` : ""}`;
         out.tool = tool;
         break;
       }
