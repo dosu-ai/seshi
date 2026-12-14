@@ -171,6 +171,7 @@
       "dependencies": {
         "@seshi/formats": "workspace:*",
         "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
       },
     },
     "packages/ts/api": {
