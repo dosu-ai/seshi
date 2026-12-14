@@ -173,6 +173,22 @@ describe("Claude Code's traces", () => {
     });
   });
 
+  it("mark a typed prompt as a new message, but not context an interaction adds", () => {
+    const [group] = traces();
+    const interaction = group?.spans.find((s) => s.name === "claude_code.interaction");
+    if (!group || !interaction) throw new Error("no interaction span");
+    expect(adapter.normalize(interaction, group.resource).input_event).toBe("interaction");
+    const context = {
+      ...interaction,
+      attributes: (interaction.attributes ?? []).map((a) =>
+        a.key === "user_prompt" ? { ...a, key: "new_context" } : a,
+      ),
+    };
+    const part = adapter.normalize(context, group.resource);
+    expect(part.input).toHaveLength(1);
+    expect(part.input_event).toBeUndefined();
+  });
+
   it("and events together say each thing once, each from the fuller report", () => {
     const { records, llm_calls } = assemble(logs("events"), traces(), logs("response-bodies"));
     expect(records.map((r) => r.role)).toEqual(["meta", "user", "assistant", "tool", "assistant"]);
