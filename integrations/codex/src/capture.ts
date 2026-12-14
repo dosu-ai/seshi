@@ -9,7 +9,7 @@
  * there is only one, the installer keeps whatever program was there by running it after seshi:
  * `notify = ["seshi", "hook", "codex", "notify", "--", <the old program>…]`. The rollouts are
  * also swept (F9.2), which catches turns that end without a notification. The plugin in
- * `plugin/` captures on the `Stop` hook instead, since a plugin can't set `notify`. */
+ * `plugin/` captures on lifecycle hooks instead, since a plugin can't set `notify`. */
 
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -21,6 +21,7 @@ import {
   commandLine,
   expandTilde,
   type FileChange,
+  type HookCapture,
   type HookHandler,
   type InstallContext,
   type Installer,
@@ -55,6 +56,20 @@ export function codexDir(host: CaptureHost): string {
   return configured ? expandTilde(configured, host.home) : join(host.home, ".codex");
 }
 
+/** The main thread a lifecycle hook's payload names, with its rollout. */
+function threadCapture(payload: unknown, event: string): HookCapture {
+  const object = payloadObject(payload, AGENT);
+  const session = stringField(object, "session_id");
+  if (!session) throw new Error(`${AGENT}: ${event} has no session_id`);
+  const path = stringField(object, "transcript_path");
+  const cwd = stringField(object, "cwd");
+  return {
+    session_id: session,
+    ...(path ? { transcript_path: path } : {}),
+    ...(cwd ? { cwd } : {}),
+  };
+}
+
 export const CODEX_HOOKS: readonly HookHandler[] = [
   {
     event: "notify",
@@ -68,26 +83,34 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       return { captures: [{ session_id: thread, ...(cwd ? { cwd } : {}) }] };
     },
   },
+  // What the plugin captures with, since a plugin can't set notify (install keeps notify, which
+  // needs no hook trust). SubagentStop (Codex runs no Stop for a subagent) and SessionEnd (a
+  // last turn that was interrupted) capture at once what the sweep would find only later.
+  { event: "Stop", parse: (payload) => ({ captures: [threadCapture(payload, "Stop")] }) },
   {
-    // What the plugin captures with, since a plugin can't set notify. Install keeps notify,
-    // which needs no hook trust.
-    event: "Stop",
+    event: "SubagentStop",
     parse(payload) {
       const object = payloadObject(payload, AGENT);
-      const session = stringField(object, "session_id");
-      if (!session) throw new Error(`${AGENT}: Stop has no session_id`);
+      const thread = stringField(object, "agent_id");
+      if (!thread) throw new Error(`${AGENT}: SubagentStop has no agent_id`);
+      const parent = stringField(object, "session_id");
+      const path = stringField(object, "agent_transcript_path");
       const cwd = stringField(object, "cwd");
-      const path = stringField(object, "transcript_path");
       return {
         captures: [
           {
-            session_id: session,
+            session_id: thread,
             ...(path ? { transcript_path: path } : {}),
             ...(cwd ? { cwd } : {}),
+            ...(parent && parent !== thread ? { parent_session_id: parent } : {}),
           },
         ],
       };
     },
+  },
+  {
+    event: "SessionEnd",
+    parse: (payload) => ({ captures: [{ ...threadCapture(payload, "SessionEnd"), final: true }] }),
   },
   {
     // Codex's lifecycle hook (hooks.json): nothing to upload yet, but the notice of whether

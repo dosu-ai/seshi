@@ -63,7 +63,7 @@ describe("Codex's notify (F9.2)", () => {
   });
 });
 
-describe("Codex's Stop hook", () => {
+describe("Codex's turn and session hooks", () => {
   const stop = hookHandler(CODEX_CAPTURE, "Stop");
 
   it("captures the session and its rollout after each turn", () => {
@@ -79,6 +79,47 @@ describe("Codex's Stop hook", () => {
     });
     expect(stop?.parse({ session_id: "t1" }, host)).toEqual({ captures: [{ session_id: "t1" }] });
     expect(() => stop?.parse({ cwd: "/w" }, host)).toThrow("session_id");
+  });
+
+  it("captures a subagent's own thread when it stops, under its parent", () => {
+    const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
+    expect(
+      sub?.parse(
+        {
+          session_id: "t1",
+          agent_id: "t2",
+          agent_type: "worker",
+          agent_transcript_path: "/c/rollout-t2.jsonl",
+          cwd: "/w",
+        },
+        host,
+      ),
+    ).toEqual({
+      captures: [
+        {
+          session_id: "t2",
+          transcript_path: "/c/rollout-t2.jsonl",
+          cwd: "/w",
+          parent_session_id: "t1",
+        },
+      ],
+    });
+    expect(
+      sub?.parse({ session_id: "t1", agent_id: "t2", agent_transcript_path: null }, host),
+    ).toEqual({ captures: [{ session_id: "t2", parent_session_id: "t1" }] });
+    expect(() => sub?.parse({ session_id: "t1" }, host)).toThrow("agent_id");
+  });
+
+  it("captures the rest of a session when it ends, marked final", () => {
+    const end = hookHandler(CODEX_CAPTURE, "SessionEnd");
+    expect(
+      end?.parse(
+        { session_id: "t1", transcript_path: "/c/r.jsonl", cwd: "/w", reason: "other" },
+        host,
+      ),
+    ).toEqual({
+      captures: [{ session_id: "t1", transcript_path: "/c/r.jsonl", cwd: "/w", final: true }],
+    });
   });
 });
 
@@ -331,16 +372,23 @@ describe("the installer (F9.6)", () => {
     },
   );
 
-  it("ships install's hooks and skill as a plugin, capturing on Stop, listed in the marketplace", async () => {
+  it("ships install's hooks and skill as a plugin, capturing on its own hooks, listed in the marketplace", async () => {
     const plugin = join(import.meta.dirname, "../plugin");
     await codexInstaller.install({ ...host, ...context });
     const installed = JSON.parse(readFileSync(hooks(), "utf8")).hooks;
     const shipped = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
-    const { Stop, ...lifecycle } = shipped;
+    const { Stop, SubagentStop, SessionEnd, ...lifecycle } = shipped;
     expect(lifecycle).toEqual(installed);
-    expect(Stop).toEqual([
-      { hooks: [{ type: "command", command: "seshi hook codex Stop", timeout: 30 }] },
-    ]);
+    const capture = (event: string, timeout: number) => [
+      { hooks: [{ type: "command", command: `seshi hook codex ${event}`, timeout }] },
+    ];
+    expect({ Stop, SubagentStop, SessionEnd }).toEqual({
+      Stop: capture("Stop", 30),
+      SubagentStop: capture("SubagentStop", 30),
+      SessionEnd: capture("SessionEnd", 3),
+    });
+    for (const event of Object.keys(shipped))
+      expect(hookHandler(CODEX_CAPTURE, event)).toBeDefined();
     expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
       captureSkill(["seshi"]),
     );
