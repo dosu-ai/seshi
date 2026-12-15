@@ -67,6 +67,7 @@ import {
   getSession,
   getTrace,
   type IngestMetadata,
+  type IngestResult,
   ingest,
   recordProgress,
   type StubInput,
@@ -461,6 +462,115 @@ interface Plan {
   guard: (existing: SessionMetadata | null) => void;
   sessionNormalizer?: Normalizer;
   dropped_prefix?: DroppedPrefix;
+}
+
+/** One trace of a write split past `[limits]`: what it writes, what it continues, and where
+ * the session's log stands once it is in. */
+interface Slice {
+  records: NormalizedRecord[];
+  continuation?: { from_record: number; prefix_sha256: string };
+  normalized: NormalizedState;
+}
+
+/** The JSON bytes of `record` as one element of the records array `ingest` measures. */
+function recordBytes(record: NormalizedRecord): number {
+  return utf8Length(JSON.stringify(record));
+}
+
+/**
+ * `write` (the plan's records as review left them) as several traces when one would be past
+ * `limits` (`max_records`, `max_records_bytes`), which `ingest` refuses with `too_large`: the
+ * first as the plan writes it (its continuation, if any), each next a continuation of the one
+ * before, led by the session's meta record as a chunk's trace is. Together they are what one
+ * trace would have held, so the session reads the same. Each but the last leaves the session's
+ * log at the records it covers, its prefix hash, and `bytes` 0: a chunk sent meanwhile is
+ * answered `offset_mismatch` with `expected: 0`, and the whole log sent again extends from
+ * there, should the write stop part way.
+ *
+ * No cut parts records that name the same LLM call, so each call is stored in one trace and
+ * counted once. The first trace of a session's first write holds a user record and an
+ * assistant record, as any session's first trace must.
+ *
+ * Undefined when one trace holds it, or when it cannot be split: a single record past the bytes
+ * (`ingest` then refuses it as before), a call's records past them together, a first trace that
+ * would not be a conversation, or a continuation whose prefix hash cannot be resumed here
+ * (`base`, the hash state at `plan.continuation.from_record`).
+ */
+export function sliceWrite(
+  plan: Pick<Plan, "write" | "continuation" | "normalized">,
+  write: readonly NormalizedRecord[],
+  base: PrefixHash | undefined,
+  limits: Pick<Limits, "max_records" | "max_records_bytes">,
+): Slice[] | undefined {
+  const sizes = write.map(recordBytes);
+  const total = sizes.reduce((n, b) => n + b, 0) + Math.max(write.length - 1, 0) + 2;
+  if (write.length <= limits.max_records && total <= limits.max_records_bytes) return undefined;
+  const meta = metaOf(write);
+  // A continuation's lead meta record is written again but not counted in the session's log;
+  // a first write's is its first record.
+  const lead = plan.continuation && meta ? 1 : 0;
+  const hash = plan.continuation ? base : PrefixHash.empty();
+  if (!hash || hash.records !== (plan.continuation?.from_record ?? 0)) return undefined;
+  const leadBytes = meta ? (sizes[0] as number) : 0;
+  const slices: Slice[] = [];
+  let start = lead;
+  while (start < write.length) {
+    // The first slice of a first write starts with its own meta record; every other slice is a
+    // continuation that repeats it.
+    const repeats = meta !== undefined && (slices.length > 0 || lead === 1);
+    const room = {
+      records: limits.max_records - (repeats ? 1 : 0),
+      bytes: limits.max_records_bytes - 2 - (repeats ? leadBytes + 1 : 0),
+    };
+    let end = start;
+    let bytes = 0;
+    while (end < write.length && end - start < room.records) {
+      const next = bytes + (end > start ? 1 : 0) + (sizes[end] as number);
+      if (next > room.bytes) break;
+      bytes = next;
+      end++;
+    }
+    // Not between two records of one LLM call.
+    const callOf = (i: number) => (write[i] as { llm_call?: string } | undefined)?.llm_call;
+    while (
+      end > start &&
+      end < write.length &&
+      callOf(end) !== undefined &&
+      callOf(end) === callOf(end - 1)
+    ) {
+      end--;
+    }
+    if (end === start) return undefined;
+    if (slices.length === 0 && !plan.continuation) {
+      const roles = new Set(write.slice(start, end).map((r) => r.role));
+      if (!roles.has("user") || !roles.has("assistant")) {
+        return undefined;
+      }
+    }
+    const continuation =
+      slices.length === 0
+        ? plan.continuation
+        : { from_record: hash.records, prefix_sha256: hash.digest() };
+    for (let i = start; i < end; i++) hash.append(plan.write[i]);
+    slices.push({
+      records: [...(repeats ? [meta] : []), ...write.slice(start, end)],
+      ...(continuation ? { continuation } : {}),
+      normalized: {
+        bytes: 0,
+        records: hash.records,
+        prefix_sha256: hash.digest(),
+        hash_state: hash.export(),
+      },
+    });
+    start = end;
+  }
+  // The split must end where the plan does, or it is not the plan's write.
+  if (hash.records !== plan.normalized.records || hash.digest() !== plan.normalized.prefix_sha256) {
+    return undefined;
+  }
+  const last = slices.at(-1) as Slice;
+  last.normalized = plan.normalized;
+  return slices;
 }
 
 interface Outcome {
@@ -1378,46 +1488,137 @@ export class Pipeline {
       write = [...plan.write.slice(0, lead), ...decision.records];
     }
     const calls = redactLlmCalls(run.redactor, callsFor(write, plan.llm_calls));
-    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
     const summary = withCounts(plan.summary, calls.counts);
-
-    const result = await ingest({
-      store: this.store,
-      owner: run.owner,
-      records: write,
-      metadata: {
-        session_id: envelope.session_key,
-        format: envelope.format,
-        project: plan.project,
-        branch: plan.branch,
-        ...scopeOf(envelope),
-        ...this.labelsOf(run),
-        parent_session_id: envelope.parent_session_id,
-        ...(plan.continuation ? { continuation: plan.continuation } : {}),
-        normalizer: this.formats.normalizerFor(envelope.format),
-        ...(pull_requests.length > 0 ? { pull_requests } : {}),
-      },
-      ...(plan.sessionNormalizer ? { session_normalizer: plan.sessionNormalizer } : {}),
-      normalized: plan.normalized,
-      withheld_calls: plan.withheld,
-      applied: { idempotency_key: envelope.idempotency_key },
-      replace: plan.replace,
-      guard: plan.guard,
-      layout_checked: true,
-      client: this.client,
-      now: this.now,
-      limits: this.limits,
-      llm_calls: calls.calls,
-      redaction: summary,
-      ...(envelope.retract_hash ? { retract_hash: envelope.retract_hash } : {}),
-      ...(plan.dropped_prefix ? { dropped_prefix: plan.dropped_prefix } : {}),
-      ...this.context(run),
-    });
     const note = "note" in decision ? decision.note : undefined;
-    if (result.status === "stored" && note) {
-      await this.writeNote(run, result.content_hash, decision, note);
+    // As one trace first: ingest refuses one past `[limits]` before it writes anything, and
+    // only then is the write measured and split.
+    const one: Slice = {
+      records: write,
+      ...(plan.continuation ? { continuation: plan.continuation } : {}),
+      normalized: plan.normalized,
+    };
+    let slices = [one];
+    let written: { final: IngestResult; records: number; events: number; stored: boolean };
+    try {
+      written = await this.writeSlices(run, plan, slices, write, calls.calls, summary);
+    } catch (err) {
+      if (!(err instanceof IngestRejected && err.code === "too_large")) throw err;
+      const split = sliceWrite(plan, write, this.resumedHash(run, plan), this.limits);
+      if (!split) throw err;
+      slices = split;
+      written = await this.writeSlices(run, plan, slices, write, calls.calls, summary);
     }
-    return { ...result, ...shippedOf(plan.normalized) };
+    const { final, records, events, stored } = written;
+    if (final.status === "stored" && note) {
+      await this.writeNote(run, final.content_hash, decision, note);
+    }
+    return {
+      ...final,
+      ...(slices.length > 1 ? { status: stored ? "stored" : final.status, records, events } : {}),
+      ...shippedOf(plan.normalized),
+    };
+  }
+
+  /** `slices` written in order, each its own trace; what the last answered, and what all of
+   * them wrote. */
+  private async writeSlices(
+    run: Run,
+    plan: Plan,
+    slices: readonly Slice[],
+    write: readonly NormalizedRecord[],
+    allCalls: LlmCall[] | undefined,
+    summary: RedactionSummary | undefined,
+  ): Promise<{ final: IngestResult; records: number; events: number; stored: boolean }> {
+    const { envelope } = run;
+    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
+    let result: IngestResult | undefined;
+    let records = 0;
+    let events = 0;
+    let stored = false;
+    for (const [i, slice] of slices.entries()) {
+      const first = i === 0;
+      const last = i === slices.length - 1;
+      // A slice after the first goes on from the one before it, and only from it.
+      const after = result?.content_hash;
+      const from = slice.continuation?.prefix_sha256;
+      const guard = first
+        ? plan.guard
+        : (existing: SessionMetadata | null) => {
+            if (
+              existing?.head !== after ||
+              existing?.normalized?.prefix_sha256 !== from ||
+              existing?.redaction?.rule_set !== summary?.rule_set
+            ) {
+              throw new StalePlan();
+            }
+          };
+      const sliceCalls = callsFor(slice.records, allCalls);
+      result = await ingest({
+        store: this.store,
+        owner: run.owner,
+        records: slice.records,
+        metadata: {
+          session_id: envelope.session_key,
+          format: envelope.format,
+          project: plan.project,
+          branch: plan.branch,
+          ...scopeOf(envelope),
+          ...this.labelsOf(run),
+          parent_session_id: envelope.parent_session_id,
+          ...(slice.continuation ? { continuation: slice.continuation } : {}),
+          normalizer: this.formats.normalizerFor(envelope.format),
+          ...(last && pull_requests.length > 0 ? { pull_requests } : {}),
+        },
+        ...(plan.sessionNormalizer ? { session_normalizer: plan.sessionNormalizer } : {}),
+        normalized: slice.normalized,
+        // The envelope is applied, and its withheld calls kept, only once all of it is in: a
+        // resend after a stop part way writes the rest rather than replay a partial answer.
+        ...(last ? { withheld_calls: plan.withheld } : {}),
+        ...(last
+          ? {
+              applied: {
+                idempotency_key: envelope.idempotency_key,
+                ...(slices.length > 1 ? { earlier: { records, events } } : {}),
+              },
+            }
+          : {}),
+        replace: first ? plan.replace : undefined,
+        guard,
+        layout_checked: true,
+        client: this.client,
+        now: this.now,
+        limits: this.limits,
+        ...(sliceCalls ? { llm_calls: sliceCalls } : {}),
+        // Every trace names the rules it was redacted under; the counts go in once.
+        ...(summary
+          ? { redaction: first ? summary : { rule_set: summary.rule_set, counts: {} } }
+          : {}),
+        ...(envelope.retract_hash ? { retract_hash: envelope.retract_hash } : {}),
+        ...(first && plan.dropped_prefix ? { dropped_prefix: plan.dropped_prefix } : {}),
+        ...this.context(run),
+      });
+      records += result.records;
+      events += result.events;
+      if (result.status === "stored") stored = true;
+    }
+    return { final: result as IngestResult, records, events, stored };
+  }
+
+  /** The prefix hash of the session's log where `plan` continues it, resumed from the state the
+   * session keeps (`normalized.hash_state`), for a write split into several traces; undefined
+   * when the plan starts the session's log, or the session keeps no state for that point. */
+  private resumedHash(run: Run, plan: Plan): PrefixHash | undefined {
+    const at = plan.continuation;
+    const state = run.session?.normalized;
+    if (!at || !state?.hash_state) return undefined;
+    if (state.records !== at.from_record || state.prefix_sha256 !== at.prefix_sha256) {
+      return undefined;
+    }
+    try {
+      return PrefixHash.resume(state.hash_state);
+    } catch {
+      return undefined;
+    }
   }
 
   private async progress(
