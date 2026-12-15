@@ -186,7 +186,13 @@ export interface IngestInput extends WriteContext {
   withheld_calls?: WithheldCallIds;
   /** The envelope this write applies (X4.7): remembered with what it answered, so a resend
    * gets the same answer. Needs `normalized`. */
-  applied?: { idempotency_key: string; at?: string };
+  applied?: {
+    idempotency_key: string;
+    at?: string;
+    /** What the envelope's earlier traces wrote, when it was written as several (the
+     * pipeline's write past `[limits]`): its answer counts them all, and so must a resend's. */
+    earlier?: { records: number; events: number };
+  };
   /** The trace replaces the session's traces instead of extending them (X4.6): the pointer
    * lists only it, the earlier objects are removed, the session's applied envelopes and
    * redaction counts start over from this write, and the change entry says `replace`. The
@@ -394,8 +400,8 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
         at: input.applied.at ?? at,
         status: already && outcome === "exists" ? "duplicate" : "stored",
         content_hash: trace.content_hash,
-        records: trace.records.length,
-        events: trace.events.length,
+        records: (input.applied.earlier?.records ?? 0) + trace.records.length,
+        events: (input.applied.earlier?.events ?? 0) + trace.events.length,
         records_total: normalized.records,
         prefix_sha256: normalized.prefix_sha256,
         bytes_total: normalized.bytes,

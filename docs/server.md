@@ -720,8 +720,9 @@ again (the client lost the answer) gets the same answer, status code included, a
 runs twice.
 
 `422` with a code is final for that upload (resending the same bytes cannot succeed), and
-nothing is stored: `unsupported_agent`, `too_large` (over `limits.max_upload_bytes`, or a
-trace over the record caps), `redacted`, `empty` (a blank transcript), `bad_chunk`,
+nothing is stored: `unsupported_agent`, `too_large` (over `limits.max_upload_bytes`, or one
+record larger than `limits.max_records_bytes`; an upload past the record caps is stored as
+several traces of the session instead), `redacted`, `empty` (a blank transcript), `bad_chunk`,
 `normalize_<code>`, `invalid`. A log the adapter reads but finds no conversation in yet (a
 session that has only started) is `filtered`, not an error. `413 too_large` is a request
 body that, decoded (gunzipped), is larger than any upload can need: twice
@@ -765,6 +766,15 @@ without a trace (never sent, or filtered so far) gets `409` with `expected: 0`. 
 resends the whole log from the start; once the session passes the filter, it sends chunks. A
 session whose first upload model review dropped has a stub instead, and takes chunks from
 the stub's offset as a session with a trace does.
+
+seshi's uploader sends a long log in pieces of at most 8 MiB, a new session's first upload too:
+the first piece at `offset` 0, the rest as chunks of the session it starts. A long session is
+then not refused with `422 too_large` for its length alone, as long as 8 MiB of it stays under
+`[limits] max_records_bytes` and `max_records`. These still go whole and are bound by those caps:
+a whole log of a session the server already holds (a replace, a rebuild, a resend after the
+server asked for the whole log), a session whose first piece the session filter turned away (the
+whole log is judged next), and a log that cannot be chunked (an OpenCode export, an ATIF
+document, a Gemini CLI session).
 
 A chunk is normalized on its own (the records those lines stand for), redacted with the
 session's withheld calls (a result can come in a later chunk than its call), and written as a
