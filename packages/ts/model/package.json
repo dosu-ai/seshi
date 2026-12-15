@@ -22,6 +22,6 @@
     }
   },
   "dependencies": {
-    "@letta-ai/trajectory": "^0.5.0"
+    "@letta-ai/trajectory": "0.5.0"
   }
 }

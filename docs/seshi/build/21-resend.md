@@ -15,10 +15,11 @@ schemas.
 - **A normalizer version per format.** `FormatAdapter.version` (`@seshi/model`, optional,
   `1` when omitted): dotted numbers compared one by one. `lettaAdapter({ revision })` sets
   `<revision>+trajectory.<TRAJECTORY_VERSION>` (revision 1 by default), where
-  `TRAJECTORY_VERSION` names the `@letta-ai/trajectory` release whose records are stored, so
-  every Letta-based format (Claude Code, Codex, Cursor's, OpenCode, Pi, Gemini CLI, ATIF) goes
-  stale when an upgrade of the library changes records and raises it, and an integration raises `revision` when its own `prepare`,
-  `finish` or `calls` change a stored transcript's records. `@seshi/formats`:
+  `TRAJECTORY_VERSION` names the `@letta-ai/trajectory` release whose records are stored. Every
+  Letta-based format (Claude Code, Codex, Cursor's, OpenCode, Pi, Gemini CLI, ATIF) goes stale
+  when an upgrade of the library changes records and raises it; a test fails on any library
+  release not yet checked. An integration raises `revision` when its own `prepare`, `finish` or
+  `calls` change a stored transcript's records. `@seshi/formats`:
   `compareNormalizerVersions`, and on `FormatRegistry` `versionOf(format)`,
   `normalizerFor(format)` (the release `NORMALIZER` plus `format_version`) and
   `isStale(format, builtWith)`.

@@ -221,7 +221,7 @@
     "packages/ts/formats": {
       "name": "@seshi/formats",
       "dependencies": {
-        "@letta-ai/trajectory": "^0.5.0",
+        "@letta-ai/trajectory": "0.5.0",
         "@seshi/model": "workspace:*",
       },
     },
@@ -251,7 +251,7 @@
       "name": "@seshi/model",
       "version": "0.60.0",
       "dependencies": {
-        "@letta-ai/trajectory": "^0.5.0",
+        "@letta-ai/trajectory": "0.5.0",
       },
     },
     "packages/ts/pipeline": {

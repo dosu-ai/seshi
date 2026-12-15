@@ -171,12 +171,11 @@ describe("normalizer versions (X4.9)", () => {
     expect(revised.version).toBe(`2+trajectory.${TRAJECTORY_VERSION}`);
   });
 
-  it("names a release no newer than the library installed", () => {
-    expect(
-      compareNormalizerVersions(
-        `1+trajectory.${TRAJECTORY_VERSION}`,
-        `1+trajectory.${NORMALIZER_VERSION}`,
-      ),
-    ).toBeLessThanOrEqual(0);
+  it("runs a library release known to write the records TRAJECTORY_VERSION names", () => {
+    // Each @letta-ai/trajectory release checked to leave the records of the adapters seshi uses
+    // as TRAJECTORY_VERSION's: a new one fails here until someone checks it, and either adds it
+    // or raises TRAJECTORY_VERSION to it (which makes the sessions stale, to be rebuilt).
+    const sameRecords: Record<string, string[]> = { "0.4.4": ["0.4.4", "0.5.0"] };
+    expect(sameRecords[TRAJECTORY_VERSION]).toContain(NORMALIZER_VERSION);
   });
 });
