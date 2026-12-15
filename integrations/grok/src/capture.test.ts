@@ -230,6 +230,27 @@ describe("grok's installer", () => {
     expect(file().hooks.Stop[0].hooks[0].command).toContain("hook grok Stop");
   });
 
+  it("uninstalls its hooks on events it no longer hooks, keeping others' there", async () => {
+    await grokInstaller.install(context);
+    const file = () => JSON.parse(readFileSync(hookFilePath(context), "utf8"));
+    const ours = file().hooks.Stop[0].hooks[0];
+    const mine = { type: "command", command: "say hi" };
+    const command = ours.command.replace("Stop", "SessionStart");
+    // Only a stale event holds seshi's hooks: one group of its own, one shared.
+    const left = {
+      SessionStart: [{ hooks: [{ ...ours, command }] }, { hooks: [{ ...ours, command }, mine] }],
+    };
+    writeFileSync(hookFilePath(context), JSON.stringify({ hooks: left }));
+    await grokInstaller.uninstall(context);
+    expect(file()).toEqual({ hooks: { SessionStart: [{ hooks: [mine] }] } });
+    writeFileSync(
+      hookFilePath(context),
+      JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ ...ours, command }] }] } }),
+    );
+    await grokInstaller.uninstall(context);
+    expect(existsSync(hookFilePath(context))).toBe(false);
+  });
+
   it("names no old program from a hook file whose hooks it can't read", () => {
     mkdirSync(join(home, ".grok", "hooks"), { recursive: true });
     writeFileSync(hookFilePath(context), '{ "hooks": [] }');

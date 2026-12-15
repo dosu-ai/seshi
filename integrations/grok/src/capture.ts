@@ -481,11 +481,14 @@ function planUninstall(context: InstallContext): { changes: FileChange[]; notes:
   const former = installedCommandLines(context, skillsDir(context));
   const path = hookFilePath(context);
   const config = existsSync(path) ? readJsonConfig(path) : {};
-  if (ourEvents(config, context).length > 0) {
-    const { table } = withoutOurHooks(hookTable(config, HOOK_FILE), ourHook(former));
+  // Every event, those grok no longer hooks included; a `hooks` that is no table stays as it is.
+  const hooks = config.hooks;
+  if (isObject(hooks)) {
+    const { table, touched } = withoutOurHooks(hooks, ourHook(former));
     const left = withHookTable(config, table);
     // Removed when nothing but seshi's was in it.
-    changes.push(Object.keys(left).length > 0 ? { path, text: jsonText(left) } : { path });
+    if (touched)
+      changes.push(Object.keys(left).length > 0 ? { path, text: jsonText(left) } : { path });
   }
   const toml = configPath(context);
   let read: ReturnType<typeof statusSettings> | undefined;
