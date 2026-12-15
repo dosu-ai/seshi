@@ -60,7 +60,7 @@ behaviour. It then has exactly four H2 sections, in this order:
 - [Factory Droid capture](./droid.md): a real, signed-in Droid CLI against a scripted stand-in
   model, through seshi's hooks in its local settings, a subagent, `/session-capture`'s commands,
   the status line and a backfill.
-- [grok CLI capture](./grok.md): a real grok against a scripted stand-in model, no xAI account,
+- [grok terminal app capture](./grok.md): a real grok against a scripted stand-in model, no xAI account,
   through seshi's hook file, a subagent, `/session-capture`'s commands, and Cursor's hooks run
   from grok.
 - [Antigravity capture](./antigravity.md): a real, signed-in agy through seshi's hook group, its

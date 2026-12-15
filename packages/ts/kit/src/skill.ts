@@ -35,8 +35,9 @@ ${SKILL_MARKER}
 
 seshi uploads this session to the team's session store as it happens. The user controls it.
 In each command, \`<agent>\` is the agent you are: \`claude-code\` in Claude Code, \`codex\` in
-Codex, \`cursor\` in Grok Build, \`copilot-cli\` in Copilot CLI, \`antigravity\` in Antigravity,
-\`devin\` in Devin CLI, \`droid\` in Factory Droid, \`grok\` in the grok CLI.
+Codex, \`cursor\` in Grok Build's editor and CLI, \`grok\` in Grok Build's \`grok\` terminal app
+(where \`GROK_SESSION_ID\` is set), \`copilot-cli\` in Copilot CLI, \`antigravity\` in Antigravity,
+\`devin\` in Devin CLI, \`droid\` in Factory Droid.
 
 - Off: run \`${seshi} capture off --session --agent <agent>\`. Nothing more of this session is
   uploaded, and what was already uploaded is retracted from the session store.
@@ -51,20 +52,20 @@ Codex, \`cursor\` in Grok Build, \`copilot-cli\` in Copilot CLI, \`antigravity\`
 
 \`--session\` with no id means this session. seshi knows it in Claude Code and Droid
 (\`SESHI_SESSION_ID\`, which their SessionStart hook sets), in Codex (\`CODEX_THREAD_ID\`), in Copilot
-CLI (\`COPILOT_AGENT_SESSION_ID\`), in the grok CLI (\`GROK_SESSION_ID\`) and in Devin CLI
+CLI (\`COPILOT_AGENT_SESSION_ID\`), in Grok Build's \`grok\` terminal app (\`GROK_SESSION_ID\`) and in Devin CLI
 (\`DEVIN_TRACEPARENT\`, which its SessionStart hook records). Elsewhere it is the one session of that agent seen in the
 current folder in the past day, so in a session that has not finished a turn yet seshi may not
 know it: say so. When seshi answers that more than one ran
 here, show the user the sessions it lists and ask which, then run the command again with
 \`--session <id>\`.
 
-In Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is \`$${name}\` with \`off\`,
-\`on\`, \`status\`, \`share\` or \`unshare\` after it (\`/${name} …\` in Grok Build,
-Antigravity and Devin CLI),
-seshi's own hook has already done it before you see the message: do not run it again.
+In Codex, Grok Build's editor and CLI, Antigravity and Devin CLI, when the user's whole message is
+\`$${name}\` with \`off\`, \`on\`, \`status\`, \`share\` or \`unshare\` after it (\`/${name} …\` in
+Grok Build's editor and CLI, Antigravity and Devin CLI), seshi's own hook has already done it
+before you see the message: do not run it again.
 After off, on or status, run \`${seshi} capture status --session --agent <agent>\`, which only
-reads, and confirm in one sentence. After share or unshare in Codex, Grok Build and Antigravity,
-run nothing: they show the user seshi's answer (shared, or why not), so say in one sentence that
+reads, and confirm in one sentence. After share or unshare in Codex, Grok Build's editor and CLI
+and Antigravity, run nothing: they show the user seshi's answer (shared, or why not), so say in one sentence that
 seshi's hook took the request, without saying whether it worked. Devin CLI shows the user
 nothing, so there run \`${seshi} capture status --session --agent devin\` and then
 \`${seshi} sessions show devin/<id>\` with the id it names (both only read), and tell the user the
@@ -77,7 +78,7 @@ the workspace). A sandbox blocks both. In a sandbox, run the command with escala
 saying it changes Session Capture for this session (or who may read it), and let the user
 approve it. If that is refused, tell the user to type the command as a message of its own
 (\`$${name} off\`, \`$${name} share\`, … in Codex; \`/${name} off\`, \`/${name} share\`, … in
-Grok Build), or to run it in a terminal.
+Grok Build's editor and CLI), or to run it in a terminal.
 
 Report the command's output to the user in one or two sentences. Do not run any other seshi
 command unless the user asks for it.

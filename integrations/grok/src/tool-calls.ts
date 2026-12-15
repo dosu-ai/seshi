@@ -32,10 +32,14 @@ const REMINDER = "<system-reminder>";
 
 /** A message's text, unless it is grok's own note to the model, which quotes what tools returned:
  * that keeps only its opening tag, which marks it grok's. */
-const said = (content: unknown) =>
-  isJsonObject(content) && typeof content.text === "string" && content.text.startsWith(REMINDER)
+const said = (content: unknown): unknown => {
+  if (Array.isArray(content)) return content.map(said);
+  return isJsonObject(content) &&
+    typeof content.text === "string" &&
+    content.text.startsWith(REMINDER)
     ? { ...content, text: `${REMINDER}\n${TOOL_CALL_MARKER}` }
     : content;
+};
 
 const UPDATES: Readonly<Record<string, RecordShape>> = {
   user_message_chunk: { keep: ["sessionUpdate", "_meta"], walk: { content: said } },

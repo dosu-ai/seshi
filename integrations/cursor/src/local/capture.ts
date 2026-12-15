@@ -110,10 +110,10 @@ function resultHook(event: (typeof RESULT_EVENTS)[number]): HookHandler {
   };
 }
 
-/** Why a call is xAI's grok's, which runs `~/.cursor/hooks.json` when its `cursor_hook_entries`
- * is on. grok sends Cursor's fields, its own session id as `conversation_id`, with its log under
- * `.grok/sessions/` (none before a prompt) and its session in `GROK_SESSION_ID`. grok's own hooks
- * capture it. */
+/** Why a call is from Grok Build's `grok` terminal app, which runs `~/.cursor/hooks.json` when
+ * its `cursor_hook_entries` is on. grok sends Cursor's fields, its own session id as
+ * `conversation_id`, with its log under `.grok/sessions/` (none before a prompt) and its session
+ * in `GROK_SESSION_ID`. grok's own hooks capture it. */
 function fromGrok(
   payload: unknown,
   env: Readonly<Record<string, string | undefined>>,

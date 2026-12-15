@@ -1,9 +1,9 @@
-/** xAI's grok CLI's capture: its hooks, its session logs, the `/session-capture` skill and an
- * installer. grok keeps each session at `$GROK_HOME/sessions/<encoded cwd>/<id>/updates.jsonl`
- * (`~/.grok` by default) and runs every hook file in `$GROK_HOME/hooks/`; its hooks get Claude
- * Code's fields too. A subagent is a session of its own beside its parent's, and the parent's
- * folder holds `subagents/<id>/`. Loaded by `seshi hook`, so it imports only `@seshi/kit` and
- * `node:` (X3.3). */
+/** The capture of Grok Build's `grok` terminal app, xAI's: its hooks, its session logs, the
+ * `/session-capture` skill and an installer. grok keeps each session at
+ * `$GROK_HOME/sessions/<encoded cwd>/<id>/updates.jsonl` (`~/.grok` by default) and runs every
+ * hook file in `$GROK_HOME/hooks/`; its hooks get Claude Code's fields too. A subagent is a
+ * session of its own beside its parent's, and the parent's folder holds `subagents/<id>/`. Loaded
+ * by `seshi hook`, so it imports only `@seshi/kit` and `node:` (X3.3). */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, win32 } from "node:path";
@@ -374,6 +374,19 @@ function statusSettings(path: string): {
   return { text, settings: {}, ...(Object.keys(off).length > 0 ? { off } : {}) };
 }
 
+/** grok's status line, or why seshi can't read it: grok runs on with a config.toml it can't read,
+ * so the hooks still count, and only the status line goes unchecked. */
+function readStatus(path: string): { settings: Record<string, unknown>; problem?: string } {
+  try {
+    return { settings: statusSettings(path).settings };
+  } catch (err) {
+    return {
+      settings: {},
+      problem: `${(err as Error).message}; seshi's status line is not checked`,
+    };
+  }
+}
+
 /** Settings of seshi's line it did not put there, kept when it goes: grok shows none of them on a
  * disabled row, and `padding = 0` alone is seshi's. */
 function leftOver(line: Table): Table | undefined {
@@ -401,7 +414,12 @@ function statusLineConfig(context: InstallContext) {
     target,
     installedCommandLines(context, skillsDir(context)),
   );
-  const line = { ...off, ...(settings.statusLine as Table) };
+  // A row that was off keeps its padding on seshi's.
+  const line = {
+    ...off,
+    ...(settings.statusLine as Table),
+    ...(off?.padding !== undefined ? { padding: off.padding } : {}),
+  };
   const next = withStatusLine(text, path, line);
   return { path, text, next, target, ...attached };
 }
@@ -437,7 +455,9 @@ function planUninstall(context: InstallContext): { changes: FileChange[]; notes:
     const status = detachStatusLine(settings, statusTarget(context), context.command, former);
     if (status.touched) {
       const restored = (settings.statusLine as Table | undefined) ?? (ours && leftOver(ours));
-      changes.push({ path: toml, text: withStatusLine(text, toml, restored) });
+      const next = withStatusLine(text, toml, restored);
+      // A config.toml that held only seshi's line goes with it.
+      changes.push(next.trim() === "" ? { path: toml } : { path: toml, text: next });
     }
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
@@ -454,7 +474,7 @@ export const grokInstaller: Installer = {
         const groups = isObject(table) ? table[event] : undefined;
         return Array.isArray(groups) ? groups.flatMap(commandsOf) : [];
       },
-      legacyStatusLine(statusSettings(configPath(context)).settings, statusTarget(context)),
+      legacyStatusLine(readStatus(configPath(context)).settings, statusTarget(context)),
       installedCommandLines(context, skillsDir(context)),
     );
   },
@@ -525,7 +545,7 @@ export const grokInstaller: Installer = {
     const ours = present ? ourEvents(readJsonConfig(path), context) : [];
     const missing = GROK_EVENTS.filter((event) => !ours.includes(event));
     const skill = skillStatus(skillsDir(context));
-    const { settings } = statusSettings(configPath(context));
+    const { settings, problem } = readStatus(configPath(context));
     return {
       installed: present && missing.length === 0,
       files: [{ path, present, ours: ours.length > 0 }, skill.file],
@@ -533,15 +553,17 @@ export const grokInstaller: Installer = {
         ...(ours.length > 0 && missing.length > 0
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
-        ...(isBuiltin(settings)
-          ? [BUILTIN_NOTE]
-          : statusLineNotes(
-              settings,
-              statusTarget(context),
-              AGENT,
-              context.command,
-              installedCommandLines(context, skillsDir(context)),
-            )),
+        ...(problem
+          ? [problem]
+          : isBuiltin(settings)
+            ? [BUILTIN_NOTE]
+            : statusLineNotes(
+                settings,
+                statusTarget(context),
+                AGENT,
+                context.command,
+                installedCommandLines(context, skillsDir(context)),
+              )),
         ...skill.notes,
       ],
     };

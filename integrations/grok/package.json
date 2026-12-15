@@ -1,7 +1,7 @@
 {
   "name": "@seshi/integration-grok",
   "private": true,
-  "description": "xAI's grok CLI: the session log adapter, its hooks and installer.",
+  "description": "Grok Build's grok terminal app: the session log adapter, its hooks and installer.",
   "type": "module",
   "exports": {
     ".": {

@@ -1,4 +1,4 @@
-/** A stand-in for an OpenAI Responses endpoint on localhost, so a real grok CLI runs with no xAI
+/** A stand-in for an OpenAI Responses endpoint on localhost, so a real grok runs with no xAI
  * account: grok takes it as a custom model (see features/grok.md). Words in the prompt script
  * the turn, one tool call each, before a long reply:
  * - `RUNCMD`: runs `ls && cat login.ts`. `FAILCMD`: runs `cat missing.txt`, which fails.

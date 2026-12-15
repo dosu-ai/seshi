@@ -48,4 +48,21 @@ describe("grok's redact_tool_calls pass", () => {
       "<system-reminder>\n[redacted:tool-call]",
     ]);
   });
+
+  it("blanks grok's note to the model in a list of content too", () => {
+    const line = JSON.stringify({
+      timestamp_us: 1_797_294_300_000_000,
+      method: "session/update",
+      params: {
+        sessionId: "s1",
+        update: {
+          sessionUpdate: "user_message_chunk",
+          content: [{ type: "text", text: "<system-reminder>\nThe task printed: hunter2" }],
+        },
+      },
+    });
+    const out = redactGrokToolCalls(`${line}\n`);
+    expect(out).not.toContain("hunter2");
+    expect(out).toContain("<system-reminder>");
+  });
 });

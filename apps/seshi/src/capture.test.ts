@@ -642,6 +642,20 @@ describe("seshi capture install --dry-run", () => {
     expect(existsSync(statePath())).toBe(false);
   });
 
+  it("uninstalls grok, and counts its hooks, when its config.toml can't be read", async () => {
+    mkdirSync(at(".grok"));
+    const install = await seshi(["capture", "install", "grok", "--command", COMMAND.join(" ")]);
+    expect(install.code, install.err).toBe(0);
+    writeFileSync(at(".grok", "config.toml"), "[ui.status_line\n");
+    const status = await seshi(["capture", "status", "--json"]);
+    const grok = JSON.parse(status.out).agents.find((a: { agent: string }) => a.agent === "grok");
+    expect(grok).toMatchObject({ installed: true });
+    expect(grok.status.notes.join("\n")).toContain("seshi's status line is not checked");
+    const run = await seshi(["capture", "uninstall", "grok"]);
+    expect(run.code, run.err).toBe(0);
+    expect(existsSync(at(".grok", "hooks", "seshi.json"))).toBe(false);
+  });
+
   it("reports an OpenCode TUI config that is not JSON, in a plan and in install, writing nothing for it", async () => {
     mkdirSync(at("config", "opencode"), { recursive: true });
     mkdirSync(at(".pi", "agent"), { recursive: true });

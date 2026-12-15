@@ -180,7 +180,7 @@ describe("grok's installer", () => {
       theirs,
       { hooks: [{ type: "command", command: "/opt/seshi/bin/seshi hook grok Stop", timeout: 30 }] },
     ]);
-    expect(readFileSync(skill(), "utf8")).toContain("`grok` in the grok CLI");
+    expect(readFileSync(skill(), "utf8")).toContain("`grok` in Grok Build's `grok` terminal app");
     expect(await grokInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
     expect((await grokInstaller.install(context)).changed).toEqual([]);
 
@@ -280,6 +280,26 @@ describe("grok's installer", () => {
       expect(config()).toContain("# my row");
     });
 
+    it("keeps a disabled row's padding on seshi's line, and puts it back", async () => {
+      write('[ui.status_line]\ntype = "disabled"\npadding = 2\n');
+      await grokInstaller.install(context);
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "command",
+        command: OURS,
+        padding: 2,
+      });
+      await grokInstaller.uninstall(context);
+      expect(toml(config()).ui?.status_line).toEqual({ type: "disabled", padding: 2 });
+    });
+
+    it("removes the config.toml it created when nothing else is in it", async () => {
+      await grokInstaller.install(context);
+      expect(existsSync(configPath(context))).toBe(true);
+      const report = await grokInstaller.uninstall(context);
+      expect(report.changed).toContain(configPath(context));
+      expect(existsSync(configPath(context))).toBe(false);
+    });
+
     it("takes a disabled row that holds nothing else away again", async () => {
       write('[ui.status_line]\ntype = "disabled"\n');
       await grokInstaller.install(context);
@@ -289,12 +309,18 @@ describe("grok's installer", () => {
         padding: 0,
       });
       await grokInstaller.uninstall(context);
-      expect(toml(config()).ui).toBeUndefined();
+      // Nothing else was in the file, so it goes too.
+      expect(existsSync(configPath(context))).toBe(false);
     });
 
     it("still removes its hooks and skill when grok's config can't be read", async () => {
       await grokInstaller.install(context);
       writeFileSync(configPath(context), "[ui.status_line\nbroken");
+      // grok runs on with a config it can't read, so its hooks still count.
+      const status = await grokInstaller.status(context);
+      expect(status.installed).toBe(true);
+      expect(status.notes.join("\n")).toContain("seshi's status line is not checked");
+      expect(() => grokInstaller.legacyPrograms?.(context)).not.toThrow();
       const report = await grokInstaller.uninstall(context);
       expect(report.changed).toEqual([hookFilePath(context), skill()]);
       expect(report.notes.join("\n")).toContain("seshi's status line is left in it");

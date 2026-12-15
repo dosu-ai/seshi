@@ -20,7 +20,7 @@ adapter where there is none.
 | `antigravity` | Antigravity's step log (`~/.gemini/<surface>/brain/<id>/.system_generated/logs/transcript.jsonl`), from its CLI, app or IDE | Yes |
 | `cursor` | Grok Build's agent transcript (IDE and CLI) | Yes |
 | `droid` | Factory Droid's session log (`~/.factory/sessions/<folder>/<id>.jsonl`), a subagent's in a file of its own | Yes |
-| `grok` | xAI's grok CLI's session log (`~/.grok/sessions/<folder, URL-encoded>/<id>/updates.jsonl`), a subagent's a session of its own | Yes |
+| `grok` | The session log of Grok Build's `grok` terminal app (`~/.grok/sessions/<folder, URL-encoded>/<id>/updates.jsonl`), a subagent's a session of its own | Yes |
 | `cursor-cloud-api` | A Cursor Cloud agent's runs as the Cloud Agents API streams them, one JSONL line per run; what the [Cursor Cloud poller](cursor-cloud.md) writes | Yes, at run boundaries |
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
 | `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
