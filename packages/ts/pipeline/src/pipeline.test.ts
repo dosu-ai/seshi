@@ -20,6 +20,7 @@ import {
   isStub,
   type NormalizedRecord,
   OffsetMismatch,
+  PrefixHash,
   prefixSha256,
   repoExcludes,
   SessionConflict,
@@ -45,7 +46,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type UploadEnvelopeOptions, uploadEnvelope } from "./envelope";
 import { getTrace, setVisibility, tombstone } from "./ingest";
 import { DEFAULT_LIMITS } from "./limits";
-import { Pipeline, type PipelineOptions } from "./pipeline";
+import { Pipeline, type PipelineOptions, sliceWrite } from "./pipeline";
 import { storeSession } from "./session";
 import {
   MemoryHealthCounters,
@@ -512,6 +513,48 @@ describe("a write past [limits] (max_records, max_records_bytes)", () => {
       (await readMetadata(store, "alice", archiveId("alice", "trajectory", "s2")))?.normalized,
     );
     expect(await sessionRecords()).toEqual(one.records);
+    // Every trace names the rules it was redacted under, not only the first.
+    expect(metadata?.traces.every((t) => t.rule_set === metadata.redaction?.rule_set)).toBe(true);
+    expect(metadata?.redaction?.rule_set).toBeDefined();
+  });
+
+  it("refuses as too large, not as invalid, a first trace that would hold no reply", async () => {
+    const long = "x".repeat(300);
+    const asks =
+      META + user(`one ${long}`) + user(`two ${long}`) + reply("a") + user("three") + reply("b");
+    await expect(
+      submit(pipeline({ limits: { ...DEFAULT_LIMITS, max_records: 3 } }), upload(asks)),
+    ).rejects.toMatchObject({ code: "too_large" });
+    expect(await session()).toBeNull();
+  });
+
+  it("never parts the records of one LLM call", () => {
+    const records = [
+      { role: "meta", source: "trajectory" },
+      { role: "user", content: "a", timestamp: ts },
+      { role: "assistant", content: "b", timestamp: ts, llm_call: "c1" },
+      { role: "user", content: "c", timestamp: ts },
+      { role: "assistant", content: "d", timestamp: ts, llm_call: "c2" },
+      { role: "assistant", content: "e", timestamp: ts, llm_call: "c2" },
+      { role: "user", content: "f", timestamp: ts },
+    ] as NormalizedRecord[];
+    const all = PrefixHash.of(records);
+    const slices = sliceWrite(
+      {
+        write: records,
+        normalized: {
+          bytes: 1,
+          records: all.records,
+          prefix_sha256: all.digest(),
+          hash_state: all.export(),
+        },
+      },
+      records,
+      undefined,
+      { max_records: 5, max_records_bytes: DEFAULT_LIMITS.max_records_bytes },
+    );
+    // Five would cut between c2's two records: the first trace stops before them.
+    expect(slices?.map((s) => s.records.length)).toEqual([4, 4]);
   });
 
   it("splits by bytes too, under max_records_bytes", async () => {

@@ -436,9 +436,14 @@ function recordBytes(record: NormalizedRecord): number {
  * answered `offset_mismatch` with `expected: 0`, and the whole log sent again extends from
  * there, should the write stop part way.
  *
+ * No cut parts records that name the same LLM call, so each call is stored in one trace and
+ * counted once. The first trace of a session's first write holds a user record and an
+ * assistant record, as any session's first trace must.
+ *
  * Undefined when one trace holds it, or when it cannot be split: a single record past the bytes
- * (`ingest` then refuses it as before), or a continuation whose prefix hash cannot be resumed
- * here (`base`, the hash state at `plan.continuation.from_record`).
+ * (`ingest` then refuses it as before), a call's records past them together, a first trace that
+ * would not be a conversation, or a continuation whose prefix hash cannot be resumed here
+ * (`base`, the hash state at `plan.continuation.from_record`).
  */
 export function sliceWrite(
   plan: Pick<Plan, "write" | "continuation" | "normalized">,
@@ -474,7 +479,23 @@ export function sliceWrite(
       bytes = next;
       end++;
     }
+    // Not between two records of one LLM call.
+    const callOf = (i: number) => (write[i] as { llm_call?: string } | undefined)?.llm_call;
+    while (
+      end > start &&
+      end < write.length &&
+      callOf(end) !== undefined &&
+      callOf(end) === callOf(end - 1)
+    ) {
+      end--;
+    }
     if (end === start) return undefined;
+    if (slices.length === 0 && !plan.continuation) {
+      const roles = new Set(write.slice(start, end).map((r) => r.role));
+      if (!roles.has("user") || !roles.has("assistant")) {
+        return undefined;
+      }
+    }
     const continuation =
       slices.length === 0
         ? plan.continuation
@@ -1309,7 +1330,11 @@ export class Pipeline {
       const guard = first
         ? plan.guard
         : (existing: SessionMetadata | null) => {
-            if (existing?.head !== after || existing?.normalized?.prefix_sha256 !== from) {
+            if (
+              existing?.head !== after ||
+              existing?.normalized?.prefix_sha256 !== from ||
+              existing?.redaction?.rule_set !== summary?.rule_set
+            ) {
               throw new StalePlan();
             }
           };
@@ -1350,7 +1375,10 @@ export class Pipeline {
         now: this.now,
         limits: this.limits,
         ...(sliceCalls ? { llm_calls: sliceCalls } : {}),
-        ...(first ? { redaction: summary } : {}),
+        // Every trace names the rules it was redacted under; the counts go in once.
+        ...(summary
+          ? { redaction: first ? summary : { rule_set: summary.rule_set, counts: {} } }
+          : {}),
         ...(envelope.retract_hash ? { retract_hash: envelope.retract_hash } : {}),
         ...(first && plan.dropped_prefix ? { dropped_prefix: plan.dropped_prefix } : {}),
         ...this.context(run),
