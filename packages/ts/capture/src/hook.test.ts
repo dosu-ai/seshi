@@ -18,7 +18,7 @@ import { runHook, shellWord } from "./hook";
 import { type CapturePaths, capturePaths } from "./paths";
 import { captureRules, excludeRule } from "./rules-cache";
 import { readSpool, spoolCount } from "./spool";
-import { updateState } from "./state";
+import { emptyState, updateState } from "./state";
 import { statusLine } from "./status";
 
 let dir: string;
@@ -775,26 +775,68 @@ describe("the rules cache", () => {
 });
 
 describe("the status line's words (B1.6)", () => {
-  const capturing = { capture: true, level: "global" as const, reason: "" };
-  it("says capturing, or not, with problems after it, at most two", () => {
-    const state = {
-      schema: "seshi/capture-state/1" as const,
-      agents: {},
-      sessions: {},
-      uploader: { queued: 2 },
-      problems: { sign_in: { message: "m", at: "x" }, upload: { message: "m", at: "x" } },
-    };
-    expect(statusLine({ state, decision: capturing, spooled: 1 })).toEqual({
+  const decision = { capture: true, level: "global" as const, reason: "" };
+  const now = new Date("2026-11-01T00:05:00.000Z");
+  const old = "2026-11-01T00:00:00.000Z";
+  const fresh = "2026-11-01T00:00:00.001Z";
+  const spool = { count: 1, oldestMs: Date.parse(fresh) };
+
+  it("shows the full count once either queue has waited five minutes", () => {
+    const state = emptyState();
+    const line = (at: string) =>
+      statusLine({ state, decision, now, spool: { count: 1, oldestMs: Date.parse(at) } }).problems;
+    expect(line(fresh)).toEqual([]);
+    expect(line(old)).toEqual([{ text: "1 queued", kind: "progress" }]);
+    state.uploader = { queued: 2, queued_since: fresh };
+    expect(line(fresh)).toEqual([]);
+    expect(line(old)).toEqual([{ text: "3 queued", kind: "progress" }]);
+    state.uploader.queued_since = old;
+    expect(line(fresh)).toEqual([{ text: "3 queued", kind: "progress" }]);
+    expect(statusLine({ state, decision, now, spool: { count: 0 } }).problems).toEqual([
+      { text: "2 queued", kind: "progress" },
+    ]);
+  });
+
+  it("does not infer a wait from an older uploader's last run or a drained queue", () => {
+    const state = emptyState();
+    state.uploader = { queued: 2, last_run: old };
+    expect(statusLine({ state, decision, now, spool }).problems).toEqual([]);
+    state.uploader = { queued: 0, queued_since: old };
+    expect(statusLine({ state, decision, now, spool }).problems).toEqual([]);
+  });
+
+  it("keeps problems immediate and ahead of a stuck queue, at most two", () => {
+    const state = emptyState();
+    state.uploader = { queued: 2, queued_since: old };
+    state.problems = { sign_in: { message: "m", at: "x" }, upload: { message: "m", at: "x" } };
+    expect(statusLine({ state, decision, now, spool })).toEqual({
       capturing: true,
       problems: [
         { text: "sign in", kind: "warn" },
         { text: "upload failing", kind: "error" },
       ],
     });
-    expect(
-      statusLine({ state: { ...state, problems: {} }, decision: capturing, spooled: 1 }).problems,
-    ).toEqual([{ text: "3 queued", kind: "progress" }]);
-    expect(statusLine({ state: undefined, decision: capturing, spooled: 0 })).toEqual({
+    delete state.problems.sign_in;
+    expect(statusLine({ state, decision, now, spool }).problems).toEqual([
+      { text: "upload failing", kind: "error" },
+      { text: "3 queued", kind: "progress" },
+    ]);
+  });
+
+  it("does not delay errors or a hold with its own wording for a fresh queue", () => {
+    const state = emptyState();
+    state.problems = { sign_in: { message: "m", at: "x", word: "needs review key" } };
+    const config = { ...decision, capture: false, level: "config" as const };
+    expect(statusLine({ state, decision: config, now, spool }).problems).toEqual([
+      { text: "config error", kind: "error" },
+      { text: "needs review key", kind: "warn" },
+    ]);
+    delete state.problems;
+    state.sessions.s = { agent: "a", session_id: "s", first_seen: old, retract: "failed" };
+    expect(statusLine({ state, decision, now, spool, session: "s" }).problems).toEqual([
+      { text: "retraction refused", kind: "error" },
+    ]);
+    expect(statusLine({ state: undefined, decision, now, spool })).toEqual({
       capturing: false,
       problems: [{ text: "state unreadable", kind: "error" }],
     });

@@ -6,13 +6,13 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const MAIN = resolve(import.meta.dirname, "../../apps/seshi/src/main.ts");
 
 let home: string;
 let env: Record<string, string>;
-beforeAll(() => {
+beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "seshi-hook-process-"));
   mkdirSync(join(home, "code"));
   writeFileSync(join(home, "s.jsonl"), "{}\n");
@@ -25,7 +25,7 @@ beforeAll(() => {
     NO_COLOR: "1",
   };
 });
-afterAll(() => rmSync(home, { recursive: true, force: true }));
+afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 async function seshi(args: string[], stdin: string) {
   const started = performance.now();
@@ -66,11 +66,13 @@ describe("the hook process", () => {
     expect(readdirSync(join(home, "state", "seshi", "spool"))).toHaveLength(4);
   });
 
-  it("prints one status line", async () => {
+  it("prints one status line without the fresh queue", async () => {
+    await seshi(["hook", "claude-code", "Stop"], payload());
+    expect(readdirSync(join(home, "state", "seshi", "spool"))).toHaveLength(1);
     const run = await seshi(
       ["statusline"],
       JSON.stringify({ session_id: "s1", cwd: join(home, "code") }),
     );
-    expect(run).toMatchObject({ code: 0, out: "Session Capture ◉ · 4 queued\n", err: "" });
+    expect(run).toMatchObject({ code: 0, out: "Session Capture ◉\n", err: "" });
   });
 });

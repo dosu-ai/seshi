@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { appendLog, LOG_MAX_BYTES, LockTimeout, withLock, writePrivateFile } from "./files";
 import { type CapturePaths, captureDir, capturePaths } from "./paths";
-import { appendSpool, readSpool, removeSpool, spoolCount } from "./spool";
+import { appendSpool, readSpool, removeSpool, spoolCount, spoolSummary } from "./spool";
 import {
   type CaptureState,
   emptyState,
@@ -205,6 +205,22 @@ describe("the state file (F9.5)", () => {
 });
 
 describe("the spool (F9.1)", () => {
+  it("dates only work by filename, not wake-ups, hidden files or temporary files", () => {
+    expect(spoolSummary(paths)).toEqual({ count: 0 });
+    appendSpool(paths, { v: 1, kind: "wake", at: "a" }, new Date(10));
+    writeFileSync(join(paths.spool, ".00000000000020-hidden.json"), "");
+    writeFileSync(join(paths.spool, "00000000000030-writing.tmp"), "");
+    expect(spoolSummary(paths)).toEqual({ count: 0 });
+    writeFileSync(join(paths.spool, "unknown.json"), "");
+    expect(spoolSummary(paths)).toEqual({ count: 1 });
+    appendSpool(
+      paths,
+      { v: 1, kind: "retract", agent: "a", session_id: "s", at: "b" },
+      new Date(50),
+    );
+    expect(spoolSummary(paths)).toEqual({ count: 2, oldestMs: 50 });
+  });
+
   it("keeps one file per entry, read back oldest first", () => {
     expect(readSpool(paths)).toEqual({ items: [], unreadable: [] });
     appendSpool(paths, { v: 1, kind: "wake", at: "b" }, new Date(2000));
@@ -217,6 +233,7 @@ describe("the spool (F9.1)", () => {
     const { items, unreadable } = readSpool(paths);
     expect(items.map((i) => i.entry.kind)).toEqual(["capture", "wake"]);
     expect(unreadable).toEqual(["00000000000500-junk.json"]);
+    expect(spoolSummary(paths)).toEqual({ count: 2, oldestMs: 500 });
     expect(spoolCount(paths)).toBe(2);
     removeSpool(paths, [...items.map((i) => i.name), ...unreadable]);
     expect(spoolCount(paths)).toBe(0);

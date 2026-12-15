@@ -74,7 +74,9 @@ export {
   SPOOL_VERSION,
   type SpoolEntry,
   type SpoolItem,
+  type SpoolSummary,
   spoolCount,
+  spoolSummary,
 } from "./spool";
 export {
   type CaptureState,
@@ -106,6 +108,7 @@ export {
 } from "./state";
 export {
   MAX_PROBLEMS,
+  QUEUE_DELAY_MS,
   type StatusLine,
   type StatusProblem,
   sessionWord,

@@ -716,9 +716,17 @@ Session Capture ⏸
 ```
 
 ◉ means this session is being captured, ⏸ that it is not (off, stopped by a pause, paused or
-excluded); anything that
-needs action follows a separator, at most two things. It reads only local files, never the
-network. Claude Code and the Grok Build CLI run it as their status line (the Grok Build CLI's with
+excluded). Anything that needs action follows a separator, at most two things. The status line
+reads only local files, never the network.
+
+A normal turn shows just `Session Capture ◉`. The status line (including `seshi statusline --json`)
+shows `3 queued` only once a hook entry has waited five minutes or the uploader has had work
+left over for five minutes straight, including retries. The number is the full count of hook
+entries waiting for pickup plus sessions still waiting to upload or retract, not the number of
+open sessions. `seshi capture status` shows that count right away. Other problems, like `sign in`
+and `upload failing`, appear as soon as they are reported.
+
+Claude Code and the Grok Build CLI run it as their status line (the Grok Build CLI's with
 `--agent cursor`). Codex's status line takes only its own
 built-in items, so there seshi's SessionStart hook says it once, when a session starts or
 resumes, as a notice: `Session Capture ◉ · this session is uploaded to your team's session

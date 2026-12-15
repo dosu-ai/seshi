@@ -13,7 +13,7 @@ export { type CapturePaths, captureDir, capturePaths } from "./paths";
 export { placeOf } from "./place";
 export { type Decision, decide } from "./rules";
 export { captureRules, type RulesSnapshot } from "./rules-cache";
-export { appendSpool, spoolCount } from "./spool";
+export { appendSpool, type SpoolSummary, spoolCount, spoolSummary } from "./spool";
 export {
   type CaptureState,
   isPaused,
@@ -26,6 +26,7 @@ export {
 } from "./state";
 export {
   MAX_PROBLEMS,
+  QUEUE_DELAY_MS,
   type StatusLine,
   type StatusProblem,
   sessionWord,
