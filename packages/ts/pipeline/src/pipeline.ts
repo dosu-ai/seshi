@@ -75,6 +75,7 @@ import {
   type WriteContext,
 } from "./ingest";
 import { DEFAULT_LIMITS, type Limits } from "./limits";
+import { collectGarbage } from "./memory";
 import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 import {
@@ -1019,6 +1020,9 @@ export class Pipeline {
     let outcome: Outcome | undefined;
     let stored: Outcome | undefined;
     for (let i = from; i <= last; i++) {
+      // The runtime would keep the last piece's garbage, and the upload's own copies before the
+      // first, until the heap grew: collected here, a write's peak follows what is in use.
+      collectGarbage();
       const piece = pieces[i] as Piece;
       const text = envelope.payload.text.slice(piece.start, piece.end);
       const part: LogEnvelope = {
