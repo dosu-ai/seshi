@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { spawn } from "node:child_process";
 /**
  * Benchmark a backfill against a real `seshi serve`: many sessions uploaded at once, then the
  * worker indexing them for search. It samples the server's CPU and memory the whole time and
@@ -24,7 +25,6 @@
  * Retry-After (1 s without one). Everything lives in a temporary folder, removed at the end.
  * Linux only: it reads /proc for the server's CPU time and resident memory.
  */
-import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -329,7 +329,27 @@ ${values.toml}
             }),
           );
     // One large session: its transcript, and the pieces it is sent in.
-    const large = SESSION_MB > 0 ? sized(sessions[0] as string, SESSION_MB * MB) : "";
+    // One large session, ending with a user line that names a word no other line has: a search
+    // finds it once the index has read the last piece, whatever piece the cut leaves it in.
+    // (A plain word: a long random one would look like a secret and be redacted.)
+    const lastWord = "benchfinalturn";
+    const body = SESSION_MB > 0 ? sized(sessions[0] as string, SESSION_MB * MB) : "";
+    const lastTurnAt = body
+      ? (
+          JSON.parse(body.slice(body.lastIndexOf("\n", body.length - 2) + 1)) as {
+            timestamp: string;
+          }
+        ).timestamp
+      : "";
+    const large = body
+      ? `${body}${JSON.stringify({
+          type: "user",
+          uuid: `${sessions[0]}-end`,
+          timestamp: new Date(Date.parse(lastTurnAt) + 1000).toISOString(),
+          sessionId: sessions[0],
+          message: { role: "user", content: `That is all for now: ${lastWord}` },
+        })}\n`
+      : "";
     const pieces = SESSION_MB > 0 ? split(large, CHUNK_MB * MB) : [];
     const bytes =
       SESSION_MB > 0 ? Buffer.byteLength(large) : bodies.reduce((n, b) => n + b.length, 0);
@@ -471,18 +491,8 @@ ${values.toml}
 
     // Index phase: wait until search has every session, and the indexer has nothing waiting.
     const asAdmin = { authorization: `Bearer ${admin.admin.token}` };
-    /** A word only the large session's last turn says (`w<session>x<turn>y0`): a search finds
-     * it once the index has read the last piece (undefined: none to wait for). */
-    const lastLine = large.trimEnd().slice(large.trimEnd().lastIndexOf("\n") + 1);
-    const lastTurn = /-r(\d+)$/.exec(
-      (JSON.parse(lastLine || "{}") as { uuid?: string }).uuid ?? "",
-    );
-    const lastWord =
-      SESSION_MB > 0 && !refused && lastTurn
-        ? `w${(sessions[0] as string).slice(0, 6)}x${lastTurn[1]}y0`
-        : undefined;
     const upToDate = async (): Promise<boolean> => {
-      if (lastWord === undefined) return true;
+      if (SESSION_MB === 0 || refused) return true;
       const res = await fetch(
         `${url}/v1/search?q=${lastWord}&owner=bench&since=2000-01-01T00:00:00Z`,
         { headers: asAdmin },
@@ -501,9 +511,10 @@ ${values.toml}
       const jobs = (status as { jobs?: { name: string; backlog?: Record<string, number> }[] }).jobs;
       const search = jobs?.find((j) => j.name === "search-index");
       // A refused session is never indexed: nothing to wait for. Otherwise every session is in
-      // the index and, for the one large session, a search finds its last turn: the session's
-      // row is there from its first piece on, and its counts and times come from the session's
-      // metadata, so neither says whether the index has read the last piece.
+      // the index and, for the one large session, a search finds its last line's word: the
+      // session's row is there from its first piece on, so neither it nor the index's counts
+      // say whether the index has read the last piece. This needs user messages indexed (the
+      // default `[search] events`); without them the wait runs to --timeout.
       const indexed = (search?.backlog?.sessions ?? 0) >= SESSIONS && (await upToDate());
       if (refused || indexed) {
         if (!refused) indexedAt = performance.now() - t0;
