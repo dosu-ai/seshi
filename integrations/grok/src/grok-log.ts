@@ -43,6 +43,27 @@ function textOf(content: unknown): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
+/** A part of a prompt that is not text, named so the prompt keeps its place for it: an image, a
+ * sound, or a file attached by name (`@`). */
+function attached(content: unknown): string | undefined {
+  if (!isObject(content)) return undefined;
+  if (content.type === "image") return "[image]";
+  if (content.type === "audio") return "[audio]";
+  if (content.type === "resource_link") {
+    const name = typeof content.name === "string" ? content.name : content.uri;
+    return typeof name === "string" ? `@${name}` : undefined;
+  }
+  if (content.type === "resource" && isObject(content.resource)) {
+    const uri = content.resource.uri;
+    return typeof uri === "string" ? `@${uri}` : undefined;
+  }
+  return undefined;
+}
+
+/** Terminal escapes a command printed (colours, cursor moves), which a stored result has no use for. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching the escape character
+const ESCAPES = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+
 /** What a tool returned, from grok's own record of it when the update has no content to show
  * (a `list_dir`'s listing): its text for the model, else the text the tool's output holds. */
 function outputText(output: unknown): string | undefined {
@@ -109,7 +130,7 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
   });
   switch (update.sessionUpdate) {
     case "user_message_chunk": {
-      const text = textOf(update.content);
+      const text = textOf(update.content) ?? attached(update.content);
       if (text === undefined) break;
       // grok's own notes to the model (a subagent finished, a task's output) come as the user's.
       if (uuid && text.startsWith("<system-reminder>")) labels.set(uuid, SYNTHETIC);
@@ -141,10 +162,11 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
       // A call's progress repeats its input; only its end holds the result.
       if (typeof update.toolCallId !== "string") break;
       if (update.status !== "completed" && update.status !== "failed") break;
-      const text =
+      const text = (
         textOf(update.content) ??
         outputText(update.rawOutput) ??
-        (update.rawOutput === undefined ? "" : JSON.stringify(update.rawOutput));
+        (update.rawOutput === undefined ? "" : JSON.stringify(update.rawOutput))
+      ).replace(ESCAPES, "");
       // grok marks a command that exited non-zero completed: its output says how it ended.
       const output = isObject(update.rawOutput) ? update.rawOutput : {};
       const failed =

@@ -6,7 +6,7 @@
  * `node:` (X3.3). */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, posix, win32 } from "node:path";
 import {
   applyFileChanges,
   attachStatusLine,
@@ -44,6 +44,7 @@ import {
   writeFileAtomic,
   writeJsonConfig,
 } from "@seshi/kit";
+import { redactGrokToolCalls } from "./tool-calls";
 
 export const AGENT = "grok";
 
@@ -82,19 +83,50 @@ const SHARED = claudeStyleHooks({
 
 const ID = /^[\w.-]+$/;
 
-/** The session that started `id`: the one beside it whose folder holds `subagents/<id>/`. */
+/** Whether a session's folder says it is a subagent's (`summary.json`'s `session_kind`): only then
+ * are its siblings' subagent records read. */
+function isSubagent(folder: string): boolean {
+  try {
+    const summary: unknown = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
+    return isObject(summary) && summary.session_kind === "subagent";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a subagent folder's `meta.json` names `id` as the session the subagent ran in (a
+ * resumed subagent runs in a session other than its own id). */
+function runsIn(folder: string, id: string): boolean {
+  try {
+    const meta: unknown = JSON.parse(readFileSync(join(folder, "meta.json"), "utf8"));
+    return isObject(meta) && meta.child_session_id === id;
+  } catch {
+    return false;
+  }
+}
+
+/** The session that started `id`: the one beside it whose folder holds `subagents/<id>/`, or a
+ * subagent folder whose record names `id` as the session it ran in. */
 export function parentOf(log: string, id: string): string | undefined {
   if (!ID.test(id)) return undefined;
   const group = dirname(dirname(log));
   let siblings: string[];
   try {
-    siblings = readdirSync(group);
+    siblings = readdirSync(group).filter((sibling) => sibling !== id);
   } catch {
     return undefined;
   }
-  return siblings.find(
-    (sibling) => sibling !== id && existsSync(join(group, sibling, "subagents", id)),
-  );
+  const named = siblings.find((sibling) => existsSync(join(group, sibling, "subagents", id)));
+  if (named || !isSubagent(join(group, id))) return named;
+  return siblings.find((sibling) => {
+    let subagents: string[];
+    try {
+      subagents = readdirSync(join(group, sibling, "subagents"));
+    } catch {
+      return false;
+    }
+    return subagents.some((subagent) => runsIn(join(group, sibling, "subagents", subagent), id));
+  });
 }
 
 function withLogAndParent(capture: HookCapture, host: CaptureHost): HookCapture {
@@ -123,10 +155,12 @@ export function groupFolder(group: string): string | undefined {
     const written = readFileSync(join(group, ".cwd"), "utf8").trim();
     if (written) return written;
   } catch {}
+  // `/work/app` is `%2Fwork%2Fapp`, `C:\\work\\app` `C%3A%5Cwork%5Capp`: an absolute path once decoded.
   const name = basename(group);
-  if (!name.startsWith("%")) return undefined;
+  if (!name.includes("%")) return undefined;
   try {
-    return decodeURIComponent(name);
+    const folder = decodeURIComponent(name);
+    return posix.isAbsolute(folder) || win32.isAbsolute(folder) ? folder : undefined;
   } catch {
     return undefined;
   }
@@ -297,10 +331,16 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
       `${path} sets ui.status_line outside a [ui.status_line] table; edit it by hand`,
     );
   }
+  // Comments inside a table seshi rewrites stay, under its header.
+  const notes = block
+    ? text
+        .slice(block.start, block.end)
+        .split("\n")
+        .slice(1)
+        .filter((line) => /^[ \t]*#/.test(line))
+    : [];
   const written = table
-    ? `[ui.status_line]\n${Object.entries(table)
-        .map(([key, value]) => `${key} = ${tomlValue(value)}`)
-        .join("\n")}\n`
+    ? `${["[ui.status_line]", ...notes, ...Object.entries(table).map(([key, value]) => `${key} = ${tomlValue(value)}`)].join("\n")}\n`
     : "";
   let next: string;
   if (block) {
@@ -319,11 +359,28 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
 }
 
 /** grok's status line as the kit's helpers take it: absent when off, as grok reads `disabled`. */
-function statusSettings(path: string): { text: string; settings: Record<string, unknown> } {
+function statusSettings(path: string): {
+  text: string;
+  settings: Record<string, unknown>;
+  /** A row that is off: its other settings, kept beside seshi's line. */
+  off?: Table;
+} {
   const text = readTextFile(path) ?? "";
   const line = parsedStatusLine(text, path);
-  const off = !line || /^(disabled|off|none|hidden)$/.test(String(line.type ?? "disabled"));
-  return { text, settings: off ? {} : { statusLine: line } };
+  if (line && !/^(disabled|off|none|hidden)$/.test(String(line.type ?? "disabled"))) {
+    return { text, settings: { statusLine: line } };
+  }
+  const { type: _type, command: _command, ...off } = line ?? {};
+  return { text, settings: {}, ...(Object.keys(off).length > 0 ? { off } : {}) };
+}
+
+/** Settings of seshi's line it did not put there, kept when it goes: grok shows none of them on a
+ * disabled row, and `padding = 0` alone is seshi's. */
+function leftOver(line: Table): Table | undefined {
+  const { type: _type, command: _command, ...rest } = line;
+  const keys = Object.keys(rest);
+  if (keys.length === 0 || (keys.length === 1 && rest.padding === 0)) return undefined;
+  return { type: "disabled", ...rest };
 }
 
 const isBuiltin = (settings: Record<string, unknown>) =>
@@ -335,7 +392,7 @@ const BUILTIN_NOTE =
 /** The config with seshi's status line in it, and someone else's to keep beside it. */
 function statusLineConfig(context: InstallContext) {
   const path = configPath(context);
-  const { text, settings } = statusSettings(path);
+  const { text, settings, off } = statusSettings(path);
   const target = statusTarget(context);
   if (isBuiltin(settings)) return { path, text, next: text, target, notes: [BUILTIN_NOTE] };
   const attached = attachStatusLine(
@@ -344,13 +401,15 @@ function statusLineConfig(context: InstallContext) {
     target,
     installedCommandLines(context, skillsDir(context)),
   );
-  const next = withStatusLine(text, path, settings.statusLine as Table);
+  const line = { ...off, ...(settings.statusLine as Table) };
+  const next = withStatusLine(text, path, line);
   return { path, text, next, target, ...attached };
 }
 
-/** The changes uninstall makes, worked out without making them. */
-function planUninstall(context: InstallContext): FileChange[] {
+/** The changes uninstall makes, worked out without making them, and what it leaves. */
+function planUninstall(context: InstallContext): { changes: FileChange[]; notes: string[] } {
   const changes: FileChange[] = [];
+  const notes: string[] = [];
   const former = installedCommandLines(context, skillsDir(context));
   const path = hookFilePath(context);
   const config = existsSync(path) ? readJsonConfig(path) : {};
@@ -365,18 +424,24 @@ function planUninstall(context: InstallContext): FileChange[] {
     );
   }
   const toml = configPath(context);
-  if (existsSync(toml)) {
-    const { text, settings } = statusSettings(toml);
+  let read: ReturnType<typeof statusSettings> | undefined;
+  try {
+    read = existsSync(toml) ? statusSettings(toml) : undefined;
+  } catch (err) {
+    // The hooks still go; the status line waits for a config grok can read too.
+    notes.push(`${(err as Error).message}; seshi's status line is left in it`);
+  }
+  if (read) {
+    const { text, settings } = read;
+    const ours = settings.statusLine as Table | undefined;
     const status = detachStatusLine(settings, statusTarget(context), context.command, former);
     if (status.touched) {
-      changes.push({
-        path: toml,
-        text: withStatusLine(text, toml, settings.statusLine as Table | undefined),
-      });
+      const restored = (settings.statusLine as Table | undefined) ?? (ours && leftOver(ours));
+      changes.push({ path: toml, text: withStatusLine(text, toml, restored) });
     }
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
-  return changes;
+  return { changes, notes };
 }
 
 export const grokInstaller: Installer = {
@@ -445,10 +510,13 @@ export const grokInstaller: Installer = {
   },
 
   async uninstall(context: InstallContext): Promise<InstallReport> {
-    const changes = planUninstall(context);
+    const { changes, notes } = planUninstall(context);
     const skill = removeSkill(skillsDir(context));
     applyFileChanges(changes);
-    return { changed: [...changes.map((c) => c.path), ...skill.changed], notes: skill.notes };
+    return {
+      changed: [...changes.map((c) => c.path), ...skill.changed],
+      notes: [...notes, ...skill.notes],
+    };
   },
 
   async status(context: InstallContext): Promise<InstallStatus> {
@@ -497,4 +565,5 @@ export const GROK_CAPTURE: CaptureAgent = {
   identify: identifyGrokLog,
   locate: locateGrokLog,
   installer: grokInstaller,
+  redactToolCalls: redactGrokToolCalls,
 };

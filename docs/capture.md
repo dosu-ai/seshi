@@ -122,7 +122,7 @@ The skill is the same in every agent (Grok Build also reads Claude Code's and Co
 so it may list it more than once): it turns capture off or on for the session the agent is in,
 or says whether it is captured, naming the agent with `--agent`. seshi knows which session that
 is in Claude Code and Droid (`SESHI_SESSION_ID`, set by their SessionStart hook), in Codex
-(`CODEX_THREAD_ID`), in Copilot CLI (`COPILOT_AGENT_SESSION_ID`) and in Devin CLI, whose commands see their run's `DEVIN_TRACEPARENT`, which its SessionStart hook records; in Grok Build it is the one Grok Build session seen in the current folder in the
+(`CODEX_THREAD_ID`), in Copilot CLI (`COPILOT_AGENT_SESSION_ID`), in the grok CLI (`GROK_SESSION_ID`) and in Devin CLI, whose commands see their run's `DEVIN_TRACEPARENT`, which its SessionStart hook records; in Grok Build it is the one Grok Build session seen in the current folder in the
 past day.
 
 Hooks run the compiled seshi binary by its absolute path, or `seshi` from the agent's PATH.

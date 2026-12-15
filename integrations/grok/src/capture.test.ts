@@ -93,6 +93,29 @@ describe("grok's hooks", () => {
   });
 });
 
+describe("a resumed subagent", () => {
+  it("is linked by the record in its parent's subagents folder", () => {
+    // Resumed, the subagent runs in a session other than its own id.
+    const resumed = "01a00000-0000-7000-8000-000000000003";
+    mkdirSync(join(home, ".grok", "sessions", GROUP, resumed), { recursive: true });
+    writeFileSync(log(resumed), first(resumed));
+    const summary = join(home, ".grok", "sessions", GROUP, resumed, "summary.json");
+    writeFileSync(
+      join(home, ".grok", "sessions", GROUP, SESSION, "subagents", SUBAGENT, "meta.json"),
+      JSON.stringify({
+        subagent_id: SUBAGENT,
+        parent_session_id: SESSION,
+        child_session_id: resumed,
+      }),
+    );
+    const payload = { ...base(resumed, "SubagentStop"), transcript_path: log(resumed) };
+    // Only a session that says it is a subagent's is looked for in its siblings' records.
+    expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBeUndefined();
+    writeFileSync(summary, JSON.stringify({ session_kind: "subagent" }));
+    expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBe(SESSION);
+  });
+});
+
 describe("grok's logs", () => {
   it("are found by session id under GROK_HOME too", () => {
     expect(locateGrokLog(SESSION, host)).toBe(log(SESSION));
@@ -125,6 +148,11 @@ describe("grok's logs", () => {
     mkdirSync(group);
     writeFileSync(join(group, ".cwd"), "/a/very/long/folder\n");
     expect(groupFolder(group)).toBe("/a/very/long/folder");
+  });
+
+  it("read a Windows folder from the group's name, and no folder from a name that isn't one", () => {
+    expect(groupFolder(join(home, encodeURIComponent("C:\\work\\app")))).toBe("C:\\work\\app");
+    expect(groupFolder(join(home, "slug-%41"))).toBeUndefined();
   });
 });
 
@@ -233,7 +261,26 @@ describe("grok's installer", () => {
       expect((await grokInstaller.status(context)).notes.join("\n")).toContain("built-in row");
     });
 
-    it("takes the row a disabled one leaves", async () => {
+    it("takes the row a disabled one leaves, keeping its settings and comments", async () => {
+      write('[ui.status_line]\n# my row\ntype = "disabled"\nitems = ["cwd"]\n');
+      await grokInstaller.install(context);
+      expect(toml(config()).ui?.status_line).toEqual({
+        items: ["cwd"],
+        type: "command",
+        command: OURS,
+        padding: 0,
+      });
+      expect(config()).toContain("# my row");
+      await grokInstaller.uninstall(context);
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "disabled",
+        items: ["cwd"],
+        padding: 0,
+      });
+      expect(config()).toContain("# my row");
+    });
+
+    it("takes a disabled row that holds nothing else away again", async () => {
       write('[ui.status_line]\ntype = "disabled"\n');
       await grokInstaller.install(context);
       expect(toml(config()).ui?.status_line).toEqual({
@@ -241,6 +288,17 @@ describe("grok's installer", () => {
         command: OURS,
         padding: 0,
       });
+      await grokInstaller.uninstall(context);
+      expect(toml(config()).ui).toBeUndefined();
+    });
+
+    it("still removes its hooks and skill when grok's config can't be read", async () => {
+      await grokInstaller.install(context);
+      writeFileSync(configPath(context), "[ui.status_line\nbroken");
+      const report = await grokInstaller.uninstall(context);
+      expect(report.changed).toEqual([hookFilePath(context), skill()]);
+      expect(report.notes.join("\n")).toContain("seshi's status line is left in it");
+      expect(existsSync(hookFilePath(context))).toBe(false);
     });
 
     it("refuses to edit a status line set another way", async () => {

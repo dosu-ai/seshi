@@ -1,0 +1,51 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { asTranscript } from "@seshi/formats";
+import type { NormalizedRecord } from "@seshi/model";
+import { describe, expect, it } from "vitest";
+import { GROK_FORMAT } from "./index";
+import { redactGrokToolCalls } from "./tool-calls";
+
+const LOG = readFileSync(
+  join(import.meta.dirname, "../testdata/transcripts/grok-session.grok.jsonl"),
+  "utf8",
+);
+const records = (text: string) => asTranscript(GROK_FORMAT.normalize(text)).records;
+const text = (r: NormalizedRecord) => ("content" in r ? r.content : undefined);
+
+describe("grok's redact_tool_calls pass", () => {
+  const redacted = redactGrokToolCalls(LOG);
+
+  it("keeps one line for each, each still JSON", () => {
+    expect(redacted.split("\n")).toHaveLength(LOG.split("\n").length);
+    for (const line of redacted.split("\n").filter((l) => l.trim() !== "")) JSON.parse(line);
+  });
+
+  it("leaves no tool input or output, its bytes included", () => {
+    // The model's replies name login.ts themselves; the commands and the file's text are the tools'.
+    for (const secret of ["ls && cat login.ts", "export function login", "missing.txt"]) {
+      expect(redacted, secret).not.toContain(secret);
+    }
+    // A command's output is a list of byte values in grok's own record: "login" spelled in bytes.
+    expect(redacted).not.toContain("108,111,103,105,110");
+  });
+
+  it("keeps what the person and the model said, and how each call ended", () => {
+    const all = records(redacted);
+    const prompts = all.filter((r) => r.role === "user" && !("synthetic" in r)).map(text);
+    expect(prompts[0]).toContain("Where is the login handler?");
+    expect(all.filter((r) => r.role === "assistant" && typeof text(r) === "string").length).toBe(3);
+    const results = all.filter((r) => r.role === "tool");
+    expect(results.map((r) => text(r))).toEqual(results.map(() => "[redacted:tool-call]"));
+    expect(results.map((r) => ("ok" in r ? r.ok : undefined))).toEqual([
+      false,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    // grok's note to the model quotes the subagent's report: gone too, still marked grok's.
+    expect(all.filter((r) => "synthetic" in r).map(text)).toEqual([
+      "<system-reminder>\n[redacted:tool-call]",
+    ]);
+  });
+});

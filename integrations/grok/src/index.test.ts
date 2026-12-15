@@ -159,6 +159,56 @@ describe("grok's log", () => {
     ]);
   });
 
+  it("names a prompt's image or attached file, and drops a command's terminal colours", () => {
+    const update = (sessionUpdate: string, rest: Record<string, unknown>, at: number) =>
+      JSON.stringify({
+        timestamp: 1797294400 + at,
+        timestamp_us: (1797294400 + at) * 1_000_000,
+        method: "session/update",
+        params: { sessionId: SESSION, update: { sessionUpdate, ...rest } },
+      });
+    const log = [
+      update("user_message_chunk", { content: { type: "text", text: "What is in these?" } }, 0),
+      update(
+        "user_message_chunk",
+        { content: { type: "image", mimeType: "image/png", data: "iVBORw0K" } },
+        1,
+      ),
+      update(
+        "user_message_chunk",
+        { content: { type: "resource_link", uri: "file:///app/login.ts", name: "login.ts" } },
+        2,
+      ),
+      update(
+        "tool_call",
+        { toolCallId: "c-ls", title: "run_terminal_command", rawInput: { command: "ls" } },
+        3,
+      ),
+      update(
+        "tool_call_update",
+        {
+          toolCallId: "c-ls",
+          status: "completed",
+          content: [
+            {
+              type: "content",
+              content: { type: "text", text: "\u001b[34mapp\u001b[39;49m\u001b[0m\nlogin.ts" },
+            },
+          ],
+        },
+        4,
+      ),
+      update("agent_message_chunk", { content: { type: "text", text: "A folder and a file." } }, 5),
+    ].join("\n");
+    const all = records(`${log}\n`);
+    expect(all.filter((r) => r.role === "user").map(text)).toEqual([
+      "What is in these?",
+      "[image]",
+      "@login.ts",
+    ]);
+    expect(all.filter((r) => r.role === "tool").map(text)).toEqual(["app\nlogin.ts"]);
+  });
+
   it("is detected by its lines", () => {
     const row = JSON.parse(LINES[0] ?? "{}");
     expect(GROK_FORMAT.detect?.record?.(row)).toBe(true);
