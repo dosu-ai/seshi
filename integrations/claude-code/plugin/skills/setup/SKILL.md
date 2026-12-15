@@ -178,7 +178,7 @@ lowercases it), since without a terminal `init` may refuse to guess it. Run with
 then on: an AWS profile or `AWS_*` variables, `R2_*`, `AZURE_STORAGE_*`, or for `gs://`
 Application Default Credentials (`gcloud auth application-default login`, which the person
 runs). That is the best choice when the person already has credentials set up. To store a key
-in the keychain instead, ask the person to run the same `seshi init` command in their own
+in the CLI credential store instead, ask the person to run the same `seshi init` command in their own
 terminal: it asks for the key without showing it. `init` runs the storage test and refuses a
 store without conditional writes (exit 3): show the message.
 
@@ -365,7 +365,7 @@ own terminal, which asks for it without showing it. From a file:
 seshi login --server https://<server> --key - --user <their email> --json < ~/seshi-org-key
 ```
 
-Then offer to delete the file: seshi keeps the key in the keychain.
+Then offer to delete the file: seshi keeps the key in `credentials.json` (0600) by default, or in the OS keychain if enabled.
 
 **A serverless bucket:** `seshi init --serverless --url <url> … --owner <name>` as in 3b,
 with the key the admin gave them in their environment, or run by the person in their terminal.

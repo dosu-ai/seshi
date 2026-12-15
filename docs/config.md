@@ -750,7 +750,7 @@ read it.
 server = "https://seshi.acme.internal"   # SESHI_SERVER
 user = "alice@acme.com"                  # SESHI_USER: the username stated with the org key
 theme = "auto"                           # SESHI_THEME: auto, dark or light
-keychain = true                          # SESHI_KEYCHAIN: false keeps credentials in credentials.json
+# keychain = false                       # SESHI_KEYCHAIN: true opts in to the OS keychain
 
 [capture]
 enabled = true                           # SESHI_CAPTURE__ENABLED: the global level
@@ -891,7 +891,7 @@ first two for every command it runs in a captured session, so the `/session-capt
 the session. `SESHI_NO_SYSTEM_CONFIG=1` skips `/etc/seshi/seshi.toml` (used by `seshi local`), and
 `SESHI_LOCAL_DIR` / `SESHI_LOCAL_INSTANCE` select a sandbox directory or named instance for
 `seshi local`. Both loaders also pass over `SESHI_TOKEN`; the CLI ignores `SESHI_TOKEN` for remote
-servers (keychain/login only, except `seshi mcp`) and honors it only when `SESHI_SERVER` is a
+servers (stored login only, except `seshi mcp`) and honors it only when `SESHI_SERVER` is a
 matching loopback URL (set by `eval "$(seshi local env)"`).
 
 ### The managed config (fleet rollout)
@@ -910,22 +910,37 @@ reading it) owns it and no one else can write it, and stops with an error when i
 cannot be read. On Windows seshi does not check its ACL when reading it: `seshi managed install`
 makes its folder Administrators' own, users reading only. See [fleet.md](fleet.md).
 
-`seshi login --server <url>` writes `server` here, and `--user` writes `user`; everything else
-in the file is left as written. The credentials themselves are never in this file: they go in
-the OS keychain, or `credentials.json` (0600) beside it where there is none, with the
-non-secret `logins.json` ([cli.md](cli.md#signing-in)). `keychain = false`
-(`SESHI_KEYCHAIN=false`) skips the keychain and always uses that file: for a CI runner, a
-container or a headless machine whose keychain prompts or hangs instead of refusing. Run
-`seshi logout` before turning it off: a login made with the keychain cannot be read with
-`keychain = false`, and every command warns about it until it is removed.
+### Credential storage
 
-On macOS the keychain asks "seshi wants to use your confidential information stored in
-"seshi"" the first time a seshi binary reads each credential. Choose **Always Allow**: plain
-**Allow** trusts one read, and the next seshi process asks again. A running seshi remembers
-what it read for up to 15 minutes, or until the logins file changes, so it reads each
-credential again only then; with Always Allow those reads ask nothing. Release
-binaries are ad-hoc signed, so macOS sees each new version as a new app and asks once more
-after an update; `keychain = false` avoids the dialog altogether.
+`seshi login --server <url>` writes `server` here, and `--user` writes `user`. Secrets go
+in a separate **plaintext** `credentials.json` next to this file by default. Seshi writes it
+with mode 0600 (owner read/write; on Windows the user's profile permissions apply). Protect
+backups too. `logins.json` holds the non-secret [login details](cli.md#signing-in).
+
+Set `keychain = true` or `SESHI_KEYCHAIN=true` to use the OS keychain instead. If it cannot
+store a secret, seshi falls back to the file. Turning it on does not move existing file
+credentials into the keychain: sign in or set the key again to store it there. On macOS,
+each ad-hoc signed release can prompt again for each item. A running uploader remembers
+reads for up to 15 minutes or until `logins.json` changes.
+
+**Upgrading:** With the setting unset, the CLI or uploader tries once to move each old
+keychain login. That includes split logins where only some secrets fit in the keychain
+and a recorded session or device token is missing from the file. Bucket and review keys
+have no login record, so seshi checks for each by name when first needed. macOS may ask
+for access during the move. Seshi waits up to three seconds for keychain operations per
+account opening. It keeps existing file values and removes only entries it copied, after
+saving the file and updating the login. Explicit `keychain = false` or `SESHI_KEYCHAIN=false`
+skips even this check; use that on machines where the keychain must never be accessed.
+With it off, `seshi logout` removes the login and its file credentials but cannot delete
+old keychain entries. Log out with `SESHI_KEYCHAIN=true` before switching if you want
+seshi to remove them without migrating them.
+
+If reading a key is denied or times out, seshi warns once and leaves the originals in place.
+If the uploader ran first, look for the warning in its log.
+Run `seshi login`, `seshi init --serverless` or `seshi review key set <provider>` again,
+or unlock the keychain and remove `keychain-migration.json` beside the CLI config to retry
+pending moves. This file records attempts, not credentials. If cleanup failed, check for
+remaining entries under the service `seshi` in the OS keychain.
 
 ### Serverless mode
 
@@ -956,8 +971,8 @@ scope = "visible"
 | `owner` | `user`, else the OS user | The owner sessions are written under, `owners/<owner>/`. Lowercased; a name that can't be a folder becomes a hashed `h-…` id. `seshi whoami` prints it |
 | `config` | | A server config (`seshi.toml`; `~` is the home folder) layered over the bucket's shared `config/seshi.toml`, for this machine's own settings. Its `[store].credentials`, when set, are the bucket key |
 
-The bucket key is not in this file: `seshi init --serverless` keeps it in the keychain, or in
-`credentials.json` with `keychain = false`; without one, the `AWS_*`, `S3_*` and `R2_*` variables
+`seshi init --serverless` keeps the bucket key with the [CLI credentials](#credential-storage),
+not in this config. Without one, the `AWS_*`, `S3_*` and `R2_*` variables
 (the `AZURE_STORAGE_*` ones for `az://`, Application Default Credentials for `gs://`) apply ([serverless.md](serverless.md#credentials)). The server config this machine uses is,
 lowest first: built-in defaults, the bucket's `config/seshi.toml`, the file `config` names,
 `SESHI_*` env, `--set`; `[[sources]]` (OTLP intake included), `[auth]`, `[server]` and `[worker]` are ignored

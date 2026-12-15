@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readState } from "@seshi/capture";
-import { openAccount } from "../account/account";
+import { type Account, inspectAccount } from "../account/account";
 import { isLoopbackServer } from "../account/credential";
 import { EXIT, type ExitCode } from "../cli/exit";
 import { failWith } from "../cli/failures";
@@ -59,7 +59,7 @@ export interface LocalCaptureSetupArgs {
 export type RealDestinationResult =
   | {
       ok: true;
-      account: ReturnType<typeof openAccount>;
+      account: Account;
       server?: string;
       serverlessUrl?: string;
       protectedPaths: ProtectedPath[];
@@ -81,7 +81,7 @@ export function resolveRealDestination(ctx: CommandContext): RealDestinationResu
   try {
     const cleanEnv = withoutLoopbackEnvTarget(ctx.env);
     const cleanCtx: CommandContext = { ...ctx, env: cleanEnv };
-    const account = openAccount(cleanCtx);
+    const account = inspectAccount(cleanCtx);
     const server = account.cli.server;
     const protectedPaths: ProtectedPath[] = [
       { label: "CLI config", path: account.cliFile },

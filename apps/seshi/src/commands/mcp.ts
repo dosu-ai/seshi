@@ -4,7 +4,7 @@
 import { parseArgs } from "node:util";
 import { HttpSeshi } from "@seshi/client";
 import { VERSION } from "@seshi/model";
-import { type Account, openAccount } from "../account/account";
+import { type Account, inspectAccount, openAccount } from "../account/account";
 import { isLoopbackServer, matchesLoopbackEnvTarget } from "../account/credential";
 import { normalizeServer } from "../account/logins";
 import { type Backend, openBackend, ServerBackend } from "../backend";
@@ -55,12 +55,9 @@ export function backendSource(
       ? ctx.env.SESHI_TOKEN
       : undefined;
   const token = values.token ?? envToken;
-  let account: Account | undefined;
-  const opened = () => {
-    account ??= openAccount(ctx);
-    return account;
-  };
   if (token !== undefined && token !== "") {
+    let account: Account | undefined;
+    const opened = () => (account ??= inspectAccount(ctx));
     let backend: Backend | undefined;
     return async () => {
       if (backend) return { backend };
@@ -81,13 +78,15 @@ export function backendSource(
       return { backend };
     };
   }
+  let openingAccount: Promise<Account> | undefined;
   let serverless: Promise<Backend> | undefined;
   resources?.defer(async () => {
     const backend = await serverless?.catch(() => undefined);
     await backend?.close();
   });
   return async () => {
-    const account = opened();
+    openingAccount ??= openAccount(ctx);
+    const account = await openingAccount;
     if (values.server === undefined && isServerless(account.cli)) {
       // Opening the bucket reads its marker and the index: once, retried after a failure.
       if (serverless === undefined) {

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { withLock } from "@seshi/capture";
 import { parseJsonFile, type SecretBackend, writePrivateFile } from "./secrets";
 
 export const LOGINS_FILE = "logins.json";
@@ -110,7 +111,7 @@ export class Logins {
     writePrivateFile(this.file, `${JSON.stringify(file, null, 2)}\n`);
   }
 
-  private static secretName(server: string, name: SecretName): string {
+  static secretName(server: string, name: SecretName): string {
     return `${server} ${name}`;
   }
 
@@ -123,12 +124,34 @@ export class Logins {
   }
 
   /** This machine's stable id for the IdP exchange (X5.2), made the first time. */
-  machineId(): string {
-    const file = this.read();
-    if (file.machine_id) return file.machine_id;
-    const id = `m-${randomBytes(12).toString("hex")}`;
-    this.write({ ...file, machine_id: id });
-    return id;
+  async machineId(): Promise<string> {
+    return withLock(this.file, () => {
+      const file = this.read();
+      if (file.machine_id) return file.machine_id;
+      const id = `m-${randomBytes(12).toString("hex")}`;
+      this.write({ ...file, machine_id: id });
+      return id;
+    });
+  }
+
+  /** Serialize migration with sign-in, renewal and logout. Always take the logins lock
+   * before the credentials lock. The caller commits the profile after the file copy. */
+  async migrateKeychain(
+    candidate: (profile: LoginProfile) => boolean,
+    move: (profile: LoginProfile, commit: () => void) => Promise<void>,
+  ): Promise<void> {
+    if (!this.list().some(candidate)) return;
+    await withLock(this.file, async () => {
+      const file = this.read();
+      for (const [server, profile] of Object.entries(file.logins)) {
+        if (profile.server !== server || !candidate(profile)) continue;
+        await move(profile, () => {
+          const next = { ...profile, stored_in: "file" };
+          this.write({ ...file, logins: { ...file.logins, [profile.server]: next } });
+          file.logins[profile.server] = next;
+        });
+      }
+    });
   }
 
   /** Replace a server's login: its profile and exactly the secrets given (any other secret it
@@ -137,17 +160,19 @@ export class Logins {
     profile: Omit<LoginProfile, "stored_in">,
     secrets: Partial<Record<SecretName, string>>,
   ): Promise<LoginProfile> {
-    const server = normalizeServer(profile.server);
-    for (const name of SECRET_NAMES) {
-      const value = secrets[name];
-      if (value === undefined) await this.secrets.delete(Logins.secretName(server, name));
-      else await this.secrets.set(Logins.secretName(server, name), value);
-    }
-    const saved: LoginProfile = { ...profile, server, stored_in: this.secrets.kind };
-    const file = this.read();
-    file.logins[server] = saved;
-    this.write(file);
-    return saved;
+    return withLock(this.file, async () => {
+      const server = normalizeServer(profile.server);
+      for (const name of SECRET_NAMES) {
+        const value = secrets[name];
+        if (value === undefined) await this.secrets.delete(Logins.secretName(server, name));
+        else await this.secrets.set(Logins.secretName(server, name), value);
+      }
+      const saved: LoginProfile = { ...profile, server, stored_in: this.secrets.kind };
+      const file = this.read();
+      file.logins[server] = saved;
+      this.write(file);
+      return saved;
+    });
   }
 
   /** Change a server's profile; the secrets given are written (deleted when null), the rest
@@ -157,18 +182,21 @@ export class Logins {
     patch: Partial<Omit<LoginProfile, "server">>,
     secrets: Partial<Record<SecretName, string | null>> = {},
   ): Promise<LoginProfile | undefined> {
-    const key = normalizeServer(server);
-    for (const [name, value] of Object.entries(secrets)) {
-      const secretName = Logins.secretName(key, name as SecretName);
-      if (value === null) await this.secrets.delete(secretName);
-      else if (value !== undefined) await this.secrets.set(secretName, value);
-    }
-    const file = this.read();
-    const current = file.logins[key];
-    if (!current) return undefined;
-    file.logins[key] = { ...current, ...patch, server: key };
-    this.write(file);
-    return file.logins[key];
+    return withLock(this.file, async () => {
+      const key = normalizeServer(server);
+      const file = this.read();
+      const current = file.logins[key];
+      // A concurrent logout may have finished while a renewal was in flight.
+      if (!current) return undefined;
+      for (const [name, value] of Object.entries(secrets)) {
+        const secretName = Logins.secretName(key, name as SecretName);
+        if (value === null) await this.secrets.delete(secretName);
+        else if (value !== undefined) await this.secrets.set(secretName, value);
+      }
+      file.logins[key] = { ...current, ...patch, server: key };
+      this.write(file);
+      return file.logins[key];
+    });
   }
 
   secret(server: string, name: SecretName): Promise<string | null> {
@@ -177,17 +205,19 @@ export class Logins {
 
   /** Forget a server's login: its profile and every secret. Whether there was one. */
   async remove(server: string): Promise<boolean> {
-    const key = normalizeServer(server);
-    let had = false;
-    for (const name of SECRET_NAMES) {
-      if (await this.secrets.delete(Logins.secretName(key, name))) had = true;
-    }
-    const file = this.read();
-    if (file.logins[key]) {
-      delete file.logins[key];
-      this.write(file);
-      had = true;
-    }
-    return had;
+    return withLock(this.file, async () => {
+      const key = normalizeServer(server);
+      let had = false;
+      for (const name of SECRET_NAMES) {
+        if (await this.secrets.delete(Logins.secretName(key, name))) had = true;
+      }
+      const file = this.read();
+      if (file.logins[key]) {
+        delete file.logins[key];
+        this.write(file);
+        had = true;
+      }
+      return had;
+    });
   }
 }

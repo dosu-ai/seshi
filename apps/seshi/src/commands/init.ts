@@ -12,7 +12,7 @@ import {
   type Store,
   setLayout,
 } from "@seshi/store";
-import { openAccount } from "../account/account";
+import { credentialLocation, openAccount } from "../account/account";
 import { writeServerlessConfig } from "../account/cli-file";
 import { EXIT } from "../cli/exit";
 import { failWith, Refused } from "../cli/failures";
@@ -156,7 +156,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     return helpOrUsageError(ctx, json, "--url is s3://, r2://, az://, gs:// or file://", USAGE);
   }
   try {
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const named = values.owner ?? account.cli.user ?? ctx.env.USER ?? ctx.env.USERNAME;
     const owner = named !== undefined ? usernameOwner(named) : undefined;
     if (owner === undefined) {
@@ -279,7 +279,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       `This machine now writes ${url} directly, as ${owner}.`,
       `  marker        ${created ? "created" : "found"} (${marker.schema}, mode ${marker.mode ?? "not set"})`,
       `  storage test  conditional uploads ok; conditional deletes ${storage.conditionalDelete ? "ok" : "not supported"}`,
-      `  bucket key    ${key ? `in the ${account.secrets.kind}` : url.startsWith("file://") ? "none (a folder)" : "from the environment"}`,
+      `  bucket key    ${key ? `in ${credentialLocation(account.secrets.kind)}` : url.startsWith("file://") ? "none (a folder)" : "from the environment"}`,
       ...(values.admin
         ? [`  shared config ${pushed ? `wrote ${SHARED_PREFIX}${SHARED_CONFIG}` : "already there"}`]
         : []),

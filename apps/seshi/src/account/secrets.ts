@@ -1,14 +1,8 @@
-import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname } from "node:path";
+import { rmSync, statSync } from "node:fs";
+import { readText, withLock, writePrivateFile } from "@seshi/capture";
 import { ConfigError } from "@seshi/config";
+
+export { writePrivateFile };
 
 export const KEYCHAIN_SERVICE = "seshi";
 
@@ -130,27 +124,15 @@ export function fileStamp(path: string): string {
   }
 }
 
-export function writePrivateFile(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(temp, text, { mode: 0o600 });
-  try {
-    chmodSync(temp, 0o600);
-    renameSync(temp, path);
-  } catch (err) {
-    rmSync(temp, { force: true });
-    throw err;
-  }
-}
-
 export function parseJsonFile(path: string, text: string): Record<string, unknown> {
   const refuse = (why: string) =>
     new ConfigError([`${path} is not a JSON object (${why}); remove it and run seshi login again`]);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
-  } catch (err) {
-    throw refuse(err instanceof Error ? err.message : String(err));
+  } catch {
+    // Parser errors can quote the offending token, which may itself be a credential.
+    throw refuse("invalid JSON");
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw refuse(parsed === null ? "null" : Array.isArray(parsed) ? "an array" : typeof parsed);
@@ -165,19 +147,24 @@ export class FileSecrets implements SecretBackend {
 
   constructor(readonly path: string) {}
 
-  private read(): Record<string, string> {
-    let text: string;
-    try {
-      text = readFileSync(this.path, "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
-      throw err;
+  protected read(): Record<string, string> {
+    const text = readText(this.path);
+    if (text === undefined) return {};
+    const { secrets } = parseJsonFile(this.path, text);
+    // An array would accept named properties but silently drop them on serialization.
+    // Never replace a damaged file or discard the keychain originals on that basis.
+    if (
+      !secrets ||
+      typeof secrets !== "object" ||
+      Array.isArray(secrets) ||
+      Object.values(secrets).some((value) => typeof value !== "string")
+    ) {
+      throw new ConfigError([`${this.path} must contain a secrets object with string values`]);
     }
-    const parsed = parseJsonFile(this.path, text) as { secrets?: Record<string, string> };
-    return parsed.secrets ?? {};
+    return secrets as Record<string, string>;
   }
 
-  private write(secrets: Record<string, string>): void {
+  protected write(secrets: Record<string, string>): void {
     if (Object.keys(secrets).length === 0) {
       rmSync(this.path, { force: true });
       return;
@@ -193,17 +180,21 @@ export class FileSecrets implements SecretBackend {
   }
 
   async set(name: string, value: string): Promise<void> {
-    const secrets = this.read();
-    secrets[name] = value;
-    this.write(secrets);
+    await withLock(this.path, () => {
+      const secrets = this.read();
+      secrets[name] = value;
+      this.write(secrets);
+    });
   }
 
   async delete(name: string): Promise<boolean> {
-    const secrets = this.read();
-    if (!(name in secrets)) return false;
-    delete secrets[name];
-    this.write(secrets);
-    return true;
+    return withLock(this.path, () => {
+      const secrets = this.read();
+      if (!(name in secrets)) return false;
+      delete secrets[name];
+      this.write(secrets);
+      return true;
+    });
   }
 }
 

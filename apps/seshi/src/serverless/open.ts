@@ -368,9 +368,9 @@ export async function openBucketStore(
   secrets: SecretBackend | undefined,
   env: Record<string, string | undefined>,
 ): Promise<{ store: Store; storage: StorageView }> {
-  const { url } = config.store;
-  const key = secrets ? await readBucketKey(secrets, url) : undefined;
-  const fromConfig = config.store.credentials;
+  const { url, credentials: fromConfig } = config.store;
+  // Looking up an unused key can trigger a one-time keychain prompt on upgrade.
+  const key = !fromConfig && secrets ? await readBucketKey(secrets, url) : undefined;
   const credentials = fromConfig
     ? revealBucketCredentials(fromConfig)
     : key

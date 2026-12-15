@@ -9,7 +9,13 @@ import {
   ServerError,
 } from "@seshi/client";
 import type { Identity } from "@seshi/model";
-import { type Account, fallbackWarning, openAccount, serverOf } from "../account/account";
+import {
+  type Account,
+  credentialLocation,
+  fallbackWarning,
+  openAccount,
+  serverOf,
+} from "../account/account";
 import { writeCliKeyIfValid } from "../account/cli-file";
 import { githubDeviceFlow } from "../account/github";
 import type { LoginProfile } from "../account/logins";
@@ -204,7 +210,10 @@ async function idpSignIn(
     { server, fetch: fetchImpl },
     {
       ...proof.exchange,
-      machine: { id: account.logins.machineId(), ...(machineName ? { name: machineName } : {}) },
+      machine: {
+        id: await account.logins.machineId(),
+        ...(machineName ? { name: machineName } : {}),
+      },
       ...(values.visibility ? { visibility: values.visibility as "org" | "owner" } : {}),
     },
   ).catch((err: unknown) => {
@@ -263,6 +272,9 @@ export function summary(profile: LoginProfile, style: Style): string[] {
   const lines = [
     `${style.status("Signed in", "success")} to ${style.link(profile.server)} as ${style.bold(profile.owner ?? "?")} (${profile.role ?? "?"}, ${how}).`,
   ];
+  if (profile.mode !== "proxy" && profile.stored_in === "file") {
+    lines.push(`Credentials saved in ${credentialLocation(profile.stored_in)}.`);
+  }
   if (profile.device) {
     lines.push(
       `Uploads use a device token that expires ${profile.device.expires_at.slice(0, 10)}.`,
@@ -319,7 +331,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     return helpOrUsageError(ctx, json, "--user must be printable ASCII", USAGE);
   }
   try {
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     if (isServerless(account.cli)) {
       throw new Refused(

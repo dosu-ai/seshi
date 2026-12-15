@@ -142,11 +142,10 @@ it up for every user: [fleet.md](fleet.md), with ready scripts in
 
 ## Credentials on headless machines
 
-`seshi login` keeps credentials in the OS keychain (macOS Keychain, Windows Credential
-Manager, the Secret Service on Linux), falling back to `credentials.json` (mode 0600) where
-there is none ([cli.md](cli.md#signing-in)). On a CI runner or a container whose keychain
-prompts or hangs instead of refusing, set `keychain = false` in the CLI config, or
-`SESHI_KEYCHAIN=false`, to use the file directly.
+`seshi login` uses `credentials.json` (plaintext, mode 0600) by default. Set `keychain = true`
+or `SESHI_KEYCHAIN=true` for the OS keychain with file fallback. Set `SESHI_KEYCHAIN=false`
+on a headless machine to skip even the [one-time migration](config.md#credential-storage)
+of old keychain credentials.
 
 ## Uninstalling
 

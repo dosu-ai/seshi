@@ -68,9 +68,14 @@ bucket reader credential to the prefix you intend to share.
 
 **The laptop keeps little, and only for its user (F9).** Hooks write one small file per agent
 event to a spool: paths and ids, never transcript text. The capture folder (`~/.local/state/seshi`,
-`%LOCALAPPDATA%\seshi` on Windows) is readable only by its user. Credentials from `seshi login`
-go in the OS keychain, or a mode-0600 `credentials.json` where there is none, and never in
-environment variables. Before each upload the uploader redacts with the server's rule packs and
+`%LOCALAPPDATA%\seshi` on Windows) is readable only by its user. By default, login, bucket and
+review credentials are **plaintext** in `credentials.json` beside the CLI config (mode 0600;
+on Windows, protected by the user's profile permissions). Other processes running as you
+and anyone with access to backups can read them. To opt in to the OS keychain with file
+fallback, set `keychain = true` or `SESHI_KEYCHAIN=true` before upgrading. With the setting
+unset, seshi tries to [move existing keychain credentials](docs/config.md#credential-storage)
+to the file. Explicit `false` prevents even this one-time access.
+Before each upload the uploader redacts with the server's rule packs and
 the built-in pack, so nothing a rule knows leaves the machine; the server does not trust that
 and redacts again. Each session has a random retraction secret that stays on the machine (only
 its hash is sent), so a leaked device token or org key cannot delete anyone's sessions.

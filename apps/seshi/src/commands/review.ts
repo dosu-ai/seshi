@@ -25,7 +25,7 @@ const USAGE = [
 
 const PROVIDER = /^[a-z][a-z0-9-]{0,39}$/;
 
-/** `seshi review key set <provider>` (F11): keep a review key in the keychain. It fills a
+/** `seshi review key set <provider>` (F11): keep a review key with the CLI credentials. It fills a
  * policy's `api_key = { env = "…" }` for that provider when the variable is unset. */
 async function keySet(ctx: CommandContext, json: boolean, args: string[]): Promise<number> {
   let values: { key?: string };
@@ -70,12 +70,12 @@ async function keySet(ctx: CommandContext, json: boolean, args: string[]): Promi
     );
   }
   if (!key) return fail(ctx, json, EXIT.usage, "usage", "no key given");
-  const { openAccount } = await import("../account/account");
+  const { credentialLocation, openAccount } = await import("../account/account");
   const { saveReviewKey } = await import("../serverless/keys");
-  const account = openAccount(ctx);
+  const account = await openAccount(ctx);
   await saveReviewKey(account.secrets, provider, key);
   emit(ctx, json, { provider, stored_in: account.secrets.kind }, () => [
-    `Stored the ${provider} review key in the ${account.secrets.kind}.`,
+    `Stored the ${provider} review key in ${credentialLocation(account.secrets.kind)}.`,
     "Review policies for it use this key when their api_key's variable is unset. Check with: seshi doctor",
   ]);
   return EXIT.ok;

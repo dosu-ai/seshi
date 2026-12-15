@@ -101,8 +101,8 @@ On each laptop, `init`:
 1. runs the [storage test](#the-storage-test) in the owner's folder, and refuses a store that
    fails it;
 2. checks the layout marker (or, with no marker, creates it, which only an admin key can);
-3. stores the bucket key in the OS keychain, under the service `seshi` and the name
-   `bucket <url>` (in `credentials.json` with `keychain = false`);
+3. stores the bucket key as `bucket <url>` in `credentials.json` (plaintext, mode 0600)
+   by default, or in the OS keychain with file fallback [if enabled](config.md#credential-storage);
 4. writes `[serverless]` and `[search]` to the CLI config, and removes `server` and `[local]`
    from it. `[search] enabled` is taken from the shared config's `search.enabled`, and
    `scope` is `"mine"` when the key can't list other owners' folders.
@@ -144,7 +144,7 @@ folder.
 Each laptop holds a bucket key. The CLI uses, in order:
 
 1. `[store].credentials` in the local server config `serverless.config` names, when it has them;
-2. the key `seshi init --serverless` stored (keychain name `bucket <url>`);
+2. the key `seshi init --serverless` stored (credential name `bucket <url>`);
 3. the environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, or the
    `S3_*` names, and `R2_*` for `r2://`, as for a server. For `az://`: `AZURE_STORAGE_KEY`,
    `AZURE_STORAGE_SAS_TOKEN`, `AZURE_STORAGE_CONNECTION_STRING`, then workload identity
@@ -480,7 +480,7 @@ seshi review key set anthropic            # asks on a terminal
 echo "$KEY" | seshi review key set anthropic --key -
 ```
 
-It is kept in the keychain (or `credentials.json`) and fills the `{ env = "…" }` of every
+It is kept with the [CLI credentials](config.md#credential-storage) and fills the `{ env = "…" }` of every
 policy step for that provider while the variable is unset, for steps that call the provider's
 own endpoint only: a stored key is never sent to a `base_url` a config names.
 
